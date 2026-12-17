@@ -22,7 +22,7 @@ fn gone() -> Vec<String> {
 fn sources(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
     for e in eitri::fs::read_dir(b, dir).unwrap().flatten() {
         let p = e.path();
-        if p.is_dir() {
+        if eitri::fs::is_dir(b, &p) {
             if p.file_name()
                 .is_some_and(|n| n != "target" && n != "data" && n != "fixtures")
             {
@@ -45,7 +45,7 @@ fn hub_sources(b: &saman::Blocking) -> Vec<PathBuf> {
     for krate in eitri::fs::read_dir(b, &hub).unwrap().flatten() {
         for sub in ["src", "tests"] {
             let d = krate.path().join(sub);
-            if d.is_dir() {
+            if eitri::fs::is_dir(b, &d) {
                 sources(b, &d, &mut all);
             }
         }
