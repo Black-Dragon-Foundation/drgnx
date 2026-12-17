@@ -11,7 +11,7 @@
 use std::ffi::CString;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
@@ -476,21 +476,48 @@ fn r14_a_signal_storm_with_sa_restart_loses_no_read() {
         // SAFETY: the calling thread's own id.
         let tid = unsafe { libc::gettid() };
         let tgid = std::process::id() as i32;
-        let stop = Arc::new(AtomicBool::new(false));
-        let flag = stop.clone();
-        let sender = saman::spawn_thread("njosn-test-signals", move |_b| {
-            while !flag.load(Ordering::Relaxed) {
-                // SAFETY: a signal to the work thread.
-                unsafe { libc::syscall(libc::SYS_tgkill, tgid, tid, libc::SIGUSR1) };
-                std::thread::yield_now();
+        // One signal for each open, sent while the task waits for the listener's answer: the notification is cancelled
+        // and the call restarts (`SA_RESTART`), so each open takes exactly one restart. A signal storm that never rests
+        // makes the time of an open follow the load (an open ends only in a gap longer than the listener's answer), so
+        // the test would not end in seconds. The sender takes its turn from a channel (an event), and for one open it
+        // either sees the task in the `openat` call and signals once, or sees the open end.
+        let (go_tx, go_rx) = mpsc::channel::<usize>();
+        let (armed_tx, armed_rx) = mpsc::channel::<()>();
+        let done = Arc::new(AtomicUsize::new(0));
+        let sent = Arc::new(AtomicUsize::new(0));
+        let (seen_done, count) = (done.clone(), sent.clone());
+        let syscall_file = format!("/proc/{tgid}/task/{tid}/syscall");
+        let in_open = libc::SYS_openat.to_string();
+        let sender = saman::spawn_thread("njosn-test-signals", move |b| {
+            while let Ok(i) = saman::recv(b, &go_rx) {
+                // the task opens only after this: the sender is already looking when the call starts to wait
+                if armed_tx.send(()).is_err() {
+                    break;
+                }
+                while seen_done.load(Ordering::Acquire) <= i {
+                    let waiting = eitri::read_string(b, Path::new(&syscall_file), 256)
+                        .is_ok_and(|s| s.split_whitespace().next() == Some(in_open.as_str()));
+                    if waiting {
+                        // SAFETY: a signal to the work thread.
+                        unsafe { libc::syscall(libc::SYS_tgkill, tgid, tid, libc::SIGUSR1) };
+                        count.fetch_add(1, Ordering::Release);
+                        break;
+                    }
+                    std::thread::yield_now();
+                }
             }
         })
         .unwrap();
         for i in 0..1000 {
+            go_tx.send(i).expect("the sender");
+            saman::recv(b, &armed_rx).expect("the sender is armed");
             open_ro(&format!("/tmp/njosn-storm-{i}"));
+            done.store(i + 1, Ordering::Release);
         }
-        stop.store(true, Ordering::Relaxed);
+        drop(go_tx);
         assert!(saman::join(b, sender).is_ok());
+        // the stimulus happened: a task that waits in `openat` was signalled, in most of the opens
+        assert!(sent.load(Ordering::Acquire) >= 100, "{:?}", sent);
     });
     let distinct: std::collections::BTreeSet<_> = seen
         .calls()
