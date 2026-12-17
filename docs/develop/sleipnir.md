@@ -48,7 +48,7 @@ tests point it at fixture trees; `Probe::system(name, scheduler, slice_root, fol
 
 ### The runner contract
 
-`contract(probe, podman) -> Result<Facts, Vec<Missing>>` is what `drgnx runner add` and every `hello` check. A host
+`contract(probe, podman) -> Result<Facts, Vec<Missing>>` is what `ratatoskr runner add` and every `hello` check. A host
 that lacks any item is refused with the whole list, each with its fix. `Facts.key_facts` holds the runner's key facts
 (`kernel`, `cpu`, `memory`, `gpu`) in the text of a recording (`helper::facts::collect`, one function for the probe and
 the recorder), so the hub can build the fixed part of a traced stage's key before a job runs. A Mac runner sends none.
@@ -530,7 +530,7 @@ hub's `JobNetwork` (docs/develop/hub.md). A sidecar's image is imported from the
 
 ## The runner bundle
 
-`bin/drgnx build runner-bundle [--arch x86_64|aarch64]` builds `sleipnir`, `drgnx-key`, the recorder `drgnx-njosn` and the relay sidecar `drgnx-px` (kept in the bundle as `drgnx-px-<arch>-linux-musl`) static (Rust's
+`bash xtask/runner-bundle.sh [--arch x86_64|aarch64]` builds `sleipnir`, `drgnx-key`, the recorder `drgnx-njosn` and the relay sidecar `drgnx-px` (kept in the bundle as `drgnx-px-<arch>-linux-musl`) static (Rust's
 self-contained musl targets, release) into `target/bundle/<arch>/`, and checks each with `file`. The host's
 architecture is the default; `install.sh` builds that one, and CI's container lane builds both. `ring` (the TLS of
 `bifrost`'s client, which `sleipnir` downloads with) compiles C for the musl target: when no `CC_<triple>` is set and
@@ -1304,7 +1304,10 @@ lists it) is on the project's image allow-list, the hub's own list of digests (`
 
 The hub and a runner talk over the hub's SSH sessions to the runner: the control channel (`sleipnir serve`'s stdin
 and stdout) carries every job's frames, its logs and its keys; the bulk channels carry `blob` and `bundle` frames in
-the same format. `PROTO_VERSION` is checked at `hello`: a runner of another version answers with its own, and the
+the same format. A test (`proto::shape`) keeps the wire's shape and the number together: it hashes the sources of the
+frames, and a change of a shape without a new `PROTO_VERSION` and a new row of its table fails. The health canary
+also proves the bundle: a runner that runs from a bundle without `drgnx-key` or `drgnx-njosn` refuses the canary with
+the file's name, and the health check fails with that text. `PROTO_VERSION` is checked at `hello`: a runner of another version answers with its own, and the
 hub copies its bundle before it sends work. Version 6: `pins` carries `user` (the user's pins, which the runner's plan
 keeps over the owner's quota; a queued job's need is `pinned` only) and the `probe-result`'s facts carry `net`.
 Version 9: the attempts a runner lists in `hello-ok` carry `frozen` (`FrozenInfo`: who paused it or the load numbers of the ladder's

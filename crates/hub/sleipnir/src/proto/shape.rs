@@ -19,7 +19,7 @@ const SOURCES: &[(&str, &str)] = &[
 
 /// The shape hash of each protocol number that was released (FNV-1a over the normalized sources). A new number gets a
 /// new row; a row of an old number is never changed.
-const SHAPES: &[(u32, u64)] = &[(9, 0)];
+const SHAPES: &[(u32, u64)] = &[(9, 0x72c8_0dd7_4786_ccb5)];
 
 /// FNV-1a, 64 bit: fixed by its definition, so the table reads the same on every toolchain.
 fn fnv(bytes: impl Iterator<Item = u8>) -> u64 {
