@@ -60,6 +60,8 @@ while IFS=$'\t' read -r h pkg dir out; do
   if [ "$out" != "-" ]; then
     base=${out%/out}
     file=$(find "$base" -maxdepth 2 -name output -type f 2>/dev/null | sort | head -n 1 || true)
+    # a newer cargo keeps the printed lines in `run/stdout` of the run's folder
+    [ -n "$file" ] || { [ -f "$base/run/stdout" ] && file="$base/run/stdout"; }
     if [ -z "$file" ]; then
       echo "warning: no build output file under $base: $(find "$base" -maxdepth 2 2>&1 | tr '\n' ' ')" >&2
       rc=1
