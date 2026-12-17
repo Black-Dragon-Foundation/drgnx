@@ -51,7 +51,7 @@ const SCRIPT_TO_HUB: &str = r#"d=$1; shift; exec 2>&1; "$@"; c=$?; echo "$c" > "
 
 /// Whether a user systemd answers here: its runtime dir exists and `systemd-run` is on the PATH.
 pub fn systemd_user(b: &saman::Blocking) -> bool {
-    let rt = std::env::var_os(stig::SYSTEM_RUNTIME_VAR).map(PathBuf::from);
+    let rt = stig::var_os(stig::SYSTEM_RUNTIME_VAR).map(PathBuf::from);
     rt.is_some_and(|d| eitri::fs::is_dir(b, d.join("systemd"))) && on_path(b, "systemd-run")
 }
 
@@ -61,10 +61,7 @@ fn on_path(b: &saman::Blocking, program: &str) -> bool {
 
 /// PROGRAM's file on the PATH.
 pub fn find_on_path(b: &saman::Blocking, program: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|d| d.join(program))
-        .find(|f| eitri::fs::is_file(b, f))
+    stig::Env::process().find_program(b, program)
 }
 
 /// The unit's name for job ID.
@@ -208,7 +205,7 @@ pub fn session_scope(b: &saman::Blocking, spec: Spec, sid: &str, memory: &str) -
     let mut env = spec.env;
     for k in [stig::SYSTEM_RUNTIME_VAR, "DBUS_SESSION_BUS_ADDRESS"] {
         if !env.iter().any(|(n, _)| n == k)
-            && let Some(v) = std::env::var_os(k)
+            && let Some(v) = stig::var_os(k)
         {
             env.push((k.into(), v));
         }

@@ -264,7 +264,7 @@ struct Dep {
 
 /// The workspace's members (`cargo metadata --no-deps`: no resolution, no network, no lock written).
 pub fn members(b: &saman::Blocking, root: &Path) -> villa::Result<Vec<Member>> {
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let cargo = stig::var("CARGO").unwrap_or_else(|| "cargo".into());
     let out = Command::new(cargo)
         .args([
             "metadata",

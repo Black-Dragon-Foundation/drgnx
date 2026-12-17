@@ -404,7 +404,7 @@ mod tests {
     fn pinned_rust_in_a_job(b: &saman::Blocking) {
         use crate::darwin::sandbox;
         use std::path::PathBuf;
-        let pin = std::env::var("SLEIPNIR_TOOLS_PIN").unwrap_or_else(|_| "rust@1.95".into());
+        let pin = stig::var("SLEIPNIR_TOOLS_PIN").unwrap_or_else(|| "rust@1.95".into());
         let ver = parse_pin(&pin).expect("a pin").1.to_string();
         let t = tempfile::tempdir().unwrap();
         let root = t.path().canonicalize().unwrap();
@@ -419,8 +419,7 @@ mod tests {
         }
         let tools_dir = root.join("tools");
         // the brew shim links to the runner's sleipnir, inside the root's bin (the bundle, as staging puts it)
-        let exe =
-            PathBuf::from(std::env::var("SLEIPNIR_BIN").expect("SLEIPNIR_BIN: a built sleipnir"));
+        let exe = PathBuf::from(stig::var("SLEIPNIR_BIN").expect("SLEIPNIR_BIN: a built sleipnir"));
         let staged = root.join("bin/b1/sleipnir");
         eitri::fs::create_dir_all(b, staged.parent().unwrap()).unwrap();
         hlaup::copy(&exe, &staged).unwrap();
@@ -437,7 +436,7 @@ mod tests {
             proxy_port: None,
         });
         let ctx = gleipnir::Context {
-            home: std::env::var_os(stig::HOME_VAR)
+            home: stig::var_os(stig::HOME_VAR)
                 .map(PathBuf::from)
                 .unwrap_or_default(),
             closed: vec![],
@@ -527,7 +526,7 @@ mod tests {
         );
 
         // the account's real home is out of reach: listing it fails (read only; nothing is written there)
-        let real_home = std::env::var(stig::HOME_VAR).expect("the home variable");
+        let real_home = stig::var(stig::HOME_VAR).expect("the home variable");
         let ls = in_job(&["/bin/ls", &real_home]);
         let said = format!(
             "{}{}",

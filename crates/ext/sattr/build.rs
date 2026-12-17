@@ -17,8 +17,8 @@ fn generate(b: &saman::Blocking) -> villa::Result<()> {
         caller: "crate::Caller".into(),
     };
     let out = mal_gen::generate(Path::new("../mal"), "extension", &o)?;
-    let dir = std::env::var("OUT_DIR")
-        .map_err(|e| villa::Error::internal("The build has no OUT_DIR.").with_source(e))?;
+    let dir =
+        stig::var("OUT_DIR").ok_or_else(|| villa::Error::internal("The build has no OUT_DIR."))?;
     eitri::replace_file(b, &Path::new(&dir).join("api_gen.rs"), out.rust.as_bytes()).map_err(
         |e| {
             villa::Error::io("The generated bindings could not be written.")

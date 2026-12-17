@@ -493,8 +493,8 @@ pub fn choose(b: &saman::Blocking, env: &Env) -> Mode {
 /// Start this binary detached from the caller: a session of its own (`setsid`), stdio on `/dev/null`, running `serve
 /// --supervisor self`.  Nothing above stderr is inherited, a descriptor a caller left inheritable included
 /// ([`isolate`]).  The child is handed back so the caller can see it end early.
-pub fn detach(b: &saman::Blocking, exe: &Path) -> io::Result<std::process::Child> {
-    draugr::spawn_std(
+pub fn detach(b: &saman::Blocking, exe: &Path) -> io::Result<draugr::StdChild> {
+    draugr::spawn_direct(
         b,
         &detached(exe, ["serve", "--supervisor", "self"]),
         &quiet(),
@@ -508,7 +508,8 @@ fn detached<const N: usize>(exe: &Path, args: [&str; N]) -> draugr::Spec {
         program: exe.to_path_buf(),
         args: args.iter().map(OsString::from).collect(),
         // the update's pid is for the `ensure` it runs, not for the hub that `ensure` starts
-        env: std::env::vars_os()
+        env: stig::vars()
+            .into_iter()
             .filter(|(k, _)| k != UPDATE_PID_VAR)
             .collect(),
         cwd: None,
@@ -534,7 +535,7 @@ fn start(
     socket: &Path,
     exe: &Path,
     deadline: stund::real::Instant,
-) -> villa::Result<Option<std::process::Child>> {
+) -> villa::Result<Option<draugr::StdChild>> {
     let h = hash(socket);
     match choose(b, env) {
         Mode::Systemd(prog) => {
@@ -811,7 +812,7 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
 /// deadline).
 fn await_hub(
     answers: &mut dyn FnMut() -> bool,
-    child: &mut Option<std::process::Child>,
+    child: &mut Option<draugr::StdChild>,
     deadline: stund::real::Instant,
     wake: &mut dyn Wake,
 ) -> Result<(), Option<std::process::ExitStatus>> {
@@ -1176,7 +1177,7 @@ mod tests {
                 stdout: draugr::Redirect::Pipe,
                 ..quiet()
             };
-            let out = draugr::spawn_std(b, &spec, &opts)
+            let out = draugr::spawn_direct(b, &spec, &opts)
                 .unwrap()
                 .wait_with_output()
                 .unwrap();
@@ -1901,8 +1902,8 @@ mod tests {
 
     /// A `/bin/sh -c SCRIPT ARG` of ours, its output on `/dev/null`: the process a wake watches.
     #[cfg(target_os = "linux")]
-    fn sh(b: &saman::Blocking, script: &str, arg: &str) -> std::process::Child {
-        draugr::spawn_std(
+    fn sh(b: &saman::Blocking, script: &str, arg: &str) -> draugr::StdChild {
+        draugr::spawn_direct(
             b,
             &detached(Path::new("/bin/sh"), ["-c", script, arg]),
             &quiet(),

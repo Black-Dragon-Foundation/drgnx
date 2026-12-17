@@ -13,8 +13,8 @@ use crate::spec::{Transport, private_folder};
 
 /// The python of the pinned kernel venv.
 fn kernel_python(b: &saman::Blocking) -> String {
-    let python = std::env::var("DRGNX_NB_KERNEL_PYTHON")
-        .unwrap_or_else(|_| "/opt/nb-kernel/bin/python3".into());
+    let python =
+        stig::var("DRGNX_NB_KERNEL_PYTHON").unwrap_or_else(|| "/opt/nb-kernel/bin/python3".into());
     let ok = stofn::proc::Command::new(&python)
         .args(["-c", "import ipykernel_launcher"])
         .output(b)

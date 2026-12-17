@@ -10,9 +10,9 @@
 //! its orders in the environment; outside a test that starts it, a child entry does nothing.
 #![cfg(target_os = "linux")]
 
+use draugr::StdChild as Child;
 use sleipnir::linux::reserve::{self, Reservation, Reservations};
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::time::Duration;
 
 mod support;
@@ -66,11 +66,11 @@ fn now_s() -> u64 {
 #[ignore = "runner-host"]
 fn child_admits() {
     saman::entry(|b| {
-        let Ok(dir) = std::env::var("SLEIPNIR_ADMIT_DIR") else {
+        let Some(dir) = stig::var("SLEIPNIR_ADMIT_DIR") else {
             return;
         };
         let dir = PathBuf::from(dir);
-        let name = std::env::var("SLEIPNIR_ADMIT_NAME").unwrap();
+        let name = stig::var("SLEIPNIR_ADMIT_NAME").unwrap();
         let (budget, need): (u64, u64) = (3000, 2000);
         let rs = Reservations::at(&dir.join("run"));
         let me = std::process::id();
@@ -533,8 +533,7 @@ fn unit_req(name: &str, id: &str, log: &Path, argv: Vec<String>) -> unit::UnitRe
 
 /// The sleipnir binary in the runner (`fleet.sh put` puts it in /fleet/share).
 fn sleipnir_bin() -> String {
-    std::env::var("SLEIPNIR_TEST_BIN")
-        .unwrap_or_else(|_| env!("CARGO_BIN_EXE_sleipnir").to_string())
+    stig::var("SLEIPNIR_TEST_BIN").unwrap_or_else(|| env!("CARGO_BIN_EXE_sleipnir").to_string())
 }
 
 fn spec(id: &str, j: &JobDir, argv: Vec<String>) -> JobExec {
@@ -1468,7 +1467,7 @@ fn a_keyed_job_refuses_without_swap_max_0() {
 #[ignore = "runner-host"]
 fn child_starts_a_job() {
     saman::entry(|b| {
-        let Ok(dir) = std::env::var("SLEIPNIR_STARTER_DIR") else {
+        let Some(dir) = stig::var("SLEIPNIR_STARTER_DIR") else {
             return;
         };
         let dir = PathBuf::from(dir);
@@ -1542,7 +1541,7 @@ fn check_limits_passes_inside_a_fake_runner() {
             "DBUS_SESSION_BUS_ADDRESS",
         ]
         .iter()
-        .filter_map(|k| Some((k.into(), std::env::var_os(k)?)))
+        .filter_map(|k| Some((k.into(), stig::var_os(k)?)))
         .collect();
         podman::check_limits(b, Path::new("podman"), &env, Duration::from_secs(60)).unwrap();
         let facts = sleipnir::linux::probe::contract(b, &probe(b), Path::new("podman")).unwrap();
@@ -1683,7 +1682,7 @@ fn linger_keeps_a_unit_after_the_session_ends() {
 #[ignore = "runner-host"]
 fn bench_runs_capped_and_under_2_minutes() {
     saman::entry(|b| {
-        let d = tempfile::tempdir_in(std::env::var(stig::HOME_VAR).unwrap()).unwrap();
+        let d = tempfile::tempdir_in(stig::var(stig::HOME_VAR).unwrap()).unwrap();
         let (result, t) = sleipnir::bench::run(b, d.path(), &base_ref(b)).unwrap();
         assert_eq!(
             (t.memory_max.as_str(), t.cpu_max.as_str()),

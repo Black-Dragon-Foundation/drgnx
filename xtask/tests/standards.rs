@@ -1856,7 +1856,7 @@ fn the_store_page_is_generated_from_the_store_map() {
 /// The exit code of `cargo clippy ARGS` on the feature-gate fixture (its own temp target dir).
 fn clippy_on_feature_gate(b: &saman::Blocking, args: &[&str]) -> i32 {
     let target = tempfile::tempdir().unwrap();
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let cargo = stig::var("CARGO").unwrap_or_else(|| "cargo".into());
     let out = Command::new(cargo)
         .args(["clippy", "--offline", "--manifest-path"])
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/feature_gate/Cargo.toml"))

@@ -413,8 +413,8 @@ impl Parsers {
 #[cfg(test)]
 pub(crate) fn set_from_env(b: &saman::Blocking) -> ParserSet {
     let (Some(lock), Some(grammars)) = (
-        std::env::var_os("DRGNX_PACK_LOCK"),
-        std::env::var_os("DRGNX_PACK_GRAMMARS"),
+        stig::var_os("DRGNX_PACK_LOCK"),
+        stig::var_os("DRGNX_PACK_GRAMMARS"),
     ) else {
         return ParserSet::text_only();
     };

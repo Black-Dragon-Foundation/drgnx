@@ -813,7 +813,7 @@ mod test_group {
         let spec = draugr::Spec {
             program: "sleep".into(),
             args: vec!["600".into()],
-            env: std::env::var_os("PATH")
+            env: stig::var_os("PATH")
                 .map(|p| vec![("PATH".into(), p)])
                 .unwrap_or_default(),
             cwd: None,

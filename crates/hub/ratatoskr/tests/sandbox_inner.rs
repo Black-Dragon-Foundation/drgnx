@@ -128,7 +128,7 @@ fn run_fd(b2: &saman::Blocking, spec_fd: OwnedFd, cmd: &[&str], o: Opts) -> Outc
         inherit_group: !o.pgroup && !o.setsid,
         ..draugr::Opts::default()
     };
-    let mut child = draugr::spawn_std(b2, &spec, &opts).unwrap();
+    let mut child = draugr::spawn_direct(b2, &spec, &opts).unwrap();
     drop(spec);
     let mut out = child.stdout.take().unwrap();
     let out = saman::spawn_thread("sandbox-inner-out", move |_b| {

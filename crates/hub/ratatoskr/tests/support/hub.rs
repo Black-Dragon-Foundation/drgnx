@@ -63,12 +63,12 @@ impl Root {
             // the hub's stall detector says here when it found a task that held a runtime thread (`Hub`'s end reads it)
             ("DRGNX_RATATOSKR_STALL_FILE".into(), p("stalls")),
         ];
-        if let Ok(path) = std::env::var("PATH") {
+        if let Some(path) = stig::var("PATH") {
             v.push(("PATH".into(), path));
         }
         // the pack-built grammars the run was pointed at (test/packs/hub-grammars.sh): a hub parses code with them
         for k in ["DRGNX_PACK_LOCK", "DRGNX_PACK_GRAMMARS"] {
-            if let Ok(x) = std::env::var(k) {
+            if let Some(x) = stig::var(k) {
                 v.push((k.into(), x));
             }
         }

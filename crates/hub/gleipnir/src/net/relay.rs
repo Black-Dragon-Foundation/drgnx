@@ -647,7 +647,7 @@ mod tests {
     /// Not a test of its own: the entry the parent test re-executes this binary into.
     #[test]
     fn child_entry() {
-        let Some(args) = std::env::var_os("GLEIPNIR_RELAY_CHILD") else {
+        let Some(args) = stig::var_os("GLEIPNIR_RELAY_CHILD") else {
             return;
         };
         let args: Vec<OsString> = args

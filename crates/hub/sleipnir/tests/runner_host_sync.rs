@@ -24,7 +24,7 @@ use sleipnir::sync::mirror::Mirror;
 
 /// The sleipnir binary in the runner (`fleet.sh host` puts it in /fleet/share).
 fn sleipnir_bin() -> PathBuf {
-    std::env::var_os("SLEIPNIR_TEST_BIN")
+    stig::var_os("SLEIPNIR_TEST_BIN")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_sleipnir")))
 }
@@ -167,7 +167,7 @@ fn serve_one(b: &saman::Blocking, mut s: TcpStream, root: &Path, auth: &str, hit
     hits.fetch_add(1, Ordering::SeqCst);
     let (path, query) = target.split_once('?').unwrap_or((&target, ""));
     let mut vars: Vec<(&str, std::ffi::OsString)> = vec![
-        ("PATH", std::env::var_os("PATH").unwrap()),
+        ("PATH", stig::var_os("PATH").unwrap()),
         ("GIT_CONFIG_NOSYSTEM", "1".into()),
         ("GIT_CONFIG_GLOBAL", "/dev/null".into()),
         ("GIT_PROJECT_ROOT", root.into()),
@@ -247,7 +247,7 @@ fn files_holding(b: &saman::Blocking, dir: &Path, needles: &[&[u8]], found: &mut
 #[ignore = "runner-host"]
 fn origin_fetch_with_a_token_leaves_no_file() {
     saman::entry(|b| {
-        let home = PathBuf::from(std::env::var_os(stig::HOME_VAR).expect("the home variable"));
+        let home = PathBuf::from(stig::var_os(stig::HOME_VAR).expect("the home variable"));
         let work = tempfile::tempdir().unwrap();
         let origin = work.path().join("origin.git");
         let src = work.path().join("src");
@@ -425,7 +425,7 @@ fn processes_naming(b: &saman::Blocking, needle: &str) -> Vec<u32> {
 #[ignore = "runner-host"]
 fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
     saman::entry(|b| {
-        let home = PathBuf::from(std::env::var_os(stig::HOME_VAR).expect("the home variable"));
+        let home = PathBuf::from(stig::var_os(stig::HOME_VAR).expect("the home variable"));
         let work = tempfile::tempdir().unwrap();
         let w = work.path();
         let src = w.join("src");
@@ -476,7 +476,7 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
         let path = format!(
             "{}:{}",
             bin.display(),
-            std::env::var("PATH").unwrap_or_default()
+            stig::var("PATH").unwrap_or_default()
         );
         let root = home.join(format!("sync-deploy-{}", std::process::id()));
         let url = format!("ssh://origin.invalid{}", w.join("origin.git").display());

@@ -333,7 +333,7 @@ pub fn wrapper_main(b: &saman::Blocking, args: Vec<OsString>) -> i32 {
         annall::err_line(&format!("usage: {WRAPPER_NAME} COMMAND"));
         return 2;
     };
-    if let (Some(sock), Some(text)) = (std::env::var_os(SOCK_ENV), cmd.to_str())
+    if let (Some(sock), Some(text)) = (stig::var_os(SOCK_ENV), cmd.to_str())
         && let Offered::Lost(why) = offer(b, Path::new(&sock), Scope::Step, text)
     {
         annall::err_line(&format!("{WRAPPER_NAME}: {why}"));
@@ -344,7 +344,7 @@ pub fn wrapper_main(b: &saman::Blocking, args: Vec<OsString>) -> i32 {
         draugr::exec(&draugr::Spec {
             program: program.into(),
             args: vec!["-c".into(), cmd.clone()],
-            env: std::env::vars_os().collect(),
+            env: stig::vars(),
             cwd: None,
             stdin_null: false,
             pass_fds: Vec::new(),

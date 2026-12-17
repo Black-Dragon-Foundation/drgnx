@@ -184,7 +184,7 @@ fn a_control_thread_panic_ends_the_process_with_70() {
 
 /// An outside agent's bridge on the hub, its stdio as lines.
 struct Bridge {
-    child: std::process::Child,
+    child: draugr::StdChild,
     stdin: std::process::ChildStdin,
     lines: Receiver<Value>,
 }

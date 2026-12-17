@@ -162,7 +162,7 @@ fn maker_child(
     item: &str,
     ready: &Path,
     script: &str,
-) -> std::process::Child {
+) -> draugr::StdChild {
     let lock = root.join(crate::sync::guard::lock_rel(item));
     eitri::fs::create_dir_all(b, lock.parent().unwrap()).unwrap();
     let body = format!("echo > {}; {script}", ready.display());
@@ -183,7 +183,7 @@ fn maker_child(
         pass_fds: vec![],
         new_session: false,
     };
-    draugr::spawn_std(b, &spec, &draugr::Opts::default()).unwrap()
+    draugr::spawn_direct(b, &spec, &draugr::Opts::default()).unwrap()
 }
 
 /// A fifo at PATH.

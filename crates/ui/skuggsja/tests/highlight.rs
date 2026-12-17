@@ -36,8 +36,8 @@ macro_rules! tests {
 }
 
 fn grammars(b: &saman::Blocking) -> Grammars {
-    let lock = std::env::var("DRGNX_PACK_LOCK").expect("the check sets DRGNX_PACK_LOCK");
-    let dir = std::env::var("DRGNX_PACK_GRAMMARS").expect("the check sets DRGNX_PACK_GRAMMARS");
+    let lock = stig::var("DRGNX_PACK_LOCK").expect("the check sets DRGNX_PACK_LOCK");
+    let dir = stig::var("DRGNX_PACK_GRAMMARS").expect("the check sets DRGNX_PACK_GRAMMARS");
     Grammars::load_lock(b, Path::new(&lock), Path::new(&dir)).expect("the pack job's grammars")
 }
 

@@ -74,9 +74,8 @@ fn alive(pid: i32) -> bool {
 
 /// (library path, sha256) of the grammar NAME the pack job built, or of FILE in its `fixtures`.
 fn lib_of(b: &saman::Blocking, name: &str) -> (PathBuf, String) {
-    let lock = PathBuf::from(std::env::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK"));
-    let grammars =
-        PathBuf::from(std::env::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS"));
+    let lock = PathBuf::from(stig::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK"));
+    let grammars = PathBuf::from(stig::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS"));
     let path = if let Some(fx) = name.strip_prefix("fixture:") {
         lock.parent()
             .unwrap()
@@ -392,8 +391,8 @@ fn the_worker_finds_and_scans_exactly_as_the_built_in_c_sharp_does() {
             names: i.names.clone(),
         };
         let mut parser = tree_sitter::Parser::new();
-        let lock = std::path::PathBuf::from(std::env::var_os("DRGNX_PACK_LOCK").unwrap());
-        let grammars = std::path::PathBuf::from(std::env::var_os("DRGNX_PACK_GRAMMARS").unwrap());
+        let lock = std::path::PathBuf::from(stig::var_os("DRGNX_PACK_LOCK").unwrap());
+        let grammars = std::path::PathBuf::from(stig::var_os("DRGNX_PACK_GRAMMARS").unwrap());
         let loaded = skald::registry::Grammars::load_lock(b, &lock, &grammars)
             .unwrap()
             .get("c-sharp")

@@ -214,6 +214,16 @@ impl WaylandShell {
     /// Connect, round-trip the registry, bind what exists at `min(advertised, supported)`, fill the capabilities and
     /// start the reader.  `NHSHELL_E_UNSUPPORTED` when no compositor answers or a required global is missing.
     pub fn open(b: &saman::Blocking, display: Option<&CStr>) -> ShellResult<WaylandShell> {
+        WaylandShell::open_with(b, display, decor::force_csd_from_env())
+    }
+
+    /// [`WaylandShell::open`] with FORCE_CSD given, not read from `NIDHOGG_SHELL_FORCE_CSD` (a process never changes its
+    /// own environment, so a test that wants it forced says so here).
+    pub fn open_with(
+        b: &saman::Blocking,
+        display: Option<&CStr>,
+        force_csd: bool,
+    ) -> ShellResult<WaylandShell> {
         fn lost<E>(_: E) -> ShellError {
             ShellError::Unsupported
         }
@@ -226,7 +236,7 @@ impl WaylandShell {
         let mut main = MainState {
             registry: Some(conn.display().get_registry(&mqh, ())),
             shared: Some(shared.clone()),
-            force_csd: decor::force_csd_from_env(),
+            force_csd,
             ..MainState::default()
         };
         main_queue.roundtrip(&mut main).map_err(lost)?;

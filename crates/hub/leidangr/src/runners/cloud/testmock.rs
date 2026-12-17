@@ -11,7 +11,7 @@ use std::sync::Arc;
 pub const HUB: &str = "hub-1";
 
 pub struct Mock {
-    child: std::process::Child,
+    child: draugr::StdChild,
     pub base: String,
 }
 

@@ -15,7 +15,7 @@ use trace_support::CHILD_ENV;
 #[test]
 fn child() {
     saman::entry(|b| {
-        if let Ok(json) = std::env::var(CHILD_ENV) {
+        if let Some(json) = stig::var(CHILD_ENV) {
             trace_support::child_main(b, &json);
         }
     })

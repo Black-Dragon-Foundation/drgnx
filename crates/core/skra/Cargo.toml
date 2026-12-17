@@ -17,6 +17,7 @@ crc32fast.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
+stig.workspace = true
 raun.workspace = true
 annall.workspace = true
 proptest.workspace = true

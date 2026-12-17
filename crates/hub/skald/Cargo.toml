@@ -38,6 +38,7 @@ tree-sitter.workspace = true
 tree-sitter-language.workspace = true
 
 [build-dependencies]
+stig.workspace = true
 annall.workspace = true
 villa.workspace = true
 

@@ -7,11 +7,10 @@ fn main() -> villa::Result<()> {
     annall::cli_out("cargo:rerun-if-env-changed=DRGNX_BUILD_COMMIT")?;
     annall::cli_out("cargo:rerun-if-env-changed=DRGNX_CHECKOUT")?;
     annall::cli_out("cargo:rerun-if-changed=build.rs")?;
-    let commit = std::env::var("DRGNX_BUILD_COMMIT")
-        .ok()
+    let commit = stig::var("DRGNX_BUILD_COMMIT")
         .filter(|c| !c.is_empty())
         .unwrap_or_else(|| "unknown".into());
-    let checkout = std::env::var("DRGNX_CHECKOUT").unwrap_or_default();
+    let checkout = stig::var("DRGNX_CHECKOUT").unwrap_or_default();
     annall::cli_out(&format!("cargo:rustc-env=DRGNX_BUILD_COMMIT={commit}"))?;
     annall::cli_out(&format!("cargo:rustc-env=DRGNX_CHECKOUT={checkout}"))?;
     Ok(())

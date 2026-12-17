@@ -102,7 +102,7 @@ pub struct Visible {
 
 impl Visible {
     pub fn from_env() -> Visible {
-        let get = |k: &str| std::env::var(k).ok();
+        let get = stig::var;
         Visible {
             cuda: get("CUDA_VISIBLE_DEVICES"),
             rocr: get("ROCR_VISIBLE_DEVICES"),
@@ -378,7 +378,7 @@ impl Machine {
     /// describes ([`Machine::read_in`]), so a test hub never depends on the build machine's GPUs.
     pub fn read_here(b: &saman::Blocking) -> Machine {
         #[cfg(feature = "test-hooks")]
-        if let Some(r) = std::env::var_os("DRGNX_TEST_SYS") {
+        if let Some(r) = stig::var_os("DRGNX_TEST_SYS") {
             return Machine::read_in(b, Path::new(&r));
         }
         Machine::read(b)

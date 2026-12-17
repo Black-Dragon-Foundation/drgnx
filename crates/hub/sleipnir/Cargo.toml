@@ -117,6 +117,8 @@ name = "fleet_sync"
 required-features = ["sync"]
 
 [dev-dependencies]
+raun.workspace = true  # a test that needs its own environment runs in a child of its binary (`raun::proc::rerun_test`)
+stig.workspace = true
 stund = { workspace = true, features = ["test-hooks"] }   # the loop's timers move when a test says
 hlaup = { path = "../hlaup", version = "0.1.0" }  # stand-in scripts written and run, never busy (ETXTBSY)
 skuld = { path = "../skuld", version = "0.1.0" }

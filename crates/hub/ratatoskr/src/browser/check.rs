@@ -214,10 +214,7 @@ async fn attempt(
 /// The kernel's Landlock ABI; a `test-hooks` build reads `DRGNX_TEST_BROWSER_CHECK_ABI` instead.
 fn landlock_abi() -> u8 {
     #[cfg(feature = "test-hooks")]
-    if let Some(n) = std::env::var("DRGNX_TEST_BROWSER_CHECK_ABI")
-        .ok()
-        .and_then(|v| v.parse().ok())
-    {
+    if let Some(n) = stig::var("DRGNX_TEST_BROWSER_CHECK_ABI").and_then(|v| v.parse().ok()) {
         return n;
     }
     gleipnir::landlock::kernel_abi()

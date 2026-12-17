@@ -566,9 +566,8 @@ impl SessionCell {
         // `RATATOSKR_TEST_RESTORE_DELAY_MS` (test-hooks): the restore comes that late, as on a loaded machine, while the
         // session's socket already serves
         #[cfg(feature = "test-hooks")]
-        if let Some(ms) = std::env::var("RATATOSKR_TEST_RESTORE_DELAY_MS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
+        if let Some(ms) =
+            stig::var("RATATOSKR_TEST_RESTORE_DELAY_MS").and_then(|v| v.parse::<u64>().ok())
         {
             crate::clock::sleep(std::time::Duration::from_millis(ms)).await;
         }
@@ -642,9 +641,8 @@ impl SessionCell {
         // `RATATOSKR_TEST_RESUME_INSERT_DELAY_MS` (test-hooks): the session is back in the hub's table that late after its
         // agent has resumed or loaded, as when the machine is loaded (a restart serves while it brings the sessions back)
         #[cfg(feature = "test-hooks")]
-        if let Some(ms) = std::env::var("RATATOSKR_TEST_RESUME_INSERT_DELAY_MS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
+        if let Some(ms) =
+            stig::var("RATATOSKR_TEST_RESUME_INSERT_DELAY_MS").and_then(|v| v.parse::<u64>().ok())
         {
             crate::clock::sleep(Duration::from_millis(ms)).await;
         }

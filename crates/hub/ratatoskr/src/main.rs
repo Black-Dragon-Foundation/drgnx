@@ -142,7 +142,8 @@ fn reexec() -> ExitCode {
         annall::err_line("ratatoskr: cannot restart: no resolved executable path");
         return ExitCode::from(Exit::CannotStart as u8);
     };
-    let mut env: Vec<_> = std::env::vars_os()
+    let mut env: Vec<_> = stig::vars()
+        .into_iter()
         .filter(|(k, _)| k != ratatoskr::lock::RESTARTED)
         .collect();
     env.push((ratatoskr::lock::RESTARTED.into(), "1".into()));

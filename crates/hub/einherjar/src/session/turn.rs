@@ -519,8 +519,7 @@ impl Session {
         {
             static DELAY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
             let ms = *DELAY.get_or_init(|| {
-                std::env::var("RATATOSKR_TEST_ASK_DELAY_MS")
-                    .ok()
+                stig::var("RATATOSKR_TEST_ASK_DELAY_MS")
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(0)
             });

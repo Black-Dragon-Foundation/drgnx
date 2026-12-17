@@ -44,7 +44,7 @@ async fn world() -> World {
 }
 
 /// An agent process (a `sleep`): the child and its bridge identity `ext:claude:PID-HASH`.
-fn agent_process(b: &saman::Blocking) -> (std::process::Child, AgentId) {
+fn agent_process(b: &saman::Blocking) -> (draugr::StdChild, AgentId) {
     let kid = crate::proc::Command::new("sleep")
         .arg("600")
         .spawn(

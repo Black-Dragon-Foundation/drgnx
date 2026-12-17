@@ -25,9 +25,8 @@ fn main() -> villa::Result<()> {
 
 fn generate(b: &saman::Blocking) -> villa::Result<()> {
     annall::cli_out("cargo::rerun-if-changed=themes/tokens.eld")?;
-    let root = std::env::var("CARGO_MANIFEST_DIR").map_err(|e| {
-        villa::Error::internal("The build has no CARGO_MANIFEST_DIR.").with_source(e)
-    })?;
+    let root = stig::var("CARGO_MANIFEST_DIR")
+        .ok_or_else(|| villa::Error::internal("The build has no CARGO_MANIFEST_DIR."))?;
     let themes = Path::new(&root).join("themes");
     let path = themes.join("tokens.eld");
     let dir = eitri::open_path(b, &themes, eitri::Kind::Dir).map_err(|e| {
@@ -83,8 +82,8 @@ fn generate(b: &saman::Blocking) -> villa::Result<()> {
          \x20   pub const fn kind(self) -> Kind {{\n        match self {{\n{kinds}        }}\n    }}\n\n\
          \x20   pub const fn doc(self) -> &'static str {{\n        match self {{\n{docs}        }}\n    }}\n}}\n"
     );
-    let dir = std::env::var("OUT_DIR")
-        .map_err(|e| villa::Error::internal("The build has no OUT_DIR.").with_source(e))?;
+    let dir =
+        stig::var("OUT_DIR").ok_or_else(|| villa::Error::internal("The build has no OUT_DIR."))?;
     eitri::replace_file(b, &Path::new(&dir).join("tokens.rs"), out.as_bytes()).map_err(|e| {
         villa::Error::io("The token table could not be written.").with_detail(format!("{e:?}"))
     })?;

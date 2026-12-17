@@ -36,7 +36,7 @@ const QUIET_MACHINE: &str = r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "i
 "disk_free_gb": 100, "disk_total_gb": 200, "mem_available_mib": 8192}"#;
 
 fn ssh_config() -> String {
-    format!("{}/.ssh/config", std::env::var(stig::HOME_VAR).unwrap())
+    format!("{}/.ssh/config", stig::var(stig::HOME_VAR).unwrap())
 }
 
 fn ssh(runner: &str) -> Command {
@@ -65,7 +65,7 @@ fn sh(b: &saman::Blocking, runner: &str, script: &str) -> String {
 /// A fresh runner root at ~/NAME on RUNNER: the shared `sleipnir` as bundle `test`, and the quiet machine.
 fn root(b: &saman::Blocking, runner: &str, name: &str) -> String {
     let share =
-        std::env::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
+        stig::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
     assert!(
         eitri::fs::present(b, PathBuf::from(&share).join("sleipnir")),
         "fleet.sh test puts sleipnir in the share"
@@ -956,7 +956,7 @@ mod watchdog {
 
     /// `POST /__mock/NAME` with BODY to the fleet's mock cloud (`fleet.sh up --cloud`).
     fn knob(b: &saman::Blocking, name: &str, body: &str) {
-        let base = std::env::var("DRGNX_TEST_CLOUD_ENDPOINT_AWS")
+        let base = stig::var("DRGNX_TEST_CLOUD_ENDPOINT_AWS")
             .expect("a fleet up with --cloud: fleet.sh test passes the mock's endpoint");
         let addr = base.trim_start_matches("http://").trim_end_matches('/');
         let mut s = eitri::socket::connect_tcp(b, addr).unwrap();
@@ -982,7 +982,7 @@ mod watchdog {
             let (r1, prefix, hub) = ("r1", "flspot", "hubspot");
             let root = root(b, r1,"fl-spot");
             let img = image(b, r1);
-            let endpoint = std::env::var("DRGNX_TEST_CLOUD_ENDPOINT_AWS")
+            let endpoint = stig::var("DRGNX_TEST_CLOUD_ENDPOINT_AWS")
                 .expect("a fleet up with --cloud: fleet.sh test passes the mock's endpoint");
             let id = format!("i-spot{}", std::process::id());
             knob(b, "seed", &format!(r#"{{"provider": "aws", "id": "{id}"}}"#));

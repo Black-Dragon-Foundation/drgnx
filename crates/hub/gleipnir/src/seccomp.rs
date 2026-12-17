@@ -2183,7 +2183,7 @@ mod tests {
     #[test]
     #[ignore = "run by installed_filter_denies, in a child process of its own"]
     fn seccomp_case_child() {
-        let Ok(name) = std::env::var(CASE_ENV) else {
+        let Some(name) = stig::var(CASE_ENV) else {
             return;
         };
         let case = CASES.iter().find(|c| c.name == name).expect("a known case");

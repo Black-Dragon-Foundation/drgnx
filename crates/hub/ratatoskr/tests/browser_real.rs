@@ -66,7 +66,7 @@ fn mock() -> PathBuf {
 
 /// Asked for (`DRGNX_TEST_REAL_BROWSER=1`), and everything it needs is here; asked for but missing is a failure.
 fn wanted(b: &saman::Blocking, kind: &Kind) -> bool {
-    if std::env::var("DRGNX_TEST_REAL_BROWSER").as_deref() != Ok("1") {
+    if stig::var("DRGNX_TEST_REAL_BROWSER").as_deref() != Some("1") {
         annall::err_line(&format!(
             "browser_real {}: not run (DRGNX_TEST_REAL_BROWSER is not 1)",
             kind.name
@@ -133,7 +133,7 @@ fn start_host(
     b: &saman::Blocking,
     kind: &Kind,
     rec: &Recording,
-) -> (std::process::Child, std::os::unix::net::UnixStream) {
+) -> (draugr::StdChild, std::os::unix::net::UnixStream) {
     let (broker_end, relay_a) = std::os::unix::net::UnixStream::pair().unwrap();
     let (relay_b, host_end) = std::os::unix::net::UnixStream::pair().unwrap();
     relay(
@@ -165,7 +165,7 @@ fn start_host(
         ]
         .map(std::ffi::OsString::from)
         .to_vec(),
-        env: std::env::vars_os().collect(),
+        env: stig::vars(),
         cwd: None,
         stdin_null: true,
         pass_fds: vec![
@@ -185,7 +185,7 @@ fn start_host(
         stderr: draugr::Redirect::Inherit,
         ..draugr::Opts::default()
     };
-    let child = draugr::spawn_std(b, &spec, &opts).expect("ratatoskr browser-host");
+    let child = draugr::spawn_direct(b, &spec, &opts).expect("ratatoskr browser-host");
     drop(spec);
     let mut line = String::new();
     ready_r.read_to_string(&mut line).unwrap();
@@ -216,7 +216,7 @@ async fn tcp_front(sock: PathBuf) -> u16 {
 }
 
 /// `ratatoskr-mock http-serve 0 TEXT`: the process and its port.
-fn http_serve(b: &saman::Blocking, text: &str) -> (std::process::Child, u16) {
+fn http_serve(b: &saman::Blocking, text: &str) -> (draugr::StdChild, u16) {
     let mut c = Command::new(mock())
         .args(["http-serve", "0", text])
         .spawn(b, Io::Null, Io::Pipe, Io::Inherit)
@@ -362,7 +362,7 @@ fn elide(v: &mut Value) {
 }
 
 fn write_recording(b: &saman::Blocking, kind: &Kind, product: &str, rec: &Recording) {
-    let Some(dir) = std::env::var_os("DRGNX_TEST_RECORD_DIR") else {
+    let Some(dir) = stig::var_os("DRGNX_TEST_RECORD_DIR") else {
         return;
     };
     let pw: Value = serde_json::from_str(

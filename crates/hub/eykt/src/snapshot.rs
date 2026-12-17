@@ -1181,8 +1181,8 @@ mod tests {
     #[test]
     fn head_of_in_a_child_without_path() {
         saman::entry(|b| {
-            if let Some(wt) = std::env::var_os(CHILD) {
-                assert_eq!(std::env::var_os("PATH").unwrap_or_default(), "");
+            if let Some(wt) = stig::var_os(CHILD) {
+                assert_eq!(stig::var_os("PATH").unwrap_or_default(), "");
                 annall::out_line(&format!(
                     "head={}",
                     head_of(b, Path::new(&wt)).unwrap_or_default()

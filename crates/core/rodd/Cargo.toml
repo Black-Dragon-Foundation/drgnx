@@ -21,6 +21,7 @@ unicode-width.workspace = true
 unicode-segmentation.workspace = true
 
 [dev-dependencies]
+stig.workspace = true
 eitri.workspace = true
 stofn = { path = "../../hub/stofn", version = "0.1.0" }
 

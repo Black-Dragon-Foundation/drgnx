@@ -341,7 +341,7 @@ impl Ca {
 /// is never asked anything. [`Agent::end`] stops the agent and removes its socket.
 pub struct Agent {
     sock: PathBuf,
-    child: std::process::Child,
+    child: draugr::StdChild,
     /// The agent's stdout, kept open: it would die of SIGPIPE writing to a closed one.
     _out: std::process::ChildStdout,
 }
@@ -443,7 +443,7 @@ impl Drop for Agent {
 fn clean(prog: &str, sock: Option<&Path>) -> crate::proc::Command {
     let mut c = crate::proc::Command::new(prog);
     c.env_clear();
-    if let Some(path) = std::env::var_os("PATH") {
+    if let Some(path) = stig::var_os("PATH") {
         c.env("PATH", path);
     }
     if let Some(s) = sock {
@@ -679,14 +679,25 @@ mod tests {
     // [D] pure (a real ssh-agent; the user's agent is a listener that records any connection)
     #[test]
     fn the_users_agent_is_never_touched() {
+        // the user's agent is named by `SSH_AUTH_SOCK` in the environment of this process; a process never changes its
+        // own, so the test runs in a child of this binary that has it (the parent picks the socket's path)
+        const TEST: &str = "runners::cloud::ca::tests::the_users_agent_is_never_touched";
+        let Some(users) = stig::var_os("SSH_AUTH_SOCK").map(PathBuf::from) else {
+            let dir = tempfile::tempdir().unwrap();
+            let users = dir.path().join("users-agent.sock");
+            let run = raun::proc::rerun_test(TEST, false, &[("SSH_AUTH_SOCK", users.as_os_str())])
+                .unwrap();
+            assert!(
+                run.status.success(),
+                "the test failed in its child:\n{}",
+                run.output
+            );
+            return;
+        };
         saman::entry(|b| {
             let runtime = tempfile::tempdir().unwrap();
-            let users = runtime.path().join("users-agent.sock");
             let fake = eitri::socket::listen_unix(b, &users).unwrap();
             fake.set_nonblocking(true).unwrap();
-            // SAFETY: no other test of this crate reads SSH_AUTH_SOCK from the process environment (the sandbox reads its
-            // own copy of the environment); it is set for this test's children to inherit if anything let them.
-            unsafe { std::env::set_var("SSH_AUTH_SOCK", &users) };
             let agent = Agent::start(b, runtime.path()).unwrap();
             let key = UserKey::generate();
             agent.add(b, &key, Duration::from_secs(60)).unwrap();
@@ -700,7 +711,6 @@ mod tests {
                 "{listed:?}"
             );
             agent.end(b);
-            unsafe { std::env::remove_var("SSH_AUTH_SOCK") };
             // every command above has finished: a request to the user's agent would be waiting to be accepted
             match fake.accept() {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}

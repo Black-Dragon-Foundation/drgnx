@@ -63,7 +63,7 @@ proptest.workspace = true  # the index never excludes a file that matches (ngram
 name = "it"
 path = "tests/main.rs"
 
-# empties PATH for the whole process
+# starts a child of its own binary with an empty PATH
 [[test]]
 name = "door_no_git"
 

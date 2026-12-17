@@ -104,10 +104,10 @@ fn claude_conversation_exists(b: &saman::Blocking, sid: &str, params: &Value) ->
     let Some(cwd) = params["cwd"].as_str() else {
         return false;
     };
-    let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+    let dir = stig::var_os("CLAUDE_CONFIG_DIR")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os(stig::HOME_VAR).map(|h| PathBuf::from(h).join(".claude")));
+        .or_else(|| stig::var_os(stig::HOME_VAR).map(|h| PathBuf::from(h).join(".claude")));
     let Some(dir) = dir else { return false };
     let mut folder = String::new();
     for c in cwd.chars() {
@@ -1087,7 +1087,7 @@ impl Agent {
                 fields.insert("toolCallId".into(), json!(tid));
                 fields.insert("status".into(), json!("pending"));
                 self.update(sid, Value::Object(fields));
-                let out = match std::env::var_os("CLAUDE_CODE_SHELL_PREFIX") {
+                let out = match stig::var_os("CLAUDE_CODE_SHELL_PREFIX") {
                     Some(prefix) => Command::new(prefix)
                         .arg(rest)
                         .current_dir(&cwd)
@@ -1869,10 +1869,10 @@ fn sh(b: &saman::Blocking, cwd: &PathBuf, cmd: &str) -> String {
 /// gateway, as Claude Code reaches it: `$ANTHROPIC_BASE_URL/v1/messages` with `$ANTHROPIC_AUTH_TOKEN` as its bearer.
 fn llm_call(b: &saman::Blocking, url: &str, prompt: &str) -> u16 {
     let (url, auth) = if url == "env" {
-        let Ok(base) = std::env::var("ANTHROPIC_BASE_URL") else {
+        let Some(base) = stig::var("ANTHROPIC_BASE_URL") else {
             return 0;
         };
-        let token = std::env::var("ANTHROPIC_AUTH_TOKEN").unwrap_or_default();
+        let token = stig::var("ANTHROPIC_AUTH_TOKEN").unwrap_or_default();
         (
             format!("{}/v1/messages", base.trim_end_matches('/')),
             format!("Authorization: Bearer {token}\r\nanthropic-version: 2023-06-01\r\n"),

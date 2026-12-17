@@ -1301,7 +1301,7 @@ pub(super) mod tests {
     /// `ratatoskr-mock cloud` with no containers, and a client of it whose credentials come from a command that
     /// prints fake ones (built in pieces).
     pub(in crate::runners::cloud) struct Mock {
-        child: std::process::Child,
+        child: draugr::StdChild,
         base: String,
     }
 

@@ -415,7 +415,7 @@ fn a_held_writer_never_holds_a_spawn_and_its_beat_says_so() {
 /// killed.
 #[test]
 fn drill_hub() {
-    let Some(dir) = std::env::var_os("DRILL_DIR") else {
+    let Some(dir) = stig::var_os("DRILL_DIR") else {
         return;
     };
     let dir = Path::new(&dir);

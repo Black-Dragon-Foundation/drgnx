@@ -11,6 +11,7 @@
 //! it stops at a gate. The project's tier-1 and identity tests are pure (D): git runs to its exit, no clock.
 #![cfg(feature = "test-hooks")]
 
+use draugr::StdChild as Child;
 use ratatoskr::clock;
 use ratatoskr::proc::{Command, Io};
 use ratatoskr::search::DocEmbedder;
@@ -21,7 +22,7 @@ use ratatoskr::search::worker::{WorkerEmbedder, WorkerSpec};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ExitStatus};
+use std::process::{ChildStdin, ExitStatus};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -43,15 +44,12 @@ fn model_id() -> hrafn_embed::fingerprint::Identity {
 }
 
 fn model_dir() -> PathBuf {
-    PathBuf::from(
-        std::env::var("DRGNX_TEST_MODELS").expect("DRGNX_TEST_MODELS names the model volume"),
-    )
-    .join(MODEL)
+    PathBuf::from(stig::var("DRGNX_TEST_MODELS").expect("DRGNX_TEST_MODELS names the model volume"))
+        .join(MODEL)
 }
 
 fn adapter() -> String {
-    std::env::var("DRGNX_TEST_ADAPTER")
-        .expect("DRGNX_TEST_ADAPTER names the GPU adapter of this run")
+    stig::var("DRGNX_TEST_ADAPTER").expect("DRGNX_TEST_ADAPTER names the GPU adapter of this run")
 }
 
 fn cosine(a: &[f32], b: &[f32]) -> f32 {

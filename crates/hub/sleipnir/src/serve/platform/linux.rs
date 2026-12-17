@@ -166,7 +166,7 @@ impl LinuxPlatform {
                 bin.display()
             ))
         })?;
-        let env: Vec<_> = std::env::vars_os().collect();
+        let env: Vec<_> = stig::vars();
         ferja::image::ensure_image(
             b,
             Path::new("podman"),

@@ -18,6 +18,9 @@ pub const DEADLINE: Duration = Duration::from_secs(30 * 60);
 /// What a child printed and how it ended: draugr's, the one `Output`.
 pub use draugr::Output;
 
+/// A started child ([`Command::spawn`]): draugr's `StdChild`, which a caller that has no `draugr` of its own names here.
+pub use draugr::StdChild as Child;
+
 /// Where one of a started child's streams goes ([`Command::spawn`]); `std`'s `Stdio` cannot be looked into.
 #[derive(Debug, Clone)]
 pub enum Io {
@@ -175,7 +178,7 @@ impl Command {
         let mut vars: BTreeMap<OsString, OsString> = if self.clear {
             BTreeMap::new()
         } else {
-            std::env::vars_os().collect()
+            stig::vars().into_iter().collect()
         };
         for (k, v) in &self.env {
             match v {
@@ -223,7 +226,7 @@ impl Command {
     }
 
     /// Start the child and give it back (a `std` child: its pipes are the std ones), in a process group of its own, for
-    /// a child the caller waits on, feeds or ends itself (`draugr::spawn_std`). STDIN, STDOUT and STDERR say where its
+    /// a child the caller waits on, feeds or ends itself (`draugr::spawn_direct`: no fork of the hub). STDIN, STDOUT and STDERR say where its
     /// streams go. Nothing ends the child but the caller.
     pub fn spawn(
         &mut self,
@@ -231,7 +234,7 @@ impl Command {
         stdin: Io,
         stdout: Io,
         stderr: Io,
-    ) -> io::Result<std::process::Child> {
+    ) -> io::Result<draugr::StdChild> {
         let mut spec = draugr::Spec {
             program: self.program.clone().into(),
             args: self.args.clone(),
@@ -250,7 +253,7 @@ impl Command {
             spec.stdin_null = false;
             opts.stdin = Some(fd);
         }
-        draugr::spawn_std(b, &spec, &opts)
+        draugr::spawn_direct(b, &spec, &opts)
     }
 
     /// Start the child with its stdin and stdout as async pipes (its stderr is ours): for a child that is a control
@@ -286,7 +289,7 @@ impl Command {
 /// the hub, which a virtual clock never ends. The end of the process is the event (`draugr::exit::ends`); WITHIN is the
 /// caller's own bound. `Some` with its status, or none when the bound passed first.
 pub fn wait_within(
-    child: &mut std::process::Child,
+    child: &mut draugr::StdChild,
     within: Duration,
 ) -> io::Result<Option<ExitStatus>> {
     let pid = i32::try_from(child.id()).map_err(io::Error::other)?;
@@ -301,7 +304,7 @@ pub struct Piped {
     pub stdin: Option<tokio::process::ChildStdin>,
     pub stdout: Option<tokio::process::ChildStdout>,
     /// None once [`Piped::kill`] reaped it.
-    child: Option<std::process::Child>,
+    child: Option<draugr::StdChild>,
 }
 
 impl Piped {
@@ -375,7 +378,7 @@ mod tests {
     #[test]
     fn status_helper_runs_a_child_with_status() {
         saman::entry(|b| {
-            if std::env::var_os(STATUS_HELPER).is_none() {
+            if stig::var_os(STATUS_HELPER).is_none() {
                 return;
             }
             let st = Command::new("sh")
@@ -427,7 +430,7 @@ mod tests {
                     .unwrap();
                 String::from_utf8(out.stdout).unwrap()
             };
-            let ours = std::env::var("PATH").unwrap();
+            let ours = stig::var("PATH").unwrap();
             assert_eq!(
                 sh(Command::new("sh").env("PROC_TEST", "yes")),
                 format!("{ours}|yes")
@@ -446,7 +449,7 @@ mod tests {
                     .unwrap();
                 String::from_utf8(out.stdout).unwrap()
             };
-            if let Ok(ours) = std::env::var(stig::HOME_VAR) {
+            if let Some(ours) = stig::var(stig::HOME_VAR) {
                 assert_eq!(home(&mut Command::new("/bin/sh")), ours);
             }
             assert_eq!(home(Command::new("/bin/sh").env_clear()), "unset");

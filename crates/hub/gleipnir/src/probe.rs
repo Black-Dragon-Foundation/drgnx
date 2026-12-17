@@ -459,7 +459,7 @@ fn socket(a: &[String]) -> Result<Res, Usage> {
 fn env_has(names: &[String]) -> Res {
     let present: Vec<&str> = names
         .iter()
-        .filter(|n| std::env::var_os(n).is_some())
+        .filter(|n| stig::var_os(n).is_some())
         .map(String::as_str)
         .collect();
     if present.is_empty() {
@@ -598,7 +598,7 @@ fn run(b: &saman::Blocking, cmd: &[String]) -> Full {
     let spec = draugr::Spec {
         program: cmd[0].clone().into(),
         args: cmd[1..].iter().map(std::ffi::OsString::from).collect(),
-        env: std::env::vars_os().collect(),
+        env: stig::vars(),
         cwd: None,
         stdin_null: true,
         pass_fds: vec![],
@@ -615,9 +615,9 @@ fn run(b: &saman::Blocking, cmd: &[String]) -> Full {
 
 /// A connection to `$HTTPS_PROXY`.
 fn to_proxy(b: &saman::Blocking) -> Result<TcpStream, (i32, Option<String>)> {
-    let proxy = std::env::var("HTTPS_PROXY")
-        .or_else(|_| std::env::var("https_proxy"))
-        .map_err(|_| (libc::ENOENT, Some("HTTPS_PROXY is not set".into())))?;
+    let proxy = stig::var("HTTPS_PROXY")
+        .or_else(|| stig::var("https_proxy"))
+        .ok_or_else(|| (libc::ENOENT, Some("HTTPS_PROXY is not set".into())))?;
     let hostport = proxy
         .split_once("://")
         .map_or(proxy.as_str(), |(_, rest)| rest)

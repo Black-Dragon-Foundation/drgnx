@@ -191,7 +191,7 @@ async fn run(
     };
     let launcher = Arc::new(Blocked::new(
         plan,
-        std::env::vars_os().collect(),
+        stig::vars(),
         dir.to_path_buf(),
         Some(block),
     ));
@@ -267,7 +267,7 @@ fn debugpy_stops_in_a_subprocess_with_every_listener_in_the_block() {
         "total = 0\nfor i in range(5):\n    total += i\nprint(total)\n",
     )
     .await;
-    let python = std::env::var("DRGNX_DEBUG_LIVE_PYTHON").unwrap_or_else(|_| "python3".into());
+    let python = stig::var("DRGNX_DEBUG_LIVE_PYTHON").unwrap_or_else(|| "python3".into());
     let config = json!({"type": "debugpy", "request": "launch", "name": "py",
                         "program": dir.join("parent.py"), "cwd": dir, "justMyCode": true});
     let (line, held, ports, _) = run(
@@ -309,8 +309,8 @@ fn js_debug_stops_in_a_child_forked_at_once_with_every_listener_in_the_block() {
         "let total = 0;\nfor (let i = 0; i < 5; i++) total += i;\nconsole.log(total);\n",
     )
     .await;
-    let js = std::env::var("DRGNX_DEBUG_LIVE_JS_DEBUG")
-        .unwrap_or_else(|_| "/opt/js-debug/src/dapDebugServer.js".into());
+    let js = stig::var("DRGNX_DEBUG_LIVE_JS_DEBUG")
+        .unwrap_or_else(|| "/opt/js-debug/src/dapDebugServer.js".into());
     let config = json!({"type": "pwa-node", "request": "launch", "name": "js",
                         "program": dir.join("parent.js"), "cwd": dir});
     let (line, held, ports, tmp) = run(
@@ -370,8 +370,8 @@ fn a_child_past_the_blocks_ports_runs_without_the_debugger_and_says_so() {
         "require('fs').writeFileSync(require('path').join(__dirname, 'second.out'), String(require('inspector').url()));\n",
     )
     .await;
-    let js = std::env::var("DRGNX_DEBUG_LIVE_JS_DEBUG")
-        .unwrap_or_else(|_| "/opt/js-debug/src/dapDebugServer.js".into());
+    let js = stig::var("DRGNX_DEBUG_LIVE_JS_DEBUG")
+        .unwrap_or_else(|| "/opt/js-debug/src/dapDebugServer.js".into());
     let config = json!({"type": "pwa-node", "request": "launch", "name": "js",
                         "program": dir.join("parent.js"), "cwd": dir});
     let out = dir.join("second.out");

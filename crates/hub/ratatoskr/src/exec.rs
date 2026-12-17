@@ -220,10 +220,7 @@ fn open<'a>(b: &saman::Blocking, f: &'a Front) -> Result<&'a Runner, Error> {
         }));
         // test-hooks: admission by this many slots (the fixed-slot path a macOS hub takes; 0: nothing is admitted)
         #[cfg(feature = "test-hooks")]
-        if let Some(n) = std::env::var("DRGNX_TEST_JOB_SLOTS")
-            .ok()
-            .and_then(|n| n.parse().ok())
-        {
+        if let Some(n) = stig::var("DRGNX_TEST_JOB_SLOTS").and_then(|n| n.parse().ok()) {
             hooks.admission = crate::runners::local::Admission::Fixed(n);
         }
         r.open(b, dirs.hub.join("exec"), hooks);
@@ -539,7 +536,7 @@ async fn start_as(
     #[cfg(feature = "test-hooks")]
     if c.sid.is_some() && gate.is_none() {
         static HELD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *HELD.get_or_init(|| std::env::var_os("RATATOSKR_TEST_EXEC_START_HELD").is_some()) {
+        if *HELD.get_or_init(|| stig::var_os("RATATOSKR_TEST_EXEC_START_HELD").is_some()) {
             f.core.exec.held_start().await;
         }
     }

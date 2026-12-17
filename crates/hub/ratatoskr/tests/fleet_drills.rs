@@ -102,7 +102,61 @@ const SERVE_PIDS: &str = "for c in /proc/[0-9]*/cmdline; do
 done";
 
 fn ssh_config() -> String {
-    format!("{}/.ssh/config", std::env::var(stig::HOME_VAR).unwrap())
+    format!("{}/.ssh/config", stig::var(stig::HOME_VAR).unwrap())
+}
+
+/// Set only in the child of a row: the fleet's own HOME (the row's is its own folder).
+const FLEET_HOME: &str = "DRGNX_TEST_DRILL_FLEET_HOME";
+
+/// Runs the row in a child of this binary whose HOME is a folder of its own: a process never changes its own
+/// environment. True in the child (the row goes on); in the parent it starts the child with the whole environment of
+/// the harness but HOME, waits for it, fails with the child's output when it failed, and is false (the row is done).
+/// `row_in_own_home!()` is its call with the row's name, from its function.
+fn run_in_own_home(test: &str) -> bool {
+    if stig::var_os(FLEET_HOME).is_some() {
+        return true;
+    }
+    let fleet_home = stig::var_os(stig::HOME_VAR).unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let ssh = home.path().join(".ssh");
+    saman::entry(|b| {
+        assert!(
+            eitri::fs::present(b, Path::new("/run/.containerenv"))
+                && fleet_home.to_string_lossy().contains("/fleet/"),
+            "the drills run only in a fleet's harness container (fleet.sh test)"
+        );
+        eitri::fs::create_dir_all(b, &ssh)
+    })
+    .unwrap()
+    .unwrap();
+    let run = raun::proc::rerun_test_inheriting(
+        test,
+        true,
+        &[
+            (stig::HOME_VAR, home.path().as_os_str()),
+            (FLEET_HOME, fleet_home.as_os_str()),
+        ],
+    )
+    .unwrap();
+    assert!(
+        run.status.success(),
+        "{test} failed in its child:\n{}",
+        run.output
+    );
+    false
+}
+
+/// The name of the test function that holds the call, as the harness lists it (the crate's own name left off).
+macro_rules! row_in_own_home {
+    () => {{
+        fn here() {}
+        let full = std::any::type_name_of_val(&here);
+        let name = full
+            .strip_suffix("::here")
+            .and_then(|n| n.split_once("::"))
+            .map_or(full, |(_, rest)| rest);
+        run_in_own_home(name)
+    }};
 }
 
 fn ssh(b: &saman::Blocking, runner: &str, script: &str) -> ratatoskr::proc::Output {
@@ -148,53 +202,30 @@ fn throwaway() -> String {
     format!("drk-{:016x}{:016x}", word(), word())
 }
 
-/// The row's own home (HOME, which the generated config's `Include ~/.ssh/config` and the rows' own ssh read): the
-/// fleet's ssh config with the row's own known hosts first, so a row may change them. The fleet's HOME is back when it
-/// is dropped.
-struct UserConfig {
-    fleet_home: String,
-}
-
-impl UserConfig {
-    /// A home under DIR whose known hosts are KNOWN_HOSTS, a copy of the fleet's.
-    fn new(b: &saman::Blocking, dir: &Path, known_hosts: &Path) -> UserConfig {
-        let fleet_home = std::env::var(stig::HOME_VAR).unwrap();
-        let home = PathBuf::from(&fleet_home);
-        assert!(
-            eitri::fs::present(b, Path::new("/run/.containerenv"))
-                && fleet_home.contains("/fleet/"),
-            "the drills run only in a fleet's harness container (fleet.sh test)"
-        );
-        let base = eitri::fs::read_to_string(b, home.join(".ssh/config")).unwrap();
-        eitri::fs::copy(b, home.join(".ssh/known_hosts"), known_hosts).unwrap();
-        let ssh = dir.join("home/.ssh");
-        eitri::fs::create_dir_all(b, &ssh).unwrap();
-        let mut text = String::new();
-        for h in ["r1", "r2"] {
-            text.push_str(&format!(
-                "Host {h}\n  UserKnownHostsFile {}\n",
-                known_hosts.display()
-            ));
-        }
-        eitri::fs::write(b, ssh.join("config"), format!("{text}{base}")).unwrap();
-        // SAFETY: the rows run one at a time (--test-threads=1) and set HOME before any task or child reads it
-        unsafe { std::env::set_var(stig::HOME_VAR, dir.join("home")) };
-        UserConfig { fleet_home }
+/// The row's own ssh config in its own home (HOME of the row's process, [`run_in_own_home`]; the generated config's
+/// `Include ~/.ssh/config` and the rows' own ssh read it): the fleet's ssh config with the row's own known hosts first
+/// (KNOWN_HOSTS, a copy of the fleet's), so a row may change them.
+fn write_own_ssh_config(b: &saman::Blocking, known_hosts: &Path) {
+    let fleet_home = PathBuf::from(stig::var_os(FLEET_HOME).expect("the row runs in its own home"));
+    let base = eitri::fs::read_to_string(b, fleet_home.join(".ssh/config")).unwrap();
+    eitri::fs::copy(b, fleet_home.join(".ssh/known_hosts"), known_hosts).unwrap();
+    let ssh = PathBuf::from(stig::var_os(stig::HOME_VAR).unwrap()).join(".ssh");
+    eitri::fs::create_dir_all(b, &ssh).unwrap();
+    let mut text = String::new();
+    for h in ["r1", "r2"] {
+        text.push_str(&format!(
+            "Host {h}\n  UserKnownHostsFile {}\n",
+            known_hosts.display()
+        ));
     }
-}
-
-impl Drop for UserConfig {
-    fn drop(&mut self) {
-        // SAFETY: as in `new`: the row's tasks and children are done with HOME by its end
-        unsafe { std::env::set_var(stig::HOME_VAR, &self.fleet_home) };
-    }
+    eitri::fs::write(b, ssh.join("config"), format!("{text}{base}")).unwrap();
 }
 
 /// A fresh runner root at ~/NAME on RUNNER: the shared `sleipnir`, `drgnx-key` and relay sidecar as bundle `test`,
 /// and the quiet machine.
 fn root(b2: &saman::Blocking, runner: &str, name: &str) -> String {
     let share =
-        std::env::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
+        stig::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
     for b in ["sleipnir", "drgnx-key", PX] {
         assert!(
             eitri::fs::present(b2, PathBuf::from(&share).join(b)),
@@ -260,14 +291,13 @@ struct Drill {
     sends_trees: bool,
     /// The opt-in container features the runner's `serve` is told it may give (`--feature PROJECT:FEATURE`).
     features: Vec<String>,
-    _user: UserConfig,
 }
 
 impl Drill {
     /// A hub named NAME (its prefix and id) on RUNNER, whose `serve` runs with PROFILE.
     fn new(b: &saman::Blocking, name: &str, runner: &str, profile: &'static str) -> Drill {
         let dir = tempfile::tempdir().unwrap();
-        let user = UserConfig::new(b, dir.path(), &dir.path().join("known_hosts"));
+        write_own_ssh_config(b, &dir.path().join("known_hosts"));
         let root = root(b, runner, &format!("dr-{name}"));
         let img = image(b, runner);
         for d in ["exec", "run", "hub"] {
@@ -299,7 +329,6 @@ impl Drill {
             a_set: false,
             sends_trees: false,
             features: vec![],
-            _user: user,
         }
     }
 
@@ -843,6 +872,9 @@ mod drill {
     #[test]
     #[ignore = "fleet"]
     fn o_stop_on_the_master() {
+        if !row_in_own_home!() {
+            return;
+        }
         saman::entry(|b| {
             saman::Executor::new(2).unwrap().block_on(async move {
                 let mut d = Drill::new(b, "ostop", "r1", "dedicated");
@@ -910,6 +942,9 @@ mod drill {
     #[test]
     #[ignore = "fleet"]
     fn network_cut_3_minutes_with_a_keyed_job() {
+        if !row_in_own_home!() {
+            return;
+        }
         saman::entry(|b| {
             saman::Executor::new(2).unwrap().block_on(async move {
                 let mut d = Drill::new(b, "cut", "r1", "dedicated");
@@ -993,6 +1028,9 @@ mod drill {
     #[test]
     #[ignore = "fleet"]
     fn serve_sigstopped_5_minutes() {
+        if !row_in_own_home!() {
+            return;
+        }
         saman::entry(|b| {
             saman::Executor::new(2).unwrap().block_on(async move {
                 let mut d = Drill::new(b, "suspend", "r1", "dedicated");
@@ -1118,6 +1156,9 @@ mod drill {
     #[test]
     #[ignore = "fleet"]
     fn dev_hub_restart() {
+        if !row_in_own_home!() {
+            return;
+        }
         saman::entry(|b| {
             saman::Executor::new(2).unwrap().block_on(async move {
                 restart(b, "restart", true).await;
@@ -1131,6 +1172,9 @@ mod drill {
     #[test]
     #[ignore = "fleet"]
     fn dev_hub_restart_without_the_editor() {
+        if !row_in_own_home!() {
+            return;
+        }
         saman::entry(|b| {
             saman::Executor::new(2).unwrap().block_on(async move {
                 restart(b, "restartne", false).await;
@@ -1145,6 +1189,9 @@ mod drill {
     #[test]
     #[ignore = "fleet"]
     fn max_sessions_3() {
+        if !row_in_own_home!() {
+            return;
+        }
         saman::entry(|b| {
             saman::Executor::new(2).unwrap().block_on(async move {
                 let mut d = Drill::new(b, "maxs", "r1", "dedicated");
@@ -1182,6 +1229,9 @@ mod drill {
     #[test]
     #[ignore = "fleet"]
     fn disk_full_during_a_job() {
+        if !row_in_own_home!() {
+            return;
+        }
         saman::entry(|b| {
             saman::Executor::new(2).unwrap().block_on(async move {
                 let mut d = Drill::new(b, "disk", "r1", "dedicated");
@@ -1219,6 +1269,9 @@ mod drill {
     #[test]
     #[ignore = "fleet"]
     fn fleet_guard_evicts_an_idle_build_dir_on_order() {
+        if !row_in_own_home!() {
+            return;
+        }
         saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
             let mut d = Drill::new(b, "guard", "r1", "dedicated");
             let item = |sid: &str| {
@@ -1320,6 +1373,9 @@ mod drill {
     #[test]
     #[ignore = "fleet"]
     fn ladder_freezes_a_job_within_its_reserve() {
+        if !row_in_own_home!() {
+            return;
+        }
         saman::entry(|b| {
             saman::Executor::new(2).unwrap().block_on(async move {
                 let mut d = Drill::new(b, "ladder", "r1", "workstation");
@@ -1390,6 +1446,9 @@ mod drill {
     #[test]
     #[ignore = "fleet"]
     fn ladder_beside_another_hub_acts_by_the_counting_rule() {
+        if !row_in_own_home!() {
+            return;
+        }
         saman::entry(|b| {
         let gone = OtherHubGoes { ended: false };
             saman::Executor::new(2).unwrap().block_on(async move {
@@ -1447,6 +1506,9 @@ mod drill {
     #[test]
     #[ignore = "fleet"]
     fn host_key_change_needs_login() {
+        if !row_in_own_home!() {
+            return;
+        }
         saman::entry(|b| {
             saman::Executor::new(2).unwrap().block_on(async move {
                 let mut d = Drill::new(b, "hostkey", "r1", "dedicated");
@@ -1534,7 +1596,7 @@ mod drill {
     /// `fleet-linger` and `fleet-nolinger` units read it (the rows run as `runner` and can't be root there); returns once
     /// runner 1 says so, with the file gone again.
     async fn set_linger(b: &saman::Blocking, word: &str) {
-        let share = PathBuf::from(std::env::var("DRGNX_FLEET_SHARE").unwrap());
+        let share = PathBuf::from(stig::var("DRGNX_FLEET_SHARE").unwrap());
         for w in ["enable", "disable"] {
             annall::done(
                 eitri::fs::remove_file_async(share.join(format!("{w}-linger"))).await,
@@ -1570,7 +1632,7 @@ mod drill {
         }
 
         fn put_back(b: &saman::Blocking) {
-            let share = PathBuf::from(std::env::var("DRGNX_FLEET_SHARE").unwrap());
+            let share = PathBuf::from(stig::var("DRGNX_FLEET_SHARE").unwrap());
             annall::done(
                 eitri::fs::remove_file(b, share.join("disable-linger")),
                 "std::fs::remove_file",
@@ -1600,6 +1662,9 @@ mod drill {
     #[test]
     #[ignore = "fleet"]
     fn linger_removed_between_two_hellos() {
+        if !row_in_own_home!() {
+            return;
+        }
         saman::entry(|b| {
             let back = LingerBack { ended: false };
             saman::Executor::new(2).unwrap().block_on(async move {
@@ -1728,6 +1793,9 @@ mod drill {
     #[test]
     #[ignore = "timing: fleet throughput"]
     fn a_set_spreads_over_two_runners_within_its_bound() {
+        if !row_in_own_home!() {
+            return;
+        }
         saman::entry(|b| {
             saman::Executor::new(2).unwrap().block_on(async move {
                 const SET: usize = (WAIT / 2 / forseti::admit::START_GAP_S) as usize + 1;
@@ -1752,6 +1820,9 @@ mod drill {
     #[test]
     #[ignore = "fleet"]
     fn the_repin_deadlock_cannot_happen() {
+        if !row_in_own_home!() {
+            return;
+        }
         saman::entry(|b| {
             saman::Executor::new(2).unwrap().block_on(async move {
                 let mut d = Drill::new(b, "needs", "r1", "dedicated");
@@ -1843,6 +1914,9 @@ mod net {
     #[test]
     #[ignore = "fleet"]
     fn a_networked_runner_job_reaches_only_its_list() {
+        if !row_in_own_home!() {
+            return;
+        }
         saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
         let mut d = Drill::new(b, "netl", "r1", "dedicated");
         d.link().await;
@@ -1869,6 +1943,9 @@ mod net {
     #[test]
     #[ignore = "fleet"]
     fn the_runner_job_leaves_no_sidecar() {
+        if !row_in_own_home!() {
+            return;
+        }
         saman::entry(|b| {
             saman::Executor::new(2).unwrap().block_on(async move {
                 let mut d = Drill::new(b, "nets", "r1", "dedicated");
@@ -1897,6 +1974,9 @@ mod net {
     #[test]
     #[ignore = "fleet"]
     fn reserved_host_is_refused_on_a_runner() {
+        if !row_in_own_home!() {
+            return;
+        }
         saman::entry(|b| {
             saman::Executor::new(2).unwrap().block_on(async move {
                 let mut d = Drill::new(b, "netr", "r1", "dedicated");
@@ -2050,6 +2130,9 @@ mod artifact_rows {
     #[test]
     #[ignore = "fleet"]
     fn a_command_artifact_mounts_read_only_at_its_placeholder() {
+        if !row_in_own_home!() {
+            return;
+        }
         saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
             let mut d = Drill::new(b, "artc", "r1", "dedicated");
             d.link().await;
@@ -2096,6 +2179,9 @@ mod artifact_rows {
     #[test]
     #[ignore = "fleet"]
     fn an_authors_planted_ccache_entry_never_reaches_a_gate() {
+        if !row_in_own_home!() {
+            return;
+        }
         saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
             let mut d = Drill::new(b, "artk", "r1", "dedicated");
             d.link().await;
@@ -2127,6 +2213,9 @@ mod artifact_rows {
     #[test]
     #[ignore = "fleet"]
     fn an_image_artifact_is_built_once_and_used_by_id() {
+        if !row_in_own_home!() {
+            return;
+        }
         saman::entry(|b| {
         // frozen outside the runtime: the freeze runs its own
         let base = "registry.fedoraproject.org/fedora:45";
@@ -2176,6 +2265,9 @@ mod artifact_rows {
     #[test]
     #[ignore = "fleet"]
     fn a_tree_whose_image_inputs_changed_never_runs_on_the_registrys_older_image() {
+        if !row_in_own_home!() {
+            return;
+        }
         saman::entry(|b| {
         // both trees frozen outside the runtime: the freeze runs its own
         let base = "registry.fedoraproject.org/fedora:45";
@@ -2237,6 +2329,9 @@ mod artifact_rows {
     #[test]
     #[ignore = "fleet"]
     fn an_image_digest_waits_not_allowed_until_the_user_allows_it() {
+        if !row_in_own_home!() {
+            return;
+        }
         saman::entry(|b| {
             saman::Executor::new(2).unwrap().block_on(async move {
                 let mut d = Drill::new(b, "arta", "r1", "dedicated");
@@ -2280,6 +2375,9 @@ mod artifact_rows {
     #[test]
     #[ignore = "fleet"]
     fn ptrace_adds_only_the_ptrace_capability_on_a_runner() {
+        if !row_in_own_home!() {
+            return;
+        }
         saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
             let mut d = Drill::new(b, "artp", "r1", "dedicated");
             d.features = vec!["p:ptrace".into()];

@@ -43,7 +43,7 @@ fn spawn_env_is_explicit() {
             .filter_map(|l| l.split_once('=').map(|(k, _)| k))
             .collect();
         let mut want = BTreeSet::from(["DRGNX_ONLY"]);
-        if std::env::var_os("PATH").is_some() {
+        if stig::var_os("PATH").is_some() {
             want.insert("PATH");
         }
         assert_eq!(names, want, "{out}");

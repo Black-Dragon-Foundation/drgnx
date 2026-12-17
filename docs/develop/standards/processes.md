@@ -28,24 +28,13 @@ let status = child.wait_deadline(Duration::from_secs(30)).await?;
   start can inherit one. A niceness is the start thread's: on Linux it is a per-thread value that a child inherits from
   the creating thread, so one spawner thread is kept for each value in use, and the child never runs at the hub's
   niceness. The child's exit is awaited on its pidfd (`AsyncFd`); a failed `exec` is the start's error.
-  The exceptions fork: `Opts::deny_syscall` (a seccomp filter in the child; only a test harness uses it), `spawn_std`
-  (it returns a `std::process::Child`, which cannot be made from a pid; a new blocking caller uses `spawn_direct`) and
-  systems other than Linux. The callers of `spawn_std` that are not tests, and the process each runs in:
-  - `stofn::proc::Command::spawn` and `spawn_piped`, so every `stofn::git` call and every other `Command` spawn with
-    pipes. In the hub (`ratatoskr`): `git_actions/blob.rs` (a changed file's text and paths, for the stream and merged
-    views: a hot path while a view is open). In the runner `serve`:
-    `sleipnir` sync (`sync/slot.rs`, `sync/bundle.rs`: once for each job's tree). In a CLI: `kvedja` `update/host.rs`
-    and `skyggna` `record/share.rs`. The conformance harness and its mocks also use it (test harness).
-  - `kvedja::supervise::detach` (the hub started detached, with no launchd domain) and `recording_cli/hub.rs` (a
-    recorded hub): the CLI process (`ratatoskr ensure`, `ratatoskr record`), once for each start of a hub. No hub path.
-  - `sleipnir::linux::jobexec` (the job helper and the job's command, two starts for each attempt) and
-    `sleipnir::darwin` (`attempt`, `jobexec`, `brew`): the `sleipnir job-exec` process, which is the process a job's
-    unit runs, and the macOS runner `serve`; once for each attempt, never the hub.
-  - `gleipnir-escape` `run.rs` (`drive`): the `ratatoskr sandbox` test harness (a test harness).
-  - `skra` `tests/log.rs`, `sleipnir` `jobwait.rs` and `tests/support`, `kvedja` `supervise.rs` tests, the ratatoskr
-    `browser_real` and `sandbox_inner` tests: tests.
-  The hub path that matters is the git of `ratatoskr` (`git_actions/blob.rs`): the move of `stofn::proc::Command` to
-  `spawn_direct` is the open item of "a start never forks the hub".
+  **No path forks on Linux, in the hub or outside it.** Every caller starts a child with `spawn`, `spawn_with`,
+  `spawn_pinned` (an async caller) or `spawn_direct` (a caller that blocks; it gives a `draugr::StdChild` with the std
+  pipes and `id`, `wait`, `try_wait`, `kill` and `wait_with_output`). `stofn::proc::Command::spawn` and `spawn_piped` are
+  `spawn_direct`, so the git of the hub's views (`git_actions/blob.rs`), the runner `serve`'s sync, the job-exec
+  process, the CLIs and the test harnesses all start without a fork. The only starts that fork are `Opts::deny_syscall`
+  (a seccomp filter in the child; only a test harness uses it) and systems other than Linux (macOS and the like, which
+  have no `posix_spawn` start of ours yet; musl is not tried).
 - Every wait of a start has a deadline (`START_DEADLINE`, 90 s): the start thread's queue and the start, the spawner
   thread's queue, the registration of the group. A missed deadline is an error that names the program.
 - `spawn` and `spawn_with` start the child on a thread of saman's `PROC` blocking class, never on the runtime's worker:

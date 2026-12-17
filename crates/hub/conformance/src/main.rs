@@ -159,8 +159,7 @@ fn no_browser(b: &saman::Blocking, bin: &std::path::Path) -> Option<String> {
 /// Why `ratatoskr-mock cdp-drive` cannot run Playwright MCP here: no `node` on the PATH, or no Playwright MCP in
 /// `/opt/pw-mcp` (the browser test image's).  `None`: it can.
 fn no_playwright(b: &saman::Blocking) -> Option<String> {
-    let node = std::env::var_os("PATH")
-        .is_some_and(|p| std::env::split_paths(&p).any(|d| eitri::fs::is_file(b, d.join("node"))));
+    let node = stig::Env::process().find_program(b, "node").is_some();
     let cli = std::path::Path::new("/opt/pw-mcp/node_modules/@playwright/mcp/cli.js");
     match (node, eitri::fs::is_file(b, cli)) {
         (false, _) => Some("needs node on the PATH (the browser test image)".into()),
@@ -301,7 +300,7 @@ fn run(b: &saman::Blocking) -> ExitCode {
             .filter(|s| selected_by(&args.only, &s.name))
             .any(|s| s.requires.iter().any(|t| t == tag))
     };
-    let on = |name: &str| std::env::var(name).as_deref() == Ok("1");
+    let on = |name: &str| stig::var(name).as_deref() == Some("1");
     let host = Host {
         sudo: scenarios
             .iter()
@@ -333,7 +332,7 @@ fn run(b: &saman::Blocking) -> ExitCode {
         hub_bin: args.hub_bin.clone(),
         scenarios: eitri::fs::canonicalize(b, &args.scenarios)
             .unwrap_or_else(|_| args.scenarios.clone()),
-        evidence: std::env::var_os("DRGNX_CONFORMANCE_EVIDENCE").map_or_else(
+        evidence: stig::var_os("DRGNX_CONFORMANCE_EVIDENCE").map_or_else(
             || PathBuf::from("target/conformance-evidence"),
             PathBuf::from,
         ),

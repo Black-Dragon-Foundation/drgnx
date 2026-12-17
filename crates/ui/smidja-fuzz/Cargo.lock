@@ -315,6 +315,7 @@ dependencies = [
  "eitri",
  "libc",
  "saman",
+ "stig",
  "stund",
 ]
 

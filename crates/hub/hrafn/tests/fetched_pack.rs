@@ -47,8 +47,8 @@ impl Launch for Refuses {
 
 fn lock_paths() -> (PathBuf, PathBuf) {
     (
-        PathBuf::from(std::env::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK")),
-        PathBuf::from(std::env::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS")),
+        PathBuf::from(stig::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK")),
+        PathBuf::from(stig::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS")),
     )
 }
 

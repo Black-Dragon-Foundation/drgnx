@@ -21,7 +21,7 @@ impl Hub {
         let (hub, ctl) = UnixStream::pair().unwrap();
         let env = vec![(
             "PATH".to_owned(),
-            std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into()),
+            stig::var("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()),
         )];
         let pty = Pty::spawn(
             b2,

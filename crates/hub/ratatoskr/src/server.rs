@@ -72,14 +72,13 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     }
     // the stall watchdog (`DRGNX_RATATOSKR_STALL_MS` sets its budget; on by default, off on the virtual clock): tasks are
     // named from here on, and its thread starts once the log does
-    let stall =
-        crate::stall::threshold(std::env::var("DRGNX_RATATOSKR_STALL_MS").ok().as_deref(), {
-            #[cfg(feature = "test-hooks")]
-            let v = crate::clock::is_virtual();
-            #[cfg(not(feature = "test-hooks"))]
-            let v = false;
-            v
-        });
+    let stall = crate::stall::threshold(stig::var("DRGNX_RATATOSKR_STALL_MS").as_deref(), {
+        #[cfg(feature = "test-hooks")]
+        let v = crate::clock::is_virtual();
+        #[cfg(not(feature = "test-hooks"))]
+        let v = false;
+        v
+    });
     if stall.is_some() {
         crate::stall::enable();
     }
@@ -175,7 +174,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     }
     let lock_path = paths::lock_path(&socket);
     // a hub a restart re-executed waits up to a second for the lock its predecessor's exec let go of
-    let tries = if std::env::var_os(lock::RESTARTED).is_some() {
+    let tries = if stig::var_os(lock::RESTARTED).is_some() {
         20
     } else {
         0
@@ -657,7 +656,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     );
     // `RATATOSKR_SEED_SCENE=1` (test-hooks): one plan run for the look scenes, once, into a fresh store
     #[cfg(feature = "test-hooks")]
-    if std::env::var_os("RATATOSKR_SEED_SCENE").is_some_and(|v| v == "1") {
+    if stig::var_os("RATATOSKR_SEED_SCENE").is_some_and(|v| v == "1") {
         let f = front.clone();
         crate::clock::spawn_in(&tree, "orch:scene", async move {
             if let Err(e) = crate::orch::scene::seed(&f).await {

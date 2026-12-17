@@ -357,8 +357,8 @@ pub fn check_launch_on(sb: Sandboxed) -> skald::job::CheckLaunch {
 /// and the data's `grammars/`.
 fn grammar_paths(env: &runstav::paths::Env) -> (PathBuf, PathBuf) {
     match (
-        std::env::var_os("DRGNX_PACK_LOCK"),
-        std::env::var_os("DRGNX_PACK_GRAMMARS"),
+        stig::var_os("DRGNX_PACK_LOCK"),
+        stig::var_os("DRGNX_PACK_GRAMMARS"),
     ) {
         (Some(lock), Some(grammars)) => (PathBuf::from(lock), PathBuf::from(grammars)),
         _ => (
@@ -388,9 +388,8 @@ pub fn load_with(
 /// The set of the grammars `DRGNX_PACK_LOCK` and `DRGNX_PACK_GRAMMARS` name (a test run's libraries, built beforehand by
 /// `test/packs/hub-grammars.sh`), with no fetched pack. Panics when they are not set: for tests.
 pub fn test_set(b: &saman::Blocking) -> hrafn::chunk::ParserSet {
-    let lock = PathBuf::from(std::env::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK"));
-    let grammars =
-        PathBuf::from(std::env::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS"));
+    let lock = PathBuf::from(stig::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK"));
+    let grammars = PathBuf::from(stig::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS"));
     hrafn::chunk::ParserSet::of_grammars(
         skald::registry::Grammars::load_lock(b, &lock, &grammars).expect("the tests' grammars"),
     )
@@ -451,9 +450,9 @@ pub mod fixture {
     /// The set of the tests' lock and grammars (`DRGNX_PACK_LOCK`, `DRGNX_PACK_GRAMMARS`) with the pack `PACK` claiming
     /// `.EXT` added: its worker runs in this process. Each caller owns its set, so tests need no turns.
     pub fn install_csharp(b: &saman::Blocking, pack: &str, ext: &str) -> hrafn::chunk::ParserSet {
-        let lock = PathBuf::from(std::env::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK"));
+        let lock = PathBuf::from(stig::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK"));
         let grammars =
-            PathBuf::from(std::env::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS"));
+            PathBuf::from(stig::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS"));
         let loaded = skald::registry::Grammars::load_lock(b, &lock, &grammars).unwrap();
         let entry = skald::registry::from_lock(&eitri::fs::read(b, lock).unwrap(), &grammars)
             .unwrap()

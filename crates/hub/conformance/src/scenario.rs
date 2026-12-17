@@ -522,8 +522,7 @@ pub fn probe_sudo(b: &saman::Blocking, cmd: &str) -> bool {
 
 /// Is `podman` on the PATH?
 pub fn podman_available(b: &saman::Blocking) -> bool {
-    std::env::var_os("PATH")
-        .is_some_and(|p| std::env::split_paths(&p).any(|d| eitri::fs::is_file(b, d.join("podman"))))
+    stig::Env::process().find_program(b, "podman").is_some()
 }
 
 /// Why podman here is not rootless (`podman info`'s `host.security.rootless`), or `None` when it is.
@@ -543,7 +542,7 @@ pub fn no_rootless(b: &saman::Blocking) -> Option<String> {
 /// May another uid be used?  Root can; otherwise passwordless sudo (the command is $SUDO, default `sudo`).
 pub fn sudo_available(b: &saman::Blocking) -> bool {
     (unsafe { libc::geteuid() } == 0)
-        || probe_sudo(b, &std::env::var("SUDO").unwrap_or_else(|_| "sudo".into()))
+        || probe_sudo(b, &stig::var("SUDO").unwrap_or_else(|| "sudo".into()))
 }
 
 #[cfg(test)]

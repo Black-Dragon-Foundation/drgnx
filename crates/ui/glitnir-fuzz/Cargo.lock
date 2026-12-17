@@ -249,6 +249,7 @@ dependencies = [
  "mot",
  "png",
  "saman",
+ "stig",
  "stund",
  "villa",
 ]
@@ -454,6 +455,7 @@ dependencies = [
  "eitri",
  "kvardi",
  "saman",
+ "stig",
  "villa",
 ]
 

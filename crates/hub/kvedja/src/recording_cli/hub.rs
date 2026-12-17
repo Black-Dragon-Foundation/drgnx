@@ -185,7 +185,7 @@ pub(super) fn start(b: &saman::Blocking, env: &Env, cmd: &RecordingCommand) -> i
         stderr: draugr::Redirect::Null,
         ..draugr::Opts::default()
     };
-    let mut child = match draugr::spawn_std(b, &spec, &opts) {
+    let mut child = match draugr::spawn_direct(b, &spec, &opts) {
         Ok(c) => c,
         Err(e) => return fail("start", format!("the hub did not start: {e}")),
     };

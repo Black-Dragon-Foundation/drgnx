@@ -30,7 +30,7 @@ pub fn known_mode(id: &str) -> bool {
 /// The mode a session opens in, as `AgentMode.getInitialAgentMode` (`src/AgentMode.ts:144-151`) picks it:
 /// `INITIAL_AGENT_MODE` when set and known, else the default, silently.
 pub fn initial_mode() -> &'static str {
-    let asked = std::env::var("INITIAL_AGENT_MODE").unwrap_or_default();
+    let asked = stig::var("INITIAL_AGENT_MODE").unwrap_or_default();
     MODES
         .iter()
         .map(|(m, _)| *m)
@@ -50,7 +50,7 @@ pub fn modes() -> Value {
 /// Why Codex refuses to start a thread on `CODEX_CONFIG`, if it does: Codex 0.165 refuses `approval_policy =
 /// "untrusted"` in a config (`core/src/config/mod.rs:232-233`, `:3898-3903`).
 pub fn refused_config() -> Option<String> {
-    let c: Value = serde_json::from_str(&std::env::var("CODEX_CONFIG").ok()?).ok()?;
+    let c: Value = serde_json::from_str(&stig::var("CODEX_CONFIG")?).ok()?;
     (c["approval_policy"] == "untrusted").then(|| {
         "approval_policy = \"untrusted\" is no longer supported; remove this setting".to_string()
     })
@@ -71,9 +71,7 @@ pub fn refused_mcp(b: &saman::Blocking) -> Option<String> {
             "Error: {file}:{line}:1: invalid transport\n\nCaused by:\n    invalid transport\n    in `mcp_servers.{name}`"
         )
     };
-    if let Some(c) = std::env::var("CODEX_CONFIG")
-        .ok()
-        .and_then(|c| serde_json::from_str::<Value>(&c).ok())
+    if let Some(c) = stig::var("CODEX_CONFIG").and_then(|c| serde_json::from_str::<Value>(&c).ok())
         && let Some(defined) = c.get("mcp_servers").and_then(Value::as_object)
         && let Some(name) = defined
             .iter()
@@ -120,12 +118,10 @@ pub fn overrides(argv: &[String]) -> Vec<String> {
 /// `INITIAL_AGENT_MODE`, the argv overrides codex-acp 2.x ignores, the home it runs in (`CODEX_HOME`, null: `~/.codex`)
 /// and `NO_BROWSER`.
 pub fn config(argv: &[String]) -> Value {
-    let config = std::env::var("CODEX_CONFIG")
-        .ok()
-        .and_then(|c| serde_json::from_str::<Value>(&c).ok());
-    json!({"config": config, "mode": std::env::var("INITIAL_AGENT_MODE").ok(),
-        "argv_overrides": overrides(argv), "home": std::env::var("CODEX_HOME").ok(),
-        "no_browser": std::env::var("NO_BROWSER").ok()})
+    let config = stig::var("CODEX_CONFIG").and_then(|c| serde_json::from_str::<Value>(&c).ok());
+    json!({"config": config, "mode": stig::var("INITIAL_AGENT_MODE"),
+        "argv_overrides": overrides(argv), "home": stig::var("CODEX_HOME"),
+        "no_browser": stig::var("NO_BROWSER")})
 }
 
 /// Whether the client's `initialize` PARAMS say it can sign in through a gateway (`auth._meta.gateway: true` in its
@@ -144,7 +140,7 @@ pub fn gateway_asked(params: &Value) -> bool {
 pub fn auth_methods() -> Value {
     let mut methods = vec![json!({"id": "gateway", "name": "Custom gateway",
         "description": "Use a custom gateway to authenticate and access models"})];
-    if std::env::var_os("NO_BROWSER").is_none() {
+    if stig::var_os("NO_BROWSER").is_none() {
         methods.push(json!({"id": "chatgpt", "name": "Login with ChatGPT"}));
     }
     Value::Array(methods)
@@ -153,7 +149,7 @@ pub fn auth_methods() -> Value {
 /// Codex keeps the gateway's headers as its provider's `http_headers` and may write them in its log: the mock writes
 /// them to `$CODEX_HOME/log/gateway.json` (`{"headers": …}`), so a row can see where they land.
 pub fn keep_headers(b: &saman::Blocking, meta: &Value) {
-    let Some(home) = std::env::var_os("CODEX_HOME") else {
+    let Some(home) = stig::var_os("CODEX_HOME") else {
         return;
     };
     let log = std::path::PathBuf::from(home).join("log");

@@ -1,7 +1,7 @@
 //! `Opts::deny_syscall` (the child runs under an outer seccomp filter that refuses one call with EPERM) and
 //! `Opts::inherit_group`.
 
-use draugr::{Opts, Redirect, Spec, env, spawn_std};
+use draugr::{Opts, Redirect, Spec, env, spawn_direct};
 
 fn spec(program: &str) -> Spec {
     Spec {
@@ -28,12 +28,12 @@ fn quiet(deny: Option<libc::c_long>) -> Opts {
 #[test]
 fn a_denied_syscall_fails_in_the_child_and_only_there() {
     saman::entry(|b| {
-        let plain = spawn_std(b, &spec("uname"), &quiet(None))
+        let plain = spawn_direct(b, &spec("uname"), &quiet(None))
             .expect("spawn")
             .wait()
             .expect("wait");
         assert!(plain.success(), "uname without a filter: {plain:?}");
-        let denied = spawn_std(b, &spec("uname"), &quiet(Some(libc::SYS_uname)))
+        let denied = spawn_direct(b, &spec("uname"), &quiet(Some(libc::SYS_uname)))
             .expect("spawn")
             .wait()
             .expect("wait");
@@ -45,7 +45,7 @@ fn a_denied_syscall_fails_in_the_child_and_only_there() {
 #[test]
 fn a_syscall_number_out_of_range_is_refused_before_the_fork() {
     saman::entry(|b| {
-        let err = spawn_std(b, &spec("uname"), &quiet(Some(-1))).expect_err("a refusal");
+        let err = spawn_direct(b, &spec("uname"), &quiet(Some(-1))).expect_err("a refusal");
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{err}");
     })
     .unwrap();
@@ -56,7 +56,7 @@ fn a_syscall_number_out_of_range_is_refused_before_the_fork() {
 fn an_inherited_group_is_the_parents_and_the_default_is_a_group_of_its_own() {
     saman::entry(|b| {
         let group_of = |inherit: bool| {
-            let mut child = spawn_std(
+            let mut child = spawn_direct(
                 b,
                 &Spec {
                     args: vec!["5".into()],
@@ -88,7 +88,7 @@ fn an_inherited_group_is_the_parents_and_the_default_is_a_group_of_its_own() {
     .unwrap();
 }
 
-fn draugr_test_end(child: &mut std::process::Child) {
+fn draugr_test_end(child: &mut draugr::StdChild) {
     child.kill().expect("kill");
     child.wait().expect("wait");
 }

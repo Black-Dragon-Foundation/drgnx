@@ -7,6 +7,7 @@
 //! when the call returns, and what the mock saw is read from its log after that.
 #![cfg(feature = "test-hooks")]
 
+use draugr::StdChild as Child;
 use hrafn::Lag;
 use hrafn_embed::default_model;
 use hrafn_embed::fingerprint::Fingerprint;
@@ -23,7 +24,6 @@ use runstav::methods::gateway::{ProviderConfig, SpendParams};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::sync::Arc;
 use tempfile::TempDir;
 use urdr::graph::search::Embedder;
@@ -369,10 +369,8 @@ fn localhost_resolves_to_127() {
 }
 
 fn model_dir() -> PathBuf {
-    PathBuf::from(
-        std::env::var("DRGNX_TEST_MODELS").expect("DRGNX_TEST_MODELS names the model volume"),
-    )
-    .join(BUILTIN)
+    PathBuf::from(stig::var("DRGNX_TEST_MODELS").expect("DRGNX_TEST_MODELS names the model volume"))
+        .join(BUILTIN)
 }
 
 /// The built-in model's worker, on the CPU path.

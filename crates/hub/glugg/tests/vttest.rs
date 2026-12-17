@@ -34,7 +34,7 @@ struct Vt {
 }
 
 fn vttest_bin(b: &saman::Blocking) -> String {
-    let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
+    let path = stig::var("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
     path.split(':')
         .map(|d| format!("{d}/vttest"))
         .find(|p| eitri::fs::is_file(b, std::path::Path::new(p)))
@@ -236,7 +236,7 @@ fn golden(b: &saman::Blocking, name: &str, steps: &[(&str, &str)]) {
     let got = vt.golden();
     vt.close(b);
     let path = golden_path(b, name);
-    if std::env::var_os("UPDATE_VTTEST_GOLDENS").is_some() {
+    if stig::var_os("UPDATE_VTTEST_GOLDENS").is_some() {
         eitri::fs::create_dir_all(b, path.parent().unwrap()).unwrap();
         eitri::replace_file(b, &path, got.as_bytes()).unwrap();
         annall::cli_out(&format!("=== {name}\n{got}")).unwrap();

@@ -23,7 +23,7 @@ use std::sync::Arc;
 const FILL_BATCH: usize = 512;
 
 fn var(name: &str) -> String {
-    std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set (the module's doc)"))
+    stig::var(name).unwrap_or_else(|| panic!("{name} is not set (the module's doc)"))
 }
 
 fn out(line: &str) {
@@ -55,7 +55,7 @@ fn engine() -> Arc<LocalEngine> {
 }
 
 fn path_var(name: &str, default: PathBuf) -> PathBuf {
-    std::env::var_os(name).map_or(default, PathBuf::from)
+    stig::var_os(name).map_or(default, PathBuf::from)
 }
 
 #[test]

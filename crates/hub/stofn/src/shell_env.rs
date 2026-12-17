@@ -83,7 +83,7 @@ impl ShellEnv {
                 continue;
             }
             let value = if DIR_LISTS.contains(&name.as_str()) {
-                merge_dirs(&value, std::env::var(&name).ok().as_deref())
+                merge_dirs(&value, stig::var(&name).as_deref())
             } else {
                 value
             };
@@ -97,7 +97,8 @@ impl ShellEnv {
     /// it.  For `draugr::env::build_from`.
     pub fn vars_os(&self) -> Vec<(OsString, OsString)> {
         let overlay = self.overlay.read().expect("shell env");
-        let mut out: Vec<(OsString, OsString)> = std::env::vars_os()
+        let mut out: Vec<(OsString, OsString)> = stig::vars()
+            .into_iter()
             .filter(|(k, _)| !k.to_str().is_some_and(|k| overlay.contains_key(k)))
             .collect();
         out.extend(overlay.iter().map(|(k, v)| (k.into(), v.into())));
@@ -117,7 +118,7 @@ impl ShellEnv {
     pub fn var_os(&self, name: &str) -> Option<OsString> {
         match self.overlay.read().expect("shell env").get(name) {
             Some(v) => Some(v.into()),
-            None => std::env::var_os(name),
+            None => stig::var_os(name),
         }
     }
 
@@ -197,17 +198,17 @@ mod tests {
         env.set(vec![pair("PATH", "/opt/x/bin:/usr/bin")], &[]);
         assert_eq!(get(&env, "PATH").unwrap().to_str().unwrap(), path);
         // the process itself is untouched
-        assert!(std::env::var_os("DRGNX_SHELL_ENV_TEST_A").is_none());
+        assert!(stig::var_os("DRGNX_SHELL_ENV_TEST_A").is_none());
     }
 
     #[test]
     fn unset_names_keep_process_value() {
         let env = ShellEnv::default();
         env.set(vec![pair("DRGNX_SHELL_ENV_TEST_B", "b")], &[]);
-        for (k, v) in std::env::vars_os() {
+        for (k, v) in stig::vars() {
             assert_eq!(get(&env, k.to_str().unwrap()), Some(v));
         }
-        assert_eq!(env.var_os(stig::HOME_VAR), std::env::var_os(stig::HOME_VAR));
+        assert_eq!(env.var_os(stig::HOME_VAR), stig::var_os(stig::HOME_VAR));
         assert_eq!(env.var_os("DRGNX_SHELL_ENV_TEST_B").unwrap(), "b");
     }
 
@@ -241,7 +242,7 @@ mod tests {
         assert_eq!(env.set(vars, &[]), ["PATH", "DRGNX_SHELL_ENV_TEST_C"]);
         let paths = env.paths_env();
         for n in PATH_RULE_NAMES {
-            assert_eq!(paths.vars.get(n), std::env::var(n).ok().as_ref(), "{n}");
+            assert_eq!(paths.vars.get(n), stig::var(n).as_ref(), "{n}");
             assert_ne!(get(&env, n), Some(OsString::from("/elsewhere")), "{n}");
         }
         assert!(paths.vars.get("PATH").unwrap().starts_with("/opt/x/bin"));

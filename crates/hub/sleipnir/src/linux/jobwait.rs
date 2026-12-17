@@ -325,7 +325,7 @@ impl Wait {
 mod tests {
     use super::*;
 
-    fn command(b: &saman::Blocking, program: &str, args: &[&str]) -> std::process::Child {
+    fn command(b: &saman::Blocking, program: &str, args: &[&str]) -> draugr::StdChild {
         let job = draugr::Spec {
             program: program.into(),
             args: args.iter().map(Into::into).collect(),
@@ -335,7 +335,7 @@ mod tests {
             pass_fds: vec![],
             new_session: false,
         };
-        draugr::spawn_std(b, &job, &draugr::Opts::default()).expect("the command starts")
+        draugr::spawn_direct(b, &job, &draugr::Opts::default()).expect("the command starts")
     }
 
     /// [D] (the wait loop of job-exec, hub isolation) The command's end is the wait's word, far inside its bound: a

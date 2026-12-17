@@ -9,7 +9,7 @@ pub fn pins(values: &hattr::RuntimeValues) -> Vec<(String, IpAddr)> {
     #[cfg(any(test, feature = "test-hooks"))]
     let out = {
         let mut out = out;
-        if let Ok(v) = std::env::var("DRGNX_TEST_PROXY_PINS") {
+        if let Some(v) = stig::var("DRGNX_TEST_PROXY_PINS") {
             out.extend(
                 v.split(',')
                     .filter_map(|p| p.split_once('='))

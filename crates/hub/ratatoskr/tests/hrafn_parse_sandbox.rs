@@ -67,9 +67,8 @@ fn launcher(b: &saman::Blocking, fx: &Fx) -> Sandboxed {
 
 /// (library path, sha256) of the grammar NAME the pack job built, or of `fixture:NAME` beside the lock.
 fn lib_of(b: &saman::Blocking, name: &str) -> (PathBuf, String) {
-    let lock = PathBuf::from(std::env::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK"));
-    let grammars =
-        PathBuf::from(std::env::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS"));
+    let lock = PathBuf::from(stig::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK"));
+    let grammars = PathBuf::from(stig::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS"));
     let path = if let Some(fx) = name.strip_prefix("fixture:") {
         lock.parent()
             .unwrap()

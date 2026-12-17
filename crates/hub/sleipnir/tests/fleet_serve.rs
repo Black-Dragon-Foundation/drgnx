@@ -13,12 +13,13 @@
 //! that must stay running parks on a FIFO in its container until the test writes to it.
 #![cfg(target_os = "linux")]
 
+use draugr::StdChild as Child;
 use forseti::{Expect, JobSpec, JobTrust, Kind, Lane, Priority, Range, Weight};
 use sleipnir::proto::{AttemptInfo, AttemptState, Frame, FrameReader, FrameWriter, JobRef, Nonce};
 use std::collections::BTreeMap;
 use std::io::BufReader;
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin};
+use std::process::ChildStdin;
 
 mod support;
 use std::sync::mpsc::{self, Receiver};
@@ -30,7 +31,7 @@ const BUNDLE: &str = "test";
 const WAIT: u64 = 120;
 
 fn ssh_config() -> String {
-    format!("{}/.ssh/config", std::env::var(stig::HOME_VAR).unwrap())
+    format!("{}/.ssh/config", stig::var(stig::HOME_VAR).unwrap())
 }
 
 /// `ssh RUNNER ARGS…`.
@@ -68,7 +69,7 @@ const QUIET_MACHINE: &str = r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "i
 /// machine's figures; its path.
 fn root(b2: &saman::Blocking, runner: &str, name: &str, bundles: &[&str]) -> String {
     let share =
-        std::env::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
+        stig::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
     assert!(
         eitri::fs::present(b2, PathBuf::from(&share).join("sleipnir")),
         "fleet.sh test puts sleipnir in the share"
@@ -702,7 +703,7 @@ mod serve {
             let mut a = Link::open(b, r2, &root, BUNDLE, "hubln", "fsln");
             assert!(!a.hello().0, "linger reported on a runner without it");
             assert!(!a.hello().0, "linger reported on the second hello");
-            let share = std::env::var("DRGNX_FLEET_SHARE").unwrap();
+            let share = stig::var("DRGNX_FLEET_SHARE").unwrap();
             eitri::replace_file(
                 b,
                 std::path::Path::new(&PathBuf::from(share).join("enable-linger")),

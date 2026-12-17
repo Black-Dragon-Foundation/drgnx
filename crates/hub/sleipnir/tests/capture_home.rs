@@ -1,5 +1,5 @@
 //! The user's global excludes reach the overlay through the real lookup: `capture()` finds `~/.gitconfig` by `HOME`,
-//! although git itself runs with no global config. The test sets `HOME`, so it runs alone in its own binary.
+//! although git itself runs with no global config. The lookup runs in a child of the test's own binary that has `HOME`.
 
 #![cfg(feature = "sync")]
 
@@ -7,6 +7,9 @@ mod capture {
     use std::path::Path;
 
     use sleipnir::sync::capture::capture;
+
+    /// Set only in the child: the repository to capture.
+    const REPO: &str = "SLEIPNIR_TEST_CAPTURE_REPO";
 
     fn user_git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
         let mut spec = sleipnir::tool::spec(
@@ -34,6 +37,20 @@ mod capture {
     // [D] pure (a temp HOME and repo, real git)
     #[test]
     fn a_globally_ignored_file_never_enters_the_overlay() {
+        // the child: its environment is the user's (HOME), and the repository is the parent's
+        if let Some(repo) = stig::var_os(REPO) {
+            saman::entry(|b| {
+                let i = capture(b, Path::new(&repo), &[]).unwrap();
+                let paths: Vec<&[u8]> = i.manifest.iter().map(|e| e.path()).collect();
+                assert_eq!(
+                    paths,
+                    vec![&b"kept"[..]],
+                    "key.secret is ignored by the user's ~/.gitconfig"
+                );
+            })
+            .unwrap();
+            return;
+        }
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let t = t.path();
@@ -71,19 +88,18 @@ mod capture {
                 "[core]\n\texcludesFile = ~/global-ignore\n".as_bytes(),
             )
             .unwrap();
-            // SAFETY: this binary's only test, before any thread of ours runs
-            unsafe {
-                std::env::set_var(stig::HOME_VAR, &home);
-                std::env::remove_var("GIT_CONFIG_GLOBAL");
-                std::env::remove_var(stig::Xdg::Config.var());
-            }
-
-            let i = capture(b, &repo, &[]).unwrap();
-            let paths: Vec<&[u8]> = i.manifest.iter().map(|e| e.path()).collect();
-            assert_eq!(
-                paths,
-                vec![&b"kept"[..]],
-                "key.secret is ignored by the user's ~/.gitconfig"
+            // `capture()` reads HOME from the environment of its process, and a process never changes its own: it runs
+            // in a child of this binary whose environment has this HOME (and no `GIT_CONFIG_GLOBAL`, no XDG config dir)
+            let run = raun::proc::rerun_test(
+                "capture::a_globally_ignored_file_never_enters_the_overlay",
+                false,
+                &[(stig::HOME_VAR, home.as_os_str()), (REPO, repo.as_os_str())],
+            )
+            .unwrap();
+            assert!(
+                run.status.success(),
+                "the capture failed in its child:\n{}",
+                run.output
             );
         })
         .unwrap();

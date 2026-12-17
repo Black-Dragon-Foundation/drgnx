@@ -400,7 +400,7 @@ fn users_only(c: &Caller) -> Result<(), Error> {
 
 /// `$HOME` as a truename.
 async fn home_dir() -> Option<PathBuf> {
-    let home = std::env::var_os(stig::HOME_VAR).filter(|h| !h.is_empty())?;
+    let home = stig::var_os(stig::HOME_VAR).filter(|h| !h.is_empty())?;
     eitri::fs::canonicalize_async(home).await.ok()
 }
 

@@ -6,13 +6,13 @@
 //! is read from its log after that.
 #![cfg(feature = "test-hooks")]
 
+use draugr::StdChild as Child;
 use hrafn::Scope;
 use ratatoskr::proc::{Command, Io};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::Child;
 
 fn mock_bin(b: &saman::Blocking) -> PathBuf {
     let bin = skuld::workspace_bin("ratatoskr-mock", None, Some("RATATOSKR_MOCK"));

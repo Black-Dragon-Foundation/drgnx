@@ -234,15 +234,7 @@ mod toplevel {
     fn force_csd_env() {
         saman::entry(|b| {
             let rec = Recorder::start(b, "sway");
-            let mut shell = {
-                let _env = ENV.enter(b);
-                // SAFETY: every open in this binary holds ENV, and only open reads the variable.
-                unsafe { std::env::set_var("NIDHOGG_SHELL_FORCE_CSD", "1") };
-                let shell = rec.open_locked(b);
-                // SAFETY: as above.
-                unsafe { std::env::remove_var("NIDHOGG_SHELL_FORCE_CSD") };
-                shell
-            };
+            let mut shell = rec.open_forcing_csd(b, true);
             assert!(shell.caps().force_csd);
             let id = new_window(&mut shell);
             let logged = decoration_logged(b, &rec, &mut shell, id);

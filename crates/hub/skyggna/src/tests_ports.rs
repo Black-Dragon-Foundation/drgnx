@@ -165,7 +165,7 @@ const HOLDER: &str = "tests_ports::holder_of_a_block_for_another_test";
 #[ignore = "a helper process of a_block_another_process_holds_is_passed_over"]
 fn holder_of_a_block_for_another_test() {
     saman::entry(|b2| {
-        let Some(dir) = std::env::var_os("DRGNX_TEST_HOLD_DIR") else {
+        let Some(dir) = stig::var_os("DRGNX_TEST_HOLD_DIR") else {
             return;
         };
         let blocks = Blocks::with(46600..46616, 8, |_| true, Path::new(&dir));

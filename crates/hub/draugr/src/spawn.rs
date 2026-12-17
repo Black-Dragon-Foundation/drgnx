@@ -245,9 +245,9 @@ async fn spawn_launch(
     let (reply, answer) = oneshot::channel();
     let started = async {
         saman::blocking::PROC
-            .run("draugr-spawn", move |_| {
+            .run("draugr-spawn", move |b| {
                 let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    start_with(spec, &started_opts, after_move)
+                    start_with(b, spec, &started_opts, after_move)
                 }))
                 .unwrap_or_else(|panic| {
                     let why = panic
@@ -277,7 +277,7 @@ async fn spawn_launch(
 /// [`spawn`] for a caller that holds the [`saman::Blocking`] token and cannot await (the hub's start, which runs inside
 /// a runtime, in a setup message that the queue's owner runs at once): the child is registered on the caller's thread.
 pub fn spawn_now(b: &saman::Blocking, spec: Spec) -> io::Result<Child> {
-    let child = start(spec)?;
+    let child = start(b, spec)?;
     let opts = Opts::default();
     if !opts.inherit_group {
         crate::groups::register(b, child.pid, opts.owner);
@@ -319,38 +319,24 @@ async fn registered(
     }
 }
 
-/// [`spawn_with`] for a caller with no runtime and a `std::process::Child` (its pipes the std ones, nothing keeps its
-/// stderr), its group and descriptors as for [`spawn`]. **This start forks the calling process** (std's `Command` with
-/// a `pre_exec` closure: `std::process::Child` cannot be made from a pid, so the `posix_spawn` start of this crate
-/// cannot give one). Use it for a helper or a harness that is not a hub's path; a hub's own caller with no runtime uses
-/// [`spawn_direct`]. The start waits for the child to exec (and for the spawn lock), so the caller shows the
-/// [`saman::Blocking`] token.
-pub fn spawn_std(
-    _b: &saman::Blocking,
-    spec: &Spec,
-    opts: &Opts,
-) -> io::Result<std::process::Child> {
-    checks(spec, opts)?;
-    launch_by_fork(spec, opts, |_| {})
-}
-
 /// [`spawn_with`] for a caller with no runtime: the child is a [`StdChild`] (its pipes the std ones, nothing keeps
-/// its stderr), started like every other child of this crate, with no fork of this process. For a worker whose child
-/// is a shell on a pty. The start waits for the child to exec (and for the spawn lock), so the caller shows the
+/// its stderr), its group and descriptors as for [`spawn`], started like every other child of this crate, with no fork
+/// of this process (except for `Opts::deny_syscall`, a test harness's seccomp filter, and systems other than Linux).
+/// For a caller that blocks: a worker, a helper, a CLI. The start waits for the child to exec (and for the spawn lock), so the caller shows the
 /// [`saman::Blocking`] token. With a niceness it runs on the spawner thread of that niceness, and the wait for it ends
 /// at [`START_DEADLINE`].
 pub fn spawn_direct(b: &saman::Blocking, spec: &Spec, opts: &Opts) -> io::Result<StdChild> {
     let Some(nice) = opts.nice else {
-        return start_std(spec, opts);
+        return start_std(b, spec, opts);
     };
     let (tx, rx) = mpsc::channel();
     let (job_spec, job_opts) = (spec.clone(), opts.clone());
     on_spawner(
         Some(nice),
-        Box::new(move |_b, nice_failed| {
+        Box::new(move |b, nice_failed| {
             let started = match nice_failed {
                 Some(errno) => Err(io::Error::from_raw_os_error(errno)),
-                None => start_std(&job_spec, &job_opts),
+                None => start_std(b, &job_spec, &job_opts),
             };
             if let Err(mpsc::SendError(Ok(mut child))) = tx.send(started) {
                 // the caller stopped waiting: nobody owns this child
@@ -371,8 +357,8 @@ pub fn spawn_direct(b: &saman::Blocking, spec: &Spec, opts: &Opts) -> io::Result
 }
 
 /// The start of [`spawn_direct`], on the calling thread.
-fn start_std(spec: &Spec, opts: &Opts) -> io::Result<StdChild> {
-    Ok(StdChild::new(launch(spec, opts, |_| {})?))
+fn start_std(b: &saman::Blocking, spec: &Spec, opts: &Opts) -> io::Result<StdChild> {
+    Ok(StdChild::new(launch(b, spec, opts, |_| {})?))
 }
 
 /// The calling process becomes SPEC's program (`exec`): its environment is exactly `spec.env`, its directory `spec.cwd`,
@@ -428,7 +414,7 @@ async fn spawn_pinned_within(spec: Spec, opts: &Opts, deadline: Duration) -> io:
             let _rt = runtime.enter();
             let started = match nice_failed {
                 Some(errno) => Err(io::Error::from_raw_os_error(errno)),
-                None => start_with(spec, &job_opts, |_| {}),
+                None => start_with(b, spec, &job_opts, |_| {}),
             };
             // the forced end of the hub kills the live groups (`groups`); a child in its parent's group is not one of
             // them
@@ -516,14 +502,19 @@ fn kill_cancelled(target: i32) {
 #[cfg(test)]
 static CANCELLED: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 
-fn start(spec: Spec) -> io::Result<Child> {
-    start_with(spec, &Opts::default(), |_| {})
+fn start(b: &saman::Blocking, spec: Spec) -> io::Result<Child> {
+    start_with(b, spec, &Opts::default(), |_| {})
 }
 
 /// [`start`], with `after_move` run once the descriptors are held and before the spawn (a test closes a held number
 /// there, as another thread of the process could).
-fn start_with(spec: Spec, opts: &Opts, after_move: impl FnOnce(&mut Moved)) -> io::Result<Child> {
-    let started = launch(&spec, opts, after_move);
+fn start_with(
+    b: &saman::Blocking,
+    spec: Spec,
+    opts: &Opts,
+    after_move: impl FnOnce(&mut Moved),
+) -> io::Result<Child> {
+    let started = launch(b, &spec, opts, after_move);
     drop(spec);
     let started = started?;
     let pid = started.pid;
@@ -629,12 +620,19 @@ fn checks(spec: &Spec, opts: &Opts) -> io::Result<()> {
 /// The start of every child that draugr holds ([`Child`], [`StdChild`]): the checks, then, on Linux, `native::start`
 /// (`posix_spawn`, no fork of this process). A seccomp filter (`Opts::deny_syscall`, only a test harness asks for
 /// one) and other systems than Linux take [`launch_by_fork`].
-fn launch(spec: &Spec, opts: &Opts, after_move: impl FnOnce(&mut Moved)) -> io::Result<Started> {
+fn launch(
+    b: &saman::Blocking,
+    spec: &Spec,
+    opts: &Opts,
+    after_move: impl FnOnce(&mut Moved),
+) -> io::Result<Started> {
     checks(spec, opts)?;
     #[cfg(target_os = "linux")]
     if opts.deny_syscall.is_none() {
-        return crate::native::start(spec, opts, after_move);
+        return crate::native::start(b, spec, opts, after_move);
     }
+    #[cfg(not(target_os = "linux"))]
+    let _no_lookup_here = b;
     let mut child = launch_by_fork(spec, opts, after_move)?;
     let pid =
         i32::try_from(child.id()).map_err(|_| io::Error::other("the child's pid does not fit"))?;
@@ -647,7 +645,7 @@ fn launch(spec: &Spec, opts: &Opts, after_move: impl FnOnce(&mut Moved)) -> io::
 }
 
 /// The start that forks: std's `Command` with a `pre_exec` closure that sets up the child (session, signals,
-/// descriptors, niceness, terminal, seccomp filter). Only a test harness (`Opts::deny_syscall`), [`spawn_std`] and
+/// descriptors, niceness, terminal, seccomp filter). Only a test harness (`Opts::deny_syscall`) and
 /// systems with no `posix_spawn` start of ours (not Linux) come here: the fork of a hub stops its other threads.
 fn launch_by_fork(
     spec: &Spec,
@@ -1233,7 +1231,7 @@ mod tests {
         saman::block_on_current(async {
             const NAME: &str =
                 "spawn::tests::a_failed_exec_is_reported_when_a_held_number_was_closed";
-            if std::env::var_os("DRAUGR_TEST_ALONE").is_none() {
+            if stig::var_os("DRAUGR_TEST_ALONE").is_none() {
                 let out = std::process::Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", NAME, "--test-threads", "1", "--nocapture"])
                     .env("DRAUGR_TEST_ALONE", "1")
@@ -1265,9 +1263,13 @@ mod tests {
                 deny_syscall: Some(libc::SYS_uname),
                 ..Opts::default()
             };
-            let err = start_with(spec, &forking, |moved| {
-                moved.held.retain(|f| f.as_raw_fd() > 40)
+            let err = saman::spawn_blocking("forking-start", move |b| {
+                start_with(b, spec, &forking, |moved| {
+                    moved.held.retain(|f| f.as_raw_fd() > 40)
+                })
             })
+            .await
+            .expect("the start thread ran")
             .err()
             .expect("a failed exec is an error");
             // the guard stopped the first try (EBUSY), the second try held the numbers again and std reported the exec
@@ -1728,7 +1730,7 @@ mod tests {
 
     #[test]
     fn exec_replaces_the_process_with_the_program() {
-        if std::env::var_os("DRAUGR_EXEC_CHILD").is_some() {
+        if stig::var_os("DRAUGR_EXEC_CHILD").is_some() {
             let mut spec = sh("exit 7", true);
             spec.env = crate::env::build(&["PATH"], &[], &[]);
             let e = exec(&spec);
@@ -1776,7 +1778,7 @@ mod tests {
                 o.stdin = Some(Arc::new(eitri::fs::open(b, "/dev/null").unwrap().into()));
             });
             let mut child =
-                spawn_std(b, &sh("echo std-child; ps -o pgid= -p $$", true), &o).unwrap();
+                spawn_direct(b, &sh("echo std-child; ps -o pgid= -p $$", true), &o).unwrap();
             assert!(child.wait().unwrap().success());
             let text = eitri::read_string(b, &dir.path().join("log"), 1 << 20).unwrap();
             assert!(text.contains("std-child"), "{text}");

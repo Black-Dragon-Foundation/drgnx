@@ -11,7 +11,7 @@
 mod env;
 pub mod places;
 
-pub use env::{Env, Xdg};
+pub use env::{Env, Xdg, var, var_os, vars};
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

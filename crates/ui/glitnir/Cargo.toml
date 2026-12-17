@@ -25,10 +25,12 @@ image-webp = { version = "=0.2.4", default-features = false, optional = true }
 hlidskjalf = { path = "../../core/hlidskjalf", version = "0.1.0" }
 
 [build-dependencies]
+stig.workspace = true
 villa.workspace = true
 annall.workspace = true
 
 [dev-dependencies]
+stig.workspace = true
 eitri.workspace = true
 annall.workspace = true
 vag ={ path = "../../std/vag", version = "0.1.0" }

@@ -29,7 +29,7 @@ fn hmac_hex(message: &str) -> String {
 #[test]
 fn scripted_hub() {
     saman::entry(|b| {
-        if std::env::var_os("RTSK_SCRIPTED_HUB").is_none() {
+        if stig::var_os("RTSK_SCRIPTED_HUB").is_none() {
             return;
         }
         let socket = paths::socket_path(b, &paths::Env::process());

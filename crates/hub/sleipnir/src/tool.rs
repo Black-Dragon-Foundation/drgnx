@@ -113,12 +113,25 @@ mod tests {
     /// (a key's, a token's) never reaches it.
     #[test]
     fn a_variable_outside_the_passed_list_never_reaches_a_tool() {
+        // the runner's own variables are the environment of a child of this binary (a process never changes its own)
+        if stig::var_os("OPENROUTER_API_KEY").is_none() {
+            let run = raun::proc::rerun_test(
+                "tool::tests::a_variable_outside_the_passed_list_never_reaches_a_tool",
+                false,
+                &[
+                    ("OPENROUTER_API_KEY", std::ffi::OsStr::new("canary-secret")),
+                    ("LC_ALL", std::ffi::OsStr::new("C.UTF-8")),
+                ],
+            )
+            .unwrap();
+            assert!(
+                run.status.success(),
+                "the test failed in its child:\n{}",
+                run.output
+            );
+            return;
+        }
         saman::entry(|b| {
-            // SAFETY: nextest runs each test in a process of its own, and nothing else here reads the environment
-            unsafe {
-                std::env::set_var("OPENROUTER_API_KEY", "canary-secret");
-                std::env::set_var("LC_ALL", "C.UTF-8");
-            }
             let seen = env_of(b, &[("SLEIPNIR_TOOL_SET", "set")]);
             assert!(!seen.contains("canary-secret"), "{seen}");
             assert!(seen.lines().any(|l| l.starts_with("PATH=")), "{seen}");

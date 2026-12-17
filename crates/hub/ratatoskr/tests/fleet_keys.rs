@@ -36,7 +36,7 @@ const QUIET_MACHINE: &str = r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "i
 "disk_free_gb": 100, "disk_total_gb": 200, "mem_available_mib": 8192}"#;
 
 fn ssh_config() -> String {
-    format!("{}/.ssh/config", std::env::var(stig::HOME_VAR).unwrap())
+    format!("{}/.ssh/config", stig::var(stig::HOME_VAR).unwrap())
 }
 
 /// SCRIPT's stdout on RUNNER; panics when it fails.
@@ -58,7 +58,7 @@ fn sh(b: &saman::Blocking, runner: &str, script: &str) -> String {
 /// `serve` builds a job's proxy image from) as bundle `test`, and the quiet machine.
 fn root(b2: &saman::Blocking, runner: &str, name: &str) -> String {
     let share =
-        std::env::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
+        stig::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
     let px = format!("drgnx-px-{}-linux-musl", std::env::consts::ARCH);
     let bundle = ["sleipnir", "drgnx-key", px.as_str()];
     for b in bundle {

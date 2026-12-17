@@ -4,11 +4,11 @@ use crate::evidence::{keep_evidence, kept_files};
 use crate::hub::{self, Conn, Hub, Root, StartSpec, client_proof, hub_proof, random_hex};
 use crate::matcher::{self, Captures};
 use crate::scenario::{Scenario, Step};
+use draugr::StdChild as Child;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::sync::Arc;
 use std::time::Duration;
 use stofn::proc::{Command, Io};
@@ -541,7 +541,7 @@ fn chown(b: &saman::Blocking, path: &str, (uid, gid): (u32, u32)) -> R {
         return std::os::unix::fs::chown(path, Some(uid), Some(gid))
             .map_err(|e| format!("chown {path}: {e}"));
     }
-    let sudo = std::env::var("SUDO").unwrap_or_else(|_| "sudo".into());
+    let sudo = stig::var("SUDO").unwrap_or_else(|| "sudo".into());
     let ok = Command::new(&sudo)
         .args(["-n", "chown", &format!("{uid}:{gid}"), path])
         .status(b)

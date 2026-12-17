@@ -225,7 +225,7 @@ const BODY: &str =
 
 /// `ratatoskr-mock llm` (domr's, built beside this binary: `cargo build -p domr`) on the conformance fixture's script,
 /// logging to the fixture's `llm.log`: the child, its port and the log.
-fn mock_llm(b: &saman::Blocking, fx: &Fx) -> (std::process::Child, u16, PathBuf) {
+fn mock_llm(b: &saman::Blocking, fx: &Fx) -> (draugr::StdChild, u16, PathBuf) {
     use std::io::BufRead;
     let mock = Path::new(RATATOSKR).with_file_name("ratatoskr-mock");
     assert!(

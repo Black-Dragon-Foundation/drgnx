@@ -959,6 +959,29 @@ fn a_user_jobs_base_environment_has_no_keys() {
 #[test]
 #[ignore = "needs bwrap (the real sandbox): a host with bwrap or the GitHub CI lane"]
 fn exec_runs_in_the_starters_sandbox() {
+    // the hub's dirs (state, tmp) are a tempdir's, never $HOME's, and a process never changes its own environment: the
+    // test runs in a child of this binary whose environment names them (and has no runtime dir)
+    const CHILD: &str = "DRGNX_TEST_EXEC_SANDBOX_CHILD";
+    if stig::var_os(CHILD).is_none() {
+        let d = tempfile::tempdir_in("/tmp").unwrap();
+        let state = d.path().join("state");
+        let run = raun::proc::rerun_test(
+            "exec::tests::exec_runs_in_the_starters_sandbox",
+            true,
+            &[
+                (stig::Xdg::State.var(), state.as_os_str()),
+                ("TMPDIR", d.path().as_os_str()),
+                (CHILD, std::ffi::OsStr::new("1")),
+            ],
+        )
+        .unwrap();
+        assert!(
+            run.status.success(),
+            "the sandbox test failed in its child:\n{}",
+            run.output
+        );
+        return;
+    }
     saman::entry(|b| {
     saman::block_on_current(async move {
         // The sandbox's helper is the process's own binary, here the test harness: the hub binary the same build made
@@ -970,41 +993,13 @@ fn exec_runs_in_the_starters_sandbox() {
             hub.display()
         );
         crate::idle::pin_exe_for_test(eitri::fs::canonicalize_async(&hub).await.unwrap());
-        let d = tempfile::tempdir_in("/tmp").unwrap();
-        let wt = d.path().join("wt");
+        // the tempdir is the one the parent made (TMPDIR); the session dir is made the way a session start makes it
+        let d = std::path::PathBuf::from(stig::var_os("TMPDIR").expect("TMPDIR of the child"));
+        let wt = d.join("wt");
         eitri::fs::create_dir_all_async(&wt).await.unwrap();
-        // the hub's dirs (state, runtime, tmp) are the tempdir's, never $HOME's; the session dir is made the way a
-        // session start makes it. The `--ignored` lane runs one test at a time (`--test-threads 1`), so nothing reads
-        // the environment meanwhile; the tests after this one in the same process read it again, so the guard puts the
-        // three variables back when the test ends, a panic included (a TMPDIR left naming the removed tempdir made every
-        // later `tempfile::tempdir()` of the lane fail)
-        struct Restore(Vec<(&'static str, Option<std::ffi::OsString>)>);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                for (k, v) in &self.0 {
-                    unsafe {
-                        match v {
-                            Some(v) => std::env::set_var(k, v),
-                            None => std::env::remove_var(k),
-                        }
-                    }
-                }
-            }
-        }
-        let _restore = Restore(
-            [stig::Xdg::State.var(), "TMPDIR", stig::SYSTEM_RUNTIME_VAR]
-                .into_iter()
-                .map(|k| (k, std::env::var_os(k)))
-                .collect(),
-        );
-        unsafe {
-            std::env::set_var(stig::Xdg::State.var(), d.path().join("state"));
-            std::env::set_var("TMPDIR", d.path());
-            std::env::remove_var(stig::SYSTEM_RUNTIME_VAR);
-        }
         let env = runstav::paths::Env::process();
         runstav::paths::make_session_dir(b, &env, &runstav::paths::socket_path(b, &env), "s1").unwrap();
-        let r = open(b, d.path());
+        let r = open(b, &d);
         let id = r
         .start(spec(
             Starter::Session("s1".into()),

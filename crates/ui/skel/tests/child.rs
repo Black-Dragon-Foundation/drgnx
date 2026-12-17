@@ -31,7 +31,7 @@ impl Recorder {
 
     fn start_profile(_b: &saman::Blocking, name: &str) -> Recorder {
         // `NH_RECORDER`, else the workspace's own debug build (target/debug/nh-recorder)
-        let bin = std::env::var_os("NH_RECORDER")
+        let bin = stig::var_os("NH_RECORDER")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/debug/nh-recorder")

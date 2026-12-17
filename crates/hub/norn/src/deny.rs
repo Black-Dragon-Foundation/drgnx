@@ -179,7 +179,7 @@ impl DenyList {
             org,
             opt_ins: Vec::new(),
             user: Vec::new(),
-            sessions: cli_session_dirs(b, home, |v| std::env::var(v).ok()),
+            sessions: cli_session_dirs(b, home, stig::var),
             warnings: Vec::new(),
         };
         if list.load_user_entries(b, home, config_dir) {

@@ -33,7 +33,7 @@ fn started(b: &saman::Blocking, gate: &Path) -> usize {
 }
 
 /// Waits until at least N build scripts have started; the build's own end is the only other way out.
-fn wait_started(b: &saman::Blocking, gate: &Path, n: usize, build: &mut std::process::Child) {
+fn wait_started(b: &saman::Blocking, gate: &Path, n: usize, build: &mut draugr::StdChild) {
     let deadline = stund::now() + Duration::from_secs(120);
     while started(b, gate) < n {
         if let Some(status) = build.try_wait().unwrap() {

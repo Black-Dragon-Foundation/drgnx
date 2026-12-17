@@ -213,7 +213,7 @@ fn builds_offline() {
     .is_ok_and(|o| o.status.success());
     if !can {
         assert!(
-            std::env::var_os("DRGNX_REQUIRE_NETNS").is_none(),
+            stig::var_os("DRGNX_REQUIRE_NETNS").is_none(),
             "DRGNX_REQUIRE_NETNS is set and this machine cannot make a network namespace"
         );
         tracing::warn!(
@@ -223,11 +223,11 @@ fn builds_offline() {
     }
     // The same crate, built in a network namespace of its own (no interface at all) from the pinned tarballs.
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let tarballs = std::env::var_os("GHOSTTY_VT_TARBALLS")
+    let tarballs = stig::var_os("GHOSTTY_VT_TARBALLS")
         .map(PathBuf::from)
         .unwrap_or_else(|| dir.join("tarballs"));
     let target = std::env::temp_dir().join(format!("ghostty-offline-{}", std::process::id()));
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let cargo = stig::var("CARGO").unwrap_or_else(|| "cargo".into());
     let mut args: Vec<std::ffi::OsString> =
         ["--net", "--map-root-user", "--"].map(Into::into).to_vec();
     args.push(cargo.into());

@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 /// The CLI the rows drive: `DRGNX_FIXTURE_RATATOSKR` when set (the org hub's own, so the rows run against its hub and
 /// runners), else the one this build made.
 fn ratatoskr() -> String {
-    std::env::var("DRGNX_FIXTURE_RATATOSKR")
-        .unwrap_or_else(|_| env!("CARGO_BIN_EXE_ratatoskr").to_string())
+    stig::var("DRGNX_FIXTURE_RATATOSKR")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_ratatoskr").to_string())
 }
 
 /// Fixture NAME in the tree: where the build left the tree, else under the current folder. A binary built in a

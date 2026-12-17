@@ -138,7 +138,7 @@ pub fn run(b: &saman::Blocking, args: &[String]) -> i32 {
             let spec = draugr::Spec {
                 program: real.clone(),
                 args: args.iter().map(Into::into).collect(),
-                env: std::env::vars_os().collect(),
+                env: stig::vars(),
                 cwd: None,
                 stdin_null: false,
                 pass_fds: vec![],
@@ -153,7 +153,7 @@ pub fn run(b: &saman::Blocking, args: &[String]) -> i32 {
                         stderr: draugr::Redirect::Inherit,
                         ..draugr::Opts::default()
                     };
-                    draugr::spawn_std(b, &spec, &opts)
+                    draugr::spawn_direct(b, &spec, &opts)
                 })
                 .and_then(|mut c| c.wait());
             match ran {

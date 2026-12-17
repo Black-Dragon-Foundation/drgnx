@@ -8,6 +8,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+stig.workspace = true
 eitri.workspace = true
 # the `&Blocking` token that the write, the copy and their wait for other writers take
 saman.workspace = true

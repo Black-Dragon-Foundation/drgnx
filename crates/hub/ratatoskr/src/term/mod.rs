@@ -143,7 +143,7 @@ fn new_id() -> String {
 /// The `drgnx-term` binary: `DRGNX_TERM_BIN`, else beside the hub's binary (in the hub's own unit tests, in the test
 /// build's profile folder: [`skuld::profile_dir`]).
 pub fn worker_bin() -> PathBuf {
-    if let Some(p) = std::env::var_os("DRGNX_TERM_BIN") {
+    if let Some(p) = stig::var_os("DRGNX_TERM_BIN") {
         return PathBuf::from(p);
     }
     #[cfg(test)]
@@ -263,7 +263,7 @@ impl Terms {
             // systemd-run reaches the user manager through these
             for k in [stig::SYSTEM_RUNTIME_VAR, "DBUS_SESSION_BUS_ADDRESS"] {
                 if !s.env.iter().any(|(n, _)| n == k)
-                    && let Some(v) = std::env::var_os(k)
+                    && let Some(v) = stig::var_os(k)
                 {
                     cmd.env(k, v);
                 }

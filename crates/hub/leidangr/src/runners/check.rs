@@ -1994,7 +1994,7 @@ run = ["true"]
         let path = format!(
             "{}:{}",
             bin.display(),
-            std::env::var("PATH").unwrap_or_default()
+            stig::var("PATH").unwrap_or_default()
         );
         let mut argv: Vec<std::ffi::OsString> =
             vec!["-c".into(), script.into(), "bash".into(), "cargo".into()];
