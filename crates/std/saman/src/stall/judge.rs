@@ -14,7 +14,9 @@
 //!   is in the hub's binary or a library and the process maps no data file. A data file the hub maps (a store, an index) is
 //!   read by the hub's own code, so a wait of a worker that runs is held, naming the files.
 //! - [`Verdict::Late`]: the machine made the lateness: a worker waited on a run queue for half of it, the container was
-//!   throttled, or the pressure of the CPU or the disk is over its bound. Also the evidence that cannot be read
+//!   throttled, or the pressure of the CPU or the disk is over its bound, or every held worker sleeps in the disk's wait
+//!   (or waits on a futex while another held worker sleeps in it: the lock's holder waits for the disk) with the disk
+//!   loaded. Also the evidence that cannot be read
 //!   ([`Evidence::Unavailable`]): not proven, so it is a warning, never a fail. Recorded, never a stall.
 //! - [`Verdict::Unexplained`]: late with no named poll, no machine cause and no worker on the CPU: a runtime that stopped
 //!   for nothing the evidence shows. A test fails on it; the hub warns and logs its evidence.
@@ -109,6 +111,13 @@ impl HeldPoll {
         self.wait
             .as_ref()
             .is_some_and(|(s, _)| s.trim_start().starts_with('D'))
+    }
+
+    /// Whether the thread waits on a futex (a lock or a condition variable): its wait channel starts with `futex`.
+    fn in_futex_wait(&self) -> bool {
+        self.wait
+            .as_ref()
+            .is_some_and(|(_, wchan)| wchan.starts_with("futex"))
     }
 
     /// The file call the thread sleeps in, when it sleeps in the disk's wait inside one: the hub's own call, made on a
@@ -425,11 +434,14 @@ pub fn judge(look: &Look<'_>) -> Verdict {
         }
         // every held worker sleeps uninterruptibly in the kernel (a file system, a page, a block, or the memory map that a
         // page read holds: `vm_mmap_pgoff`) while the disk is loaded: the disk's load, not the hub's call
-        let disk = look.held.iter().all(|p| {
-            p.wait
-                .as_ref()
-                .is_some_and(|(s, _)| s.trim_start().starts_with('D'))
-        });
+        // A held worker in a futex wait waits for a lock; when another held worker sleeps in the disk's wait, that worker
+        // may hold the lock, so the wait is the disk's too. Futex waits with no such worker beside them are a lock that
+        // the hub's own code holds.
+        let disk = look
+            .held
+            .iter()
+            .all(|p| p.in_disk_sleep() || p.in_futex_wait())
+            && look.held.iter().any(HeldPoll::in_disk_sleep);
         if disk && io_loaded(&look.evidence) {
             return Verdict::Late(format!(
                 "late {} ms; held by the disk (every held worker waits in a file system, the disk is loaded): {}; {}",

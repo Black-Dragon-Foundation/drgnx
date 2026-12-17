@@ -1024,9 +1024,9 @@ mod virt {
                 let target = self.state().target;
                 // the machine's hold is read before the wake: a woken task may run, and the watchdog may add to it,
                 // before the settle starts, and that time is the settle's to count
+                let held_before = crate::stall::machine_held();
                 let fired = self.fire_next(target);
                 self.after_wake();
-                let held_before = crate::stall::machine_held();
                 fired.map(|t| (t, held_before))
             } {
                 out.woken += 1;
@@ -1052,16 +1052,12 @@ mod virt {
         /// F is the hook of the next wake ([`Virtual::after_wake`]).
         #[cfg(any(test, feature = "test-support"))]
         pub(super) fn set_after_wake(&self, f: Box<dyn FnOnce() + Send>) {
-            *self.after_wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+            *saman::lock(&self.after_wake) = Some(f);
         }
 
         /// The hook of a test, once ([`Virtual::after_wake`]).
         fn after_wake(&self) {
-            let hook = self
-                .after_wake
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take();
+            let hook = saman::lock(&self.after_wake).take();
             if let Some(f) = hook {
                 f();
             }
