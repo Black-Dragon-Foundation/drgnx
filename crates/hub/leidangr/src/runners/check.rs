@@ -1233,6 +1233,7 @@ mod tests {
     use std::collections::BTreeMap;
     mod dirty_log;
     mod scope;
+    mod scratch;
     const D: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const E: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 

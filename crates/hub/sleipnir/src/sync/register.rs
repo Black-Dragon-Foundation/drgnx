@@ -571,6 +571,12 @@ impl Register {
         self.entries.get(id).and_then(|e| e.digest.clone())
     }
 
+    /// The number of item ID's last use: the register's one record of which item was used last (a higher number is newer;
+    /// 0: never used, or an item an older file wrote).
+    pub fn used_seq(&self, _id: &str) -> u64 {
+        0
+    }
+
     /// Item ID's state.
     pub fn state(&self, id: &str) -> Option<ItemState> {
         self.entries.get(id).map(|e| e.state.clone())
@@ -1265,6 +1271,60 @@ mod tests {
             let v: serde_json::Value = serde_json::from_str(&text).unwrap();
             assert_eq!(v["version"], VERSION);
             assert_eq!(v["round"], 3);
+        })
+        .unwrap();
+    }
+
+    /// [D] (cache design, P6: "last used" had two records, the folder's `meta.json` and the register) A use takes the
+    /// register's next number, whatever the time says, and a restart keeps it. A file that an older runner wrote has no
+    /// number: the item reads 0 (the oldest), and the next use numbers it again. `register.json` is not under
+    /// `urdr::schema`: its own version and `reconcile` cover an older file, so a new field with a default is no step.
+    #[test]
+    fn a_use_takes_the_registers_next_number_and_an_older_file_reads_zero() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut r = Register::open(b, t.path()).unwrap();
+            for id in ["jobs/a.1", "jobs/b.1"] {
+                r.add(b, item(id, ItemKind::JobFolder), Path::new(id))
+                    .unwrap();
+            }
+            assert_eq!(r.used_seq("jobs/a.1"), 0, "never used");
+            // the times say a is newer; the numbers say the order of the uses
+            r.touch(b, "jobs/a.1", 900).unwrap();
+            r.touch(b, "jobs/b.1", 100).unwrap();
+            r.touch(b, "jobs/a.1", 50).unwrap();
+            assert_eq!(
+                (r.used_seq("jobs/b.1"), r.used_seq("jobs/a.1")),
+                (2, 3),
+                "one counter, one number for each use"
+            );
+            let again = Register::open(b, t.path()).unwrap();
+            assert_eq!(
+                (again.used_seq("jobs/b.1"), again.used_seq("jobs/a.1")),
+                (2, 3),
+                "a restart keeps the numbers"
+            );
+            // a file with no numbers at all (an older runner wrote it)
+            let text = eitri::read_string(b, &t.path().join(FILE), eitri::SMALL_FILE).unwrap();
+            let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+            v.as_object_mut().unwrap().remove("use_seq");
+            for it in v["items"].as_array_mut().unwrap() {
+                it.as_object_mut().unwrap().remove("used_seq");
+            }
+            eitri::replace_file(
+                b,
+                &t.path().join(FILE),
+                serde_json::to_vec(&v).unwrap().as_slice(),
+            )
+            .unwrap();
+            let mut old = Register::open(b, t.path()).unwrap();
+            assert_eq!(old.used_seq("jobs/a.1"), 0);
+            old.touch(b, "jobs/b.1", 200).unwrap();
+            assert_eq!(
+                (old.used_seq("jobs/b.1"), old.used_seq("jobs/a.1")),
+                (1, 0),
+                "the oldest has 0 and the next use is numbered from 1"
+            );
         })
         .unwrap();
     }

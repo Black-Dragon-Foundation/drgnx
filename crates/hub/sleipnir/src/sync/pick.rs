@@ -159,6 +159,36 @@ mod tests {
         assert_eq!(decide(true, false, &[own]), Decision::Busy);
     }
 
+    // [D] (cache design P4: `clippy` seeded from a compiled folder, 22.5 GB of build output it never reads) A new folder of a
+    // stage copies a folder of its own share only; with none it starts empty.
+    #[test]
+    fn a_stage_never_copies_a_folder_of_another_share() {
+        let other = folder(false, false, 0);
+        assert_eq!(
+            decide(true, true, std::slice::from_ref(&other)),
+            Decision::Copy(None)
+        );
+        let same = folder(false, true, 3);
+        assert_eq!(decide(true, true, &[other, same]), Decision::Copy(Some(1)));
+    }
+
+    // [D] A job of no stage that needs a new folder copies the folder of its own worktree only.
+    #[test]
+    fn a_job_with_no_stage_copies_only_the_folder_of_its_own_worktree() {
+        let mut stranger = folder(false, false, 0);
+        stranger.takeable = false;
+        assert_eq!(
+            decide(false, true, &[stranger.clone()]),
+            Decision::Copy(None)
+        );
+        let mut own = folder(false, false, 5);
+        (own.takeable, own.same_worktree) = (false, true);
+        assert_eq!(
+            decide(false, true, &[stranger, own]),
+            Decision::Copy(Some(1))
+        );
+    }
+
     fn arb_folder() -> impl Strategy<Value = Folder> {
         (
             any::<bool>(),
@@ -214,6 +244,11 @@ mod tests {
                 }
                 Decision::Copy(seed) => {
                     prop_assert!(room, "a new folder with no room");
+                    // a seed is a folder of the share (a job of a stage) or of the worktree (a job of no stage)
+                    if let Some(i) = seed {
+                        let ok = if staged { folders[i].same_share } else { folders[i].same_worktree };
+                        prop_assert!(ok);
+                    }
                     if staged
                         && let Some(d) = folders
                             .iter()

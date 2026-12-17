@@ -585,8 +585,13 @@ mod tests {
 
     #[test]
     fn scheduling_only_fields_keep_the_key() {
-        // [D] pure: each of the 22 changed (or added) at the top and inside a cache: the same key
-        assert_eq!(SCHEDULING_ONLY.len(), 22);
+        // [D] pure: each of the 24 changed (or added) at the top and inside a cache: the same key (the two that the output
+        // pool's scratch lease and the artifact's order added: `outputs-mode` and `after`)
+        for f in ["outputs-mode", "after"] {
+            assert!(SCHEDULING_ONLY.contains(&f), "{f} is not scheduling-only");
+            assert!(FIELDS.contains(&f), "{f} is not in FIELDS");
+        }
+        assert_eq!(SCHEDULING_ONLY.len(), 24);
         let entry = |extra: Option<(&str, Canon)>| {
             let mut kv = vec![("steps".to_string(), Canon::List(vec![s("make")]))];
             let mut cache = vec![("env".to_string(), s("A=1"))];

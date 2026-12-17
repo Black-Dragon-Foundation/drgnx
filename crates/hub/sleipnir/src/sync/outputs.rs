@@ -118,6 +118,7 @@ pub struct Lease {
     /// The job runs in its own layer over this folder (`o3`, [`layer`]): the folder is the lower layer, and the layer
     /// is merged into it or dropped at the job's end ([`Pool::release_layer`]).
     pub layer: Option<Layer>,
+    pub kind: LeaseKind,
     /// The mtime of every source file as the job sees it: the folder records it at release.
     times: BTreeMap<String, Stamp>,
     dir: PathBuf,
@@ -300,15 +301,23 @@ pub struct Pool {
 type CopyProbe = std::sync::Arc<dyn Fn(&saman::Blocking, &Path) -> villa::Result<()> + Send + Sync>;
 
 mod folders;
+#[cfg(test)]
+mod folders_tests;
 mod layer;
 #[cfg(test)]
 mod layer_tests;
 #[cfg(test)]
 mod making_tests;
+mod scratch;
+#[cfg(test)]
+mod scratch_tests;
 mod seed;
+#[cfg(test)]
+mod share_tests;
 
 pub use folders::*;
 pub use layer::{End, Layer, Pooled, Why, trash_merging};
+pub use scratch::{LeaseKind, trash_unfinished};
 
 /// One trim of a pool folder ([`Pool::trim`]): the caller's blocking token B (a trim removes files), the output's
 /// RULE, the CAP in bytes, and NOW. A function at the argument limit carries the token in its context.
@@ -661,6 +670,7 @@ impl Pool {
                     borrow: Borrow::Warm,
                     seeded_from: None,
                     layer: p.layer,
+                    kind: LeaseKind::Keep,
                     times,
                     dir: p.dir,
                     hold: p.hold,
@@ -695,6 +705,7 @@ impl Pool {
                 },
                 seeded_from,
                 layer: None,
+                kind: LeaseKind::Keep,
                 times,
                 dir: p.dir,
                 hold: p.hold,
@@ -1787,7 +1798,8 @@ mod tests {
             }
             let ids = [a.as_str(), bb.as_str(), c.as_str(), n.as_str()];
             let live: BTreeSet<String> = ["tc1".to_string()].into();
-            let kept = best_per_stage(b, root.path(), ids, &live);
+            let reg = Register::open(b, root.path()).unwrap();
+            let kept = best_per_stage(b, root.path(), &reg, ids, &live);
             assert!(kept.contains(&c), "clippy's only folder");
             assert!(kept.contains(&bb), "build's newest");
             assert!(!kept.contains(&a), "build's older folder goes first");
@@ -1835,7 +1847,7 @@ mod tests {
             reg.measure(b, std::time::Duration::from_secs(5));
             let items = reg.items();
             let ids = || items.iter().map(|i| i.id.as_str());
-            let kept = best_per_stage(b, root.path(), ids(), &live);
+            let kept = best_per_stage(b, root.path(), &reg, ids(), &live);
             assert_eq!(
                 kept,
                 BTreeSet::from([alive_id.clone()]),
@@ -1898,25 +1910,20 @@ mod tests {
             let spare = staged(b, &mut p, &on(&new_hex), "w", "suite");
             let (dead_id, alive_id, spare_id) =
                 (dead.id.clone(), alive.id.clone(), spare.id.clone());
-            // the superseded toolchain's folder was last borrowed a day earlier
-            let dead_dir = dead.dir.clone();
             for l in [dead, alive, spare] {
                 done(b, &mut p, l, "w");
             }
-            let mut old = read_meta(b, &dead_dir);
-            old.last_used -= DAY;
-            write_meta(b, &dead_dir, &old).unwrap();
             let mut reg = Register::open(b, root.path()).unwrap();
             reg.measure(b, std::time::Duration::from_secs(5));
             let items = reg.items();
             let ids = || items.iter().map(|i| i.id.as_str());
             assert_eq!(
-                newest_toolchains(b, root.path(), ids()),
+                newest_toolchains(b, root.path(), &reg, ids()),
                 BTreeSet::from([new_hex.clone()])
             );
             // nothing runs or waits: no pin names a toolchain
             let idle = forseti::disk::plan::PlanPins::default();
-            let folders = pool_folders(b, root.path(), ids(), &idle);
+            let folders = pool_folders(b, root.path(), &reg, ids(), &idle);
             assert_eq!(
                 folders.dead,
                 BTreeSet::from([dead_id.clone()]),

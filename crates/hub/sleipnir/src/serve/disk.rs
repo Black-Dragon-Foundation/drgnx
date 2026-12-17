@@ -1012,7 +1012,8 @@ impl Ctx {
         // folders of an image that was superseded are dead, no job borrows them again, and every step takes them before
         // any other item)
         let items = reg.items();
-        let pool = outputs::pool_folders(b2, root, items.iter().map(|i| i.id.as_str()), &pins);
+        let pool =
+            outputs::pool_folders(b2, root, &reg, items.iter().map(|i| i.id.as_str()), &pins);
         pins.newest.extend(pool.kept);
         pins.dead.extend(pool.dead);
         // a bundle that does not go by `versions_to_drop` (the one serve runs from, a newer one, a held one, the

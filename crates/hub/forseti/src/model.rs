@@ -381,6 +381,10 @@ pub struct Derived {
     /// (`build` and `nextest`; `clippy` writes other files and names another). Empty: the stages that name none.
     #[serde(default)]
     pub outputs_share: String,
+    /// The stage's `outputs-mode`: what it keeps of its pooled folder ([`crate::OutputsMode`]). `scratch`: a disposable view
+    /// of the share's newest folder; the stage owns no folder.
+    #[serde(default)]
+    pub outputs_mode: crate::OutputsMode,
     /// An artifact job: what it builds. The runner builds it itself and commits the result ([`ArtifactBuild`]).
     #[serde(default)]
     pub build: Option<crate::artifact::ArtifactBuild>,

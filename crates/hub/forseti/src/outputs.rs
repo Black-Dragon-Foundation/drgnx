@@ -20,6 +20,28 @@ pub enum Point {
     Mount,
 }
 
+/// What a stage keeps of its pooled output folder (`outputs-mode`): the folder it built in (`keep`, the default), or nothing
+/// (`scratch`): the stage reads the newest folder of its `outputs-share` as a disposable view, and the view is dropped at
+/// the job's end, whatever the verdict. A scratch stage owns no folder.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OutputsMode {
+    #[default]
+    Keep,
+    Scratch,
+}
+
+impl OutputsMode {
+    /// The word of the pack key, or none for a word that names no mode.
+    pub fn from_word(word: &str) -> Option<OutputsMode> {
+        match word {
+            "keep" => Some(OutputsMode::Keep),
+            "scratch" => Some(OutputsMode::Scratch),
+            _ => None,
+        }
+    }
+}
+
 /// When a folder may be reused.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

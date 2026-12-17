@@ -79,17 +79,25 @@ mod tests {
         overlay: false,
     };
 
+    // (the user, 2026-12-17, `runners-any-file-system`: "overlay first, reflink second, copy last"; a clone makes one entry
+    // for each file of the folder, an overlay makes none)
     #[test]
-    fn a_file_system_that_clones_clones() {
+    fn a_file_system_that_overlays_and_clones_overlays() {
         let f = ShareFacts {
             reflink: true,
             overlay: true,
         };
+        assert_eq!(choose(f, u64::MAX, COPY_CAP_BYTES), Method::Overlay);
+    }
+
+    #[test]
+    fn without_an_overlay_a_clone_is_taken() {
+        let f = ShareFacts { reflink: true, ..F };
         assert_eq!(choose(f, u64::MAX, COPY_CAP_BYTES), Method::Reflink);
     }
 
     #[test]
-    fn without_clone_an_overlay_is_taken() {
+    fn with_an_overlay_alone_it_is_taken() {
         let f = ShareFacts { overlay: true, ..F };
         assert_eq!(choose(f, u64::MAX, COPY_CAP_BYTES), Method::Overlay);
     }

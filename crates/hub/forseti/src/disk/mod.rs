@@ -24,6 +24,7 @@ pub mod hold;
 pub mod pass;
 pub mod plan;
 pub mod policy;
+pub mod roles;
 pub mod state;
 pub mod value;
 

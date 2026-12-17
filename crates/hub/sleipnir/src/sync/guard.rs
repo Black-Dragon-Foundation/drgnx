@@ -1887,7 +1887,7 @@ mod tests {
                     id: "output:pool/p/private/author/sha256%3Aold/target/o1".to_string(),
                     bytes: 109 * GB,
                     by: forseti::disk::plan::HeldBy::UserPin,
-                    family: None,
+                    ..Default::default()
                 })
             );
             // the pool folder not a pin (dead): it goes first and alone

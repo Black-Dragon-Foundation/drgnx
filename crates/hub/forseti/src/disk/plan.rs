@@ -29,6 +29,7 @@ use super::freed::Freeing;
 use super::policy::{DiskPolicy, KindPolicy, Style, child_budgets, class_of};
 use super::value::{Entry, value};
 use super::{ItemKind, names};
+use crate::model::Role;
 
 /// What `statvfs` says of the runner folder's filesystem, in bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +52,9 @@ pub struct PlanPins {
     /// The newest pool folder of each stage: what the next queued job of the stage borrows. It yields as a queued job's pin
     /// does (only to the stop floor), and a [`Shortfall`] names it as such.
     pub newest: BTreeSet<String>,
+    /// The role of each pool folder (by id) whose id names one: the runner reads it from the folder's partition. It orders
+    /// step 2 (the role that is most over its budget gives first, [`super::roles`]) and names the role of a [`Holder`].
+    pub roles: BTreeMap<String, Role>,
 }
 
 /// Why an item stays when the quota can't be met: what holds it.
@@ -89,7 +93,7 @@ impl HeldBy {
 }
 
 /// The biggest item that stays over an unmet quota: its id, its size and what holds it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Holder {
     /// The item that is held: for a family, the member that a pin or a job holds.
     pub id: String,
@@ -100,6 +104,9 @@ pub struct Holder {
     /// member keeps all of it.
     #[serde(default)]
     pub family: Option<String>,
+    /// The role of the held pool folder (none: the item is no pool folder).
+    #[serde(default)]
+    pub role: Option<Role>,
 }
 
 /// Why an item goes.
@@ -672,6 +679,7 @@ impl<'p> Run<'p> {
                             .freed_of(self.freeing.family_of(&e.item.id).iter()),
                         by,
                         family: e.item.family.clone(),
+                        role: None,
                     }
                 });
             self.short = Some(Shortfall {

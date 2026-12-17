@@ -216,6 +216,12 @@ pub struct Entry {
     /// `outputs-share = "WORD"`: stages with the same word build alike, so a free pool folder of one is warm for another
     /// (`build`, `nextest`; `clippy` names its own). Empty: none named.
     pub outputs_share: String,
+    /// `outputs-mode = "keep" | "scratch"` (keep unless it says `scratch`): a scratch stage reads the newest pool folder of its
+    /// `outputs-share` as a disposable view and owns no folder. A command artifact may say it too (its build is a view).
+    pub outputs_mode: forseti::OutputsMode,
+    /// An artifact's `after`: the stages that end before the artifact is built, so the pool folder it views is the one they
+    /// left. Each stage that uses the artifact needs them too ([`JobPack`] adds them at load).
+    pub after: Vec<String>,
     /// `tmp = "disk"`: the job's `/tmp` is a folder of its job folder, not a tmpfs (no memory, no tmpfs quota).
     pub tmp_disk: bool,
     pub inputs: Vec<String>,
@@ -844,6 +850,8 @@ fn entry(
             .and_then(str_of)
             .map(String::from)
             .unwrap_or_default(),
+        outputs_mode: forseti::OutputsMode::Keep,
+        after: vec![],
         tmp_disk: t.get("tmp").and_then(str_of) == Some("disk"),
         inputs,
         key_ignore: list(cx, "key-ignore"),

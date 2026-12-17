@@ -204,6 +204,8 @@ fn artifact(w: &Wanted) -> Entry {
         preset: Some(w.preset.clone()),
         outputs_pool: true,
         outputs_share: String::new(),
+        outputs_mode: forseti::OutputsMode::Keep,
+        after: vec![],
         tmp_disk: false,
         inputs: vec![],
         key_ignore: vec![],

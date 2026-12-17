@@ -43,6 +43,7 @@ pub fn toolchain_of_id(id: &str) -> Option<String> {
 pub fn best_per_stage<'a>(
     b: &saman::Blocking,
     root: &Path,
+    _reg: &Register,
     ids: impl IntoIterator<Item = &'a str>,
     live: &BTreeSet<String>,
 ) -> BTreeSet<String> {
@@ -78,6 +79,7 @@ pub fn best_per_stage<'a>(
 pub fn newest_toolchains<'a>(
     b: &saman::Blocking,
     root: &Path,
+    _reg: &Register,
     ids: impl IntoIterator<Item = &'a str>,
 ) -> BTreeSet<String> {
     let mut newest: BTreeMap<String, (u64, BTreeSet<String>)> = BTreeMap::new();
@@ -122,6 +124,7 @@ pub struct PoolFolders {
 pub fn pool_folders<'a, I>(
     b: &saman::Blocking,
     root: &Path,
+    reg: &Register,
     ids: I,
     pins: &forseti::disk::plan::PlanPins,
 ) -> PoolFolders
@@ -129,7 +132,7 @@ where
     I: IntoIterator<Item = &'a str> + Clone,
 {
     let mut live = toolchains_named(pins);
-    live.extend(newest_toolchains(b, root, ids.clone()));
+    live.extend(newest_toolchains(b, root, reg, ids.clone()));
     let dead = ids
         .clone()
         .into_iter()
@@ -138,7 +141,7 @@ where
         .map(str::to_string)
         .collect();
     PoolFolders {
-        kept: best_per_stage(b, root, ids, &live),
+        kept: best_per_stage(b, root, reg, ids, &live),
         dead,
     }
 }
