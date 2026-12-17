@@ -18,11 +18,26 @@ let mut child = draugr::spawn(draugr::Spec {
 let status = child.wait_deadline(Duration::from_secs(30)).await?;
 ```
 
-- `spawn` and `spawn_with` do the fork and exec on a thread of saman's `PROC` blocking class, never on the runtime's
-  worker: std waits until the child reaches `exec`, which a loaded machine can delay by seconds. `PROC` has 8 threads
+- **A start never forks the hub.** A `fork()` write-locks the hub's memory map for the copy of its page tables and
+  holds every allocator lock, so the hub's other threads stand still (measured: a hub of 250 MB, 63 to 451 ms). On
+  Linux draugr calls `posix_spawn` itself (glibc runs it with `clone(CLONE_VM | CLONE_VFORK)`: no copy of the map), and
+  no code of ours runs in the child: the session is `POSIX_SPAWN_SETSID` (or the group `SETPGROUP`), the signals
+  `SETSIGDEF` (SIGPIPE, SIGINT, SIGQUIT) and `SETSIGMASK` (empty), the descriptors `adddup2` from close-on-exec copies
+  and then `addclosefrom_np`, the directory `addchdir_np`. A controlling terminal is the session leader's open of the
+  terminal with no `O_NOCTTY`, so no `TIOCSCTTY`. The parent never holds a descriptor without close-on-exec, so no other
+  start can inherit one. A niceness is the start thread's: on Linux it is a per-thread value that a child inherits from
+  the creating thread, so one spawner thread is kept for each value in use, and the child never runs at the hub's
+  niceness. The child's exit is awaited on its pidfd (`AsyncFd`); a failed `exec` is the start's error.
+  The exceptions fork: `Opts::deny_syscall` (a seccomp filter in the child; only a test harness uses it), `spawn_std`
+  (it returns a `std::process::Child`, which cannot be made from a pid: for helpers and harnesses, never a hub path;
+  a blocking caller in the hub uses `spawn_direct`) and systems other than Linux.
+- Every wait of a start has a deadline (`START_DEADLINE`, 90 s): the start thread's queue and the start, the spawner
+  thread's queue, the registration of the group. A missed deadline is an error that names the program.
+- `spawn` and `spawn_with` start the child on a thread of saman's `PROC` blocking class, never on the runtime's worker:
+  the start waits until the child reaches `exec`, which a loaded machine can delay by seconds. `PROC` has 8 threads
   because each wait is short, and its queue of 1024 holds a burst of starts. A caller that stops waiting leaves no child
   (the group of one already started is ended). `spawn_now` takes the `&Blocking` token, so it runs on a blocking thread
-  already.
+  already. A child dropped before its wait is reaped by a task of its runtime.
 - The environment is explicit: the child gets exactly `env`, built from the names you allow.
 - The child leads its own process group. `wait_deadline` kills the whole group (grandchildren too) once the deadline
   passes on the installed clock; `kill_group` and `reap` end a group by hand.

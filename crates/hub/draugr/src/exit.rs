@@ -89,7 +89,7 @@ pub fn ready(fds: &[BorrowedFd<'_>], within: Option<Duration>) -> io::Result<Vec
 
 /// The watch on PID: none when the process is gone already.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn open(pid: i32) -> io::Result<Option<OwnedFd>> {
+pub(crate) fn open(pid: i32) -> io::Result<Option<OwnedFd>> {
     // SAFETY: pidfd_open(2) with plain integers; the result is a new descriptor of ours.
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
     if fd < 0 {
@@ -105,7 +105,7 @@ fn open(pid: i32) -> io::Result<Option<OwnedFd>> {
 
 /// The watch on PID: none when the process is gone already.
 #[cfg(target_os = "macos")]
-fn open(pid: i32) -> io::Result<Option<OwnedFd>> {
+pub(crate) fn open(pid: i32) -> io::Result<Option<OwnedFd>> {
     // SAFETY: kqueue(2) takes no argument; the result is a new descriptor of ours.
     let kq = unsafe { libc::kqueue() };
     if kq < 0 {

@@ -1,19 +1,53 @@
 //! Starting a child: an explicit environment, its own process group, SIGPIPE at its default, stderr kept as a bounded
 //! tail, exactly one exit status. Descriptors: the child gets 0–2 and the [`PassFd`]s at their numbers, nothing
 //! else. Sandboxed children start from one long-lived thread ([`spawn_pinned`]).
+//!
+//! A start never forks the hub: on Linux it is a `posix_spawn` that draugr calls itself (`crate::native`). Only
+//! `Opts::deny_syscall` (a seccomp filter in the child, for a test harness) and systems other than Linux fork
+//! (`launch_by_fork`). A child's exit is awaited on its pidfd.
 
+use crate::native::{Proc, Started, StdChild};
 use std::ffi::OsString;
+use std::future::Future;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
-use tokio::process::{ChildStdin, ChildStdout, Command};
+use tokio::process::{ChildStdin, ChildStdout};
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
+
+/// The longest any wait of a start may take: the queue of the start's thread and the start itself, the spawner thread's
+/// queue, the registration of the group. A missed deadline is an error that names the program, never a hang (a hub
+/// whose start waits for ever stops every start behind it, and its index).
+pub const START_DEADLINE: Duration = Duration::from_secs(90);
+
+/// The error of a start that did not end within DEADLINE.
+fn timed_out(program: &Path, what: &str, deadline: Duration) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        format!(
+            "starting {}: {what} did not answer within {deadline:?}",
+            program.display()
+        ),
+    )
+}
+
+/// FUT, with a real-time bound: DEADLINE passed is the error of [`timed_out`] for PROGRAM and WHAT.
+async fn within<T>(
+    fut: impl Future<Output = T>,
+    program: &Path,
+    what: &str,
+    deadline: Duration,
+) -> io::Result<T> {
+    stund::real::timeout(deadline, fut)
+        .await
+        .map_err(|_| timed_out(program, what, deadline))
+}
 
 /// How much of a child's stderr is kept, in characters.
 pub const STDERR_TAIL_CHARS: usize = 8000;
@@ -66,12 +100,14 @@ impl Redirect {
 /// What a start may ask for beside the [`Spec`] (`Opts::default()` is a plain [`spawn`]).
 #[derive(Debug, Clone, Default)]
 pub struct Opts {
-    /// The terminal (a pty's slave) that becomes the child's controlling terminal (`TIOCSCTTY` after `setsid`): the
-    /// spec must have `new_session`. For a shell on a pty, and a harness that tests what a program does on one.
+    /// The terminal (a pty's slave) that becomes the child's controlling terminal: the session leader opens it with no
+    /// `O_NOCTTY` (so no `TIOCSCTTY` runs in the child), so the spec must have `new_session`. For a shell on a pty, and a
+    /// harness that tests what a program does on one.
     pub controlling_tty: Option<Arc<OwnedFd>>,
     /// The child's stdin is this descriptor's file (a pty's slave), whatever `Spec::stdin_null` says.
     pub stdin: Option<Arc<OwnedFd>>,
-    /// The child's niceness (`setpriority`), for a job that must not slow the editor.
+    /// The child's niceness, for a job that must not slow the editor: the child is started by a thread that has it (one
+    /// kept spawner thread for each value, `on_spawner`), so it never runs at the hub's niceness.
     pub nice: Option<i32>,
     pub stdout: Redirect,
     pub stderr: Redirect,
@@ -143,10 +179,12 @@ const TAIL_BYTES: usize = STDERR_TAIL_CHARS * 4;
 /// After the exit, how long [`Child::wait`] lets the stderr reader catch up (a grandchild may hold stderr open).
 const TAIL_SETTLE: Duration = Duration::from_millis(200);
 
-/// A running child. Its pid is also its process-group id. Dropped without [`Child::wait`], it keeps running and
-/// tokio reaps it when it exits.
+/// A running child. Its pid is also its process-group id. Dropped without [`Child::wait`], it keeps running and a
+/// task of its runtime reaps it when it exits.
 pub struct Child {
-    inner: tokio::process::Child,
+    proc: Proc,
+    stdin: Option<ChildStdin>,
+    stdout: Option<ChildStdout>,
     pid: i32,
     tail: Arc<Mutex<Vec<u8>>>,
     end: Arc<End>,
@@ -178,51 +216,62 @@ impl Drop for EndsOnDrop {
 /// EPIPE in a pipeline that should end it: `yes | head` printing "Broken pipe"). std also clears the signal mask; no
 /// other disposition is changed. No `PR_SET_PDEATHSIG`: it fires when the forking thread exits, and tokio's threads come and go.
 ///
-/// The child gets 0–2 and each [`PassFd`] at its target, nothing else (`move_above_targets`, `child_fds`). The spec
-/// is consumed: its `PassFd`s are dropped once the child is started.
+/// The child gets 0–2 and each [`PassFd`] at its target, nothing else (the copies in `native::start`, then
+/// `addclosefrom_np`). The spec is consumed: its `PassFd`s are dropped once the child is started. The start waits at
+/// most [`START_DEADLINE`]; a missed deadline is an error that names the program.
 pub async fn spawn(spec: Spec) -> io::Result<Child> {
-    spawn_launch(spec, &Opts::default(), |_| {}).await
+    spawn_launch(spec, &Opts::default(), |_| {}, START_DEADLINE).await
 }
 
-/// The start of [`spawn`] and [`spawn_with`], with AFTER_MOVE as in [`start_with`] (a test makes the start slow there).
-/// std's spawn waits until the child reaches `exec`, which a loaded machine delays by seconds, so the fork and exec run
-/// on a thread of saman's `PROC` class (a blocking thread of the caller's runtime, which the child's pipes register
-/// with), never on the runtime's worker. `PROC` has 8 threads because each wait is short, and its queue of 1024 holds a
-/// burst of starts. A caller that stops waiting leaves no child: the group of one already started is ended. A panic
-/// in the start (the debug check that no listening socket is passed) comes back as the error of the call, with its text.
+/// The start of [`spawn`] and [`spawn_with`], with AFTER_MOVE as in [`start_with`] (a test makes the start slow there)
+/// and DEADLINE for every wait of the start. The start runs on a thread of saman's `PROC` class (a blocking thread of
+/// the caller's runtime, which the child's pipes register with), never on the runtime's worker: a loaded machine delays
+/// the `exec` by seconds. `PROC` has 8 threads because each wait is short, and its queue of 1024 holds a burst of
+/// starts. A caller that stops waiting leaves no child: the group of one already started is ended. A panic in the
+/// start (the debug check that no listening socket is passed) comes back as the error of the call, with its text. A
+/// start with a niceness goes to the spawner thread of that niceness ([`on_spawner`]): the child has the niceness of
+/// the thread that starts it.
 async fn spawn_launch(
     spec: Spec,
     opts: &Opts,
     after_move: impl FnOnce(&mut Moved) + Send + 'static,
+    deadline: Duration,
 ) -> io::Result<Child> {
+    if opts.nice.is_some() {
+        return spawn_pinned_within(spec, opts, deadline).await;
+    }
+    let program = spec.program.clone();
     let started_opts = opts.clone();
     let (reply, answer) = oneshot::channel();
-    saman::blocking::PROC
-        .run("draugr-spawn", move |_| {
-            let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                start_with(spec, &started_opts, after_move)
-            }))
-            .unwrap_or_else(|panic| {
-                let why = panic
-                    .downcast_ref::<String>()
-                    .map(String::as_str)
-                    .or_else(|| panic.downcast_ref::<&str>().copied())
-                    .unwrap_or("no text");
-                Err(io::Error::other(format!(
-                    "the child's start panicked: {why}"
-                )))
-            });
-            if let Err(Ok(child)) = reply.send(started) {
-                // The caller stopped waiting: nobody owns this child, so its group ends now.
-                kill_cancelled(-child.pid);
-            }
-        })
-        .await
-        .map_err(io::Error::other)?;
-    let child = answer
-        .await
-        .map_err(|_| io::Error::other("the spawn was lost"))??;
-    registered(child, opts).await
+    let started = async {
+        saman::blocking::PROC
+            .run("draugr-spawn", move |_| {
+                let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    start_with(spec, &started_opts, after_move)
+                }))
+                .unwrap_or_else(|panic| {
+                    let why = panic
+                        .downcast_ref::<String>()
+                        .map(String::as_str)
+                        .or_else(|| panic.downcast_ref::<&str>().copied())
+                        .unwrap_or("no text");
+                    Err(io::Error::other(format!(
+                        "the child's start panicked: {why}"
+                    )))
+                });
+                if let Err(Ok(child)) = reply.send(started) {
+                    // The caller stopped waiting: nobody owns this child, so its group ends now.
+                    kill_cancelled(-child.pid);
+                }
+            })
+            .await
+            .map_err(io::Error::other)?;
+        answer
+            .await
+            .map_err(|_| io::Error::other("the spawn was lost"))?
+    };
+    let child = within(started, &program, "the start", deadline).await??;
+    registered(child, opts, &program, deadline).await
 }
 
 /// [`spawn`] for a caller that holds the [`saman::Blocking`] token and cannot await (the hub's start, which runs inside
@@ -238,40 +287,92 @@ pub fn spawn_now(b: &saman::Blocking, spec: Spec) -> io::Result<Child> {
 
 /// [`spawn`] with OPTS: redirected streams, a controlling terminal, niceness, all of stderr.
 pub async fn spawn_with(spec: Spec, opts: &Opts) -> io::Result<Child> {
-    spawn_launch(spec, opts, |_| {}).await
+    spawn_launch(spec, opts, |_| {}, START_DEADLINE).await
 }
 
 /// CHILD registered as a live group of OPTS's owner (the forced end of the hub kills the live groups, `groups`), unless
 /// it stays in its parent's group. The registration reads the child's start time in `/proc`, on saman's `FS` class. A
-/// child that cannot be registered is killed: nothing would end it with the hub.
-async fn registered(child: Child, opts: &Opts) -> io::Result<Child> {
+/// child that cannot be registered is killed: nothing would end it with the hub. The wait for it ends at DEADLINE.
+async fn registered(
+    child: Child,
+    opts: &Opts,
+    program: &Path,
+    deadline: Duration,
+) -> io::Result<Child> {
     if opts.inherit_group {
         return Ok(child);
     }
     let (pid, owner) = (child.pid, opts.owner);
-    match saman::blocking::FS
-        .run("draugr-register", move |b| {
-            crate::groups::register(b, pid, owner)
-        })
-        .await
-    {
-        Ok(()) => Ok(child),
-        Err(e) => {
+    let register = saman::blocking::FS.run("draugr-register", move |b| {
+        crate::groups::register(b, pid, owner)
+    });
+    match within(register, program, "the registration of its group", deadline).await {
+        Ok(Ok(())) => Ok(child),
+        Ok(Err(e)) => {
             kill_cancelled(-pid);
             Err(io::Error::other(e))
+        }
+        Err(e) => {
+            kill_cancelled(-pid);
+            Err(e)
         }
     }
 }
 
-/// [`spawn_with`] for a caller with no runtime: the child is a `std::process::Child` (its pipes the std ones, nothing
-/// keeps its stderr), its group and descriptors as for [`spawn`]. For a worker whose child is a shell on a pty. The
-/// start waits for the child to exec (and for the spawn lock), so the caller shows the [`saman::Blocking`] token.
+/// [`spawn_with`] for a caller with no runtime and a `std::process::Child` (its pipes the std ones, nothing keeps its
+/// stderr), its group and descriptors as for [`spawn`]. **This start forks the calling process** (std's `Command` with
+/// a `pre_exec` closure: `std::process::Child` cannot be made from a pid, so the `posix_spawn` start of this crate
+/// cannot give one). Use it for a helper or a harness that is not a hub's path; a hub's own caller with no runtime uses
+/// [`spawn_direct`]. The start waits for the child to exec (and for the spawn lock), so the caller shows the
+/// [`saman::Blocking`] token.
 pub fn spawn_std(
     _b: &saman::Blocking,
     spec: &Spec,
     opts: &Opts,
 ) -> io::Result<std::process::Child> {
-    launch(spec, opts, |_| {}, |mut cmd| hlaup::spawn(|| cmd.spawn()))
+    checks(spec, opts)?;
+    launch_by_fork(spec, opts, |_| {})
+}
+
+/// [`spawn_with`] for a caller with no runtime: the child is a [`StdChild`] (its pipes the std ones, nothing keeps
+/// its stderr), started like every other child of this crate, with no fork of this process. For a worker whose child
+/// is a shell on a pty. The start waits for the child to exec (and for the spawn lock), so the caller shows the
+/// [`saman::Blocking`] token. With a niceness it runs on the spawner thread of that niceness, and the wait for it ends
+/// at [`START_DEADLINE`].
+pub fn spawn_direct(b: &saman::Blocking, spec: &Spec, opts: &Opts) -> io::Result<StdChild> {
+    let Some(nice) = opts.nice else {
+        return start_std(spec, opts);
+    };
+    let (tx, rx) = mpsc::channel();
+    let (job_spec, job_opts) = (spec.clone(), opts.clone());
+    on_spawner(
+        Some(nice),
+        Box::new(move |_b, nice_failed| {
+            let started = match nice_failed {
+                Some(errno) => Err(io::Error::from_raw_os_error(errno)),
+                None => start_std(&job_spec, &job_opts),
+            };
+            if let Err(mpsc::SendError(Ok(mut child))) = tx.send(started) {
+                // the caller stopped waiting: nobody owns this child
+                if let Err(e) = child.kill() {
+                    tracing::debug!(error = %e, "the cancelled child was not killed");
+                }
+            }
+        }),
+    )?;
+    match saman::recv_timeout(b, &rx, START_DEADLINE) {
+        Ok(started) => started,
+        Err(_) => Err(timed_out(
+            &spec.program,
+            "the spawner thread",
+            START_DEADLINE,
+        )),
+    }
+}
+
+/// The start of [`spawn_direct`], on the calling thread.
+fn start_std(spec: &Spec, opts: &Opts) -> io::Result<StdChild> {
+    Ok(StdChild::new(launch(spec, opts, |_| {})?))
 }
 
 /// The calling process becomes SPEC's program (`exec`): its environment is exactly `spec.env`, its directory `spec.cwd`,
@@ -301,73 +402,105 @@ pub fn exec(spec: &Spec) -> io::Error {
     cmd.exec()
 }
 
-/// [`spawn`], forked from one long-lived thread, `draugr-spawner` (started on first use, kept for the process's
-/// life), which enters the caller's runtime for the spawn. Every sandboxed child starts here: bwrap's
-/// `--die-with-parent` and `PR_SET_PDEATHSIG` fire when the *forking thread* exits, so a child forked from a pool
-/// thread would be killed when that thread retires.
+/// [`spawn`], started from one long-lived thread, `draugr-spawner` (made on first use, kept for the process's life),
+/// which enters the caller's runtime for the start. Every sandboxed child starts here: bwrap's `--die-with-parent` and
+/// `PR_SET_PDEATHSIG` fire when the *creating thread* exits, so a child created from a pool thread would be killed when
+/// that thread retires.
 pub async fn spawn_pinned(spec: Spec) -> io::Result<Child> {
     spawn_pinned_with(spec, &Opts::default()).await
 }
 
-/// [`spawn_pinned`] with OPTS (a job's process: `owner: JobStore`).
+/// [`spawn_pinned`] with OPTS (a job's process: `owner: JobStore`). With `opts.nice` the start is on the spawner
+/// thread of that niceness.
 pub async fn spawn_pinned_with(spec: Spec, opts: &Opts) -> io::Result<Child> {
-    let gone = || io::Error::other("the draugr-spawner thread is gone");
+    spawn_pinned_within(spec, opts, START_DEADLINE).await
+}
+
+/// [`spawn_pinned_with`] with DEADLINE for the wait on the spawner thread (a queue behind a start that does not end).
+async fn spawn_pinned_within(spec: Spec, opts: &Opts, deadline: Duration) -> io::Result<Child> {
+    let program = spec.program.clone();
+    let job_opts = opts.clone();
+    let runtime = Handle::current();
     let (reply, answer) = oneshot::channel();
-    let job = Job {
-        spec,
-        opts: opts.clone(),
-        runtime: Handle::current(),
-        reply,
-    };
-    spawner()?.send(job).map_err(|_| gone())?;
-    answer.await.map_err(|_| gone())?
+    on_spawner(
+        opts.nice,
+        Box::new(move |b, nice_failed| {
+            let _rt = runtime.enter();
+            let started = match nice_failed {
+                Some(errno) => Err(io::Error::from_raw_os_error(errno)),
+                None => start_with(spec, &job_opts, |_| {}),
+            };
+            // the forced end of the hub kills the live groups (`groups`); a child in its parent's group is not one of
+            // them
+            if let Ok(child) = &started
+                && !job_opts.inherit_group
+            {
+                crate::groups::register(b, child.pid, job_opts.owner);
+            }
+            if let Err(Ok(child)) = reply.send(started) {
+                // The caller stopped waiting: nobody owns this child, so its group ends now.
+                kill_cancelled(-child.pid);
+            }
+        }),
+    )?;
+    within(answer, &program, "the spawner thread", deadline)
+        .await?
+        .map_err(|_| io::Error::other("the draugr-spawner thread is gone"))?
 }
 
-/// A spawn for the `draugr-spawner` thread: the spec, the caller's runtime and where the child goes.
-struct Job {
-    spec: Spec,
-    opts: Opts,
-    runtime: Handle,
-    reply: oneshot::Sender<io::Result<Child>>,
-}
+/// A start for a spawner thread. The second argument is the error number when the thread could not take its
+/// niceness (its jobs then fail with it).
+type Job = Box<dyn FnOnce(&saman::Blocking, Option<i32>) + Send>;
 
-/// The `draugr-spawner` thread's queue, set once when the thread starts (none when it could not start).
-static SPAWNER: OnceLock<Option<mpsc::Sender<Job>>> = OnceLock::new();
+/// The spawner threads' queues: slot 0 is the plain `draugr-spawner`, slot `n + 21` the thread of niceness `n`
+/// (-20..=19). Each is set once, when its thread starts (none when it could not start).
+static SPAWNERS: [OnceLock<Option<mpsc::Sender<Job>>>; 41] = [const { OnceLock::new() }; 41];
 
-/// Held by a test to stall the spawner thread before it starts the next job.
+/// Held by a test to stall the spawner threads before they start the next job.
 #[cfg(test)]
 static SPAWNER_STALL: Mutex<()> = Mutex::new(());
 
-/// The `draugr-spawner` thread's queue, starting the thread on first use. The thread never exits.
-fn spawner() -> io::Result<mpsc::Sender<Job>> {
-    SPAWNER
+/// Give JOB to the spawner thread of niceness NICE, making the thread on first use. The threads never exit. On Linux
+/// the niceness is a value of the thread, and a child has the niceness of the thread that creates it: so a child with a
+/// niceness is started by a thread that has it from its start, and no instant exists in which the child runs at the
+/// hub's niceness (a `setpriority` on the pid after the start would leave one: a shell's first children run before
+/// it). An unprivileged thread cannot lower its niceness again, so one thread is kept for each value in use.
+fn on_spawner(nice: Option<i32>, job: Job) -> io::Result<()> {
+    let slot = nice.map_or(0, |n| usize::try_from(n.clamp(-20, 19) + 21).unwrap_or(0));
+    let name = match nice {
+        None => "draugr-spawner".to_owned(),
+        Some(n) => format!("draugr-nice{n}"),
+    };
+    let tx = SPAWNERS[slot]
         .get_or_init(|| {
             let (tx, rx) = mpsc::channel::<Job>();
-            saman::spawn_thread("draugr-spawner", move |b| {
+            saman::spawn_thread(&name, move |b| {
+                let failed = nice
+                    .and_then(|n| set_thread_nice(n).err())
+                    .map(|e| e.raw_os_error().unwrap_or(libc::EPERM));
                 for job in rx {
                     // a test holds this to keep the spawner from starting a job it has queued
                     #[cfg(test)]
                     drop(saman::lock(&SPAWNER_STALL));
-                    let _rt = job.runtime.enter();
-                    let started = start_with(job.spec, &job.opts, |_| {});
-                    // the forced end of the hub kills the live groups (`groups`); a child in its parent's group is not
-                    // one of them
-                    if let Ok(child) = &started
-                        && !job.opts.inherit_group
-                    {
-                        crate::groups::register(b, child.pid, job.opts.owner);
-                    }
-                    if let Err(Ok(child)) = job.reply.send(started) {
-                        // The caller stopped waiting: nobody owns this child, so its group ends now.
-                        kill_cancelled(-child.pid);
-                    }
+                    job(b, failed);
                 }
             })
             .ok()
             .map(|_| tx)
         })
         .clone()
-        .ok_or_else(|| io::Error::other("the draugr-spawner thread could not start"))
+        .ok_or_else(|| io::Error::other(format!("the {name} thread could not start")))?;
+    tx.send(job)
+        .map_err(|_| io::Error::other("the draugr-spawner thread is gone"))
+}
+
+/// The calling thread's niceness (Linux: per thread; elsewhere `setpriority` is the process's).
+fn set_thread_nice(nice: i32) -> io::Result<()> {
+    // SAFETY: setpriority(2) with plain integers; `who` 0 is the calling thread on Linux.
+    if unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, nice) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// SIGKILL to `target`, the process group of a child whose caller stopped waiting (`start` made the child a group
@@ -390,17 +523,19 @@ fn start(spec: Spec) -> io::Result<Child> {
 /// [`start`], with `after_move` run once the descriptors are held and before the spawn (a test closes a held number
 /// there, as another thread of the process could).
 fn start_with(spec: Spec, opts: &Opts, after_move: impl FnOnce(&mut Moved)) -> io::Result<Child> {
-    let spawned = launch(&spec, opts, after_move, |cmd| {
-        let mut cmd = Command::from(cmd);
-        // under hlaup's lock where unshare is refused: a file written meanwhile is never held open by this fork
-        hlaup::spawn(|| cmd.spawn())
-    });
+    let started = launch(&spec, opts, after_move);
     drop(spec);
-    let mut inner = spawned?;
-    let pid = inner
-        .id()
-        .and_then(|p| i32::try_from(p).ok())
-        .ok_or_else(|| io::Error::other("the child has no pid"))?;
+    let started = started?;
+    let pid = started.pid;
+    // from here a drop of the handle reaps the child, however this function ends
+    let proc = Proc::new(pid, Handle::try_current().ok());
+    let (stdin, stdout, stderr) = match tokio_pipes(started) {
+        Ok(pipes) => pipes,
+        Err(e) => {
+            kill_cancelled(-pid);
+            return Err(e);
+        }
+    };
     let tail = Arc::new(Mutex::new(Vec::new()));
     let keep = if opts.stderr_all {
         usize::MAX
@@ -408,7 +543,7 @@ fn start_with(spec: Spec, opts: &Opts, after_move: impl FnOnce(&mut Moved)) -> i
         TAIL_BYTES
     };
     let end = Arc::new(End::default());
-    let reader = inner.stderr.take().map(|mut stderr| {
+    let reader = stderr.map(|mut stderr| {
         let tail = Arc::clone(&tail);
         let ends = EndsOnDrop(Arc::clone(&end));
         saman::spawn("draugr-stderr-tail", async move {
@@ -428,13 +563,40 @@ fn start_with(spec: Spec, opts: &Opts, after_move: impl FnOnce(&mut Moved)) -> i
     }
     // its caller registers it as a live group (`registered`, or the spawner thread)
     Ok(Child {
-        inner,
+        proc,
+        stdin,
+        stdout,
         pid,
         tail,
         end,
         reader,
         exited: false,
     })
+}
+
+/// A child's stdin, stdout and stderr as the parent holds them.
+type Pipes = (
+    Option<ChildStdin>,
+    Option<ChildStdout>,
+    Option<tokio::process::ChildStderr>,
+);
+
+/// The parent's ends of a start's pipes as tokio's, registered with the runtime this runs in.
+fn tokio_pipes(started: Started) -> io::Result<Pipes> {
+    Ok((
+        started
+            .stdin
+            .map(|fd| ChildStdin::from_std(std::process::ChildStdin::from(fd)))
+            .transpose()?,
+        started
+            .stdout
+            .map(|fd| ChildStdout::from_std(std::process::ChildStdout::from(fd)))
+            .transpose()?,
+        started
+            .stderr
+            .map(|fd| tokio::process::ChildStderr::from_std(std::process::ChildStderr::from(fd)))
+            .transpose()?,
+    ))
 }
 
 /// The spawns this process has tried since it began.
@@ -446,13 +608,8 @@ pub fn started() -> u64 {
     STARTED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The spawn both [`spawn_with`] and [`spawn_std`] make: the checks, the descriptors held, the command built, GO run on it.
-fn launch<C>(
-    spec: &Spec,
-    opts: &Opts,
-    after_move: impl FnOnce(&mut Moved),
-    go: impl Fn(std::process::Command) -> io::Result<C>,
-) -> io::Result<C> {
+/// The checks every start makes, and the count of [`started`].
+fn checks(spec: &Spec, opts: &Opts) -> io::Result<()> {
     STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if opts.controlling_tty.is_some() && !spec.new_session {
         return Err(io::Error::new(
@@ -466,6 +623,37 @@ fn launch<C>(
             "a hub's listening socket was passed to a child"
         );
     }
+    Ok(())
+}
+
+/// The start of every child that draugr holds ([`Child`], [`StdChild`]): the checks, then, on Linux, `native::start`
+/// (`posix_spawn`, no fork of this process). A seccomp filter (`Opts::deny_syscall`, only a test harness asks for
+/// one) and other systems than Linux take [`launch_by_fork`].
+fn launch(spec: &Spec, opts: &Opts, after_move: impl FnOnce(&mut Moved)) -> io::Result<Started> {
+    checks(spec, opts)?;
+    #[cfg(target_os = "linux")]
+    if opts.deny_syscall.is_none() {
+        return crate::native::start(spec, opts, after_move);
+    }
+    let mut child = launch_by_fork(spec, opts, after_move)?;
+    let pid =
+        i32::try_from(child.id()).map_err(|_| io::Error::other("the child's pid does not fit"))?;
+    Ok(Started {
+        pid,
+        stdin: child.stdin.take().map(OwnedFd::from),
+        stdout: child.stdout.take().map(OwnedFd::from),
+        stderr: child.stderr.take().map(OwnedFd::from),
+    })
+}
+
+/// The start that forks: std's `Command` with a `pre_exec` closure that sets up the child (session, signals,
+/// descriptors, niceness, terminal, seccomp filter). Only a test harness (`Opts::deny_syscall`), [`spawn_std`] and
+/// systems with no `posix_spawn` start of ours (not Linux) come here: the fork of a hub stops its other threads.
+fn launch_by_fork(
+    spec: &Spec,
+    opts: &Opts,
+    after_move: impl FnOnce(&mut Moved),
+) -> io::Result<std::process::Child> {
     // A target that holds another file in the child than it did in the parent (`child_fds`) is a spawn tried again:
     // the numbers are held anew. A few tries; a process that closes and opens descriptors that fast is refused.
     let mut after_move = Some(after_move);
@@ -547,7 +735,8 @@ fn launch<C>(
                 Ok(())
             });
         }
-        let r = go(cmd);
+        // under hlaup's lock where unshare is refused: a file written meanwhile is never held open by this fork
+        let r = hlaup::spawn(|| cmd.spawn());
         drop(moved);
         match r {
             Err(e) if guarded && tries < 4 && e.raw_os_error() == Some(libc::EBUSY) => {
@@ -578,32 +767,51 @@ fn deny_filter(nr: libc::c_long) -> io::Result<Vec<libc::sock_filter>> {
 
 /// The parent's side of passing descriptors: each source moved above the highest target, and the free numbers from
 /// 3 to the highest target held, both until the child is started.
-struct Moved {
+pub(crate) struct Moved {
     /// (the moved source, its target), for the child.
-    pairs: Vec<(RawFd, RawFd)>,
-    held: Vec<OwnedFd>,
+    pub(crate) pairs: Vec<(RawFd, RawFd)>,
+    pub(crate) held: Vec<OwnedFd>,
     /// Each target number with the device and inode of the file open on it when the fillers were set: a filler, or
-    /// a descriptor the process already held there.
+    /// a descriptor the process already held there. Only the forking start has fillers.
     expect: Vec<(RawFd, (u64, u64))>,
 }
 
-/// Validates the targets (each 3 or more, each once), then copies every source with `F_DUPFD_CLOEXEC` to a number
-/// above the highest target, so no `dup2` in the child overwrites a source not yet copied.
+impl Moved {
+    /// Nothing held yet.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn none() -> Moved {
+        Moved {
+            pairs: Vec::new(),
+            held: Vec::new(),
+            expect: Vec::new(),
+        }
+    }
+}
+
+/// Validates the targets (each 3 or more, each once) and gives the number above the highest one: the copies of the
+/// sources are made from there up, so no `dup2` in the child overwrites a source not yet copied.
+pub(crate) fn targets_above(pass: &[PassFd]) -> io::Result<RawFd> {
+    let mut targets: Vec<RawFd> = pass.iter().map(|p| p.target).collect();
+    targets.sort_unstable();
+    let max = targets.last().copied().unwrap_or(2);
+    let valid = targets.first().is_none_or(|&t| t >= 3) && targets.windows(2).all(|w| w[0] != w[1]);
+    max.checked_add(1).filter(|_| valid).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a passed descriptor's target is below 3, too large, or given twice",
+        )
+    })
+}
+
+/// Validates the targets, then copies every source with `F_DUPFD_CLOEXEC` to a number above the highest target, so no
+/// `dup2` in the child overwrites a source not yet copied.
 ///
 /// Then every free number from 3 to the highest target is filled with a close-on-exec copy until the child is
 /// started. std opens the socket that reports a failed exec just before it forks, at the lowest free number; on a
 /// target, the child's `dup2` would close it, and a failed exec would look like a start.
 fn move_above_targets(pass: &[PassFd]) -> io::Result<Moved> {
-    let mut targets: Vec<RawFd> = pass.iter().map(|p| p.target).collect();
-    targets.sort_unstable();
-    let max = targets.last().copied().unwrap_or(2);
-    let valid = targets.first().is_none_or(|&t| t >= 3) && targets.windows(2).all(|w| w[0] != w[1]);
-    let Some(above) = max.checked_add(1).filter(|_| valid) else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "a passed descriptor's target is below 3, too large, or given twice",
-        ));
-    };
+    let above = targets_above(pass)?;
+    let max = above - 1;
     let mut moved = Moved {
         pairs: Vec::with_capacity(pass.len()),
         held: Vec::with_capacity(pass.len()),
@@ -630,7 +838,7 @@ fn move_above_targets(pass: &[PassFd]) -> io::Result<Moved> {
     Ok(moved)
 }
 
-fn dup_cloexec(fd: RawFd, lowest: RawFd) -> io::Result<OwnedFd> {
+pub(crate) fn dup_cloexec(fd: RawFd, lowest: RawFd) -> io::Result<OwnedFd> {
     // SAFETY: fcntl(2) on a descriptor we hold; on success the new descriptor is ours alone.
     let new = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, lowest) };
     if new < 0 {
@@ -728,11 +936,11 @@ impl Child {
 
     /// The child's stdin (a pipe unless the spec had `stdin_null`). [`Child::wait`] closes it if it was not taken.
     pub fn take_stdin(&mut self) -> Option<ChildStdin> {
-        self.inner.stdin.take()
+        self.stdin.take()
     }
 
     pub fn take_stdout(&mut self) -> Option<ChildStdout> {
-        self.inner.stdout.take()
+        self.stdout.take()
     }
 
     /// The exit status, once: `Ok(Some(status))` the first time, `Ok(None)` on every later call.
@@ -740,7 +948,9 @@ impl Child {
         if self.exited {
             return Ok(None);
         }
-        let status = self.inner.wait().await?;
+        // the stdin is closed first, as tokio's `Child::wait` does: a child that reads it to its end can then end
+        drop(self.stdin.take());
+        let status = self.proc.wait_async().await?;
         self.exited = true;
         crate::groups::forget(self.pid);
         if let Some(reader) = self.reader.take() {
@@ -1050,7 +1260,12 @@ mod tests {
             // child's) lands on a target
             spec.pass_fds = (3..=40).map(|t| pass(&w, t)).collect();
             let before = GUARD_RETRIES.load(std::sync::atomic::Ordering::Relaxed);
-            let err = start_with(spec, &Opts::default(), |moved| {
+            // the forking start (a seccomp filter asks for it): the other start has no report socket to guard
+            let forking = Opts {
+                deny_syscall: Some(libc::SYS_uname),
+                ..Opts::default()
+            };
+            let err = start_with(spec, &forking, |moved| {
                 moved.held.retain(|f| f.as_raw_fd() > 40)
             })
             .err()
@@ -1222,9 +1437,10 @@ mod tests {
                 tick_tx.send(()).unwrap();
             })
             .detach("it ends at once");
-            let mut child = spawn_launch(sh("exit 0", true), &Opts::default(), hook)
-                .await
-                .unwrap();
+            let mut child =
+                spawn_launch(sh("exit 0", true), &Opts::default(), hook, START_DEADLINE)
+                    .await
+                    .unwrap();
             assert!(
                 stund::real::timeout(Duration::from_secs(10), seen)
                     .await
@@ -1604,6 +1820,223 @@ mod tests {
             );
             assert_eq!(ask(&opts(|o| o.inherit_fds = true)).await, "held");
             drop((keep, other));
+        })
+    }
+
+    /// The descriptors from 3 up that lack close-on-exec.
+    fn inheritable() -> Vec<RawFd> {
+        (3..1024)
+            .filter(|&fd| {
+                // SAFETY: F_GETFD on a number: -1 for a closed one
+                let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+                flags >= 0 && flags & libc::FD_CLOEXEC == 0
+            })
+            .collect()
+    }
+
+    /// The parent never holds a descriptor without close-on-exec that a child of another start could inherit: at the
+    /// moment before the start (the hook), every descriptor of 3 and up that is open now and was not before has it.
+    /// (A guard: the fork start held its copies close-on-exec too.)
+    #[test]
+    fn the_parent_holds_no_descriptor_a_child_could_inherit() {
+        saman::block_on_current(async {
+            let before = inheritable();
+            let (r, w) = pipe();
+            let mut spec = sh("exit 0", false);
+            spec.pass_fds.push(PassFd {
+                fd: Arc::new(w),
+                target: 7,
+            });
+            let (seen_tx, seen) = std::sync::mpsc::channel();
+            let hook = move |moved: &mut Moved| {
+                assert!(!moved.held.is_empty(), "the start holds its copies here");
+                seen_tx.send(inheritable()).unwrap();
+            };
+            let mut child = spawn_launch(spec, &Opts::default(), hook, START_DEADLINE)
+                .await
+                .unwrap();
+            let during = seen.recv().unwrap();
+            assert_eq!(
+                during, before,
+                "a descriptor without close-on-exec is held while a start is made"
+            );
+            assert!(child.wait().await.unwrap().unwrap().success());
+            drop(r);
+        })
+    }
+
+    /// A failed start is the call's error and names what failed: no program of that name, a file that is not
+    /// executable, a bare name that is not on the child's own `PATH`, a directory that is not there.
+    #[test]
+    fn a_failed_start_is_an_error_of_the_call() {
+        saman::block_on_current(async {
+            let mut missing = sh("exit 0", true);
+            missing.program = "/nonexistent/draugr-no-such-program".into();
+            let err = spawn(missing).await.err().expect("a start with no program");
+            assert_eq!(err.raw_os_error(), Some(libc::ENOENT), "{err}");
+
+            let mut not_exec = sh("exit 0", true);
+            not_exec.program = "/etc/passwd".into();
+            let err = spawn(not_exec).await.err().expect("a start of a text file");
+            assert_eq!(err.raw_os_error(), Some(libc::EACCES), "{err}");
+
+            // the child's own PATH is searched, not ours
+            let mut bare = sh("exit 0", true);
+            bare.program = "sh".into();
+            bare.env = vec![("PATH".into(), "/nonexistent-dir".into())];
+            let err = spawn(bare).await.err().expect("a name not on the PATH");
+            assert_eq!(err.raw_os_error(), Some(libc::ENOENT), "{err}");
+
+            let mut no_dir = sh("exit 0", true);
+            no_dir.cwd = Some("/nonexistent/draugr-no-such-dir".into());
+            let err = spawn(no_dir).await.err().expect("a start in no directory");
+            assert_eq!(err.raw_os_error(), Some(libc::ENOENT), "{err}");
+
+            // and the next start is fine: nothing was left held
+            let mut ok = spawn(sh("exit 0", true)).await.unwrap();
+            assert!(ok.wait().await.unwrap().unwrap().success());
+        })
+    }
+
+    /// The working directory is the child's, set by the start itself.
+    #[test]
+    fn the_child_starts_in_its_working_directory() {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let mut spec = sh("pwd -P", true);
+            spec.cwd = Some(dir.path().to_path_buf());
+            let mut child = spawn(spec).await.unwrap();
+            let mut out = String::new();
+            child
+                .take_stdout()
+                .unwrap()
+                .read_to_string(&mut out)
+                .await
+                .unwrap();
+            assert!(child.wait().await.unwrap().unwrap().success());
+            let name = dir.path().file_name().unwrap().to_str().unwrap();
+            assert!(out.trim().ends_with(name), "{out:?} is not in {name}");
+        })
+    }
+
+    /// Every wait of a start has a deadline, and a missed one is an error that names the program. The start thread is
+    /// held by the hook (it waits for a word that the test sends after the call returned, or 5 s as the bound of a
+    /// failure): the call must return at its own deadline, not at the hook's end.
+    #[test]
+    fn a_start_that_does_not_end_is_an_error_at_its_deadline() {
+        saman::block_on_current(async {
+            let (release, wait) = std::sync::mpsc::channel::<()>();
+            let hook = move |_: &mut Moved| {
+                // an error of the wait (the sender is gone) ends the hold too
+                wait.recv().unwrap_or_default();
+            };
+            let began = stund::real::instant();
+            let err = spawn_launch(
+                sh("exit 0", true),
+                &Opts::default(),
+                hook,
+                Duration::from_millis(300),
+            )
+            .await
+            .err()
+            .expect("the start ended at its deadline");
+            let took = began.elapsed();
+            assert_eq!(err.kind(), io::ErrorKind::TimedOut, "{err}");
+            assert!(
+                err.to_string().contains("/bin/sh"),
+                "no program named: {err}"
+            );
+            assert!(
+                took < Duration::from_secs(4),
+                "it waited for the hook: {took:?}"
+            );
+            release.send(()).unwrap_or_default();
+        })
+    }
+
+    /// The same for the spawner thread's queue: a job queued behind one that does not end.
+    #[test]
+    fn a_start_behind_a_stalled_spawner_is_an_error_at_its_deadline() {
+        saman::block_on_current(async {
+            let (release, wait) = std::sync::mpsc::channel::<()>();
+            // the stall: a job that holds the spawner thread of niceness 19 (an unprivileged thread may take it)
+            on_spawner(
+                Some(19),
+                Box::new(move |_b, _| {
+                    wait.recv().unwrap_or_default();
+                }),
+            )
+            .unwrap();
+            let niced = opts(|o| o.nice = Some(19));
+            let began = stund::real::instant();
+            let err = spawn_pinned_within(sh("exit 0", true), &niced, Duration::from_millis(300))
+                .await
+                .err()
+                .expect("the start ended at its deadline");
+            let took = began.elapsed();
+            assert_eq!(err.kind(), io::ErrorKind::TimedOut, "{err}");
+            assert!(
+                err.to_string().contains("/bin/sh"),
+                "no program named: {err}"
+            );
+            assert!(
+                took < Duration::from_secs(4),
+                "it waited for the job: {took:?}"
+            );
+            release.send(()).unwrap_or_default();
+        })
+    }
+
+    /// The spawner thread of a niceness has it before its first job: a child has the niceness of the thread that
+    /// creates it, so no child of it ever runs at the hub's niceness.
+    #[test]
+    fn the_spawner_of_a_niceness_has_it_before_its_first_job() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        on_spawner(
+            Some(11),
+            Box::new(move |_b, failed| {
+                // SAFETY: getpriority(2) with plain integers; `who` 0 is the calling thread on Linux.
+                let nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+                tx.send((failed, nice)).unwrap_or_default();
+            }),
+        )
+        .unwrap();
+        let (failed, nice) = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(failed, None);
+        assert_eq!(nice, 11);
+    }
+
+    /// What a niced child starts at once has its niceness: the shell's first children, many times (a niceness set
+    /// after the start would lose the race to a child that runs meanwhile; the spawner test above is the sure check).
+    #[test]
+    fn a_grandchild_of_a_niced_child_has_the_niceness_at_once() {
+        saman::block_on_current(async {
+            let base = {
+                let mut plain = spawn(sh("nice", true)).await.unwrap();
+                let mut o = String::new();
+                plain
+                    .take_stdout()
+                    .unwrap()
+                    .read_to_string(&mut o)
+                    .await
+                    .unwrap();
+                plain.wait().await.unwrap();
+                o.trim().parse::<i32>().unwrap()
+            };
+            let o = opts(|o| o.nice = Some(6));
+            for round in 0..40 {
+                let mut child = spawn_with(sh("sh -c nice; nice", true), &o).await.unwrap();
+                let mut out = String::new();
+                child
+                    .take_stdout()
+                    .unwrap()
+                    .read_to_string(&mut out)
+                    .await
+                    .unwrap();
+                assert!(child.wait().await.unwrap().unwrap().success());
+                let got: Vec<i32> = out.split_whitespace().map(|w| w.parse().unwrap()).collect();
+                assert_eq!(got, [base + 6, base + 6], "round {round}");
+            }
         })
     }
 }

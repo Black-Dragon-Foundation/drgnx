@@ -26,6 +26,34 @@ impl Root {
     }
 }
 
+/// How long a wait on a hub's index may take before the test calls it failed: below nextest's end (5 minutes), so that
+/// the test fails with its own message (the last answer and the hub's stderr), never by nextest's kill, which prints
+/// neither. Never what makes anything pass.
+pub const SETTLED_AFTER: u64 = 240;
+
+/// `skuld::wait_until(what, secs, ...)` for a hub's test: LOOK notes into its argument the last thing it saw (a status
+/// answer), and a wait that is not met fails with that text and the hub's stderr, which holds every warning and error of
+/// its log and its panics. A wait with a bound near nextest's end uses [`SETTLED_AFTER`].
+pub fn wait_with_hub<T>(
+    hub: &Hub,
+    b: &saman::Blocking,
+    what: &str,
+    secs: u64,
+    mut look: impl FnMut(&mut String) -> Option<T>,
+) -> T {
+    let mut last = String::new();
+    let waited = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        skuld::wait_until(what, secs, || look(&mut last))
+    }));
+    match waited {
+        Ok(found) => found,
+        Err(_) => panic!(
+            "{what}: not within {secs} s\nthe last answer: {last}\nthe hub's stderr (its log's warnings and errors):\n{}",
+            hub.stderr_text(b)
+        ),
+    }
+}
+
 impl Hub {
     pub fn start(b: &saman::Blocking, root: &Root, n: usize) -> Hub {
         Hub::start_with(b, root, n, &[])

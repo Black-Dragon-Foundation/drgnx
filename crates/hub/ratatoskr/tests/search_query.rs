@@ -14,7 +14,7 @@ use rmcp::model::{
 use rmcp::{ClientLifecycleMode, ClientServiceExt};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use support::{Client, FAILED_AFTER, Hub, Root};
+use support::{Client, FAILED_AFTER, Hub, Root, SETTLED_AFTER, wait_with_hub};
 
 /// The built-in model, as the wire names it: by its fingerprint (the label is `hrafn_embed::default_model().id`).
 fn model() -> String {
@@ -638,6 +638,32 @@ fn a_query_names_the_edits_it_could_not_embed_in_time() {
     .unwrap();
 }
 
+/// A wait that is not met fails with its own text, which names the last answer and the hub's stderr: nextest's kill
+/// (the end of a test that waits past its limit) prints neither.
+#[test]
+fn a_missed_wait_fails_with_the_last_answer_and_the_hubs_stderr() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (hub, _c) = ready(b, &root, 1);
+        let missed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            wait_with_hub(&hub, b, "a thing that never comes", 1, |last| {
+                *last = "LAST-ANSWER".into();
+                None::<()>
+            })
+        }));
+        let text = missed
+            .err()
+            .and_then(|p| p.downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        assert!(
+            text.contains("LAST-ANSWER") && text.contains("the hub's stderr"),
+            "{text}"
+        );
+        hub.end(b);
+    })
+    .unwrap();
+}
+
 /// Pattern C. With the default settings, whose `embed` role names the TEI server at 127.0.0.1:8080 (nothing serves it
 /// in the test's container), tier 2 ends `idle` once the built-in model has every chunk's vector: a server that does
 /// not answer is not one of its embedders, so it neither gets a request nor marks tier 2 failed.
@@ -651,12 +677,15 @@ fn tier2_is_idle_when_the_default_server_does_not_answer() {
         let started = call(&mut c, 1, "search/index", json!({"root": proj}));
         assert_eq!(started["result"]["started"], true, "{started}");
         let mut id = 1;
-        let s = skuld::wait_until(
+        let s = wait_with_hub(
+            &hub,
+            b,
             "every chunk has its vector and tier 2 has settled",
-            FAILED_AFTER.as_secs() * 10,
-            || {
+            SETTLED_AFTER,
+            |last| {
                 id += 1;
                 let s = call(&mut c, id, "search/status", json!({"root": proj}))["result"].clone();
+                *last = s.to_string();
                 (s["lag"]["chunks_behind"] == 0
                     && s["lag"]["chunks_total"].as_u64() > Some(0)
                     && (s["tier2"] == "idle" || s["tier2"] == "failed"))
@@ -712,12 +741,15 @@ fn engine_not_started_without_consent() {
         let started = call(&mut c, 1, "search/index", json!({"root": proj}));
         assert_eq!(started["result"]["started"], true, "{started}");
         let mut id = 1;
-        let s = skuld::wait_until(
+        let s = wait_with_hub(
+            &hub,
+            b,
             "every chunk has its vector and tier 2 has settled",
-            FAILED_AFTER.as_secs() * 10,
-            || {
+            SETTLED_AFTER,
+            |last| {
                 id += 1;
                 let s = call(&mut c, id, "search/status", json!({"root": proj}))["result"].clone();
+                *last = s.to_string();
                 (s["lag"]["chunks_behind"] == 0
                     && s["lag"]["chunks_total"].as_u64() > Some(0)
                     && (s["tier2"] == "idle" || s["tier2"] == "failed"))
@@ -781,12 +813,15 @@ fn end_to_end_builtin_top5() {
             true
         );
         let mut id = 1;
-        skuld::wait_until(
+        wait_with_hub(
+            &hub,
+            b,
             "every chunk has its vector",
-            FAILED_AFTER.as_secs() * 10,
-            || {
+            SETTLED_AFTER,
+            |last| {
                 id += 1;
                 let s = call(&mut c, id, "search/status", json!({"root": proj}));
+                *last = s.to_string();
                 let lag = &s["result"]["lag"];
                 (lag["model"] == model()
                     && lag["chunks_behind"] == 0
