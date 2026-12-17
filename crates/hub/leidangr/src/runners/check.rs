@@ -107,6 +107,8 @@ pub struct Planned {
     pub image: Option<String>,
     pub host: bool,
     pub job: PackJob,
+    /// What the user should know about this stage's plan (the build scope), shown beside the stage when the check starts.
+    pub note: Option<String>,
 }
 
 /// What a check asks.
@@ -436,6 +438,8 @@ struct Ctx<'a> {
     allow: Vec<String>,
     memo: BTreeMap<String, ArtifactUse>,
     stack: Vec<String>,
+    /// The check's stages as [`expand`] made them: a stage's `scope-from` reads the selector of one of them.
+    words: &'a [Word],
 }
 
 fn toolchain_of(
@@ -841,7 +845,14 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
     keys.sort();
     keys.dedup();
     // the selection: `STAGE=a,b` goes through the stage's dialect, as the one `{rows}` item
-    let mut argv = strs(&canon, "run");
+    // the build scope: the packages the filter names, or none (the workspace)
+    let scope = super::scope::of(&canon, cx.words, cx.req.role);
+    let note = super::scope::note(&canon, cx.words, cx.req.role);
+    let mut argv = super::scope::expand(
+        strs(&canon, "run"),
+        scope.as_deref(),
+        &super::scope::features_of(&canon),
+    );
     let template = argv.clone();
     let mut suite = None;
     let dialect = e.select.clone();
@@ -897,7 +908,15 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         role: cx.req.role,
         stage: w.stage.clone(),
         selector: w.select.clone().unwrap_or_default(),
-        entry_hash: super::unitcache::entry_hash(&canon),
+        // a scoped build is another build: its own identity, so a pass of the workspace never answers it and the reverse
+        entry_hash: match &scope {
+            Some(p) => format!(
+                "{}+scope:{}",
+                super::unitcache::entry_hash(&canon),
+                p.join(",")
+            ),
+            None => super::unitcache::entry_hash(&canon),
+        },
         toolchain: toolchain.clone(),
         artifacts: keys.clone(),
         env_stamp: cx.facts.env_stamp.to_string(),
@@ -926,7 +945,13 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
             .map(|p| p.outputs.clone())
             .unwrap_or_default(),
         unpooled: !e.outputs_pool,
-        outputs_share: e.outputs_share.clone(),
+        // a scoped build unifies features its own way: its pool folder is its own (the stages of one scope share it)
+        outputs_share: match &scope {
+            Some(p) if !e.outputs_share.is_empty() => {
+                format!("{}-{}", e.outputs_share, super::scope::salt(p))
+            }
+            _ => e.outputs_share.clone(),
+        },
         report,
         toolchain: tc.as_ref().map(|t| t.identity.clone()),
         caches,
@@ -1043,6 +1068,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         image: tc.and_then(|t| t.image),
         host: e.host,
         job,
+        note,
     })
 }
 
@@ -1067,6 +1093,7 @@ pub fn graph(
         allow,
         memo: BTreeMap::new(),
         stack: vec![],
+        words: &words,
     };
     let mut planned = words
         .iter()
@@ -1212,6 +1239,7 @@ mod tests {
     use crate::runners::jobpack::{self, Source};
     use sleipnir::artifact::image::MapTree;
     use std::collections::BTreeMap;
+    mod scope;
 
     const D: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const E: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";

@@ -75,6 +75,8 @@ const STAGE_ONLY: &[&str] = &[
     "outputs-share",
     "tmp",
     "split-select",
+    "scope-from",
+    "scope-features",
     "record-max-age",
     "units",
     "key-extra-deps",
@@ -437,7 +439,8 @@ fn placeholders(cx: &mut Cx, span: Option<Range<usize>>, s: &str, keys_ok: bool)
             if word {
                 let head = name.split([':', '.']).next().unwrap_or("");
                 match head {
-                    "rows" | "src" | "out" | "build" | "jobs" | "deadline" | "island" => {}
+                    "rows" | "src" | "out" | "build" | "jobs" | "deadline" | "island" | "scope"
+                    | "scope-features" => {}
                     "art" | "cache" if name.contains(':') => {}
                     "key" if name.contains(':') && keys_ok => {}
                     "key" => cx.err(span.clone(), "`{key:NAME}` is allowed only in `env`"),

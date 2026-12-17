@@ -49,6 +49,7 @@ pub mod redact;
 #[cfg(all(unix, not(target_os = "android")))]
 pub mod registry;
 pub mod returned;
+pub mod scope;
 pub mod sizing_table;
 pub mod ssh_config;
 pub mod sync;

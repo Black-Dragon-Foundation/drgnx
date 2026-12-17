@@ -883,7 +883,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         stages.push(StageStarted {
             stage: pl.stage.clone(),
             job: id.clone(),
-            note: None,
+            note: pl.note.clone(),
         });
         recs.push(StageRec {
             stage: pl.stage.clone(),

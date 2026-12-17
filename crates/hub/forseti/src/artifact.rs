@@ -99,6 +99,8 @@ pub const FIELDS: &[&str] = &[
     "outputs-share",
     "split",
     "split-select",
+    "scope-from",
+    "scope-features",
     "record-max-age",
     "units",
     "key-extra-deps",

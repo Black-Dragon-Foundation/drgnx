@@ -21,6 +21,7 @@ pub mod drain;
 pub mod estimate;
 pub mod evict;
 pub mod fair;
+pub mod filterset;
 pub mod grant;
 pub mod history;
 pub mod io;

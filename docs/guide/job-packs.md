@@ -225,6 +225,10 @@ closer to the job's tree than the stage's own last folder (the stage that just b
 as a copy of it, so it compiles only what its own stage adds. Any number of jobs may copy one folder at once. drgnx's `build`,
 `nextest` share `compiled`; `clippy` and `check` share `metadata`. `jobs why` names, for each attempt, the folder its runner lent and the rule that chose it.
 
+**Build scope.** `scope-from = "STAGE"` on a stage makes `{scope}` in its `run` the packages that the selector of STAGE
+names (`-p A -p B`), or `--workspace` when it names none or the check is a gate; `scope-features = { PKG = ["PKG/feature"] }`
+fills `{scope-features}` with the features of the packages in the scope. The rule is in docs/develop/ci.md, "Build scope".
+
 **Removing what a pass did not use.** A stage that builds everything it ever builds in its folder sets `prune = true`
 (it needs a built-in `preset` that says how its tool reports the units it used, and a `run`). The stage then runs its own
 command through the preset's `used-report`, so no project pack carries the script. When the job passes, the runner

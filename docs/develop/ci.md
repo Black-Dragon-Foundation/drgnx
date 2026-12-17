@@ -60,6 +60,31 @@ The nested workspaces under `crates/` (`hrista`, the plugin fixtures and templat
 own. The `workspaces` stage only runs `cargo clippy` over them, which writes metadata and no debug information, so the setting
 changes nothing there (the pack test `drgnx_dev_profile_has_no_debug_for_dependencies` keeps this true).
 
+## Build scope
+
+A filter that names its packages builds only those packages (the user, 2026-12-17: a check of one test built 23 crates in
+six minutes). The stage `nextest` and the stage `build` it needs both carry `scope-from = "nextest"`. When the check's
+`nextest=FILTER` says which packages it can select, `{scope}` in their `run` is `-p A -p B` and `{scope-features}` holds the
+`scope-features` of those packages only (`cargo -p X --features ratatoskr/test-hooks` fails when `ratatoskr` is not
+selected). Otherwise `{scope}` is `--workspace`.
+
+The rule (`forseti::filterset::packages`) never guesses:
+- `package(X)` and `package(=X)` select exactly X.
+- `a & b` has the scope of the parts that have one (their intersection); a part with none only narrows it:
+  `package(a) & !test(/x/)` is {a}.
+- `a | b` has a scope only when each side has one (their union): `package(a) | test(/x/)` has none.
+- A negation, `package(~X)`, a glob or a regex, `deps()` and `rdeps()` give no scope. The hub reads no `Cargo.toml`, so it
+  cannot list the dependents of a package. Name them: `package(a) | package(b)`.
+
+No scope builds the workspace and the reply of `jobs check` says "add package(…) to the filter to build less". A gate
+(`--role gate`, `jobs green`) and a check with no filter always build the workspace.
+
+A scoped build has the stage identity of its packages (the scope is in the entry hash), so a pass or a join of the
+workspace build never answers it, and the reverse. Its pool folder is its own (`outputs-share` gets a suffix from the set),
+because it unifies features its own way: each package set costs one more folder in the pool, and the normal eviction
+removes the old ones. Only a package that has a `scope-features` entry gets its features; a dependency that is not in the
+filter builds with its own default features, so name a package whose test hooks a test needs.
+
 ## The workflows check
 
 `tooling/drgnx-check.sh WORKTREE workflows` (a stage of the maintainer's check script; it runs in the check container,
