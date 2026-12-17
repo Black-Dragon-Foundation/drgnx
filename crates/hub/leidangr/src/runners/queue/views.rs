@@ -199,13 +199,7 @@ impl Queue {
         &self,
         st: &mut Core,
         check: &str,
-    ) -> (
-        jb::Later<Option<jb::check::CheckView>>,
-        (
-            Arc<BTreeMap<String, jb::store::Entry>>,
-            Arc<std::sync::Mutex<jb::store::EndedMap>>,
-        ),
-    ) {
+    ) -> (jb::Later<Option<jb::check::CheckView>>, jb::store::BothMaps) {
         (st.store.check_later(check), st.store.both())
     }
 
@@ -215,10 +209,7 @@ impl Queue {
         &self,
         b: &saman::Blocking,
         st: &Core,
-        jobs: &(
-            Arc<BTreeMap<String, jb::store::Entry>>,
-            Arc<std::sync::Mutex<jb::store::EndedMap>>,
-        ),
+        jobs: &jb::store::BothMaps,
         check: &str,
         found: Option<jb::check::CheckView>,
     ) -> Option<runstav::methods::runners::CheckState> {

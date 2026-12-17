@@ -113,6 +113,9 @@ pub struct Kept {
 /// the owner's next write of a live job copies none of it.
 pub type EndedMap = BTreeMap<String, (u64, Entry)>;
 
+/// The live map and the shared ended map, as [`Store::both`] hands them to a reader.
+pub type BothMaps = (Arc<BTreeMap<String, Entry>>, Arc<Mutex<EndedMap>>);
+
 /// What the readers that cannot ask the owner see ([`Store::views`]): the live jobs as the owner decided them, and as the
 /// last acknowledged batch left them, and the ended ones.
 #[derive(Clone, Default)]
@@ -781,7 +784,7 @@ impl Store {
     }
 
     /// The live map and the ended map as they are now, to look up a job of any phase after the owner has gone on.
-    pub fn both(&self) -> (Arc<BTreeMap<String, Entry>>, Arc<Mutex<EndedMap>>) {
+    pub fn both(&self) -> BothMaps {
         (self.jobs.clone(), self.ended.clone())
     }
 
