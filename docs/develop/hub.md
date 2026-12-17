@@ -411,7 +411,7 @@ dump (the other parts still work). The tokio version in use (1.54) names only `t
   kept (`Child::stderr_tail`; `Child::stderr` is a `StderrTail` handle to the same text that outlives a move of the
   child, so a caller can read it from another thread while a task waits for the exit). `Child::wait` reports the exit
   status once; later calls return nothing. A start never forks the hub: on Linux draugr calls `posix_spawn` itself and
-  awaits the exit on a pidfd (the only starts that fork are `deny_syscall` and systems other than Linux; see
+  awaits the exit on a pidfd (the only starts that fork are `deny_syscall`, systems other than Linux and Linux on musl; see
   "Processes" in the standards), and every wait of a start has a deadline (`START_DEADLINE`). There is no `PR_SET_PDEATHSIG`: it fires when the forking *thread* exits,
   and tokio's threads come and go. Sandboxed children start from one long-lived thread instead (`spawn_pinned`):
   bwrap's `--die-with-parent` and the inner helper's parent-death signal would otherwise fire when a pool thread

@@ -20,7 +20,7 @@
 //!
 //! `Opts::deny_syscall` (a seccomp filter in the child) needs code in the child: that start stays a fork
 //! (`spawn::launch_by_fork`), and only a test harness uses it. Other systems than Linux use the fork too, until their
-//! own `posix_spawn` start is made.
+//! own `posix_spawn` start is made, and so does Linux on musl (no `addclosefrom_np` there).
 
 use std::io;
 use std::os::fd::OwnedFd;
@@ -326,10 +326,12 @@ impl StdChild {
     }
 }
 
-#[cfg(target_os = "linux")]
+// glibc only: musl has no `posix_spawn_file_actions_addclosefrom_np`, so a musl build (the runner bundle's `sleipnir`)
+// starts its children with the fork (`spawn::launch_by_fork`, which closes the descriptors in the child).
+#[cfg(all(target_os = "linux", not(target_env = "musl")))]
 pub(crate) use spawn_linux::start;
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "musl")))]
 mod spawn_linux {
     use super::Started;
     use crate::spawn::{Moved, Opts, Redirect, Spec, dup_cloexec, targets_above};

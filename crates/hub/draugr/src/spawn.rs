@@ -617,9 +617,9 @@ fn checks(spec: &Spec, opts: &Opts) -> io::Result<()> {
     Ok(())
 }
 
-/// The start of every child that draugr holds ([`Child`], [`StdChild`]): the checks, then, on Linux, `native::start`
-/// (`posix_spawn`, no fork of this process). A seccomp filter (`Opts::deny_syscall`, only a test harness asks for
-/// one) and other systems than Linux take [`launch_by_fork`].
+/// The start of every child that draugr holds ([`Child`], [`StdChild`]): the checks, then, on Linux with glibc,
+/// `native::start` (`posix_spawn`, no fork of this process). A seccomp filter (`Opts::deny_syscall`, only a test harness
+/// asks for one), other systems than Linux and Linux on musl (no `addclosefrom_np`) take [`launch_by_fork`].
 fn launch(
     b: &saman::Blocking,
     spec: &Spec,
@@ -627,11 +627,11 @@ fn launch(
     after_move: impl FnOnce(&mut Moved),
 ) -> io::Result<Started> {
     checks(spec, opts)?;
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "musl")))]
     if opts.deny_syscall.is_none() {
         return crate::native::start(b, spec, opts, after_move);
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(all(target_os = "linux", not(target_env = "musl"))))]
     let _no_lookup_here = b;
     let mut child = launch_by_fork(spec, opts, after_move)?;
     let pid =
@@ -645,8 +645,8 @@ fn launch(
 }
 
 /// The start that forks: std's `Command` with a `pre_exec` closure that sets up the child (session, signals,
-/// descriptors, niceness, terminal, seccomp filter). Only a test harness (`Opts::deny_syscall`) and
-/// systems with no `posix_spawn` start of ours (not Linux) come here: the fork of a hub stops its other threads.
+/// descriptors, niceness, terminal, seccomp filter). Only a test harness (`Opts::deny_syscall`), systems with no
+/// `posix_spawn` start of ours (not Linux) and Linux on musl come here: the fork of a hub stops its other threads.
 fn launch_by_fork(
     spec: &Spec,
     opts: &Opts,
@@ -776,7 +776,7 @@ pub(crate) struct Moved {
 
 impl Moved {
     /// Nothing held yet.
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "musl")))]
     pub(crate) fn none() -> Moved {
         Moved {
             pairs: Vec::new(),

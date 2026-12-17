@@ -33,8 +33,9 @@ let status = child.wait_deadline(Duration::from_secs(30)).await?;
   pipes and `id`, `wait`, `try_wait`, `kill` and `wait_with_output`). `stofn::proc::Command::spawn` and `spawn_piped` are
   `spawn_direct`, so the git of the hub's views (`git_actions/blob.rs`), the runner `serve`'s sync, the job-exec
   process, the CLIs and the test harnesses all start without a fork. The only starts that fork are `Opts::deny_syscall`
-  (a seccomp filter in the child; only a test harness uses it) and systems other than Linux (macOS and the like, which
-  have no `posix_spawn` start of ours yet; musl is not tried).
+  (a seccomp filter in the child; only a test harness uses it), systems other than Linux (macOS and the like, which
+  have no `posix_spawn` start of ours yet) and Linux on musl (it has no `posix_spawn_file_actions_addclosefrom_np`, so
+  the runner bundle's static `sleipnir` starts its children with the fork, which closes the descriptors in the child).
 - Every wait of a start has a deadline (`START_DEADLINE`, 90 s): the start thread's queue and the start, the spawner
   thread's queue, the registration of the group. A missed deadline is an error that names the program.
 - `spawn` and `spawn_with` start the child on a thread of saman's `PROC` blocking class, never on the runtime's worker:
