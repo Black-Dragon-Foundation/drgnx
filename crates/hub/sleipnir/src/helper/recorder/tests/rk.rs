@@ -91,6 +91,49 @@ fn a_recording_carries_the_recorder_version() {
     .unwrap();
 }
 
+/// L1: calls that went on unread (reading was off), and a listener that ended with an error, are typed losses of the
+/// recording, not only numbers in its counts.
+#[test]
+fn unread_or_an_end_error_makes_the_recording_incomplete() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let spec = RecordSpec {
+            nonce: 1,
+            untraced: None,
+            mounts: njosn::MountTable::default(),
+            trace: forseti::recorded::TraceSpec::default(),
+            tables_dir: None,
+            maps: vec![],
+            lowers: vec![],
+        };
+        let writer_loss = |rec: &Recorded| match &rec.outcome {
+            Outcome::Incomplete(l) => l.iter().any(|l| l.reason == LossReason::Writer),
+            _ => false,
+        };
+        let quiet = conclude(
+            b,
+            &spec,
+            d.path(),
+            Outcome::Complete,
+            Some(njosn::Ended::default()),
+        );
+        assert!(!writer_loss(&quiet));
+        let unread = njosn::Ended {
+            unread: 3,
+            ..njosn::Ended::default()
+        };
+        let rec = conclude(b, &spec, d.path(), Outcome::Complete, Some(unread));
+        assert!(writer_loss(&rec), "{:?}", rec.outcome);
+        let failed = njosn::Ended {
+            error: Some(njosn::EndError::Errno(5)),
+            ..njosn::Ended::default()
+        };
+        let rec = conclude(b, &spec, d.path(), Outcome::Complete, Some(failed));
+        assert!(writer_loss(&rec), "{:?}", rec.outcome);
+    })
+    .unwrap();
+}
+
 /// The state and the reducer's outcome make one: an untraced stage stays untraced, a loss of either side is kept once.
 #[test]
 fn the_outcomes_of_the_state_and_the_reducer_merge() {

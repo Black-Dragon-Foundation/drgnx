@@ -372,6 +372,26 @@ mod tests {
     use crate::Arch;
     use std::collections::BTreeSet;
 
+    /// F8: the path calls of the newer kernels, and `chdir`, are rows (numbers from the kernel's own table, the same on
+    /// both architectures for the 4xx calls). The runners have kernel 7.3, which has every one of them.
+    #[test]
+    fn the_newer_path_calls_and_chdir_are_rows() {
+        for (name, x86, arm, kind, arg) in [
+            ("chdir", 80, 49, CallKind::Stat, Op::One(p(0))),
+            ("setxattrat", 463, 463, Change, Op::One(at(0, 1))),
+            ("getxattrat", 464, 464, Stat, Op::One(at(0, 1))),
+            ("listxattrat", 465, 465, Stat, Op::One(at(0, 1))),
+            ("removexattrat", 466, 466, Change, Op::One(at(0, 1))),
+            ("open_tree_attr", 467, 467, View, Op::One(at(0, 1))),
+            ("file_getattr", 468, 468, Stat, Op::One(at(0, 1))),
+            ("file_setattr", 469, 469, Change, Op::One(at(0, 1))),
+        ] {
+            let r = row_named(name).unwrap_or_else(|| panic!("no row for {name}"));
+            assert_eq!((r.x86_64, r.aarch64, r.kind), (x86, arm, kind), "{name}");
+            assert_eq!(format!("{:?}", r.op), format!("{arg:?}"), "{name}");
+        }
+    }
+
     /// A number or a name twice would make the filter and the reader disagree.
     #[test]
     fn no_number_and_no_name_is_listed_twice() {
@@ -460,7 +480,9 @@ mod tests {
             ("exit_group", libc::SYS_exit_group),
             ("prctl", libc::SYS_prctl),
             ("seccomp", libc::SYS_seccomp),
-            ("fchmodat2", libc::SYS_fchmodat2),
+            // libc 0.2.191 has no `SYS_fchmodat2` for aarch64 (audit R5): the kernel's number, the same on every
+            // architecture (452)
+            ("fchmodat2", 452),
             ("faccessat2", libc::SYS_faccessat2),
             ("utimensat", libc::SYS_utimensat),
             ("inotify_add_watch", libc::SYS_inotify_add_watch),

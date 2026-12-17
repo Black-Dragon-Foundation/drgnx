@@ -123,6 +123,21 @@ fn the_jobserver_fifo_is_not_an_escape() {
     assert_eq!(class("/jobserver2/x"), None);
 }
 
+/// F5 (a): `--read-only` still gives the container a writable tmpfs on `/run` and `/var/tmp`. What one unit writes there
+/// and another reads is data between units, so they are scratch (a write log and a cross-unit check), like `/tmp`; the rest
+/// of `/var`, `/etc` and the other image roots stay image files.
+#[test]
+fn writable_tmpfs_roots_are_scratch_not_artifact() {
+    let req = traced_req(&["cargo", "build"]);
+    let t = trace::mount_table(&req);
+    let class = |p: &str| t.class_of(std::path::Path::new(p)).map(|(c, _)| c);
+    assert_eq!(class("/var/tmp/x"), Some(MountClass::Scratch));
+    assert_eq!(class("/run/x"), Some(MountClass::Scratch));
+    assert_eq!(class("/var/lib/x"), Some(MountClass::Artifact));
+    assert_eq!(class("/etc/hosts"), Some(MountClass::Artifact));
+    assert_eq!(class("/tmp/x"), Some(MountClass::Scratch));
+}
+
 /// [D] Q2 B: a job with network or keys is never traced; a runner without access never traces.
 #[test]
 fn a_job_with_network_or_keys_is_never_traced() {

@@ -45,6 +45,18 @@ fn a_job_made_path_is_absent() {
     assert!(!holds(&e, &with));
 }
 
+// R10: the index gives each directory's digest from its own children, once per tree: the same text as the listing's scan
+// for every directory, the root, an absent one and a trailing slash
+#[test]
+fn the_index_digest_equals_the_listing_digest_for_every_directory() {
+    let files = tree();
+    let idx = TreeIndex::of(&files);
+    for p in ["", ".", "a", "a/", "a/sub", "nowhere", "top"] {
+        assert_eq!(idx.dir_digest(p), dir_digest(p, &files), "{p:?}");
+    }
+    assert_ne!(idx.dir_digest("a"), idx.dir_digest("a/sub"));
+}
+
 // [D] pure: an exists read of a directory is an `IsDir` entry, and a new file in it does not miss (Q1)
 #[test]
 fn an_exists_read_gives_isdir_and_ignores_new_files_in_it() {

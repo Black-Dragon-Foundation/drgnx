@@ -64,6 +64,11 @@ impl<'a> TreeIndex<'a> {
         })
     }
 
+    /// The digest of the names and modes directly under PATH, as [`dir_digest`] gives it for the listing (STUB).
+    pub fn dir_digest(&self, _path: &str) -> String {
+        String::new()
+    }
+
     fn node(&self, path: &str) -> Node<'_> {
         if let Some(t) = self.files.get(path) {
             Node::File(t)

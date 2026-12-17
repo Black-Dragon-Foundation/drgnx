@@ -43,8 +43,17 @@ fn tables() -> Tables {
         ("/cache/extract/t1/test-bin", "t1"),
     ] {
         t.exec_units.insert(PathBuf::from(exe), unit.to_string());
+        // every unit has an edge row (its own compile unit at least): a unit with none is a loss (R7)
+        t.edges.insert(unit.to_string(), vec![]);
     }
     t
+}
+
+fn with_seq(mut e: Event, n: u64) -> Event {
+    if let Event::Call(c) = &mut e {
+        c.seq = n;
+    }
+    e
 }
 
 fn born(t: u32, parent: Option<u32>) -> Event {
@@ -142,6 +151,75 @@ fn two_units() -> Vec<Event> {
         born(20, Some(1)),
         exec(20, "/outputs/target/debug/deps/b-222", &["b"]),
     ]
+}
+
+/// R7: a unit with no row in `unit-edges` has no known compile closure: its sources are not in its key, so it is
+/// incomplete (not an empty closure). A unit that has a row is not.
+#[test]
+fn a_unit_with_no_edge_row_is_a_loss() {
+    let mut t = tables();
+    t.edges.remove("a");
+    let mut ev = two_units();
+    ev.push(read_file(10, "/work/src/x.rs"));
+    let r = reduce(ev.into_iter(), &t);
+    assert_eq!(
+        reasons(&r.units["a"].losses),
+        vec![LossReason::UnauditedCompile]
+    );
+    assert!(r.units["b"].losses.is_empty());
+}
+
+/// R9: two answering threads send in their own order. The call that a task made first has the lower number: the
+/// reducer reads the calls in that order, so a unit's read of what another unit wrote is found whatever the order in the
+/// file.
+#[test]
+fn calls_out_of_send_order_are_reduced_in_number_order() {
+    let mut ev = two_units();
+    // the read (2) was sent before the write (1) that it follows
+    ev.push(with_seq(read_file(20, "/tmp/shared"), 2));
+    ev.push(with_seq(write_file(10, "/tmp/shared"), 1));
+    let r = reduce(ev.into_iter(), &tables());
+    assert_eq!(reasons(&r.units["b"].losses), vec![LossReason::CrossUnit]);
+    // the same two calls in number order give the same recording
+    let mut ev = two_units();
+    ev.push(with_seq(write_file(10, "/tmp/shared"), 1));
+    ev.push(with_seq(read_file(20, "/tmp/shared"), 2));
+    let again = reduce(ev.into_iter(), &tables());
+    assert_eq!(
+        reasons(&again.units["b"].losses),
+        vec![LossReason::CrossUnit]
+    );
+}
+
+/// L3: a unit that runs a program that the build step made from another package's code reads that code through it: the
+/// unit's key must hold those sources. A program of the unit's own closure is its own code.
+#[test]
+fn a_unit_that_runs_another_packages_binary_keys_its_sources() {
+    let mut t = tables();
+    t.edges.insert("a".into(), vec!["1111111111111111".into()]);
+    t.output_hashes.insert(
+        PathBuf::from("/outputs/target/debug/own-tool"),
+        "1111111111111111".into(),
+    );
+    t.output_hashes.insert(
+        PathBuf::from("/outputs/target/debug/other-tool"),
+        "2222222222222222".into(),
+    );
+    let mut ev = two_units();
+    ev.push(born(11, Some(10)));
+    ev.push(exec(11, "/outputs/target/debug/own-tool", &["own-tool"]));
+    let r = reduce(ev.into_iter(), &t);
+    assert!(r.units["a"].losses.is_empty());
+    let mut ev = two_units();
+    ev.push(born(11, Some(10)));
+    ev.push(exec(
+        11,
+        "/outputs/target/debug/other-tool",
+        &["other-tool"],
+    ));
+    let r = reduce(ev.into_iter(), &t);
+    assert_eq!(reasons(&r.units["a"].losses), vec![LossReason::CrossUnit]);
+    assert!(r.units["b"].losses.is_empty());
 }
 
 /// R17: what a unit makes in `/tmp` and another unit reads is data between units: the reader is incomplete, the writer

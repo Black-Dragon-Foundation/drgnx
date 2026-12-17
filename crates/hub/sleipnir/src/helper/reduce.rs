@@ -32,6 +32,8 @@ pub struct Tables {
     /// is found by its file name when exactly one entry has that name (the run step executes copies of the build
     /// step's binaries in an extract folder; the hash in the name says which binary).
     pub exec_units: BTreeMap<PathBuf, String>,
+    /// The programs that the build step made, each to the hash of the compile unit that made it (STUB: unused).
+    pub output_hashes: BTreeMap<PathBuf, String>,
     /// The programs that run a compile unit's code (a build script) to the compile unit's hash.
     pub compile_exes: BTreeMap<PathBuf, String>,
     /// A compile unit's hash to what it may read.

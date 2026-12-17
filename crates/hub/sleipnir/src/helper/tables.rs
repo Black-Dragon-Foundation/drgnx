@@ -40,6 +40,11 @@ pub fn unit_edges(text: &str) -> BTreeMap<String, Vec<String>> {
     m
 }
 
+/// `PATH\tHASH` lines of `output-units.tsv`: the compile unit that made each program of the build step (STUB).
+pub fn output_units(_text: &str) -> BTreeMap<PathBuf, String> {
+    BTreeMap::new()
+}
+
 /// One line of `compile-units.tsv`: `HASH\tPACKAGE_DIR\tDEPFILE|-\tBUILD_OUTPUT|-`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompileRow {
@@ -344,6 +349,19 @@ mod tests {
                 PathBuf::from("/outputs/target/debug/deps/libfoo-0123456789abcdef.rlib"),
                 PathBuf::from("/outputs/target/debug/.fingerprint/foo-0123456789abcdef"),
             ]
+        );
+    }
+
+    /// L3: the table of the compile unit behind each program of the build step.
+    #[test]
+    fn the_output_units_table_maps_each_program_to_its_compile_unit() {
+        let m = output_units(
+            "/t/debug/deps/a-1111111111111111\t1111111111111111\n\n/t/debug/b\t2222222222222222\n",
+        );
+        assert_eq!(m.len(), 2);
+        assert_eq!(
+            m.get(Path::new("/t/debug/b")).map(String::as_str),
+            Some("2222222222222222")
         );
     }
 
