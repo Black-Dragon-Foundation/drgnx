@@ -109,3 +109,28 @@ fn sizes_work() -> bool {
     };
     r == 0
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_release_reads_as_major_and_minor() {
+        assert_eq!(parse_release("7.3.6-300.fc45.x86_64"), Some((7, 3)));
+        assert_eq!(parse_release("6.9+"), Some((6, 9)));
+        assert_eq!(parse_release("6"), None);
+        assert_eq!(parse_release("x.y"), None);
+        assert_eq!(parse_release(""), None);
+    }
+
+    #[test]
+    fn each_facility_starts_at_its_release() {
+        let at = |r: &str| by_release(r);
+        assert!(!at("5.5.0").pidfd_getfd && at("5.6.0").pidfd_getfd);
+        assert!(!at("5.13.0").addfd_send && at("5.14.0").addfd_send);
+        assert!(!at("5.18.0").wait_killable && at("5.19.0").wait_killable);
+        assert!(!at("6.8.0").pidfd_thread && at("6.9.0").pidfd_thread);
+        assert!(!at("7.3.0").restart_before_recv && at("7.4.0").restart_before_recv);
+        assert_eq!(at("garbage"), Features::default());
+    }
+}
