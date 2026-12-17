@@ -160,10 +160,13 @@ fn a_start_stops_no_other_thread_of_the_parent() {
     });
     let per_start = began.elapsed() / STARTS;
     stop.store(true, Ordering::Relaxed);
-    let worst = writer.join().unwrap();
-    for t in busy {
-        t.join().unwrap();
-    }
+    let worst = saman::entry(|b| {
+        for t in busy {
+            saman::join(b, t).unwrap();
+        }
+        saman::join(b, writer).unwrap()
+    })
+    .unwrap();
     assert!(
         worst < MOST_STILL,
         "a thread that wrote the heap stood still for {worst:?} while children started (a fork's copy of the memory map)"

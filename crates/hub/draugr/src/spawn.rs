@@ -1855,7 +1855,8 @@ mod tests {
             let mut child = spawn_launch(spec, &Opts::default(), hook, START_DEADLINE)
                 .await
                 .unwrap();
-            let during = seen.recv().unwrap();
+            // the hook ran before the start returned
+            let during = seen.try_recv().unwrap();
             assert_eq!(
                 during, before,
                 "a descriptor without close-on-exec is held while a start is made"
@@ -1920,16 +1921,12 @@ mod tests {
     }
 
     /// Every wait of a start has a deadline, and a missed one is an error that names the program. The start thread is
-    /// held by the hook (it waits for a word that the test sends after the call returned, or 5 s as the bound of a
-    /// failure): the call must return at its own deadline, not at the hook's end.
+    /// held by the hook (it waits until the test drops the gate, after the call returned): the call must return at its own deadline, not at the hook's end.
     #[test]
     fn a_start_that_does_not_end_is_an_error_at_its_deadline() {
         saman::block_on_current(async {
-            let (release, wait) = std::sync::mpsc::channel::<()>();
-            let hook = move |_: &mut Moved| {
-                // an error of the wait (the sender is gone) ends the hold too
-                wait.recv().unwrap_or_default();
-            };
+            let (release, wait) = gate();
+            let hook = move |_: &mut Moved| wait();
             let began = stund::real::instant();
             let err = spawn_launch(
                 sh("exit 0", true),
@@ -1950,7 +1947,22 @@ mod tests {
                 took < Duration::from_secs(4),
                 "it waited for the hook: {took:?}"
             );
-            release.send(()).unwrap_or_default();
+            drop(release);
+        })
+    }
+
+    /// A gate for a test: the returned function blocks its thread until the first value is dropped.
+    fn gate() -> (std::os::fd::OwnedFd, impl FnOnce() + Send + 'static) {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        let mut fds = [0; 2];
+        // SAFETY: pipe2(2) fills two descriptors.
+        assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+        // SAFETY: both are fresh descriptors that nothing else owns.
+        let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        (write, move || {
+            let mut byte = 0u8;
+            // SAFETY: read(2) into one local byte; it returns 0 when the write end is gone.
+            unsafe { libc::read(read.as_raw_fd(), (&raw mut byte).cast(), 1) };
         })
     }
 
@@ -1958,15 +1970,9 @@ mod tests {
     #[test]
     fn a_start_behind_a_stalled_spawner_is_an_error_at_its_deadline() {
         saman::block_on_current(async {
-            let (release, wait) = std::sync::mpsc::channel::<()>();
+            let (release, wait) = gate();
             // the stall: a job that holds the spawner thread of niceness 19 (an unprivileged thread may take it)
-            on_spawner(
-                Some(19),
-                Box::new(move |_b, _| {
-                    wait.recv().unwrap_or_default();
-                }),
-            )
-            .unwrap();
+            on_spawner(Some(19), Box::new(move |_b, _| wait())).unwrap();
             let niced = opts(|o| o.nice = Some(19));
             let began = stund::real::instant();
             let err = spawn_pinned_within(sh("exit 0", true), &niced, Duration::from_millis(300))
@@ -1983,7 +1989,7 @@ mod tests {
                 took < Duration::from_secs(4),
                 "it waited for the job: {took:?}"
             );
-            release.send(()).unwrap_or_default();
+            drop(release);
         })
     }
 
@@ -2001,7 +2007,9 @@ mod tests {
             }),
         )
         .unwrap();
-        let (failed, nice) = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        let (failed, nice) =
+            saman::entry(|b| saman::recv_timeout(b, &rx, Duration::from_secs(30)).unwrap())
+                .unwrap();
         assert_eq!(failed, None);
         assert_eq!(nice, 11);
     }

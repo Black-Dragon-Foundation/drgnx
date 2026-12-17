@@ -132,7 +132,8 @@ impl Proc {
                 self.reaped = true;
                 return Ok(status);
             };
-            self.ready = Some(AsyncFd::with_interest(fd, Interest::READABLE)?);
+            // SAFETY: FD is an open pidfd that the `AsyncFd` now owns for as long as it lives.
+            self.ready = Some(unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE) }?);
         }
         let Some(ready) = self.ready.as_ref() else {
             return Err(io::Error::other("the child's watch is gone"));
