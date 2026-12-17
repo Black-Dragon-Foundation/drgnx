@@ -215,27 +215,51 @@ fn a_frozen_job_moves_to_a_runner_with_room() {
     assert_eq!(moves(&[f("a", 6000)], &[]), vec![]);
 }
 
+/// [`look`] with the platform's own memory-pressure level (a Mac's event) as the signal, and plenty of memory available.
+fn look_platform(level: Level, jobs: &[LadderJob]) -> StepOut {
+    let lim = Limits::for_profile(Profile::Dedicated, 32768, 16);
+    let s = SizingSettings::default();
+    let mut m = machine(Profile::Dedicated);
+    m.mem_available_mib = 8000;
+    m.running = jobs.iter().map(|j| j.job.clone()).collect();
+    let signals = Signals {
+        platform: Some(level),
+        ..Default::default()
+    };
+    let at = |now: u64, st: &Ladder| {
+        step(
+            st,
+            &LadderIn {
+                m: &m,
+                limits: &lim,
+                s: &s,
+                signals,
+                jobs,
+                now,
+            },
+        )
+    };
+    let (st, _) = at(1000, &Ladder::default());
+    at(1020, &st).1
+}
+
 /// [D] pure (audit fault 1): a job the user paused is no victim below the last level (its memory is the user's to give back:
 /// `jobs resume`), whatever it holds above its reservation; at the last level (the kernel's OOM is near) it is one, as any job
 /// above its reservation, and the hub's end reason says whose pause it was.
 #[test]
 fn a_job_the_user_paused_is_a_victim_only_at_the_last_level() {
+    let evict_a = Some(Action::Evict(JobId("a".into())));
+    let act = |o: &StepOut| o.act.as_ref().map(|(a, _)| a.clone());
     let mut a = lj("a", 6000, 9000);
     a.paused = true;
     a.user_paused = true;
-    let jobs = [a, lj("b", 4000, 1000)];
-    let calm = look(8000, 0.0, 30.0, &jobs);
-    assert!(calm.level < Level::Danger, "{calm:?}");
-    assert_ne!(
-        calm.act.as_ref().map(|(a, _)| a.clone()),
-        Some(Action::Evict(JobId("a".into()))),
-        "{calm:?}"
-    );
-    let last = look(8000, 1500.0, 30.0, &jobs);
-    assert_eq!(last.level, Level::Danger, "{last:?}");
-    assert_eq!(
-        last.act.as_ref().map(|(a, _)| a.clone()),
-        Some(Action::Evict(JobId("a".into()))),
-        "{last:?}"
-    );
+    let paused = [a, lj("b", 4000, 1000)];
+    let plain = [lj("a", 6000, 9000), lj("b", 4000, 1000)];
+    // the same memory with the job not paused by the user: it is the victim (so the rule below is told from no act at all)
+    let base = look_platform(Level::Pressure, &plain);
+    assert_eq!(act(&base), evict_a, "{base:?}");
+    let calm = look_platform(Level::Pressure, &paused);
+    assert_ne!(act(&calm), evict_a, "{calm:?}");
+    let last = look_platform(Level::Danger, &paused);
+    assert_eq!(act(&last), evict_a, "{last:?}");
 }
