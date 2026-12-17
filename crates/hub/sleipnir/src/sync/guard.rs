@@ -891,7 +891,7 @@ pub fn restart(b: &saman::Blocking, reg: &mut Register) -> usize {
     }
     // a crash between a commit's link and its record leaves blobs that no copy holds
     sweep_blobs(b, reg.root());
-    acted + super::outputs::trash_merging(b, reg) // a merge that did not end: trashed whole
+    acted + super::outputs::trash_unfinished(b, reg) // a merge or a scratch that did not end: trashed whole
 }
 
 /// The rest of item ID's removal from `Trashed`: its paths renamed again (one already moved is skipped), the trash

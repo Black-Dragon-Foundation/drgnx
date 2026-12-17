@@ -27,7 +27,7 @@ use rustix::fs::{FlockOperation, flock};
 
 use super::{
     Borrow, Lease, Pick, Picked, Pool, Register, epoch_s, io_err, lock_unread, make_writable,
-    read_meta, subdirs, write_meta,
+    read_meta, write_meta,
 };
 
 /// The file in a folder that says a merge into it began and did not end.
@@ -345,15 +345,7 @@ impl Pool {
         let mut reg = Register::open(b, &self.root)?;
         match end {
             End::Merged { .. } => {
-                let seq = subdirs(b, &part)
-                    .iter()
-                    .map(|d| read_meta(b, d).seq)
-                    .max()
-                    .unwrap_or(0)
-                    + 1;
                 let mut meta = read_meta(b, &l.dir);
-                meta.seq = seq;
-                meta.last_used = now;
                 meta.worktree = worktree.to_string();
                 meta.manifest = Some(tree.iter().cloned().collect());
                 meta.times = l.times.clone();

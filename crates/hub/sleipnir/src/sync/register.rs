@@ -132,6 +132,9 @@ struct Entry {
     /// An artifact's content digest (`sha256:…`), recorded at its commit (artifact placement spec §4).
     #[serde(default)]
     digest: Option<String>,
+    /// The register's number of its last use (a higher number is newer; 0: never, or a file that had none).
+    #[serde(default)]
+    used_seq: u64,
 }
 
 fn one_use() -> f64 {
@@ -159,6 +162,9 @@ struct OnDisk {
     /// The next trash folder's number.
     #[serde(default)]
     trash_next: u64,
+    /// The last number given to a use ([`Entry::used_seq`]).
+    #[serde(default)]
+    use_seq: u64,
 }
 
 /// The register of runner folder `root`.
@@ -169,6 +175,7 @@ pub struct Register {
     policy: Option<DiskPolicy>,
     partitions: BTreeMap<String, PartitionCost>,
     trash_next: u64,
+    use_seq: u64,
 }
 
 fn io_err(what: &str, e: impl Into<io::Error>) -> villa::Error {
@@ -191,6 +198,7 @@ impl Register {
             policy: None,
             partitions: BTreeMap::new(),
             trash_next: 0,
+            use_seq: 0,
         };
         // a register of an older version is stepped forward under its lock and written at once
         if r.load(b)? {
@@ -215,6 +223,7 @@ impl Register {
                 self.policy = d.policy;
                 self.partitions = d.partitions;
                 self.trash_next = d.trash_next;
+                self.use_seq = d.use_seq;
                 return Ok(false);
             }
             r => r.map_err(|e| io_err("read", e))?,
@@ -233,6 +242,7 @@ impl Register {
         self.policy = d.policy;
         self.partitions = d.partitions;
         self.trash_next = d.trash_next;
+        self.use_seq = d.use_seq;
         self.entries = d
             .items
             .into_iter()
@@ -339,6 +349,7 @@ impl Register {
             policy: self.policy.clone(),
             partitions: self.partitions.clone(),
             trash_next: self.trash_next,
+            use_seq: self.use_seq,
         };
         let text = serde_json::to_vec_pretty(&d)
             .map_err(|e| villa::Error::internal(format!("the disk register: {e}")))?;
@@ -451,6 +462,7 @@ impl Register {
                     uses: 1.0,
                     image: None,
                     digest: None,
+                    used_seq: 0,
                     state: if making {
                         ItemState::Making
                     } else {
@@ -485,12 +497,19 @@ impl Register {
                 "{id} is not in the disk register"
             )));
         };
+        let next_use = if c == Change::Used {
+            self.use_seq += 1;
+            self.use_seq
+        } else {
+            0
+        };
         let half_life_s = half_life(self, kind);
         let Some(e) = self.entries.get_mut(id) else {
             return Ok(None);
         };
         match c {
             Change::Used => {
+                e.used_seq = next_use;
                 e.item.last_used = e.item.last_used.max(now);
                 if written_by_jobs(e.item.kind) && !e.rel.as_os_str().is_empty() {
                     e.item.sizing = Sizing::Measuring;
@@ -573,8 +592,8 @@ impl Register {
 
     /// The number of item ID's last use: the register's one record of which item was used last (a higher number is newer;
     /// 0: never used, or an item an older file wrote).
-    pub fn used_seq(&self, _id: &str) -> u64 {
-        0
+    pub fn used_seq(&self, id: &str) -> u64 {
+        self.entries.get(id).map_or(0, |e| e.used_seq)
     }
 
     /// Item ID's state.

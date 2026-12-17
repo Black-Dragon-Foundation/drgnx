@@ -15,6 +15,16 @@ pub fn toolchains_named(pins: &forseti::disk::plan::PlanPins) -> BTreeSet<String
         .collect()
 }
 
+/// The role a pool folder's register id names (its partition is `<project>/<trust>/<role>/…`): none for an id that is no
+/// pool folder's.
+pub fn role_of_id(id: &str) -> Option<Role> {
+    match id.strip_prefix(ID_PREFIX)?.split('/').nth(2)? {
+        "author" => Some(Role::Author),
+        "gate" => Some(Role::Gate),
+        _ => None,
+    }
+}
+
 /// The toolchain a pool folder's register id names, as the bare hex of its image's identity (the folder's partition is
 /// `<project>/<trust>/<role>/<toolchain>[~<lock>]/<output>/oK`): none for a folder of no toolchain (a host stage) or an
 /// id that is no pool folder's.
@@ -43,7 +53,7 @@ pub fn toolchain_of_id(id: &str) -> Option<String> {
 pub fn best_per_stage<'a>(
     b: &saman::Blocking,
     root: &Path,
-    _reg: &Register,
+    reg: &Register,
     ids: impl IntoIterator<Item = &'a str>,
     live: &BTreeSet<String>,
 ) -> BTreeSet<String> {
@@ -64,9 +74,10 @@ pub fn best_per_stage<'a>(
             dir.parent().map(Path::to_path_buf).unwrap_or_default(),
             meta.stage,
         );
-        let slot = best.entry(key).or_insert((meta.seq, id));
-        if meta.seq > slot.0 {
-            *slot = (meta.seq, id);
+        let used = reg.used_seq(id);
+        let slot = best.entry(key).or_insert((used, id));
+        if used > slot.0 {
+            *slot = (used, id);
         }
     }
     best.into_values().map(|(_, id)| id.to_string()).collect()
@@ -77,9 +88,7 @@ pub fn best_per_stage<'a>(
 /// folders' own records. A runner that has no job names no toolchain at all ([`toolchains_named`]), yet what it built last
 /// is the warm start of the next run: that toolchain is live until another is used.
 pub fn newest_toolchains<'a>(
-    b: &saman::Blocking,
-    root: &Path,
-    _reg: &Register,
+    reg: &Register,
     ids: impl IntoIterator<Item = &'a str>,
 ) -> BTreeSet<String> {
     let mut newest: BTreeMap<String, (u64, BTreeSet<String>)> = BTreeMap::new();
@@ -94,7 +103,7 @@ pub fn newest_toolchains<'a>(
         else {
             continue;
         };
-        let at = read_meta(b, &root.join(POOL).join(rel)).last_used;
+        let at = reg.used_seq(id);
         let slot = newest
             .entry(format!("{project}/{trust}/{role}/{output}"))
             .or_insert_with(|| (at, BTreeSet::new()));
@@ -116,6 +125,8 @@ pub struct PoolFolders {
     /// The folders of a toolchain that is not live: no job can borrow them again, so the plan takes them before any other
     /// item (`PlanPins::dead`).
     pub dead: BTreeSet<String>,
+    /// The role of each pool folder ([`role_of_id`]): the plan splits the quota by it.
+    pub roles: BTreeMap<String, Role>,
 }
 
 /// The pool folders of IDS, sorted for the plan. A toolchain is live when a running or queued job names it (PINS) or its
@@ -132,7 +143,7 @@ where
     I: IntoIterator<Item = &'a str> + Clone,
 {
     let mut live = toolchains_named(pins);
-    live.extend(newest_toolchains(b, root, reg, ids.clone()));
+    live.extend(newest_toolchains(reg, ids.clone()));
     let dead = ids
         .clone()
         .into_iter()
@@ -140,9 +151,15 @@ where
         .filter(|id| toolchain_of_id(id).is_some_and(|t| !live.contains(&t)))
         .map(str::to_string)
         .collect();
+    let roles = ids
+        .clone()
+        .into_iter()
+        .filter_map(|id| role_of_id(id).map(|r| (id.to_string(), r)))
+        .collect();
     PoolFolders {
         kept: best_per_stage(b, root, reg, ids, &live),
         dead,
+        roles,
     }
 }
 

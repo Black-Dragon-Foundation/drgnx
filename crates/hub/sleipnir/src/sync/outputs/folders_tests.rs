@@ -57,12 +57,12 @@ fn the_newest_folder_and_the_newest_toolchain_follow_the_registers_use_number() 
         let both = [dead_id.as_str(), alive_id.as_str()];
         let mut reg = Register::open(b, root.path()).unwrap();
         assert_eq!(
-            newest_toolchains(b, root.path(), &reg, both),
+            newest_toolchains(&reg, both),
             BTreeSet::from([new_hex.clone()])
         );
         reg.touch(b, &dead_id, 1).unwrap();
         assert_eq!(
-            newest_toolchains(b, root.path(), &reg, both),
+            newest_toolchains(&reg, both),
             BTreeSet::from([old_hex]),
             "a use of the old toolchain's folder makes it the newest"
         );

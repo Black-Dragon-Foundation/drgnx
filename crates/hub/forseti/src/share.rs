@@ -42,13 +42,14 @@ impl Method {
 /// The default cap, in bytes, under which a plain copy is made (setting `share-copy-cap`): 2 GiB.
 pub const COPY_CAP_BYTES: u64 = 2 << 30;
 
-/// The way to make a copy of BYTES under FACTS: a clone when the file system clones, else an overlay when it
-/// overlays, else a plain copy when BYTES is at most COPY_CAP, else nothing (the job builds cold).
+/// The way to make a copy of BYTES under FACTS: an overlay when the file system overlays (a layer costs no bytes and no time,
+/// and a stage that keeps its folder merges the layer at its end), else a clone when it clones, else a plain copy when
+/// BYTES is at most COPY_CAP, else nothing (the job builds cold).
 pub fn choose(facts: ShareFacts, bytes: u64, copy_cap: u64) -> Method {
-    if facts.reflink {
-        Method::Reflink
-    } else if facts.overlay {
+    if facts.overlay {
         Method::Overlay
+    } else if facts.reflink {
+        Method::Reflink
     } else if bytes <= copy_cap {
         Method::Copy
     } else {

@@ -378,7 +378,15 @@ impl Ctx {
             .collect();
         let worktree = meta.spec.tree.display().to_string();
         let share = &meta.spec.derived.outputs_share;
-        match pool.borrow_all(b, &wants, src, (&worktree, &meta.spec.name, share), &tree) {
+        let kind = outputs::LeaseKind::from(meta.spec.derived.outputs_mode);
+        match pool.borrow_all_as(
+            b,
+            &wants,
+            src,
+            (&worktree, &meta.spec.name, share),
+            kind,
+            &tree,
+        ) {
             Ok(leases) => {
                 note("the pool's hold file", outputs::write_hold(b, dir, &leases));
                 self.record_lend(b, dir, meta, &outputs::Lend::of(&leases));
@@ -431,10 +439,18 @@ impl Ctx {
         let Some(mut pool) = self.pool(b) else {
             return outputs::Released::default();
         };
+        // a scratch view goes at any end: nothing of it stays and no folder is counted used
+        let (views, leases): (Vec<_>, Vec<_>) = p
+            .leases
+            .into_iter()
+            .partition(|l| l.kind == outputs::LeaseKind::Scratch);
+        for l in views {
+            note("the output pool's scratch", pool.release_scratch(b, l));
+        }
         // any other end keeps the folder as the job left it, its manifest unknown, and counts it used by its stage
         if !matches!(result["verdict"].as_str(), Some("Pass" | "Red")) {
             let mut out = outputs::Released::default();
-            for l in p.leases {
+            for l in leases {
                 if l.layer.is_some() {
                     let output = l.output.clone();
                     match pool.release_layer(b, l, (&p.worktree, &[]), (false, None)) {
@@ -453,7 +469,7 @@ impl Ctx {
         let cost = super::disk::job_cost(result);
         let passed = result["verdict"].as_str() == Some("Pass");
         let mut out = outputs::Released::default();
-        for l in p.leases {
+        for l in leases {
             if passed {
                 match pool.prune_unused(b, &l) {
                     Ok(0) => {}
@@ -492,7 +508,10 @@ impl Ctx {
         b: &saman::Blocking,
         spec: &forseti::JobSpec,
     ) -> Option<String> {
-        if !outputs::pooled(&spec.derived, spec.trust) {
+        // a scratch view takes no folder: it never waits for one
+        if !outputs::pooled(&spec.derived, spec.trust)
+            || spec.derived.outputs_mode == forseti::OutputsMode::Scratch
+        {
             return None;
         }
         let pool = self.pool(b)?;

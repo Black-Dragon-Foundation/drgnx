@@ -8,7 +8,8 @@
 //!   a new folder as a copy of that one, so it compiles only what its own stage adds.
 //! - A copy is a read: any folder that no job holds is a seed, and several new folders may copy it at once. Only a job
 //!   that writes needs a folder no copy reads either ([`Folder::takeable`]; every folder in the list is one no job holds).
-//! - A new folder copies the closest folder of its share, else the closest folder of any stage, else it starts empty.
+//! - A new folder copies the closest folder of its share (a job of no stage: of its worktree), else it starts empty. A
+//!   folder of another share holds output that the job never reads (the proof run: `clippy` copied 22.5 GB of a build).
 
 use super::outputs::Pick;
 
@@ -63,6 +64,12 @@ fn oldest(folders: &[Folder], want: impl Fn(&Folder) -> bool) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
+/// The folder that a scratch lease views: the closest folder of its share that no job holds (a view is a read, so it takes
+/// no folder and needs no room); none: the share has no folder, and the view is empty.
+pub(crate) fn scratch_seed(folders: &[Folder]) -> Option<usize> {
+    closest(folders, |f| f.same_share)
+}
+
 /// The choice for a job of a stage (STAGED) or of no stage, over FOLDERS (the folders no job holds); ROOM: a new folder may
 /// be made.
 pub(crate) fn decide(staged: bool, room: bool, folders: &[Folder]) -> Decision {
@@ -74,7 +81,7 @@ pub(crate) fn decide(staged: bool, room: bool, folders: &[Folder]) -> Decision {
             .or_else(|| oldest(folders, |f| f.takeable));
         return match taken {
             Some(i) => Decision::Take(i, Pick::Free),
-            None if room => Decision::Copy(closest(folders, |_| true)),
+            None if room => Decision::Copy(closest(folders, |f| f.same_worktree)),
             None => Decision::Busy,
         };
     }
@@ -95,7 +102,7 @@ pub(crate) fn decide(staged: bool, room: bool, folders: &[Folder]) -> Decision {
     if !room {
         return Decision::Busy;
     }
-    Decision::Copy(closest(folders, |f| f.same_share).or_else(|| closest(folders, |_| true)))
+    Decision::Copy(closest(folders, |f| f.same_share))
 }
 
 #[cfg(test)]

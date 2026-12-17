@@ -2,7 +2,17 @@
 //! what the borrow records of each folder it lends (`pick`, `seeded_from`, `borrow`).
 
 use super::tests::{done, key, pool, staged};
-use super::{Borrow, Pick, Role};
+use super::{Borrow, LeaseKind, Pick, Picked, Pool, PoolSlot, Role};
+
+/// The choice (`select`) of a `Keep` borrow by STAGE of the share `objects`, made and not yet copied.
+pub(super) fn pick_of(
+    (b, p, k): (&saman::Blocking, &Pool, &PoolSlot),
+    stage: &str,
+    tree: &[(String, String)],
+) -> Picked {
+    let names = (stage, "objects", LeaseKind::Keep);
+    p.select(b, k, "w", names, tree).unwrap()
+}
 
 // [D] (cache design P4: `clippy` started from a compiled folder, 22.5 GB of output it never reads, and its cost record said
 // "warm") A new folder copies a folder of its own share only. A stage with no share is its own share, and a stage whose

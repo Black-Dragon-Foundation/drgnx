@@ -1016,6 +1016,7 @@ impl Ctx {
             outputs::pool_folders(b2, root, &reg, items.iter().map(|i| i.id.as_str()), &pins);
         pins.newest.extend(pool.kept);
         pins.dead.extend(pool.dead);
+        pins.roles.extend(pool.roles);
         // a bundle that does not go by `versions_to_drop` (the one serve runs from, a newer one, a held one, the
         // newest older one) is never taken, not even at the stop floor
         pins.active.extend(

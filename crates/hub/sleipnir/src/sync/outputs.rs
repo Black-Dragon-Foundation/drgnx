@@ -149,11 +149,6 @@ impl From<villa::Error> for BorrowError {
 /// What a folder keeps about itself.
 #[derive(Default, Serialize, Deserialize)]
 struct Meta {
-    /// A logical clock: the folder released last has the highest.
-    #[serde(default)]
-    seq: u64,
-    #[serde(default)]
-    last_used: u64,
     /// The worktree that last built in it.
     #[serde(default)]
     worktree: String,
@@ -416,7 +411,7 @@ impl Pool {
         b: &saman::Blocking,
         k: &PoolSlot,
         worktree: &str,
-        (stage, share): (&str, &str),
+        (stage, share, kind): (&str, &str, LeaseKind),
         tree: &[(String, String)],
     ) -> Result<Picked, BorrowError> {
         let part = self.partition(k);
@@ -425,6 +420,7 @@ impl Pool {
             .map_err(|e| io_err("its lock", e))?;
         flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e))?;
         let mut used = BTreeSet::new();
+        let mut reg = Register::open(b, &self.root)?;
         // the folders no job holds (their `hold` is ours, exclusive), with what `pick::decide` asks of each
         let mut free: Vec<Picked> = vec![];
         let mut facts: Vec<Folder> = vec![];
@@ -434,7 +430,8 @@ impl Pool {
             let Some(n) = number(&dir) else { continue };
             used.insert(n);
             // a merge that did not end: the folder is trashed, never lent
-            if layer::merging(b, &dir) {
+            // a scratch folder is a job's view, never lent
+            if layer::merging(b, &dir) || scratch::marked(b, &dir) {
                 continue;
             }
             let hold = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
@@ -454,7 +451,7 @@ impl Pool {
                     same_share: !share.is_empty() && !unclaimed && meta.share == share,
                     distance: Self::distance(&meta, tree),
                     same_worktree: !worktree.is_empty() && meta.worktree == worktree,
-                    seq: meta.seq,
+                    seq: reg.used_seq(&self.id_of(&dir)),
                     takeable: copy_free(b, &dir)?,
                 });
                 free.push(Picked {
@@ -476,8 +473,12 @@ impl Pool {
             (used.len() as u32) < self.max
         };
         // the choice is `pick::decide`: a folder to write in (no job and no copy holds it), or a new folder that copies one
-        // (a copy is a read: the seed need only be one no job holds)
-        let seed = match pick::decide(staged, room, &facts) {
+        // (a copy is a read: the seed need only be one no job holds); a scratch is always a copy of its share's folder
+        let decision = match kind {
+            LeaseKind::Scratch => Decision::Copy(pick::scratch_seed(&facts)),
+            LeaseKind::Keep => pick::decide(staged, room, &facts),
+        };
+        let seed = match decision {
             Decision::Take(i, pick) => {
                 let mut p = free.swap_remove(i);
                 p.pick = pick;
@@ -522,7 +523,6 @@ impl Pool {
         };
         // a number whose item is still registered is not taken again: the folder moved to the trash keeps its item until
         // its removal ends, and the end would drop the register entry of a new folder of that number (the audit, C10)
-        let mut reg = Register::open(b, &self.root)?;
         let n = (1..)
             .find(|n| {
                 !used.contains(n) && reg.get(&self.id_of(&part.join(format!("o{n}")))).is_none()
@@ -537,6 +537,9 @@ impl Pool {
         let seed_id = seed.as_ref().map(|s| self.id_of(&s.dir));
         self.register_dir(b, &mut reg, k, &dir, seed_id, epoch_s())?;
         eitri::fs::create_dir_all(b, dir.join("data")).map_err(|e| io_err("a new folder", e))?;
+        if kind == LeaseKind::Scratch {
+            scratch::mark(b, &dir)?;
+        }
         let hold = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
             .map_err(|e| io_err("a folder's lock", e))?;
         flock(&hold, FlockOperation::LockShared).map_err(|e| io_err("a folder's lock", e))?;
@@ -566,7 +569,7 @@ impl Pool {
         }
         let folders = subdirs(b, &part)
             .into_iter()
-            .filter(|d| number(d).is_some());
+            .filter(|d| number(d).is_some() && !scratch::marked(b, d));
         let (mut n, mut own) = (0u32, 0u32);
         for dir in folders {
             n += 1;
@@ -617,14 +620,34 @@ impl Pool {
         b2: &saman::Blocking,
         wants: &[(PoolSlot, OutputDecl)],
         src: &Path,
-        (worktree, stage, share): (&str, &str, &str),
+        names: (&str, &str, &str),
         tree: &[(String, String)],
     ) -> Result<Vec<Lease>, BorrowError> {
+        self.borrow_all_as(b2, wants, src, names, LeaseKind::Keep, tree)
+    }
+
+    /// [`Pool::borrow_all`] for leases of KIND: a [`LeaseKind::Scratch`] lease is a disposable view of the share's folder:
+    /// it never takes a folder, and it leaves no record in the folder or the register ([`Pool::release_scratch`]).
+    pub fn borrow_all_as(
+        &mut self,
+        b2: &saman::Blocking,
+        wants: &[(PoolSlot, OutputDecl)],
+        src: &Path,
+        (worktree, stage, share): (&str, &str, &str),
+        kind: LeaseKind,
+        tree: &[(String, String)],
+    ) -> Result<Vec<Lease>, BorrowError> {
+        // a stage that names no share is its own share
+        let share = if share.is_empty() { stage } else { share };
         let mut order: Vec<&(PoolSlot, OutputDecl)> = wants.iter().collect();
         order.sort_by(|a, b| a.0.output.cmp(&b.0.output));
         let mut picked = vec![];
         for (k, d) in order {
-            picked.push((k, d, self.select(b2, k, worktree, (stage, share), tree)?));
+            picked.push((
+                k,
+                d,
+                self.select(b2, k, worktree, (stage, share, kind), tree)?,
+            ));
         }
         let now = epoch_s();
         let mut reg = Register::open(b2, &self.root)?;
@@ -656,56 +679,41 @@ impl Pool {
             } else {
                 (0, BTreeMap::new())
             };
-            let mut meta = p.meta;
-            if layered {
-                // the folder stays as it is until the merge: its record, its stage and its manifest are not the job's
-                leases.push(Lease {
-                    n: p.n,
-                    stage: stage.to_string(),
-                    pick: p.pick,
-                    path: data,
-                    touched,
-                    id: at.id,
-                    output: k.output.clone(),
-                    borrow: Borrow::Warm,
-                    seeded_from: None,
-                    layer: p.layer,
-                    kind: LeaseKind::Keep,
-                    times,
-                    dir: p.dir,
-                    hold: p.hold,
-                });
-                continue;
+            // warm: files, the record of the source they came from, and a folder of this share (a job that did not end, or a
+            // folder of another share, left files that this job's cost record must not call warm)
+            let warm = has_files && p.meta.manifest.is_some() && p.meta.share == share;
+            // a folder under a layer stays as it is until the merge, and a scratch folder is nobody's: the record, the stage
+            // and the manifest are not the job's
+            if !layered && kind == LeaseKind::Keep {
+                let mut meta = p.meta;
+                // unknown until the job ends well: a crash leaves a folder the next borrow touches whole
+                meta.manifest = None;
+                meta.times = BTreeMap::new();
+                meta.stage = stage.to_string();
+                meta.share = share.to_string();
+                meta.trim = d.trim.clone();
+                if meta.trimmed_at == 0 {
+                    meta.trimmed_at = now;
+                }
+                write_meta(b2, &p.dir, &meta)?;
             }
-            // unknown until the job ends well: a crash leaves a folder the next borrow touches whole
-            meta.manifest = None;
-            meta.times = BTreeMap::new();
-            meta.stage = stage.to_string();
-            meta.share = share.to_string();
-            meta.trim = d.trim.clone();
-            meta.last_used = now;
-            if meta.trimmed_at == 0 {
-                meta.trimmed_at = now;
-            }
-            write_meta(b2, &p.dir, &meta)?;
-            let id = at.id;
             leases.push(Lease {
                 n: p.n,
                 stage: stage.to_string(),
                 pick: p.pick,
                 path: data,
                 touched,
-                id,
+                id: at.id,
                 output: k.output.clone(),
                 // a new or empty folder builds everything: a cold borrow
-                borrow: if has_files {
+                borrow: if layered || warm {
                     Borrow::Warm
                 } else {
                     Borrow::Cold
                 },
-                seeded_from,
-                layer: None,
-                kind: LeaseKind::Keep,
+                seeded_from: seeded_from.filter(|_| !layered),
+                layer: p.layer,
+                kind,
                 times,
                 dir: p.dir,
                 hold: p.hold,
@@ -728,17 +736,8 @@ impl Pool {
                 .release_layer(b, l, (worktree, &[]), (false, None))
                 .map(|_| ());
         }
-        let part = l.dir.parent().unwrap_or(&l.dir).to_path_buf();
-        let seq = subdirs(b, &part)
-            .iter()
-            .map(|d| read_meta(b, d).seq)
-            .max()
-            .unwrap_or(0)
-            + 1;
         let now = epoch_s();
         let mut meta = read_meta(b, &l.dir);
-        meta.seq = seq;
-        meta.last_used = now;
         meta.worktree = worktree.to_string();
         meta.stage = l.stage.clone();
         meta.manifest = None;
@@ -843,16 +842,8 @@ impl Pool {
                 .map(|_| ());
         }
         let part = l.dir.parent().unwrap_or(&l.dir).to_path_buf();
-        let seq = subdirs(b, &part)
-            .iter()
-            .map(|d| read_meta(b, d).seq)
-            .max()
-            .unwrap_or(0)
-            + 1;
         let now = epoch_s();
         let mut meta = read_meta(b, &l.dir);
-        meta.seq = seq;
-        meta.last_used = now;
         meta.worktree = worktree.to_string();
         meta.stage = l.stage.clone();
         meta.manifest = Some(tree.iter().cloned().collect());
@@ -1263,6 +1254,7 @@ pub fn register_legacy_targets(
 
 #[cfg(test)]
 mod tests {
+    use super::share_tests::pick_of;
     use super::*;
     use crate::sync::register::epoch_s;
     use forseti::disk::{DiskRules, ItemKind, ItemState, state_of};
@@ -1566,8 +1558,8 @@ mod tests {
             done(b, &mut p, build, "w");
             let (_src, tree) = source(b, &[("a.rs", "1")]);
             // both choose before either copies: the copy comes after the choice
-            let first = p.select(b, &k, "w", ("suite", "objects"), &tree).unwrap();
-            let second = p.select(b, &k, "w", ("docs", "objects"), &tree).unwrap();
+            let first = pick_of((b, &p, &k), "suite", &tree);
+            let second = pick_of((b, &p, &k), "docs", &tree);
             assert_eq!(first.seed.as_ref().map(|s| s.n), Some(bn));
             assert_eq!(
                 second.seed.as_ref().map(|s| s.n),
@@ -1590,10 +1582,10 @@ mod tests {
             let bn = build.n;
             done(b, &mut p, build, "w");
             let (_src, tree) = source(b, &[("a.rs", "1")]);
-            let copy = p.select(b, &k, "w", ("suite", "objects"), &tree).unwrap();
+            let copy = pick_of((b, &p, &k), "suite", &tree);
             assert_eq!(copy.seed.as_ref().map(|s| s.n), Some(bn));
             // build's own next job finds its folder read by the copy: it makes a folder of its own, a copy of the same one
-            let again = p.select(b, &k, "w", ("compile", "objects"), &tree).unwrap();
+            let again = pick_of((b, &p, &k), "compile", &tree);
             assert_eq!(again.pick, Pick::New);
             assert_eq!(again.seed.as_ref().map(|s| s.n), Some(bn));
         })
@@ -1918,7 +1910,7 @@ mod tests {
             let items = reg.items();
             let ids = || items.iter().map(|i| i.id.as_str());
             assert_eq!(
-                newest_toolchains(b, root.path(), &reg, ids()),
+                newest_toolchains(&reg, ids()),
                 BTreeSet::from([new_hex.clone()])
             );
             // nothing runs or waits: no pin names a toolchain
@@ -2596,7 +2588,7 @@ mod tests {
                 cap: 0,
                 now: epoch_s(),
             };
-            let copy = p.select(b, &k, "w", ("suite", "objects"), &tree).unwrap();
+            let copy = pick_of((b, &p, &k), "suite", &tree);
             assert_eq!(copy.seed.as_ref().map(|s| s.n), Some(bn));
             assert_eq!(p.trim(b, &k, bn, &how).unwrap(), 0, "a copy reads it");
             drop(copy);
@@ -2618,7 +2610,7 @@ mod tests {
             assert!(!p.busy(b, &k, "compile"), "its folder is free");
             let (_src, tree) = source(b, &[("a.rs", "1")]);
             // a stage with room reads it: one more folder of the share, and its own folder is not free for a writer
-            let copy = p.select(b, &k, "w", ("suite", "objects"), &tree).unwrap();
+            let copy = pick_of((b, &p, &k), "suite", &tree);
             assert!(p.busy(b, &k, "compile"), "a copy reads its folder");
             drop(copy);
             assert!(!p.busy(b, &k, "compile"), "no copy reads it");
