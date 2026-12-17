@@ -1704,14 +1704,14 @@ impl Queue {
     pub fn read_jobs(&self) -> Vec<QJob> {
         let slot = saman::lock(&self.views).clone();
         let views = saman::lock(&slot);
-        views.mem.values().map(|e| (*e.job).clone()).collect()
+        views.jobs(false)
     }
 
     /// The jobs as the last acknowledged batch left them: what a restart reads and decides from (the file's state).
     pub fn read_jobs_acked(&self) -> Vec<QJob> {
         let slot = saman::lock(&self.views).clone();
         let views = saman::lock(&slot);
-        views.acked.values().map(|e| (*e.job).clone()).collect()
+        views.jobs(true)
     }
 
     /// What the writer calls at each ack and at its failure: one `Acked` in the owner's mailbox, however many acks come

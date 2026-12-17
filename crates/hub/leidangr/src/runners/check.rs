@@ -51,7 +51,7 @@ pub struct PackJob {
     /// `build`, `test`, `check` or `timing`.
     pub kind: String,
     pub derived: Derived,
-    pub artifacts: Vec<ArtifactUse>,
+    pub artifacts: std::sync::Arc<Vec<ArtifactUse>>,
     pub expect: Expect,
     pub outputs: Vec<String>,
     /// The stage's `writes` (globs): the job runs in a private copy of the tree, and its changes to the files these name
@@ -661,7 +661,8 @@ fn artifact(
         .iter()
         .filter_map(|t| t.artifact.clone())
         .chain(uses)
-        .collect();
+        .collect::<Vec<_>>()
+        .into();
     let used = ArtifactUse {
         name: name.to_string(),
         kind,
@@ -1013,7 +1014,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         timing,
         kind: kind.into(),
         derived,
-        artifacts,
+        artifacts: artifacts.into(),
         expect,
         outputs: e.outputs.clone(),
         writes: strs(&canon, "writes"),

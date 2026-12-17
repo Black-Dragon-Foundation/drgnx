@@ -1051,7 +1051,8 @@ fn image_consumer(id: &str, key: char) -> (Submit, String) {
         key: k.clone(),
         route: None,
         build: Some(Box::new(b)),
-    }];
+    }]
+    .into();
     (s, k.0)
 }
 
@@ -1684,8 +1685,12 @@ fn a_fetch_build_job_gets_its_own_hosts_not_its_consumers() {
             enable(&q, &[(Feature::BuildNet, "p")]);
             let (mut s, _) = image_consumer("use", 'i');
             s.place.net_hosts = vec!["consumer.example:443".into()];
-            s.spec.artifacts[0].build.as_mut().unwrap().derived.hosts =
-                vec!["crates.io:443".into()];
+            std::sync::Arc::make_mut(&mut s.spec.artifacts)[0]
+                .build
+                .as_mut()
+                .unwrap()
+                .derived
+                .hosts = vec!["crates.io:443".into()];
             q.submit_on_owner(s, 100);
             // the build is made when placement holds its consumer on r1
             ready(&q, "r1", 8000, &[], &[], 100);

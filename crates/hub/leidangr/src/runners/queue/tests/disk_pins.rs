@@ -56,7 +56,8 @@ fn consumer() -> Submit {
         key: forseti::ArtifactKey("c".repeat(64)),
         route: None,
         build: None,
-    }];
+    }]
+    .into();
     s
 }
 

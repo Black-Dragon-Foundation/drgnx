@@ -102,7 +102,8 @@ pub fn consumer(id: &str, keys: &[&str]) -> Job {
             route: None,
             build: None,
         })
-        .collect();
+        .collect::<Vec<_>>()
+        .into();
     j
 }
 

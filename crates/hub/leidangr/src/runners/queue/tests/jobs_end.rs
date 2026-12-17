@@ -51,7 +51,8 @@ fn fetch_on_r1_with(q: &Arc<Queue>, linger: bool) -> JobRef {
         key: k,
         route: None,
         build: Some(Box::new(b)),
-    }];
+    }]
+    .into();
     q.set_allow_on_owner(
         &forseti::ProjectId::from("p"),
         "net",

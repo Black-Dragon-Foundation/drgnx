@@ -4797,10 +4797,20 @@ the copy and stages the rows in the same step, and the writer thread commits the
 state.
 
 A job's row does not hold the same big list three times (`job/blobs.rs`). The list of artifact build specs that a check's jobs
-share (300 KB; it is in the job's spec, its placement's pack and its pending start) is written once to `job_blob`, by the digest of
+share (300 KB; it is in the job's spec and its placement's pack; a row of before the start request lost its placement also holds
+it in `pending`) is written once to `job_blob`, by the digest of
 its JSON (sha256), and the row names it as `{"$blob": digest}`; a list under 2 KB stays in the row. `put_op` writes the list in
-the transaction of the job's row (`insert or ignore`), and the loader reads each digest once. A `Job` in memory is whole. The
-retention pass removes the lists that no row names. Schema step 6 writes every existing job row in this form and drops none.
+the transaction of the job's row (`insert or ignore`), and the loader reads each digest once. A `Job` in memory is whole, but
+the lists are one `Arc` (`JobSpec::artifacts`, `PackJob::artifacts`): the loader gives every job that names a digest the same
+`Arc`, so a hub that starts again over thousands of jobs holds each list once. The start request (`Pending`) holds no placement:
+the job's `place` is the store's one copy. The retention pass removes the lists that no row names. Schema step 6 writes every
+existing job row in this form and drops none.
+
+The store's map of jobs holds the jobs that have not ended; an ended job is in a second map (`Store::ended`, shared with the
+readers that cannot ask the owner, each entry with the number of the batch that ended it) until `prune` drops it (`jobs.ended-days`).
+The map that every owner turn changes, and that each batch's snapshot shares, so does not grow with the days the store keeps
+ended jobs, and `next_due`, `run_due` and the per-frame looks (`thaw_frozen`, `move_frozen`, `review_held_on`) read the live jobs
+only. `get`, `rev` and `jobs` read both maps.
 
 - **The state** (`job/phase.rs`): `Phase` is the only state a job has, and its reason is data, never text:
   `Held(Needs(ids) | StatePath {path, holder})`, `Ready {why, since, deadline}` with `Why = New(requeue) | Behind(p) |
@@ -4818,7 +4828,9 @@ retention pass removes the lists that no row names. Schema step 6 writes every e
   threads, disk bandwidth or an output folder): each job ahead has its own time box, and its end frees the wait. A
   card waits for the user with no deadline. A stop works from every phase that has not ended: one with no attempt ends
   cancelled, one on a runner is `Stopping` (its cancel sent) until its end or the stop wait, one here is `Stopping`
-  (its kill asked) until its process exits, whatever the clock. A restart detaches what ran on runners, ends what ran
+  (its kill asked, as `Outcome::Kill` to the job layer, the one place that kills a job's process group) until its process exits.
+  The job is due at the end of the stop wait (`STOP_WAIT_S`), and the clock then asks for the kill again (the phase stays,
+  its wait begins again); a restart that finds the unit alive asks for it too. A restart detaches what ran on runners, ends what ran
   here when its unit is gone, keeps a stop, and changes nothing the second time.
 - **This machine's room** (`Job::room`): the placing here writes the job's grant (memory, cores), its expected time,
   its start and its priority on the job in the `Placed` transition. The room in use is the store's jobs running or
@@ -5720,7 +5732,9 @@ effect:
 
 On a runner's `ready`, `queue::frozen::move_frozen` looks at every job the store holds frozen on that runner: if another
 runner has room for its reservation (`forseti::ladder::moves`) and may take it (`refusal_on`), the attempt there is
-cancelled (`attempts::MOVED_FROZEN`) and the job goes back to the queue pinned to that runner. A job that stays ends `infra:
+cancelled (`attempts::MOVED_FROZEN`) and the job goes back to the queue with that runner as the next attempt's first try
+(`Placement::try_first`: a preference for that one attempt, never the job's `machine`, so the user's placement stands and a
+runner that is down or full leaves the job free to go where it may). A job that stays ends `infra:
 external-load` at its time limit (never `timeout`, never a strike). The attempt after `evict-max` evictions is a probe
 (`size_for`), and the job ends `evicted` only if the probe is evicted too (`job::transition`).
 

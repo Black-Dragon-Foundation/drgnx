@@ -267,8 +267,9 @@ pub struct JobSpec {
     #[serde(default)]
     pub derived: Derived,
     /// The artifacts the job uses: the queue makes each present (or waits for its build) before the job starts.
+    /// A list of 300 KB that the job's spec and its pack share, and every job that reads the same list from the file.
     #[serde(default)]
-    pub artifacts: Vec<ArtifactUse>,
+    pub artifacts: std::sync::Arc<Vec<ArtifactUse>>,
 }
 
 /// A job's use of one artifact (`docs/develop/forseti.md`, "Artifact keys"; the index is `ratatoskr`'s `artifacts`).

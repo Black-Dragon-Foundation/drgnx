@@ -8,6 +8,7 @@ use super::store::{db, decode};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Where the big lists are in a job's JSON (every one is `artifacts` of a build spec set).
 pub const PATHS: [&[&str]; 3] = [
@@ -78,29 +79,58 @@ pub fn encode_job(j: &Job) -> villa::Result<(String, Vec<(String, String)>)> {
     Ok((v.to_string(), rows))
 }
 
-/// The job that BODY is, its references read from C (CACHE: the lists read so far, one parse per digest).
-pub fn decode_job(
+/// The lists read from `job_blob` so far, one parse per digest, kept as one `Arc` that every job holding the list shares
+/// (a check's jobs read the same lists of 300 KB: a hub that holds thousands of jobs held thousands of copies).
+pub type Lists = HashMap<String, Arc<Vec<forseti::ArtifactUse>>>;
+
+/// The list of DIGEST, read from C once.
+fn list_of(
     c: &urdr::Connection,
-    body: &str,
-    cache: &mut HashMap<String, Value>,
-) -> villa::Result<Job> {
+    digest: &str,
+    cache: &mut Lists,
+) -> villa::Result<Arc<Vec<forseti::ArtifactUse>>> {
+    if let Some(list) = cache.get(digest) {
+        return Ok(list.clone());
+    }
+    let text: String = c
+        .query_row(
+            "select body from job_blob where digest = ?1",
+            [digest],
+            |r| r.get(0),
+        )
+        .map_err(db)?;
+    let list: Arc<Vec<forseti::ArtifactUse>> = Arc::new(decode(&text)?);
+    cache.insert(digest.to_string(), list.clone());
+    Ok(list)
+}
+
+/// The digest that the reference at PATH of V names, and the reference replaced by an empty list; none when there is no
+/// reference there.
+fn take_ref(v: &mut Value, path: &[&str]) -> Option<String> {
+    let slot = at_mut(v, path)?;
+    let digest = slot.get(KEY)?.as_str()?.to_string();
+    *slot = Value::Array(vec![]);
+    Some(digest)
+}
+
+/// The job that BODY is, its references read from C (CACHE: the lists read so far). The lists of its spec and its pack
+/// are the cache's own `Arc`s: the same list is one list in memory for every job and both places.
+pub fn decode_job(c: &urdr::Connection, body: &str, cache: &mut Lists) -> villa::Result<Job> {
     let mut v: Value = decode(body)?;
+    let spec = take_ref(&mut v, PATHS[0]);
+    let pack = take_ref(&mut v, PATHS[1]);
+    // what is left (a start's copy, in a row of before it went) is made whole as it was
     join(&mut v, &mut |digest| {
-        if let Some(list) = cache.get(digest) {
-            return Ok(list.clone());
-        }
-        let text: String = c
-            .query_row(
-                "select body from job_blob where digest = ?1",
-                [digest],
-                |r| r.get(0),
-            )
-            .map_err(db)?;
-        let list: Value = decode(&text)?;
-        cache.insert(digest.to_string(), list.clone());
-        Ok(list)
+        serde_json::to_value(&*list_of(c, digest, cache)?).map_err(db)
     })?;
-    serde_json::from_value(v).map_err(db)
+    let mut job: Job = serde_json::from_value(v).map_err(db)?;
+    if let Some(d) = spec {
+        job.spec.artifacts = list_of(c, &d, cache)?;
+    }
+    if let (Some(d), Some(p)) = (pack, job.place.pack.as_mut()) {
+        p.artifacts = list_of(c, &d, cache)?;
+    }
+    Ok(job)
 }
 
 /// The statement that keeps a list by its digest: a list there is the same list.
@@ -163,7 +193,11 @@ mod tests {
 
     fn with_list(id: &str, n: usize) -> Job {
         let mut j = job(id, &[]);
-        j.spec.artifacts = big(n);
+        j.spec.artifacts = big(n).into();
+        j.place.pack = Some(crate::runners::check::PackJob {
+            artifacts: j.spec.artifacts.clone(),
+            ..Default::default()
+        });
         j.pending = json!({"place": {"pack": {"artifacts": j.spec.artifacts}}, "argv": [id]});
         j
     }
@@ -283,6 +317,125 @@ mod tests {
             drop(s);
             let again = reload(b, dir.path());
             assert_eq!(again.jobs(), jobs, "the same jobs in the same states");
+        })
+        .unwrap();
+    }
+
+    /// This process's resident memory, KiB.
+    fn rss_kib(b: &saman::Blocking) -> u64 {
+        let status = eitri::read_string(
+            b,
+            std::path::Path::new(&format!("/proc/{}/status", std::process::id())),
+            1 << 16,
+        )
+        .unwrap();
+        let line = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap();
+        line.split_whitespace().nth(1).unwrap().parse().unwrap()
+    }
+
+    // [D] tmpfs file (audit finding 7, the hub's memory): a hub that starts again over 120 jobs of one check, 118 of them
+    // ended, holds the check's list once for every job, in the spec and in the pack, and the ended jobs apart from the map
+    // that every turn copies. Before: each job held its own copies of the list (about 160 KB each here); the resident memory of
+    // the load is the bench: the named bound is far under the copies' size.
+    #[test]
+    fn a_restart_holds_one_list_for_all_its_jobs_and_the_ended_ones_apart_from_the_live_map() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(b, dir.path());
+            // one list in memory for the writing (a clone of a job shares its lists), so the baseline below is steady
+            let template = with_list("x", 200);
+            for i in 0..120 {
+                let mut j = template.clone();
+                j.id = format!("x{i:03}");
+                s.enter(j, None, &ctx(100)).unwrap();
+            }
+            for i in 0..118 {
+                let stop = super::super::phase::Stop {
+                    by: "you".into(),
+                    at: 101,
+                };
+                s.apply(
+                    &format!("x{i:03}"),
+                    super::super::transition::Event::Stop(stop),
+                    &ctx(101),
+                )
+                .unwrap();
+            }
+            assert_eq!(s.held(), (2, 118), "the ended jobs are not in the live map");
+            assert_eq!(s.snapshot().len(), 2, "a batch's snapshot is the live map");
+            assert_eq!(s.jobs().len(), 120, "every job is still the store's");
+            assert!(s.get("x000").unwrap().phase.ended().is_some());
+            s.seal();
+            s.flush(b);
+            drop(s);
+            drop(template);
+            let before = rss_kib(b);
+            let again = reload(b, dir.path());
+            let grown = rss_kib(b).saturating_sub(before);
+            assert_eq!(again.held(), (2, 118), "a restart splits them the same way");
+            let all = again.all_arcs();
+            assert_eq!(all.len(), 120);
+            assert!(
+                all.iter()
+                    .all(|j| Arc::ptr_eq(&j.spec.artifacts, &all[0].spec.artifacts)),
+                "one list for every job"
+            );
+            assert!(
+                all.iter().all(|j| j
+                    .place
+                    .pack
+                    .as_ref()
+                    .is_some_and(|p| Arc::ptr_eq(&p.artifacts, &j.spec.artifacts))),
+                "the spec and the pack share it"
+            );
+            assert!(
+                grown < 8 * 1024,
+                "the load of 120 jobs grew the resident memory by {grown} KiB: one list is about 80 KiB, a copy per job over 19 MiB"
+            );
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs file: the readers that cannot ask the owner see the ended jobs too, as the batch that ended them is
+    // acknowledged; an ended job that is pruned leaves them
+    #[test]
+    fn the_views_hold_the_ended_jobs_from_their_acknowledged_batch_and_prune_drops_them() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(b, dir.path());
+            s.enter(with_list("xa", 40), None, &ctx(100)).unwrap();
+            s.enter(with_list("xb", 40), None, &ctx(100)).unwrap();
+            s.seal();
+            s.flush(b);
+            let views = s.views();
+            let ids = |acked: bool| -> Vec<String> {
+                saman::lock(&views)
+                    .jobs(acked)
+                    .into_iter()
+                    .map(|j| j.id)
+                    .collect()
+            };
+            assert_eq!(ids(true), ["xa", "xb"]);
+            let stop = super::super::phase::Stop {
+                by: "you".into(),
+                at: 101,
+            };
+            s.apply("xa", super::super::transition::Event::Stop(stop), &ctx(101))
+                .unwrap();
+            // decided, not yet acknowledged by the writer: the owner's view shows it ended, the acknowledged one has it live
+            assert_eq!(ids(false), ["xa", "xb"]);
+            s.flush(b);
+            let acked = saman::lock(&views).jobs(true);
+            assert_eq!(acked.len(), 2);
+            assert!(
+                acked
+                    .iter()
+                    .any(|j| j.id == "xa" && j.phase.ended().is_some())
+            );
+            assert_eq!(s.prune(200).unwrap(), 1);
+            s.flush(b);
+            assert_eq!(ids(false), ["xb"]);
+            assert_eq!(ids(true), ["xb"]);
         })
         .unwrap();
     }

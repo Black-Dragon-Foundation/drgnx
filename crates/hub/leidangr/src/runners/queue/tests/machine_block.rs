@@ -154,7 +154,8 @@ fn graph_nodes_body(b: &saman::Blocking, dir: tempfile::TempDir) {
                     key: forseti::ArtifactKey("k".repeat(64)),
                     route: None,
                     build: None,
-                }];
+                }]
+                .into();
                 j.place.pack = Some(super::super::super::check::PackJob {
                     stage: "nextest".into(),
                     outputs: vec!["target".into()],

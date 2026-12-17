@@ -1299,7 +1299,7 @@ mod tests {
     ) -> forseti::ArtifactUse {
         let mut spec = crate::runners::queue::blank_spec("deps");
         spec.derived.fetch = keep;
-        spec.artifacts = inner;
+        spec.artifacts = inner.into();
         forseti::ArtifactUse {
             name: format!("a-{key}"),
             kind: "command".into(),

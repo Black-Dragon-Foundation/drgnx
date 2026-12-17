@@ -1760,7 +1760,7 @@ slices have `MemoryLow=infinity`, in `ensure_tree`). A fall of `MemAvailable` as
 or the system's memory `some` is over its bar. Every `ready` carries `ours_mib`, `others_mib` (`forseti::ladder::split_load`); the hub shows them with the jobs its store holds frozen as `load`
 in `runners/list`, and moves a frozen job
 to another runner that has room when that runner's `ready` arrives (`queue::frozen::move_frozen`, one
-cancel and a requeue pinned to it).
+cancel and a requeue that tries it first, with no pin).
 
 The user's `jobs pause` of a running job is a `freeze` frame (hub to runner: `r`, `by`): the runner freezes the attempt as the
 ladder does and answers `froze` with `by` set and no load numbers; only the hub's `thaw` (`jobs resume`) lets it go. A runner

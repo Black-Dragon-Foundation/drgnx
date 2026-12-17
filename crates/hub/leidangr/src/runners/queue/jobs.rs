@@ -643,11 +643,7 @@ impl Queue {
         let jobs: Vec<Arc<jb::Job>> = if live_only {
             st.store.live_arcs()
         } else {
-            st.store
-                .snapshot()
-                .values()
-                .map(|e| e.job.clone())
-                .collect()
+            st.store.all_arcs()
         };
         let minutes = st.quiet_minutes.as_ref().map_or(QUIET_MINUTES, |r| r());
         let mut rows = HashMap::new();
