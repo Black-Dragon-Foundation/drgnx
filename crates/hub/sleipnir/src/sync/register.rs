@@ -6,7 +6,8 @@
 //! Every change is made under `<root>/register.lock` (an `flock`, so `serve` and other processes of the runner take
 //! turns): the file is read again, changed, and written whole as a new file renamed over the old one, so a crash
 //! mid-write leaves the old register. A register that does not parse is an error, never an empty register; a version 1
-//! or 2 register is read forward and written as version 3 at its first open.
+//! or 2 register is read forward and written as version 3 at its first open. A stored policy that does not fit the
+//! policy of this build is dropped (the hub sends it again), never a reason to refuse the register.
 //!
 //! An entry changes only through [`Register::transition`] (runner disk spec §6.1): its one private `apply` is the only
 //! code that writes an entry, and an item's state changes only by `forseti::disk::state::transition`.
@@ -153,8 +154,8 @@ struct OnDisk {
     #[serde(default)]
     round: u64,
     items: Vec<Entry>,
-    /// The hub's last `disk-policy`.
-    #[serde(default)]
+    /// The hub's last `disk-policy`. One of an older shape is dropped ([`policy_of_this_shape`]).
+    #[serde(default, deserialize_with = "policy_of_this_shape")]
     policy: Option<DiskPolicy>,
     /// Each pool partition's borrow costs, by its path under the runner folder.
     #[serde(default)]
@@ -165,6 +166,23 @@ struct OnDisk {
     /// The last number given to a use ([`Entry::used_seq`]).
     #[serde(default)]
     use_seq: u64,
+}
+
+/// The stored policy, or none when it does not fit the policy of this build (a runner of an older bundle wrote it,
+/// with fewer fields). The policy is the hub's, sent again at each link, so dropping it loses nothing; failing the
+/// whole register on it turned every job away (the canary of 2026-12-17: the runner refused each offer, "the disk
+/// register does not parse").
+fn policy_of_this_shape<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<DiskPolicy>, D::Error> {
+    let raw = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(raw.and_then(|v| match serde_json::from_value(v) {
+        Ok(p) => Some(p),
+        Err(e) => {
+            tracing::warn!(error = %e, "the disk register: its stored policy is of an older shape and is dropped until the hub sends it again");
+            None
+        }
+    }))
 }
 
 /// The register of runner folder `root`.
