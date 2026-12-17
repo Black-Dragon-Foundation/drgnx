@@ -62,7 +62,11 @@ impl Queue {
 
     /// One `probe` to RUNNER, to read its key facts again: a job of it ended with facts that differ from the facts of its
     /// lookup. The mismatch is the event; the answer replaces the runner's key facts (the `probe-result` handler).
-    pub(super) fn reprobe(_st: &Core, _runner: &str) {}
+    pub(super) fn reprobe(st: &Core, runner: &str) {
+        if let Some(r) = st.runners.get(runner) {
+            r.session.send(Frame::Probe);
+        }
+    }
 
     /// [`Self::key_facts_of`] as an ask, for the callers that are not on the owner.
     pub async fn key_facts(&self, arch: &str) -> villa::Result<Vec<BTreeMap<String, String>>> {
@@ -144,9 +148,9 @@ impl Queue {
             .map_err(|e| villa::Error::invalid(e.to_string()))
     }
 
-    /// `jobs/compare`: the comparison rows job ID's recording left, as `(unit, body)`; the stage's own row has the empty
+    /// `jobs/reads`: the rows job ID's recording left, as `(unit, body)`; the stage's own row has the empty
     /// unit ([`jb::recorded::STAGE_ROW`]). None: the store has no such job.
-    pub async fn compare_rows(&self, id: &str) -> villa::Result<Option<Vec<(String, String)>>> {
+    pub async fn reads_rows(&self, id: &str) -> villa::Result<Option<Vec<(String, String)>>> {
         let job = id.to_string();
         let later = self
             .ask_owner(move |_, _, st| {

@@ -1,8 +1,6 @@
-//! Recorded keys, phase 1: the listing with modes. The declared keys ignore the mode and keep their old values, and
-//! `declared_paths` names exactly the files a key feeds.
+//! Recorded keys: the listing with modes. The declared keys ignore the mode and keep their old values.
 
 use super::*;
-use proptest::prelude::*;
 
 fn stage<'a>(inputs: &'a [String], ignore: &'a [String]) -> StageKey<'a> {
     StageKey {
@@ -12,14 +10,6 @@ fn stage<'a>(inputs: &'a [String], ignore: &'a [String]) -> StageKey<'a> {
         entry_hash: "e1",
         inputs,
         key_ignore: ignore,
-    }
-}
-
-fn unit(name: &str, deps: &[&str]) -> UnitDef {
-    UnitDef {
-        name: name.into(),
-        dir: format!("crates/{name}"),
-        deps: deps.iter().map(|d| d.to_string()).collect(),
     }
 }
 
@@ -86,40 +76,4 @@ fn an_old_row_decodes_with_no_mode() {
     )
     .unwrap();
     assert_eq!(new[0].mode, Some(0o100755));
-}
-
-fn listing() -> impl Strategy<Value = Vec<TreeFile>> {
-    let names = prop::sample::select(vec![
-        "Cargo.lock",
-        "README.md",
-        "crates/a/src/lib.rs",
-        "crates/a/notes.md",
-        "crates/b/src/lib.rs",
-        "crates/c/src/lib.rs",
-        "docs/guide.md",
-        "scripts/ci.sh",
-    ]);
-    prop::collection::btree_map(names, "[a-f0-9]{1,6}", 1..8).prop_map(|m| {
-        m.into_iter()
-            .map(|(p, b)| TreeFile::new(p, 0o100644, b))
-            .collect()
-    })
-}
-
-proptest! {
-    // [D] pure (property): removing a path of `declared_paths` changes the key; removing any other path does not
-    #[test]
-    fn declared_paths_equal_the_files_that_unit_keys_feeds(files in listing(), u in 0usize..3) {
-        let units = vec![unit("a", &[]), unit("b", &["a"]), unit("c", &[])];
-        let extras = Extras::default();
-        let name = units[u].name.clone();
-        let st = stage(&[], &[]);
-        let key = unit_keys(&st, &units, &files, &extras)[&name].clone();
-        let declared = declared_paths(&st, &units, &files, &extras, &name);
-        for f in &files {
-            let rest: Vec<TreeFile> = files.iter().filter(|x| x.path != f.path).cloned().collect();
-            let moved = unit_keys(&st, &units, &rest, &extras)[&name] != key;
-            prop_assert_eq!(moved, declared.contains(&f.path), "{}", f.path);
-        }
-    }
 }

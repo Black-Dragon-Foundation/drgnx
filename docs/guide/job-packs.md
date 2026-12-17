@@ -273,11 +273,11 @@ counts against the runner.
 
 ## Recorded keys: `trace` and `facts` (format 2)
 
-A pack of format 2 (`jobs = 2`) may set two keys on a stage. They are in phase 1 of recorded keys: the declared keys of
-a pass record stay in force, and nothing is skipped because of a recording.
+A pack of format 2 (`jobs = 2`) may set two keys on a stage.
 
-- `trace = true`: the runner records the files each unit of the stage reads, and the hub keeps a manifest with the pass
-  record. `jobs check` and `jobs compare` then show where the declared key and the reads differ. The stage's preset needs
+- `trace = true`: the runner records the files each unit of the stage reads, and the hub keeps a manifest for each unit
+  that passed. The manifest is the unit's pass record: the stage has no declared key (see [jobs](jobs.md), "Recorded
+  keys"). `jobs check` and `jobs reads` show which units have no record and why. The stage's preset needs
   a `[trace]` table (the `cargo` preset has one), and the stage is not on the `timing` lane: the recorder's cost is in
   the numbers it would measure. An artifact may set `trace` too.
 - `facts = ["kernel", "gpu"]`: machine facts that are inputs of the stage's results and are no files. The facts are

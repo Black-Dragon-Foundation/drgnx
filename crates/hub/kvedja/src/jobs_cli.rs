@@ -2,7 +2,7 @@
 //! client of the running hub, `ensure`d first: every subcommand is one or a few hub calls, so the rules are the hub's.
 //!
 //! - `jobs [--once]`: the live jobs and each machine (free memory, pressure, reservations, the island's holder, the disk).
-//! - `jobs compare J [--unit U]`: what a recorded job's units read against their declared keys (recorded keys).
+//! - `jobs reads J [--unit U]`: what a traced job's recording gave for each unit: a record, or why it has none.
 //! - `jobs why J`, `jobs log J [-f]`, `jobs stop J`, `jobs history JOB` (also `jobs --history JOB`).
 //! - `jobs peaks [JOB] [--top N] [--over 3G]`: the biggest processes by memory peak, by command and unit.
 //! - `jobs check WORKTREE [tag=NAME] STAGE… [--wait|--detach] [--out DIR] [--fresh] [--role gate]`: a check; with
@@ -64,8 +64,8 @@ pub enum Sub {
     Why {
         id: String,
     },
-    /// `compare JOB [--unit U]`: what a recorded job's units read against their declared keys.
-    Compare {
+    /// `reads JOB [--unit U]`: what a traced job's recording gave for each unit: a record, or why it has none.
+    Reads {
         id: String,
         unit: Option<String>,
     },
@@ -245,7 +245,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
     // options that take a value
     const VALUED: &[&str] = &[
         "out", "role", "machine", "mem", "feature", "image", "kind", "overlay", "history", "top",
-        "over", "tag", "wall", "name", "limit", "priority", "cursor",
+        "over", "tag", "wall", "name", "limit", "priority", "cursor", "unit",
     ];
     while let Some(a) = it.next() {
         if let Some(name) = a.strip_prefix("--") {
@@ -305,9 +305,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                 Sub::Status { once: has("once") }
             }
         }
-        Some("compare") => {
+        Some("reads") => {
             allowed(&["unit"])?;
-            Sub::Compare {
+            Sub::Reads {
                 id: one("a job id", &rest)?,
                 unit: val("unit"),
             }
@@ -690,8 +690,8 @@ impl JobsCommand {
                 json!({"limit": runstav::methods::runners::JOBS_STATUS_MAX_LIMIT}),
             ),
             Sub::Why { id } => ("jobs/why", json!({"id": id})),
-            Sub::Compare { id, unit } => (
-                "jobs/compare",
+            Sub::Reads { id, unit } => (
+                "jobs/reads",
                 match unit {
                     Some(u) => json!({"id": id, "unit": u}),
                     None => json!({"id": id}),
@@ -1158,23 +1158,20 @@ pub fn render_checks(c: &runstav::methods::runners::Checks) -> String {
 }
 
 /// `jobs why J`'s lines.
-/// `jobs compare`'s text: for each unit the warning line, the declared files never read, the losses and the aborted
-/// calls; then the recorder's calls by kind and the histogram of its answer times.
-pub fn render_compare(c: &runstav::methods::runners::Compare) -> String {
+/// `jobs reads`' text: for each unit that it has a record (with its entry count) or the losses that kept it from one,
+/// and the aborted calls; then the recorder's calls by kind and the histogram of its answer times.
+pub fn render_reads(c: &runstav::methods::runners::Reads) -> String {
     let mut out = String::new();
     match &c.outcome {
         Some(o) => out.push_str(&format!("recording: {o}\n")),
         None => out.push_str("no recording\n"),
     }
     for u in &c.units {
-        match &u.warning {
-            Some(w) => out.push_str(&format!("{w}\n")),
-            None => out.push_str(&format!("{}: the declared key covers every read\n", u.unit)),
+        if u.recorded {
+            out.push_str(&format!("{}: recorded, {} entries\n", u.unit, u.entries));
+        } else {
+            out.push_str(&format!("{}: not recorded, it runs again\n", u.unit));
         }
-        for p in &u.outside {
-            out.push_str(&format!("  read, not declared: {p}\n"));
-        }
-        out.push_str(&format!("  declared, never read: {}\n", u.unread));
         for l in &u.losses {
             out.push_str(&format!("  lost: {l}\n"));
         }
@@ -1703,7 +1700,7 @@ fn follow_check(
                 say(&line);
                 said.push(line);
             }
-            // where the declared key of its pass records misses what its recorded units read (compare mode)
+            // the units of a traced stage that have no record, and why (`jobs reads`)
             for w in &st.warnings {
                 if !said.contains(w) {
                     say(w);
@@ -1960,9 +1957,9 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
             }
             Err(e) => fail("the hub", e),
         },
-        Sub::Compare { .. } => match decode::<runstav::methods::runners::Compare>(answer) {
+        Sub::Reads { .. } => match decode::<runstav::methods::runners::Reads>(answer) {
             Ok(c) => {
-                annall::out_text(&render_compare(&c));
+                annall::out_text(&render_reads(&c));
                 0
             }
             Err(e) => fail("the hub", e),

@@ -6,7 +6,9 @@
 use std::collections::BTreeMap;
 
 use forseti::passkey::TreeFile;
-use forseti::recorded::{Entry, Recorded, UnitReport, Verdict};
+use forseti::recorded::{
+    self, Entry, Loss, LossReason, Outcome, Read, ReadKind, Recorded, UnitReport, Verdict,
+};
 use forseti::stage::StageId;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -83,17 +85,116 @@ pub fn compile_digest(lines: &[String], files: &[TreeFile]) -> String {
 /// is the fixed part the lookup before the job used (none: no lookup was made, the facts were not known): the job records
 /// only when the facts it measured give that same fixed part.
 pub fn of(
-    _rec: &Recorded,
-    _id: &StageId,
-    _files: &[TreeFile],
-    _passed: &[(String, u32)],
-    _lookup: Option<&str>,
+    rec: &Recorded,
+    id: &StageId,
+    files: &[TreeFile],
+    passed: &[(String, u32)],
+    lookup: Option<&str>,
     keep: usize,
 ) -> RecordedEvidence {
-    RecordedEvidence {
+    let mut out = RecordedEvidence {
         keep,
         ..RecordedEvidence::default()
+    };
+    out.stage = Some(StageStats {
+        stage: id.stage.clone(),
+        outcome: match &rec.outcome {
+            Outcome::Complete => "complete".to_string(),
+            Outcome::Incomplete(l) => format!("incomplete ({} losses)", l.len()),
+            Outcome::Untraced(r) => format!("untraced ({r:?})"),
+        },
+        counts: rec.counts.clone(),
+        answer_ns: rec.answer_ns.clone(),
+    });
+    let stage_losses = match &rec.outcome {
+        Outcome::Untraced(_) => return out,
+        Outcome::Complete => vec![],
+        Outcome::Incomplete(l) => l.clone(),
+    };
+    let digests: BTreeMap<&String, String> = rec
+        .compile
+        .iter()
+        .map(|(h, c)| (h, compile_digest(&c.lines, files)))
+        .collect();
+    for (h, c) in &rec.compile {
+        if !matches!(c.verdict, Verdict::NotRun) {
+            out.verdicts
+                .push((h.clone(), digests[h].clone(), c.verdict.clone()));
+        }
     }
+    // the one function of the lookup before the job and of the record after it: the same facts give the same key
+    let fixed = id.fixed_part(&rec.facts);
+    out.facts_changed = matches!((&fixed, lookup), (Some(f), Some(l)) if f != l);
+    for (unit, tests) in passed {
+        let Some(ur) = rec.units.get(unit) else {
+            continue;
+        };
+        let mut losses = stage_losses.clone();
+        losses.extend(ur.losses.iter().cloned());
+        if out.facts_changed {
+            losses.push(Loss {
+                reason: LossReason::FactsChanged,
+                path: None,
+            });
+        }
+        let mut reads: Vec<Read> = rec.stage_wide.clone();
+        reads.extend(ur.reads.iter().cloned());
+        let mut needs = vec![];
+        for h in &ur.compile {
+            let Some(c) = rec.compile.get(h) else {
+                losses.push(Loss {
+                    reason: LossReason::UnauditedCompile,
+                    path: None,
+                });
+                continue;
+            };
+            match &c.verdict {
+                Verdict::Trusted => {}
+                Verdict::Untrusted { path } => losses.push(Loss {
+                    reason: LossReason::UnauditedCompile,
+                    path: Some(path.clone()),
+                }),
+                Verdict::NotRun => needs.push((h.clone(), digests[h].clone())),
+            }
+            reads.extend(c.lines.iter().map(|p| Read {
+                path: p.clone(),
+                kind: ReadKind::Content,
+            }));
+        }
+        losses.sort();
+        losses.dedup();
+        // a listing in the old format makes no entries: no record
+        let Ok(entries) = recorded::entries(&reads, files) else {
+            continue;
+        };
+        let record = match (&fixed, losses.is_empty()) {
+            (Some(f), true) => Some(f.clone()),
+            _ => None,
+        };
+        out.reports.push((
+            unit.clone(),
+            UnitReport {
+                losses,
+                entries: if record.is_some() {
+                    entries.len() as u64
+                } else {
+                    0
+                },
+                aborted: ur.aborted,
+                recorded: record.is_some(),
+            },
+        ));
+        if let Some(fixed) = record {
+            out.manifests.push(UnitManifest {
+                unit: unit.clone(),
+                fixed,
+                entries,
+                needs,
+                tests: *tests,
+            });
+        }
+    }
+    out
 }
 
 /// The rows of job JOB's recording as `(unit, body)` (the stage's own row has the unit [`STAGE_ROW`]), on C. None: the
@@ -115,12 +216,71 @@ pub fn reads_rows_in(c: &urdr::Connection, job: &str) -> Option<Vec<(String, Str
 /// The line `jobs check` prints for stage STAGE of job JOB when units have no record, from its STATS and the REPORTS of
 /// its units. None: each passed unit was recorded.
 pub fn no_record_line(
-    _stage: &str,
-    _job: &str,
-    _stats: &StageStats,
-    _reports: &[(String, UnitReport)],
+    stage: &str,
+    job: &str,
+    stats: &StageStats,
+    reports: &[(String, UnitReport)],
 ) -> Option<String> {
-    None
+    // a stage that was not traced at all: no unit has a report
+    if let Some(reason) = stats
+        .outcome
+        .strip_prefix("untraced (")
+        .and_then(|r| r.strip_suffix(')'))
+    {
+        return Some(format!(
+            "warning: {stage}: not recorded, untraced ({}): every unit runs again",
+            kebab(reason)
+        ));
+    }
+    let lost: Vec<&UnitReport> = reports
+        .iter()
+        .map(|(_, r)| r)
+        .filter(|r| !r.recorded)
+        .collect();
+    if lost.is_empty() {
+        return None;
+    }
+    // each unit counts once under each reason it has, by the reason's name
+    let mut by_reason: BTreeMap<String, usize> = BTreeMap::new();
+    for r in &lost {
+        let mut reasons: Vec<String> = r
+            .losses
+            .iter()
+            .map(|l| kebab(&format!("{:?}", l.reason)))
+            .collect();
+        reasons.sort();
+        reasons.dedup();
+        for w in reasons {
+            *by_reason.entry(w).or_default() += 1;
+        }
+    }
+    let n = lost.len();
+    let (units, they) = if n == 1 {
+        ("unit", "it runs")
+    } else {
+        ("units", "they run")
+    };
+    let why: Vec<String> = by_reason.iter().map(|(w, c)| format!("{w} {c}")).collect();
+    Some(format!(
+        "warning: {stage}: {n} {units} not recorded, {they} again ({}): ratatoskr jobs reads {job}",
+        why.join(", ")
+    ))
+}
+
+/// `CamelCase` as `camel-case`.
+fn kebab(word: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in word.chars().enumerate() {
+        if c.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('-');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// The warning lines of job JOB's stage STAGE (at most one), on C.

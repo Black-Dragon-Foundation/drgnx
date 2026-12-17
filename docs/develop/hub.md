@@ -6730,17 +6730,29 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
   the one writer: it replaces the value whole, and a probe with no facts, or with none read, makes it unknown (`None`).
   `key_facts_of(arch)` gives each distinct value of the user's own (`mine`) runners of that architecture once, sorted;
   a shared runner's facts never count.
-- **Recordings** (recorded keys, compare mode; `runners::job::recorded`, `passes::record`). A traced stage's result holds
-  `recorded` (`forseti::recorded::Recorded`). The end of its job writes, in the one transaction that writes its passes:
-  `job_unit_manifest(stage, unit, fixed, job, at, body)` (the entries of a unit that passed with a complete, trusted
-  recording; the newest `jobs.manifests-per-key` of one `(stage, unit, fixed)` stay, the older rows go in the same
-  transaction), `job_unit_compare(job, stage, unit, body)` (the comparison of each passed unit with its declared key;
-  the row of the empty unit is the stage's own: outcome, calls by kind, answer-time histogram) and
+- **Recordings** (recorded keys; `runners::job::recorded`, `passes::record`). A traced stage's result holds
+  `recorded` (`forseti::recorded::Recorded`). The manifest is the pass record of a traced stage: no `job_unit_pass` row
+  is written for it, and a declared pass is never read for it. The end of its job writes, in the one transaction that
+  ends it: `job_unit_manifest(stage, unit, fixed, job, at, tests, body)` (the entries of a unit that passed with a
+  complete, trusted recording, taken at the facts of the lookup; the newest `jobs.manifests-per-key` of one
+  `(stage, unit, fixed)` stay, the older rows go in the same transaction),
+  `job_unit_reads(job, stage, unit, body)` (a `UnitReport` for each passed unit: recorded or its losses, its entry count,
+  its aborted calls; the row of the empty unit is the stage's own: outcome, calls by kind, answer-time histogram) and
   `job_compile_verdict(hash, digest, verdict, job, at)` (the audit of each compile unit that ran; a unit whose compile did
-  not run takes the stored trusted verdict at its `(hash, digest)`). The declared pass is written in every case. The tables
-  go with their job. `jobs/check-state` gives each stage row `warnings` (`forseti::recorded::warning_line`), and
-  `jobs/compare` the rows of a job. The fixed part leaves out the lock files and the stage's env words: its entry hash
-  holds the env, and a manifest holds each lock file the unit read.
+  not run takes the stored trusted verdict at its `(hash, digest)`). The tables go with their job.
+- **The lookup** (`queue::frames::units_listed`, `unitcache::answer_at`, `passes::manifest_hit_in`). When a runner lists
+  the units of a traced stage, the hub takes the key facts of that runner (`Remote.key_facts`) and the key of every unit
+  is `StageId::fixed_part(facts)`. A unit is left out of the command when a manifest of `(stage digest, unit, fixed)`
+  holds in the job's tree: the SQL reads at most `jobs.manifests-per-key` rows, newest first, and the tree is indexed
+  once for the answer (`TreeIndex`). With no key facts known there is no lookup (every unit runs); the plan keeps the
+  lookup's fixed part (`Listed.fixed`, in the job's store row, so a restart keeps it), and the end records only when the
+  facts the job measured give that same fixed part. If they differ (`LossReason::FactsChanged`), nothing is recorded and
+  the hub sends that runner one `probe` (`Queue::reprobe`); the mismatch is the event, no timer. `jobs/green` and reuse
+  take a traced stage's manifests under the facts of any of the user's own runners of the architecture
+  (`passes::green_in`, `reuse_in`); with none known, the stage's units are missing and `jobs/green` says so (`no_facts`).
+  `jobs/check-state` gives each stage row `warnings` (`recorded::no_record_line`), and `jobs/reads` the rows of a job.
+  The fixed part leaves out the lock files and the stage's env words: its entry hash holds the env, and a manifest holds
+  each lock file the unit read.
 - **The graph** (`check::graph`, pure): `expand` turns the words (`STAGE`, `STAGE=ROWS`, a pipeline) into stages, each
   after its `needs`, once each; every stage becomes a `Planned` job with its argv (`{rows}` kept as one item only when
   rows are selected, through the stage's dialect), its toolchain's identity, the artifacts it uses (key and build spec)

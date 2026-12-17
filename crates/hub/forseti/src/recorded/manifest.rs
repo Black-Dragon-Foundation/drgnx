@@ -1,12 +1,12 @@
 //! The manifest of a recorded unit and its check (recorded keys, design 5.1): what a unit read, made into entries that
-//! hold the identity of each read in the tree's listing; whether the entries hold in another tree; and the comparison
-//! of the reads against the declared key (compare mode). Pure over the listing ([`TreeFile`]).
+//! hold the identity of each read in the tree's listing; and whether the entries hold in another tree
+//! ([`TreeIndex::holds`]). Pure over the listing ([`TreeFile`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use sha2::{Digest, Sha256};
 
-use super::{Comparison, Entry, NoTraceReason, Read, ReadKind};
+use super::{Entry, NoTraceReason, Read, ReadKind};
 use crate::cachekey::Feed;
 use crate::passkey::TreeFile;
 
@@ -132,35 +132,6 @@ pub fn entries(reads: &[Read], files: &[TreeFile]) -> Result<Vec<Entry>, NoTrace
         });
     }
     Ok(out.into_iter().collect())
-}
-
-/// The paths of the files that ENTRIES read (the ones a declared key could cover).
-pub fn read_files(entries: &[Entry]) -> BTreeSet<String> {
-    entries
-        .iter()
-        .filter_map(|e| match e {
-            Entry::File { path, .. } => Some(path.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The reads that the declared key does not cover (sorted), and how many declared files were never read.
-pub fn compare(read: &BTreeSet<String>, declared: &BTreeSet<String>) -> (Vec<String>, u64) {
-    let outside = read.difference(declared).cloned().collect();
-    let unread = declared.difference(read).count() as u64;
-    (outside, unread)
-}
-
-/// The line `jobs check` prints for unit UNIT of stage STAGE when the declared key misses reads; none when it misses
-/// none.
-pub fn warning_line(stage: &str, unit: &str, c: &Comparison) -> Option<String> {
-    let first = c.outside.first()?;
-    let n = c.outside.len();
-    let files = if n == 1 { "file" } else { "files" };
-    Some(format!(
-        "warning: {stage} {unit}: the declared key misses {n} read {files} (first: {first})"
-    ))
 }
 
 #[cfg(test)]

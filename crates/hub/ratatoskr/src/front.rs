@@ -1326,7 +1326,7 @@ impl Front {
             | Params::JobsChecks(_)
             | Params::JobsStatus(_)
             | Params::JobsWhy(_)
-            | Params::JobsCompare(_)
+            | Params::JobsReads(_)
             | Params::JobsTests(_)
             | Params::JobsTestsSubscribe(_)
             | Params::JobsTestsUnsubscribe(_)

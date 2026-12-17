@@ -1,4 +1,4 @@
-//! Recorded keys, phase 1: entries, `holds` and the comparison.
+//! Recorded keys: entries and `holds`.
 
 use proptest::prelude::*;
 
@@ -102,48 +102,6 @@ fn an_old_listing_gives_no_entries() {
     assert_eq!(
         entries(&[read("top", ReadKind::Content)], &old),
         Err(NoTraceReason::OldListing)
-    );
-}
-
-// [D] pure: the warning names the count and the first path, and is none for no miss
-#[test]
-fn the_warning_line_names_the_count_and_the_first_path() {
-    let c = Comparison {
-        outside: vec![
-            "crates/hub/hrafn/tests/data/a.json".into(),
-            "crates/hub/hrafn/tests/data/b.json".into(),
-            "c".into(),
-        ],
-        ..Comparison::default()
-    };
-    assert_eq!(
-        warning_line("nextest", "hrafn", &c).as_deref(),
-        Some(
-            "warning: nextest hrafn: the declared key misses 3 read files (first: crates/hub/hrafn/tests/data/a.json)"
-        )
-    );
-    let one = Comparison {
-        outside: vec!["x".into()],
-        ..Comparison::default()
-    };
-    assert_eq!(
-        warning_line("nextest", "hrafn", &one).as_deref(),
-        Some("warning: nextest hrafn: the declared key misses 1 read file (first: x)")
-    );
-    assert_eq!(
-        warning_line("nextest", "hrafn", &Comparison::default()),
-        None
-    );
-}
-
-// [D] pure: the comparison lists the reads outside the declared set and counts the declared files never read
-#[test]
-fn compare_lists_reads_outside_and_counts_unread() {
-    let read: BTreeSet<String> = ["a", "b", "c"].map(String::from).into();
-    let declared: BTreeSet<String> = ["b", "d", "e", "f"].map(String::from).into();
-    assert_eq!(
-        compare(&read, &declared),
-        (vec!["a".to_string(), "c".to_string()], 3)
     );
 }
 

@@ -167,7 +167,7 @@ enum Part<'a> {
 }
 
 /// What each unit's key feeds after the head, in order. The one place that decides which files a key covers:
-/// [`unit_keys`] hashes it and [`declared_paths`] lists it.
+/// [`unit_keys`] hashes it.
 fn parts<'a>(
     stage: &StageKey,
     units: &[UnitDef],
@@ -308,27 +308,6 @@ pub fn unit_keys(
                 f.0.finalize().iter().map(|b| format!("{b:02x}")).collect(),
             )
         })
-        .collect()
-}
-
-/// The paths that [`unit_keys`] feeds for UNIT: the files its declared key covers.
-pub fn declared_paths(
-    stage: &StageKey,
-    units: &[UnitDef],
-    files: &[TreeFile],
-    extras: &Extras,
-    unit: &str,
-) -> BTreeSet<String> {
-    parts(stage, units, files, extras)
-        .remove(unit)
-        .into_iter()
-        .flatten()
-        .filter_map(|p| match p {
-            Part::Files(l) => Some(l),
-            Part::Name(_) => None,
-        })
-        .flatten()
-        .map(|t| t.path.clone())
         .collect()
 }
 

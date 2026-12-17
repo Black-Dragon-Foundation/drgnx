@@ -397,14 +397,33 @@ pub(in crate::runners) fn pass_in(
 /// The newest manifest of UNIT of STAGE at the fixed part FIXED that holds in TREE, on C: its job and time. At most KEEP
 /// rows are read, newest first (the SQL `limit`: a lowered `jobs.manifests-per-key` bounds the work at once).
 pub(in crate::runners) fn manifest_hit_in(
-    _c: &urdr::Connection,
-    _stage: &str,
-    _unit: &str,
-    _fixed: &str,
-    _tree: &forseti::recorded::TreeIndex<'_>,
-    _keep: usize,
+    c: &urdr::Connection,
+    stage: &str,
+    unit: &str,
+    fixed: &str,
+    tree: &forseti::recorded::TreeIndex<'_>,
+    keep: usize,
 ) -> Option<(String, u64)> {
-    None
+    let mut st = c
+        .prepare(
+            "select job, at, body from job_unit_manifest where stage = ?1 and unit = ?2 and fixed = ?3 \
+             order by at desc, job desc limit ?4",
+        )
+        .ok()?;
+    let rows = st
+        .query_map((stage, unit, fixed, keep as i64), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })
+        .ok()?;
+    // the first row that holds is the newest that does: a row that cannot be read is no hit
+    rows.filter_map(Result::ok).find_map(|(job, at, body)| {
+        let entries = decode::<Vec<forseti::recorded::Entry>>(&body).ok()?;
+        tree.holds(&entries).then_some((job, at.max(0) as u64))
+    })
 }
 
 /// The unit list of the latest job of STAGE at TREE that listed one, on C.
@@ -440,6 +459,36 @@ fn keys_at(
     })
 }
 
+/// Every row of a unit's manifests is looked at when no `jobs.manifests-per-key` is at hand: the writer's prune keeps few.
+const ALL_ROWS: usize = i64::MAX as usize;
+
+/// The traced stage ID's units at TREE (its listing, kept by a job of the stage) each with the newest manifest that holds
+/// in FILES under the fixed part of any of the key facts FACTS (a runner's). None: no job listed the units at this tree.
+fn traced_hits(
+    c: &urdr::Connection,
+    id: &StageId,
+    tree: &str,
+    files: &[forseti::passkey::TreeFile],
+    facts: &[BTreeMap<String, String>],
+) -> Option<BTreeMap<String, Option<(String, u64)>>> {
+    let stage = id.digest();
+    let units = unit_list_in(c, &stage, tree)?;
+    let fixed: Vec<String> = facts.iter().filter_map(|f| id.fixed_part(f)).collect();
+    let index = forseti::recorded::TreeIndex::of(files);
+    Some(
+        units
+            .into_iter()
+            .map(|u| {
+                let hit = fixed
+                    .iter()
+                    .filter_map(|f| manifest_hit_in(c, &stage, &u.name, f, &index, ALL_ROWS))
+                    .max_by_key(|(_, at)| *at);
+                (u.name, hit)
+            })
+            .collect(),
+    )
+}
+
 /// The units of stage ID at TREE that have no pass at their key within MAX_AGE seconds of NOW, on C.
 pub(super) fn green_in(
     c: &urdr::Connection,
@@ -448,8 +497,18 @@ pub(super) fn green_in(
     files: &[forseti::passkey::TreeFile],
     now: u64,
     max_age: Option<u64>,
-    _facts: &[BTreeMap<String, String>],
+    facts: &[BTreeMap<String, String>],
 ) -> Option<Vec<String>> {
+    if id.recorded.is_some() {
+        // a traced stage has no declared pass and no max-age: a unit is green when a manifest holds at this tree
+        let hits = traced_hits(c, id, tree, files, facts)?;
+        return Some(
+            hits.into_iter()
+                .filter(|(_, hit)| hit.is_none())
+                .map(|(unit, _)| unit)
+                .collect(),
+        );
+    }
     let keys = keys_at(c, id, tree, files, true)?;
     let stage = id.digest();
     Some(
@@ -469,8 +528,18 @@ pub(super) fn reuse_in(
     id: &StageId,
     tree: &str,
     files: &[forseti::passkey::TreeFile],
-    _facts: &[BTreeMap<String, String>],
+    facts: &[BTreeMap<String, String>],
 ) -> Option<(String, u64)> {
+    if id.recorded.is_some() {
+        let mut latest: Option<(String, u64)> = None;
+        for (_, hit) in traced_hits(c, id, tree, files, facts)? {
+            let p = hit?;
+            if latest.as_ref().is_none_or(|l| p.1 > l.1) {
+                latest = Some(p);
+            }
+        }
+        return latest;
+    }
     let keys = keys_at(c, id, tree, files, false)?;
     let stage = id.digest();
     let mut latest: Option<(String, u64)> = None;

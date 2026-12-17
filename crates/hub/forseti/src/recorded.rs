@@ -1,7 +1,6 @@
-//! The recording vocabulary of recorded keys (phase 1): what a traced stage read, what the recorder lost, and the
-//! manifest entries the hub stores. Types only here; the runner's reducer (`sleipnir`) and the hub's functions (entries,
-//! `holds`, fixed part, comparison) add their logic in later commits. One vocabulary serves the runner and the hub, so
-//! `njosn` depends on this crate.
+//! The recording vocabulary of recorded keys: what a traced stage read, what the recorder lost, and the manifest entries
+//! the hub stores, with the hub's functions on them (entries, `TreeIndex::holds`, the fixed part). One vocabulary serves
+//! the runner and the hub, so `njosn` depends on this crate.
 
 use std::collections::BTreeMap;
 
@@ -154,16 +153,6 @@ pub struct Recorded {
     pub answer_ns: Vec<(u64, u64)>,
 }
 
-/// The comparison of one unit's reads against its declared key.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Comparison {
-    /// Read files that the declared key does not cover.
-    pub outside: Vec<String>,
-    pub unread: u64,
-    pub losses: Vec<Loss>,
-    pub aborted: u64,
-}
-
 /// What a recording says of one passed unit, kept for `jobs reads`: why it has no record, or that it has one.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnitReport {
@@ -215,4 +204,4 @@ pub struct TraceSpec {
 mod fixed;
 pub use fixed::{FixedPart, fixed_part};
 mod manifest;
-pub use manifest::{TreeIndex, compare, dir_digest, entries, read_files, warning_line};
+pub use manifest::{TreeIndex, dir_digest, entries};

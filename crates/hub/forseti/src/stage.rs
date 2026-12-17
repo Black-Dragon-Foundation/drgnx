@@ -10,7 +10,7 @@
 //!
 //! A unit's key is `StageId::unit_key`; the whole tree's is the unit [`PROJECT`](crate::passkey::PROJECT).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use sha2::{Digest, Sha256};
 
@@ -204,25 +204,6 @@ impl StageId {
             return passkey::unit_keys(&key, &[], files, &extras).remove(passkey::PROJECT);
         }
         passkey::unit_keys(&key, units, files, &self.key.extras).remove(unit)
-    }
-
-    /// The paths that [`StageId::unit_key`] feeds for UNIT: the files its declared key covers.
-    pub fn declared_paths(
-        &self,
-        unit: &str,
-        units: &[UnitDef],
-        files: &[TreeFile],
-    ) -> BTreeSet<String> {
-        let platform = self.platform();
-        let key = self.stage_key(&platform);
-        if unit == passkey::PROJECT {
-            let extras = Extras {
-                key_paths: vec![],
-                ..self.key.extras.clone()
-            };
-            return passkey::declared_paths(&key, &[], files, &extras, unit);
-        }
-        passkey::declared_paths(&key, units, files, &self.key.extras, unit)
     }
 }
 

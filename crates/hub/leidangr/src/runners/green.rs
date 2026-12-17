@@ -66,13 +66,14 @@ pub fn missing_of(answers: Vec<(String, Option<Vec<String>>)>) -> Green {
 
 /// The `MISSING stage unit` lines, one each.
 pub fn lines(g: &Green) -> String {
-    g.missing
-        .iter()
-        .map(|(s, u)| match u.is_empty() {
-            true => format!("MISSING {s}\n"),
-            false => format!("MISSING {s} {u}\n"),
-        })
-        .collect()
+    let missing = g.missing.iter().map(|(s, u)| match u.is_empty() {
+        true => format!("MISSING {s}\n"),
+        false => format!("MISSING {s} {u}\n"),
+    });
+    let notes = g.no_facts.iter().map(|s| {
+        format!("NOTE {s}: no runner's facts are known, so its recorded units are missing\n")
+    });
+    missing.chain(notes).collect()
 }
 
 /// The stages with something missing, once each, in the gate's order: what `--run` submits.

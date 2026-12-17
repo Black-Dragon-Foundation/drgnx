@@ -212,7 +212,7 @@
   "jobs/records-prune": ["user"],
   "jobs/retire": ["user"],
   "jobs/checks": ["user", "agent"],
-  "jobs/compare": ["user", "agent"],
+  "jobs/reads": ["user", "agent"],
   "jobs/status": ["user", "agent"],
   "jobs/tests": ["user", "agent"],
   "jobs/tests/subscribe": ["user"],
