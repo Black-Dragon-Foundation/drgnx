@@ -341,7 +341,6 @@ pub struct DiskPolicy {
     /// Steps 3 and 5 never take drgnx below this.
     pub reserve: u64,
     /// One pool folder over this is trimmed before any folder goes.
-    #[serde(rename = "folder_cap_mutant")]
     pub folder_cap: u64,
     /// A plain copy of a pool folder is made only up to this many bytes, where the file system neither clones nor
     /// overlays ([`crate::share`]).
