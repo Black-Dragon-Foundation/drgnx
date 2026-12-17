@@ -49,7 +49,9 @@ tests point it at fixture trees; `Probe::system(name, scheduler, slice_root, fol
 ### The runner contract
 
 `contract(probe, podman) -> Result<Facts, Vec<Missing>>` is what `drgnx runner add` and every `hello` check. A host
-that lacks any item is refused with the whole list, each with its fix:
+that lacks any item is refused with the whole list, each with its fix. `Facts.key_facts` holds the runner's key facts
+(`kernel`, `cpu`, `memory`, `gpu`) in the text of a recording (`helper::facts::collect`, one function for the probe and
+the recorder), so the hub can build the fixed part of a traced stage's key before a job runs. A Mac runner sends none.
 
 | Item | Fix shown |
 |---|---|
@@ -463,6 +465,29 @@ with it. Nothing outlives the job, so no daemon is left behind, and `serve` may 
 
 Its socket appears at once (bound under a temporary name, then renamed); then it writes `helper.pid` and prints
 `ready <pid>`. Its own messages go to `D/helper.log`, never a key's value.
+
+### The recorder and the reducer (`helper::record`, `recorder`, `reduce`, `tables`, `facts`)
+
+A traced container stage (`HelperSpec.record`) has a recorder in its helper (recorded keys). The runner decides that a stage
+is traced in `serve::platform::linux`: the stage has a `trace` spec, no `no_trace` reason, no network and no keys, the
+kernel answers `SECCOMP_GET_NOTIF_SIZES` (`njosn::probe::kernel`), and the job's own podman arguments hold
+`--cap-drop=all`, `--security-opt=no-new-privileges` and `--read-only` and add nothing (`podman::trace::access_args_ok`).
+Else the stage runs as before and the recorder says why it recorded nothing (`Outcome::Untraced(reason)`).
+
+- The runner mounts the shim `drgnx-njosn` and the helper's socket `njosn.sock` read-only into the container, and the
+  command runs behind the shim: `drgnx-njosn record --nonce N -- CMD`. The shim installs the filter, sends its listener fd
+  number with the nonce, and the helper takes the fd with `pidfd_getfd` (a peer with another nonce is refused). The helper
+  starts its answering threads before it answers `ready`, so no call waits for a listener that is not there. A shim that
+  is not served exits with 125 and the command does not run; with no helper at all the command runs untraced.
+- The state of a recording is one type (`Recording`: waiting, recording, ended) with one writer (`transition`, called by
+  `Shared::apply`). Every end has a reason; a recording is `Complete` only when no loss was seen. A helper that ends before
+  the job gives `infra: recorder`, and the result has no recording.
+- The events go as JSON lines to `reads.jsonl`. A write error keeps the queue drained and ends the recording
+  `Incomplete([Writer])`.
+- At the end the reducer reads the file and the stage's tables (`drgnx-trace/` in the first output folder) and gives one
+  `Recorded` in `result.json`: reads by unit, the stage-wide reads, the compile audit, the facts and the counts. A read the
+  recorder could not see, resolve or attribute is a typed loss, never a silent gap. `docs/develop/njosn.md` has the
+  filter and the events.
 
 ## Keys
 

@@ -182,3 +182,9 @@ types = ["tokio::sync::MutexGuard", "owner::Held"]
 [[layer]]
 crate = "app"
 may_not_depend = ["glitnir"]
+
+[[standard]]
+id = "seccomp-listener"
+owner = "owner"
+scan = ["no-listener-outside-owner"]
+conformance = "crates/owner/tests/conformance.rs"

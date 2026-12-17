@@ -111,7 +111,7 @@ pub fn is_strike(v: &Verdict, ctx: &StrikeCtx) -> bool {
         return false;
     };
     match why.as_str() {
-        infra::SETUP | SYNC | IMAGE | infra::DISK | infra::KILLED | CHECK => true,
+        infra::SETUP | SYNC | IMAGE | infra::DISK | infra::KILLED | infra::RECORDER | CHECK => true,
         infra::RUNNER_LOST => ctx.link_lost_today >= 2,
         infra::KEY_NOT_DELIVERED => ctx.link_stayed_up,
         _ => false,
@@ -397,6 +397,8 @@ mod tests {
             (infra(CHECK), ctx),
             // a key not delivered on a link that stayed up
             (infra(infra::KEY_NOT_DELIVERED), up),
+            // a traced job's recorder ended before the job
+            (infra(infra::RECORDER), ctx),
         ];
         for (v, c) in strikes {
             assert!(is_strike(v, c), "{v} with {c:?} is a strike");

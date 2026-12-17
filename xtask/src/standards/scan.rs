@@ -268,6 +268,20 @@ fn mentions_fn_trait(sig: &syn::Signature) -> bool {
     f.0
 }
 
+/// The names that make or serve a seccomp listener (`no-listener-outside-owner`).
+const LISTENER_NAMES: &[&str] = &[
+    "SECCOMP_FILTER_FLAG_NEW_LISTENER",
+    "SECCOMP_RET_USER_NOTIF",
+    "SECCOMP_IOCTL_NOTIF_RECV",
+    "SECCOMP_IOCTL_NOTIF_SEND",
+    "SECCOMP_IOCTL_NOTIF_ID_VALID",
+    "SECCOMP_IOCTL_NOTIF_SET_FLAGS",
+    "SECCOMP_IOCTL_NOTIF_ADDFD",
+    "SECCOMP_USER_NOTIF_FLAG_CONTINUE",
+    "SECCOMP_ADDFD_FLAG_SEND",
+    "SECCOMP_ADDFD_FLAG_SETFD",
+];
+
 /// The bounded waits of `stund` and `eykt` (`no-timeout-verdict`): what an awaited call of these names gives is "we
 /// stopped waiting", never an answer about the thing waited for.
 const TIMEOUT_FNS: &[&str] = &["timeout", "real_timeout"];
@@ -1315,8 +1329,29 @@ impl Scanner<'_> {
         }
     }
 
+    /// `no-listener-outside-owner`: the names of a seccomp listener (the flag that makes one, the answer that notifies
+    /// it, its ioctls and answer flags, and `pidfd_getfd` of rustix) are njosn's alone. A filter that has no listener
+    /// (`SECCOMP_SET_MODE_FILTER`, an `ERRNO` answer) uses none of them.
+    fn check_listener_path(&mut self, path: &syn::Path) {
+        let Some(last) = path.segments.last() else {
+            return;
+        };
+        let name = last.ident.to_string();
+        let listener = LISTENER_NAMES.contains(&name.as_str())
+            || (name == "pidfd_getfd" && path.segments.iter().any(|s| s.ident == "rustix"));
+        if listener && let Some(id) = self.rule("no-listener-outside-owner") {
+            self.hit(
+                path.span(),
+                &id,
+                "no-listener-outside-owner",
+                format!("`{name}` is a seccomp listener's: it is njosn's alone"),
+            );
+        }
+    }
+
     /// A path in an expression: a disallowed method, or a path under a disallowed type.
     fn check_path(&mut self, path: &syn::Path) {
+        self.check_listener_path(path);
         let segs = segments(path);
         for full in self.aliases.resolve(&segs) {
             self.check_key(path.span(), &full);
@@ -2046,6 +2081,22 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
             );
         }
         visit::visit_local(self, l);
+    }
+
+    fn visit_lit_int(&mut self, n: &'ast syn::LitInt) {
+        // `SECCOMP_RET_USER_NOTIF` as a number (written as a shift, so the rule's own text is no finding)
+        if n.base10_parse::<u64>().ok() == Some(0x7fc0u64 << 16)
+            && let Some(id) = self.rule("no-listener-outside-owner")
+        {
+            self.hit(
+                n.span(),
+                &id,
+                "no-listener-outside-owner",
+                "0x7fc00000 is `SECCOMP_RET_USER_NOTIF`: a seccomp listener is njosn's alone"
+                    .into(),
+            );
+        }
+        visit::visit_lit_int(self, n);
     }
 
     fn visit_lit_str(&mut self, s: &'ast syn::LitStr) {

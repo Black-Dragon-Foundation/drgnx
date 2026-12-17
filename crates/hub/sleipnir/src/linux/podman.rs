@@ -57,6 +57,7 @@ pub const WORK: &str = "/work";
 pub use forseti::outputs::OUTPUTS_INSIDE;
 
 mod conf;
+pub mod trace;
 pub use conf::{allowed_for, fs_matrix, kvm_projects};
 /// Where `drgnx-key` appears.
 pub const KEY_HELPER: &str = "/run/drgnx/key";
@@ -184,6 +185,9 @@ pub struct RunnerMounts {
     /// The machine's jobserver fifo, for a job that takes part: bind-mounted at [`JOBSERVER_INSIDE`], with `MAKEFLAGS`
     /// naming it.
     pub jobserver: Option<PathBuf>,
+    /// A traced job (recorded keys): the shim and the helper's socket are mounted read-only, and the command runs
+    /// behind the shim ([`trace`]). None: the job runs as it is.
+    pub trace: Option<trace::TraceMounts>,
     /// The artifacts the job uses, each read-only at its own path under [`ART_INSIDE`].
     pub uses: Vec<UseMount>,
     /// An artifact build's `.part` folder: `rw,Z` at [`OUT_INSIDE`].
@@ -918,6 +922,18 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                 a.push("-e".into());
                 a.push(format!("MAKEFLAGS=--jobserver-auth=fifo:{JOBSERVER_INSIDE}").into());
             }
+            if let Some(t) = &m.trace {
+                if req.keys.is_some() || req.net {
+                    return Err(refuse_job(
+                        "a traced job has no keys and no network (its reads would reach outside the container's files)",
+                    ));
+                }
+                // read-only: the shim is run, and `connect` on a socket needs no write on its file system
+                a.push("-v".into());
+                a.push(format!("{}:{}:ro,z", mount_source(&t.shim)?, trace::SHIM_INSIDE).into());
+                a.push("-v".into());
+                a.push(format!("{}:{}:ro,z", mount_source(&t.sock)?, trace::SOCK_INSIDE).into());
+            }
             for c in &m.caches {
                 let inside = &c.inside;
                 if !inside.starts_with('/')
@@ -1092,7 +1108,15 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
     a.push(image.into());
     // the entrypoint is drgnx-key itself
     a.extend(keyed.into_iter().skip(1));
-    a.extend(req.argv.iter().map(OsString::from));
+    match req.runner.as_ref().and_then(|m| m.trace.as_ref()) {
+        // the stage's command runs behind the shim, which installs the filter and then becomes it
+        Some(t) => a.extend(
+            trace::traced_argv(t.nonce, &req.argv)
+                .into_iter()
+                .map(OsString::from),
+        ),
+        None => a.extend(req.argv.iter().map(OsString::from)),
+    }
     Ok(a)
 }
 
@@ -1300,6 +1324,7 @@ mod tests {
     mod argv;
     use argv::{TAG, caps, on_runner, rcaps, req, strs, with_runner};
     mod fs_layers;
+    mod rk;
     mod run_limit;
     mod store_mounts;
 }

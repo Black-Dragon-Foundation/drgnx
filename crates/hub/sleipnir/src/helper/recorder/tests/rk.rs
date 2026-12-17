@@ -1,0 +1,109 @@
+//! The live recorder's writer and its end (docs/plans/drgnx/2026-12-17-recorded-keys-phase1.md, Task 9, `r12`).
+
+use std::path::Path;
+use std::sync::mpsc;
+
+use super::super::*;
+use crate::helper::record::{RecEvent, transition, waiting};
+use forseti::recorded::{Loss, LossReason, NoTraceReason, Outcome};
+use njosn::{Event, TaskId};
+
+fn gone(i: u32) -> Event {
+    Event::Gone {
+        task: TaskId {
+            tid: i,
+            tgid: i,
+            start: 1,
+        },
+    }
+}
+
+fn queue(n: u32) -> mpsc::Receiver<Event> {
+    let (tx, rx) = mpsc::sync_channel(16);
+    for i in 0..n {
+        tx.send(gone(i)).unwrap();
+    }
+    rx
+}
+
+/// R12: a file that cannot take the events (a full disk: `/dev/full` answers `ENOSPC` to every write) is a writer error:
+/// the recording ends `Incomplete([Writer])`, and the queue is still drained, so no answering thread would block.
+#[test]
+fn r12_a_full_disk_gives_incomplete_writer() {
+    saman::entry(|b| {
+        let rx = queue(3);
+        let mut seen = 0;
+        let r = write_events(b, &rx, Path::new("/dev/full"), |_| seen += 1);
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(seen, 3, "every event was drained");
+        let rec = [RecEvent::FdTaken, RecEvent::WriterError]
+            .into_iter()
+            .fold(waiting(1), transition);
+        assert_eq!(
+            crate::helper::record::outcome(&rec),
+            Some(&Outcome::Incomplete(vec![Loss {
+                reason: LossReason::Writer,
+                path: None
+            }]))
+        );
+    })
+    .unwrap();
+}
+
+/// A writer that works writes one JSON line per event, in order, and tells how many.
+#[test]
+fn a_working_writer_writes_one_line_per_event() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join(READS);
+        let n = write_events(b, &queue(5), &path, |_| {}).unwrap();
+        assert_eq!(n, 5);
+        let text = eitri::read_string(b, &path, eitri::SMALL_FILE).unwrap();
+        let back: Vec<Event> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(back, (0..5).map(gone).collect::<Vec<_>>());
+    })
+    .unwrap();
+}
+
+/// The state and the reducer's outcome make one: an untraced stage stays untraced, a loss of either side is kept once.
+#[test]
+fn the_outcomes_of_the_state_and_the_reducer_merge() {
+    let loss = |reason| Loss { reason, path: None };
+    assert_eq!(
+        merge(
+            Outcome::Untraced(NoTraceReason::NoHandoff),
+            Outcome::Complete,
+            vec![]
+        ),
+        Outcome::Untraced(NoTraceReason::NoHandoff)
+    );
+    assert_eq!(
+        merge(Outcome::Complete, Outcome::Complete, vec![]),
+        Outcome::Complete
+    );
+    assert_eq!(
+        merge(
+            Outcome::Incomplete(vec![loss(LossReason::Stopped)]),
+            Outcome::Incomplete(vec![
+                loss(LossReason::TreeChanged),
+                loss(LossReason::Stopped)
+            ]),
+            vec![]
+        ),
+        Outcome::Incomplete(vec![
+            loss(LossReason::TreeChanged),
+            loss(LossReason::Stopped)
+        ])
+    );
+    assert_eq!(
+        merge(
+            Outcome::Complete,
+            Outcome::Complete,
+            vec![loss(LossReason::UnreadPath)]
+        ),
+        Outcome::Incomplete(vec![loss(LossReason::UnreadPath)])
+    );
+}
