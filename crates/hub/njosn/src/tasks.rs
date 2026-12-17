@@ -160,8 +160,6 @@ pub(crate) fn view_of(b: &Blocking, tid: u32) -> Option<View> {
 impl Tasks {
     /// The task behind `tid`, known or seen for the first time.
     pub(crate) fn see(&self, b: &Blocking, tid: u32) -> Option<Sighting> {
-        let mut watch = false;
-        let mut foreign = false;
         // what the table knows of this tid: the sighting of the same task, or the id to check by its start time
         let known = {
             let g = saman::lock(&self.inner);
@@ -191,7 +189,14 @@ impl Tasks {
                 Some(s)
             };
         }
-        // a first sight: open the pidfd before the reads, so the identity cannot move under them
+        self.first_sight(b, tid)
+    }
+
+    /// A tid that is new, or that is another task than the table's entry (a reused tid): the entry's task ends.
+    fn first_sight(&self, b: &Blocking, tid: u32) -> Option<Sighting> {
+        let mut watch = false;
+        let mut foreign = false;
+        // open the pidfd before the reads, so the identity cannot move under them
         let pidfd = open_pidfd(tid);
         let info = read_info(b, tid)?;
         let id = TaskId {
@@ -269,8 +274,7 @@ impl Tasks {
                 watch_view: e.watch_view,
             });
         }
-        saman::lock(&self.inner).by_tid.remove(&tid);
-        self.see(b, tid)
+        self.first_sight(b, tid)
     }
 
     /// The nearest known ancestor of a new task: the parent a fork was seen to make, or the nearest process up the
