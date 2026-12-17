@@ -185,3 +185,35 @@ fn a_clean_worktree_at_the_commit_is_found_from_a_subfolder() {
     })
     .unwrap();
 }
+
+/// [D] The update waits on the hub's event `runners/health-ended` for its runner and on nothing else: a pass is Ok, a
+/// failure or an unknown is an error that carries the reason, and the event of another runner or another name is not an
+/// answer.
+#[test]
+fn only_the_health_event_of_the_runner_ends_the_wait() {
+    let ev = |name: &str, verdict: &str, reason: &str| json!({"name": name, "verdict": verdict, "reason": reason});
+    let pass = health_end("a", "runners/health-ended", &ev("a", "pass", ""));
+    assert!(matches!(pass, Some(Ok(()))), "{pass:?}");
+    let fail = health_end(
+        "a",
+        "runners/health-ended",
+        &ev("a", "fail", "refused: no drgnx-njosn"),
+    );
+    let why = fail
+        .expect("a failure ends the wait")
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("refused: no drgnx-njosn"), "{why}");
+    let unknown = health_end(
+        "a",
+        "runners/health-ended",
+        &ev("a", "unknown", "the probe didn't answer"),
+    );
+    let why = unknown
+        .expect("unknown ends the wait")
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("the probe didn't answer"), "{why}");
+    assert!(health_end("a", "runners/health-ended", &ev("b", "pass", "")).is_none());
+    assert!(health_end("a", "notice", &ev("a", "pass", "")).is_none());
+}

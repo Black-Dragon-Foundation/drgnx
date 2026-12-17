@@ -258,6 +258,11 @@ static EVENTS: LazyLock<Vec<EventType>> = LazyLock::new(|| {
             "a check ended, once every stage's row is final: its verdict (the worst stage), the stages with their verdicts, machines and logs, and the artifact keys they used"
         ),
         event!(
+            "runners/health-ended",
+            crate::methods::runners::HealthEnded,
+            "a runner's health check ended (to user connections): the runner's name, the verdict (pass, unknown or fail) and the reason in words"
+        ),
+        event!(
             "agent-buffer",
             crate::methods::editor::BufferFrame,
             "a watched buffer view's frame changed: the agents in it and the gutter, at most once per view per 50 ms of the hub's clock, to the watching connection only (agents/buffer/watch)"
@@ -560,6 +565,7 @@ mod tests {
                     "runners-telemetry",
                     "runners/need-keys",
                     "runners/check-ended",
+                    "runners/health-ended",
                     "agent-presence",
                     // agent system part 3
                     "agent-buffer",
@@ -658,6 +664,21 @@ mod tests {
         );
         assert!(event("agent-entries").is_some());
         assert!(event("nope").is_none());
+    }
+
+    /// [D] the health-check event carries the runner, the verdict and the reason, and nothing else.
+    #[test]
+    fn a_health_ended_event_names_the_runner_the_verdict_and_the_reason() {
+        let e = event("runners/health-ended").expect("the event is in the table");
+        assert_eq!(
+            (e.check)(
+                &json!({"name": "r1", "verdict": "fail", "reason": "the canary was refused: x"})
+            )
+            .unwrap(),
+            json!({"name": "r1", "verdict": "fail", "reason": "the canary was refused: x"})
+        );
+        assert!((e.check)(&json!({"name": "r1", "verdict": "maybe"})).is_err());
+        assert!((e.check)(&json!({"name": "r1", "verdict": "pass", "key": "k"})).is_err());
     }
 
     #[test]

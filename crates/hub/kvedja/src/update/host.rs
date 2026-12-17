@@ -20,8 +20,6 @@ const CALL: Duration = Duration::from_secs(10);
 const START: Duration = Duration::from_secs(60);
 /// How long `runner upgrade NAME` may take: the drain, the copy and the canary.
 const UPGRADE: Duration = Duration::from_secs(3600);
-/// How often the row of an upgraded runner is read again while its health check runs.
-const CANARY_POLL: Duration = Duration::from_secs(2);
 
 /// How long the build of a commit may take on the runners (a cold build of the hub and both bundles): the check waits on
 /// the hub's events, so this only bounds a check that never ends.
@@ -434,61 +432,52 @@ impl Host for RealHost<'_> {
     fn canary_verdict(
         &self,
         b: &saman::Blocking,
-        layout: &Layout,
+        _layout: &Layout,
         name: &str,
     ) -> villa::Result<()> {
-        let me = self.me(b, Some(layout));
-        // the hub publishes no event of a health check's end to a command yet, so the row is read again until it says
-        // `ready` (the canary passed) or a failure; the bound is the check's own wait, and a row that is neither by then
-        // says so. A poll only because no event source exists for this client.
-        let wait = leidangr::runners::health::CHECK_WAIT_S;
-        let tries = wait / CANARY_POLL.as_secs() + 1;
-        let mut last = String::from("no row");
-        for _ in 0..tries {
-            let v = self.json_of(
-                b,
-                &me,
-                &["runner", "list", "--json"],
-                Duration::from_secs(60),
-                &[0],
-            )?;
-            let row = v.get("runners").and_then(Value::as_array).and_then(|rs| {
+        // the connection hears the hub's events once it asked for them; the row is read after that, so that a check
+        // that ended before is seen in the row and one that ends later is the event (no gap between the two)
+        let mut client = Client::user(b, self.env, CALL)?;
+        client.call("subscribe", json!({}), CALL)?;
+        let list = client.call("runners/list", json!({}), CALL)?;
+        let row = list
+            .get("runners")
+            .and_then(Value::as_array)
+            .and_then(|rs| {
                 rs.iter()
                     .find(|r| r.get("name").and_then(Value::as_str) == Some(name))
             });
-            let Some(row) = row else {
-                return Err(villa::Error::not_found(format!("no runner {name}")));
-            };
-            let state = row.get("state").cloned().unwrap_or(Value::Null);
-            let kind = state
-                .as_str()
-                .or_else(|| state.get("kind").and_then(Value::as_str))
-                .unwrap_or("");
-            match kind {
-                "ready" => return Ok(()),
-                "unproven" => {
-                    if let Some(why) = state.get("failed").and_then(Value::as_str) {
-                        return Err(villa::Error::invalid(why.to_string()));
-                    }
-                    last = "the health check has not ended".into();
-                }
-                "benched" | "old-protocol" | "needs-login" | "needs-keys" => {
-                    let why = row
-                        .get("last_strike")
-                        .and_then(Value::as_str)
-                        .or_else(|| row.get("stale_bundle").and_then(Value::as_str))
-                        .unwrap_or(kind);
-                    return Err(villa::Error::invalid(format!("{kind}: {why}")));
-                }
-                other => last = format!("its state is {other}"),
-            }
-            // timer: deadline — no event reaches a command client when a health check ends (the hub's `runners/check-ended`
-            // is for job checks); the wait is bounded by the check's own limit, and a hub event is the later fix
-            stund::real::sleep_blocking(CANARY_POLL);
+        let Some(row) = row else {
+            return Err(villa::Error::not_found(format!("no runner {name}")));
+        };
+        let state = row.get("state").cloned().unwrap_or(Value::Null);
+        let kind = state
+            .as_str()
+            .or_else(|| state.get("kind").and_then(Value::as_str))
+            .unwrap_or("");
+        if kind == "ready" {
+            return Ok(());
         }
-        Err(villa::Error::timeout(format!(
-            "no canary verdict in {wait} s ({last})"
-        )))
+        // the one deadline is the check's own limit (the runner may also wait for a canary that it refused for its
+        // battery: that wait has no limit of its own, and the update reports it as a missing verdict)
+        let wait = Duration::from_secs(leidangr::runners::health::CHECK_WAIT_S + 30);
+        let end = eykt::clock::real_now() + wait;
+        loop {
+            let left = end.saturating_duration_since(eykt::clock::real_now());
+            match client.event(left)? {
+                Some((event, data)) => {
+                    if let Some(answer) = health_end(name, &event, &data) {
+                        return answer;
+                    }
+                }
+                None => {
+                    return Err(villa::Error::timeout(format!(
+                        "no canary verdict in {} s (its state is {kind})",
+                        wait.as_secs()
+                    )));
+                }
+            }
+        }
     }
 
     fn terminal(&self) -> bool {
@@ -576,6 +565,28 @@ fn answered_within<T>(
             Err(_) => pause(),
         }
     }
+}
+
+/// What the event EVENT with DATA says of runner NAME's health check: none when it is another event or another runner's;
+/// Ok on a pass; an error with the reason on a failure or an unknown.
+fn health_end(name: &str, event: &str, data: &Value) -> Option<villa::Result<()>> {
+    if event != "runners/health-ended" {
+        return None;
+    }
+    let ended: runstav::methods::runners::HealthEnded =
+        serde_json::from_value(data.clone()).ok()?;
+    if ended.name != name {
+        return None;
+    }
+    use runstav::methods::runners::HealthVerdict;
+    Some(match ended.verdict {
+        HealthVerdict::Pass => Ok(()),
+        HealthVerdict::Fail => Err(villa::Error::invalid(ended.reason)),
+        HealthVerdict::Unknown => Err(villa::Error::invalid(format!(
+            "the check could not tell: {}",
+            ended.reason
+        ))),
+    })
 }
 
 /// The running hub, from what its `status` said and whether its lock stands free. The lock is the truth about a running

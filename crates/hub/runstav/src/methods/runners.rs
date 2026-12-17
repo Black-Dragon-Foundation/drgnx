@@ -477,6 +477,29 @@ pub struct KeyNames {
     pub names: Vec<KeyName>,
 }
 
+/// What a runner's health check found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum HealthVerdict {
+    /// Every part passed: the runner is proven.
+    Pass,
+    /// A part gave no answer: no pass and no failure.
+    Unknown,
+    /// A part answered and failed.
+    Fail,
+}
+
+/// The data of the event `runners/health-ended`: runner NAME's health check ended with VERDICT, and REASON says in words
+/// what did not pass (empty on a pass). A command that waits for a runner's canary (`ratatoskr update`) waits on it.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HealthEnded {
+    pub name: String,
+    pub verdict: HealthVerdict,
+    #[serde(default)]
+    pub reason: String,
+}
+
 /// `runners/audit`'s params: the rows of one job, one key, or every row.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

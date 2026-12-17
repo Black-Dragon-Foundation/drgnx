@@ -113,6 +113,16 @@ impl Queue {
         };
         let proven = matches!(st.store.health(name), Health::Healthy { .. });
         let judged = health::judge(&c.facts);
+        // a command that waits for this runner's check (`ratatoskr update`) waits on this event, never on a clock
+        let (verdict, reason) = match &judged {
+            Judged::Pass => ("pass", String::new()),
+            Judged::Unknown(why) => ("unknown", why.clone()),
+            Judged::Fail(why) => ("fail", why.clone()),
+        };
+        self.keys.tell_event(
+            "runners/health-ended",
+            serde_json::json!({"name": name, "verdict": verdict, "reason": reason}),
+        );
         // a pass leaves no check due; anything else is tried again after `RETRY_S` (see there for why a timer)
         r.next_check = match judged {
             Judged::Pass => 0,

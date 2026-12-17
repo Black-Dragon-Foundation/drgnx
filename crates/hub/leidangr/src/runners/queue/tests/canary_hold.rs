@@ -289,6 +289,40 @@ fn a_canary_refused_with_text_shows_that_text_in_the_check() {
     .unwrap();
 }
 
+// [D] pure (audit A4 with the manager's event rule, 2026-12-18): a health check that ends tells the users' connections the
+// event `runners/health-ended` with the runner, the verdict and the reason, so that a command waits on it and never polls
+#[test]
+fn a_health_check_that_ends_is_told_to_the_users_connections() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let told = std::sync::Arc::new(std::sync::Mutex::new(
+                Vec::<(String, serde_json::Value)>::new(),
+            ));
+            let t = told.clone();
+            q.keys
+                .set_tell(move |e, d| saman::lock(&t).push((e.to_string(), d)));
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready_battery(&q, "r1", false, 100);
+            q.tick(100);
+            check_answered(&q, "r1", "Pass", 101);
+            let got: Vec<_> = saman::lock(&told)
+                .iter()
+                .filter(|(e, _)| e == "runners/health-ended")
+                .cloned()
+                .collect();
+            assert_eq!(got.len(), 1, "one event for the one check: {got:?}");
+            assert_eq!(
+                got[0].1,
+                serde_json::json!({"name": "r1", "verdict": "pass", "reason": ""})
+            );
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: the runner's battery changing is what the refusal waits for: the next canary is offered at the next
 // tick after the 2 s gap, not after the hold
 #[test]

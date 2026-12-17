@@ -200,7 +200,7 @@ mod tests {
     }
 
     /// One of every frame, with its fields filled.
-    fn every_frame() -> Vec<Frame> {
+    pub(super) fn every_frame() -> Vec<Frame> {
         let grant = Grant {
             cores: 2,
             mem_cap_mib: 1024,

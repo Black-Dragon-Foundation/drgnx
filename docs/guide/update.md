@@ -98,7 +98,7 @@ The steps, in order:
     in a WARNING line.
 11. Upgrade the runners one at a time (`--runners now`, the default). A runner that fails is named: it takes no jobs
     until `ratatoskr runner upgrade NAME` works. After the copy, the update waits for the runner's health check (the
-    canary) and says its verdict: "canary passed", or a warning with the reason. With `--runners later` the update
+    canary) on the hub's event `runners/health-ended` (no polling) and says its verdict: "canary passed", or a warning with the reason. With `--runners later` the update
     names the runners it left (`runners not upgraded: …`); each gets the bundle at its next link, when it holds no
     attempt, or at `ratatoskr runner upgrade NAME`.
 12. Clean up (below) and report. A warning count shows at the end.

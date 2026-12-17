@@ -6771,6 +6771,9 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
   check the job's end. A check ends once, when every stage has an end; `Queue::take_check_ends` tells the callbacks
   (`Queue::on_check_ended`; the event `runners/check-ended` to the editors) at the next tick or `jobs/check-state`.
   The check's verdict is the worst stage (infra over fail over stopped over pass).
+- **Health checks end with an event.** A runner's health check, once judged, tells the users' connections
+  `runners/health-ended` (`name`, `verdict` pass, unknown or fail, `reason`). `ratatoskr update` waits on it for the
+  canary's verdict of each upgraded runner, with one deadline (the check's own limit).
 - **The views.** `jobs/status` (the live jobs and each machine: free memory, reservations, pressure, the island's
   holder, disk classes), `jobs/why` (the wait chain: each step's `needs` that is still in the queue), `jobs/history`
   (the runs of a stage by machine), `jobs/artifacts`, `jobs/pin` (the user's pin on an artifact key, kept through the
