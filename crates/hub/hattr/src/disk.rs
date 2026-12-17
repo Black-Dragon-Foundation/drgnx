@@ -110,6 +110,12 @@ const TOP: &[(&str, Role, Shape, &str)] = &[
         "One output folder over this (a share of `total`, or a size) is trimmed.",
     ),
     (
+        "share-copy-cap",
+        Role::Parent,
+        Shape::Size { auto: false },
+        "Where the file system neither clones nor overlays, a new output folder is a plain copy only up to this size; a bigger one starts empty (default 2 GiB).",
+    ),
+    (
         "report-paths",
         Role::Parent,
         Shape::Paths,
@@ -361,6 +367,7 @@ pub fn apply(raw: &mut RawPolicy, name: &str, v: &Value) -> villa::Result<()> {
         ["total"] => raw.total = auto(v)?,
         ["reserve"] => raw.reserve = auto(v)?,
         ["folder-cap"] => raw.folder_cap = Some(size(v)?),
+        ["share-copy-cap"] => raw.share_copy_cap = Some(size(v)?),
         ["max-removals"] => raw.max_removals = v.as_u64().and_then(|n| u32::try_from(n).ok()),
         ["max-pass"] => raw.max_pass_s = Some(secs(v)?),
         ["pace-io"] => raw.pace_io_pct = Some(pct_of(text(v)?)?),

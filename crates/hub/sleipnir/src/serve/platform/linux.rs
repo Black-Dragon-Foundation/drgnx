@@ -253,6 +253,15 @@ impl Platform for LinuxPlatform {
         features.extend(self.probe.devices(b, Path::new("/dev")));
         // the projects its own config lets use kvm, for the hub to read with the device (D2)
         features.extend(self.kvm_projects.iter().map(|p| format!("kvm-for:{p}")));
+        // what its pool's file system does for a second build folder, as a real clone and a real mount found it: the hub
+        // tells the user at `runner add` when neither is there ([`forseti::share::cold_text`])
+        let share = crate::sync::share::probe(b, &self.root);
+        if share.reflink {
+            features.push("fs-clone".into());
+        }
+        if share.overlay {
+            features.push("fs-overlay".into());
+        }
         // the matrix is on offer where its own config names one: a job that asks is placed only on such a runner
         if self.fs_matrix.is_some() {
             features.push("fs-matrix".into());
@@ -982,7 +991,7 @@ impl Platform for LinuxPlatform {
         {
             first.notes.push(forseti::disk::DiskNote {
                 level: forseti::disk::FsLevel::Warn,
-                text: forseti::share::cold_text(forseti::share::COPY_CAP_BYTES),
+                text: forseti::share::cold_text(),
                 command: None,
             });
         }

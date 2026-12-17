@@ -93,9 +93,11 @@ pub fn end_tries(text: &str) -> u32 {
 }
 
 /// The output pool's limits under POLICY: the most folders a partition may have (`max-folders`) and the bytes above
-/// which one folder is trimmed by its drop order (`folder-cap`). `runner.conf` sets neither (runner disk spec §7).
-pub fn pool_limits(policy: &forseti::disk::policy::DiskPolicy) -> (u32, u64) {
-    (policy.max_folders, policy.folder_cap)
+/// which one folder is trimmed by its drop order (`folder-cap`), and the bytes up to which a plain copy of a folder is made
+/// where the file system neither clones nor overlays (`share-copy-cap`). `runner.conf` sets none of them (runner disk
+/// spec §7).
+pub fn pool_limits(policy: &forseti::disk::policy::DiskPolicy) -> (u32, u64, u64) {
+    (policy.max_folders, policy.folder_cap, policy.share_copy_cap)
 }
 
 /// The storage a `runner.conf` names: `ephemeral = true` and `hosted = true` under `[disk]`.

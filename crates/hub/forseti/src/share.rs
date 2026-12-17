@@ -63,13 +63,11 @@ pub fn shares_free(facts: ShareFacts) -> bool {
 }
 
 /// The line `doctor` and `runner add` print for a pool file system with neither clone nor overlay.
-pub fn cold_text(copy_cap: u64) -> String {
-    format!(
-        "this file system can neither clone files nor mount an overlay: jobs on this machine build cold, except where a \
-         plain copy of the folder is at most {} MiB (setting `share-copy-cap`); put the runner's folder on btrfs, xfs \
-         (reflink=1) or a file system that overlay mounts in a user namespace",
-        copy_cap >> 20
-    )
+pub fn cold_text() -> String {
+    "this file system can neither clone files nor mount an overlay: jobs on this machine build cold, except where a plain \
+     copy of the folder is small enough for `disk.share-copy-cap` (default 2 GiB); put the runner's folder on btrfs, xfs \
+     (reflink=1) or a file system that overlay mounts in a user namespace"
+        .to_string()
 }
 
 #[cfg(test)]
@@ -107,6 +105,6 @@ mod tests {
         assert!(!shares_free(F));
         assert!(shares_free(ShareFacts { reflink: true, ..F }));
         assert!(shares_free(ShareFacts { overlay: true, ..F }));
-        assert!(cold_text(COPY_CAP_BYTES).contains("2048 MiB"));
+        assert!(cold_text().contains("disk.share-copy-cap"));
     }
 }

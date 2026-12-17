@@ -1431,6 +1431,17 @@ fn confirm_host_key(b: &saman::Blocking, env: &Env, params: &mut Value) -> Optio
     None
 }
 
+/// What `runner add` says of a runner whose pool file system neither clones nor overlays: its probe answered (it lists
+/// `podman`) and lists neither `fs-clone` nor `fs-overlay`. None for any other runner, and for one not probed yet.
+pub fn cold_note(runner: &Value) -> Option<String> {
+    let has = |f: &str| {
+        runner["features"]
+            .as_array()
+            .is_some_and(|l| l.iter().any(|x| x.as_str() == Some(f)))
+    };
+    (has("podman") && !has("fs-clone") && !has("fs-overlay")).then(forseti::share::cold_text)
+}
+
 /// `runner …`: the exit code.
 pub fn run(b: &saman::Blocking, env: &Env, cmd: RunnerCommand) -> i32 {
     let (method, params, within, json_out) = match cmd {
@@ -1545,6 +1556,11 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: RunnerCommand) -> i32 {
             // `add` and `profile` answer the runner: its lack of room is said plainly, not only in the JSON
             if let Some(why) = a["no_room"].as_str() {
                 annall::err_line(&(wrap(why, 0).join("\n")).to_string());
+            }
+            if method == "runners/add"
+                && let Some(note) = cold_note(&a)
+            {
+                annall::err_line(&(wrap(&note, 0).join("\n")).to_string());
             }
             if json_out
                 || !matches!(
@@ -2033,6 +2049,19 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
             "● mac            mine      workstation 2048M · all"
         );
         assert_eq!(lines[2], "  mac has no room for jobs: 5376 MiB available");
+    }
+
+    // [D] pure: `runner add` says a probed Linux runner builds cold when its pool file system neither clones nor overlays,
+    // and says nothing of one that does either, of a Mac (it clones) or of one not probed yet
+    #[test]
+    fn add_says_a_runner_with_neither_clone_nor_overlay_builds_cold() {
+        let r = |f: &[&str]| json!({"name": "box", "features": f});
+        let note = cold_note(&r(&["podman", "kvm"])).expect("a note");
+        assert!(note.contains("build cold"), "{note}");
+        assert!(cold_note(&r(&["podman", "fs-clone"])).is_none());
+        assert!(cold_note(&r(&["podman", "fs-overlay"])).is_none());
+        assert!(cold_note(&r(&["host-jobs", "fs-clone"])).is_none());
+        assert!(cold_note(&r(&[])).is_none(), "not probed yet");
     }
 
     // [D] pure (runners batch 2): a runner still on an older bundle than the hub's says so and why, with the way to try

@@ -35,6 +35,7 @@ fn policy(n: u8) -> DiskPolicy {
         total: 50 * GB,
         reserve: 5 * GB,
         folder_cap: 12 * GB,
+        share_copy_cap: crate::share::COPY_CAP_BYTES,
         max_removals: 64,
         max_pass_s: 60,
         ..DiskPolicy::default()

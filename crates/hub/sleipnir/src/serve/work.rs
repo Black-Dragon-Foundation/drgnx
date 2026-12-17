@@ -326,9 +326,9 @@ impl Ctx {
 
     /// The output pool of this runner, with the disk policy's numbers (`max-folders`, `folder-cap`).
     pub(super) fn pool(&self, b: &saman::Blocking) -> Option<outputs::Pool> {
-        let (max, cap) = platform::pool_limits(&self.disk_policy(b));
+        let (max, cap, copy_cap) = platform::pool_limits(&self.disk_policy(b));
         match outputs::Pool::open(b, &self.cfg.root, max, cap) {
-            Ok(p) => Some(p),
+            Ok(p) => Some(p.with_copy_cap(copy_cap)),
             Err(e) => {
                 annall::eline!("sleipnir serve: the output pool: {e}");
                 None

@@ -2555,7 +2555,7 @@ fn the_runner_conf_sets_the_output_pool() {
         Default::default(),
     )
     .0;
-    assert_eq!(pool_limits(&set), (3, 40 * GB));
+    assert_eq!(pool_limits(&set), (3, 40 * GB, 2 << 30));
     let builtin = resolve(
         1000 * GB,
         forseti::Profile::Dedicated,
@@ -2563,8 +2563,28 @@ fn the_runner_conf_sets_the_output_pool() {
         Default::default(),
     )
     .0;
-    assert_eq!(pool_limits(&builtin), (6, builtin.folder_cap));
+    assert_eq!(
+        pool_limits(&builtin),
+        (6, builtin.folder_cap, builtin.share_copy_cap)
+    );
     assert!(builtin.folder_cap > 0);
+    assert_eq!(
+        builtin.share_copy_cap,
+        2 << 30,
+        "the built-in copy cap is 2 GiB"
+    );
+    // the setting `disk.share-copy-cap` moves it
+    let set = resolve(
+        1000 * GB,
+        forseti::Profile::Dedicated,
+        &RawPolicy {
+            share_copy_cap: Some(Size::Bytes(GB)),
+            ..RawPolicy::default()
+        },
+        Default::default(),
+    )
+    .0;
+    assert_eq!(set.share_copy_cap, GB);
 }
 
 /// [D] A job whose stage declares an output waits, naming it (`OutputBusy`), while every folder of the output's pool

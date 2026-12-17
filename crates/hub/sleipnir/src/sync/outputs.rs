@@ -351,6 +351,13 @@ impl Pool {
         })
     }
 
+    /// The pool with a plain copy allowed up to COPY_CAP bytes where the file system neither clones nor overlays
+    /// (`share-copy-cap`).
+    pub fn with_copy_cap(mut self, copy_cap: u64) -> Pool {
+        self.copy_cap = copy_cap;
+        self
+    }
+
     /// Whether a seed copy may copy bytes (a test's seam; the product clones only).
     fn reflink_only(&self) -> bool {
         #[cfg(test)]
