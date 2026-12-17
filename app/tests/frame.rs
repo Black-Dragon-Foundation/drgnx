@@ -218,6 +218,30 @@ mod window {
             .collect()
     }
 
+    /// Wait until the editor has traced `point` (a change of its log is the event; HANG only ends an editor that never
+    /// does). The shell posts the compositor's frame callback from its reader thread and a close from the host's, so the
+    /// order of the compositor's two answers is not the order the editor takes them in: a close sent right after `present`
+    /// can end the editor before it took the frame, and the log has no `first-presented`. A row that asserts a point after
+    /// `present` waits for it here, and closes then.
+    fn wait_trace_point(b: &saman::Blocking, home: &Path, point: &str) {
+        let (_watch, changes) = eitri::watch::watch(eitri::watch::Spec {
+            path: home.to_path_buf(),
+            kinds: eitri::watch::Kinds::CHANGES,
+            recursive: true,
+        })
+        .expect("a watch of the editor's HOME");
+        loop {
+            let log = home.join(".local/state/drgnx/log/drgnx.log");
+            if eitri::read_string(b, &log, 1 << 24)
+                .is_ok_and(|text| text.lines().any(|l| l.contains(point)))
+            {
+                return;
+            }
+            saman::recv_timeout(b, &changes, HANG)
+                .unwrap_or_else(|_| panic!("the editor never traced {point}"));
+        }
+    }
+
     /// Every file under `dir`, relative to it.
     fn files(b: &saman::Blocking, dir: &Path) -> Vec<PathBuf> {
         let mut out = Vec::new();
@@ -243,6 +267,7 @@ mod window {
             let ed = editor(&rec, home.path(), &[], &[]);
             rec.wait_buffer_commits(b, 1);
             rec.control(b, r#"{"cmd":"present","advance_ns":16666667}"#);
+            wait_trace_point(b, home.path(), "first-presented");
             close(b, &rec, ed);
             let points = trace_points(b, &home.path().join(".local/state/drgnx"));
             let at = |p: &str| points.iter().position(|x| x == p);
