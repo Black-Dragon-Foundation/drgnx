@@ -256,7 +256,9 @@ run is limited to some units, and how a result row names its unit).
 - The key of a unit is a hash of the stage and its options, the toolchain's identity, the keys of the artifacts the stage
   uses, the architecture of the machine that ran it, the stage's resolved entry, the stage's global files (those outside every unit's folder), the unit's own files and those of the units it uses. Files
   the stage's `inputs` do not name, and files matching `key-ignore`, never enter it. A changed or untracked file counts
-  by its content.
+  by its content. The pack file (`.drgnx/jobs.toml`) is in no key unless the stage's `inputs` name it: the stage's own
+  resolved entry is in the key, so an edit of another stage's entry moves no key. A unit whose tests read the pack file
+  by path needs `key-whole-tree`, else a pass record hides a red that only the edit of the file causes.
 - Extras for what a lister cannot see: `key-extra-deps` (`[unit, uses]` pairs), `key-whole-tree` (units that depend on
   every file), `key-global-dirs` (folders that are global even under a unit) and `key-extra-files`.
 - Only units without a record run. A stage whose preset has no selection `dialect`, or that sets `split-select = "all"`

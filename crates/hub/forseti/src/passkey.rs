@@ -22,6 +22,9 @@ const SCHEMA: &str = "passkey-v1";
 pub const PROJECT: &str = ".";
 /// A record unused for this long is pruned.
 pub const PRUNE_DAYS: u64 = 14;
+/// The project's pack file in the tree. It is never in a unit key: each stage's own resolved entry is in its key
+/// ([`StageKey::entry_hash`]), and an edit of another stage's entry must not move it.
+pub const PACK_FILE: &str = ".drgnx/jobs.toml";
 
 /// The hash of a stage's resolved entry (TEXT, any stable rendering of it), for [`StageKey::entry_hash`].
 pub fn entry_hash(text: &str) -> String {
@@ -87,9 +90,14 @@ pub fn unit_keys(
     files: &[(String, String)],
     extras: &Extras,
 ) -> BTreeMap<String, String> {
+    // The pack file is in no key unless the stage names it in its `inputs`: the stage's own resolved entry is in
+    // `entry_hash`, and an edit of another stage's entry must not move this stage's keys (cache audit, A3). A unit whose
+    // tests read the file by path is keyed by the whole tree in the pack (`key-whole-tree`), as `xtask` is.
+    let pack_wanted = stage.inputs.iter().any(|i| i == PACK_FILE);
     let read: Vec<&(String, String)> = files
         .iter()
         .filter(|(p, _)| !stage.key_ignore.iter().any(|g| glob_match(g, p)))
+        .filter(|(p, _)| pack_wanted || p != PACK_FILE)
         .collect();
     let wanted = |p: &str| stage.inputs.is_empty() || inputs_match(stage.inputs, p);
     let head = |f: &mut Feed| {
@@ -437,6 +445,41 @@ mod tests {
 
     fn strs(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    // [D] pure: an edit of the pack file moves no key (A3): not a unit's, not the key of a stage with one unit, not a
+    // whole-tree unit's. The stage's own entry is in `entry_hash`.
+    #[test]
+    fn an_edit_of_the_pack_file_moves_no_key() {
+        let was = with(&tree(), PACK_FILE, "j1");
+        let now = with(&tree(), PACK_FILE, "j2");
+        let whole = Extras {
+            whole_tree: strs(&["a"]),
+            ..Extras::default()
+        };
+        for extras in [Extras::default(), whole] {
+            assert_eq!(keys(&was, &extras), keys(&now, &extras), "{extras:?}");
+        }
+        // a stage with no units, with no `inputs` and with a glob that matches the file
+        for inputs in [vec![], strs(&["**"])] {
+            assert_eq!(
+                unit_keys(&stage(&inputs, &[]), &[], &was, &Extras::default()),
+                unit_keys(&stage(&inputs, &[]), &[], &now, &Extras::default()),
+                "{inputs:?}"
+            );
+        }
+        // a stage that names the file itself in its `inputs` asked for it: its key moves
+        let named = strs(&[PACK_FILE]);
+        assert_ne!(
+            unit_keys(&stage(&named, &[]), &[], &was, &Extras::default()),
+            unit_keys(&stage(&named, &[]), &[], &now, &Extras::default())
+        );
+        // the key still moves with another file, and with the stage's own entry
+        let other = with(&was, "Cargo.lock", "l2");
+        assert_ne!(
+            keys(&was, &Extras::default()),
+            keys(&other, &Extras::default())
+        );
     }
 
     // [D] pure: a unit's key covers its files, its dependency closure's files and the global files

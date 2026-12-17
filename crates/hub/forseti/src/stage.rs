@@ -214,6 +214,34 @@ mod tests {
         }
     }
 
+    // [D] pure (A3): two packs that differ only in another stage's entry (the pack file's blob) give equal unit keys; a
+    // change in this stage's own entry (its `env`: another entry hash) or in an artifact it uses (another key) changes them
+    #[test]
+    fn the_pack_file_is_not_in_a_key_but_the_stages_own_entry_and_artifacts_are() {
+        let units = [unit("x", "crates/x"), unit("y", "crates/y")];
+        let with_pack = |blob: &str| {
+            let mut t = tree();
+            t.push((crate::passkey::PACK_FILE.to_string(), blob.to_string()));
+            t
+        };
+        let base = id().unit_keys(&units, &with_pack("j1"));
+        assert_eq!(id().unit_keys(&units, &with_pack("j2")), base);
+        assert_eq!(
+            id().unit_key(".", &units, &with_pack("j1")),
+            id().unit_key(".", &units, &with_pack("j2"))
+        );
+        let env = StageId {
+            entry_hash: "e2".into(),
+            ..id()
+        };
+        assert_ne!(env.unit_keys(&units, &with_pack("j1")), base);
+        let artifact = StageId {
+            artifacts: vec!["k2".into()],
+            ..id()
+        };
+        assert_ne!(artifact.unit_keys(&units, &with_pack("j1")), base);
+    }
+
     // [D] pure: every field of the identity changes it (the `env` of a stage is in the entry hash)
     #[test]
     fn each_part_of_the_identity_changes_the_digest_and_every_unit_key() {
