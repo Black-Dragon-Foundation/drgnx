@@ -640,7 +640,7 @@ fn artifact(
     } else {
         Weight::Heavy
     };
-    spec.derived.build = Some(build);
+    spec.derived.build = Some(jobpack::view_of(cx.found, &e, &mut spec.derived, build)?);
     (
         spec.derived.hosts,
         spec.derived.net_hash,
@@ -944,6 +944,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
             }
             _ => e.outputs_share.clone(),
         },
+        outputs_mode: e.outputs_mode,
         report,
         toolchain: tc.as_ref().map(|t| t.identity.clone()),
         caches,

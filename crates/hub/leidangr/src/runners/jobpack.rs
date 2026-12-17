@@ -327,6 +327,33 @@ pub fn list_for(
     vordr::list::list_text(&locks, &decl).map(Some)
 }
 
+/// The build of the artifact E as a view of a pool folder (`outputs-mode = "scratch"`): D, the build job's derived facts,
+/// names the share and the mode, and the output folders that the stage producing the share (the first stage of the share
+/// that keeps its folder) declares in its preset, so the runner lends the build the folder that stage left. An artifact that
+/// is no scratch, or a share that no stage keeps, gets no folder: the build is cold. BUILD goes back as it came.
+pub fn view_of(
+    found: &Found,
+    e: &jobs::Entry,
+    d: &mut forseti::Derived,
+    build: forseti::ArtifactBuild,
+) -> villa::Result<forseti::ArtifactBuild> {
+    if e.outputs_mode != forseti::OutputsMode::Scratch {
+        return Ok(build);
+    }
+    d.outputs_share = e.outputs_share.clone();
+    d.outputs_mode = e.outputs_mode;
+    let producer = found.pack.stages.iter().find(|s| {
+        s.outputs_share == e.outputs_share && s.outputs_mode == forseti::OutputsMode::Keep
+    });
+    if let Some(p) = producer.filter(|p| p.preset.is_some()) {
+        let canon = found.pack.resolve(&p.name)?;
+        d.outputs = vordr::preset::resolve(&found.pack, p, canon)?
+            .preset
+            .outputs;
+    }
+    Ok(build)
+}
+
 /// The keys of the artifacts that the entry NAME used (KEYS, in the order of its `uses`) that its key holds: a use with
 /// `key = false` is left out (the artifact must be there to run, but its key is not an input).
 pub fn keyed_uses(

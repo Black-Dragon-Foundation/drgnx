@@ -102,6 +102,7 @@ const ARTIFACT_ONLY: &[&str] = &[
     "pinned",
     "closure",
     "key-toolchain",
+    "after",
 ];
 const TOOLCHAIN: &[&str] = &["image", "env"];
 const CACHE: &[&str] = &["kind", "env", "sharing", "budget-gib", "stats"];
@@ -651,6 +652,7 @@ fn entry(
                     | "refresh"
                     | "pinned"
                     | "closure"
+                    | "after"
                     | "deps"
                     | "stats"
             )
@@ -831,6 +833,19 @@ fn entry(
             );
         }
     }
+    let outputs_mode = match t.get("outputs-mode") {
+        None => forseti::OutputsMode::Keep,
+        Some(m) => m
+            .as_str()
+            .and_then(forseti::OutputsMode::from_word)
+            .unwrap_or_else(|| {
+                cx.err(
+                    line_of("outputs-mode", t),
+                    "`outputs-mode` is `keep` or `scratch`",
+                );
+                forseti::OutputsMode::Keep
+            }),
+    };
     let e = Entry {
         name,
         kind,
@@ -850,8 +865,8 @@ fn entry(
             .and_then(str_of)
             .map(String::from)
             .unwrap_or_default(),
-        outputs_mode: forseti::OutputsMode::Keep,
-        after: vec![],
+        outputs_mode,
+        after: list(cx, "after"),
         tmp_disk: t.get("tmp").and_then(str_of) == Some("disk"),
         inputs,
         key_ignore: list(cx, "key-ignore"),
@@ -1253,7 +1268,7 @@ pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
             );
         }
     }
-    let pack = JobPack {
+    let mut pack = JobPack {
         default_pipeline,
         tools,
         version: version.unwrap_or(0),
@@ -1272,6 +1287,7 @@ pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
     pack.check_refs(&mut cx);
     pack.check_jobs_flags(&mut cx);
     if cx.errs.is_empty() {
+        pack.add_after_needs();
         Ok(pack)
     } else {
         Err(cx.errs)
@@ -1313,6 +1329,26 @@ fn literal_jobs_flag(argv: &[&str]) -> Option<String> {
 }
 
 impl JobPack {
+    /// A stage that uses an artifact that comes `after` stages needs those stages too: the artifact is built in the folder
+    /// they leave, so it is built after them, and the stage that uses it runs after the artifact.
+    fn add_after_needs(&mut self) {
+        let after: std::collections::BTreeMap<String, Vec<String>> = self
+            .artifacts
+            .iter()
+            .filter(|a| !a.after.is_empty())
+            .map(|a| (a.name.clone(), a.after.clone()))
+            .collect();
+        for s in &mut self.stages {
+            for u in &s.uses {
+                for n in after.get(&u.artifact).into_iter().flatten() {
+                    if *n != s.name && !s.needs.contains(n) {
+                        s.needs.push(n.clone());
+                    }
+                }
+            }
+        }
+    }
+
     /// A stage whose preset says where `{jobs}` goes (`jobs-flag`, `jobs-env`) names no literal `-j N`, `--jobs N` or
     /// `--build-jobs N`: the number is the grant's (job-sizing design §8). A project preset is not read here (the
     /// caller sets those after the load), so a stage on one is not checked.
@@ -1388,6 +1424,26 @@ impl JobPack {
                     bad(
                         e.line,
                         format!("`{}` needs `{n}`, which the pack does not have", e.name),
+                    );
+                }
+            }
+            if e.outputs_mode == forseti::OutputsMode::Scratch && e.outputs_share.is_empty() {
+                bad(
+                    e.line,
+                    format!(
+                        "`{}` is `outputs-mode = \"scratch\"` and names no `outputs-share`: a scratch views the folder of its share",
+                        e.name
+                    ),
+                );
+            }
+            for n in &e.after {
+                if !has_stage(n) {
+                    bad(
+                        e.line,
+                        format!(
+                            "`{}` comes `after` `{n}`, which is not a stage of the pack",
+                            e.name
+                        ),
                     );
                 }
             }

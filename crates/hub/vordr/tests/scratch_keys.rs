@@ -154,10 +154,14 @@ fn outputs_mode_and_after_are_scheduling_only() {
 fn compile_words(words: &[String]) -> Vec<String> {
     let mut out = vec![];
     let mut it = words.iter();
+    // the profile of a test runner's own configuration (`--profile ci`) is no cargo build profile
+    let runner = words.iter().any(|w| w == "nextest");
     while let Some(w) = it.next() {
         match w.as_str() {
-            "--features" | "-F" | "--cargo-profile" | "--target" => {
-                if let Some(v) = it.next() {
+            "--features" | "-F" | "--profile" | "--target" => {
+                if let Some(v) = it.next()
+                    && !(runner && w == "--profile")
+                {
                     out.push(format!("{w} {v}"));
                 }
             }

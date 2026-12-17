@@ -42,6 +42,8 @@ pub const SCHEDULING_ONLY: &[&str] = &[
     "progress",
     "stats",
     "outputs-share",
+    "outputs-mode",
+    "after",
     "priority",
 ];
 
@@ -97,6 +99,8 @@ pub const FIELDS: &[&str] = &[
     "preset",
     "outputs-pool",
     "outputs-share",
+    "outputs-mode",
+    "after",
     "split",
     "split-select",
     "scope-from",
