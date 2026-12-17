@@ -485,11 +485,14 @@ mod linux {
             Ok(other) => return Offered::Untraced(format!("the supervisor answered {other:?}")),
             Err(e) => return Offered::Untraced(format!("no answer: {e}")),
         }
+        let lost = lost_server();
         match install() {
             Ok(fd) => match send_fd(&s, fd.as_fd(), b"fd\n") {
                 Ok(()) => Offered::Traced,
                 Err(e) => {
-                    keep_answering(fd);
+                    if let Some(Err(e)) = lost.map(|l| l.send(fd)) {
+                        tracing::debug!(error = %e, "the unsent listener is not served");
+                    }
                     Offered::Lost(format!(
                         "the open listener is installed but did not reach the supervisor: {e}"
                     ))
@@ -512,16 +515,24 @@ mod linux {
 
     /// The filter notifies `exit_group` too, and a listener that is closed answers every notified call with `ENOSYS`:
     /// the helper could not even end (libc then dies by a signal, not by its exit code). So a fd that did not reach the
-    /// supervisor is served here until the process ends: njosn answers `continue` and, with its sink closed, reads
-    /// nothing.
-    fn keep_answering(fd: OwnedFd) {
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        drop(rx);
-        match njosn::Listener::start(fd, njosn::Options::default(), tx) {
-            // the listener's threads answer until the process is gone
-            Ok(l) => std::mem::forget(l),
-            Err(e) => tracing::debug!(error = %e, "the unsent listener is not served"),
-        }
+    /// supervisor is served until the process ends: njosn answers `continue` and, with its sink closed, reads nothing.
+    /// The server thread starts BEFORE the install, so that it and the threads it makes are not under the filter (a
+    /// thread under it would wait for its own answer).
+    fn lost_server() -> Option<std::sync::mpsc::Sender<OwnedFd>> {
+        let (fd_tx, fd_rx) = std::sync::mpsc::channel::<OwnedFd>();
+        let spawned = saman::spawn_thread("trace-lost-server", move |b| {
+            let Ok(fd) = saman::recv(b, &fd_rx) else {
+                return;
+            };
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            drop(rx);
+            match njosn::Listener::start(fd, njosn::Options::default(), tx) {
+                // the listener's threads answer until the process is gone
+                Ok(l) => std::mem::forget(l),
+                Err(e) => tracing::debug!(error = %e, "the unsent listener is not served"),
+            }
+        });
+        spawned.ok().map(|_| fd_tx)
     }
 
     fn send_fd(s: &UnixStream, fd: BorrowedFd<'_>, payload: &[u8]) -> io::Result<()> {
