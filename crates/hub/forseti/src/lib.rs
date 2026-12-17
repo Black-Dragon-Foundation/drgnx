@@ -36,6 +36,7 @@ pub mod rerun;
 pub mod reserve;
 pub mod row;
 pub mod safety;
+pub mod share;
 pub mod sim;
 pub mod sizing;
 pub mod split;

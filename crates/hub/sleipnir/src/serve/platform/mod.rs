@@ -195,7 +195,7 @@ pub struct LaunchReq {
     /// The machine's jobserver fifo, for a job that takes part in it.
     pub jobserver: Option<PathBuf>,
     /// The folders the output pool lent the attempt (`Lease::path`), by output name: mounted for those outputs.
-    pub pooled: Vec<(String, PathBuf)>,
+    pub pooled: Vec<crate::sync::outputs::Pooled>,
 }
 
 /// The kind of storage a runner works on.

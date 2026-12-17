@@ -40,6 +40,8 @@ pub struct LinuxPlatform {
     kvm_projects: Vec<String>,
     /// Its own `runner.conf` keeps image builds off the network (`[features] build-net = "off"`).
     build_net_off: bool,
+    /// The file-system matrix its own `runner.conf` names (`[features] fs-matrix = "PATH"`).
+    fs_matrix: Option<PathBuf>,
     /// The owner's disk cap its own `runner.conf` sets, GB (`[disk] quota_gb`).
     disk_quota_gb: Option<u64>,
     /// A `quota_gb` line of `runner.conf` that is no number (its value): the quota is unknown.
@@ -92,6 +94,7 @@ impl LinuxPlatform {
                 .collect(),
             kvm_projects: podman::kvm_projects(&conf),
             build_net_off: super::build_net_off(&conf),
+            fs_matrix: podman::fs_matrix(&conf),
             disk_quota_gb: super::disk_quota_gb(&conf),
             quota_unreadable: match super::disk_quota_reading(&conf) {
                 super::QuotaReading::Unreadable(raw) => Some(raw),
@@ -120,6 +123,7 @@ impl LinuxPlatform {
             exe: PathBuf::from("/nonexistent/sleipnir"),
             kvm_projects: vec![],
             build_net_off: false,
+            fs_matrix: None,
             disk_quota_gb: None,
             quota_unreadable: None,
             max_slots: crate::sync::slot::DEFAULT_MAX_SLOTS,
@@ -249,6 +253,10 @@ impl Platform for LinuxPlatform {
         features.extend(self.probe.devices(b, Path::new("/dev")));
         // the projects its own config lets use kvm, for the hub to read with the device (D2)
         features.extend(self.kvm_projects.iter().map(|p| format!("kvm-for:{p}")));
+        // the matrix is on offer where its own config names one: a job that asks is placed only on such a runner
+        if self.fs_matrix.is_some() {
+            features.push("fs-matrix".into());
+        }
         // its own config keeps image builds off the network: the hub sends it none from the tree (placement decision 2)
         if self.build_net_off {
             features.push("build-net-off".into());
@@ -290,6 +298,7 @@ impl Platform for LinuxPlatform {
             &self.kvm_projects,
             self.build_net_off,
         );
+        ra0.fs_matrix = self.fs_matrix.clone();
         // a `files` download is the runner's own command, with a proxy of its own: no container, no relay
         let files = super::artifacts::files_job(
             b,
@@ -436,6 +445,7 @@ impl Platform for LinuxPlatform {
             &self.kvm_projects,
             self.build_net_off,
         );
+        ra.fs_matrix = self.fs_matrix.clone();
         ra.render_node = self.probe.render_node(b, Path::new("/dev"));
         // `tmp = "disk"`: /tmp is a folder of the attempt's own, registered with it and gone with it
         if meta.spec.derived.tmp_disk {
@@ -636,6 +646,7 @@ impl Platform for LinuxPlatform {
             &self.kvm_projects,
             self.build_net_off,
         );
+        ra.fs_matrix = self.fs_matrix.clone();
         let plan = super::artifacts::prepare(
             b,
             &self.root,
@@ -964,7 +975,18 @@ impl Platform for LinuxPlatform {
     }
 
     fn fs_readings(&self, b: &saman::Blocking, roots: &[PathBuf]) -> Vec<forseti::disk::FsReading> {
-        crate::sync::fs::machine_readings(b, roots)
+        let mut out = crate::sync::fs::machine_readings(b, roots);
+        // the runner folder's file system, by what it can do (a real clone and a real mount), never by its name
+        if let (Some(first), Some(root)) = (out.first_mut(), roots.first())
+            && !crate::sync::share::shares_free(b, root)
+        {
+            first.notes.push(forseti::disk::DiskNote {
+                level: forseti::disk::FsLevel::Warn,
+                text: forseti::share::cold_text(forseti::share::COPY_CAP_BYTES),
+                command: None,
+            });
+        }
+        out
     }
 
     fn storage(&self) -> super::Storage {

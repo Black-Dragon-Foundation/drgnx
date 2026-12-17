@@ -107,6 +107,7 @@ pub fn argv(image: &str, src: &Path, target: &Path) -> villa::Result<Vec<String>
             writes_tree: false,
             overlay: None,
             outputs: vec![OutputMount {
+                layer: None,
                 host: target.to_path_buf(),
                 inside: "/outputs/scratch".into(),
             }],
@@ -126,6 +127,7 @@ pub fn argv(image: &str, src: &Path, target: &Path) -> villa::Result<Vec<String>
         job_labels: false,
         allowed: vec![],
         render_node: None,
+        fs_matrix: None,
         tmp: None,
     };
     podman::argv(&req, &caps, &ra)

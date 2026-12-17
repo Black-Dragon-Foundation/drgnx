@@ -55,6 +55,9 @@ fn refuse_job(message: impl Into<String>) -> Refusal {
 /// Where the source (the worktree, a slot, a private copy) appears inside the container.
 pub const WORK: &str = "/work";
 pub use forseti::outputs::OUTPUTS_INSIDE;
+
+mod conf;
+pub use conf::{allowed_for, fs_matrix, kvm_projects};
 /// Where `drgnx-key` appears.
 pub const KEY_HELPER: &str = "/run/drgnx/key";
 /// The abstract socket name a keyed job's sidecar listens on for `drgnx-key`, in the namespace the job joins.
@@ -198,6 +201,9 @@ pub use crate::linux::overlay::Overlay;
 pub struct OutputMount {
     pub host: PathBuf,
     pub inside: String,
+    /// The folder is the lower layer of the job's own layer (podman's overlay volume, `:O`): what the job writes lands
+    /// in the layer, which the runner merges into the folder or drops at the job's end ([`crate::sync::outputs`]).
+    pub layer: Option<crate::sync::outputs::Layer>,
 }
 
 /// The variables the argv builder sets itself: a job's `env` never names one.
@@ -301,6 +307,8 @@ pub struct RunnerArgs {
     pub allowed: Vec<Feature>,
     /// The render node a `render` job gets (`/dev/dri/renderD128`): the one the probe found; none: `render` is refused.
     pub render_node: Option<String>,
+    /// The folder of the file-system matrix this runner's config names ([`fs_matrix`]).
+    pub fs_matrix: Option<PathBuf>,
     /// A job's `/tmp` on disk (a pack's `tmp = "disk"`): this host folder, mounted `rw,Z` at `/tmp` in place of the
     /// default tmpfs, so a big fixture is no memory and no tmpfs quota ([[fedora45-tmp-usrquota]]). A runner only.
     pub tmp: Option<PathBuf>,
@@ -320,6 +328,7 @@ impl RunnerArgs {
             job_labels: true,
             allowed: vec![],
             render_node: None,
+            fs_matrix: None,
             tmp: None,
         }
     }
@@ -334,6 +343,7 @@ impl RunnerArgs {
             job_labels: true,
             allowed: vec![],
             render_node: None,
+            fs_matrix: None,
             tmp: None,
         }
     }
@@ -631,7 +641,15 @@ pub enum Feature {
     /// `--cap-add=SYS_PTRACE`: a debugger attaches to the job's own processes (the debug adapters' tests). Like
     /// `sandbox`, only on a `mine` runner where the user enabled it for the project.
     Ptrace,
+    /// The machine's file-system matrix (`fs-matrix = "PATH"` under `[features]` of its `runner.conf`): a folder with one
+    /// mounted file system per type, bind-mounted read-write at [`FS_MATRIX_INSIDE`] with `DRGNX_TEST_FS_MATRIX` naming
+    /// it, for the tests of the pool's file-system rules. A runner without the line does not offer it, so no such job
+    /// is placed there.
+    FsMatrix,
 }
+
+/// Where the file-system matrix is inside a job that asked for it.
+pub const FS_MATRIX_INSIDE: &str = "/fs-matrix";
 
 impl Feature {
     pub fn parse(s: &str) -> Option<Feature> {
@@ -642,6 +660,7 @@ impl Feature {
             "build-net" => Feature::BuildNet,
             "kvm" => Feature::Kvm,
             "ptrace" => Feature::Ptrace,
+            "fs-matrix" => Feature::FsMatrix,
             _ => return None,
         })
     }
@@ -654,64 +673,9 @@ impl Feature {
             Feature::BuildNet => "build-net",
             Feature::Kvm => "kvm",
             Feature::Ptrace => "ptrace",
+            Feature::FsMatrix => "fs-matrix",
         }
     }
-}
-
-/// What a runner allows a job of PROJECT: the hub's `--feature` rows for PROJECT or for every project (`*`, a `mine`
-/// runner's `kvm` fact), except that a `kvm` row for PROJECT alone also needs the runner's own opt-in, `KVM_PROJECTS`
-/// (its `runner.conf`, [`kvm_projects`]): a shared or my-cloud machine's owner says which projects may have `/dev/kvm`.
-/// BUILD_NET_OFF (the same file's `build-net = "off"`) drops `build-net` whatever the rows say.
-pub fn allowed_for(
-    project: &str,
-    rows: &[(String, Feature)],
-    kvm_projects: &[String],
-    build_net_off: bool,
-) -> Vec<Feature> {
-    let mut out: Vec<Feature> = vec![];
-    for (p, f) in rows {
-        let ok = match (p.as_str(), f) {
-            (_, Feature::BuildNet) if build_net_off => false,
-            ("*", _) => true,
-            (p, Feature::Kvm) => p == project && kvm_projects.iter().any(|k| k == project),
-            (p, _) => p == project,
-        };
-        if ok && !out.contains(f) {
-            out.push(*f);
-        }
-    }
-    out
-}
-
-/// The projects a runner's own config lets use `/dev/kvm`: the `kvm = ["a", "b"]` line under `[features]` of its
-/// `runner.conf`. Only that one shape is read (a TOML subset); anything else is ignored.
-pub fn kvm_projects(text: &str) -> Vec<String> {
-    let mut in_features = false;
-    for line in text.lines().map(str::trim) {
-        if line.starts_with('[') {
-            in_features = line == "[features]";
-        } else if in_features
-            && let Some(list) = line
-                .strip_prefix("kvm")
-                .map(str::trim_start)
-                .and_then(|r| r.strip_prefix('='))
-                .map(str::trim)
-                .and_then(|r| r.strip_prefix('['))
-                .and_then(|r| r.strip_suffix(']'))
-        {
-            return list
-                .split(',')
-                .map(|p| p.trim().trim_matches('"'))
-                .filter(|p| {
-                    !p.is_empty()
-                        && p.bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-                })
-                .map(str::to_string)
-                .collect();
-        }
-    }
-    vec![]
 }
 
 /// What the `sandbox` feature gives the container, so that bwrap and other namespace sandboxes run inside the job:
@@ -724,7 +688,9 @@ pub const SANDBOX_ARGS: [&str; 2] = ["--security-opt=unmask=ALL", "--security-op
 fn feature_args(req: &ContainerReq, ra: &RunnerArgs) -> Result<Vec<OsString>, Refusal> {
     let mut a: Vec<OsString> = vec![];
     for f in &req.features {
-        if !ra.allowed.contains(f) {
+        // the matrix is the runner's own: its config line is the owner's word, no per-project opt-in
+        let own = *f == Feature::FsMatrix && ra.fs_matrix.is_some();
+        if !own && !ra.allowed.contains(f) {
             return Err(refuse_job(format!(
                 "this job needs {:?}, which this runner does not allow for its project",
                 f.name()
@@ -738,6 +704,18 @@ fn feature_args(req: &ContainerReq, ra: &RunnerArgs) -> Result<Vec<OsString>, Re
             Feature::Udmabuf => "--device=/dev/udmabuf".into(),
             Feature::Kvm => "--device=/dev/kvm".into(),
             Feature::Ptrace => "--cap-add=SYS_PTRACE".into(),
+            Feature::FsMatrix => {
+                let dir = ra
+                    .fs_matrix
+                    .as_deref()
+                    .ok_or_else(|| refuse("this runner has no file-system matrix to give"))?;
+                // `z`: the folder's file systems are the machine's, shared by every job that asks
+                a.push("-v".into());
+                a.push(format!("{}:{FS_MATRIX_INSIDE}:rw,z", mount_source(dir)?).into());
+                a.push("-e".into());
+                a.push(format!("DRGNX_TEST_FS_MATRIX={FS_MATRIX_INSIDE}").into());
+                continue;
+            }
             Feature::Render => {
                 let node = ra
                     .render_node
@@ -898,7 +876,20 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                     )));
                 }
                 a.push("-v".into());
-                a.push(format!("{}:{}:rw,Z", mount_source(&o.host)?, o.inside).into());
+                a.push(
+                    match &o.layer {
+                        // podman takes no `z` with `O`: the layer's mount carries the container's own label
+                        Some(l) => format!(
+                            "{}:{}:O,upperdir={},workdir={}",
+                            mount_source(&o.host)?,
+                            o.inside,
+                            mount_source(&l.upper)?,
+                            mount_source(&l.work)?
+                        ),
+                        None => format!("{}:{}:rw,Z", mount_source(&o.host)?, o.inside),
+                    }
+                    .into(),
+                );
             }
             if let Some(g) = &m.git_ro {
                 // the mountpoint `.git` is made in the attempt's own layer: a source mounted read-only has none to make it in
@@ -1306,6 +1297,7 @@ pub fn check_limits(
 mod tests {
     use super::*;
 
+    mod fs_layers;
     mod run_limit;
     mod store_mounts;
 
@@ -1361,6 +1353,7 @@ mod tests {
                 writes_tree: false,
                 overlay: None,
                 outputs: vec![OutputMount {
+                    layer: None,
                     host: "/r/slots/k1-target".into(),
                     inside: "/outputs/target".into(),
                 }],
@@ -2852,10 +2845,12 @@ mod tests {
         let r = with_runner(|m| {
             m.outputs = vec![
                 OutputMount {
+                    layer: None,
                     host: "/r/o/one".into(),
                     inside: "/outputs/one".into(),
                 },
                 OutputMount {
+                    layer: None,
                     host: "/r/o/two".into(),
                     inside: "/work/two".into(),
                 },
@@ -2880,6 +2875,7 @@ mod tests {
         ] {
             let r = with_runner(|m| {
                 m.outputs = vec![OutputMount {
+                    layer: None,
                     host: "/r/o/one".into(),
                     inside: inside.into(),
                 }]
@@ -2937,6 +2933,7 @@ mod tests {
     fn the_stats_folder_is_an_output_the_runner_takes() {
         let r = with_runner(|m| {
             m.outputs.push(OutputMount {
+                layer: None,
                 host: "/r/attempt/cache-stats".into(),
                 inside: super::super::cachestats::INSIDE.into(),
             })
@@ -2958,6 +2955,7 @@ mod tests {
         let job_caused = [
             with_runner(|m| {
                 m.outputs = vec![OutputMount {
+                    layer: None,
                     host: "/r/o/one".into(),
                     inside: "/etc".into(),
                 }]

@@ -135,6 +135,11 @@ pub fn facts(raw: &Raw, others_present: Vec<String>) -> Facts {
         cpuset_by_systemd: false,
         others_present,
         net: Vec::new(),
+        // APFS clones; the pool's own probe tells (`sync::share::probe`) when the runner folder is elsewhere
+        share: forseti::share::ShareFacts {
+            reflink: true,
+            overlay: false,
+        },
     }
 }
 

@@ -551,7 +551,15 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             let feature = one_of(
                 "feature",
                 words[1].clone(),
-                &["sandbox", "udmabuf", "render", "build-net", "kvm", "ptrace"],
+                &[
+                    "sandbox",
+                    "udmabuf",
+                    "render",
+                    "build-net",
+                    "kvm",
+                    "ptrace",
+                    "fs-matrix",
+                ],
             )
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
             let on = one_of("on|off", words[2].clone(), &["on", "off"])

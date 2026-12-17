@@ -266,10 +266,12 @@ mod tests {
         ];
         let mounts = [
             OutputMount {
+                layer: None,
                 host: "/pool/target.3".into(),
                 inside: "/work/target".into(),
             },
             OutputMount {
+                layer: None,
                 host: "/pool/build.1".into(),
                 inside: "/work/build".into(),
             },

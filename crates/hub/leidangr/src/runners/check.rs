@@ -2521,6 +2521,7 @@ run = ["true"]
                     .unwrap_or_default()
                     .iter()
                     .map(|d| OutputMount {
+                        layer: None,
                         host: format!("/r/attempt/{}", d.name).into(),
                         inside: overlay::output_inside(std::path::Path::new(""), d),
                     })
@@ -2732,6 +2733,7 @@ run = ["true"]
             .outputs
             .iter()
             .map(|o| OutputMount {
+                layer: None,
                 host: format!("/r/attempt/{}", o.name).into(),
                 inside: overlay::output_inside(std::path::Path::new(""), o),
             })

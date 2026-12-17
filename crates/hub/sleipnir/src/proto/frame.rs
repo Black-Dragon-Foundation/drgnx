@@ -158,6 +158,8 @@ pub struct Facts {
     /// The host's interfaces (runner networking design §4.3), read when the host is probed; empty where the host cannot
     /// say (a Mac).
     pub net: Vec<super::net::NetFact>,
+    /// What the pool's file system can do for a second build folder: clone, overlay ([`forseti::share`]).
+    pub share: forseti::share::ShareFacts,
 }
 
 /// One thing the host lacks, and what the user runs there to fix it.

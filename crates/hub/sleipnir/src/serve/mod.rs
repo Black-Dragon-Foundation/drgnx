@@ -421,7 +421,7 @@ struct Prepared {
     parser: String,
     git_ro: Option<slot::GitRo>,
     jobserver: Option<PathBuf>,
-    pooled: Vec<(String, PathBuf)>,
+    pooled: Vec<crate::sync::outputs::Pooled>,
     lent: Option<PoolLent>,
     slot_held: Option<slot::Held>,
 }

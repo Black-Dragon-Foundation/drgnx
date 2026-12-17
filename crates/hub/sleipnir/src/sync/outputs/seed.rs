@@ -32,6 +32,14 @@ impl Pool {
         p: &Picked,
         now: u64,
     ) -> villa::Result<Registered> {
+        // a folder under a layer is the folder that is already registered
+        if p.layer.is_some() {
+            return Ok(Registered {
+                making: false,
+                id: self.id_of(&p.dir),
+                seed: None,
+            });
+        }
         let seed = p.seed.as_ref().map(|s| self.id_of(&s.dir));
         self.register_dir(b, reg, k, &p.dir, seed, now)
     }
@@ -142,7 +150,7 @@ impl Pool {
         if let Some(probe) = &self.on_copy {
             probe(b, &p.dir)?;
         }
-        if crate::sync::slot::clone_tree(b, &src, &dst, self.reflink_only()).is_err() {
+        if crate::sync::slot::clone_tree(b, &src, &dst, self.reflink_only() && !p.plain).is_err() {
             // what was made is removed: an empty folder, as before
             eitri::fs::remove_dir_all(b, &dst).map_err(|e| io_err("a failed copy", e))?;
             eitri::fs::create_dir_all(b, &dst).map_err(|e| io_err("a new folder", e))?;

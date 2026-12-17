@@ -427,23 +427,32 @@ impl Ctx {
         b: &saman::Blocking,
         p: PoolLent,
         result: &serde_json::Value,
-    ) -> Vec<(String, u64)> {
+    ) -> outputs::Released {
         let Some(mut pool) = self.pool(b) else {
-            return vec![];
+            return outputs::Released::default();
         };
         // any other end keeps the folder as the job left it, its manifest unknown, and counts it used by its stage
         if !matches!(result["verdict"].as_str(), Some("Pass" | "Red")) {
+            let mut out = outputs::Released::default();
             for l in p.leases {
+                if l.layer.is_some() {
+                    let output = l.output.clone();
+                    match pool.release_layer(b, l, (&p.worktree, &[]), (false, None)) {
+                        Ok(end) => out.ends.push((output, end)),
+                        Err(e) => note("the output pool's layer", Err::<(), _>(&e)),
+                    }
+                    continue;
+                }
                 note(
                     "the output pool",
                     pool.release_unfinished(b, l, &p.worktree),
                 );
             }
-            return vec![];
+            return out;
         }
         let cost = super::disk::job_cost(result);
         let passed = result["verdict"].as_str() == Some("Pass");
-        let mut pruned = vec![];
+        let mut out = outputs::Released::default();
         for l in p.leases {
             if passed {
                 match pool.prune_unused(b, &l) {
@@ -453,17 +462,26 @@ impl Ctx {
                             "sleipnir serve: {}: freed {bytes} bytes of units the job did not use",
                             l.id
                         );
-                        pruned.push((l.output.clone(), bytes));
+                        out.pruned.push((l.output.clone(), bytes));
                     }
                     Err(e) => note("the output pool's unused units", Err::<(), _>(&e)),
                 }
+            }
+            // a job that ran in a layer over a folder: merged into it or dropped, and the attempt's fact says which
+            if l.layer.is_some() {
+                let output = l.output.clone();
+                match pool.release_layer(b, l, (&p.worktree, &p.tree), (true, cost)) {
+                    Ok(end) => out.ends.push((output, end)),
+                    Err(e) => note("the output pool's layer", Err::<(), _>(&e)),
+                }
+                continue;
             }
             note(
                 "the output pool",
                 pool.release_with(b, l, &p.worktree, &p.tree, cost),
             );
         }
-        pruned
+        out
     }
 
     /// The output a pooled job of SPEC would wait on: every folder of its partition is held and no new one may be

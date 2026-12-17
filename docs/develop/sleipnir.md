@@ -1070,8 +1070,36 @@ attempt ends. A running probe's `mem-peak` file (written by job-exec) sets its r
   holds. **A copy is a read:** it takes the folder's `seed` lock shared (while it holds `hold`, which it then lets go),
   so several new folders may copy one folder at once, and each takes the folder of its own share, never the folder of
   another share because a sibling holds the best one. A job that writes (a borrow, a trim, the guard's removal) needs
-  `hold` and `seed` both free, so no copy sees a folder change. Where the file system cannot clone, the folder starts empty. A new or empty folder is a **cold** borrow, one with
+  `hold` and `seed` both free, so no copy sees a folder change. **The way a new folder starts follows what the file system does**, never its name: the runner probes with a real clone and a real mount (`sync::share`, the `share` facts of the probe), and `forseti::share::choose` picks. A file system that clones clones. One that cannot clone but overlays (a rootless kernel overlay in a user namespace) starts the job as a **layer** over the idle folder (below). One with neither copies the bytes when the folder is at most `share-copy-cap` (default 2 GiB), else the folder starts empty; `runner disk` then notes that jobs on this machine build cold. macOS keeps `clonefile`. A new or empty folder is a **cold** borrow, one with
   earlier work in it a **warm** one (`Lease::borrow`). Several outputs are borrowed in name order, all or none.
+- **A folder as a lower layer** (`sync::outputs::layer`). The job's container mounts the idle folder's `data` as podman's
+  overlay volume (`-v DATA:/outputs/NAME:O,upperdir=U,workdir=W`); `U` and `W` are in the folder's own `layers/lK/`, so
+  every rename of the merge stays on one file system. The lease holds the folder's `seed` lock shared for the job's life,
+  so no job writes in the folder and other layers may read it. The folder is not touched until the job ends. At the end
+  (under the partition's lock) the layer is **merged** or **discarded**:
+  - *Merged* when the job ended well and the lease is the last reader (the exclusive `seed` lock is taken). The merge
+    is renames only: a whiteout deletes the lower entry, an opaque directory replaces it, a directory that is not in
+    the folder moves whole, a directory that is merges into it, a file or link replaces. The folder is then exactly
+    the view the job saw at its end: its own files that the job did not touch, plus the layer. Cargo's fingerprints judged
+    that view for the job's tree, so the folder takes the job's source record (`manifest`, `times`) as one unit, in the
+    same step; its stage stays. A next job at that tree builds nothing.
+  - *Discarded*, with a typed reason, when another layer still reads the folder (`read-by-others`), when the job did not
+    end well (`not-finished`) or when the merge failed (`merge-failed`, and the folder is trashed). The attempt's `lend`
+    names it (`layered_over`, `layer_end`, `layer_why`), so a build that did not keep its work has its reason.
+  - *Restart story.* Before its first rename the merge writes the file `merging` in the folder (an atomic write). A folder
+    with that mark is never lent, and the runner's start (`guard::restart`) trashes it whole: a half-merged folder is no
+    view of any tree. A layer that was never merged is only files in `layers/`; the folder's own record shows nothing of it.
+  - A job that wants the folder while a merge runs does not wait: the merge holds the `seed` lock exclusive, so the folder is
+    not takeable, and the job takes another idle folder or starts cold.
+  - Where the merged view differs from what the job saw: a job that wrote through a hard link into the lower file in
+    place (copy-up gives the layer its own inode, so the lower file stays and the layer's wins: the same view); files
+    that changed in the folder while the job ran (none: the `seed` lock keeps every writer out); a rename of a lower
+    directory (the kernel answers `EXDEV`, no redirect is made, so the tool copies, as on any overlay).
+- **The file-system matrix** (`tests/fs_matrix.rs`, stage `fsmatrix`). One mounted ext4, xfs and btrfs
+  (`tooling/fs-matrix-setup.sh`) run the same life of a folder: a file system that clones clones, ext4 starts a layer and
+  merges it. The folder with the mounts is the runner's own word: `fs-matrix = "PATH"` under `[features]` of its
+  `runner.conf`. The runner then offers the `fs-matrix` feature (a job that asks is placed only on a runner that offers it), and the job gets the folder read-write at `/fs-matrix` with
+  `DRGNX_TEST_FS_MATRIX` naming it. A test that does not find its mount fails and names it.
 - **The attempt's fact.** `lend` writes what it did to the attempt's folder (`lend.json`, `outputs::Lend`) and logs it;
   `finish` returns it in the result as `lend`, the hub keeps it on the attempt (`Attempt::lend`, in its row), and `jobs why`
   prints one line for each attempt that named it (`attempt 2 outputs: target o2 (warm; the folder of its stage closest to its source)`, or `target o4 (warm; a new folder, a copy of o2)`):

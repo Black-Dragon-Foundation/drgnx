@@ -119,7 +119,7 @@ fn image_of(
 /// The attempt `prepare` resolves: its id (`<job>.<attempt>`) and the folders the output pool lent it, by output name.
 pub(super) struct Attempt<'a> {
     pub id: &'a str,
-    pub pooled: &'a [(String, PathBuf)],
+    pub pooled: &'a [crate::sync::outputs::Pooled],
     /// The `{jobs}` the grant ran the job at ([`forseti::size`]; 0 reads as one).
     pub jobs: u32,
 }
@@ -130,18 +130,19 @@ pub(super) struct Attempt<'a> {
 fn output_mounts(
     mounts: &[cache::Mount],
     outputs: &[forseti::OutputDecl],
-    pooled: &[(String, PathBuf)],
+    pooled: &[crate::sync::outputs::Pooled],
 ) -> Vec<OutputMount> {
     mounts
         .iter()
         .filter(|m| m.kind == MountKind::Output)
         .zip(outputs)
-        .map(|(m, o)| OutputMount {
-            host: pooled
-                .iter()
-                .find(|(name, _)| *name == o.name)
-                .map_or_else(|| m.host.clone(), |(_, h)| h.clone()),
-            inside: m.inside.clone(),
+        .map(|(m, o)| {
+            let lent = pooled.iter().find(|p| p.name == o.name);
+            OutputMount {
+                layer: lent.and_then(|p| p.layer.clone()),
+                host: lent.map_or_else(|| m.host.clone(), |p| p.path.clone()),
+                inside: m.inside.clone(),
+            }
         })
         .collect()
 }
@@ -395,7 +396,7 @@ pub(super) fn prepare(
     let networked = !spec.derived.hosts.is_empty();
     let specs = suite_caches(spec);
     let mounts = cache::mounts_for(&job, &spec.derived.outputs, &specs);
-    let pooled: &[(String, PathBuf)] = if networked { &[] } else { pooled };
+    let pooled: &[crate::sync::outputs::Pooled] = if networked { &[] } else { pooled };
     let mut outputs = output_mounts(&mounts, &spec.derived.outputs, pooled);
     // a stage that does not write its tree writes it in its own layer, its outputs mounted inside that at their paths
     if !spec.writes_tree {
@@ -411,6 +412,7 @@ pub(super) fn prepare(
         eitri::fs::create_dir_all(b2, &host)
             .map_err(|e| villa::Error::io(format!("{}: {e}", host.display())))?;
         outputs.push(OutputMount {
+            layer: None,
             host,
             inside: BUILD_INSIDE.into(),
         });
@@ -1359,7 +1361,11 @@ mod tests {
                 stats: None,
             }];
             spec.derived.outputs = vec![decl("target")];
-            let pooled = [("target".to_string(), PathBuf::from("/r/pool/p/o1/data"))];
+            let pooled = [crate::sync::outputs::Pooled {
+                name: "target".to_string(),
+                path: PathBuf::from("/r/pool/p/o1/data"),
+                layer: None,
+            }];
             let at = Attempt {
                 id: "t.1",
                 pooled: &pooled,
@@ -1895,7 +1901,11 @@ mod tests {
         };
         let outs = [decl("target"), decl("deps")];
         let mounts = cache::mounts_for(&job, &outs, &[]);
-        let pooled = [("target".to_string(), PathBuf::from("/r/pool/p/o1/data"))];
+        let pooled = [crate::sync::outputs::Pooled {
+            name: "target".to_string(),
+            path: PathBuf::from("/r/pool/p/o1/data"),
+            layer: None,
+        }];
         let got = output_mounts(&mounts, &outs, &pooled);
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].host, Path::new("/r/pool/p/o1/data"));
@@ -1911,14 +1921,17 @@ mod tests {
         let outs = [decl("target"), decl("deps")];
         let mounts = vec![
             OutputMount {
+                layer: None,
                 host: "/r/pool/p/o1/data".into(),
                 inside: "/outputs/target".into(),
             },
             OutputMount {
+                layer: None,
                 host: "/r/jobs/j.1/outputs/deps".into(),
                 inside: "/outputs/deps".into(),
             },
             OutputMount {
+                layer: None,
                 host: "/r/jobs/j.1/build".into(),
                 inside: BUILD_INSIDE.into(),
             },

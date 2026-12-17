@@ -98,9 +98,15 @@ impl Ctx {
             .as_ref()
             .ok()
             .and_then(|s| self.lend(b, &dir, &meta, s, tree));
-        let pooled: Vec<(String, std::path::PathBuf)> = lent
+        let pooled: Vec<crate::sync::outputs::Pooled> = lent
             .iter()
-            .flat_map(|p| p.leases.iter().map(|l| (l.output.clone(), l.path.clone())))
+            .flat_map(|p| {
+                p.leases.iter().map(|l| crate::sync::outputs::Pooled {
+                    name: l.output.clone(),
+                    path: l.path.clone(),
+                    layer: l.layer.clone(),
+                })
+            })
             .collect();
         let prep = Prepared {
             dir,
