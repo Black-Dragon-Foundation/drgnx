@@ -194,7 +194,7 @@ const JOB_TABLES: [&str; 10] = [
     "job_tests",
     "job_unit_pass",
     "job_unit_manifest",
-    "job_unit_compare",
+    "job_unit_reads",
     "job_compile_verdict",
 ];
 

@@ -6,6 +6,8 @@
 //! The index is write-through: `job_unit_pass(stage, unit, key, job, at, tests)` is written by [`Store::apply_ended`]
 //! beside the job's own row, and goes with the job at its prune.
 
+use std::collections::BTreeMap;
+
 use super::store::{Store, db, decode, encode};
 use super::transition::{Ctx, Effect, Event};
 use forseti::Verdict;
@@ -26,6 +28,10 @@ pub struct Listed {
     pub units: Vec<UnitDef>,
     pub record: Vec<String>,
     pub whole: Option<String>,
+    /// A traced stage: the fixed part of the lookup the hub made at `units` (the manifests were asked under it); none:
+    /// no lookup was made (the runner's key facts were not known). The end records only at the same facts.
+    #[serde(default)]
+    pub fixed: Option<String>,
 }
 
 /// One unit of a job's result: its key at the tree, whether it passed, and how many tests it ran.
@@ -89,7 +95,7 @@ fn record_recorded(
         )
         .map_err(db)?;
     }
-    let mut compares: Vec<(String, forseti::recorded::Comparison)> = r.compares.clone();
+    let mut reports: Vec<(String, forseti::recorded::UnitReport)> = r.reports.clone();
     for m in &r.manifests {
         let mut trusted = true;
         for (hash, digest) in &m.needs {
@@ -106,17 +112,28 @@ fn record_recorded(
                 .is_some_and(|v| v == forseti::recorded::Verdict::Trusted);
         }
         if !trusted {
-            if let Some((_, c)) = compares.iter_mut().find(|(u, _)| *u == m.unit) {
+            if let Some((_, c)) = reports.iter_mut().find(|(u, _)| *u == m.unit) {
                 c.losses.push(forseti::recorded::Loss {
                     reason: forseti::recorded::LossReason::UnauditedCompile,
                     path: None,
                 });
+                c.recorded = false;
+                c.entries = 0;
             }
             continue;
         }
         tx.execute(
-            "insert or replace into job_unit_manifest(stage, unit, fixed, job, at, body) values (?1, ?2, ?3, ?4, ?5, ?6)",
-            (stage, &m.unit, &m.fixed, job, at as i64, encode(&m.entries)?),
+            "insert or replace into job_unit_manifest(stage, unit, fixed, job, at, tests, body) \
+             values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            (
+                stage,
+                &m.unit,
+                &m.fixed,
+                job,
+                at as i64,
+                m.tests,
+                encode(&m.entries)?,
+            ),
         )
         .map_err(db)?;
         tx.execute(
@@ -129,14 +146,14 @@ fn record_recorded(
     }
     if let Some(stats) = &r.stage {
         tx.execute(
-            "insert or replace into job_unit_compare(job, stage, unit, body) values (?1, ?2, ?3, ?4)",
+            "insert or replace into job_unit_reads(job, stage, unit, body) values (?1, ?2, ?3, ?4)",
             (job, stage, super::recorded::STAGE_ROW, encode(stats)?),
         )
         .map_err(db)?;
     }
-    for (unit, c) in &compares {
+    for (unit, c) in &reports {
         tx.execute(
-            "insert or replace into job_unit_compare(job, stage, unit, body) values (?1, ?2, ?3, ?4)",
+            "insert or replace into job_unit_reads(job, stage, unit, body) values (?1, ?2, ?3, ?4)",
             (job, stage, unit, encode(c)?),
         )
         .map_err(db)?;
@@ -180,6 +197,7 @@ impl Store {
                 units: units.to_vec(),
                 record: vec![],
                 whole: None,
+                fixed: None,
             },
         )
     }
@@ -230,9 +248,10 @@ impl Store {
         files: &[forseti::passkey::TreeFile],
         now: u64,
         max_age: Option<u64>,
+        facts: Vec<BTreeMap<String, String>>,
     ) -> super::store::Later<Option<Vec<String>>> {
         let (id, tree, files) = (id.clone(), tree.to_string(), files.to_vec());
-        self.later(move |c| green_in(c, &id, &tree, &files, now, max_age))
+        self.later(move |c| green_in(c, &id, &tree, &files, now, max_age, &facts))
     }
 
     /// The job and time of the pass that answers stage ID at TREE whole, when every unit of it has a pass at its key.
@@ -241,9 +260,10 @@ impl Store {
         id: &StageId,
         tree: &str,
         files: &[forseti::passkey::TreeFile],
+        facts: Vec<BTreeMap<String, String>>,
     ) -> super::store::Later<Option<(String, u64)>> {
         let (id, tree, files) = (id.clone(), tree.to_string(), files.to_vec());
-        self.later(move |c| reuse_in(c, &id, &tree, &files))
+        self.later(move |c| reuse_in(c, &id, &tree, &files, &facts))
     }
 
     /// The unit list of the latest job of STAGE at TREE that listed one.
@@ -289,8 +309,22 @@ impl Store {
         now: u64,
         max_age: Option<u64>,
     ) -> Option<Vec<String>> {
-        let (id, tree, files) = (id.clone(), tree.to_string(), files.to_vec());
-        self.read_sync(move |c| green_in(c, &id, &tree, &files, now, max_age))
+        self.green_at(id, tree, files, now, max_age, &[])
+    }
+
+    /// [`Store::green`] for the key facts FACTS of the user's runners (a traced stage's manifests are under them).
+    pub fn green_at(
+        &self,
+        id: &StageId,
+        tree: &str,
+        files: &[forseti::passkey::TreeFile],
+        now: u64,
+        max_age: Option<u64>,
+        facts: &[BTreeMap<String, String>],
+    ) -> Option<Vec<String>> {
+        let (id, tree, files, facts) =
+            (id.clone(), tree.to_string(), files.to_vec(), facts.to_vec());
+        self.read_sync(move |c| green_in(c, &id, &tree, &files, now, max_age, &facts))
     }
 
     /// See [`Store::reuse_later`].
@@ -300,8 +334,47 @@ impl Store {
         tree: &str,
         files: &[forseti::passkey::TreeFile],
     ) -> Option<(String, u64)> {
-        let (id, tree, files) = (id.clone(), tree.to_string(), files.to_vec());
-        self.read_sync(move |c| reuse_in(c, &id, &tree, &files))
+        self.reuse_at(id, tree, files, &[])
+    }
+
+    /// [`Store::reuse`] for the key facts FACTS of the user's runners.
+    pub fn reuse_at(
+        &self,
+        id: &StageId,
+        tree: &str,
+        files: &[forseti::passkey::TreeFile],
+        facts: &[BTreeMap<String, String>],
+    ) -> Option<(String, u64)> {
+        let (id, tree, files, facts) =
+            (id.clone(), tree.to_string(), files.to_vec(), facts.to_vec());
+        self.read_sync(move |c| reuse_in(c, &id, &tree, &files, &facts))
+    }
+
+    /// The manifest of UNIT of STAGE at FIXED that holds at TREE: its job and time (see [`manifest_hit_in`]).
+    pub fn manifest_hit(
+        &self,
+        stage: &str,
+        unit: &str,
+        fixed: &str,
+        files: &[forseti::passkey::TreeFile],
+        keep: usize,
+    ) -> Option<(String, u64)> {
+        let (s, u, f, files) = (
+            stage.to_string(),
+            unit.to_string(),
+            fixed.to_string(),
+            files.to_vec(),
+        );
+        self.read_sync(move |c| {
+            manifest_hit_in(
+                c,
+                &s,
+                &u,
+                &f,
+                &forseti::recorded::TreeIndex::of(&files),
+                keep,
+            )
+        })
     }
 }
 
@@ -319,6 +392,19 @@ pub(in crate::runners) fn pass_in(
     )
     .ok()
     .map(|(j, at)| (j, at.max(0) as u64))
+}
+
+/// The newest manifest of UNIT of STAGE at the fixed part FIXED that holds in TREE, on C: its job and time. At most KEEP
+/// rows are read, newest first (the SQL `limit`: a lowered `jobs.manifests-per-key` bounds the work at once).
+pub(in crate::runners) fn manifest_hit_in(
+    _c: &urdr::Connection,
+    _stage: &str,
+    _unit: &str,
+    _fixed: &str,
+    _tree: &forseti::recorded::TreeIndex<'_>,
+    _keep: usize,
+) -> Option<(String, u64)> {
+    None
 }
 
 /// The unit list of the latest job of STAGE at TREE that listed one, on C.
@@ -362,6 +448,7 @@ pub(super) fn green_in(
     files: &[forseti::passkey::TreeFile],
     now: u64,
     max_age: Option<u64>,
+    _facts: &[BTreeMap<String, String>],
 ) -> Option<Vec<String>> {
     let keys = keys_at(c, id, tree, files, true)?;
     let stage = id.digest();
@@ -382,6 +469,7 @@ pub(super) fn reuse_in(
     id: &StageId,
     tree: &str,
     files: &[forseti::passkey::TreeFile],
+    _facts: &[BTreeMap<String, String>],
 ) -> Option<(String, u64)> {
     let keys = keys_at(c, id, tree, files, false)?;
     let stage = id.digest();

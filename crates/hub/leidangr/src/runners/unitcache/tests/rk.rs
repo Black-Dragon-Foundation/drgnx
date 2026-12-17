@@ -47,3 +47,74 @@ fn a_run_word_that_is_no_tree_file_adds_nothing() {
     assert_eq!(keys(&named, "s1")["a"], keys(&named, "s2")["a"]);
     assert_eq!(ids(&bare), ["bash"]);
 }
+
+// ---- a traced stage: one key for every unit, the fixed part ------------------------------------------------------------
+
+use forseti::recorded::Fact;
+
+fn traced() -> StageId {
+    StageId {
+        stage: "nextest".into(),
+        key: key_cfg(&Canon::Plist(vec![]), &[], &[], true),
+        recorded: Some(vec![Fact::Kernel]),
+        ..StageId::default()
+    }
+}
+
+fn uc() -> UnitCache {
+    UnitCache {
+        list: vec!["units".into()],
+        reader: "lines".into(),
+        dialect: Some("args:--package={name}".into()),
+        template: vec!["run".into(), ROWS.into()],
+        files: Some(Arc::new(vec![TreeFile::new(
+            "crates/a/lib.rs",
+            0o100644,
+            "a1",
+        )])),
+        ..UnitCache::default()
+    }
+}
+
+fn kernel(k: &str) -> BTreeMap<String, String> {
+    BTreeMap::from([("kernel".to_string(), k.to_string())])
+}
+
+// [D] pure: with the key facts of the runner, every unit's key is the stage's fixed part, and a manifest under it is a
+// record: when each unit has one, the job is a no-op; the run remembers the fixed part for the end
+#[test]
+fn a_traced_stage_keys_every_unit_by_its_fixed_part() {
+    let id = traced();
+    let fixed = id.fixed_part(&kernel("k1")).unwrap();
+    let have = |_: &str, k: &str| (k == fixed).then_some(5);
+    let a = answer_at(&uc(), &id, UNITS, false, 10, &have, Some(&kernel("k1")));
+    assert!(a.skip && a.argv.is_none(), "{a:?}");
+    let run = a.run.unwrap();
+    assert_eq!(run.fixed.as_deref(), Some(fixed.as_str()));
+    assert!(run.keys.values().all(|k| *k == fixed));
+    // another kernel: the same manifests are under another fixed part, so every unit runs
+    let b = answer_at(&uc(), &id, UNITS, false, 10, &have, Some(&kernel("k2")));
+    assert!(!b.skip && b.argv.is_some(), "{b:?}");
+}
+
+// [D] pure: with no key facts no lookup is made, whatever records exist: every unit runs and the run has no lookup
+#[test]
+fn a_traced_stage_without_key_facts_makes_no_lookup() {
+    let id = traced();
+    let all = |_: &str, _: &str| Some(5);
+    let a = answer_at(&uc(), &id, UNITS, false, 10, &all, None);
+    assert!(!a.skip, "{a:?}");
+    assert_eq!(
+        a.argv.as_deref(),
+        Some(
+            &[
+                "run".to_string(),
+                "--package=a".into(),
+                "--package=b".into()
+            ][..]
+        )
+    );
+    let run = a.run.unwrap();
+    assert_eq!(run.fixed, None);
+    assert_eq!(run.record, ["a", "b"]);
+}

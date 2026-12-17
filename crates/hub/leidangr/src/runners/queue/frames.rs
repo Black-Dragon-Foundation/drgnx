@@ -1684,6 +1684,9 @@ impl Queue {
                         .is_some_and(|x| x.r.trust == RunnerTrust::Shared)
                 });
                 let evidence = Self::evidence_of(st, job, &result, runner.as_deref());
+                if let (true, Some(r)) = (evidence.recorded.facts_changed, runner.as_deref()) {
+                    Self::reprobe(st, r);
+                }
                 let ran = Ran {
                     attempt: n,
                     verdict: verdict_of(&result).unwrap_or(forseti::Verdict::Pass),
@@ -1823,11 +1826,28 @@ impl Queue {
         // the passes are read by the writer, after every batch sent before: the owner reads no file. The plan comes back
         // as a message of the owner's own.
         let (fresh, text, mail) = (j.spec.fresh, text.to_string(), self.mail.clone());
+        // a traced stage looks up its manifests under the key facts of THIS runner (none known: no lookup)
+        let facts = st.runners.get(runner).and_then(|x| x.key_facts.clone());
+        let keep = st.manifests_per_key();
         let (runner, r) = (runner.to_string(), r.clone());
         st.store.on_writer(move |c| {
             let digest = id.digest();
-            let have = |u: &str, k: &str| jb::passes::pass_in(c, &digest, u, k).map(|(_, at)| at);
-            let ans = super::unitcache::answer(&uc, &id, &text, fresh, now, &have);
+            let files = uc.files.clone();
+            // the tree is indexed once for the whole listing, not once for each manifest
+            let index = files
+                .as_ref()
+                .map(|f| forseti::recorded::TreeIndex::of(f.as_slice()));
+            let traced = id.recorded.is_some();
+            let have = |u: &str, k: &str| {
+                if traced {
+                    let hit = jb::passes::manifest_hit_in(c, &digest, u, k, index.as_ref()?, keep);
+                    hit.map(|(_, at)| at)
+                } else {
+                    jb::passes::pass_in(c, &digest, u, k).map(|(_, at)| at)
+                }
+            };
+            let ans =
+                super::unitcache::answer_at(&uc, &id, &text, fresh, now, &have, facts.as_ref());
             mail.tell(Msg::Setup(Box::new(
                 move |_b: &saman::Blocking, q: &Queue, st: &mut Core| {
                     q.units_planned(st, &runner, &r, ans)
@@ -1850,6 +1870,7 @@ impl Queue {
                 units: run.units.clone(),
                 record: run.record.clone(),
                 whole: run.whole.clone(),
+                fixed: run.fixed.clone(),
             };
             if let Err(e) = st.store.put_plan(&r.job, &plan) {
                 tracing::warn!(
@@ -1910,38 +1931,56 @@ impl Queue {
             .as_ref()
             .map(|u| u.ok_exits.clone())
             .unwrap_or_default();
-        let listed_units = listed.units.clone();
+        // a traced stage has one key for every unit (its fixed part), and its pass record is the manifest, not a declared pass
+        let traced = pack.stage_id.recorded.is_some();
+        let lookup = listed.fixed.clone();
+        let keys = if traced {
+            let k = lookup.clone().unwrap_or_default();
+            listed
+                .units
+                .iter()
+                .map(|u| (u.name.clone(), k.clone()))
+                .collect()
+        } else {
+            pack.stage_id.unit_keys(&listed.units, &files)
+        };
         let run = super::unitcache::Run {
-            keys: pack.stage_id.unit_keys(&listed.units, &files),
+            keys,
             units: listed.units,
             record: listed.record,
             cached: vec![],
             whole: listed.whole,
+            fixed: lookup.clone(),
         };
         let rows = super::unitcache::rows_of(result);
         let passed = verdict == forseti::Verdict::Pass;
-        let units: Vec<jb::UnitResult> =
-            super::unitcache::recordable(&run, &rows, passed, &ok_exits)
-                .into_iter()
+        let ran = super::unitcache::recordable(&run, &rows, passed, &ok_exits);
+        let passed_tests: Vec<(String, u32)> =
+            ran.iter().map(|(u, _, n)| (u.clone(), *n)).collect();
+        let units: Vec<jb::UnitResult> = if traced {
+            vec![]
+        } else {
+            ran.into_iter()
                 .map(|(unit, key, tests)| jb::UnitResult {
                     unit,
                     key,
                     passed: true,
                     tests,
                 })
-                .collect();
-        // the recording the runner put in its result (recorded keys): its manifests and comparisons
+                .collect()
+        };
+        // the recording the runner put in its result (recorded keys): its manifests and what each unit read or lost
         let recorded = result
             .get("recorded")
             .and_then(|v| serde_json::from_value::<forseti::recorded::Recorded>(v.clone()).ok())
+            .filter(|_| traced)
             .map(|rec| {
-                let names: Vec<String> = units.iter().map(|u| u.unit.clone()).collect();
                 jb::recorded::of(
                     &rec,
                     &pack.stage_id,
-                    &listed_units,
                     &files,
-                    &names,
+                    &passed_tests,
+                    lookup.as_deref(),
                     st.manifests_per_key(),
                 )
             })
@@ -2512,6 +2551,9 @@ impl Queue {
                     }
                     // the units it ran that passed go with its end, in the store's one transaction
                     let mut evidence = Self::evidence_of(st, &job, &result, runner.as_deref());
+                    if let (true, Some(r)) = (evidence.recorded.facts_changed, runner.as_deref()) {
+                        Self::reprobe(st, r);
+                    }
                     // what its compiler cache did for it, as the runner read it after the job
                     evidence.cache = cache_of(&result);
                     // an eviction by its runner's ladder: the store counts it, and ends the job at `evict-max`

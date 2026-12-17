@@ -1871,6 +1871,9 @@ pub struct GreenAnswer {
     pub missing: Vec<GreenMissing>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub ran: Vec<String>,
+    /// The traced stages whose units are missing because no runner has told its key facts yet.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub no_facts: Vec<String>,
 }
 
 /// `jobs/output`'s params: the worktree, the stage, and whose pass answers (the author's own by default, as the check of

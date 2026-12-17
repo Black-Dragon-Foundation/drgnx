@@ -8,6 +8,10 @@ fn f(path: &str, mode: u32, blob: &str) -> TreeFile {
     TreeFile::new(path, mode, blob)
 }
 
+fn holds(entries: &[Entry], files: &[TreeFile]) -> bool {
+    TreeIndex::of(files).holds(entries)
+}
+
 fn tree() -> Vec<TreeFile> {
     vec![
         f("a/x.txt", 0o100644, "b1"),

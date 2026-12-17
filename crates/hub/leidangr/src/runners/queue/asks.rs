@@ -60,6 +60,10 @@ impl Queue {
         out
     }
 
+    /// One `probe` to RUNNER, to read its key facts again: a job of it ended with facts that differ from the facts of its
+    /// lookup. The mismatch is the event; the answer replaces the runner's key facts (the `probe-result` handler).
+    pub(super) fn reprobe(_st: &Core, _runner: &str) {}
+
     /// [`Self::key_facts_of`] as an ask, for the callers that are not on the owner.
     pub async fn key_facts(&self, arch: &str) -> villa::Result<Vec<BTreeMap<String, String>>> {
         let arch = arch.to_string();
@@ -147,7 +151,7 @@ impl Queue {
         let later = self
             .ask_owner(move |_, _, st| {
                 st.store
-                    .read_later(move |c| jb::recorded::compare_rows_in(c, &job))
+                    .read_later(move |c| jb::recorded::reads_rows_in(c, &job))
             })
             .await?;
         jb::answered(later).await

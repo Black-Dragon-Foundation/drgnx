@@ -34,6 +34,6 @@ CREATE TABLE req(store text not null, actor text not null, req text not null, bo
 CREATE INDEX req_at on req(store, at);
 CREATE TABLE local_switch(name text primary key, value integer not null);
 CREATE TABLE job_blob(digest text primary key, body text not null);
-CREATE TABLE job_unit_manifest(stage text not null, unit text not null, fixed text not null, job text not null, at integer not null, body text not null, primary key(stage, unit, fixed, job));
-CREATE TABLE job_unit_compare(job text not null, stage text not null, unit text not null, body text not null, primary key(job, stage, unit));
+CREATE TABLE job_unit_manifest(stage text not null, unit text not null, fixed text not null, job text not null, at integer not null, tests integer not null, body text not null, primary key(stage, unit, fixed, job));
+CREATE TABLE job_unit_reads(job text not null, stage text not null, unit text not null, body text not null, primary key(job, stage, unit));
 CREATE TABLE job_compile_verdict(hash text not null, digest text not null, verdict text not null, job text not null, at integer not null, primary key(hash, digest, job));

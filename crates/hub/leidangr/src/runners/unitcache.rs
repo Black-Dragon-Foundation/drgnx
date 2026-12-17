@@ -58,6 +58,8 @@ pub struct Run {
     pub cached: Vec<String>,
     /// The whole-tree key of a stage with `key-paths` ([`whole_key`]); none for any other.
     pub whole: Option<String>,
+    /// A traced stage: the fixed part the lookup used (every unit's key is this one value); none: none was made.
+    pub fixed: Option<String>,
 }
 
 /// The hub's answer to `units`: the command to run (none: the job as it is) and what to keep for the job's end.
@@ -275,14 +277,45 @@ pub fn answer(
     now: u64,
     have: &dyn Fn(&str, &str) -> Option<u64>,
 ) -> Answer {
+    answer_at(uc, id, text, fresh, now, have, None)
+}
+
+/// [`answer`] for a runner whose key facts are FACTS (none: not known). A traced stage's key of every unit is its fixed
+/// part at those facts, and HAVE then asks for a manifest under it. With no facts no lookup is made: every unit runs
+/// and is recorded.
+pub fn answer_at(
+    uc: &UnitCache,
+    id: &StageId,
+    text: &str,
+    fresh: bool,
+    now: u64,
+    have: &dyn Fn(&str, &str) -> Option<u64>,
+    facts: Option<&BTreeMap<String, String>>,
+) -> Answer {
     if uc.filtered {
         return Answer::off();
     }
     let Ok(units) = read_units(&uc.reader, text) else {
         return Answer::off();
     };
-    let Some(keys) = uc.keys(id, &units) else {
-        return Answer::off();
+    let traced = id.recorded.is_some();
+    let fixed = facts.and_then(|f| id.fixed_part(f));
+    let keys = if traced {
+        units
+            .iter()
+            .map(|u| (u.name.clone(), fixed.clone().unwrap_or_default()))
+            .collect()
+    } else {
+        let Some(keys) = uc.keys(id, &units) else {
+            return Answer::off();
+        };
+        keys
+    };
+    let none = |_: &str, _: &str| None;
+    let have: &dyn Fn(&str, &str) -> Option<u64> = if traced && fixed.is_none() {
+        &none
+    } else {
+        have
     };
     // a gate stage whose whole-tree record is missing, or older than the stage's max-age, runs whole, whatever its
     // units have
@@ -295,7 +328,7 @@ pub fn answer(
         keys: Some(&keys),
         fresh,
         filtered: false,
-        max_age: uc.max_age,
+        max_age: if traced { None } else { uc.max_age },
         now,
         has_dialect: uc.dialect.is_some(),
         select_all: uc.select_all,
@@ -316,6 +349,7 @@ pub fn answer(
                     record: vec![],
                     cached,
                     whole: uc.whole_key(id),
+                    fixed: fixed.clone(),
                 }),
             };
         }
@@ -369,6 +403,7 @@ pub fn answer(
             record,
             cached,
             whole: uc.whole_key(id),
+            fixed,
         }),
     }
 }

@@ -1585,6 +1585,7 @@ fn green_wait(
         let g: GreenAnswer = decode(hub.call("jobs/green", params.clone())?)?;
         Ok(Green {
             missing: g.missing.into_iter().map(|m| (m.stage, m.unit)).collect(),
+            no_facts: g.no_facts,
         })
     };
     let first = ask(hub)?;
@@ -2073,6 +2074,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
             Ok(g) => {
                 let green = Green {
                     missing: g.missing.into_iter().map(|m| (m.stage, m.unit)).collect(),
+                    no_facts: g.no_facts,
                 };
                 annall::out_text(&green::lines(&green));
                 green::exit_code(&Ok(green))

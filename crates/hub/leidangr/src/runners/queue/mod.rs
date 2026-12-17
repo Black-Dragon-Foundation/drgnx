@@ -2666,7 +2666,9 @@ impl Queue {
         now: u64,
         max_age: Option<u64>,
     ) -> jb::Later<Option<Vec<String>>> {
-        st.store.green_later(id, tree_key, files, now, max_age)
+        let facts = Self::key_facts_of(st, &id.arch);
+        st.store
+            .green_later(id, tree_key, files, now, max_age, facts)
     }
 
     /// The job and time of the pass that answers stage ID at TREE_KEY whole ([`jb::Store::reuse_later`]).
@@ -2677,7 +2679,8 @@ impl Queue {
         tree_key: &str,
         files: &[forseti::passkey::TreeFile],
     ) -> jb::Later<Option<(String, u64)>> {
-        st.store.reuse_later(id, tree_key, files)
+        let facts = Self::key_facts_of(st, &id.arch);
+        st.store.reuse_later(id, tree_key, files, facts)
     }
 
     /// The pass that answers a check's job in place of a run: [`Queue::reuse`], unless the check asks for a fresh run

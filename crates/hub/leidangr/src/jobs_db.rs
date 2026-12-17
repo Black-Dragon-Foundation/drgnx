@@ -10,7 +10,7 @@
 //! - the job store (`leidangr::runners::job`): `job` (one row per job: its phase's word, when it ended, and the whole job
 //!   as JSON: its only truth; a big list of artifact build specs is a reference `{"$blob": digest}` to its one row in
 //!   `job_blob`, `runners::job::blobs`), `job_event` (the phase history), `job_input`, `job_units`, `attempt`, `job_unit_pass`,
-//!   `job_listing`, `job_unit_manifest`, `job_unit_compare` and `job_compile_verdict` (views written in the transaction that
+//!   `job_listing`, `job_unit_manifest`, `job_unit_reads` and `job_compile_verdict` (views written in the transaction that
 //!   ends a job), `job_tests`, `job_check`, `runner_health`,
 //!   `runner_allow`, `local_feature`, `local_switch`; `graph_event` (the resource graph's edges, pruned at 14 days);
 //! - the runner artifacts (`leidangr::runners::artifact`): `artifact` (one row per project, key and variant) and
@@ -51,15 +51,16 @@ fn step_6(b: &saman::Blocking, tx: &urdr::Transaction<'_>) -> urdr::Result<()> {
     crate::runners::job::blobs::migrate(b, tx)
 }
 
-/// 6 to 7 (recorded keys, phase 1): the manifest of each recorded unit pass, its comparison with the declared key, and the
-/// audit verdict of each compile unit. All three go with their job. The manifests of one `(stage, unit, fixed)` keep
+/// 6 to 7 (recorded keys): the manifest of each recorded unit pass (it is the pass record of a traced stage, with its test
+/// count), what each unit's recording read or lost (`job_unit_reads`), and the audit verdict of each compile unit. All
+/// three go with their job. The manifests of one `(stage, unit, fixed)` keep
 /// the newest `jobs.manifests-per-key`; the job store's one writer prunes them in the transaction that adds one.
 const STEP_7: &str = RECORDED;
 
 /// The tables of [`STEP_7`]: a fresh file has them from its start.
 const RECORDED: &str = "\
-create table job_unit_manifest(stage text not null, unit text not null, fixed text not null, job text not null, at integer not null, body text not null, primary key(stage, unit, fixed, job)); \
-create table job_unit_compare(job text not null, stage text not null, unit text not null, body text not null, primary key(job, stage, unit)); \
+create table job_unit_manifest(stage text not null, unit text not null, fixed text not null, job text not null, at integer not null, tests integer not null, body text not null, primary key(stage, unit, fixed, job)); \
+create table job_unit_reads(job text not null, stage text not null, unit text not null, body text not null, primary key(job, stage, unit)); \
 create table job_compile_verdict(hash text not null, digest text not null, verdict text not null, job text not null, at integer not null, primary key(hash, digest, job));";
 
 /// The `job_blob` table: a fresh file has it from its start, an older one from [`STEP_5`].

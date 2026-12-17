@@ -20,14 +20,17 @@ enum Node<'a> {
     Nothing,
 }
 
-/// The tree as a path index: files by path, and the directories that hold a file.
-struct Index<'a> {
+/// The tree as a path index: files by path, and the directories that hold a file. Made once for a tree and asked for
+/// each manifest that is tried against it.
+pub struct TreeIndex<'a> {
+    all: &'a [TreeFile],
     files: BTreeMap<&'a str, &'a TreeFile>,
     dirs: BTreeSet<String>,
 }
 
-impl<'a> Index<'a> {
-    fn of(files: &'a [TreeFile]) -> Index<'a> {
+impl<'a> TreeIndex<'a> {
+    /// The index of the listing FILES.
+    pub fn of(files: &'a [TreeFile]) -> TreeIndex<'a> {
         let mut dirs = BTreeSet::new();
         for t in files {
             let mut p = t.path.as_str();
@@ -38,10 +41,27 @@ impl<'a> Index<'a> {
                 p = parent;
             }
         }
-        Index {
+        TreeIndex {
+            all: files,
             files: files.iter().map(|t| (t.path.as_str(), t)).collect(),
             dirs,
         }
+    }
+
+    /// Whether every entry holds in the tree: the same mode and blob, the same directory digest, a directory that is
+    /// still one, a path that is still absent.
+    pub fn holds(&self, entries: &[Entry]) -> bool {
+        entries.iter().all(|e| match e {
+            Entry::File { path, mode, blob } => matches!(
+                self.node(path),
+                Node::File(t) if t.mode == Some(*mode) && &t.blob == blob
+            ),
+            Entry::Dir { path, digest } => {
+                matches!(self.node(path), Node::Dir) && &dir_digest(path, self.all) == digest
+            }
+            Entry::IsDir { path } => matches!(self.node(path), Node::Dir),
+            Entry::Absent { path } => matches!(self.node(path), Node::Nothing),
+        })
     }
 
     fn node(&self, path: &str) -> Node<'_> {
@@ -93,7 +113,7 @@ pub fn entries(reads: &[Read], files: &[TreeFile]) -> Result<Vec<Entry>, NoTrace
     if files.iter().any(|t| t.mode.is_none()) {
         return Err(NoTraceReason::OldListing);
     }
-    let index = Index::of(files);
+    let index = TreeIndex::of(files);
     let mut out = BTreeSet::new();
     for r in reads {
         let path = r.path.clone();
@@ -112,23 +132,6 @@ pub fn entries(reads: &[Read], files: &[TreeFile]) -> Result<Vec<Entry>, NoTrace
         });
     }
     Ok(out.into_iter().collect())
-}
-
-/// Whether every entry holds in the tree FILES: the same mode and blob, the same directory digest, a directory that is
-/// still one, a path that is still absent.
-pub fn holds(entries: &[Entry], files: &[TreeFile]) -> bool {
-    let index = Index::of(files);
-    entries.iter().all(|e| match e {
-        Entry::File { path, mode, blob } => matches!(
-            index.node(path),
-            Node::File(t) if t.mode == Some(*mode) && &t.blob == blob
-        ),
-        Entry::Dir { path, digest } => {
-            matches!(index.node(path), Node::Dir) && &dir_digest(path, files) == digest
-        }
-        Entry::IsDir { path } => matches!(index.node(path), Node::Dir),
-        Entry::Absent { path } => matches!(index.node(path), Node::Nothing),
-    })
 }
 
 /// The paths of the files that ENTRIES read (the ones a declared key could cover).
