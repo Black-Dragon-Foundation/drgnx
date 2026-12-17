@@ -222,8 +222,15 @@ A stage that must always build from scratch sets `outputs-pool = false`. A job w
 A stage takes its own last folder first, then a folder no stage has claimed. Stages whose builds are alike can name one
 `outputs-share = "NAME"`: a free folder that a stage of the same NAME built in comes before a new, cold folder, and when it is
 closer to the job's tree than the stage's own last folder (the stage that just built this tree) the job starts a new folder
-as a copy of it, so it compiles only what its own stage adds. Any number of jobs may copy one folder at once. drgnx's `build`,
-`nextest` share `compiled`; `clippy` and `check` share `metadata`. `jobs why` names, for each attempt, the folder its runner lent and the rule that chose it.
+as a copy of it, so it compiles only what its own stage adds. A new folder copies a folder of its own share only, never the
+folder of another share. Any number of jobs may copy one folder at once. drgnx's `build`,
+`nextest` and `doctest` share `compiled`; `clippy` and `check` share `metadata`. `jobs why` names, for each attempt, the folder its runner lent and the rule that chose it.
+
+`outputs-mode = "scratch"` (default `keep`) on a stage or a command artifact that names an `outputs-share`: the job owns no
+folder. It runs over a view of the newest folder of its share, and the view is dropped at its end, whatever the verdict; the
+folder it viewed stays as it was. Use it for a stage that runs what another stage of the share built (its features and flags
+must be that stage's). `after = ["STAGE"]` on an artifact: the artifact is built after those stages, and each stage that uses
+the artifact needs them too. `after` is for artifacts only; `outputs-mode` and `after` never change an artifact's key.
 
 **Build scope.** `scope-from = "STAGE"` on a stage makes `{scope}` in its `run` the packages that the selector of STAGE
 names (`-p A -p B`), or `--workspace` when it names none or the check is a gate; `scope-features = { PKG = ["PKG/feature"] }`

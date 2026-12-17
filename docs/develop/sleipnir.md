@@ -1072,6 +1072,21 @@ attempt ends. A running probe's `mem-peak` file (written by job-exec) sets its r
   another share because a sibling holds the best one. A job that writes (a borrow, a trim, the guard's removal) needs
   `hold` and `seed` both free, so no copy sees a folder change. **The way a new folder starts follows what the file system does**, never its name: the runner probes with a real clone and a real mount (`sync::share`, the `share` facts of the probe), and `forseti::share::choose` picks. A file system that clones clones. One that cannot clone but overlays (a rootless kernel overlay in a user namespace) starts the job as a **layer** over the idle folder (below). One with neither copies the bytes when the folder is at most `disk.share-copy-cap` (default 2 GiB; the runner's disk policy carries it to `Pool::with_copy_cap`), else the folder starts empty; `runner disk` then notes that jobs on this machine build cold. macOS keeps `clonefile`. A new or empty folder is a **cold** borrow, one with
   earlier work in it a **warm** one (`Lease::borrow`). Several outputs are borrowed in name order, all or none.
+- **The order of use** is the register's: each release gives the item the register's next use number (`used_seq`, one
+  counter in `register.json`, a file with none reads 0; the register keeps its own version and `reconcile`, not
+  `urdr::schema`, so the field needs no step). The newest folder of a stage and the toolchain used last are read from it, and
+  a folder's own record (`meta.json`) holds no clock.
+- **A new folder copies only a folder of its own share** (a stage with no `outputs-share` is its own share; a job of no
+  stage copies the folder of its worktree): a folder of another share holds output the job never reads. A borrow is **warm**
+  only when the folder has files, the record of the source they came from, and the share of the job.
+- **A scratch lease** (`sync::outputs::scratch`, `outputs-mode = "scratch"`). A follower stage (the tests that run what
+  `build` built, an artifact built in `build`'s share) owns no folder: its job runs over the newest folder of its share and
+  everything it writes is dropped at its end, whatever the verdict (`Pool::release_scratch`). The way is the borrow's
+  (`forseti::share::choose`, overlay first for every stage, then reflink, copy, cold): a layer over the folder that is
+  removed and never merged, or a new folder with the mark `scratch` that `select` never lends and the end removes with its
+  register item, or an empty marked folder when the share has none. A follower leaves the partition, the register and the
+  viewed folder as they were. At the runner's start (`guard::restart` calls `trash_unfinished`) a marked folder and a layer
+  that no job holds (`hold` and `seed` both free) are removed, so a crash leaves nothing, and a second restart acts on none.
 - **A folder as a lower layer** (`sync::outputs::layer`). The job's container mounts the idle folder's `data` as podman's
   overlay volume (`-v DATA:/outputs/NAME:O,upperdir=U,workdir=W`); `U` and `W` are in the folder's own `layers/lK/`, so
   every rename of the merge stays on one file system. The lease holds the folder's `seed` lock shared for the job's life,
@@ -1531,9 +1546,12 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
 - **The quota is enforced by events only.** `why_due` also gives `Quota` when what drgnx keeps is over the owner's quota (a
   job's end, a commit, a pull); a pass the check interval's timer starts plans with no quota (the timer exists for
   writers outside drgnx, which send no event, and they do not change drgnx's own bytes).
-- **A quota that cannot be met takes nothing.** Step 2 of the plan (`forseti::disk::plan::plan_noted`) adds up what may
-  go (not active, not pinned, not within `min-age`); when that cannot cover the bytes over the quota, it removes nothing
-  and returns a `Shortfall` naming the biggest item that stays and what holds it (`HeldBy`: a running job, a queued job,
+- **A quota that cannot be met takes the free items, and says so.** Step 2 of the plan (`forseti::disk::plan::plan_noted`)
+  removes what is free (not active, not pinned, not queued, not the newest pool folder of a stage, not within `min-age`),
+  the items that are cheap to make again first. In one class the role that is most over its budget goes first: the quota
+  is split between the roles (`forseti::disk::roles::role_budgets`) in the ratio of what their newest folders hold, so no
+  setting exists. A newest folder never goes for a quota. When the free items cannot cover the bytes over the quota, it
+  returns a `Shortfall` after it took them, naming the biggest item that stays (with its role) and what holds it (`HeldBy`: a running job, a queued job,
   the newest pool folder of its stage (`PlanPins::newest`, which yields as a queued job's pin does), the user's pin, the
   item's `min-age`, or the blob store); the words are `HeldBy::words`, the same on the log, in `runner disk` and in a
   job's wait text. The runner keeps it (`DiskState::short`), tells the log

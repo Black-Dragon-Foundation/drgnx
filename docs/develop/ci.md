@@ -46,14 +46,19 @@ libraries and binaries are among the targets). A first step of libraries and bin
 build a second time, because resolver 2 gives the dependencies of a build that has dev-dependencies other features than those
 of a build without them.
 
-`nextest` names `outputs-share = "compiled"`, as `build` does. It starts in a
-copy (a reflink) of a pool folder of the share, so its `cargo` finds the build output and compiles only what its stage adds
-(the test binaries it alone needs). The copy carries the seed's manifest and the mtimes of its sources, and a borrow gives
-each source equal to the manifest those mtimes back (docs/develop/sleipnir.md, "Stale mtimes"): a seeded folder at an
-unchanged tree compiles no workspace crate, whichever checkout holds the files. `clippy` writes metadata only and is of
-another share. A stage takes its own folder only when no folder of the share is closer to its tree, else it copies that one;
-a copy is a shared read, so any number of stages copy the folder of `build` at the same time (docs/develop/sleipnir.md,
-"The output pool").
+`nextest` and `doctest` name `outputs-share = "compiled"`, as `build` does, and `outputs-mode = "scratch"`: they own no
+folder. Each runs over a view of the newest folder of the share (a layer, or a copy that is removed at the end), so its
+`cargo` finds the build output and compiles only what its stage adds (the test binaries it alone needs), and the view is
+dropped at the job's end. A follower must have the features and flags of `build` (`--features`, `--locked`, a profile, a
+target): else the folder holds units built for other features. The pack's test in `crates/hub/vordr/tests` checks it.
+The artifact `conformance-bin` is built the same way (`outputs-mode = "scratch"`, `after = ["build"]`), and the shards
+set `outputs-pool = false`: no compiler runs in them.
+
+A view carries the seed's manifest and the mtimes of its sources, and a borrow gives each source equal to the manifest those
+mtimes back (docs/develop/sleipnir.md, "Stale mtimes"): a view at an unchanged tree compiles no workspace crate, whichever
+checkout holds the files. `clippy` writes metadata only and is of another share. A stage that keeps its folder takes its own
+folder only when no folder of the share is closer to its tree, else it copies that one; a copy is a shared read, so any
+number of stages copy the folder of `build` at the same time (docs/develop/sleipnir.md, "The output pool").
 
 The conformance rows run in three shards, `conformance-1` to `conformance-3`: a group folder of `test/conformance` belongs to
 the shard `cksum(name) mod 3` names, so each shard has its own groups and its own pass records. The pipeline `conformance`
