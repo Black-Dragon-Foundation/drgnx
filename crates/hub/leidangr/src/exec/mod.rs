@@ -356,7 +356,7 @@ pub struct Hooks {
     /// (10).
     pub quiet_minutes: Option<queue::QuietRead>,
     /// `jobs.manifests-per-key` as the settings say now, read at the end of a recorded job; none: the default (4).
-    pub manifests_per_key: Option<queue::ManifestsRead>,
+    pub manifests_per_key: Option<queue::asks::ManifestsRead>,
     /// The job store's retention bounds (`retention.*`, `jobs.ended-days`) as the settings say now, read at each run;
     /// none: the start values.
     pub retention: Option<queue::RetentionRead>,

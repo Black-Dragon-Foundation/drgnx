@@ -61,7 +61,10 @@ fn drgnx_heavy_stages_take_the_desktops_limits() {
     for name in ["clippy", "build", "nextest"] {
         assert!(p.resolve(name).unwrap().get("mem").is_none(), "{name}");
     }
-    let run = format!("{:?}", p.resolve("nextest").unwrap().get("run"));
+    // the stage's program is the script, which holds the run step's flags
+    let words = format!("{:?}", p.resolve("nextest").unwrap().get("run"));
+    assert!(words.contains("test/jobs/nextest.sh"), "{words}");
+    let run = include_str!("../../../../test/jobs/nextest.sh");
     let at = run
         .find("--test-threads")
         .unwrap_or_else(|| panic!("nextest: no --test-threads in {run}"));

@@ -106,6 +106,8 @@ pub const FIELDS: &[&str] = &[
     "scope-from",
     "scope-features",
     "record-max-age",
+    "trace",
+    "facts",
     "units",
     "key-extra-deps",
     "key-whole-tree",

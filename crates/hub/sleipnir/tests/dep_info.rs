@@ -25,7 +25,7 @@ fn rustc_dep_info_lists_an_include_str_file() {
                 "--edition=2024",
                 "--emit=dep-info",
                 "--out-dir",
-                "out",
+                ".",
                 "lib.rs",
             ]
             .map(std::ffi::OsString::from),
@@ -33,7 +33,7 @@ fn rustc_dep_info_lists_an_include_str_file() {
         spec.cwd = Some(t.to_path_buf());
         let out = draugr::run(b, spec, std::time::Duration::from_secs(120)).unwrap();
         assert!(out.status.success(), "{}", out.stderr_text());
-        let d = eitri::read_string(b, &t.join("out/lib.d"), 1 << 20).unwrap();
+        let d = eitri::read_string(b, &t.join("lib.d"), 1 << 20).unwrap();
         assert!(
             d.contains("data.txt"),
             "the dep-info does not list data.txt: {d}"
