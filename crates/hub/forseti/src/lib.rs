@@ -33,6 +33,7 @@ pub mod outputs;
 pub mod passkey;
 pub mod place;
 pub mod priority;
+pub mod recorded;
 pub mod rerun;
 pub mod reserve;
 pub mod row;
