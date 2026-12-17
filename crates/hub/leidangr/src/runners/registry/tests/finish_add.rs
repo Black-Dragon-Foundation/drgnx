@@ -131,9 +131,10 @@ fn a_refused_host_changes_nothing() {
             let (r, seen, calls) = rig_spying(b, false).await;
             let mut rec = staged(&r);
             let mut probe = probe_ok();
-            probe.missing = vec![sleipnir::proto::Missing {
+            probe.missing = vec![Missing {
                 what: "git".into(),
                 fix: "install git".into(),
+                late: false,
             }];
             let e = r
                 .reg
