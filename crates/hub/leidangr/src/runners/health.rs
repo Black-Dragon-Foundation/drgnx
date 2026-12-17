@@ -397,6 +397,8 @@ mod tests {
             (infra(CHECK), ctx),
             // a key not delivered on a link that stayed up
             (infra(infra::KEY_NOT_DELIVERED), up),
+            // a traced job's recorder ended before the job
+            (infra(infra::RECORDER), ctx),
         ];
         for (v, c) in strikes {
             assert!(is_strike(v, c), "{v} with {c:?} is a strike");
