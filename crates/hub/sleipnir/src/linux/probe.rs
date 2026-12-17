@@ -878,8 +878,9 @@ pub struct Observed {
 }
 
 /// The key facts of this host: every fact a pack may name, in the text of a recording.
-pub(crate) fn key_facts(_b: &saman::Blocking) -> std::collections::BTreeMap<String, String> {
-    std::collections::BTreeMap::new()
+pub(crate) fn key_facts(b: &saman::Blocking) -> std::collections::BTreeMap<String, String> {
+    use forseti::recorded::Fact;
+    crate::helper::facts::collect(b, &[Fact::Kernel, Fact::Cpu, Fact::Memory, Fact::Gpu])
 }
 
 /// The controllers the caps need delegated: `--memory`, `--pids-limit`, `--cpus`.

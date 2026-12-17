@@ -49,7 +49,9 @@ tests point it at fixture trees; `Probe::system(name, scheduler, slice_root, fol
 ### The runner contract
 
 `contract(probe, podman) -> Result<Facts, Vec<Missing>>` is what `drgnx runner add` and every `hello` check. A host
-that lacks any item is refused with the whole list, each with its fix:
+that lacks any item is refused with the whole list, each with its fix. `Facts.key_facts` holds the runner's key facts
+(`kernel`, `cpu`, `memory`, `gpu`) in the text of a recording (`helper::facts::collect`, one function for the probe and
+the recorder), so the hub can build the fixed part of a traced stage's key before a job runs. A Mac runner sends none.
 
 | Item | Fix shown |
 |---|---|
