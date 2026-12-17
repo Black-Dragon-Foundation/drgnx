@@ -1355,21 +1355,23 @@ impl Registry {
             return Err(e);
         }
         // its bundle has passed no health check: no job goes there until its canary, due at its link, passes
-        self.cfg
-            .queue
-            .set_unproven(&rec.name)
-            .await
-            .map_err(owner)?;
+        if let Err(e) = self.cfg.queue.set_unproven(&rec.name).await.map_err(owner) {
+            self.take_back(&rec.name, reserve).await;
+            return Err(e);
+        }
         if let Err(e) = self.connect(rec).await {
-            annall::done(self.cfg.store.remove(&rec.name).await, "registry");
-            annall::done(self.cfg.queue.forget_health(&rec.name).await, "registry");
-            annall::done(
-                self.write_reserve(&rec.name, reserve.undo()).await,
-                "registry",
-            );
+            self.take_back(&rec.name, reserve).await;
             return Err(e);
         }
         Ok(())
+    }
+
+    /// What a failed add takes back once its record is kept and its reserve written: the record, the health the queue
+    /// began for it, and the reserve it set (a failure in the middle leaves no half-added runner).
+    async fn take_back(&self, name: &str, reserve: ReserveEdit) {
+        annall::done(self.cfg.store.remove(name).await, "registry");
+        annall::done(self.cfg.queue.forget_health(name).await, "registry");
+        annall::done(self.write_reserve(name, reserve.undo()).await, "registry");
     }
 
     /// The reference workload under the runner's caps, in IMG: its speed.
@@ -2987,6 +2989,7 @@ mod tests {
         .unwrap();
     }
 
+    mod finish_add;
     mod hostkey;
     mod reserve_moves;
 }

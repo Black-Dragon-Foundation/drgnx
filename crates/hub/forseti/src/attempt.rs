@@ -172,6 +172,12 @@ impl Attempt {
                 launched,
                 cause: Cause::Reaped,
             },
+            // a result kept for a hub whose list no longer names the attempt: the hub dropped it (its `finished` got no
+            // `done`: the hub answers a `done` only for an attempt it holds), so no collect will ever come; it closes
+            // here and its folder goes, never waiting for disk pressure
+            (P::Kept { .. }, Event::Named { named: false, .. }) => P::Closed {
+                why: Release::HubDropped,
+            },
             (p, Event::Named { .. } | Event::Tick { .. }) => p,
             // a cancel: an attempt that never launched ends at once, a launched one is stopped, one that ends already
             // has nothing to stop
@@ -232,6 +238,14 @@ impl Attempt {
             (P::Kept { .. }, Event::Collect) => P::Closed {
                 why: Release::Collected,
             },
+            // the hub's `done` that comes after a list which no longer named the attempt (it closed as dropped): over
+            // already, nothing more to take
+            (
+                p @ P::Closed {
+                    why: Release::HubDropped,
+                },
+                Event::Collect,
+            ) => p,
             (
                 P::Admitted { .. }
                 | P::Started { .. }
@@ -917,6 +931,51 @@ mod tests {
             }),
         ];
         assert_eq!(held_mib(&rs), 400);
+    }
+
+    // [D] pure (audit item 8): a result kept for a hub that no longer names the attempt (its `finished` got no `done`)
+    // closes as dropped at the list, and its folder is owed; a list that names it leaves it kept; the `done` that follows a
+    // list that dropped it changes nothing
+    #[test]
+    fn a_kept_result_the_hub_no_longer_names_closes_as_dropped() {
+        let kept = Phase::Kept {
+            cause: Cause::Finished,
+        };
+        let list = |named| Event::Named {
+            named,
+            now: 50,
+            grace_s: 60,
+        };
+        let mut named = at(kept);
+        named.step(list(true)).unwrap();
+        assert_eq!(named.phase, kept, "a list that names it leaves it kept");
+        let mut dropped = at(kept);
+        dropped.step(list(false)).unwrap();
+        assert_eq!(
+            dropped.phase,
+            Phase::Closed {
+                why: Release::HubDropped
+            }
+        );
+        assert!(dropped.owed().folder, "its folder goes with the close");
+        dropped.step(Event::Collect).unwrap();
+        assert_eq!(
+            dropped.phase,
+            Phase::Closed {
+                why: Release::HubDropped
+            },
+            "the done that came after the list changes nothing"
+        );
+        // a collected attempt is no longer a dropped one: a later list leaves its close as it was
+        let mut taken = at(kept);
+        taken.step(Event::Collect).unwrap();
+        taken.step(list(false)).unwrap();
+        assert_eq!(
+            taken.phase,
+            Phase::Closed {
+                why: Release::Collected
+            }
+        );
     }
 
     // [D] pure: what the runner owes the machine at each phase: the reservation file and the slice go with the memory,

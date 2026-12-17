@@ -358,7 +358,22 @@ impl Sim {
                         },
                     )?;
                     let after = self.rs[k].phase;
-                    if stage(&before) != stage(&after) {
+                    // a result kept for a hub that does not name it is dropped (its `finished` got no `done`); a list
+                    // that names it leaves it kept
+                    if matches!(before, Phase::Kept { .. }) {
+                        let want = if named {
+                            before
+                        } else {
+                            Phase::Closed {
+                                why: Release::HubDropped,
+                            }
+                        };
+                        if after != want {
+                            return Err(format!(
+                                "a list (named {named}) moved {before:?} to {after:?}"
+                            ));
+                        }
+                    } else if stage(&before) != stage(&after) {
                         return Err(format!("a list moved {before:?} to {after:?}"));
                     }
                     if matches!(before, Phase::Admitted { .. }) && before != after {

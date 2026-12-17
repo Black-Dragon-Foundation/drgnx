@@ -237,21 +237,12 @@ pub fn expand(pack: &JobPack, words: &[Word]) -> villa::Result<Vec<Word>> {
     let mut out = vec![];
     for w in words {
         if let Some(p) = pack.pipelines.iter().find(|p| p.name == w.stage) {
-            if w.select.is_some() {
-                return Err(villa::Error::invalid(format!(
-                    "`{}` is a pipeline: a selector goes with one stage; name the stage that holds the row: {}",
-                    w.stage,
-                    p.stages
-                        .iter()
-                        .map(|s| format!("{s}=SELECTOR"))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )));
-            }
+            // a pipeline's selector goes to every stage of it (`conformance=GLOB` to each shard); a stage that takes no
+            // selection refuses it at its plan, by name. The stages it needs get none.
             for s in &p.stages {
                 let sw = Word {
                     stage: s.clone(),
-                    select: None,
+                    select: w.select.clone(),
                 };
                 add(pack, &sw, &mut out, &mut vec![])?;
             }
@@ -1768,6 +1759,24 @@ run = ["true"]
             let stages: Vec<&str> = got.iter().map(|w| w.stage.as_str()).collect();
             // `after` needs `lint`; `lint` is named again and runs once
             assert_eq!(stages, ["lint", "after", "unit", "perf"]);
+        })
+        .unwrap();
+    }
+
+    /// [D] pure (F14): a selector on a pipeline goes to every stage of it, and to none of the stages they need.
+    #[test]
+    fn a_selector_on_a_pipeline_goes_to_every_stage_of_it() {
+        saman::entry(|b| {
+            let f = found(b, D);
+            let got = expand(&f.pack, &[parse_word("quick=a*")]).unwrap();
+            let sel: Vec<(&str, Option<&str>)> = got
+                .iter()
+                .map(|w| (w.stage.as_str(), w.select.as_deref()))
+                .collect();
+            assert_eq!(sel, [("lint", Some("a*")), ("unit", Some("a*"))]);
+            let got = expand(&f.pack, &[parse_word("full=a*")]).unwrap();
+            let after = got.iter().find(|w| w.stage == "after").unwrap();
+            assert_eq!(after.select.as_deref(), Some("a*"));
         })
         .unwrap();
     }

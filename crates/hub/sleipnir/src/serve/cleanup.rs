@@ -673,6 +673,38 @@ mod tests {
         assert_eq!(queued.into_iter().collect::<Vec<_>>(), ["jobs/hubA-a2.1"]);
     }
 
+    // [D] pure (audit item 8): a kept result the hub's list stops naming closes as dropped (`Attempt::step`, the step
+    // `serve`'s `named` gives it at every list); the disk engine's pin of an uncollected folder then ends at once, and the
+    // folder goes by its kind's `keep` like a collected one, never held for `keep-uncollected`
+    #[test]
+    fn a_kept_result_the_hub_dropped_is_no_pin_for_the_disk_engine() {
+        let mut f = folder("hubA", "d1", AttemptState::Finished, false, 10);
+        let holds = |f: &Found| {
+            let (_, queued) = crate::serve::disk::job_folder_holds(
+                Path::new("/r"),
+                std::slice::from_ref(f),
+                3 * 86_400,
+            );
+            queued.into_iter().collect::<Vec<_>>()
+        };
+        assert_eq!(holds(&f), ["jobs/hubA-d1.1"], "kept: a queued job's pin");
+        let list = |named| forseti::attempt::Event::Named {
+            named,
+            now: 50,
+            grace_s: 60,
+        };
+        f.meta.record.step(list(true)).unwrap();
+        assert_eq!(
+            holds(&f),
+            ["jobs/hubA-d1.1"],
+            "named by the hub: still pinned"
+        );
+        f.meta.record.step(list(false)).unwrap();
+        assert!(f.collected(), "closed: the folder may go");
+        assert!(f.settled_with_hub(), "the hub has nothing to hear of it");
+        assert!(holds(&f).is_empty(), "no pin for the disk engine");
+    }
+
     // [D] pure (spec §12, two hubs on one root as in `cleanup_matches_prefix_and_label_only`): the disk is the runner's,
     // so another hub's uncollected folder is held the same way, read from its own attempt record; its collected one is not
     #[test]

@@ -212,18 +212,33 @@ fn selected_by(only: &[String], name: &str) -> bool {
     only.is_empty() || only.iter().any(|g| scenario::glob(g, name))
 }
 
-/// A run whose filters (`--only`, `--only-tag`) select no row proves nothing, and a gate that reads its exit code must
-/// not take it for a pass: the reason to refuse it, or None when a row was selected or no filter was given.
-fn empty_selection(only: &[String], only_tag: Option<&str>, selected: usize) -> Option<String> {
-    if selected > 0 || (only.is_empty() && only_tag.is_none()) {
+/// A run that selected no row.
+#[derive(Debug, PartialEq, Eq)]
+enum Empty {
+    /// A selector was given and no row matches it: a note and exit 0. A check gives the same selector to every shard, and
+    /// most shards own no row of it; the check judges the sum over its shards (a selector that no shard matches fails
+    /// there, with "no row matches GLOB"), never one shard (proof ipf13, F14).
+    NoMatch(String),
+    /// No selector, and no row at all: refused, exit 2. A gate that ran 0 rows proves nothing (2026-12-08).
+    Refused(String),
+}
+
+/// What a run that selected `selected` rows is when that is none (None: it selected a row).
+fn empty_selection(only: &[String], only_tag: Option<&str>, selected: usize) -> Option<Empty> {
+    if selected > 0 {
         return None;
+    }
+    if only.is_empty() && only_tag.is_none() {
+        return Some(Empty::Refused(
+            "no scenario found: a run of 0 rows proves nothing (check the scenarios folder)".into(),
+        ));
     }
     let mut filters: Vec<String> = only.iter().map(|g| format!("--only {g}")).collect();
     filters.extend(only_tag.map(|t| format!("--only-tag {t}")));
-    Some(format!(
-        "{} selects no row: a run of 0 rows proves nothing (check the group's name under the scenarios folder)",
+    Some(Empty::NoMatch(format!(
+        "no row matches {}",
         filters.join(" ")
-    ))
+    )))
 }
 
 fn main() -> ExitCode {
@@ -351,9 +366,13 @@ fn run(b: &saman::Blocking) -> ExitCode {
         // out_line flushes each line already
     }
     out_line(&report.summary());
-    if let Some(why) = empty_selection(&args.only, args.only_tag.as_deref(), selected) {
-        err_line(&format!("domr: {why}"));
-        return ExitCode::from(2);
+    match empty_selection(&args.only, args.only_tag.as_deref(), selected) {
+        Some(Empty::Refused(why)) => {
+            err_line(&format!("domr: {why}"));
+            return ExitCode::from(2);
+        }
+        Some(Empty::NoMatch(note)) => out_line(&format!("domr: {note}")),
+        None => {}
     }
     if let Some(path) = &args.perf
         && let Err(e) = report.write_perf(b, path)
@@ -399,18 +418,29 @@ mod tests {
         .unwrap();
     }
 
-    /// A filter that selects no row is refused with the filter named (a gate's `conformance=GROUP/*` with a wrong
-    /// group ran 0 cases and passed, 2026-12-08); a filter that selects a row, or no filter, is not.
+    /// [D] A filter that selects no row is a note that names it, and the run ends 0: a check gives one selector to every
+    /// shard, and the shards that own no row of it have nothing to run (the check fails when no shard has, F14). A run
+    /// with no filter that finds no row at all is still refused (a gate that ran 0 rows proved nothing, 2026-12-08).
     #[test]
-    fn a_filter_that_selects_no_row_is_refused() {
-        let why = empty_selection(&words(&["runners-artifacts/*"]), None, 0)
-            .unwrap_or_else(|| panic!("an --only that selects no row is refused"));
-        assert!(why.contains("runners-artifacts/*"), "{why}");
-        let why = empty_selection(&[], Some("sudo"), 0)
-            .unwrap_or_else(|| panic!("an --only-tag that selects no row is refused"));
-        assert!(why.contains("sudo"), "{why}");
+    fn a_filter_that_selects_no_row_is_a_note_and_no_filter_with_no_row_is_refused() {
+        let Some(Empty::NoMatch(note)) = empty_selection(&words(&["runners-artifacts/*"]), None, 0)
+        else {
+            panic!("an --only that selects no row is a note");
+        };
+        assert!(
+            note.contains("no row matches") && note.contains("runners-artifacts/*"),
+            "{note}"
+        );
+        let Some(Empty::NoMatch(note)) = empty_selection(&[], Some("sudo"), 0) else {
+            panic!("an --only-tag that selects no row is a note");
+        };
+        assert!(note.contains("sudo"), "{note}");
         assert_eq!(empty_selection(&words(&["mcp/*"]), None, 3), None);
-        assert_eq!(empty_selection(&[], None, 0), None);
+        assert!(matches!(
+            empty_selection(&[], None, 0),
+            Some(Empty::Refused(_))
+        ));
+        assert_eq!(empty_selection(&[], None, 5), None);
     }
 
     #[test]
