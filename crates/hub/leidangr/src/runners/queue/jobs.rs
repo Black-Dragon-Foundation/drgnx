@@ -602,6 +602,31 @@ impl Queue {
         st.store.get(id)
     }
 
+    /// The jobs of a listing and each live one's row and facts ([`Queue::listed`]): the store's own bodies, none copied.
+    pub(super) fn listed_in(&self, st: &mut Core, live_only: bool, now: u64) -> JobList {
+        let jobs: Vec<Arc<jb::Job>> = if live_only {
+            st.store.live_arcs()
+        } else {
+            st.store
+                .snapshot()
+                .values()
+                .map(|e| e.job.clone())
+                .collect()
+        };
+        let minutes = st.quiet_minutes.as_ref().map_or(QUIET_MINUTES, |r| r());
+        let mut rows = HashMap::new();
+        for j in jobs.iter().filter(|j| j.phase.ended().is_none()) {
+            let row = self.row_in(st, &j.id);
+            let live = if j.phase.queued() {
+                Default::default()
+            } else {
+                st.live.row(&j.id, now, minutes)
+            };
+            rows.insert(j.id.clone(), (row, live));
+        }
+        JobList { jobs, rows }
+    }
+
     /// Job ID's row as the job store has it, while it is live: where its attempt is (none while it waits), the
     /// attempt's number on a runner, and why it waits, rendered from its phase.
     pub(super) fn row_in(&self, st: &mut Core, id: &str) -> Option<Row> {

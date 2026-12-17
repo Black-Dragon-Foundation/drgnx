@@ -116,11 +116,12 @@ pub async fn status(f: &Front, c: &Caller, p: JobsStatusParams) -> Result<JobsSt
     // the cursor is read before the rows: a client that applies the store's changes above it, over rows read after it,
     // re-applies at worst a change the rows already hold, and never misses one
     let at = q.jobs_cursor().await.map_err(owner_error)?;
+    // only the jobs that have not ended are read (the store holds thousands of ended ones, each 0.5 MB)
     // the user sees every job; a session only its own (the others hold the user's argv and folders)
     let jobs: Vec<_> = f
         .core
         .exec
-        .list(None, false)
+        .list(None, true)
         .await?
         .into_iter()
         .filter(|r| matches!(r.status, ExecStatus::Queued | ExecStatus::Running))

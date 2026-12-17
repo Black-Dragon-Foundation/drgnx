@@ -293,3 +293,48 @@ fn a_due_pass_places_a_job_that_waited_for_a_gap() {
     })
     .unwrap();
 }
+
+// [D] pure: a status listing is one owner message that shares the store's bodies: the ended jobs of the store (each 0.5 to
+// 0.9 MB in a real store) are never copied, and with LIVE_ONLY they are not in the answer at all (runners repair H1: the
+// owner copied every job, ended ones too, for each `jobs` call)
+#[test]
+fn a_listing_of_the_live_jobs_copies_no_ended_body() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let q = settled(b, dir.path(), true);
+            for n in 0..5 {
+                let id = format!("e{n}");
+                q.submit_on_owner(job(&id, Priority::P3, 64), 101);
+                q.stop_on_owner(&id, "test", 102).unwrap();
+            }
+            q.submit_on_owner(job("x1", Priority::P3, 99_000_000), 103);
+            let before = q.core(|st| st.store.copies());
+            let live = q.hand(|_, q, st| q.listed_in(st, true, 104));
+            let all = q.hand(|_, q, st| q.listed_in(st, false, 104));
+            let copies = q.core(|st| st.store.copies()) - before;
+            assert_eq!(copies, 0, "a listing copied job bodies");
+            let ids = |l: &JobList| {
+                let mut v: Vec<_> = l.jobs.iter().map(|j| j.id.clone()).collect();
+                v.sort();
+                v
+            };
+            assert_eq!(
+                ids(&live),
+                vec!["x1".to_string(), "xbusy".to_string()],
+                "only the live jobs (xbusy is the fixture's)"
+            );
+            assert_eq!(
+                ids(&all).len(),
+                7,
+                "every job when ended ones are asked for"
+            );
+            assert_eq!(live.rows.len(), 2, "a row for each live job only");
+            assert!(
+                live.rows["x1"].0.is_some(),
+                "its queue row comes with the listing"
+            );
+        })
+    })
+    .unwrap();
+}
