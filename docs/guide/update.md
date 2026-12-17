@@ -97,7 +97,10 @@ The steps, in order:
     that is in both wins from the current file; a list only in the backup stays). A list that cannot be written is named
     in a WARNING line.
 11. Upgrade the runners one at a time (`--runners now`, the default). A runner that fails is named: it takes no jobs
-    until `drgnx runner upgrade NAME` works. With `--runners later` each runner gets the bundle at its next link.
+    until `ratatoskr runner upgrade NAME` works. After the copy, the update waits for the runner's health check (the
+    canary) and says its verdict: "canary passed", or a warning with the reason. With `--runners later` the update
+    names the runners it left (`runners not upgraded: …`); each gets the bundle at its next link, when it holds no
+    attempt, or at `ratatoskr runner upgrade NAME`.
 12. Clean up (below) and report. A warning count shows at the end.
 
 ## What an update never assumes
@@ -164,5 +167,5 @@ own `*.bak-*` copies of the binary and the bundle stay.
 ## A hub of another build
 
 A hub whose bundle folder holds another commit or runner protocol than its own copies no files to a runner. It logs
-an error, and `drgnx runner list` shows "run ratatoskr update". A runner that speaks another runner protocol stays
-linked and takes no job: its row reads `old protocol N (hub M): drgnx runner upgrade NAME`.
+an error, and `ratatoskr runner list` shows "run ratatoskr update". A runner that speaks another runner protocol stays
+linked and takes no job: its row reads `old protocol N (hub M): ratatoskr runner upgrade NAME`.

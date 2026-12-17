@@ -938,13 +938,22 @@ fn finish(
             Ok(names) => {
                 for name in names {
                     match host.upgrade_runner(b, layout, &name) {
-                        Ok(()) => {
-                            host.say(&format!("  runner {name}: bundle copied, canary passed"))
-                        }
+                        // the copy is done; the canary's verdict is asked and waited for, never taken as given
+                        Ok(()) => match host.canary_verdict(b, layout, &name) {
+                            Ok(()) => {
+                                host.say(&format!("  runner {name}: bundle copied, canary passed"))
+                            }
+                            Err(e) => {
+                                warnings += 1;
+                                host.say(&format!(
+                                    "WARNING: runner {name}: bundle copied, canary NOT passed ({e}); it takes no jobs. Fix it, then: ratatoskr runner upgrade {name}"
+                                ));
+                            }
+                        },
                         Err(e) => {
                             warnings += 1;
                             host.say(&format!(
-                                "WARNING: runner {name}: FAILED ({e}); it runs the old bundle and takes no jobs. Fix it, then: drgnx runner upgrade {name}"
+                                "WARNING: runner {name}: FAILED ({e}); it runs the old bundle and takes no jobs. Fix it, then: ratatoskr runner upgrade {name}"
                             ));
                         }
                     }
@@ -953,10 +962,18 @@ fn finish(
             Err(e) => {
                 warnings += 1;
                 host.say(&format!(
-                    "WARNING: the runners cannot be listed ({e}): drgnx runner list"
+                    "WARNING: the runners cannot be listed ({e}): ratatoskr runner list"
                 ));
             }
         }
+    } else if let Ok(names) = host.runners(b, layout)
+        && !names.is_empty()
+    {
+        // `--runners later`: what is left undone is said, with the command that does it
+        host.say(&format!(
+            "  runners not upgraded: {}; each runs its old bundle until: ratatoskr runner upgrade NAME",
+            names.join(", ")
+        ));
     }
     let state = runstav::paths::state_dir(env);
     let mut say = |l: &str| host.say(&format!("  {l}"));

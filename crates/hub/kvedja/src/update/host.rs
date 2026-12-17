@@ -20,6 +20,8 @@ const CALL: Duration = Duration::from_secs(10);
 const START: Duration = Duration::from_secs(60);
 /// How long `runner upgrade NAME` may take: the drain, the copy and the canary.
 const UPGRADE: Duration = Duration::from_secs(3600);
+/// How often the row of an upgraded runner is read again while its health check runs.
+const CANARY_POLL: Duration = Duration::from_secs(2);
 
 /// How long the build of a commit may take on the runners (a cold build of the hub and both bundles): the check waits on
 /// the hub's events, so this only bounds a check that never ends.
@@ -429,8 +431,64 @@ impl Host for RealHost<'_> {
         }
     }
 
-    fn canary_verdict(&self, _: &saman::Blocking, _: &Layout, _: &str) -> villa::Result<()> {
-        Ok(())
+    fn canary_verdict(
+        &self,
+        b: &saman::Blocking,
+        layout: &Layout,
+        name: &str,
+    ) -> villa::Result<()> {
+        let me = self.me(b, Some(layout));
+        // the hub publishes no event of a health check's end to a command yet, so the row is read again until it says
+        // `ready` (the canary passed) or a failure; the bound is the check's own wait, and a row that is neither by then
+        // says so. A poll only because no event source exists for this client.
+        let wait = leidangr::runners::health::CHECK_WAIT_S;
+        let tries = wait / CANARY_POLL.as_secs() + 1;
+        let mut last = String::from("no row");
+        for _ in 0..tries {
+            let v = self.json_of(
+                b,
+                &me,
+                &["runner", "list", "--json"],
+                Duration::from_secs(60),
+                &[0],
+            )?;
+            let row = v.get("runners").and_then(Value::as_array).and_then(|rs| {
+                rs.iter()
+                    .find(|r| r.get("name").and_then(Value::as_str) == Some(name))
+            });
+            let Some(row) = row else {
+                return Err(villa::Error::not_found(format!("no runner {name}")));
+            };
+            let state = row.get("state").cloned().unwrap_or(Value::Null);
+            let kind = state
+                .as_str()
+                .or_else(|| state.get("kind").and_then(Value::as_str))
+                .unwrap_or("");
+            match kind {
+                "ready" => return Ok(()),
+                "unproven" => {
+                    if let Some(why) = state.get("failed").and_then(Value::as_str) {
+                        return Err(villa::Error::invalid(why.to_string()));
+                    }
+                    last = "the health check has not ended".into();
+                }
+                "benched" | "old-protocol" | "needs-login" | "needs-keys" => {
+                    let why = row
+                        .get("last_strike")
+                        .and_then(Value::as_str)
+                        .or_else(|| row.get("stale_bundle").and_then(Value::as_str))
+                        .unwrap_or(kind);
+                    return Err(villa::Error::invalid(format!("{kind}: {why}")));
+                }
+                other => last = format!("its state is {other}"),
+            }
+            // timer: deadline — no event reaches a command client when a health check ends (the hub's `runners/check-ended`
+            // is for job checks); the wait is bounded by the check's own limit, and a hub event is the later fix
+            stund::real::sleep_blocking(CANARY_POLL);
+        }
+        Err(villa::Error::timeout(format!(
+            "no canary verdict in {wait} s ({last})"
+        )))
     }
 
     fn terminal(&self) -> bool {

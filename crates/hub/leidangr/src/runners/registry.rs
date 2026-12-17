@@ -194,9 +194,11 @@ pub struct Record {
 
 #[cfg(test)]
 mod budgeted;
+mod connect;
 mod redial;
 mod reserve;
 mod store;
+use connect::UpgradeEnds;
 pub use reserve::{Edit, Reserve, ReserveEdit, ReserveWriter, apply_reserve};
 use reserve::{check_reserve, no_room};
 pub use store::{MemStore, Store, UrdrStore};
@@ -212,7 +214,7 @@ pub struct Cfg {
     pub hub_boot_id: String,
     /// The hub's `$XDG_RUNTIME_DIR`, where the generated ssh configs are (`ssh -G` reads one).
     pub runtime_dir: PathBuf,
-    /// The built bundles: `<arch>/sleipnir` (and the other files of the list in `runners::bundle`), as `drgnx build runner-bundle` leaves them.
+    /// The built bundles: `<arch>/sleipnir` (and the other files of the list in `runners::bundle`), as `xtask/runner-bundle.sh` leaves them.
     pub bundles: PathBuf,
     /// Why those bundles are not this hub's own build (the install's manifest names another commit or runner protocol):
     /// no runner is given them, and the runner's row says it. None: the bundle is the hub's own, or a development build.
@@ -845,11 +847,11 @@ impl Registry {
             .map_err(|_| {
                 refused(if mac {
                     format!(
-                        "no runner bundle for {MAC_BUNDLE}: build it on a Mac with `bin/drgnx build runner-bundle --target {MAC_BUNDLE}` (macOS CI builds it)"
+                        "no runner bundle for {MAC_BUNDLE}: macOS CI builds it, and `ratatoskr update` installs it"
                     )
                 } else {
                     format!(
-                        "no runner bundle for {arch}: build it with `bin/drgnx build runner-bundle --arch {arch}`"
+                        "no runner bundle for {arch}: build it with `bash xtask/runner-bundle.sh --arch {arch}`, then `ratatoskr update`"
                     )
                 })
             })
@@ -1389,10 +1391,20 @@ impl Registry {
     /// recorded bundle is not the hub's gets the hub's first ([`Registry::upgrade_bundle`]), so `serve` starts from
     /// it; a failed copy is said in its row and it starts from the one it has. The record it was linked with.
     pub async fn connect(&self, rec: &Record) -> Result<Record, RegError> {
+        self.connect_with(rec, true).await
+    }
+
+    /// [`Registry::connect`]; with COPY false the hub's bundle is not copied (the runner starts from the one it has).
+    async fn connect_with(&self, rec: &Record, copy: bool) -> Result<Record, RegError> {
         if let Some(old) = self.cfg.queue.session(&rec.name).await.map_err(owner)? {
             old.close().await;
         }
-        let rec = match self.upgrade_bundle(rec).await {
+        let copied = if copy {
+            self.upgrade_bundle(rec).await
+        } else {
+            Ok(None)
+        };
+        let rec = match copied {
             Ok(up) => {
                 saman::lock(&self.stale).remove(&rec.name);
                 match up {
@@ -1468,35 +1480,6 @@ impl Registry {
     #[cfg(feature = "test-hooks")]
     pub async fn seed_played(&self, dir: &std::path::Path) {
         super::played::seed(&*self.cfg.store, dir).await;
-    }
-
-    /// Every record linked, as the hub starts. A runner that can't be reached stays recorded (and `unreachable` in
-    /// the list); `runners/check` links it again.
-    pub async fn connect_all(self: &Arc<Self>) {
-        let recs = match self.cfg.store.list().await {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::warn!("runners: the registry is unreadable: {e}");
-                return;
-            }
-        };
-        let recs = self.move_reserves(recs).await;
-        for rec in recs {
-            // one change at a time, as every other link is: a `check` or `upgrade` that comes meanwhile waits for this
-            // one (bounded by the copy's own limit, [`LONG`], and the dial's bound), never refused for the sessions it holds
-            let name = rec.name.clone();
-            let linked = self
-                .turn(move |me| async move {
-                    if let Err(e) = me.connect(&rec).await {
-                        tracing::warn!("runners: {} isn't connected: {e}", rec.name);
-                    }
-                    Ok(())
-                })
-                .await;
-            if let Err(e) = linked {
-                tracing::warn!("runners: {name} was not connected: {e}");
-            }
-        }
     }
 
     async fn record(&self, name: &str) -> Result<Record, RegError> {
@@ -1867,18 +1850,6 @@ impl Registry {
         };
         annall::done(self.write_reserve(name, both).await, "registry");
         Ok(())
-    }
-}
-
-/// Ends runner NAME's upgrade drain when the upgrade ends, however it ends (its answer, an error, or the call dropped).
-struct UpgradeEnds<'a> {
-    q: &'a Queue,
-    name: &'a str,
-}
-
-impl Drop for UpgradeEnds<'_> {
-    fn drop(&mut self) {
-        self.q.upgrade_done(self.name);
     }
 }
 
