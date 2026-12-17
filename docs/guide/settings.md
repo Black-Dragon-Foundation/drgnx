@@ -235,7 +235,7 @@ user file alone.
   `disk.keep-uncollected`, and `disk.check` (`"auto"`, `"events"` or a time).
 - **Kinds.** `disk.kinds.<kind>.style` (`value`, `lru` or `never`), `.max`, `.max-age`, `.keep-newest`, `.keep`,
   `.min-age`, `.half-life`, `.cost-prior`, and `.share` for the kinds that stand for a budget class. The kinds are the
-  ones `drgnx runner disk` lists (`artifact`, `image`, `output`, `job-folder`, `model`, `debug-run`, `shadow-repo`,
+  ones `ratatoskr runner disk` lists (`artifact`, `image`, `output`, `job-folder`, `model`, `debug-run`, `shadow-repo`,
   `vector-cache`, ...).
 - **Backups.** The `disk.kinds.store-backup` keys set the one rotation of every backup copy drgnx keeps (the nightly
   copies of the work database, the records backups, the update's backup sets): `.keep-newest` is the newest daily copies

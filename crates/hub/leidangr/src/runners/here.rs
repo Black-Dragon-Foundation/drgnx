@@ -57,7 +57,7 @@ fn install(b2: &saman::Blocking, spec: &Spec) -> villa::Result<Option<PathBuf>> 
     let from = bundles.join(arch);
     let sleipnir = eitri::fs::read(b2, from.join("sleipnir")).map_err(|e| {
         villa::Error::unavailable(format!(
-            "no runner bundle for {arch} in {}: build it with `bin/drgnx build runner-bundle --arch {arch}` ({e})",
+            "no runner bundle for {arch} in {}: build it with `bash xtask/runner-bundle.sh --arch {arch}`, then `ratatoskr update` ({e})",
             bundles.display()
         ))
     })?;

@@ -884,7 +884,7 @@ fn a_followed_check_follows_the_same_check_across_a_hub_restart() {
 fn a_followed_check_ends_when_every_stage_left_waits_only_on_the_user() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        let command = "drgnx jobs allow p net crates.io:443";
+        let command = "ratatoskr jobs allow p net crates.io:443";
         let mut waiting = state(&[
             ("fmt", "pass", Some("0")),
             ("nextest", "queued: held", None),
@@ -915,7 +915,7 @@ fn a_followed_check_goes_on_while_a_stage_runs_though_another_needs_the_user() {
             ("nextest", "queued: held", None),
         ]);
         both.done = false;
-        let both = needing(both, "nextest", "drgnx jobs allow p net crates.io:443");
+        let both = needing(both, "nextest", "ratatoskr jobs allow p net crates.io:443");
         let mut states: std::collections::VecDeque<CheckState> =
             std::iter::repeat_n(both, 3).collect();
         states.push_back(state(&[

@@ -99,7 +99,7 @@ pub(super) fn load_blocking(
 /// Why the bundle in DIR is not copied: its file NAME of the list cannot be read.
 fn unreadable(dir: &std::path::Path, name: &str, e: &dyn std::fmt::Display) -> String {
     format!(
-        "the runner bundle in {} lacks `{name}` ({e}): build it again with `bin/drgnx build runner-bundle`",
+        "the runner bundle in {} lacks `{name}` ({e}): build it again with `bash xtask/runner-bundle.sh`, then `ratatoskr update`",
         dir.display()
     )
 }

@@ -1119,7 +1119,7 @@ fn without_local_build_net_an_image_build_waits_then_goes_to_a_runner() {
             let w = q.row_on_owner("use").unwrap().waiting.unwrap_or_default();
             assert!(
                 w.contains("build-net")
-                    && w.contains("drgnx jobs allow p build-net mine")
+                    && w.contains("ratatoskr jobs allow p build-net mine")
                     && w.contains("r1: its runner can't be reached"),
                 "{w}"
             );
@@ -1153,7 +1153,7 @@ fn build_net_queue(b: &saman::Blocking, dir: &std::path::Path, names: &[&str]) -
     q
 }
 
-// [D] pure (placement spec decision 2, §11 M3): `drgnx jobs allow p build-net mine` is the one consent for every `mine`
+// [D] pure (placement spec decision 2, §11 M3): `ratatoskr jobs allow p build-net mine` is the one consent for every `mine`
 // runner. Before it no runner builds the project's image from the tree, and the wait names that command for each; after
 // it a mine runner builds it. The class's one value is `mine`.
 #[test]
@@ -1172,9 +1172,8 @@ fn one_allow_covers_every_mine_runner() {
             let w = q.row_on_owner("use").unwrap().waiting.unwrap_or_default();
             for m in ["r1", "r2"] {
                 assert!(
-                    w.split("; ")
-                        .any(|r| r.starts_with(m)
-                            && r.contains("`drgnx jobs allow p build-net mine`")),
+                    w.split("; ").any(|r| r.starts_with(m)
+                        && r.contains("`ratatoskr jobs allow p build-net mine`")),
                     "{m}: {w}"
                 );
             }
@@ -1346,7 +1345,7 @@ fn a_job_only_a_grant_or_an_unbench_can_place_ends_at_once_saying_how() {
             q.submit_on_owner(s, 100);
             let end = end_of(&q.tick(100), "use").unwrap_or_default();
             assert!(
-                end.contains("drgnx jobs allow p build-net mine") && end.contains("runner add"),
+                end.contains("ratatoskr jobs allow p build-net mine") && end.contains("runner add"),
                 "{end:?}"
             );
             // its one runner benched
@@ -1366,7 +1365,7 @@ fn a_job_only_a_grant_or_an_unbench_can_place_ends_at_once_saying_how() {
             q.submit_on_owner(s, 101);
             let end = end_of(&q.tick(101), "use").unwrap_or_default();
             assert!(
-                end.contains("drgnx jobs allow p build-net mine")
+                end.contains("ratatoskr jobs allow p build-net mine")
                     && end.contains("r1: its runner is benched (`ratatoskr runner unbench r1`)"),
                 "{end:?}"
             );
@@ -1558,7 +1557,7 @@ fn a_host_off_the_list_waits_with_one_line_per_host() {
             let why = q.row_on_owner("x1").unwrap().waiting.unwrap();
             for h in ["crates.io:443", "*.crates.io:443"] {
                 assert!(
-                    why.contains(&format!("drgnx jobs allow drgnx net {h}")),
+                    why.contains(&format!("ratatoskr jobs allow drgnx net {h}")),
                     "{why}"
                 );
             }
@@ -1597,7 +1596,7 @@ fn an_agents_check_gets_the_card_with_an_exact_entry() {
             assert_eq!(placed(&q, 100), None);
             let why = q.row_on_owner("x1").unwrap().waiting.unwrap();
             assert!(
-                why.contains("drgnx jobs allow drgnx net registry.npmjs.org:443"),
+                why.contains("ratatoskr jobs allow drgnx net registry.npmjs.org:443"),
                 "{why}"
             );
             assert!(!why.contains("*."), "no wider entry is offered: {why}");
@@ -1624,7 +1623,7 @@ fn an_authors_changed_networked_entry_waits_for_name_at_hash() {
             let value = format!("lint@{}", "b".repeat(64));
             let why = q.row_on_owner("x1").unwrap().waiting.unwrap();
             assert!(
-                why.contains(&format!("drgnx jobs allow drgnx net {value}")),
+                why.contains(&format!("ratatoskr jobs allow drgnx net {value}")),
                 "{why}"
             );
             assert!(

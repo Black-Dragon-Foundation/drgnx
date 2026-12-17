@@ -14,8 +14,8 @@ fn gone() -> Vec<String> {
     vec![
         format!("{d} jobs "),
         format!("{d} runner "),
-        format!("bin/{d} build"),
-        format!("`{d} build runner-bundle"),
+        format!("bin/{d} build runner-bundle"),
+        format!("{d} build runner-bundle"),
     ]
 }
 

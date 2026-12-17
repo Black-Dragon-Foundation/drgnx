@@ -5,7 +5,7 @@
 //! tags on the instance, its volumes and its network interface, `InstanceInitiatedShutdownBehavior=terminate` (a
 //! power-off ends it, so the watchdog's `poweroff` stops the bill), metadata tokens required with a hop limit of 1,
 //! and the hub's security group. The policy the user creates for the role is [`POLICY`]
-//! (`drgnx runner cloud setup aws` prints it); drgnx never creates IAM itself.
+//! (`ratatoskr runner cloud setup aws` prints it); drgnx never creates IAM itself.
 
 use super::creds::{AwsCredentials, Resolver};
 use super::{
@@ -978,7 +978,7 @@ fn unescape(s: &str) -> String {
     out
 }
 
-/// The policy for HUB_ID with REGIONS and SIZES filled in, as `drgnx runner cloud setup aws` prints it.
+/// The policy for HUB_ID with REGIONS and SIZES filled in, as `ratatoskr runner cloud setup aws` prints it.
 pub fn policy_for(hub_id: &str, regions: &[String], sizes: &[String]) -> String {
     fn fill(v: &mut serde_json::Value, hub: &str, regions: &[String], sizes: &[String]) {
         match v {

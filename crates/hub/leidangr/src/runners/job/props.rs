@@ -137,7 +137,7 @@ fn why(w: u8) -> Why {
             project: "p".into(),
             class: "image".into(),
             value: "x".into(),
-            text: "drgnx jobs allow p image x".into(),
+            text: "ratatoskr jobs allow p image x".into(),
         }])),
     }
 }

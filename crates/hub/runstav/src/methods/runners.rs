@@ -293,7 +293,7 @@ impl RunnerStatus {
                 format!("unproven: its health check failed: {why}")
             }
             RunnerStatus::OldProtocol { theirs, ours } => {
-                format!("old protocol {theirs} (hub {ours}): drgnx runner upgrade NAME")
+                format!("old protocol {theirs} (hub {ours}): ratatoskr runner upgrade NAME")
             }
             RunnerStatus::Benched { reason, strikes_at } => {
                 let times: Vec<String> = strikes_at
@@ -1096,7 +1096,7 @@ pub struct StageState {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum NeedsUser {
-    /// An entry its project's CLASS allow-list lacks: `drgnx jobs allow` COMMAND adds it. ENTRY is `CLASS VALUE`.
+    /// An entry its project's CLASS allow-list lacks: `ratatoskr jobs allow` COMMAND adds it. ENTRY is `CLASS VALUE`.
     Allow { entry: String, command: String },
     /// A machine that refuses it until the user acts: COMMAND ends the refusal, TEXT says why.
     Refused {

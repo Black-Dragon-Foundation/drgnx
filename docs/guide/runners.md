@@ -1,7 +1,7 @@
 # Runners
 
 A runner is a machine that runs the hub's jobs: your desktop, a cloud machine, a Mac. You add one with
-`drgnx runner add HOST --trust mine` and list them with `drgnx runner list`. Your own machine runs light jobs too;
+`ratatoskr runner add HOST --trust mine` and list them with `ratatoskr runner list`. Your own machine runs light jobs too;
 `ratatoskr runner switch --jobs off` keeps every job off it, and `--jobs on` brings them back ([jobs](jobs.md), "This
 machine's switches").
 What runs on them is [jobs](jobs.md): `ratatoskr jobs` shows the live ones and starts your project's checks.
@@ -9,7 +9,7 @@ What runs on them is [jobs](jobs.md): `ratatoskr jobs` shows the live ones and s
 ## When other programs use the memory
 
 A runner may have other programs on it: yours, or another agent's. drgnx counts them apart: the
-`runners/list` answer has a `load` for each runner (what drgnx jobs use, what the rest of the machine uses, and the jobs
+`runners/list` answer has a `load` for each runner (what ratatoskr jobs use, what the rest of the machine uses, and the jobs
 it froze). When the memory
 is short because of other programs, drgnx never ends a job that stays within the memory it reserved. It stops giving that
 runner new jobs and freezes the largest one (on your own machine too). The job goes on when the memory is calm again, a
@@ -23,9 +23,9 @@ cap reserved, and waits until that much is free.
 
 When you add a runner, drgnx checks the machine's host key first. If your own `known_hosts` already knows the host,
 the key must match, and nothing more is asked. If your `known_hosts` has another key for it, the add is refused and
-both fingerprints are shown. If no key is known, `drgnx runner add` shows the fingerprints and asks you to confirm
+both fingerprints are shown. If no key is known, `ratatoskr runner add` shows the fingerprints and asks you to confirm
 them. Without a terminal, it refuses and prints the command to run again with the fingerprint:
-`drgnx runner add HOST --trust mine --pin SHA256:...` (`--pin` can repeat). drgnx keeps the confirmed key with the
+`ratatoskr runner add HOST --trust mine --pin SHA256:...` (`--pin` can repeat). drgnx keeps the confirmed key with the
 runner and uses only that key for the runner. If the key changes later, the link is refused with the old and the new
 fingerprint, and nothing pins the new key by itself: check the change, then remove the runner and add it again.
 The probe goes through your ssh configuration, so a machine behind a jump host works.
@@ -46,19 +46,19 @@ project file and gets a private copy whose changes come back.
 
 `ratatoskr update` ([installing and updating](update.md)) upgrades the runners one at a time at its end, or leaves them
 to their next link with `--runners later`. A runner that cannot be upgraded is named, and takes no jobs until
-`drgnx runner upgrade NAME` works. A runner on another runner protocol than the hub stays linked, takes no job, and its
-row says `old protocol N (hub M): drgnx runner upgrade NAME`.
+`ratatoskr runner upgrade NAME` works. A runner on another runner protocol than the hub stays linked, takes no job, and its
+row says `old protocol N (hub M): ratatoskr runner upgrade NAME`.
 
 A runner runs the hub's own build of its program (the bundle). After you upgrade the hub, the hub copies its bundle to
 each runner the next time it links it, checks every file, and starts the runner's service from it. The runner's
 trust, profile, features, island and IO limit stay as they were, and nothing needs adding again. If the copy fails
-(the runner's disk is full, say), the runner keeps running its old bundle, and `drgnx runner list` shows an
-`old bundle:` line saying why. Fix the cause, then run `drgnx runner upgrade NAME` to copy it again now. The old
+(the runner's disk is full, say), the runner keeps running its old bundle, and `ratatoskr runner list` shows an
+`old bundle:` line saying why. Fix the cause, then run `ratatoskr runner upgrade NAME` to copy it again now. The old
 bundle's folder goes at the runner's next cleanup.
 
-While the hub copies a bundle (on a slow link it can take a while), the runner's state in `drgnx runner list` is
+While the hub copies a bundle (on a slow link it can take a while), the runner's state in `ratatoskr runner list` is
 `copying the bundle (2 of 3, 41 MB of 120 MB)`: the file it is on, and the megabytes of the files already in. `drgnx
-runner check NAME` answers at once with that state instead of waiting for the copy; only `drgnx runner upgrade NAME`
+runner check NAME` answers at once with that state instead of waiting for the copy; only `ratatoskr runner upgrade NAME`
 waits for it.
 
 Before v1, an upgrade may delete the hub's stores and start them empty. The queue and history then start empty: jobs
@@ -66,7 +66,7 @@ queued at the upgrade are lost (start them again), and the hub learns what each 
 hello, so an artifact a runner holds is not built again (`already-present`) and nothing is rebuilt to find out. Run history starts empty too (each project keeps its own): the first runs of a stage get its
 project file's time box, and later ones the box their own history gives.
 
-`drgnx runner upgrade NAME` never kills a running job. No new job goes to the runner while it swaps. On a runner whose
+`ratatoskr runner upgrade NAME` never kills a running job. No new job goes to the runner while it swaps. On a runner whose
 user lingers (the usual case), the running jobs stay in their units: the old `serve` ends, the new one starts from the
 new bundle, takes the running attempts back from their folders (one `serve` at a time holds the runner's lock), and the
 hub sees them again at its `hello`. Nothing waits for them. The new bundle's copy must end before an attempt's grace (10
@@ -76,9 +76,9 @@ and takes jobs again. Stopping the command (Ctrl-C) puts the runner back the sam
 
 A runner you just added, or one with a new bundle, takes no job until its health check passes: the check runs at
 once, and the list shows `unproven: its health check runs` meanwhile. When the check fails, the list says why
-(`unproven: its health check failed: …`); fix it and run `drgnx runner check NAME`, or wait for the next check five
+(`unproven: its health check failed: …`); fix it and run `ratatoskr runner check NAME`, or wait for the next check five
 minutes later. A runner that passed is checked again only on an event: a new link, a failed job that counts as a strike
-against it, `drgnx runner check NAME`, or (for this machine's own runner) `runner switch --jobs on`. This machine's
+against it, `ratatoskr runner check NAME`, or (for this machine's own runner) `runner switch --jobs on`. This machine's
 runner with jobs off is not checked.
 
 ## Disk
@@ -108,7 +108,7 @@ use: a running job's folder, its checkout and build folder, what a queued job wi
   and how big each may grow (`folder-cap`): a folder over the cap is trimmed when its job ends (old files first, then
   the parts its toolchain can rebuild most cheaply). Like everything drgnx keeps, a folder that saves little build time
   goes first when the disk needs room; one a job uses never goes. `runner.conf` `[outputs]` is no longer read.
-  `drgnx runner disk` lists them.
+  `ratatoskr runner disk` lists them.
 - **Compiler caches.** sccache and ccache keep themselves at their cache's share of the disk: the runner sets
   `SCCACHE_CACHE_SIZE` or `CCACHE_MAXSIZE` for the job, and the tool removes its own oldest entries. A cache that is
   still over twice its share goes whole between jobs. A job's private caches (every cache of a job with a network) go
@@ -116,12 +116,12 @@ use: a running job's folder, its checkout and build folder, what a queued job wi
 - **Slots and IO.** Several worktrees of one project each get their own checkout on a runner, as many
   as the free disk holds (at most 16; `[slots] max_slots = N` lowers it). To tell drgnx what your disk moves, so it
   doesn't start jobs that would saturate it, put `[io] device_mbps = N` (MiB/s) in `runner.conf`. No job starts while
-  the machine's IO pressure (`full avg10`) is above the runner's limit: `drgnx runner add HOST --io-pct N` or
-  `drgnx runner profile NAME dedicated --io-pct N` sets it (1 to 100; without it, the profile's). IO priority needs the
+  the machine's IO pressure (`full avg10`) is above the runner's limit: `ratatoskr runner add HOST --io-pct N` or
+  `ratatoskr runner profile NAME dedicated --io-pct N` sets it (1 to 100; without it, the profile's). IO priority needs the
   `io.cost` controller: `sleipnir setup io --root <runner folder>`, as root, turns it on, and the runner says when the
   disk has none.
 - **A reserve for you.** Any runner can keep memory and threads free for the person who works at the machine. A
-  workstation keeps 4096 MiB and 4 threads by default; a dedicated runner keeps none. `drgnx runner profile NAME
+  workstation keeps 4096 MiB and 4 threads by default; a dedicated runner keeps none. `ratatoskr runner profile NAME
   dedicated --reserve-mib 2048 --reserve-threads 2` (or `runner add … --reserve-mib N --reserve-threads N`) sets them;
   the reserve is at least 1024 MiB (or 0). The flags write the machine's `jobs.sizing` keys `reserve-mib` and
   `reserve-threads` (`[jobs.sizing.machine.NAME]`, see `docs/guide/jobs.md`), and that setting is the one place the value
@@ -140,11 +140,11 @@ See and steer it from a terminal:
 
 | Command | What it does |
 |---|---|
-| `drgnx runner disk [NAME] [--json]` | each runner's free space, what drgnx keeps, your quota, btrfs's unallocated space, the floors `S`, `F_low` and `F_high` and the most drgnx may keep, the use per kind (with its budget, and how much may go now), and every item with its size and state: `active`, `idle`, `evictable`, `pinned`, its reason, its value per gigabyte (`(prior)` until a cost is measured), cost, uses and style |
-| `drgnx runner reclaim NAME [--dry-run]` | removes now what is past its age and not pinned or in use; `--dry-run` only lists it |
-| `drgnx runner disk-why NAME ID` | says why an item (its id from `runner disk`) is in its state: the state and its reason, the step and the setting that planned it, a refusal, and the `disk.*` settings that name it |
-| `drgnx runner pin NAME ID on\|off` | keeps an item (its id from `runner disk`) whatever its age, or lets it go again; a pin of yours holds even over your quota, where a queued job's need does not |
-| `drgnx runner net [NAME] [--json]` | each runner's network as its last probe read it: every interface with its kind (`ethernet`, `wireguard`, `tun`, `bridge`), state and MTU, each address with its class (`lan`, `cgnat` for a tailnet, `public`, ...), the overlay tool its name suggests (a guess), and notes: a tunnel that is down, a tunnel MTU that leaves no room for its header. It reads facts and changes nothing |
+| `ratatoskr runner disk [NAME] [--json]` | each runner's free space, what drgnx keeps, your quota, btrfs's unallocated space, the floors `S`, `F_low` and `F_high` and the most drgnx may keep, the use per kind (with its budget, and how much may go now), and every item with its size and state: `active`, `idle`, `evictable`, `pinned`, its reason, its value per gigabyte (`(prior)` until a cost is measured), cost, uses and style |
+| `ratatoskr runner reclaim NAME [--dry-run]` | removes now what is past its age and not pinned or in use; `--dry-run` only lists it |
+| `ratatoskr runner disk-why NAME ID` | says why an item (its id from `runner disk`) is in its state: the state and its reason, the step and the setting that planned it, a refusal, and the `disk.*` settings that name it |
+| `ratatoskr runner pin NAME ID on\|off` | keeps an item (its id from `runner disk`) whatever its age, or lets it go again; a pin of yours holds even over your quota, where a queued job's need does not |
+| `ratatoskr runner net [NAME] [--json]` | each runner's network as its last probe read it: every interface with its kind (`ethernet`, `wireguard`, `tun`, `bridge`), state and MTU, each address with its class (`lan`, `cgnat` for a tailnet, `public`, ...), the overlay tool its name suggests (a guess), and notes: a tunnel that is down, a tunnel MTU that leaves no room for its header. It reads facts and changes nothing |
 
 A folder in the runner's folder that drgnx didn't make or record is listed and kept. On a btrfs disk `runner disk`
 also shows the unallocated space, since the free space it reports may not all be usable.
@@ -175,8 +175,8 @@ once a second (kept 14 days), and as fast as every 5 ms while you watch.
 
 | Command | What it does |
 |---|---|
-| `drgnx runner top [NAME] [--every MS]` | a live view of the machine, its slots and its jobs, redrawn until you end it (the first ready runner without a name) |
-| `drgnx runner telemetry NAME [--since 1h] [--level runner\|slot\|reservation\|job] [--ids A,B] [--step MS] [--json]` | the stored history, with each window's lowest and highest value kept so a short spike still shows; `--json` for scripts |
+| `ratatoskr runner top [NAME] [--every MS]` | a live view of the machine, its slots and its jobs, redrawn until you end it (the first ready runner without a name) |
+| `ratatoskr runner telemetry NAME [--since 1h] [--level runner\|slot\|reservation\|job] [--ids A,B] [--step MS] [--json]` | the stored history, with each window's lowest and highest value kept so a short spike still shows; `--json` for scripts |
 
 To change the rates, put this in the runner's `runner.conf`; it applies within a second, with no restart:
 
@@ -194,7 +194,7 @@ runner with no GPU, no driver, or a Mac (not yet), shows no GPU series and says 
 
 ## The link to a runner
 
-`drgnx runner list` adds a line for a runner the hub has heard and read the clock of:
+`ratatoskr runner list` adds a line for a runner the hub has heard and read the clock of:
 `ping 24 ms · skew -0.35 s (±12 ms) · heard 5 s ago`. The ping is the round trip of the last check, the skew is the
 runner's clock minus the hub's (and how sure that is), and heard is when any message of the runner last came (in minutes
 after two minutes). A runner the hub has not heard since it started has no such line. When the runner's last report of
@@ -209,7 +209,7 @@ pump falls back to a 100 ms look`, and the hub's log gets one warning. Raise `fs
 ## Memory peaks
 
 Every runner job records its biggest processes by memory peak, sampled from its cgroup every 50 ms and read once more
-as each process ends, so a short-lived compiler shows too. `drgnx jobs peaks [JOB] [--top N] [--cursor C] [--over 3G]` lists them
+as each process ends, so a short-lived compiler shows too. `ratatoskr jobs peaks [JOB] [--top N] [--cursor C] [--over 3G]` lists them
 biggest first, by command and the unit it worked on (a crate, a source file; the preset says how, `unit-from-argv`),
 for one job or for every job. `--over 3G` lists only the units above that size. The hub also learns a stage's expected
 memory from the p95 of its last 10 runs' peaks, so the declared memory is only the first guess.

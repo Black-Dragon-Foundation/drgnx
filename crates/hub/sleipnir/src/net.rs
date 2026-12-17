@@ -59,7 +59,7 @@ pub fn refusal_why(project: &str, refused: &str) -> String {
     seen.iter()
         .map(|t| {
             format!(
-                "the job's proxy refused {t}: the user allows it with `drgnx jobs allow {project} net {t}`\n"
+                "the job's proxy refused {t}: the user allows it with `ratatoskr jobs allow {project} net {t}`\n"
             )
         })
         .collect()
@@ -144,7 +144,7 @@ pub fn check_launch_hosts(
         }
         if !listed.iter().any(|l| l.covers(&entry)) {
             return Err(villa::Error::refused(format!(
-                "the host {host} is not on the project's `net` list: the user allows it with `drgnx jobs allow PROJECT net {host}`"
+                "the host {host} is not on the project's `net` list: the user allows it with `ratatoskr jobs allow PROJECT net {host}`"
             )));
         }
     }

@@ -1,4 +1,4 @@
-//! `ratatoskr runner …` (`drgnx runner …`): the runners, from a terminal. A user client of the running hub (`ensure`d
+//! `ratatoskr runner …`: the runners, from a terminal. A user client of the running hub (`ensure`d
 //! first): one call each, so the checks are the hub's.
 //!
 //! ```text
@@ -844,7 +844,7 @@ fn watch_line(link: &Value) -> Option<String> {
 pub fn format_list_at(list: &Value, now: u64) -> String {
     let runners = list["runners"].as_array().cloned().unwrap_or_default();
     if runners.is_empty() {
-        return "no runners: drgnx runner add HOST --trust mine\n".into();
+        return "no runners: ratatoskr runner add HOST --trust mine\n".into();
     }
     let mut out = String::new();
     for r in &runners {

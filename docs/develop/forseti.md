@@ -527,7 +527,7 @@ job, in queue order, the hub builds a `Candidate` per machine (the local one wit
   Mac, `Trust` with the reason), features (a runner candidate offers its last probe's features, none before one: a
   Linux runner's `podman`, `gpu` and `kvm`, a Mac's `brew:`/`tool:` ones; the hub's own machine offers the job's; a refusal for
   the OS ranks before one for a missing feature, so a Mac job that a Mac lacks a package for waits on the package, and
-  the hub's text adds "on the Mac, brew install NAME", and for a `tool:` feature that `drgnx runner check` installs
+  the hub's text adds "on the Mac, brew install NAME", and for a `tool:` feature that `ratatoskr runner check` installs
   it), the runner's state (benched, needs login, needs keys, awaiting the
   user's confirm, unreachable, draining or preempting), the project's send mode and the runner's accept mode (a job
   leaves only if the project sends it and the runner accepts it), and the starter's `machines` matrix cell. The local

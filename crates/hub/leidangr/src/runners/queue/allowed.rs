@@ -45,7 +45,7 @@ fn net_wait(allow: &super::super::allow::Allow, spec: &JobSpec) -> Vec<forseti::
             needs.push(need(
                 h,
                 format!(
-                    "it reaches {h}, which {project} does not allow: `drgnx jobs allow {project} net {h}`"
+                    "it reaches {h}, which {project} does not allow: `ratatoskr jobs allow {project} net {h}`"
                 ),
             ));
         }
@@ -56,7 +56,7 @@ fn net_wait(allow: &super::super::allow::Allow, spec: &JobSpec) -> Vec<forseti::
             needs.push(need(
                 &value,
                 format!(
-                    "its entry `{}` is new or changed from the base's: `drgnx jobs allow {project} net {value}`",
+                    "its entry `{}` is new or changed from the base's: `ratatoskr jobs allow {project} net {value}`",
                     spec.derived.build.as_ref().map_or(spec.name.as_str(), |b| b.name.as_str())
                 ),
             ));
@@ -78,7 +78,7 @@ pub(super) fn not_allowed(allow: &super::super::allow::Allow, job: &Job) -> Opti
                 project: job.spec.project.to_string(),
                 class: "host".into(),
                 text: format!(
-                    "it runs on the host, which {} does not allow for the stage {} as it is now: `drgnx jobs allow {} host {value}`",
+                    "it runs on the host, which {} does not allow for the stage {} as it is now: `ratatoskr jobs allow {} host {value}`",
                     job.spec.project, job.spec.name, job.spec.project
                 ),
                 value,
@@ -98,7 +98,7 @@ pub(super) fn not_allowed(allow: &super::super::allow::Allow, job: &Job) -> Opti
             class: "image".into(),
             value: digest.into(),
             text: format!(
-                "it pulls {digest} from {}, which {project} does not allow: `drgnx jobs allow {project} image {digest}`",
+                "it pulls {digest} from {}, which {project} does not allow: `ratatoskr jobs allow {project} image {digest}`",
                 image.repo
             ),
         }])

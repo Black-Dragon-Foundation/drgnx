@@ -203,7 +203,10 @@ impl Resolver {
         match &self.source {
             Source::Command(argv) => shown(argv),
             Source::Keyring(name) => {
-                format!("drgnx runner keys {}", shown(std::slice::from_ref(name)))
+                format!(
+                    "ratatoskr runner keys {}",
+                    shown(std::slice::from_ref(name))
+                )
             }
         }
     }

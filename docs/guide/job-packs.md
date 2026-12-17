@@ -127,7 +127,7 @@ Do not size a stage by hand: the runner sizes it from what the stage used before
   from what the stage's runs used. A pack that names a range keeps it. An artifact's build is sized the same way: with no
   `cores` it may use the cores the machine can give, not one.
 - `{jobs}` goes where the tool takes its parallelism (`-j {jobs}`, `--build-jobs {jobs}`). It is the most units that fit
-  in the grant: the stage's measured unit peaks (`drgnx jobs peaks`) say how much each unit takes, and `unit-mib` (a
+  in the grant: the stage's measured unit peaks (`ratatoskr jobs peaks`) say how much each unit takes, and `unit-mib` (a
   stage field, or the preset's: `cargo` has `2560`) says it before any peak is measured. A literal `-j 6`, `--jobs 6`
   or `--build-jobs 6` on a stage whose preset places `{jobs}` (`jobs-flag` or `jobs-env`) is refused by the pack lint:
   the number is the grant's, not the pack's.
@@ -184,7 +184,7 @@ go to another.
 ## Stages on the host
 
 A stage with `host = true` runs on the runner's machine with no container (a benchmark that needs the real hardware).
-It runs only on your own runners, and only after you allow it: `drgnx jobs allow PROJECT host STAGE@HASH`, where HASH is
+It runs only on your own runners, and only after you allow it: `ratatoskr jobs allow PROJECT host STAGE@HASH`, where HASH is
 a hash of the stage's command and environment. Until then the job waits and `jobs why` names that command, with the
 value to allow. The value follows the command: a branch that changes the stage's command is a stage you have not
 allowed, so a change in a pull request can never ride on an allow you gave the stage by name. It may not use artifacts
@@ -223,7 +223,7 @@ Built in (one file each, shipped with the hub):
   what a stage needs").
 
 A preset may also give `unit-from-argv`, a regular expression over a process's command line whose captures name the
-unit it works on in `drgnx jobs peaks` (`cargo`: the crate and its kind; `cmake`: the source file). Without it a
+unit it works on in `ratatoskr jobs peaks` (`cargo`: the crate and its kind; `cmake`: the source file). Without it a
 process's unit is its first path argument.
 
 A project adds its own under `.drgnx/presets/NAME.toml` (same schema); one of the same name as a built-in wins and

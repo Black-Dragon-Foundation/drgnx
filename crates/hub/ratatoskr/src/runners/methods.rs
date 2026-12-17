@@ -129,7 +129,7 @@ pub async fn project_remove(f: &Front, _: &Caller, p: ProjectRemoveParams) -> Re
 }
 
 /// Where the built bundles are: `DRGNX_RUNNER_BUNDLES`, else `bundle/` beside the hub's own build folder
-/// (`runtime/target/bundle`, where `drgnx build runner-bundle` puts them).
+/// (`runtime/target/bundle`, where `xtask/runner-bundle.sh` puts them).
 pub(crate) fn bundles(b: &saman::Blocking) -> std::path::PathBuf {
     if let Some(p) = stig::var_os("DRGNX_RUNNER_BUNDLES") {
         return p.into();

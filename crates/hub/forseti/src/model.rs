@@ -725,7 +725,7 @@ pub enum WaitReason {
     /// says why and what to do (`jobs/project-add`, `git fetch --unshallow`).
     NotRegistered(String),
     /// What the job needs is on no allow-list of its project: each entry that is missing, with the words that name it and
-    /// the command that allows it (`drgnx jobs allow PROJECT CLASS VALUE`). Never empty.
+    /// the command that allows it (`ratatoskr jobs allow PROJECT CLASS VALUE`). Never empty.
     NotAllowed(Vec<AllowNeed>),
     /// The running jobs' expected IO, with this one's, is more than the runner's disk can move.
     IoBandwidth {
@@ -773,7 +773,7 @@ pub enum WaitReason {
     },
 }
 
-/// One entry a project's allow-list lacks for a job: CLASS (`net`, `host`, `image`) and VALUE as `drgnx jobs allow` takes
+/// One entry a project's allow-list lacks for a job: CLASS (`net`, `host`, `image`) and VALUE as `ratatoskr jobs allow` takes
 /// them, and TEXT, the words that say why and name the command.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AllowNeed {
@@ -787,7 +787,7 @@ impl AllowNeed {
     /// The command that adds the entry.
     pub fn command(&self) -> String {
         format!(
-            "drgnx jobs allow {} {} {}",
+            "ratatoskr jobs allow {} {} {}",
             self.project, self.class, self.value
         )
     }

@@ -162,7 +162,7 @@ pub(super) fn no_room(
     let d = limits(Profile::Dedicated, Reserve::default()).ok()?;
     m.push_str(&format!(
         " and your reserve of {} MiB, leaves {room} MiB. If nobody works at it, make it dedicated \
-         (drgnx runner profile {name} dedicated: floor {} MiB, no reserve, leaves {} MiB)",
+         (ratatoskr runner profile {name} dedicated: floor {} MiB, no reserve, leaves {} MiB)",
         l.reserve_user_mib,
         d.floor_mib,
         left(&d)
@@ -178,7 +178,7 @@ pub(super) fn no_room(
         )
         .ok()?;
         m.push_str(&format!(
-            "; or keep a smaller reserve (drgnx runner profile {name} workstation --reserve-mib {min} leaves {} MiB)",
+            "; or keep a smaller reserve (ratatoskr runner profile {name} workstation --reserve-mib {min} leaves {} MiB)",
             left(&small)
         ));
     }
@@ -289,8 +289,8 @@ mod tests {
             "4096 MiB",
             "1536 MiB",
             "-256 MiB",
-            "drgnx runner profile mac dedicated",
-            "drgnx runner profile mac workstation --reserve-mib 1024",
+            "ratatoskr runner profile mac dedicated",
+            "ratatoskr runner profile mac workstation --reserve-mib 1024",
             "--reserve-mib",
             "2816 MiB",
         ] {

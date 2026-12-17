@@ -129,7 +129,7 @@ pub(crate) struct Core {
     pub(super) disk: super::disk::DiskRegister,
     /// What each project allows its jobs to pull or run ([`super::allow`]).
     pub(super) allow: crate::runners::allow::Allow,
-    /// This machine's opt-in features per project (`drgnx runner feature local FEATURE on --project P`), kept in the
+    /// This machine's opt-in features per project (`ratatoskr runner feature local FEATURE on --project P`), kept in the
     /// job store's `local_feature` table ([`Queue::set_local_feature`]).
     pub(super) local_enabled: BTreeSet<(Feature, ProjectId)>,
     /// The copies in flight, by copy job id: each one's relay of chunks ([`crate::runners::artifact::copy`]). The copy's

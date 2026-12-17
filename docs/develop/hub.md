@@ -4568,7 +4568,7 @@ the spot options, and the user-data (public things only). `classify(status, code
 unrecognised token (`ExpiredToken`, `AuthFailure`, …) is `NeedsLogin` and drops the cached credentials;
 `UnauthorizedOperation` is `Denied`; `Insufficient*Capacity` is `Capacity`; throttling, 5xx and a just-started
 machine not listed yet are `Transient`. `POLICY` is the IAM fixture (`aws-policy.json`), `policy_for(hub, regions,
-sizes)` what `drgnx runner cloud setup aws` prints.
+sizes)` what `ratatoskr runner cloud setup aws` prints.
 
 **GCP** (`gcp.rs`, design §6.7.1, §6.7.6, H6): Compute Engine's REST API (and Resource Manager's
 `testIamPermissions`, the Billing Catalog's `skus.list`) as JSON with a bearer token, through the same `Upstream`.
@@ -4588,7 +4588,7 @@ delete (`Sweeper::with_idle`). `scheduling(id)` reads back the deadline and its 
 (`parse_service_account`), whose `jwt_assertion` (RS256 by `ring`, scope `cloud-platform`) is traded at its
 `token_uri`. `ROLE` is the custom-role fixture (`gcp-role.json`); `setup_check(gcp, member)` lists the VMs without a
 `drgnx-hub` label and gives the `gcloud` commands (`setup_commands`), the binding with `condition(project)` when there
-are any; `drgnx runner cloud setup gcp` prints both bindings. `ensure_firewall` finds or makes the two rules
+are any; `ratatoskr runner cloud setup gcp` prints both bindings. `ensure_firewall` finds or makes the two rules
 `drgnx-<hub id>-ssh` (`0.0.0.0/0`) and `…-ssh6` (`::/0`), TCP 22 to that tag, the hub id in their description; one of
 ours that allows anything else is refused. The pre-flight's lines: credentials, permissions (every one of the role's),
 the base image (`images.getFromFamily`), other machines, firewall rules.
@@ -5019,7 +5019,7 @@ or `local_only` job); a Mac job's `features` are `xcode-clt` and a `brew:NAME` f
 and a `tool:PIN` for each of its `drgnx-runners-mac-toolchains` (`tool:rust@1.95`). The registry installs every
 project's pins on a Mac (`Settings::values_everywhere`) with `sleipnir tools` over the runner's ssh, as the runner
 account and outside any job, at `runner add` (before the probe) and at `runner check` (its session closed first, then
-dialled again); a pin that fails is logged, and its jobs wait with "`drgnx runner check` on the Mac installs the
+dialled again); a pin that fails is logged, and its jobs wait with "`ratatoskr runner check` on the Mac installs the
 toolchains".
 `net_hosts` is what a container job's network grant reaches (its cell over the caps' hosts, as its
 proxy here allows them): a runner's `start` frame carries it, and the runner's proxy allows those hosts (it pins no
@@ -5650,11 +5650,11 @@ seam: `UrdrStore` in the hub, `MemStore` in tests.
 config, no terminal): `uname -m`, `uname -s`, `$HOME` and, on a Mac, `sysctl.proc_translated` (neither Linux nor
 Darwin, an architecture without a bundle, or an Intel Mac: refused; a Rosetta shell, x86_64 and translated, is Apple
 silicon). A Mac (`host_kind`) takes the `aarch64-apple-darwin` bundle (`sleipnir` alone, built and ad-hoc signed on a
-Mac by `drgnx build runner-bundle --target aarch64-apple-darwin`), checked with `shasum -a 256`, into the root
+Mac by macOS CI), checked with `shasum -a 256`, into the root
 `~/.drgnx-runner.noindex` (Spotlight skips `.noindex`), made 0700 and excluded from Time Machine (`tmutil
 addexclusion`). The hub's own boot id is `/proc/sys/kernel/random/boot_id`, or `kern.bootsessionuuid` on a Mac
 (`hub_boot_id`). A Linux host takes the bundle for its architecture from
-`DRGNX_RUNNER_BUNDLES` (default `target/bundle` beside the hub's build folder, where `drgnx build runner-bundle`
+`DRGNX_RUNNER_BUNDLES` (default `target/bundle` beside the hub's build folder, where `bash xtask/runner-bundle.sh`
 puts `<arch>/sleipnir`, `drgnx-key`, `drgnx-px-<arch>-linux-musl`) copied to `<root>/bin/<hash>/` (written as `.part`, hash checked, moved
 into place; refused with the build command when there is none); `sleipnir serve` asked for `hello-ok` and `probe` over
 one set of sessions that end after. A `boot_id` equal to the hub's is refused (`this is the hub's own machine; it
@@ -5701,7 +5701,7 @@ The list's `checked` is the last passing health check, as the job store keeps th
 
 `runners/list` and the others are the user's alone (`runstav::methods::runners`); each change is a `bus/change` of the store `runners`
 (naming the runners; read `runners/list` for the rest) and gives the runner names to the machine registry (`work::machines::set_runners`), which lists them
-after `local`. The CLI (`ratatoskr runner …`, `drgnx runner …`) prints the list in plain text of at most 60 columns:
+after `local`. The CLI (`ratatoskr runner …`, `ratatoskr runner …`) prints the list in plain text of at most 60 columns:
 per runner, its state dot, name, trust, profile and accept; its cores, memory, jobs, free disk and last check; and, out
 of rotation, its reason on a line of its own. `runner remove` without `--yes` only says what it would do.
 

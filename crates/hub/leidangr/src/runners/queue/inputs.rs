@@ -195,7 +195,7 @@ impl Queue {
             return None;
         }
         refuse(if mine {
-            format!("drgnx jobs allow {project} build-net mine")
+            format!("ratatoskr jobs allow {project} build-net mine")
         } else {
             format!("ratatoskr runner feature {m} build-net on --project {project}")
         })
@@ -228,7 +228,7 @@ impl Queue {
             return Some(Unreach::NoAllow {
                 class: "image".into(),
                 value: d.into(),
-                command: format!("drgnx jobs allow {project} image {d}"),
+                command: format!("ratatoskr jobs allow {project} image {d}"),
             });
         }
         // a build runs on a runner (this machine's own included): no runner, no build there

@@ -2043,7 +2043,7 @@ pub async fn machine(p: &Ask, q: &Queue) -> Result<Machine, Error> {
     {
         return Err(error(
             ErrorCode::InvalidParams,
-            format!("machine {n}: no runner {n} (`drgnx runner list` shows them)"),
+            format!("machine {n}: no runner {n} (`ratatoskr runner list` shows them)"),
         ));
     }
     Ok(m)

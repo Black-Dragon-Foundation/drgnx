@@ -493,7 +493,7 @@ fn a_card_waits_without_a_deadline() {
         project: "p".into(),
         class: "image".into(),
         value: "sha256:aa".into(),
-        text: "drgnx jobs allow p image sha256:aa".into(),
+        text: "ratatoskr jobs allow p image sha256:aa".into(),
     }]);
     let (p, _) = transition(&j, &Event::Waits(Why::Card(card)), &ctx(101)).unwrap();
     assert!(matches!(p, Phase::Ready { deadline: None, .. }), "{p:?}");

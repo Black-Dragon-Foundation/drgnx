@@ -1,5 +1,5 @@
 //! The static runner bundle in an image of another libc. It runs where the bundle was built
-//! (`bin/drgnx build runner-bundle`, CI's container lane), with podman and a musl image:
+//! (`xtask/runner-bundle.sh`, CI's container lane), with podman and a musl image:
 //!
 //! ```text
 //! DRGNX_TEST_BUNDLE=runtime/target/bundle/x86_64 DRGNX_TEST_FOREIGN_IMAGE=docker.io/library/alpine@sha256:… \
