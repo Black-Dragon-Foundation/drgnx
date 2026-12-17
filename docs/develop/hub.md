@@ -4796,6 +4796,12 @@ A job's state lives in one place: the `job` table of `jobs.db` (made in `runtime
 the copy and stages the rows in the same step, and the writer thread commits them (below). Nothing else keeps a job's
 state.
 
+A job's row does not hold the same big list three times (`job/blobs.rs`). The list of artifact build specs that a check's jobs
+share (300 KB; it is in the job's spec, its placement's pack and its pending start) is written once to `job_blob`, by the digest of
+its JSON (sha256), and the row names it as `{"$blob": digest}`; a list under 2 KB stays in the row. `put_op` writes the list in
+the transaction of the job's row (`insert or ignore`), and the loader reads each digest once. A `Job` in memory is whole. The
+retention pass removes the lists that no row names. Schema step 6 writes every existing job row in this form and drops none.
+
 - **The state** (`job/phase.rs`): `Phase` is the only state a job has, and its reason is data, never text:
   `Held(Needs(ids) | StatePath {path, holder})`, `Ready {why, since, deadline}` with `Why = New(requeue) | Behind(p) |
   Drain(m) | Card(reason) | Machines(each machine's Refusal)`, `Starting {site, attempt, since, unit}`, `Offered

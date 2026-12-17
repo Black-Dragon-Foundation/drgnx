@@ -182,3 +182,42 @@ fn a_restart_keeps_a_paused_job_paused() {
         j.phase = p;
     }
 }
+
+// [D] pure: a user-frozen attempt on a runner through a hub restart: the hub's attempt detaches, comes back running, and the
+// runner's `froze` (told again after its hello) makes it frozen for the user once more; a second `froze` changes nothing
+#[test]
+fn a_user_freeze_on_a_runner_comes_back_after_a_hub_restart() {
+    let mut j = running_on(runner());
+    j.phase = Phase::Frozen {
+        site: runner(),
+        attempt: 1,
+        since: 200,
+        deadline: 900,
+        why: user(),
+    };
+    let step = |j: &mut Job, ev: Event, now: u64| {
+        j.phase = transition(j, &ev, &ctx(now)).unwrap().0;
+    };
+    step(&mut j, Event::HubRestarted { alive: true }, 500);
+    assert!(matches!(j.phase, Phase::Detached { .. }), "{:?}", j.phase);
+    step(&mut j, Event::Reattached, 510);
+    assert_eq!(
+        j.phase,
+        Phase::Running {
+            site: runner(),
+            attempt: 1
+        }
+    );
+    let froze = Event::Froze {
+        why: user(),
+        deadline: 900,
+    };
+    step(&mut j, froze.clone(), 511);
+    assert!(
+        matches!(&j.phase, Phase::Frozen { why, .. } if *why == user()),
+        "{:?}",
+        j.phase
+    );
+    step(&mut j, froze, 512);
+    assert!(matches!(j.phase, Phase::Frozen { .. }));
+}

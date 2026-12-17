@@ -166,6 +166,16 @@ pub fn frozen_for_load(b: &saman::Blocking, dir: &Path) -> io::Result<()> {
     write_atomic(b, dir, FROZEN_FOR_LOAD, b"")
 }
 
+/// The mark the runner leaves in the attempt's folder when the user's `jobs pause` froze it (its content: who paused it). A
+/// `serve` that starts again reads it: the attempt is still frozen, and the hub is told again (`froze` with `by`), so a
+/// restarted hub never takes it for a running one.
+pub const FROZEN_BY_USER: &str = "frozen-by-user";
+
+/// Marks the attempt in DIR frozen by BY ([`FROZEN_BY_USER`]).
+pub fn frozen_by_user(b: &saman::Blocking, dir: &Path, by: &str) -> io::Result<()> {
+    write_atomic(b, dir, FROZEN_BY_USER, by.as_bytes())
+}
+
 /// The mark the scheduler leaves in the attempt's folder before it pauses or evicts the job.
 pub const DISTURBED: &str = "disturbed";
 

@@ -176,3 +176,65 @@ fn a_freeze_frame_freezes_the_attempt_for_the_user_until_the_hubs_thaw() {
     })
     .unwrap();
 }
+
+/// [D] (F15 follow-up) A user's freeze outlives a restart of `serve`: the attempt is frozen still, so the new `serve` holds it
+/// frozen (the calm of the memory never lets it go), tells the hub again with a `froze` that names the user, and only the
+/// hub's `thaw` lets it go and removes the mark.
+#[test]
+fn a_restarted_serve_tells_the_hub_again_of_a_job_the_user_froze() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let pressure = Arc::new(Mutex::new(Some(Level::Normal)));
+        let (mut s, out, calls, up) =
+            serve_with(b, d.path(), Profile::Workstation, pressure.clone());
+        s.handle(b, Frame::Hello { version: PROTO_VERSION, hub_id: "hubA".into() });
+        s.ready(b);
+        out.take();
+        offer(b, &mut s);
+        s.handle(
+            b,
+            Frame::Start {
+                r: jr(),
+                image: Some("img".into()),
+                env: vec![],
+                net_hosts: vec![],
+                net: vec![],
+                pins: vec![],
+                parser: String::new(),
+            },
+        );
+        s.handle(b, Frame::Freeze { r: jr(), by: "you".into() });
+        let dir = attempts::dir(&d.path().join("root"), "j1", 1);
+        // the attempt runs still (its unit is frozen, not ended): no result yet
+        eitri::fs::remove_file(b, dir.join(RESULT)).unwrap();
+        // the serve's end lets the ladder's pauses go, never the user's
+        s.end(b);
+        assert!(saman::lock(&calls).unpaused.is_empty(), "the user's freeze stays");
+        let (mut s, out, calls2, _) = serve_up(
+            b,
+            d.path(),
+            Profile::Workstation,
+            pressure,
+            None,
+            None,
+            up,
+        );
+        s.handle(b, Frame::Hello { version: PROTO_VERSION, hub_id: "hubA".into() });
+        let told: Vec<Frame> = out
+            .take()
+            .into_iter()
+            .filter(|f| matches!(f, Frame::Froze { .. }))
+            .collect();
+        assert!(
+            matches!(told.as_slice(), [Frame::Froze { r, by: Some(by), .. }] if *r == jr() && by == "you"),
+            "{told:?}"
+        );
+        for _ in 0..10 {
+            s.ready(b);
+        }
+        assert!(saman::lock(&calls2).unpaused.is_empty());
+        s.handle(b, Frame::Thaw { r: jr() });
+        assert!(!eitri::fs::present(b, dir.join(crate::linux::jobexec::FROZEN_BY_USER)));
+    })
+    .unwrap();
+}

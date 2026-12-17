@@ -237,8 +237,13 @@ pub fn expand(pack: &JobPack, words: &[Word]) -> villa::Result<Vec<Word>> {
         if let Some(p) = pack.pipelines.iter().find(|p| p.name == w.stage) {
             if w.select.is_some() {
                 return Err(villa::Error::invalid(format!(
-                    "`{}` is a pipeline: a selector goes with one stage",
-                    w.stage
+                    "`{}` is a pipeline: a selector goes with one stage; name the stage that holds the row: {}",
+                    w.stage,
+                    p.stages
+                        .iter()
+                        .map(|s| format!("{s}=SELECTOR"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 )));
             }
             for s in &p.stages {

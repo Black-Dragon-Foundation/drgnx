@@ -8,7 +8,8 @@
 //! it at its own base:
 //!
 //! - the job store (`leidangr::runners::job`): `job` (one row per job: its phase's word, when it ended, and the whole job
-//!   as JSON: its only truth), `job_event` (the phase history), `job_input`, `job_units`, `attempt`, `job_unit_pass` and
+//!   as JSON: its only truth; a big list of artifact build specs is a reference `{"$blob": digest}` to its one row in
+//!   `job_blob`, `runners::job::blobs`), `job_event` (the phase history), `job_input`, `job_units`, `attempt`, `job_unit_pass` and
 //!   `job_listing` (views written in the transaction that ends a job), `job_tests`, `job_check`, `runner_health`,
 //!   `runner_allow`, `local_feature`, `local_switch`; `graph_event` (the resource graph's edges, pruned at 14 days);
 //! - the runner artifacts (`leidangr::runners::artifact`): `artifact` (one row per project, key and variant) and
