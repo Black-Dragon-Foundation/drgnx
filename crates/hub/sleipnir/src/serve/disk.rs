@@ -1788,7 +1788,7 @@ mod tests {
     }
 
     // [D] pure (`runner pin` on a pool folder, fault 4): the hub's `user` pins reach the plan as the user's, and what a queued
-    // job needs stays a queued pin; over the quota the user's folder stays and the queued one goes
+    // job needs stays a queued pin; over the quota neither goes
     #[test]
     fn the_runner_plans_the_users_pin_apart_from_a_queued_one() {
         saman::entry(|b| {
@@ -1815,7 +1815,7 @@ mod tests {
             let planned = plan_pins(b, t.path(), &pins, BTreeSet::new());
             assert_eq!(planned.user, ["output:usr".to_string()].into());
             assert_eq!(planned.queued, ["output:que".to_string()].into());
-            // the user's folder (50 GB) fits the quota alone: the queued one (50 GB) is what is over it
+            // both folders are held (a user's pin, a queued one): over the quota neither goes, the shortfall is told
             let quota = DiskPolicy {
                 quota: Some(50 * GB),
                 ..builtin(1000 * GB)
@@ -1835,7 +1835,10 @@ mod tests {
                 !ids.contains(&"output:usr"),
                 "the quota took a user's pin: {ids:?}"
             );
-            assert!(ids.contains(&"output:que"), "{ids:?}");
+            assert!(
+                !ids.contains(&"output:que"),
+                "the quota took a queued pin: {ids:?}"
+            );
         })
         .unwrap();
     }

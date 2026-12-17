@@ -201,9 +201,8 @@ proptest! {
         let now_ours = ours(&w.items);
         let counted = freed(&w.items, &removed);
         match short {
-            // a quota the plan could not meet takes nothing
+            // a quota the plan could not meet takes the free items and tells the shortfall
             Some(s) => {
-                prop_assert!(out.is_empty(), "removed for a quota it cannot meet: {out:?}");
                 prop_assert!(s.over > 0);
                 prop_assert!(s.holder.is_some() || w.items.iter().all(|i| i.bytes + i.shared == 0));
             }
@@ -238,7 +237,9 @@ fn a_family_with_a_pinned_member_stays_whole_and_the_shortfall_names_it() {
         now: NOW,
     };
     let (out, short) = plan_noted(&pass, &entries, &pins, &p);
-    assert!(out.is_empty(), "{out:?}");
+    // the free item goes all the same; the family stays whole
+    let ids: Vec<&str> = out.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["other"], "{out:?}");
     let holder = short.and_then(|s| s.holder).expect("a holder");
     assert_eq!(holder.id, "clone");
     assert_eq!(holder.family.as_deref(), Some("fam"));

@@ -1865,13 +1865,11 @@ mod tests {
                 ],
                 &[],
             );
-            // a queued pin no longer holds a pool folder over the quota: it goes alone, the rest stays
+            // a queued pin holds a pool folder over the quota (the newest of its stage never goes while free items can):
+            // nothing goes, and the shortfall is told
             let (p, short) = plan_pass_noted(&reg, &policy, &pass_at(400 * GB, true), &pins);
-            assert_eq!(
-                plan_ids(&p),
-                ["output:pool/p/private/author/sha256%3Aold/target/o1"]
-            );
-            assert_eq!(short, None);
+            assert!(p.is_empty(), "{p:?}");
+            assert!(short.is_some());
             // a user's pin on it holds: nothing goes, and the holder is named
             let pins = plan_pins(
                 &["jobs/run.1"],

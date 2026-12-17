@@ -55,8 +55,11 @@ impl Pool {
             self.remove_layer(b, layer);
             return Ok(());
         }
+        // the lease's own hold on the folder ends first: a removal waits for a folder that is held
+        let id = l.id.clone();
+        drop(l);
         let mut reg = Register::open(b, &self.root)?;
-        drop_folder(b, &mut reg, &l.id);
+        drop_folder(b, &mut reg, &id);
         Ok(())
     }
 }
