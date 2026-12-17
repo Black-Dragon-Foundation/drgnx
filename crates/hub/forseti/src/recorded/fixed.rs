@@ -52,9 +52,9 @@ pub struct FixedPart<'a> {
     pub trace_tables: &'a str,
 }
 
-/// A hash of the preset's `[trace]` table (hex SHA-256 of its serialized form).
+/// A hash of the preset's `[trace]` table (hex SHA-256 of its `Debug` form: every field is in it).
 pub fn tables_hash(t: &super::TraceTables) -> String {
-    let text = serde_json::to_string(t).unwrap_or_default();
+    let text = format!("{t:?}");
     Sha256::digest(text.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
