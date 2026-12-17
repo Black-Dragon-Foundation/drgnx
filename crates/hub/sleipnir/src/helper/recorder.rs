@@ -31,6 +31,8 @@ const HELLO_WITHIN: Duration = Duration::from_secs(10);
 /// The queue between the answering threads and the writer: a full queue blocks the answering thread, which has its
 /// answer already.
 const QUEUE: usize = 8192;
+/// How long the end of a job waits for the last traced task to go (a one-shot bound on a task that never ends).
+const LAST_TASK_WAIT: Duration = Duration::from_secs(3);
 
 /// A pipe whose write end is closed to wake the accept thread.
 struct Wake {
@@ -225,6 +227,13 @@ impl Recorder {
     pub fn finish(mut self, b: &saman::Blocking) -> Recorded {
         let s = self.shared.clone();
         let listener = saman::lock(&s.listener).take();
+        // The job has ended, but a task of the traced tree can outlive its command (a cache server that the build started
+        // stays up on purpose). Its calls up to now are in the recording: wait for the kernel's notice that none is
+        // left, one poll that its last exit wakes. The deadline bounds a task that never ends; there is no event for
+        // "it will never end", so a one-shot bound is the only way. Then the end is a stop, and says so.
+        if let Some(l) = &listener {
+            l.wait_gone(LAST_TASK_WAIT);
+        }
         // the kernel says whether a traced task is left (`POLLHUP` when none is): only then is the end a stop
         if listener.as_ref().is_none_or(Listener::tasks_alive) {
             s.apply(RecEvent::Stop);
@@ -401,6 +410,11 @@ pub fn conclude(
     let mut rec = reduce(events.into_iter(), &tables);
     rec.outcome = merge(state, rec.outcome, losses);
     rec.facts = super::facts::collect(b, &spec.trace.facts);
+    // the recorder's version is part of every key, whatever facts the pack names (audit F4)
+    rec.facts.insert(
+        super::facts::RECORDER_KEY.to_string(),
+        super::facts::recorder_version(),
+    );
     if let Some(e) = ended {
         rec.aborted = e.aborted;
         rec.counts.insert("notifications".into(), e.notifications);

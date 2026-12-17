@@ -281,9 +281,33 @@ impl Listener {
         }
     }
 
-    /// Waits at most WITHIN for the kernel's notice (`POLLHUP`) that no traced task is left; whether none is. (STUB)
-    pub fn wait_gone(&self, _within: std::time::Duration) -> bool {
-        false
+    /// Waits at most WITHIN for the kernel's notice (`POLLHUP`) that no traced task is left; whether none is. A forwarded
+    /// stream cannot tell, so it does not wait and says no. The wait is one poll on the listener fd, woken by the event
+    /// itself: the deadline only bounds a task that never ends.
+    pub fn wait_gone(&self, within: std::time::Duration) -> bool {
+        let Inner::Kernel { shared, .. } = &self.inner else {
+            return false;
+        };
+        let t0 = stund::real::instant();
+        loop {
+            let left = within.saturating_sub(t0.elapsed());
+            let mut p = libc::pollfd {
+                fd: shared.fd.as_raw_fd(),
+                // no requested event: `POLLHUP` is reported anyway, and a waiting notification (`POLLIN`, the reader
+                // threads' to answer) does not wake this poll
+                events: 0,
+                revents: 0,
+            };
+            let ms = i32::try_from(left.as_millis()).unwrap_or(i32::MAX);
+            // SAFETY: one valid pollfd; the timeout is in milliseconds.
+            let r = unsafe { libc::poll(&mut p, 1, ms) };
+            if r > 0 && p.revents & libc::POLLHUP != 0 {
+                return true;
+            }
+            if r == 0 || left.is_zero() {
+                return false;
+            }
+        }
     }
 
     /// Notifications so far.

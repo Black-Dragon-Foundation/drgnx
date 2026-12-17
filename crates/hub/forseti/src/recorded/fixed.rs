@@ -76,6 +76,10 @@ pub fn fixed_part(f: &FixedPart) -> String {
         f.artifact_keys.iter().map(|(a, b)| (a, b)),
     );
     pairs(&mut h, "fact", f.facts.iter());
+    h.str("recorder");
+    h.str(f.recorder);
+    h.str("trace-tables");
+    h.str(f.trace_tables);
     h.0.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 

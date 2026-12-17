@@ -5,6 +5,7 @@
 //! unit incomplete; the losses of a task that belongs to no unit make the whole stage incomplete.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use forseti::recorded::{
@@ -27,15 +28,20 @@ pub struct CompileSpec {
 pub struct Tables {
     /// The job's mounts, each with its class.
     pub mounts: MountTable,
-    /// The program of a unit (a test binary, an extracted tool) to the unit's name.
+    /// The program of a unit (a test binary, an extracted tool) to the unit's name. A program that is not here by its path
+    /// is found by its file name when exactly one entry has that name (the run step executes copies of the build
+    /// step's binaries in an extract folder; the hash in the name says which binary).
     pub exec_units: BTreeMap<PathBuf, String>,
+    /// The programs that run a compile unit's code (a build script) to the compile unit's hash.
+    pub compile_exes: BTreeMap<PathBuf, String>,
     /// A compile unit's hash to what it may read.
     pub compile_units: BTreeMap<String, CompileSpec>,
     /// A unit to the compile units that it links (a wider closure is safe).
     pub edges: BTreeMap<String, Vec<String>>,
     /// The preset's patterns for naming a compile unit from a task.
     pub trace: TraceTables,
-    /// Output paths that the stage names as inputs (so a read of one is not stale).
+    /// Output files and folders that the build step names (the artifacts of its messages, fresh or built): a read of one,
+    /// or of a file under one, is not stale.
     pub outputs_named: BTreeSet<PathBuf>,
 }
 
@@ -55,6 +61,8 @@ struct UnitAcc {
 struct Patterns {
     argv: Option<Regex>,
     exe: Option<Regex>,
+    /// Only a program that this matches is a compile (none: any program).
+    compile_exe: Option<Regex>,
 }
 
 fn pattern(text: &str, name: &str, losses: &mut BTreeSet<Loss>) -> Option<Regex> {
@@ -83,8 +91,8 @@ fn group1(re: &Regex, text: &str) -> Option<String> {
 struct Reducer<'a> {
     t: &'a Tables,
     pats: Patterns,
-    /// Every path of every compile unit's lines.
-    union: BTreeSet<&'a str>,
+    /// The unit of a program by its file name; none for a name that two entries share.
+    exec_names: HashMap<OsString, Option<String>>,
     tasks: HashMap<TaskId, Owner>,
     units: BTreeMap<String, UnitAcc>,
     stage: UnitAcc,
@@ -112,15 +120,22 @@ impl<'a> Reducer<'a> {
                 "build_script_from_exe",
                 &mut stage.losses,
             ),
+            compile_exe: pattern(&t.trace.compile_exe, "compile_exe", &mut stage.losses),
         };
+        // a file name that two entries share names no unit
+        let mut exec_names: HashMap<OsString, Option<String>> = HashMap::new();
+        for (path, unit) in &t.exec_units {
+            if let Some(name) = path.file_name() {
+                exec_names
+                    .entry(name.to_os_string())
+                    .and_modify(|u| *u = None)
+                    .or_insert_with(|| Some(unit.clone()));
+            }
+        }
         Reducer {
             t,
             pats,
-            union: t
-                .compile_units
-                .values()
-                .flat_map(|c| c.lines.iter().map(String::as_str))
-                .collect(),
+            exec_names,
             tasks: HashMap::new(),
             units: BTreeMap::new(),
             stage,
@@ -181,7 +196,13 @@ impl<'a> Reducer<'a> {
 
     fn exec(&mut self, task: TaskId, exe: &Path, argv: &[std::ffi::OsString]) {
         let mut o = self.owner(&task);
-        if let Some(u) = self.t.exec_units.get(exe) {
+        let unit = self.t.exec_units.get(exe).or_else(|| {
+            // a copy of a unit's program (the run step's extract folder): its file name has the unit's hash
+            exe.file_name()
+                .and_then(|n| self.exec_names.get(n))
+                .and_then(Option::as_ref)
+        });
+        if let Some(u) = unit {
             o.unit = Some(u.clone());
             self.units.entry(u.clone()).or_default();
         }
@@ -190,17 +211,26 @@ impl<'a> Reducer<'a> {
             .map(|a| a.to_string_lossy())
             .collect::<Vec<_>>()
             .join(" ");
-        let hash = self
+        let exe_text = exe.to_string_lossy();
+        // only a real compile counts: a caching wrapper has the compile's argv and runs none on a hit
+        let is_compile = self
             .pats
-            .argv
+            .compile_exe
             .as_ref()
-            .and_then(|re| group1(re, &joined))
+            .is_none_or(|re| re.is_match(&exe_text));
+        let hash = self
+            .t
+            .compile_exes
+            .get(exe)
+            .cloned()
             .or_else(|| {
                 self.pats
-                    .exe
+                    .argv
                     .as_ref()
-                    .and_then(|re| group1(re, &exe.to_string_lossy()))
-            });
+                    .filter(|_| is_compile)
+                    .and_then(|re| group1(re, &joined))
+            })
+            .or_else(|| self.pats.exe.as_ref().and_then(|re| group1(re, &exe_text)));
         if let Some(h) = hash
             && self.t.compile_units.contains_key(&h)
         {
@@ -222,10 +252,37 @@ impl<'a> Reducer<'a> {
         }
         match c.kind {
             CallKind::Open | CallKind::Stat | CallKind::List | CallKind::Exec if !c.writes() => {
-                self.reads(c);
+                self.reads(c, false);
             }
-            CallKind::Open | CallKind::Change => self.writes(c, name),
+            CallKind::Open | CallKind::Change => {
+                // a write does not hide a read: what the call needed of the old file is an input (F2, R1)
+                self.write_reads(c);
+                self.writes(c, name);
+            }
             CallKind::Socket => self.socket(c, name),
+            _ => {}
+        }
+    }
+
+    /// The reads of a call that writes: an open for reading and writing reads the old content; a creating or truncating
+    /// open and every change call depends on the path's existence. Only for a path under the tree: what the job's own
+    /// folders hold (outputs, scratch) is not tracked content.
+    fn write_reads(&mut self, c: &Call) {
+        const O_ACCMODE: u64 = 0o3;
+        const O_RDWR: u64 = 0o2;
+        const O_CREAT_TRUNC: u64 = 0o100 | 0o1000;
+        let Some(last) = c.resolved.last() else {
+            return;
+        };
+        let Some((class, _)) = self.t.mounts.class_of(&last.path) else {
+            return;
+        };
+        let content = c.kind == CallKind::Open && c.flags & O_ACCMODE == O_RDWR;
+        let existence = c.kind == CallKind::Change || c.flags & O_CREAT_TRUNC != 0;
+        match class {
+            MountClass::Tree if content => self.reads(c, false),
+            MountClass::Tree if existence => self.reads(c, true),
+            MountClass::Output if content => self.reads(c, false),
             _ => {}
         }
     }
@@ -266,7 +323,9 @@ impl<'a> Reducer<'a> {
         }
     }
 
-    fn reads(&mut self, c: &Call) {
+    /// The reads of a call's path. EXISTENCE: the end of the path is read as "is there, and what kind" (`Exists` for a
+    /// folder, else `Stat`), never as content.
+    fn reads(&mut self, c: &Call, existence: bool) {
         if c.resolved.is_empty() {
             if c.path.is_some() {
                 self.lose(&c.task, LossReason::UnreadPath, c.path.as_deref());
@@ -285,6 +344,7 @@ impl<'a> Reducer<'a> {
                 match (c.kind, step.exists, step.dir) {
                     (CallKind::List, _, _) => ReadKind::List,
                     (_, true, true) => ReadKind::Exists,
+                    (_, true, false) if existence => ReadKind::Stat,
                     (CallKind::Open | CallKind::Exec, true, false) => ReadKind::Content,
                     _ => ReadKind::Stat,
                 }
@@ -300,21 +360,28 @@ impl<'a> Reducer<'a> {
         };
         let owner = self.owner(task);
         let site = WriteSite::Path(path.to_path_buf());
-        // data that passes from one unit to another through a file
-        if let Some(u) = &owner.unit
-            && matches!(
-                class,
-                MountClass::Tree | MountClass::Output | MountClass::Scratch
-            )
-            && self.by_unit.read(&site, &Writer::Unit(u.clone())).is_some()
-        {
-            self.lose(task, LossReason::CrossUnit, Some(path));
-            return;
+        // data that passes from one unit to another through a file: another unit's write, or the stage's own write
+        // (a file the stage made is not the tree's content either). The stage builds the output folders, so a unit
+        // reads its binaries there: only a write by another unit counts for those.
+        if let Some(u) = &owner.unit {
+            let by = Writer::Unit(u.clone());
+            let crossed = match class {
+                MountClass::Tree | MountClass::Scratch => self.made.read(&site, &by).is_some(),
+                MountClass::Output => self.by_unit.read(&site, &by).is_some(),
+                _ => false,
+            };
+            if crossed {
+                self.lose(task, LossReason::CrossUnit, Some(path));
+                return;
+            }
         }
         match class {
             MountClass::GitDir => self.lose(task, LossReason::GitDir, Some(path)),
             MountClass::Output => {
-                if !self.made.made(&site) && !self.t.outputs_named.contains(path) {
+                // a read by a task of no unit (cargo, nextest, the stage's script) is the build tool's own: it keys
+                // nothing, whatever an older job left in the folder. A unit's read of an old file is stale unless the
+                // build step names it.
+                if owner.unit.is_some() && !self.made.made(&site) && !self.output_named(path) {
                     self.lose(task, LossReason::StaleOutput, Some(path));
                 }
             }
@@ -333,6 +400,11 @@ impl<'a> Reducer<'a> {
                 self.tree_read(&owner, rel, kind);
             }
         }
+    }
+
+    /// PATH, or a folder above it, is named by the build step.
+    fn output_named(&self, path: &Path) -> bool {
+        path.ancestors().any(|a| self.t.outputs_named.contains(a))
     }
 
     fn tree_read(&mut self, owner: &Owner, rel: &str, kind: ReadKind) {
@@ -358,10 +430,9 @@ impl<'a> Reducer<'a> {
                 *first = Some(rel.to_string());
             }
         }
-        // a build tool's read that a compile unit's key covers is not a stage-wide input (recorded keys 10.3)
-        if !self.union.contains(rel) {
-            self.stage.reads.insert(read);
-        }
+        // a build tool's read is a stage input, whatever a compile unit's lines list (audit F1: a file that some unit
+        // lists, such as the stage's own script or the root `Cargo.toml`, still steers every unit)
+        self.stage.reads.insert(read);
     }
 
     fn socket(&mut self, c: &Call, name: &str) {

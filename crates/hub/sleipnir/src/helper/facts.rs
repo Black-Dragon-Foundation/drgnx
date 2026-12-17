@@ -40,26 +40,58 @@ pub fn online_cpus(list: &str) -> Option<u32> {
     Some(n)
 }
 
-/// The first `model name` of `/proc/cpuinfo`.
+/// The first `model name` of `/proc/cpuinfo`; on arm64, which has none, the implementer, architecture, variant, part and
+/// revision of the first core (the numbers that name the core's design).
 pub fn cpu_model(cpuinfo: &str) -> Option<String> {
-    cpuinfo
+    let named = cpuinfo
         .lines()
         .find_map(|l| l.strip_prefix("model name"))
         .and_then(|l| l.split_once(':'))
-        .map(|(_, m)| m.trim().to_string())
+        .map(|(_, m)| m.trim().to_string());
+    if named.is_some() {
+        return named;
+    }
+    let first = cpuinfo.split("\n\n").next()?;
+    let field = |name: &str| {
+        first.lines().find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            (k.trim() == name).then(|| v.trim().to_string())
+        })
+    };
+    let (implementer, part) = (field("CPU implementer")?, field("CPU part")?);
+    let rest = ["CPU architecture", "CPU variant", "CPU revision"]
+        .map(|n| format!("{n}={}", field(n).unwrap_or_default()))
+        .join(" ");
+    Some(format!("arm implementer={implementer} part={part} {rest}"))
 }
 
-/// The key under which the recorder's version travels with the facts (STUB: empty).
+/// The key under which the recorder's version travels with the facts.
 pub const RECORDER_KEY: &str = "recorder";
 
-/// The recorder's version (STUB).
+/// The recorder's version: a hash of the sources that decide what a recording means (njosn's call table, filter, reader
+/// and resolution, and the reducer, the tables and the recorder here). A fix of any of them is a new version, so every
+/// manifest that the old one made is a miss: no one has to remember to bump a number (audit F4).
 pub fn recorder_version() -> String {
-    String::new()
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for src in njosn::SOURCES.iter().copied().chain([
+        include_str!("reduce.rs"),
+        include_str!("tables.rs"),
+        include_str!("recorder.rs"),
+        include_str!("record.rs"),
+        include_str!("facts.rs"),
+    ]) {
+        h.update((src.len() as u64).to_le_bytes());
+        h.update(src.as_bytes());
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Every fact of this host, and the recorder's version (STUB: without it).
+/// Every fact of this host, and the recorder's version.
 pub fn host(b: &saman::Blocking) -> BTreeMap<String, String> {
-    collect(b, &[Fact::Kernel, Fact::Cpu, Fact::Memory, Fact::Gpu])
+    let mut out = collect(b, &[Fact::Kernel, Fact::Cpu, Fact::Memory, Fact::Gpu]);
+    out.insert(RECORDER_KEY.to_string(), recorder_version());
+    out
 }
 
 /// The facts that WANT names, by their pack words (`kernel`, `cpu`, `memory`, `gpu`).

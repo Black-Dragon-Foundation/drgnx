@@ -89,7 +89,15 @@ fn the_tables_of_a_real_cargo_build_name_existing_dep_files() {
             .lines()
             .map(|l| l.split('\t').map(String::from).collect())
             .collect();
-        assert!(rows.len() >= 4, "build script, lib, lib test, integration test: {rows:?}");
+        let messages = eitri::read_string(b, &dir.join("cargo.jsonl"), 8 << 20).unwrap();
+        let script_messages: Vec<&str> = messages
+            .lines()
+            .filter(|l| l.contains("custom-build") || l.contains("build-script-executed"))
+            .collect();
+        assert!(
+            rows.len() >= 4,
+            "build script, lib, lib test, integration test: {rows:?}; cargo said {script_messages:?}"
+        );
         // every row names a `.d` that exists, and its hash is in the file's name
         for r in &rows {
             assert_eq!(r.len(), 4, "{r:?}");
@@ -115,12 +123,21 @@ fn the_tables_of_a_real_cargo_build_name_existing_dep_files() {
             .iter()
             .find(|r| r[3] != "-")
             .unwrap_or_else(|| panic!("no row has a build script's output: {rows:?}"));
-        let running = dir
-            .parent()
-            .unwrap()
-            .join(format!("debug/build/fix-{}/build-script-build", script_row[0]));
-        assert!(
-            eitri::fs::present(b, &running), "the build script's program is not at {}", running.display());
+        // the programs that run the build script are in the exe table, under that row's hash, and they exist
+        let exes = eitri::read_string(b, &dir.join("compile-exes.tsv"), 1 << 20).unwrap();
+        let mine: Vec<&str> = exes
+            .lines()
+            .filter_map(|l| l.split_once('\t'))
+            .filter(|(_, h)| *h == script_row[0])
+            .map(|(e, _)| e)
+            .collect();
+        assert!(!mine.is_empty(), "no program for the build script: {exes}");
+        for e in &mine {
+            assert!(
+                eitri::fs::present(b, Path::new(e)),
+                "the build script's program {e} is not there: {exes}"
+            );
+        }
         let out = eitri::read_string(b, Path::new(&script_row[3]), 1 << 20).unwrap();
         assert!(out.contains("rerun-if-changed=data.txt"), "{out}");
         // the lines of the integration test's `.d` are relative to the workspace root, and the `include_str!` path has

@@ -63,6 +63,12 @@ pub fn mount_table(req: &ContainerReq) -> njosn::MountTable {
             .map(|r| (PathBuf::from(r), MountClass::Artifact)),
     );
     if let Some(m) = &req.runner {
+        // the jobserver fifo: cargo and each rustc open it by path, and it holds no file content (audit B3)
+        if m.jobserver.is_some() {
+            rows.push((super::JOBSERVER_INSIDE.into(), MountClass::Kernel));
+        }
+        // cargo looks for `.cargo/config.toml` in every folder up to `/`: the stat of an absent one is no escape (R2)
+        rows.push(("/.cargo".into(), MountClass::Artifact));
         rows.extend(
             m.outputs
                 .iter()

@@ -88,6 +88,23 @@ fn record_recorded(
     r: &super::recorded::RecordedEvidence,
 ) -> villa::Result<()> {
     for (hash, digest, verdict) in &r.verdicts {
+        // A trusted verdict never replaces an untrusted one at the same key: one audit that found a secret read is not
+        // undone by a later run that did not see the read (audit F3). A key's untrusted verdict ends with its key.
+        if *verdict == forseti::recorded::Verdict::Trusted {
+            let stored: Option<String> = tx
+                .query_row(
+                    "select verdict from job_compile_verdict where hash = ?1 and digest = ?2",
+                    (hash, digest),
+                    |row| row.get(0),
+                )
+                .ok();
+            let untrusted = stored
+                .and_then(|v| decode::<forseti::recorded::Verdict>(&v).ok())
+                .is_some_and(|v| v != forseti::recorded::Verdict::Trusted);
+            if untrusted {
+                continue;
+            }
+        }
         tx.execute(
             "insert or replace into job_compile_verdict(hash, digest, verdict, job, at) values (?1, ?2, ?3, ?4, ?5)",
             (hash, digest, encode(verdict)?, job, at as i64),
