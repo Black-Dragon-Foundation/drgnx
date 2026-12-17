@@ -1397,6 +1397,45 @@ mod tests {
         );
     }
 
+    /// [D] the 2026-12-17 canary: a register written by an older runner holds a policy that lacks a field the policy has
+    /// now. The hub sends its policy again at each link, so that policy is dropped, and the register (the guard's
+    /// record of what drgnx made) still opens, with its entries; it must never turn every job away.
+    #[test]
+    fn a_policy_of_an_older_shape_is_dropped_and_the_register_opens() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (policy, _) = forseti::disk::policy::resolve(
+                500 * 1_000_000_000,
+                forseti::Profile::Dedicated,
+                &Default::default(),
+                Default::default(),
+            );
+            {
+                let mut r = Register::open(b, t.path()).unwrap();
+                r.add(
+                    b,
+                    item("jobs/a.1", ItemKind::JobFolder),
+                    Path::new("jobs/a.1"),
+                )
+                .unwrap();
+                r.set_policy(b, &policy).unwrap();
+            }
+            let file = t.path().join(FILE);
+            let text = eitri::read_string(b, file.as_path(), eitri::SMALL_FILE).unwrap();
+            let mut doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let removed = doc["policy"]
+                .as_object_mut()
+                .unwrap()
+                .remove("share_copy_cap");
+            assert!(removed.is_some(), "the policy has the field to remove");
+            eitri::replace_file(b, file.as_path(), doc.to_string().as_bytes()).unwrap();
+            let again = Register::open(b, t.path()).unwrap();
+            assert_eq!(again.policy(), None);
+            assert!(again.entries.contains_key("jobs/a.1"), "the entries stay");
+        })
+        .unwrap();
+    }
+
     /// [D] tmpfs root (F7): the policy the hub sent and each pool partition's costs survive a restart of the runner.
     #[test]
     fn the_policy_survives_a_restart() {
