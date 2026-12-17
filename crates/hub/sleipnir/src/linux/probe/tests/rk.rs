@@ -14,7 +14,8 @@ fn the_probe_sends_the_key_facts() {
             assert!(got.contains_key(word), "{word} is missing: {got:?}");
         }
         assert_eq!(got, collect(b, &ALL));
-    });
+    })
+    .unwrap();
 }
 
 #[test]
@@ -29,5 +30,6 @@ fn the_probe_and_the_recording_give_the_same_text() {
         // one text for the memory: "62 GiB", not "62"
         let memory = got.get("memory").expect("the memory fact");
         assert!(memory.ends_with(" GiB"), "{memory}");
-    });
+    })
+    .unwrap();
 }
