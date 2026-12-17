@@ -667,7 +667,8 @@ async fn write_infra(dir: &Path, reason: &str) {
 }
 
 /// What a queued job is started from, kept with it in the job store (its `job` row's `pending`; an older hub wrote it as
-/// `<dir>/pending.json`, read into the queue once).
+/// `<dir>/pending.json`, read into the queue once). Its placement is the job's own (`Job.place`, the store's one copy,
+/// given to [`Pending::into_spec`]): a copy here held the job's lists a second time.
 #[derive(Serialize, Deserialize)]
 struct Pending {
     session: Option<String>,
@@ -682,8 +683,6 @@ struct Pending {
     container: Option<ContainerJob>,
     #[serde(default)]
     user: UserJob,
-    #[serde(default)]
-    place: Placement,
 }
 
 impl Pending {
@@ -701,11 +700,11 @@ impl Pending {
             kind: spec.kind.name().to_string(),
             container: spec.container.clone(),
             user: spec.user.clone(),
-            place: spec.place.clone(),
         }
     }
 
-    fn into_spec(self) -> ExecSpec {
+    /// The request as a spec, placed as PLACE (the job's own placement in the store).
+    fn into_spec(self, place: Placement) -> ExecSpec {
         ExecSpec {
             starter: match (self.sealed, self.session) {
                 (Some(l), _) => Starter::Sealed(l),
@@ -718,7 +717,7 @@ impl Pending {
             kind: CheckKind::from_name(&self.kind),
             container: self.container,
             user: self.user,
-            place: self.place,
+            place,
         }
     }
 }
@@ -1472,13 +1471,15 @@ impl Runner {
             i.pump();
             return Ok(id.to_owned());
         }
+        let gone = || villa::Error::invalid(format!("job {id}: its start request is gone"));
+        let place = i.queue.job(id).await?.ok_or_else(gone)?.place;
         let mut spec = i
             .queue
             .pending(id)
             .await?
             .and_then(|v| serde_json::from_value::<Pending>(v).ok())
-            .ok_or_else(|| villa::Error::invalid(format!("job {id}: its start request is gone")))?
-            .into_spec();
+            .ok_or_else(gone)?
+            .into_spec(place);
         spec.place.machine = to;
         spec.place.by_user = true;
         // the new job's record notes the restart: who asked, when, and the job that ended (its attempt, here)

@@ -11,6 +11,7 @@ mod job_ends;
 mod log_push;
 mod rebuild;
 mod start_params;
+mod start_request;
 
 /// F with a blocking token: these rows run their sync helpers from inside their runtime, whose thread gets no token
 /// ([`crate::blocking`], a step on a thread of its own).
@@ -89,7 +90,7 @@ fn a_sealed_job_names_no_session_and_stays_sealed_in_the_queue() {
     let pending = Pending::of(&s);
     assert_eq!(pending.session, None);
     let back: Pending = serde_json::from_value(serde_json::to_value(&pending).unwrap()).unwrap();
-    let back = back.into_spec();
+    let back = back.into_spec(s.place.clone());
     assert_eq!(back.starter, sealed);
     assert_eq!(back.worktree.as_deref(), Some(d.path()));
 }
@@ -1252,7 +1253,8 @@ fn a_toolchain_stage_and_its_image_job_run_through_this_machines_own_runner() {
                     key: key.clone(),
                     route: None,
                     build: Some(Box::new(bspec)),
-                }],
+                }]
+                .into(),
                 ..Default::default()
             });
             let id = r.start(spec).await.unwrap();

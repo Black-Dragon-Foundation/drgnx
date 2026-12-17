@@ -22,7 +22,7 @@ impl Inner {
     /// has no start request.
     pub(super) fn kind_from(j: &crate::runners::job::Job) -> Option<(bool, bool)> {
         let p = serde_json::from_value::<Pending>(j.pending.clone()).ok()?;
-        let keyed = !p.place.keys.is_empty();
+        let keyed = !j.place.keys.is_empty();
         let relay = p
             .container
             .as_ref()
@@ -716,6 +716,13 @@ impl Inner {
             };
             let me = self.clone();
             self.tasks.spawn("exec:evict-restart", async move {
+                // its placement is the job's own, in the store (read before the stop, which keeps the row)
+                let Some(place) = me.queue.job(&id).await.ok().flatten().map(|j| j.place) else {
+                    tracing::warn!(
+                        "job {id}: evicted for a whole-machine run, but its placement is gone"
+                    );
+                    return;
+                };
                 if let Err(e) = me.clone().stop(&id).await {
                     tracing::warn!(
                         "job {id}: evicted for a whole-machine run, but not stopped: {}",
@@ -723,7 +730,7 @@ impl Inner {
                     );
                     return;
                 }
-                if let Err(e) = me.start(spec.into_spec()).await {
+                if let Err(e) = me.start(spec.into_spec(place)).await {
                     tracing::warn!(
                         "job {id}: evicted for a whole-machine run, but not started again: {}",
                         e.message
@@ -970,7 +977,8 @@ impl Inner {
         let mut permit = Some(slot);
         // stopped since the tick placed it (the store holds it stopping, or ended): it never starts. Placed here, it is
         // starting until its launch is out ([`queue::Slot::to_process`])
-        let stopped = !self.queue.job(&id).await.ok().flatten().is_some_and(|j| {
+        let job = self.queue.job(&id).await.ok().flatten();
+        let stopped = !job.as_ref().is_some_and(|j| {
             matches!(
                 j.phase,
                 crate::runners::job::Phase::Starting { .. }
@@ -980,19 +988,20 @@ impl Inner {
         let failed = if stopped {
             None
         } else {
-            match pending {
-                None => Some("its start request is gone".to_string()),
-                Some(p) => {
+            match (pending, job) {
+                (Some(p), Some(j)) => {
                     let slot = permit.take().expect("the slot");
+                    // its placement is the job's own, in the store
                     match self
                         .clone()
-                        .launch(&id, &dir, p.into_spec(), Some(slot))
+                        .launch(&id, &dir, p.into_spec(j.place), Some(slot))
                         .await
                     {
                         Ok(()) => return,
                         Err(e) => Some(e.message),
                     }
                 }
+                _ => Some("its start request is gone".to_string()),
             }
         };
         drop(permit);
