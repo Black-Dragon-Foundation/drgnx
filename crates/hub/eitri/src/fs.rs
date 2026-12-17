@@ -625,7 +625,7 @@ pub mod disk {
         if held != 0
             && held == key(path)
             && PASS
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
                 .is_err()
         {
             WAITER.store(thread_key(std::thread::current().id()), Ordering::SeqCst);

@@ -246,8 +246,13 @@ fn remove_files(
     };
     for f in store_files(state, id) {
         if let Ok(m) = eitri::fs::metadata(b2, &f) {
-            eitri::fs::remove_file(b2, &f)
-                .map_err(|e| villa::Error::io(format!("{}: {e}", f.display())))?;
+            // SQLite removes `-wal` and `-shm` itself when the last connection of a dropped store closes, which can
+            // come between the size read and the removal: a file that is gone already is freed, not an error
+            match eitri::fs::remove_file(b2, &f) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(villa::Error::io(format!("{}: {e}", f.display()))),
+            }
             gone.bytes += m.len();
         }
     }
