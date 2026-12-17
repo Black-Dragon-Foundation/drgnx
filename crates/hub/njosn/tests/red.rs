@@ -769,6 +769,36 @@ fn r07_a_second_install_in_a_subscription_and_an_unmarked_program_get_ebusy() {
     );
 }
 
+/// An unmarked install is a typed loss also when a sibling thread holds a subscription already (c21: r07 lost the race
+/// between the two threads, and the kernel's `EBUSY` came with no loss).
+#[test]
+fn r07b_an_unmarked_install_beside_a_subscription_is_a_typed_loss() {
+    let (seen, unmarked) = run(CallSet::Reads, |b| {
+        let (up_tx, up_rx) = mpsc::channel::<()>();
+        let (down_tx, down_rx) = mpsc::channel::<()>();
+        let a = saman::spawn_thread("njosn-test-a", move |b| {
+            let first = njosn::install(&install_opts(CallSet::Opens)).expect("the nested install");
+            up_tx.send(()).unwrap();
+            saman::recv(b, &down_rx).expect("the go");
+            drop(first);
+        })
+        .unwrap();
+        saman::recv(b, &up_rx).expect("the subscription is held");
+        let t2 = saman::spawn_thread("njosn-test-b", |_b| raw_listener_install()).unwrap();
+        let unmarked = saman::join(b, t2).unwrap();
+        down_tx.send(()).unwrap();
+        saman::join(b, a).unwrap();
+        unmarked
+    });
+    assert_eq!(unmarked, libc::EBUSY);
+    assert_eq!(
+        seen.losses(LossReason::ListenerRefused),
+        1,
+        "{:?}",
+        seen.events
+    );
+}
+
 /// gleipnir's hand-off order under an outer recorder: install, send the fd, listen on the received fd. The events are
 /// those of no outer, and a second install is `EBUSY`. (The full proof is gleipnir's own `tests/trace.rs` in a traced
 /// run.)

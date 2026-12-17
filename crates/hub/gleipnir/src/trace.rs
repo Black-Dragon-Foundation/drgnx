@@ -70,7 +70,7 @@ pub enum Offered {
     Busy,
     /// Nothing installed, for this reason.
     Untraced(String),
-    /// The listener is installed but its fd did not reach the supervisor: every later open would fail (`ENOSYS`).
+    /// The listener is installed but its fd did not reach the supervisor: the traced side keeps answering `continue` to it, unseen, until it ends.
     Lost(String),
 }
 
@@ -488,9 +488,12 @@ mod linux {
         match install() {
             Ok(fd) => match send_fd(&s, fd.as_fd(), b"fd\n") {
                 Ok(()) => Offered::Traced,
-                Err(e) => Offered::Lost(format!(
-                    "the open listener is installed but did not reach the supervisor: {e}"
-                )),
+                Err(e) => {
+                    keep_answering(fd);
+                    Offered::Lost(format!(
+                        "the open listener is installed but did not reach the supervisor: {e}"
+                    ))
+                }
             },
             Err(e) if e.raw_os_error() == Some(libc::EBUSY) => {
                 if let Err(e) = (&s).write_all(b"busy\n") {
@@ -504,6 +507,20 @@ mod linux {
                 }
                 Offered::Untraced(format!("the open listener: {e}"))
             }
+        }
+    }
+
+    /// The filter notifies `exit_group` too, and a listener that is closed answers every notified call with `ENOSYS`:
+    /// the helper could not even end (libc then dies by a signal, not by its exit code). So a fd that did not reach the
+    /// supervisor is served here until the process ends: njosn answers `continue` and, with its sink closed, reads
+    /// nothing.
+    fn keep_answering(fd: OwnedFd) {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        drop(rx);
+        match njosn::Listener::start(fd, njosn::Options::default(), tx) {
+            // the listener's threads answer until the process is gone
+            Ok(l) => std::mem::forget(l),
+            Err(e) => tracing::debug!(error = %e, "the unsent listener is not served"),
         }
     }
 

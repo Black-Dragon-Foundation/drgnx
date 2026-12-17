@@ -955,13 +955,14 @@ impl Shared {
         let flags_ok =
             a[1] & !NESTABLE_FLAGS == 0 && a[1] & libc::SECCOMP_FILTER_FLAG_NEW_LISTENER != 0;
         let nnp = no_new_privs(b, task.tid);
-        let in_sub = self.subs.member(task.tgid);
-        if in_sub {
+        // a program that cannot be served is a loss whether or not a sibling holds a subscription (the order of two
+        // threads must not decide it)
+        if !(marked && flags_ok && nnp) {
+            self.lose(Some(task), LossReason::ListenerRefused, None);
             self.cont(n.id);
             return;
         }
-        if !(marked && flags_ok && nnp) {
-            self.lose(Some(task), LossReason::ListenerRefused, None);
+        if self.subs.member(task.tgid) {
             self.cont(n.id);
             return;
         }
