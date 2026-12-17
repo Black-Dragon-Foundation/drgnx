@@ -100,14 +100,18 @@ fn read_info(b: &Blocking, tid: u32) -> Option<Info> {
             .and_then(|v| v.trim().parse().ok())
     };
     let stat = proc_string(b, tid, "stat")?;
-    // `pid (comm) state ppid ...`: the comm may hold spaces and parentheses, so split after the last `)`
-    let after = &stat[stat.rfind(')')? + 1..];
-    let start = after.split_whitespace().nth(19)?.parse().ok()?;
     Some(Info {
         tgid: field("Tgid:")?,
         ppid: field("PPid:")?,
-        start,
+        start: start_field(&stat)?,
     })
+}
+
+/// The start time (field 22 of `/proc/<tid>/stat`): `pid (comm) state ppid ...`, where the comm may hold spaces and
+/// parentheses, so the fields are counted after the last `)`.
+fn start_field(stat: &str) -> Option<u64> {
+    let after = &stat[stat.rfind(')')? + 1..];
+    after.split_whitespace().nth(19)?.parse().ok()
 }
 
 /// The identity of task `tid` now, from `/proc`.
@@ -508,8 +512,8 @@ mod tests {
     /// The comm of a task may hold spaces and parentheses: the start time is still field 22.
     #[test]
     fn a_comm_with_parentheses_does_not_move_the_start_field() {
-        let stat = "123 (a b) c) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 99999 20";
-        let after = &stat[stat.rfind(')').unwrap() + 1..];
-        assert_eq!(after.split_whitespace().nth(19), Some("99999"));
+        let stat = "123 (a b) c) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 99999 20";
+        assert_eq!(start_field(stat), Some(99999));
+        assert_eq!(start_field("1 (x) S 1"), None);
     }
 }

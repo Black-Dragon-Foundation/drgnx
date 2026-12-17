@@ -205,12 +205,8 @@ pub fn program(arch: Arch, calls: CallSet) -> Vec<SockFilter> {
     if calls == CallSet::Reads {
         a.jeq(IO_URING_SETUP, Label::Enosys);
     }
-    a.mark(Label::Allow);
-    a.ret(RET_ALLOW);
-    a.mark(Label::Notify);
-    a.ret(RET_USER_NOTIF);
-    a.mark(Label::Enosys);
-    a.ret(RET_ERRNO | libc::ENOSYS as u32);
+    // a call that no row names is allowed; BPF jumps only forward, so the three answers come after the blocks
+    a.ja(Label::Allow);
     for (i, cond) in blocks {
         a.mark(Label::Block(i));
         match cond {
@@ -250,6 +246,12 @@ pub fn program(arch: Arch, calls: CallSet) -> Vec<SockFilter> {
             }
         }
     }
+    a.mark(Label::Allow);
+    a.ret(RET_ALLOW);
+    a.mark(Label::Notify);
+    a.ret(RET_USER_NOTIF);
+    a.mark(Label::Enosys);
+    a.ret(RET_ERRNO | libc::ENOSYS as u32);
     a.finish()
 }
 

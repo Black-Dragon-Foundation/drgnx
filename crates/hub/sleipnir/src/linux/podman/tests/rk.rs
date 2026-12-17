@@ -18,7 +18,11 @@ fn traced_req(argv: &[&str]) -> ContainerReq {
         worktree: "/r/slots/k1".into(),
         runner: Some(RunnerMounts {
             writes_tree: false,
-            overlay: None,
+            // a read-only git needs the attempt's own layer for its `.git` mountpoint
+            overlay: Some(crate::linux::overlay::Overlay {
+                upper: "/r/jobs/x1a.1/tree.upper".into(),
+                work: "/r/jobs/x1a.1/tree.work".into(),
+            }),
             outputs: vec![OutputMount {
                 layer: None,
                 host: "/r/slots/k1-target".into(),
