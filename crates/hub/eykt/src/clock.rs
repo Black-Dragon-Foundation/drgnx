@@ -654,7 +654,7 @@ pub fn sleepers() -> usize {
 #[cfg(all(any(test, feature = "test-support"), feature = "test-hooks"))]
 pub fn after_next_wake(f: impl FnOnce() + Send + 'static) {
     if let Some(v) = virt::current() {
-        *v.after_wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(f));
+        v.set_after_wake(Box::new(f));
     }
 }
 
@@ -1047,6 +1047,12 @@ mod virt {
             out.busy = busy.into_iter().collect();
             out.origins = origins.into_iter().collect();
             out
+        }
+
+        /// F is the hook of the next wake ([`Virtual::after_wake`]).
+        #[cfg(any(test, feature = "test-support"))]
+        pub(super) fn set_after_wake(&self, f: Box<dyn FnOnce() + Send>) {
+            *self.after_wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
         }
 
         /// The hook of a test, once ([`Virtual::after_wake`]).
