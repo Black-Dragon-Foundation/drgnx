@@ -117,3 +117,90 @@ fn a_stage_that_uses_a_scratch_artifact_comes_after_its_after_stage() {
         "the check plans `compile` too"
     );
 }
+
+fn scoped_artifact_pack() -> String {
+    format!(
+        r#"jobs = 1
+project = "hello"
+
+[toolchains.gcc]
+image = "registry.example/fedora:45@sha256:{D}"
+
+[[artifact]]
+name = "fixtures"
+kind = "command"
+toolchain = "gcc"
+inputs = ["src/**"]
+steps = [["make", "O={{build}}"]]
+keep = {{ from = "{{build}}", paths = ["bin/**"] }}
+outputs-share = "compiled"
+outputs-mode = "scratch"
+after = ["build"]
+
+[[stage]]
+name = "build"
+toolchain = "gcc"
+scope-from = "nextest"
+outputs-share = "compiled"
+run = ["cargo", "build", "{{scope}}"]
+
+[[stage]]
+name = "nextest"
+toolchain = "gcc"
+needs = ["build"]
+scope-from = "nextest"
+outputs-share = "compiled"
+run = ["cargo", "nextest", "run", "{{scope}}", "{{rows}}"]
+select = "args:--filterset={{?expr:{{expr}}:?}}{{?test:test(={{test}}):?}}"
+parser = "exit"
+
+[[stage]]
+name = "shard"
+toolchain = "gcc"
+uses = [{{ artifact = "fixtures", use = "ro" }}]
+run = ["true"]
+"#
+    )
+}
+
+/// The share of the scratch artifact `fixtures` and the share of the stage `build` that produces it, in a check of WORDS.
+fn shares_of(w: &[&str]) -> (String, String) {
+    let mut out = (String::new(), String::new());
+    saman::entry(|b| {
+        let f = jobpack::discover(b, Role::Author, &Text(scoped_artifact_pack()))
+            .unwrap()
+            .unwrap();
+        let p = plan_with(b, &f, Role::Author, false, "stamp-a", w).unwrap();
+        let build = stage(&p, "shard")
+            .job
+            .artifacts
+            .iter()
+            .find(|u| u.name == "fixtures")
+            .and_then(|u| u.build.as_ref())
+            .expect("the use carries the job that builds the artifact");
+        out = (
+            build.derived.outputs_share.clone(),
+            stage(&p, "build").job.derived.outputs_share.clone(),
+        );
+    })
+    .unwrap();
+    out
+}
+
+// [D] (cache design P3, the scoped gap) A scoped check builds in a pool folder of its own: the stage's share carries the
+// salt of the scope. The scratch artifact views the folder of that stage, so its share carries the same salt; with no scope
+// both carry none.
+#[test]
+fn a_scratch_artifact_carries_the_scope_salt_of_its_producer() {
+    let (artifact, producer) = shares_of(&["shard", "nextest=package(sleipnir)"]);
+    assert!(
+        producer.starts_with("compiled-") && producer.len() > "compiled-".len(),
+        "the producer is salted: {producer}"
+    );
+    assert_eq!(artifact, producer, "the artifact views the scoped folder");
+    let (artifact, producer) = shares_of(&["shard"]);
+    assert_eq!(
+        (artifact.as_str(), producer.as_str()),
+        ("compiled", "compiled")
+    );
+}
