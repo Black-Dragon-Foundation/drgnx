@@ -1148,7 +1148,11 @@ impl<W: Write + 'static> Serve<W> {
             "hello",
             None,
             move |b| Hello {
-                missing: ctx.platform.contract(b).err().unwrap_or_default(),
+                missing: {
+                    let mut m = ctx.platform.contract(b).err().unwrap_or_default();
+                    m.extend(disk::unreadable_state(b, &ctx.cfg.root));
+                    m
+                },
                 found: ctx.ours(b, &held),
                 boot_id: ctx.platform.boot_id(b),
                 linger: ctx.platform.survives_link(b),
@@ -1215,6 +1219,7 @@ impl<W: Write + 'static> Serve<W> {
                     Ok(f) => (Some(f), vec![]),
                     Err(m) => (None, m),
                 };
+                missing.extend(disk::unreadable_state(b, &ctx.cfg.root));
                 let (limits, late, features) = ctx.platform.job_runner(b);
                 // the caps check that did not answer in time is a late item, never a refusal
                 if let Some(why) = late {
