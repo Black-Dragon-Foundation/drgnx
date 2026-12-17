@@ -1047,6 +1047,8 @@ pub fn judge(o: &Observed) -> Result<Facts, Vec<Missing>> {
         others_present: f.others_present.clone(),
         net: f.net.clone(),
         share: f.share,
+        // read by the probe of a later change (the runner's recorder facts); empty: none read
+        key_facts: Default::default(),
     })
 }
 

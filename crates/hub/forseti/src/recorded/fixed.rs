@@ -1,7 +1,6 @@
 //! The fixed part of a recorded key (recorded keys, design 5.1): what a stage contributes to every manifest that is not a
-//! file the unit read: the stage's own resolved record, the platform, the keys of its toolchain and artifacts, its
-//! environment, the lock files its preset names, the variables the compile units depend on, and the machine facts the
-//! stage names. Pure; one SHA-256 over length-prefixed fields.
+//! file the unit read: the stage's own resolved record (its environment is in it), the platform, the keys of its
+//! toolchain and artifacts, and the machine facts the stage names. Pure; one SHA-256 over length-prefixed fields.
 
 use std::collections::BTreeMap;
 
@@ -11,7 +10,7 @@ use super::Fact;
 use crate::cachekey::Feed;
 
 /// The prefix of the encoding: a change of the encoding is a new prefix, so an old key is a miss.
-const SCHEMA: &str = "fixed-v1";
+const SCHEMA: &str = "fixed-v2";
 
 impl Fact {
     /// The pack's words for the facts, in the order of the enum.
@@ -44,13 +43,6 @@ pub struct FixedPart<'a> {
     pub toolchain_key: &'a str,
     /// `(artifact, key)` of each artifact the stage uses.
     pub artifact_keys: &'a [(String, String)],
-    /// The stage's environment.
-    pub env: &'a [(String, String)],
-    /// `(path, blob)` of each lock file the preset names (`fetch.lock-files`), from the listing.
-    pub locks: &'a [(String, String)],
-    /// `(NAME, value)` of each variable a compile unit depends on (`# env-dep:`, `rerun-if-env-changed`); `None` is a
-    /// variable that is not set, which differs from an empty one.
-    pub env_deps: &'a [(String, Option<String>)],
     /// The facts the stage names, by word, with their values.
     pub facts: &'a BTreeMap<String, String>,
 }
@@ -69,22 +61,6 @@ pub fn fixed_part(f: &FixedPart) -> String {
         "artifact",
         f.artifact_keys.iter().map(|(a, b)| (a, b)),
     );
-    pairs(&mut h, "env", f.env.iter().map(|(a, b)| (a, b)));
-    pairs(&mut h, "lock", f.locks.iter().map(|(a, b)| (a, b)));
-    let mut deps: Vec<&(String, Option<String>)> = f.env_deps.iter().collect();
-    deps.sort();
-    h.str("env-dep");
-    h.0.update((deps.len() as u64).to_le_bytes());
-    for (name, value) in deps {
-        h.str(name);
-        match value {
-            Some(v) => {
-                h.0.update([1]);
-                h.str(v);
-            }
-            None => h.0.update([0]),
-        }
-    }
     pairs(&mut h, "fact", f.facts.iter());
     h.0.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }

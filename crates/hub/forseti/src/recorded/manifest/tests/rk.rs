@@ -118,6 +118,14 @@ fn the_warning_line_names_the_count_and_the_first_path() {
             "warning: nextest hrafn: the declared key misses 3 read files (first: crates/hub/hrafn/tests/data/a.json)"
         )
     );
+    let one = Comparison {
+        outside: vec!["x".into()],
+        ..Comparison::default()
+    };
+    assert_eq!(
+        warning_line("nextest", "hrafn", &one).as_deref(),
+        Some("warning: nextest hrafn: the declared key misses 1 read file (first: x)")
+    );
     assert_eq!(
         warning_line("nextest", "hrafn", &Comparison::default()),
         None
@@ -128,8 +136,11 @@ fn the_warning_line_names_the_count_and_the_first_path() {
 #[test]
 fn compare_lists_reads_outside_and_counts_unread() {
     let read: BTreeSet<String> = ["a", "b", "c"].map(String::from).into();
-    let declared: BTreeSet<String> = ["b", "c", "d", "e"].map(String::from).into();
-    assert_eq!(compare(&read, &declared), (vec!["a".to_string()], 2));
+    let declared: BTreeSet<String> = ["b", "d", "e", "f"].map(String::from).into();
+    assert_eq!(
+        compare(&read, &declared),
+        (vec!["a".to_string(), "c".to_string()], 3)
+    );
 }
 
 fn arb_tree() -> impl Strategy<Value = Vec<TreeFile>> {

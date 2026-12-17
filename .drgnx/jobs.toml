@@ -298,8 +298,10 @@ uses = [
   { artifact = "test-models", use = "ro" },
   { artifact = "ghostty-vt-tarballs", use = "ro" },
 ]
-# the program is a script (test/jobs/nextest.sh): the build step makes an archive, the run step runs it; `{rows}` reaches the run step only
-run = ["bash", "test/jobs/nextest.sh", "{art:hub-grammars}", "{art:test-models}", "--", "{rows}"]
+# the program is a script (test/jobs/nextest.sh): the build step makes an archive with the cargo flags before `--` (they
+# stay in the stage's words: a scratch follower has the flags of its producer), the run step runs it; `{rows}` reaches
+# the run step only
+run = ["bash", "test/jobs/nextest.sh", "{art:hub-grammars}", "{art:test-models}", "--locked", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "{rows}"]
 parser = "junit"
 progress = "nextest"
 # a row a report listed keeps its binary; a test no report has seen (`nextest=PATH`) has no class, so its selector is the

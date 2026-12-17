@@ -166,7 +166,6 @@ const TRACE: &[&str] = &[
     "compile-from-argv",
     "build-script-from-exe",
     "rerun-if-changed",
-    "rerun-if-env-changed",
     "build-step",
 ];
 const FETCH: &[&str] = &[
@@ -424,13 +423,12 @@ fn trace_decl(cx: &mut Cx, item: &Item) -> Option<forseti::recorded::TraceTables
         compile_from_argv: pat("compile-from-argv"),
         build_script_from_exe: pat("build-script-from-exe"),
         rerun_if_changed: pat("rerun-if-changed"),
-        rerun_if_env_changed: pat("rerun-if-env-changed"),
         build_step: pat("build-step"),
     };
     if missing {
         cx.err(
             item.span(),
-            "`[trace]` needs every key: exec-units, compile-units, unit-edges (commands) and compile-from-argv, build-script-from-exe, rerun-if-changed, rerun-if-env-changed, build-step (patterns)",
+            "`[trace]` needs every key: exec-units, compile-units, unit-edges (commands) and compile-from-argv, build-script-from-exe, rerun-if-changed, build-step (patterns)",
         );
         return None;
     }

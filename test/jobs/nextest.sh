@@ -2,11 +2,17 @@
 # The `nextest` stage's program (a stage program longer than one line is a script: docs/guide/job-packs.md, "Scripts").
 # Two steps in one job, so that a recorder sees both: the build step makes a nextest archive (and keeps cargo's JSON
 # messages), the run step runs the archive. Then three tables say how a recorded process maps to a compile unit.
-# Usage: bash test/jobs/nextest.sh GRAMMARS MODELS -- [nextest args, the selected rows]
+# Usage: bash test/jobs/nextest.sh GRAMMARS MODELS [CARGO FLAGS] -- [nextest args, the selected rows]
 set -euo pipefail
-grammars=${1:?usage: nextest.sh GRAMMARS MODELS -- [ARGS]}
-models=${2:?usage: nextest.sh GRAMMARS MODELS -- [ARGS]}
+grammars=${1:?usage: nextest.sh GRAMMARS MODELS [CARGO FLAGS] -- [ARGS]}
+models=${2:?usage: nextest.sh GRAMMARS MODELS [CARGO FLAGS] -- [ARGS]}
 shift 2
+# the cargo flags (`--locked`, `--features X`) are the words before `--`
+cargo_flags=()
+while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
+  cargo_flags+=("$1")
+  shift
+done
 [ "${1:-}" = -- ] && shift
 
 # a job's own variable never starts with DRGNX_ (the runner refuses it): the test variables are exported here
@@ -16,10 +22,9 @@ export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$models"
 target=${CARGO_TARGET_DIR:-target}
 trace="$target/drgnx-trace"
 mkdir -p "$trace"
-features=ratatoskr/test-hooks,ferja/test-hooks
 
 # the build step: cargo's messages (fresh units too) are the set of compile units
-cargo nextest archive --locked --workspace --features "$features" \
+cargo nextest archive --workspace "${cargo_flags[@]}" \
   --cargo-message-format json-render-diagnostics \
   --archive-file "$trace/tests.tar.zst" > "$trace/cargo.jsonl"
 

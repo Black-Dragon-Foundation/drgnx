@@ -6720,7 +6720,16 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
 - **Traced stages** (`check::packjob::trace_spec`): a stage with `trace = true` (and no `timing` lane) gets
   `JobSpec.derived.trace` (the facts it names and its preset's `[trace]` tables, `forseti::recorded::TraceSpec`) and
   `derived.listing_digest`. The stage's `run` words that name tree files are in every unit key (`unitcache::key_cfg`,
-  `extra_files`). `forseti::recorded::fixed_part` is the hash of what a stage adds to a recorded key besides files.
+  `extra_files`). `StageId.recorded` (the facts the stage names; none: declared keys) is in `StageId::digest`, so a stage
+  that changes `trace` is another stage and the two kinds of record never mix. `StageId::fixed_part(facts)` is the one
+  hash of what a traced stage adds to a recorded key besides files: its entry hash, platform, architecture, toolchain,
+  artifact keys and the values of the facts it names (a fact the machine did not say differs from one it said empty). The
+  lookup before a job and the record after it both call it.
+- **The key facts of a runner** (`Remote.key_facts`, `Queue::key_facts_of`): the runner sends `Facts.key_facts`
+  (`kernel`, `cpu`, `memory`, `gpu`, in the text of the recording) in each `probe-result`. The `probe-result` handler is
+  the one writer: it replaces the value whole, and a probe with no facts, or with none read, makes it unknown (`None`).
+  `key_facts_of(arch)` gives each distinct value of the user's own (`mine`) runners of that architecture once, sorted;
+  a shared runner's facts never count.
 - **Recordings** (recorded keys, compare mode; `runners::job::recorded`, `passes::record`). A traced stage's result holds
   `recorded` (`forseti::recorded::Recorded`). The end of its job writes, in the one transaction that writes its passes:
   `job_unit_manifest(stage, unit, fixed, job, at, body)` (the entries of a unit that passed with a complete, trusted

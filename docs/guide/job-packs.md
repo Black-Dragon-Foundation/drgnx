@@ -287,11 +287,16 @@ a pass record stay in force, and nothing is skipped because of a recording.
 A preset's `[trace]` table says how a recording maps to the preset's units: three commands that print the tables
 `EXE<TAB>UNIT`, `HASH<TAB>PACKAGE_DIR<TAB>DEPFILE<TAB>BUILD_OUTPUT` and `UNIT<TAB>COMPILE_HASH` (the stage's script writes
 them, because the container ends with its command), and five patterns: `compile-from-argv`, `build-script-from-exe`,
-`rerun-if-changed`, `rerun-if-env-changed` and `build-step`.
+`rerun-if-changed` and `build-step`.
 
-Two risks that a recorded key accepts, by design: the wall time (the recorder adds a cost to each call it watches; the
-cost gate of the plan measures it) and the hardware facts that a stage does not name. The assumption is that a unit with
-the same read contents and the same fixed part reads the same paths and gives the same result.
+Risks that a recorded key accepts, by design: the wall time (the recorder adds a cost to each call it watches), the
+hardware facts that a stage does not name, and the environment. A compile unit sees only the container's environment and
+the values that cargo sets from files it reads. The container's environment comes from the stage's `env` (it is in the
+stage's entry hash), the image (in the toolchain key) and the runner's own constant variables. So the fixed part and the
+files that a unit read decide it. The named risk: a change of a runner's own constant variable (for example
+`GIT_NO_LAZY_FETCH`) moves no key; the job's deadline variable changes with each job and must not change a result. The
+assumption is that a unit with the same read contents and the same fixed part reads the same paths and gives the same
+result.
 
 A tree file that a stage's `run` names (a script, a config) is part of the key of every unit of that stage, whatever
 the stage's `inputs` say. The rule is generic: any argv word that is the path of a file in the tree counts; words that

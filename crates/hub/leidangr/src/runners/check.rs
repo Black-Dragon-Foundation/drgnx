@@ -702,6 +702,11 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
     let timing = str_of(&canon, "lane").as_deref() == Some("timing");
     let class = e.class;
     let toolchain = tc.as_ref().map(|t| t.identity.clone()).unwrap_or_default();
+    // the preset's build outputs (lent from the runner's pool, mounted where the tool writes them) and its report (read
+    // where the stage wrote it) go to the runner with the job
+    let (preset, caches, report) = preset_and_caches(found, &e, &canon)?;
+    // a traced stage: the recorder's settings; the facts it names are in the stage's identity
+    let trace = trace_spec(&canon, preset.as_ref(), timing);
     // the stage's one identity, built once: the canon is resolved (its tools, `env`, command and dialect are in the
     // entry hash), the role and the architecture are in it, so a join, a reuse and a unit key all read this
     let stage_id = forseti::stage::StageId {
@@ -728,6 +733,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
             &e.key_ignore,
             canon.get("units").and_then(|u| u.get("command")).is_some(),
         ),
+        recorded: trace.as_ref().map(|t| t.facts.clone()),
     };
     // a timing run measures and a fresh one rebuilds: neither joins a job in flight nor reuses a pass
     let ident = if timing || cx.req.fresh {
@@ -735,9 +741,6 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
     } else {
         stage_id.join_key(cx.facts.tree_key)
     };
-    // the preset's build outputs (lent from the runner's pool, mounted where the tool writes them) and its report (read
-    // where the stage wrote it) go to the runner with the job
-    let (preset, caches, report) = preset_and_caches(found, &e, &canon)?;
     // the stage's own `unit-mib`, else its preset's (a rustc of the `cargo` preset peaks near 2.5 GiB)
     let preset_unit_mib = preset.as_ref().and_then(|p| p.unit_mib);
     let mut derived = Derived {
@@ -772,7 +775,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         ..Derived::default()
     };
     // a traced stage: the recorder's settings, and the digest of the listing that its runner checks its slot against
-    derived.trace = trace_spec(&canon, preset.as_ref(), timing);
+    derived.trace = trace;
     if derived.trace.is_some() {
         derived.listing_digest = Some(forseti::passkey::listing_digest(cx.facts.files));
     }

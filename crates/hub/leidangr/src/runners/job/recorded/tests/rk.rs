@@ -24,11 +24,19 @@ fn id() -> StageId {
 }
 
 fn units() -> Vec<UnitDef> {
-    vec![UnitDef {
-        name: "a".into(),
-        dir: "crates/a".into(),
-        deps: vec![],
-    }]
+    // two units: a stage with one unit is keyed as the whole project
+    vec![
+        UnitDef {
+            name: "a".into(),
+            dir: "crates/a".into(),
+            deps: vec![],
+        },
+        UnitDef {
+            name: "b".into(),
+            dir: "crates/b".into(),
+            deps: vec![],
+        },
+    ]
 }
 
 fn files() -> Vec<TreeFile> {
@@ -66,7 +74,6 @@ fn recording(reads: &[&str], compile: &[(&str, Verdict)]) -> Recorded {
                     CompileUnit {
                         lines: vec!["dep.rs".into()],
                         verdict: v.clone(),
-                        env: vec![],
                     },
                 )
             })
