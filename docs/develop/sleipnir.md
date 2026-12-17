@@ -530,7 +530,7 @@ hub's `JobNetwork` (docs/develop/hub.md). A sidecar's image is imported from the
 
 ## The runner bundle
 
-`bin/drgnx build runner-bundle [--arch x86_64|aarch64]` builds `sleipnir`, `drgnx-key` and the relay sidecar `drgnx-px` (kept in the bundle as `drgnx-px-<arch>-linux-musl`) static (Rust's
+`bin/drgnx build runner-bundle [--arch x86_64|aarch64]` builds `sleipnir`, `drgnx-key`, the recorder `drgnx-njosn` and the relay sidecar `drgnx-px` (kept in the bundle as `drgnx-px-<arch>-linux-musl`) static (Rust's
 self-contained musl targets, release) into `target/bundle/<arch>/`, and checks each with `file`. The host's
 architecture is the default; `install.sh` builds that one, and CI's container lane builds both. `ring` (the TLS of
 `bifrost`'s client, which `sleipnir` downloads with) compiles C for the musl target: when no `CC_<triple>` is set and
@@ -539,6 +539,12 @@ no `<arch>-linux-musl-gcc` is installed, `xtask/runner-bundle.sh` uses zig's C c
 (`#[ignore = "bundle"]`, with `DRGNX_TEST_BUNDLE` and a musl image in `DRGNX_TEST_FOREIGN_IMAGE`) checks each binary
 is static and runs `drgnx-key` in an image of another libc. `xtask/runner-bundle.sh --check` runs clippy
 (`-D warnings`) on the same packages and targets instead of building, for the check script's `ship` stage.
+
+The files of the bundle are one list, `files` in `crates/hub/leidangr/src/runners/bundle.rs` (a Mac bundle is `sleipnir`
+alone). The hub's copy to a remote runner (`registry::copy_bundle`) and its install for its own runner (`here::install`)
+both take their files from it, and a test keeps it equal to the `for b in ...` line of `xtask/runner-bundle.sh`. The
+folder `<root>/bin/<version>/` is named by a hash of every file's name and content, in list order, so a change of any one
+file (not `sleipnir` alone) is a new folder, and a runner whose bundle lacks a file of the list is upgraded.
 
 ### Memory peaks (`linux::peaks`)
 

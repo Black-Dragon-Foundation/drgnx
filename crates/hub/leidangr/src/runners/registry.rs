@@ -11,6 +11,7 @@
 //! three sessions (`sh -c` with the script, its standard input and its exit code), so the user's own ssh config
 //! applies and nothing is installed but the one folder.
 
+use super::bundle;
 use super::cloud::ca::pin::HostKey;
 use super::hostkey;
 use super::link;
@@ -279,9 +280,10 @@ struct Out {
     stderr: String,
 }
 
-/// The version a bundle is copied under: the first 16 hex of its `sleipnir`'s sha256 (`<root>/bin/<version>/`).
+/// The version of a bundle that holds a `sleipnir` alone (a test's hub bundle, a Mac's): [`bundle::version`] of the one file.
+#[cfg(test)]
 pub(super) fn bundle_version(sleipnir: &[u8]) -> String {
-    hex(&Sha256::digest(sleipnir))[..16].to_string()
+    bundle::version(&[("sleipnir", sleipnir)])
 }
 
 /// The folder under the hub's bundles RECORD's runner takes: its architecture, or the Mac bundle.
@@ -857,7 +859,8 @@ impl Registry {
     }
 
     /// The hub's bundle for BUNDLE_DIR copied over CFG's sessions into `<ROOT>/bin/<version>/`, each file checked
-    /// against its sum before it takes its name: the version (a hash of its `sleipnir`, the folder's name).
+    /// against its sum before it takes its name: the files are the list of `runners::bundle`, and the version (a hash of
+    /// every one of them) is the folder's name.
     async fn copy_bundle(
         &self,
         cfg: &RunnerCfg,
@@ -868,15 +871,11 @@ impl Registry {
     ) -> Result<String, RegError> {
         let dir = self.cfg.bundles.join(bundle_dir);
         let sleipnir = self.hub_sleipnir(bundle_dir, arch).await?;
-        let bundle = bundle_version(&sleipnir);
-        let px = format!("drgnx-px-{arch}-linux-musl");
-        // a Mac takes no keyed jobs and no containers: its bundle is `sleipnir` alone; its root is the runner account's
-        // own, 0700, and its checksum tool is `shasum`
-        let files: &[&str] = if mac {
-            &["sleipnir"]
-        } else {
-            &["sleipnir", "drgnx-key", px.as_str()]
-        };
+        // the files of the one list (`runners::bundle`; a Mac's is `sleipnir` alone: it takes no keyed jobs and no
+        // containers), and the version they all give
+        let loaded = bundle::load(&dir, arch, mac, sleipnir).await;
+        let bundle = bundle::version_of(&loaded);
+        // a Mac's root is the runner account's own, 0700, and its checksum tool is `shasum`
         let (sum, made) = if mac {
             (
                 "shasum -a 256 -c -",
@@ -886,15 +885,7 @@ impl Registry {
             ("sha256sum -c -", String::new())
         };
         // the files the hub has, with their sizes: what the runner's row says of the copy while it runs
-        let mut present: Vec<(&str, u64)> = Vec::new();
-        for &file in files {
-            if file == "sleipnir" {
-                present.push((file, sleipnir.len() as u64));
-            } else if let Ok(m) = tokio::fs::metadata(dir.join(file)).await {
-                present.push((file, m.len()));
-            }
-        }
-        let total: u64 = present.iter().map(|&(_, n)| n).sum();
+        let total: u64 = loaded.iter().map(|(_, b)| b.len() as u64).sum();
         let _ends = CopyEnds {
             copying: &self.copying,
             name: cfg.name.clone(),
@@ -908,31 +899,24 @@ impl Registry {
             .await
             .map_err(owner)?
             .bundle_tries;
-        for (i, &(file, size)) in present.iter().enumerate() {
+        for (i, (file, bytes)) in loaded.iter().enumerate() {
+            let (file, size) = (file.as_str(), bytes.len() as u64);
             saman::lock(&self.copying).insert(
                 cfg.name.clone(),
                 Copying {
                     file: i + 1,
-                    files: present.len(),
+                    files: loaded.len(),
                     sent,
                     total,
                 },
             );
-            let bytes = if file == "sleipnir" {
-                sleipnir.clone()
-            } else {
-                match tokio::fs::read(dir.join(file)).await {
-                    Ok(b) => b,
-                    Err(_) => continue,
-                }
-            };
             let d = quote(&format!("{root}/bin/{bundle}"));
             // a few tries in a row, each from where the last one stopped (a lost link, a closed session); a refused
             // open is the link's own answer and ends the copy at once
             let mut tries = 0;
             loop {
                 tries += 1;
-                match self.send_file(cfg, &d, &made, sum, file, &bytes).await {
+                match self.send_file(cfg, &d, &made, sum, file, bytes).await {
                     Ok(()) => break,
                     Err(e @ RegError::Refused(_)) => return Err(e),
                     Err(e) if tries >= max_tries => return Err(e),
@@ -1003,7 +987,14 @@ impl Registry {
         else {
             return Ok(None);
         };
-        if bundle_version(&sleipnir) == rec.bundle {
+        let loaded = bundle::load(
+            &self.cfg.bundles.join(&dir),
+            &rec.arch,
+            dir == MAC_BUNDLE,
+            sleipnir,
+        )
+        .await;
+        if bundle::version_of(&loaded) == rec.bundle {
             return Ok(None);
         }
         let cfg = self.record_cfg(rec);

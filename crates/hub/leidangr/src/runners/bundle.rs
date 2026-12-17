@@ -14,6 +14,7 @@ pub(super) fn files(arch: &str, mac: bool) -> Vec<String> {
     vec![
         "sleipnir".into(),
         "drgnx-key".into(),
+        "drgnx-njosn".into(),
         format!("drgnx-px-{arch}-linux-musl"),
     ]
 }
@@ -22,12 +23,58 @@ pub(super) fn files(arch: &str, mac: bool) -> Vec<String> {
 /// content, in list order. A change of any file is another version, so it is another folder.
 pub(super) fn version(files: &[(&str, &[u8])]) -> String {
     let mut h = Sha256::new();
-    if let Some((name, bytes)) = files.first() {
+    for (name, bytes) in files {
         h.update(name.as_bytes());
+        h.update([0]);
         h.update(Sha256::digest(bytes));
     }
     let d = h.finalize();
     d.iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+/// The files of a bundle that the hub holds, each with its content, in list order.
+pub(super) type Loaded = Vec<(String, Vec<u8>)>;
+
+/// The version of LOADED.
+pub(super) fn version_of(loaded: &Loaded) -> String {
+    let named: Vec<(&str, &[u8])> = loaded
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    version(&named)
+}
+
+/// The files of the list that DIR holds, read; SLEIPNIR (read by the caller, who refuses a bundle without it) is the first.
+/// A file of the list that DIR lacks is left out: an older bundle has fewer.
+pub(super) async fn load(
+    dir: &std::path::Path,
+    arch: &str,
+    mac: bool,
+    sleipnir: Vec<u8>,
+) -> Loaded {
+    let mut out = vec![("sleipnir".to_string(), sleipnir)];
+    for name in files(arch, mac).into_iter().skip(1) {
+        if let Ok(bytes) = tokio::fs::read(dir.join(&name)).await {
+            out.push((name, bytes));
+        }
+    }
+    out
+}
+
+/// [`load`] on a blocking thread (the local runner's install).
+pub(super) fn load_blocking(
+    b: &saman::Blocking,
+    dir: &std::path::Path,
+    arch: &str,
+    sleipnir: Vec<u8>,
+) -> Loaded {
+    let mut out = vec![("sleipnir".to_string(), sleipnir)];
+    for name in files(arch, false).into_iter().skip(1) {
+        if let Ok(bytes) = eitri::fs::read(b, dir.join(&name)) {
+            out.push((name, bytes));
+        }
+    }
+    out
 }
 
 #[cfg(test)]

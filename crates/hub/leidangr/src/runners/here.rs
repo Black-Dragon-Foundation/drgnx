@@ -16,6 +16,7 @@
 //! - Test builds only (`test`, the `test-support` feature): a test that gives a double of the OS (`Spec::platform`) runs
 //!   `serve` on a thread of the test's process instead (the `double` module). The hub has the one path above.
 
+use super::bundle;
 use super::link::Session;
 use super::queue::{LOCAL, Queue, RemoteRunner, SizingRead};
 use super::transport::{Channel, Channels};
@@ -60,27 +61,16 @@ fn install(b2: &saman::Blocking, spec: &Spec) -> villa::Result<Option<PathBuf>> 
             bundles.display()
         ))
     })?;
-    let dir = spec
-        .root
-        .join("bin")
-        .join(super::registry::bundle_version(&sleipnir));
+    // the files of the one list (`runners::bundle`); the folder's name is the version that all of them give
+    let loaded = bundle::load_blocking(b2, &from, arch, sleipnir);
+    let dir = spec.root.join("bin").join(bundle::version_of(&loaded));
     eitri::fs::create_dir_all(b2, &dir)
         .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())).with_source(e))?;
-    let px = format!("drgnx-px-{arch}-linux-musl");
-    for file in ["sleipnir", "drgnx-key", px.as_str()] {
+    for (file, bytes) in &loaded {
         let to = dir.join(file);
-        if eitri::fs::present(b2, &to) {
-            continue;
+        if !eitri::fs::present(b2, &to) {
+            put(b2, &to, bytes)?;
         }
-        let bytes = if file == "sleipnir" {
-            sleipnir.clone()
-        } else {
-            match eitri::fs::read(b2, from.join(file)) {
-                Ok(b) => b,
-                Err(_) => continue,
-            }
-        };
-        put(b2, &to, &bytes)?;
     }
     Ok(Some(dir.join("sleipnir")))
 }
