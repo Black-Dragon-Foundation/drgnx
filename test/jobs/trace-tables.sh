@@ -45,7 +45,7 @@ jq -r --slurpfile m "$meta" '
 jq -rs --slurpfile m "$meta" "$hash"'
   ($m[0] | '"$dirs"') as $d
   | ([.[] | select(.reason == "build-script-executed")]
-     | map({key: .package_id, value: (.out_dir | sub("/out$"; "/output"))}) | from_entries) as $run
+     | map({key: .package_id, value: .out_dir}) | from_entries) as $run
   | .[] | select(.reason == "compiler-artifact" and hf != null)
   | "\(uh)\t\($d[.package_id] // "-")\t\(hf | sub("/[^/]*$"; ""))\t\(if (.target.kind | index("custom-build")) then ($run[.package_id] // "-") else "-" end)"' \
   "$msgs" | sort -u > "$trace/compile-dirs.tsv" || { echo "warning: no compile-units table" >&2; rc=1; }
@@ -56,6 +56,16 @@ while IFS=$'\t' read -r h pkg dir out; do
     */"$h"/out) dep=$(find "$dir" -maxdepth 1 -name '*.d' 2>/dev/null | sort | head -n 1 || true) ;;  # the unit's own folder
     *) dep=$(find "$dir" -maxdepth 1 -name "*-$h.d" 2>/dev/null | sort | head -n 1 || true) ;;
   esac
+  # the file with the build script's printed lines is `output`, beside the run's `out` folder (or inside the run's folder)
+  if [ "$out" != "-" ]; then
+    base=${out%/out}
+    file=$(find "$base" -maxdepth 2 -name output -type f 2>/dev/null | sort | head -n 1 || true)
+    if [ -z "$file" ]; then
+      echo "warning: no build output file under $base: $(find "$base" -maxdepth 2 2>&1 | tr '\n' ' ')" >&2
+      rc=1
+    fi
+    out=${file:--}
+  fi
   printf '%s\t%s\t%s\t%s\n' "$h" "$pkg" "${dep:--}" "$out" >> "$trace/compile-units.tsv"
 done < "$trace/compile-dirs.tsv"
 rm -f "$trace/compile-dirs.tsv"
