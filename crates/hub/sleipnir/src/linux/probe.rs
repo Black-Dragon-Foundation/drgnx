@@ -418,6 +418,7 @@ impl Probe {
             swap_max_settable: self.swap_max_settable(b),
             others_present: self.others_present(b),
             net: super::netfacts::read(b, Path::new("/sys")),
+            share: crate::sync::share::probe(b, &self.folder),
         }
     }
 
@@ -844,6 +845,8 @@ pub struct FileFacts {
     pub others_present: Vec<String>,
     /// The host's interfaces ([`super::netfacts`]).
     pub net: Vec<crate::proto::net::NetFact>,
+    /// What the runner folder's file system can do for a second build folder ([`crate::sync::share::probe`]).
+    pub share: forseti::share::ShareFacts,
 }
 
 /// What a host is once it meets the contract, and one thing it lacks with its fix: the protocol's types, since the
@@ -1043,6 +1046,7 @@ pub fn judge(o: &Observed) -> Result<Facts, Vec<Missing>> {
         cpuset_by_systemd: o.cpuset_by_systemd,
         others_present: f.others_present.clone(),
         net: f.net.clone(),
+        share: f.share,
     })
 }
 

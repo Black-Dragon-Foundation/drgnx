@@ -40,6 +40,7 @@ use std::path::{Path, PathBuf};
 
 use forseti::disk::value::Borrow;
 use forseti::disk::{DiskItem, ItemKind};
+use forseti::share::Method;
 use forseti::{JobTrust, OutputDecl, Role, TrimDecl, WaitReason};
 use rustix::fs::{FlockOperation, flock};
 use serde::{Deserialize, Serialize};
@@ -114,6 +115,9 @@ pub struct Lease {
     pub borrow: Borrow,
     /// For a new folder: the folder it was copied from (`o3`, files cloned); none when it started empty.
     pub seeded_from: Option<String>,
+    /// The job runs in its own layer over this folder (`o3`, [`layer`]): the folder is the lower layer, and the layer
+    /// is merged into it or dropped at the job's end ([`Pool::release_layer`]).
+    pub layer: Option<Layer>,
     /// The mtime of every source file as the job sees it: the folder records it at release.
     times: BTreeMap<String, Stamp>,
     dir: PathBuf,
@@ -279,6 +283,12 @@ pub struct Pool {
     /// system that cannot clone sets it, so the copy of a few small files is made by bytes.
     #[cfg(test)]
     plain_seed: bool,
+    /// The largest folder, in bytes, a plain copy makes where the file system neither clones nor overlays
+    /// (`share-copy-cap`, [`forseti::share::COPY_CAP_BYTES`]).
+    copy_cap: u64,
+    /// A test's way to make a second folder, in place of the probe of the pool's file system.
+    #[cfg(test)]
+    way: Option<forseti::share::Method>,
     /// A test's look at a copy that is about to start (the folder it makes; an `Err` stops it): what the register holds
     /// then.
     #[cfg(test)]
@@ -289,9 +299,16 @@ pub struct Pool {
 #[cfg(test)]
 type CopyProbe = std::sync::Arc<dyn Fn(&saman::Blocking, &Path) -> villa::Result<()> + Send + Sync>;
 
+mod folders;
+mod layer;
+#[cfg(test)]
+mod layer_tests;
 #[cfg(test)]
 mod making_tests;
 mod seed;
+
+pub use folders::*;
+pub use layer::{End, Layer, Pooled, Why, trash_merging};
 
 /// One trim of a pool folder ([`Pool::trim`]): the caller's blocking token B (a trim removes files), the output's
 /// RULE, the CAP in bytes, and NOW. A function at the argument limit carries the token in its context.
@@ -311,6 +328,10 @@ struct Picked {
     pick: Pick,
     /// For a new folder: the free folder it starts as a copy of, held (exclusively) until the copy is made.
     seed: Option<Box<Picked>>,
+    /// The folder is the lower layer of the job's own layer ([`layer`]); `hold` is its shared `seed` lock.
+    layer: Option<Layer>,
+    /// A seed copy may copy bytes ([`forseti::share::Method::Copy`]): the folder is under the cap.
+    plain: bool,
 }
 
 impl Pool {
@@ -322,9 +343,19 @@ impl Pool {
             cap: cap_bytes,
             #[cfg(test)]
             plain_seed: false,
+            copy_cap: forseti::share::COPY_CAP_BYTES,
+            #[cfg(test)]
+            way: None,
             #[cfg(test)]
             on_copy: None,
         })
+    }
+
+    /// The pool with a plain copy allowed up to COPY_CAP bytes where the file system neither clones nor overlays
+    /// (`share-copy-cap`).
+    pub fn with_copy_cap(mut self, copy_cap: u64) -> Pool {
+        self.copy_cap = copy_cap;
+        self
     }
 
     /// Whether a seed copy may copy bytes (a test's seam; the product clones only).
@@ -393,6 +424,10 @@ impl Pool {
         for dir in subdirs(b, &part) {
             let Some(n) = number(&dir) else { continue };
             used.insert(n);
+            // a merge that did not end: the folder is trashed, never lent
+            if layer::merging(b, &dir) {
+                continue;
+            }
             let hold = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
                 .map_err(|e| io_err("a folder's lock", e))?;
             let meta = read_meta(b, &dir);
@@ -420,6 +455,8 @@ impl Pool {
                     meta,
                     pick: Pick::Free,
                     seed: None,
+                    layer: None,
+                    plain: false,
                 });
             }
         }
@@ -447,6 +484,19 @@ impl Pool {
             }
             Decision::Copy(seed) => seed,
         };
+        // the way to make the second folder, by what the pool's file system does ([`forseti::share`]): a clone, a layer
+        // over the seed, a plain copy under the cap, or a cold folder
+        let (way, seed) = match seed {
+            Some(i) => {
+                let way = self.way(b, &free[i].dir);
+                (way, (way != Method::Cold).then_some(i))
+            }
+            None => (Method::Cold, None),
+        };
+        if let (Method::Overlay, Some(i)) = (way, seed) {
+            return self.layered(b, free, i);
+        }
+        let plain = way == Method::Copy;
         // the seed is read-locked (`seed`, shared) and let go of by `hold`: the copy comes after the choice, and a job that
         // writes finds the folder taken for as long as a copy reads it
         let seed = match seed {
@@ -489,6 +539,8 @@ impl Pool {
             meta: Meta::default(),
             pick: Pick::New,
             seed,
+            layer: None,
+            plain,
         })
     }
 
@@ -575,10 +627,12 @@ impl Pool {
             let seeded_from = self.seed_from(b2, &mut reg, &mut p, &at)?;
             let data = p.dir.join("data");
             let has_files = eitri::fs::read_dir(b2, &data).is_ok_and(|mut r| r.next().is_some());
-            if has_files {
+            // a folder under a layer is only read: it is written at the merge
+            let layered = p.layer.is_some();
+            if has_files && !layered {
                 make_writable(b2, &data);
             }
-            if let Some(rule) = &d.trim.prune {
+            if let Some(rule) = d.trim.prune.as_ref().filter(|_| !layered) {
                 // a list an earlier job left is no word of this one: only a list this job writes may remove a unit
                 self.remove_rel(b2, &data.join(&rule.used))?;
             }
@@ -594,6 +648,25 @@ impl Pool {
                 (0, BTreeMap::new())
             };
             let mut meta = p.meta;
+            if layered {
+                // the folder stays as it is until the merge: its record, its stage and its manifest are not the job's
+                leases.push(Lease {
+                    n: p.n,
+                    stage: stage.to_string(),
+                    pick: p.pick,
+                    path: data,
+                    touched,
+                    id: at.id,
+                    output: k.output.clone(),
+                    borrow: Borrow::Warm,
+                    seeded_from: None,
+                    layer: p.layer,
+                    times,
+                    dir: p.dir,
+                    hold: p.hold,
+                });
+                continue;
+            }
             // unknown until the job ends well: a crash leaves a folder the next borrow touches whole
             meta.manifest = None;
             meta.times = BTreeMap::new();
@@ -621,6 +694,7 @@ impl Pool {
                     Borrow::Cold
                 },
                 seeded_from,
+                layer: None,
                 times,
                 dir: p.dir,
                 hold: p.hold,
@@ -638,6 +712,11 @@ impl Pool {
         l: Lease,
         worktree: &str,
     ) -> villa::Result<()> {
+        if l.layer.is_some() {
+            return self
+                .release_layer(b, l, (worktree, &[]), (false, None))
+                .map(|_| ());
+        }
         let part = l.dir.parent().unwrap_or(&l.dir).to_path_buf();
         let seq = subdirs(b, &part)
             .iter()
@@ -662,6 +741,10 @@ impl Pool {
     /// took are returned. Nothing is removed when the output has no `prune` rule, the job wrote no list or an empty one,
     /// or a job still holds the folder (its list stays). A list that was read is deleted.
     pub fn prune_unused(&mut self, b: &saman::Blocking, l: &Lease) -> villa::Result<u64> {
+        // a folder under a layer is read only: its units are pruned by a job that writes in it
+        if l.layer.is_some() {
+            return Ok(0);
+        }
         let Some(rule) = read_meta(b, &l.dir).trim.prune else {
             return Ok(0);
         };
@@ -745,6 +828,11 @@ impl Pool {
         tree: &[(String, String)],
         cost_s: Option<f64>,
     ) -> villa::Result<()> {
+        if l.layer.is_some() {
+            return self
+                .release_layer(b, l, (worktree, tree), (true, cost_s))
+                .map(|_| ());
+        }
         let part = l.dir.parent().unwrap_or(&l.dir).to_path_buf();
         let seq = subdirs(b, &part)
             .iter()
@@ -891,164 +979,6 @@ impl Pool {
     }
 }
 
-/// The bare hex of every toolchain that PINS name (`toolchain:` pins of a running or queued job, [`TOOLCHAIN_PIN`]): a pool
-/// folder of one of them is warm for a job ([`best_per_stage`]). The hub names the key the folders use, so it matches for
-/// an image artifact and for a pulled image alike.
-pub fn toolchains_named(pins: &forseti::disk::plan::PlanPins) -> BTreeSet<String> {
-    [&pins.active, &pins.queued, &pins.user]
-        .into_iter()
-        .flatten()
-        .filter_map(|id| id.strip_prefix(TOOLCHAIN_PIN))
-        .map(|t| t.strip_prefix("sha256:").unwrap_or(t).to_string())
-        .collect()
-}
-
-/// The toolchain a pool folder's register id names, as the bare hex of its image's identity (the folder's partition is
-/// `<project>/<trust>/<role>/<toolchain>[~<lock>]/<output>/oK`): none for a folder of no toolchain (a host stage) or an
-/// id that is no pool folder's.
-pub fn toolchain_of_id(id: &str) -> Option<String> {
-    let rel = id.strip_prefix(ID_PREFIX)?;
-    let word = rel.split('/').nth(3)?;
-    let word = word.split_once('~').map_or(word, |(t, _)| t);
-    if word == "%" {
-        return None;
-    }
-    let hex = word
-        .strip_prefix("sha256%3A")
-        .or_else(|| word.strip_prefix("sha256:"))
-        .unwrap_or(word);
-    Some(hex.to_string())
-}
-
-/// The pool folders of IDS (register ids) that the disk plan keeps until the stop floor: the newest folder of each stage
-/// in each partition. A stage borrows its own folder again ([`Pick::Stage`]), so that folder is the warm one; the guard
-/// takes the others first and never the one a queued job of the stage would borrow.
-///
-/// Only a folder of a LIVE toolchain is kept (the bare hex of the image artifacts that a running or queued job names, or
-/// of the images those jobs run), or one of no toolchain: a folder of a toolchain no job names is warm for nothing. A new
-/// image has a new key, and the folders of the old one (109 GB in the proof run 10g) are dead from then on; held as "the
-/// newest of their stage" they sat over the quota for good.
-pub fn best_per_stage<'a>(
-    b: &saman::Blocking,
-    root: &Path,
-    ids: impl IntoIterator<Item = &'a str>,
-    live: &BTreeSet<String>,
-) -> BTreeSet<String> {
-    let mut best: BTreeMap<(PathBuf, String), (u64, &'a str)> = BTreeMap::new();
-    for id in ids {
-        let Some(rel) = id.strip_prefix(ID_PREFIX) else {
-            continue;
-        };
-        if toolchain_of_id(id).is_some_and(|t| !live.contains(&t)) {
-            continue;
-        }
-        let dir = root.join(POOL).join(rel);
-        let meta = read_meta(b, &dir);
-        if meta.stage.is_empty() {
-            continue;
-        }
-        let key = (
-            dir.parent().map(Path::to_path_buf).unwrap_or_default(),
-            meta.stage,
-        );
-        let slot = best.entry(key).or_insert((meta.seq, id));
-        if meta.seq > slot.0 {
-            *slot = (meta.seq, id);
-        }
-    }
-    best.into_values().map(|(_, id)| id.to_string()).collect()
-}
-
-/// The toolchain each output's pool used last, as the bare hex ([`toolchain_of_id`]): for every `<project>/<trust>/<role>/
-/// <output>` the toolchain of the folder borrowed most recently (equal times keep every one of them), read from the
-/// folders' own records. A runner that has no job names no toolchain at all ([`toolchains_named`]), yet what it built last
-/// is the warm start of the next run: that toolchain is live until another is used.
-pub fn newest_toolchains<'a>(
-    b: &saman::Blocking,
-    root: &Path,
-    ids: impl IntoIterator<Item = &'a str>,
-) -> BTreeSet<String> {
-    let mut newest: BTreeMap<String, (u64, BTreeSet<String>)> = BTreeMap::new();
-    for id in ids {
-        let Some(rel) = id.strip_prefix(ID_PREFIX) else {
-            continue;
-        };
-        let parts: Vec<&str> = rel.split('/').collect();
-        // `<project>/<trust>/<role>/<toolchain>/<output>/oK`
-        let (Some(toolchain), [project, trust, role, _, output, _]) =
-            (toolchain_of_id(id), parts.as_slice())
-        else {
-            continue;
-        };
-        let at = read_meta(b, &root.join(POOL).join(rel)).last_used;
-        let slot = newest
-            .entry(format!("{project}/{trust}/{role}/{output}"))
-            .or_insert_with(|| (at, BTreeSet::new()));
-        if at > slot.0 {
-            *slot = (at, BTreeSet::new());
-        }
-        if at == slot.0 {
-            slot.1.insert(toolchain);
-        }
-    }
-    newest.into_values().flat_map(|(_, t)| t).collect()
-}
-
-/// What the plan does with the pool folders of IDS ([`pool_folders`]).
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct PoolFolders {
-    /// The newest folder of each stage of a live toolchain: held until the stop floor ([`best_per_stage`]).
-    pub kept: BTreeSet<String>,
-    /// The folders of a toolchain that is not live: no job can borrow them again, so the plan takes them before any other
-    /// item (`PlanPins::dead`).
-    pub dead: BTreeSet<String>,
-}
-
-/// The pool folders of IDS, sorted for the plan. A toolchain is live when a running or queued job names it (PINS) or its
-/// output's pool used it last ([`newest_toolchains`]); a folder of any other is dead: a superseded image has a new key
-/// and its folders are never borrowed again.
-pub fn pool_folders<'a, I>(
-    b: &saman::Blocking,
-    root: &Path,
-    ids: I,
-    pins: &forseti::disk::plan::PlanPins,
-) -> PoolFolders
-where
-    I: IntoIterator<Item = &'a str> + Clone,
-{
-    let mut live = toolchains_named(pins);
-    live.extend(newest_toolchains(b, root, ids.clone()));
-    let dead = ids
-        .clone()
-        .into_iter()
-        .filter(|id| id.starts_with(ID_PREFIX))
-        .filter(|id| toolchain_of_id(id).is_some_and(|t| !live.contains(&t)))
-        .map(str::to_string)
-        .collect();
-    PoolFolders {
-        kept: best_per_stage(b, root, ids, &live),
-        dead,
-    }
-}
-
-/// Which rule of the guard's order took pool folder ID (a register id): it holds nothing, no stage borrowed it, or it is
-/// a stage's older folder. None: ID is no pool folder. The plan's `Why::Folder` carries it.
-pub fn removal_class(
-    b: &saman::Blocking,
-    root: &Path,
-    id: &str,
-) -> Option<forseti::disk::FolderRule> {
-    use forseti::disk::FolderRule;
-    let dir = root.join(POOL).join(id.strip_prefix(ID_PREFIX)?);
-    Some(if blocks_bytes(b, &dir.join("data")) == 0 {
-        FolderRule::Empty
-    } else if read_meta(b, &dir).stage.is_empty() {
-        FolderRule::NoStage
-    } else {
-        FolderRule::NotNewest
-    })
-}
-
 /// Whether a job of TRUST with DERIVED fields has pooled outputs: it declares some, did not opt out
 /// (`outputs-pool = false`), is not a `private+keys` job (its outputs are always fresh,
 /// [`super::cache::mounts_for`]) and has no network (an entry with `hosts` keeps nothing for another job).
@@ -1128,6 +1058,9 @@ pub struct LentFolder {
     /// A new folder started as a copy of this one (`o3`); none: it started empty, or it is not new.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seeded_from: Option<String>,
+    /// The job ran in its own layer over this folder (`o3`); [`note_layer`] adds how the layer ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layered_over: Option<String>,
 }
 
 /// What the runner did for an attempt's outputs: its fact, kept in the attempt's folder (`lend.json`) and returned in its
@@ -1152,6 +1085,7 @@ impl Lend {
                     warm: l.borrow == Borrow::Warm,
                     pick: l.pick,
                     seeded_from: l.seeded_from.clone(),
+                    layered_over: l.layer.as_ref().map(|_| format!("o{}", l.n)),
                 })
                 .collect(),
         }
@@ -1176,6 +1110,37 @@ pub fn note_pruned(lend: &mut serde_json::Value, pruned: &[(String, u64)]) {
             .map(|(_, n)| *n);
         if let (Some(n), Some(o)) = (bytes, f.as_object_mut()) {
             o.insert("pruned_bytes".into(), serde_json::json!(n));
+        }
+    }
+}
+
+/// What a pooled attempt's release did: the bytes the removal of unused units freed, by output name, and how each layer
+/// ended, by output name.
+#[derive(Debug, Default)]
+pub struct Released {
+    pub pruned: Vec<(String, u64)>,
+    pub ends: Vec<(String, End)>,
+}
+
+/// Adds to LEND how each layer ended (`layer_end` on the output's entry of `folders`: `merged`, or `discarded` with
+/// its reason named in `layer_why`), for the outputs in ENDS.
+pub fn note_layer(lend: &mut serde_json::Value, ends: &[(String, End)]) {
+    let Some(folders) = lend.get_mut("folders").and_then(|f| f.as_array_mut()) else {
+        return;
+    };
+    for f in folders {
+        let end = ends
+            .iter()
+            .find(|(o, _)| f["output"].as_str() == Some(o.as_str()))
+            .map(|(_, e)| *e);
+        if let (Some(e), Some(o)) = (end, f.as_object_mut()) {
+            match e {
+                End::Merged { .. } => o.insert("layer_end".into(), "merged".into()),
+                End::Discarded { why } => {
+                    o.insert("layer_why".into(), why.text().into());
+                    o.insert("layer_end".into(), "discarded".into())
+                }
+            };
         }
     }
 }
@@ -1774,6 +1739,7 @@ mod tests {
                     warm: false,
                     pick: Pick::New,
                     seeded_from: None,
+                    layered_over: None,
                 }]
             );
             // every folder of the stage is held and it may hold one: the borrow is busy, and that is the typed reason
@@ -2859,6 +2825,7 @@ mod tests {
             warm: true,
             pick: Pick::Stage,
             seeded_from: None,
+            layered_over: None,
         };
         let mut lend = serde_json::to_value(Lend::Lent {
             folders: vec![folder("target"), folder("doc")],

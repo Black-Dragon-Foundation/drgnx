@@ -82,6 +82,7 @@ pub fn attach(
     let dest = format!("{INSIDE}/{FILE}");
     *argv = wrap_argv(&s.command, &dest, std::mem::take(argv));
     outputs.push(super::podman::OutputMount {
+        layer: None,
         host: host.to_path_buf(),
         inside: INSIDE.into(),
     });

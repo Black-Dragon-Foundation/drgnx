@@ -90,6 +90,11 @@ required-features = ["runner", "test-hooks"]
 name = "bundle_host"
 required-features = ["linux"]
 
+# the pool's rules on one mounted file system of each type (the runner's `fs-matrix` feature)
+[[test]]
+name = "fs_matrix"
+required-features = ["linux"]
+
 # run inside a fake runner (tests/runner_host.rs)
 [[test]]
 name = "runner_host"

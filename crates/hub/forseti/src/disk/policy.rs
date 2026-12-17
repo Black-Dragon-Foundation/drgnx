@@ -214,6 +214,8 @@ pub struct RawPolicy {
     /// None: `auto`.
     pub reserve: Option<Size>,
     pub folder_cap: Option<Size>,
+    /// The most bytes a plain copy of a pool folder may take where the file system neither clones nor overlays.
+    pub share_copy_cap: Option<Size>,
     pub max_removals: Option<u32>,
     pub max_pass_s: Option<u64>,
     pub pace_io_pct: Option<f64>,
@@ -340,6 +342,9 @@ pub struct DiskPolicy {
     pub reserve: u64,
     /// One pool folder over this is trimmed before any folder goes.
     pub folder_cap: u64,
+    /// A plain copy of a pool folder is made only up to this many bytes, where the file system neither clones nor
+    /// overlays ([`crate::share`]).
+    pub share_copy_cap: u64,
     /// The owner's quota, when one is set: step 2 takes what is over it.
     pub quota: Option<u64>,
     pub max_removals: u32,
@@ -502,6 +507,11 @@ pub fn resolve(
         Some(Size::Bytes(b)) => b,
         Some(Size::PlusPct(_)) | None => total / 4,
     };
+    let share_copy_cap = match parent.share_copy_cap {
+        Some(Size::Pct(p)) => (total as f64 * p / 100.0) as u64,
+        Some(Size::Bytes(b)) => b,
+        Some(Size::PlusPct(_)) | None => crate::share::COPY_CAP_BYTES,
+    };
 
     let mut kinds = BTreeMap::new();
     for k in ItemKind::ALL {
@@ -564,6 +574,7 @@ pub fn resolve(
         total,
         reserve,
         folder_cap,
+        share_copy_cap,
         quota: caps.quota,
         max_removals: parent.max_removals.unwrap_or(64),
         max_pass_s: parent.max_pass_s.unwrap_or(60),

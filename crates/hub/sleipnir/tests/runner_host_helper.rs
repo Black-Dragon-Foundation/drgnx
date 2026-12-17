@@ -451,6 +451,7 @@ mod relay_keys {
             job_labels: false,
             allowed: vec![],
             render_node: None,
+            fs_matrix: None,
             tmp: None,
         }
     }
@@ -533,6 +534,7 @@ mod relay_keys {
                 writes_tree: false,
                 overlay: None,
                 outputs: vec![OutputMount {
+                    layer: None,
                     host: dir.join("target"),
                     inside: "/outputs/scratch".into(),
                 }],

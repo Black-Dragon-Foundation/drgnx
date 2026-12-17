@@ -540,6 +540,24 @@ caches = ["sccache"]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
+# The pool's rules on one mounted file system of each type (`crates/hub/sleipnir/tests/fs_matrix.rs`). The mounts are the
+# runner's own (`tooling/fs-matrix-setup.sh`; `fs-matrix = "PATH"` under `[features]` of its `runner.conf`): only a runner
+# that offers the `fs-matrix` feature takes this stage, and `sandbox` lets the overlay probe mount in a user namespace. In
+# no gate: a machine without the mounts has no matrix to run.
+[[stage]]
+name = "fsmatrix"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+features = ["sandbox", "fs-matrix"]
+run = ["cargo", "test", "--locked", "-j", "{jobs}", "-p", "sleipnir", "--features", "linux", "--test", "fs_matrix"]
+parser = "exit"
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+caches = ["sccache"]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
 # The stages below change the tree or make files, and none is in the gate or a pipeline. `writes` (globs) makes the job
 # run in a private copy of the tree: its changes to those files come back as a patch, which the hub applies at the verdict
 # when each file is unchanged since the job's tree, else keeps with a review card (docs/develop/hub.md, "Runners: returned

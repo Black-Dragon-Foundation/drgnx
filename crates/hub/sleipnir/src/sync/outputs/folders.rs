@@ -1,0 +1,162 @@
+//! Which pool folders the disk guard keeps: the toolchains in use, each stage's newest folder, and the rule that
+//! removes one (spec: runner disk). Pure reads of the pool's records; moved out of `outputs` for its size.
+
+use super::*;
+
+/// The bare hex of every toolchain that PINS name (`toolchain:` pins of a running or queued job, [`TOOLCHAIN_PIN`]): a pool
+/// folder of one of them is warm for a job ([`best_per_stage`]). The hub names the key the folders use, so it matches for
+/// an image artifact and for a pulled image alike.
+pub fn toolchains_named(pins: &forseti::disk::plan::PlanPins) -> BTreeSet<String> {
+    [&pins.active, &pins.queued, &pins.user]
+        .into_iter()
+        .flatten()
+        .filter_map(|id| id.strip_prefix(TOOLCHAIN_PIN))
+        .map(|t| t.strip_prefix("sha256:").unwrap_or(t).to_string())
+        .collect()
+}
+
+/// The toolchain a pool folder's register id names, as the bare hex of its image's identity (the folder's partition is
+/// `<project>/<trust>/<role>/<toolchain>[~<lock>]/<output>/oK`): none for a folder of no toolchain (a host stage) or an
+/// id that is no pool folder's.
+pub fn toolchain_of_id(id: &str) -> Option<String> {
+    let rel = id.strip_prefix(ID_PREFIX)?;
+    let word = rel.split('/').nth(3)?;
+    let word = word.split_once('~').map_or(word, |(t, _)| t);
+    if word == "%" {
+        return None;
+    }
+    let hex = word
+        .strip_prefix("sha256%3A")
+        .or_else(|| word.strip_prefix("sha256:"))
+        .unwrap_or(word);
+    Some(hex.to_string())
+}
+
+/// The pool folders of IDS (register ids) that the disk plan keeps until the stop floor: the newest folder of each stage
+/// in each partition. A stage borrows its own folder again ([`Pick::Stage`]), so that folder is the warm one; the guard
+/// takes the others first and never the one a queued job of the stage would borrow.
+///
+/// Only a folder of a LIVE toolchain is kept (the bare hex of the image artifacts that a running or queued job names, or
+/// of the images those jobs run), or one of no toolchain: a folder of a toolchain no job names is warm for nothing. A new
+/// image has a new key, and the folders of the old one (109 GB in the proof run 10g) are dead from then on; held as "the
+/// newest of their stage" they sat over the quota for good.
+pub fn best_per_stage<'a>(
+    b: &saman::Blocking,
+    root: &Path,
+    ids: impl IntoIterator<Item = &'a str>,
+    live: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut best: BTreeMap<(PathBuf, String), (u64, &'a str)> = BTreeMap::new();
+    for id in ids {
+        let Some(rel) = id.strip_prefix(ID_PREFIX) else {
+            continue;
+        };
+        if toolchain_of_id(id).is_some_and(|t| !live.contains(&t)) {
+            continue;
+        }
+        let dir = root.join(POOL).join(rel);
+        let meta = read_meta(b, &dir);
+        if meta.stage.is_empty() {
+            continue;
+        }
+        let key = (
+            dir.parent().map(Path::to_path_buf).unwrap_or_default(),
+            meta.stage,
+        );
+        let slot = best.entry(key).or_insert((meta.seq, id));
+        if meta.seq > slot.0 {
+            *slot = (meta.seq, id);
+        }
+    }
+    best.into_values().map(|(_, id)| id.to_string()).collect()
+}
+
+/// The toolchain each output's pool used last, as the bare hex ([`toolchain_of_id`]): for every `<project>/<trust>/<role>/
+/// <output>` the toolchain of the folder borrowed most recently (equal times keep every one of them), read from the
+/// folders' own records. A runner that has no job names no toolchain at all ([`toolchains_named`]), yet what it built last
+/// is the warm start of the next run: that toolchain is live until another is used.
+pub fn newest_toolchains<'a>(
+    b: &saman::Blocking,
+    root: &Path,
+    ids: impl IntoIterator<Item = &'a str>,
+) -> BTreeSet<String> {
+    let mut newest: BTreeMap<String, (u64, BTreeSet<String>)> = BTreeMap::new();
+    for id in ids {
+        let Some(rel) = id.strip_prefix(ID_PREFIX) else {
+            continue;
+        };
+        let parts: Vec<&str> = rel.split('/').collect();
+        // `<project>/<trust>/<role>/<toolchain>/<output>/oK`
+        let (Some(toolchain), [project, trust, role, _, output, _]) =
+            (toolchain_of_id(id), parts.as_slice())
+        else {
+            continue;
+        };
+        let at = read_meta(b, &root.join(POOL).join(rel)).last_used;
+        let slot = newest
+            .entry(format!("{project}/{trust}/{role}/{output}"))
+            .or_insert_with(|| (at, BTreeSet::new()));
+        if at > slot.0 {
+            *slot = (at, BTreeSet::new());
+        }
+        if at == slot.0 {
+            slot.1.insert(toolchain);
+        }
+    }
+    newest.into_values().flat_map(|(_, t)| t).collect()
+}
+
+/// What the plan does with the pool folders of IDS ([`pool_folders`]).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PoolFolders {
+    /// The newest folder of each stage of a live toolchain: held until the stop floor ([`best_per_stage`]).
+    pub kept: BTreeSet<String>,
+    /// The folders of a toolchain that is not live: no job can borrow them again, so the plan takes them before any other
+    /// item (`PlanPins::dead`).
+    pub dead: BTreeSet<String>,
+}
+
+/// The pool folders of IDS, sorted for the plan. A toolchain is live when a running or queued job names it (PINS) or its
+/// output's pool used it last ([`newest_toolchains`]); a folder of any other is dead: a superseded image has a new key
+/// and its folders are never borrowed again.
+pub fn pool_folders<'a, I>(
+    b: &saman::Blocking,
+    root: &Path,
+    ids: I,
+    pins: &forseti::disk::plan::PlanPins,
+) -> PoolFolders
+where
+    I: IntoIterator<Item = &'a str> + Clone,
+{
+    let mut live = toolchains_named(pins);
+    live.extend(newest_toolchains(b, root, ids.clone()));
+    let dead = ids
+        .clone()
+        .into_iter()
+        .filter(|id| id.starts_with(ID_PREFIX))
+        .filter(|id| toolchain_of_id(id).is_some_and(|t| !live.contains(&t)))
+        .map(str::to_string)
+        .collect();
+    PoolFolders {
+        kept: best_per_stage(b, root, ids, &live),
+        dead,
+    }
+}
+
+/// Which rule of the guard's order took pool folder ID (a register id): it holds nothing, no stage borrowed it, or it is
+/// a stage's older folder. None: ID is no pool folder. The plan's `Why::Folder` carries it.
+pub fn removal_class(
+    b: &saman::Blocking,
+    root: &Path,
+    id: &str,
+) -> Option<forseti::disk::FolderRule> {
+    use forseti::disk::FolderRule;
+    let dir = root.join(POOL).join(id.strip_prefix(ID_PREFIX)?);
+    Some(if blocks_bytes(b, &dir.join("data")) == 0 {
+        FolderRule::Empty
+    } else if read_meta(b, &dir).stage.is_empty() {
+        FolderRule::NoStage
+    } else {
+        FolderRule::NotNewest
+    })
+}

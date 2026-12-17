@@ -75,7 +75,7 @@ struct PumpOut {
 struct Committed {
     result: serde_json::Value,
     committed: Option<Frame>,
-    pruned: Vec<(String, u64)>,
+    pruned: crate::sync::outputs::Released,
 }
 
 /// An attempt's end whose rows wait for the link's writer: the rows not yet sent, then `finished` with the result.
@@ -272,7 +272,7 @@ impl Ctx {
         dir: &Path,
         meta: &Meta,
         mut result: serde_json::Value,
-        pruned: Vec<(String, u64)>,
+        pruned: crate::sync::outputs::Released,
     ) -> Finished {
         let who = format!("{}.{}", meta.r.job, meta.r.attempt);
         // a private cache's removal and what the attempt gives back
@@ -295,7 +295,8 @@ impl Ctx {
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .map(|mut l| {
                     // what the removal of unused units freed at this end, so the job's record has its number
-                    crate::sync::outputs::note_pruned(&mut l, &pruned);
+                    crate::sync::outputs::note_pruned(&mut l, &pruned.pruned);
+                    crate::sync::outputs::note_layer(&mut l, &pruned.ends);
                     l
                 });
         if let Some(o) = result.as_object_mut() {
@@ -345,7 +346,7 @@ impl Ctx {
             );
         }
         let pruned = timed(&who, "release pool", || {
-            pool.map_or_else(Vec::new, |p| self.release_pool(b2, p, &result))
+            pool.map_or_else(Default::default, |p| self.release_pool(b2, p, &result))
         });
         let mut committed = None;
         if meta.spec.derived.build.is_some() {

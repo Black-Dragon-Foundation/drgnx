@@ -333,6 +333,7 @@ fn podman_run_tmp(
             writes_tree: false,
             overlay: None,
             outputs: vec![OutputMount {
+                layer: None,
                 host: target.to_path_buf(),
                 inside: "/outputs/scratch".into(),
             }],
@@ -378,6 +379,7 @@ fn podman_run_layer(
             writes_tree: false,
             overlay: Some(layer.clone()),
             outputs: vec![OutputMount {
+                layer: None,
                 host: target.to_path_buf(),
                 inside: "/outputs/scratch".into(),
             }],
@@ -1856,6 +1858,7 @@ fn sandbox_unmasks_proc_under_the_runners_argv() {
                     writes_tree: false,
                     overlay: None,
                     outputs: vec![OutputMount {
+                        layer: None,
                         host: j.target.clone(),
                         inside: "/outputs/scratch".into(),
                     }],
@@ -1949,6 +1952,7 @@ fn fleet_a_git_ro_job_finds_the_pin_through_the_mounted_objects() {
                     writes_tree: true,
                     overlay: None,
                     outputs: vec![OutputMount {
+                        layer: None,
                         host: j.target.clone(),
                         inside: "/outputs/scratch".into(),
                     }],

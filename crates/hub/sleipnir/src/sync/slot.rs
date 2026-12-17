@@ -639,6 +639,30 @@ fn copy_tree(
     Ok(())
 }
 
+/// Whether the file system of DIR clones a file: a real clone of a small file made in DIR (and removed).
+pub fn can_clone(b: &saman::Blocking, dir: &Path) -> bool {
+    let (from, to) = (dir.join("clone-from"), dir.join("clone-to"));
+    let ok = (|| -> Result<bool> {
+        let mut w = eitri::create_exclusive(b, &from, 0o600)?;
+        io::Write::write_all(&mut w, &[1u8; 4096])?;
+        let r = eitri::fs::open(b, &from)?;
+        if clone_new(&r, &to) {
+            return Ok(true);
+        }
+        let w = eitri::create_exclusive(b, &to, 0o600)?;
+        Ok(clone(b, &w, &r))
+    })()
+    .unwrap_or(false);
+    for f in [&from, &to] {
+        if let Err(e) = eitri::fs::remove_file(b, f)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            annall::eline!("sleipnir: clone probe: {}: {e}", f.display());
+        }
+    }
+    ok
+}
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn clone(_b: &saman::Blocking, to: &fs::File, from: &fs::File) -> bool {
     rustix::fs::ioctl_ficlone(to, from).is_ok()

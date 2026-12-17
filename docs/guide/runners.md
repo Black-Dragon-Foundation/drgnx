@@ -254,6 +254,14 @@ own grant, `ratatoskr runner feature NAME build-net on --project P` (`runner fea
 A machine's owner may keep its builds off the network whatever you allow: `build-net = "off"` under `[features]` of its
 `runner.conf`. Without a way to build, an image build waits saying which command allows it.
 
+A machine whose owner mounted the file-system matrix (`tooling/fs-matrix-setup.sh` in the source tree) offers it to the
+tests of the output pool with `fs-matrix = "PATH"` under `[features]` of its `runner.conf`; a stage that asks for the
+`fs-matrix` feature is placed only on such a machine.
+
+A runner whose folder is on a file system that can neither clone files nor mount an overlay says so in `runner disk`
+("jobs on this machine build cold"): put the folder on btrfs, xfs (`reflink=1`) or a file system that overlay mounts in a
+user namespace.
+
 **Base images are artifacts too.** A Containerfile line `FROM REPO@sha256:DIGEST` makes that base an input of the
 image's build: it is copied from a machine that has it, or pulled where its digest is on P's `image` list (else the row
 names `ratatoskr jobs allow P image sha256:DIGEST`). No base is pulled by hand. A `FROM` by tag is no input. When the

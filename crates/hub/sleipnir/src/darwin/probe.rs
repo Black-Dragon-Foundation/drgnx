@@ -135,6 +135,11 @@ pub fn facts(raw: &Raw, others_present: Vec<String>) -> Facts {
         cpuset_by_systemd: false,
         others_present,
         net: Vec::new(),
+        // APFS clones; the pool's own probe tells (`sync::share::probe`) when the runner folder is elsewhere
+        share: forseti::share::ShareFacts {
+            reflink: true,
+            overlay: false,
+        },
     }
 }
 
@@ -142,7 +147,12 @@ pub fn facts(raw: &Raw, others_present: Vec<String>) -> Facts {
 /// packages with their versions, and `tool:NAME@VER` for each toolchain installed into the root. An account taken by an
 /// allowance says so: `account:admin`, `account:own` (the runner list shows what that exposes).
 pub fn features(raw: &Raw) -> Vec<String> {
-    let mut f = vec!["arch:aarch64".to_string(), "host-jobs".to_string()];
+    // APFS clones files (`clonefile`)
+    let mut f = vec![
+        "arch:aarch64".to_string(),
+        "host-jobs".to_string(),
+        "fs-clone".to_string(),
+    ];
     if clt_ok(raw) {
         f.push("xcode-clt".into());
     }
@@ -370,6 +380,7 @@ mod tests {
             vec![
                 "arch:aarch64",
                 "host-jobs",
+                "fs-clone",
                 "xcode-clt",
                 "brew:autoconf",
                 "brew:autoconf@2.72",

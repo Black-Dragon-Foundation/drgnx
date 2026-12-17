@@ -1,0 +1,311 @@
+//! A job's layer over an idle pool folder ([`super::layer`]): the folder stays as it is until the merge, the merge is the
+//! job's view and replaces the folder's record of its source as one unit, and a layer is dropped, with its reason, when
+//! another layer reads the folder or the job did not end well. A merge that did not end trashes the folder.
+
+use super::layer::{self, End, Why};
+use super::tests::{done, key, pool, source, staged, target};
+use super::{Lease, Pool, Role, read_meta};
+use crate::sync::register::Register;
+use forseti::share::Method;
+use std::path::Path;
+
+/// A pool whose build folder (stage `compile`, share `objects`) and lint folder are released at tree X, then set to start
+/// every new folder as a layer over an idle one.
+fn layered(b: &saman::Blocking, root: &Path) -> (Pool, u32) {
+    let mut p = pool(b, root, 6);
+    p.plain_seed = true;
+    let k = key(Role::Author, None);
+    let clippy = staged(b, &mut p, &k, "w", "lint");
+    let build = staged(b, &mut p, &k, "w", "compile");
+    let n = build.n;
+    done(b, &mut p, clippy, "w");
+    done(b, &mut p, build, "w");
+    p.way = Some(Method::Overlay);
+    (p, n)
+}
+
+/// The `nextest` stage's borrow at the tree of FILES (path, content).
+fn at(b: &saman::Blocking, p: &mut Pool, files: &[(&str, &str)]) -> (Lease, Vec<(String, String)>) {
+    let (src, tree) = source(b, files);
+    let l = p
+        .borrow_all(
+            b,
+            &[(key(Role::Author, None), target())],
+            src.path(),
+            ("w", "suite", "objects"),
+            &tree,
+        )
+        .unwrap()
+        .remove(0);
+    (l, tree)
+}
+
+fn put(b: &saman::Blocking, dir: &Path, rel: &str, body: &str) {
+    let p = dir.join(rel);
+    eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
+    eitri::replace_file(b, &p, AsRef::<[u8]>::as_ref(&body)).unwrap();
+}
+
+fn text(b: &saman::Blocking, p: &Path) -> String {
+    eitri::read_string(b, p, eitri::SMALL_FILE).unwrap()
+}
+
+fn folder_of(p: &Pool, l: &Lease) -> std::path::PathBuf {
+    p.root
+        .join("pool")
+        .join(l.id.trim_start_matches(super::ID_PREFIX))
+}
+
+// [D] The job runs in a layer over the idle folder: no folder is made, the folder's record and files stay as they were,
+// and the lease names the layer.
+#[test]
+fn a_new_folder_is_a_layer_over_an_idle_one_and_the_idle_one_stays_as_it_was() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, build) = layered(b, root.path());
+        let (l, _) = at(b, &mut p, &[("a.rs", "2")]);
+        assert_eq!(l.n, build, "the layer is over the build folder");
+        let up = l.layer.clone().expect("a layer");
+        assert!(eitri::fs::present(b, &up.upper) && eitri::fs::present(b, &up.work));
+        assert_eq!(l.seeded_from, None, "nothing was copied");
+        let f = folder_of(&p, &l);
+        let meta = read_meta(b, &f);
+        assert_eq!(meta.stage, "compile");
+        assert_eq!(
+            meta.manifest.unwrap().get("a.rs").map(String::as_str),
+            Some("blob-1"),
+            "the folder still records tree X"
+        );
+        assert_eq!(text(b, &f.join("data/built")), "object file");
+    })
+    .unwrap();
+}
+
+// [D] A merge: the folder holds what the job saw (its own files and the layer), its record of the source is the job's as one
+// unit, its stage stays, and the layer is gone. A next job at the job's tree compiles nothing: the borrow touches no file.
+#[test]
+fn a_merge_makes_the_folder_the_jobs_view_and_its_tree_the_jobs_tree() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, build) = layered(b, root.path());
+        let (l, tree_y) = at(b, &mut p, &[("a.rs", "2")]);
+        let up = l.layer.clone().unwrap();
+        put(b, &up.upper, "built", "object file of tree Y");
+        put(b, &up.upper, "deps/test-bin", "test binary");
+        let f = folder_of(&p, &l);
+        let end = p
+            .release_layer(b, l, ("w", &tree_y), (true, Some(1.0)))
+            .unwrap();
+        assert!(
+            matches!(end, End::Merged { entries } if entries == 2),
+            "{end:?}"
+        );
+        assert_eq!(text(b, &f.join("data/built")), "object file of tree Y");
+        assert_eq!(text(b, &f.join("data/deps/test-bin")), "test binary");
+        assert!(!layer::merging(b, &f), "the mark goes with the merge");
+        assert!(!eitri::fs::present(b, &up.upper), "the layer is gone");
+        let meta = read_meta(b, &f);
+        assert_eq!(meta.stage, "compile", "the folder keeps its stage");
+        assert_eq!(
+            meta.manifest.unwrap().get("a.rs").map(String::as_str),
+            Some("blob-2"),
+            "the folder records the job's tree"
+        );
+        // the next job of the stage at tree Y: its own folder, and nothing differs from what it was built from
+        let (again, _) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        assert_eq!(again.n, build);
+        assert_eq!(
+            again.touched, 0,
+            "tree Y is the folder's tree: nothing is compiled again"
+        );
+    })
+    .unwrap();
+}
+
+/// A borrow of STAGE (share `objects`) at the tree of FILES.
+fn at_stage(
+    b: &saman::Blocking,
+    p: &mut Pool,
+    files: &[(&str, &str)],
+    stage: &str,
+) -> (Lease, Vec<(String, String)>) {
+    let (src, tree) = source(b, files);
+    let l = p
+        .borrow_all(
+            b,
+            &[(key(Role::Author, None), target())],
+            src.path(),
+            ("w", stage, "objects"),
+            &tree,
+        )
+        .unwrap()
+        .remove(0);
+    (l, tree)
+}
+
+// [D] Two layers read one folder: the first to end is dropped (the other still reads the folder), the last is merged.
+#[test]
+fn a_layer_is_dropped_while_another_layer_reads_the_folder() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = layered(b, root.path());
+        let (first, ty) = at(b, &mut p, &[("a.rs", "2")]);
+        let (second, _) = at(b, &mut p, &[("a.rs", "2")]);
+        assert_eq!(first.n, second.n, "both read the one idle folder");
+        put(b, &first.layer.clone().unwrap().upper, "one", "1");
+        put(b, &second.layer.clone().unwrap().upper, "two", "2");
+        let f = folder_of(&p, &first);
+        let end = p.release_layer(b, first, ("w", &ty), (true, None)).unwrap();
+        assert_eq!(
+            end,
+            End::Discarded {
+                why: Why::ReadByOthers
+            }
+        );
+        assert!(
+            !eitri::fs::present(b, f.join("data/one")),
+            "a dropped layer adds nothing"
+        );
+        let end = p
+            .release_layer(b, second, ("w", &ty), (true, None))
+            .unwrap();
+        assert!(matches!(end, End::Merged { .. }), "{end:?}");
+        assert!(eitri::fs::present(b, f.join("data/two")));
+        assert!(!eitri::fs::present(b, f.join("data/one")));
+    })
+    .unwrap();
+}
+
+// [D] A job that did not end well leaves the folder as it was.
+#[test]
+fn a_layer_of_a_job_that_did_not_end_well_is_dropped() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = layered(b, root.path());
+        let (l, ty) = at(b, &mut p, &[("a.rs", "2")]);
+        put(b, &l.layer.clone().unwrap().upper, "half", "x");
+        let f = folder_of(&p, &l);
+        let end = p.release_layer(b, l, ("w", &ty), (false, None)).unwrap();
+        assert_eq!(
+            end,
+            End::Discarded {
+                why: Why::NotFinished
+            }
+        );
+        assert!(!eitri::fs::present(b, f.join("data/half")));
+        assert_eq!(
+            read_meta(b, &f)
+                .manifest
+                .unwrap()
+                .get("a.rs")
+                .map(String::as_str),
+            Some("blob-1")
+        );
+    })
+    .unwrap();
+}
+
+// [D] A merge that fails (the folder cannot be written) trashes the folder whole: it is neither lent nor kept.
+#[test]
+fn a_merge_that_fails_trashes_the_folder() {
+    saman::entry(|b| {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = layered(b, root.path());
+        let (l, ty) = at(b, &mut p, &[("a.rs", "2")]);
+        put(b, &l.layer.clone().unwrap().upper, "new", "x");
+        let f = folder_of(&p, &l);
+        eitri::fs::set_permissions(b, f.join("data"), std::fs::Permissions::from_mode(0o500))
+            .unwrap();
+        let id = l.id.clone();
+        let end = p.release_layer(b, l, ("w", &ty), (true, None)).unwrap();
+        assert_eq!(
+            end,
+            End::Discarded {
+                why: Why::MergeFailed
+            }
+        );
+        assert!(
+            !eitri::fs::present(b, &f),
+            "the folder of a failed merge is trashed"
+        );
+        let reg = Register::open(b, root.path()).unwrap();
+        assert!(
+            reg.get(&id).is_none()
+                || !matches!(
+                    reg.state(&id),
+                    Some(forseti::disk::state::ItemState::Kept { .. })
+                ),
+            "and it is not kept"
+        );
+    })
+    .unwrap();
+}
+
+// [D] A crash in the middle of a merge: the folder carries the mark, no job takes it, and the runner's start trashes it.
+#[test]
+fn a_folder_marked_merging_is_never_lent_and_is_trashed_at_start() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, build) = layered(b, root.path());
+        let dir = p
+            .partition(&key(Role::Author, None))
+            .join(format!("o{build}"));
+        eitri::fs::write_atomic(b, &dir.join(layer::MERGING), "l1").unwrap();
+        let (l, _) = at(b, &mut p, &[("a.rs", "2")]);
+        assert_ne!(l.n, build, "the marked folder is not lent");
+        drop(l);
+        let mut reg = Register::open(b, root.path()).unwrap();
+        assert_eq!(layer::trash_merging(b, &mut reg), 1);
+        assert!(
+            !eitri::fs::present(b, &dir),
+            "the marked folder is trashed whole"
+        );
+    })
+    .unwrap();
+}
+
+// [D] The merge is the job's view: what the job deleted (a whiteout) is deleted, a directory it made anew (opaque) holds
+// only what it wrote, the rest of the folder stays. Made with a real overlay mount in a user namespace.
+#[test]
+fn the_merge_follows_whiteouts_and_opaque_directories_of_a_real_overlay() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let t = d.path();
+        for n in ["lower", "upper", "work", "merged"] {
+            eitri::fs::create_dir_all(b, t.join(n)).unwrap();
+        }
+        put(b, &t.join("lower"), "kept", "k");
+        put(b, &t.join("lower"), "gone", "g");
+        put(b, &t.join("lower"), "old/a", "a");
+        put(b, &t.join("lower"), "keep/b", "b");
+        let script = "mount -t overlay overlay -o \"lowerdir=$1/lower,upperdir=$1/upper,workdir=$1/work,userxattr\" \"$1/merged\" \
+             && rm \"$1/merged/gone\" && rm -r \"$1/merged/old\" && mkdir \"$1/merged/old\" && echo n > \"$1/merged/old/new\" \
+             && echo c > \"$1/merged/keep/c\" && echo f > \"$1/merged/fresh\"";
+        let out = crate::tool::limited(
+            b,
+            Path::new("unshare"),
+            &["-Urm", "sh", "-c", script, "sh", t.to_str().unwrap()],
+            &[],
+            std::time::Duration::from_secs(60),
+        )
+        .expect("unshare runs: the overlay tests need a user namespace");
+        assert!(
+            out.status.success(),
+            "an overlay mounts in a user namespace here: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        crate::sync::share::open_work(b, &t.join("work/work"));
+        let moved = layer::merge_into(b, &t.join("lower"), &t.join("upper")).unwrap();
+        assert!(moved >= 4, "{moved}");
+        let lower = t.join("lower");
+        assert!(!eitri::fs::present(b, lower.join("gone")), "a whiteout deletes");
+        assert!(!eitri::fs::present(b, lower.join("old/a")), "an opaque directory shows nothing of the lower one");
+        assert_eq!(text(b, &lower.join("old/new")), "n\n");
+        assert_eq!(text(b, &lower.join("keep/b")), "b", "a directory the job added to keeps its files");
+        assert_eq!(text(b, &lower.join("keep/c")), "c\n");
+        assert_eq!(text(b, &lower.join("kept")), "k");
+        assert_eq!(text(b, &lower.join("fresh")), "f\n");
+    })
+    .unwrap();
+}
