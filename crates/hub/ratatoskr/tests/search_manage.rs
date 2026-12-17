@@ -1251,6 +1251,72 @@ fn a_slow_store_holds_tier_2_until_its_pressure_clears() {
     .unwrap()
 }
 
+/// Pattern C (audit C6, 2026-12-18: every hub test turns the disk's speed out of the pressure, so none could fail on a
+/// pressure bug). A slow COMMIT, the cause of the loaded gate's `store-slow` (12-17: "commits take 1258 ms"), through the
+/// real path: the store thread's gauge takes the commit's time, the stores' readings carry it, tier 2 holds with the
+/// words of that reason and asks the source nothing, and the commits that are fast again end it with no other event
+/// (the gauge smooths the commit time, so the way down is several commits: the test feeds as many as a pass has).
+#[test]
+fn a_slow_commit_holds_tier_2_and_fast_commits_end_it() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state, sys) = (
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+            );
+            let root = repo(b, home.path(), "a", 5, false);
+            let id = ident("builtin");
+            let local = Gated::new(SourceKind::Builtin, &id, None);
+            let permits = Arc::new(Semaphore::new(1000));
+            let host = machine(b, sys.path(), 0.5, 4, 500 * GB, 1000 * GB);
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                vec![local.clone()],
+                &host,
+                &permits,
+            )
+            .await;
+            senses_the_store(&p).await;
+            press(
+                &p,
+                urdr::pressure::Event::Commit(std::time::Duration::from_millis(1500)),
+            )
+            .await;
+            pressed(&p).await;
+            p.start_tier2();
+            until(&p, "held by the slow commit", |t| {
+                matches!(
+                    t,
+                    Tier2::Waiting(Wait::StoreSlow(urdr::pressure::PressureWhy::CommitSlow {
+                        ms: 1500
+                    }))
+                )
+            })
+            .await;
+            assert!(local.texts().is_empty(), "a slow commit did not hold");
+            let stores = p.store_pressures().await;
+            let code = stores
+                .iter()
+                .find(|s| s.store.starts_with("code/"))
+                .unwrap();
+            assert_eq!(code.state, "saturated", "1.5 s a commit is over the stall");
+            assert!(
+                code.why.as_deref().is_some_and(|w| w.contains("1500 ms")),
+                "{:?}",
+                code.why
+            );
+            calm(&p).await;
+            until(&p, "done", |t| *t == Tier2::Idle).await;
+            assert!(!local.texts().is_empty());
+        })
+    })
+    .unwrap()
+}
+
 /// Pattern C. `index now` goes through an `elevated` store, as it goes through the load.
 #[test]
 fn index_now_goes_through_an_elevated_store() {
