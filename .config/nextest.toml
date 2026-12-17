@@ -7,6 +7,9 @@
 slow-timeout = { period = "60s", terminate-after = 5, grace-period = "10s" }
 
 [profile.ci]
+# `sleipnir`'s `fs_matrix` needs the matrix mounts of a machine with the `fs-matrix` feature: only the `fsmatrix` stage
+# (`cargo test`, which fails the test by name when the matrix is missing) runs it, never this stage
+default-filter = "not binary(=fs_matrix)"
 slow-timeout = { period = "60s", terminate-after = 5, grace-period = "10s" }
 
 # nextest's profiles. `ci` writes the JUnit report the runners read: the cargo preset's `results.report`,
