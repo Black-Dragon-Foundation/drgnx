@@ -204,7 +204,7 @@ impl Resolver {
             Source::Command(argv) => shown(argv),
             Source::Keyring(name) => {
                 format!(
-                    "ratatoskr runner keys {}",
+                    "hand the keyring key {} to the hub again (the hub's `runners/keys` call; no `ratatoskr` command does it yet)",
                     shown(std::slice::from_ref(name))
                 )
             }
