@@ -979,6 +979,11 @@ impl Queue {
                 if let Some(r) = st.runners.get_mut(runner) {
                     r.features = features;
                     r.probed = true;
+                    // the key facts are replaced whole; none: no facts, or none read (no lookup is made on a guess)
+                    r.key_facts = facts
+                        .as_ref()
+                        .map(|f| f.key_facts.clone())
+                        .filter(|k| !k.is_empty());
                     // an answer without facts (the contract failed) says nothing of the network: the last facts stay
                     if let Some(f) = &facts {
                         r.net = f.net.clone();

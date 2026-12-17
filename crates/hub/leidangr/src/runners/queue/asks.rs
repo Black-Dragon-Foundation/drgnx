@@ -48,8 +48,16 @@ impl Queue {
 
     /// The distinct key facts (recorded keys) of the user's own runners of architecture ARCH that have read them, in
     /// order. No runner's facts are known: none. A shared runner's facts never count.
-    pub(super) fn key_facts_of(_st: &Core, _arch: &str) -> Vec<BTreeMap<String, String>> {
-        vec![]
+    pub(super) fn key_facts_of(st: &Core, arch: &str) -> Vec<BTreeMap<String, String>> {
+        let mut out: Vec<BTreeMap<String, String>> = Self::mine_names(st)
+            .iter()
+            .filter_map(|n| st.runners.get(n))
+            .filter(|r| r.r.arch == arch)
+            .filter_map(|r| r.key_facts.clone())
+            .collect();
+        out.sort();
+        out.dedup();
+        out
     }
 
     /// [`Self::key_facts_of`] as an ask, for the callers that are not on the owner.
