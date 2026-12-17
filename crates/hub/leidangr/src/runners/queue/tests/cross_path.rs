@@ -115,9 +115,20 @@ impl Run {
                 .is_some_and(|j| j.phase.ended().is_some())
         })
         .await;
-        // the end is in the store, and what the owner told with it may still be in its output: one settle takes it (a look
-        // at the store is a look, not a drain of the output), so both paths show the job layer's end
-        self.outcomes.extend(self.q.settle_owner(false).outcomes);
+        // the end is in the store, but what the owner tells with it goes out after the writer's ack of its batch (a look at
+        // the store is no drain of the output): settle until the job layer's end is in, so both paths show it
+        stund::real::timeout(std::time::Duration::from_secs(30), async {
+            while !self
+                .outcomes
+                .iter()
+                .any(|o| matches!(o, Outcome::Done { id, .. } if id == "x1"))
+            {
+                self.outcomes.extend(self.q.settle_owner(false).outcomes);
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the job layer was not told the end of x1"));
     }
 
     /// The job's end without the site it ran on: its verdict, and that it ran to it.
