@@ -102,7 +102,7 @@ fn the_recording_line_of_a_helper_is_read_at_its_end() {
 
 /// A recording makes the result carry it, and a job whose recorder is not gone keeps its own verdict.
 #[test]
-fn a_kept_recording_is_in_the_result_and_the_verdict_is_the_jobs() {
+fn a_job_whose_recorder_is_not_gone_keeps_the_verdict_of_its_exit() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let log = d.path().join("a3f.1.log");

@@ -224,10 +224,16 @@ mod tests {
 
     #[test]
     fn a_container_path_maps_to_its_host_path_by_the_longest_prefix() {
+        // a mount inside a mount: the inner one decides, whatever the order of the list
         let maps = vec![
             (PathBuf::from("/outputs/target"), PathBuf::from("/h/t")),
+            (PathBuf::from("/outputs"), PathBuf::from("/h/o")),
             (PathBuf::from("/work"), PathBuf::from("/h/w")),
         ];
+        assert_eq!(
+            host_of(&maps, Path::new("/outputs/other/y")),
+            Some("/h/o/other/y".into())
+        );
         assert_eq!(
             host_of(&maps, Path::new("/outputs/target/debug/x.d")),
             Some("/h/t/debug/x.d".into())
