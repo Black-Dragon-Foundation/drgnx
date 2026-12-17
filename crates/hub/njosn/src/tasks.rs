@@ -509,6 +509,49 @@ mod tests {
         .unwrap();
     }
 
+    /// R02: a tid that the table knows with another start time is another task (the tid was reused). A container cannot
+    /// force a pid reuse, so the old identity is made stale by hand: its start time is not the tid's, and it has no pidfd
+    /// (a kernel before 6.9, where the start time is the only check). The old task ends, and the new one is born.
+    #[test]
+    fn a_stale_task_id_with_another_start_is_refused() {
+        saman::entry(|b| {
+            let tid = rustix::thread::gettid().as_raw_nonzero().get() as u32;
+            let t = Tasks::default();
+            let first = t.see(b, tid).expect("seen");
+            let stale = TaskId {
+                start: first.task.start + 1,
+                ..first.task
+            };
+            {
+                let mut g = saman::lock(&t.inner);
+                let e = g.by_tid.get_mut(&tid).expect("the entry");
+                e.id = stale;
+                e.pidfd = None;
+            }
+            let again = t.see(b, tid).expect("seen again");
+            assert_eq!(again.task, first.task, "the identity is read from /proc");
+            assert_ne!(again.task, stale);
+            assert!(
+                again
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, Event::Gone { task } if *task == stale)),
+                "{:?}",
+                again.events
+            );
+            assert!(
+                again
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, Event::Born { task, .. } if *task == first.task)),
+                "{:?}",
+                again.events
+            );
+            assert_eq!(t.len(), 1);
+        })
+        .unwrap();
+    }
+
     /// The comm of a task may hold spaces and parentheses: the start time is still field 22.
     #[test]
     fn a_comm_with_parentheses_does_not_move_the_start_field() {

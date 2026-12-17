@@ -401,12 +401,20 @@ fn r13_an_orphan_gets_the_nearest_known_ancestor() {
             unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) },
             0
         );
+        // the grandchild makes its first call only after its parent has exited: its parent is learned from the parent's
+        // fork, never from `/proc` (where the grandchild already belongs to the reaper)
+        let mut go = [0i32; 2];
+        // SAFETY: a two-int buffer.
+        assert_eq!(unsafe { libc::pipe2(go.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
         let orphan = cstr("/tmp/njosn-orphan");
         let c = raw_fork();
         assert!(c >= 0);
         if c == 0 {
             let g = raw_fork();
             if g == 0 {
+                let mut one = [0u8; 1];
+                // SAFETY: a buffer of the length given; the parent writes one byte when this task's parent is gone.
+                unsafe { libc::read(go[0], one.as_mut_ptr().cast(), 1) };
                 open_c(&orphan);
                 // SAFETY: `_exit` never returns.
                 unsafe { libc::_exit(0) };
@@ -424,6 +432,13 @@ fn r13_an_orphan_gets_the_nearest_known_ancestor() {
             unsafe { libc::read(ends[0], bytes.as_mut_ptr().cast(), 4) },
             4
         );
+        // the child exits (its `exit_group` is a notified call), then the grandchild may make its call
+        let mut status = 0;
+        // SAFETY: our own child.
+        unsafe { libc::waitpid(c, &mut status, 0) };
+        // SAFETY: one byte of a buffer, to the grandchild's pipe.
+        assert_eq!(unsafe { libc::write(go[1], [1u8].as_ptr().cast(), 1) }, 1);
+        close(go[1]);
         // the pipe ends when the grandchild has exited: its write end is the last
         let mut rest = [0u8; 1];
         // SAFETY: as above.
@@ -431,9 +446,7 @@ fn r13_an_orphan_gets_the_nearest_known_ancestor() {
             unsafe { libc::read(ends[0], rest.as_mut_ptr().cast(), 1) },
             0
         );
-        let mut status = 0;
-        // SAFETY: our own child.
-        unsafe { libc::waitpid(c, &mut status, 0) };
+        close(go[0]);
         (c as u32, i32::from_ne_bytes(bytes) as u32)
     });
     let born = seen
@@ -589,6 +602,13 @@ fn r22_a_symlink_loop_gives_unread_path_and_continues() {
     assert_eq!((e1, e2), (libc::ELOOP, libc::ENAMETOOLONG));
     assert!(
         seen.losses(LossReason::UnreadPath) >= 2,
+        "{:?}",
+        seen.events
+    );
+    // the loop itself is the cause of one of them: the loss names its path
+    assert!(
+        seen.events.iter().any(|e| matches!(e, Event::Loss { loss, .. }
+            if loss.reason == LossReason::UnreadPath && loss.path.as_deref() == Some(root.join("loop1").to_str().unwrap()))),
         "{:?}",
         seen.events
     );
