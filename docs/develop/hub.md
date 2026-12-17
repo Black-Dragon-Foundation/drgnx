@@ -6710,6 +6710,28 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
   artifact inputs and the key listing are read from the freeze (`runners::frozen::FrozenFiles`: the commit's files with
   the overlay's laid over them, the overlay's bytes from the blob store), so an edit made after the submit reaches
   neither the graph nor the job a runner syncs (`an_edit_after_submit_never_reaches_the_job`).
+- **The listing** (`FrozenFiles::files`, `forseti::passkey::TreeFile`): each file with its path, its git mode and its blob
+  id. It holds the commit's files, the overlay's laid over them, then the declared extras: the files a runner's slot holds
+  after it syncs the same inputs (`the_listing_equals_the_slot_with_extras_and_overlay` proves it with real git). The mode
+  is in no declared key (`declared_keys_ignore_the_mode`); a recording's manifest (recorded keys) holds it.
+  `FrozenFiles::listing` is the `(path, blob id)` view of the same rows, for artifact globs. A stored listing of the old
+  format (`[path, blob]` rows) decodes with no mode: no manifest is made from it. `JobSpec.derived.listing_digest` is the
+  digest of the listing (`passkey::listing_digest`) that a traced stage's runner compares with its slot's.
+- **Traced stages** (`check::packjob::trace_spec`): a stage with `trace = true` (and no `timing` lane) gets
+  `JobSpec.derived.trace` (the facts it names and its preset's `[trace]` tables, `forseti::recorded::TraceSpec`) and
+  `derived.listing_digest`. The stage's `run` words that name tree files are in every unit key (`unitcache::key_cfg`,
+  `extra_files`). `forseti::recorded::fixed_part` is the hash of what a stage adds to a recorded key besides files.
+- **Recordings** (recorded keys, compare mode; `runners::job::recorded`, `passes::record`). A traced stage's result holds
+  `recorded` (`forseti::recorded::Recorded`). The end of its job writes, in the one transaction that writes its passes:
+  `job_unit_manifest(stage, unit, fixed, job, at, body)` (the entries of a unit that passed with a complete, trusted
+  recording; the newest `jobs.manifests-per-key` of one `(stage, unit, fixed)` stay, the older rows go in the same
+  transaction), `job_unit_compare(job, stage, unit, body)` (the comparison of each passed unit with its declared key;
+  the row of the empty unit is the stage's own: outcome, calls by kind, answer-time histogram) and
+  `job_compile_verdict(hash, digest, verdict, job, at)` (the audit of each compile unit that ran; a unit whose compile did
+  not run takes the stored trusted verdict at its `(hash, digest)`). The declared pass is written in every case. The tables
+  go with their job. `jobs/check-state` gives each stage row `warnings` (`forseti::recorded::warning_line`), and
+  `jobs/compare` the rows of a job. The fixed part leaves out the lock files and the stage's env words: its entry hash
+  holds the env, and a manifest holds each lock file the unit read.
 - **The graph** (`check::graph`, pure): `expand` turns the words (`STAGE`, `STAGE=ROWS`, a pipeline) into stages, each
   after its `needs`, once each; every stage becomes a `Planned` job with its argv (`{rows}` kept as one item only when
   rows are selected, through the stage's dialect), its toolchain's identity, the artifacts it uses (key and build spec)

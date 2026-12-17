@@ -7,6 +7,7 @@ mixed up with `ratatoskr job`, which runs plan jobs (an agent working through a 
 ```
 ratatoskr jobs                      # live jobs and machines, refreshed; --once prints one frame
 ratatoskr jobs why J                # what job J waits for, and what that waits for
+ratatoskr jobs compare J [--unit U] # what J's recorded units read against their declared keys (recorded keys)
 ratatoskr jobs log J [-f]           # J's log (-f: follow it until it ends)
 ratatoskr jobs stop J               # J stopped; one still queued (an artifact's build too) never starts
 ratatoskr jobs --history STAGE      # how long STAGE ran on each machine, its p95 and its highest peak memory
@@ -288,6 +289,26 @@ the stage's units to rerun but the whole-tree record is then missing until a ful
 of such a stage whose whole-tree record is missing, or older than the stage's `max-age`, runs every unit and writes the record, so `--run` makes what green
 asks for and never loops on `MISSING`. A record is of one architecture:
 green asks for this machine's, and a record a runner of another architecture wrote does not count.
+
+## Recorded keys: compare mode
+
+A stage with `trace = true` (job packs, "Recorded keys") has its reads recorded: the runner notes each file that each
+unit of the stage reads, and the hub keeps the manifest of a unit's reads with its pass record. In this phase the declared
+key stays in force: no manifest skips a unit. The hub compares each recorded unit against its declared key, and
+`jobs check` prints, under the stage's line, one warning for each unit whose declared key misses files that the unit
+read:
+
+```
+warning: nextest hrafn: the declared key misses 3 read files (first: crates/hub/hrafn/tests/data/a.json)
+```
+
+Such a warning is a miss that could hide a red: an edit of that file does not change the unit's key. `ratatoskr jobs
+compare J [--unit U]` lists them all: for each unit the files that it read and the key misses, how many declared files it
+never read, what the recorder lost (a read it could not follow, a compile whose reads its listing does not hold, data
+that passed from one unit to another) and the calls it could not answer in time; then the recorder's calls by kind and
+the histogram of its answer times. A unit with a loss, or whose compile units are not all trusted, has a comparison and no
+manifest. A listing of the runner that differs from the hub's makes the stage untraced: it runs, with no recording.
+`jobs.manifests-per-key` (default 4) is how many manifests one unit keeps for one fixed part of its key.
 
 ## Output
 

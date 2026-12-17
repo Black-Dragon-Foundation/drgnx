@@ -1677,8 +1677,12 @@ fn unit_stage(role: forseti::Role) -> forseti::stage::StageId {
 }
 
 /// The files of the unit jobs' tree.
-fn unit_files() -> Vec<(String, String)> {
-    vec![("u1/f".into(), "b1".into()), ("u2/f".into(), "b2".into())]
+fn unit_files() -> Vec<forseti::passkey::TreeFile> {
+    use forseti::passkey::TreeFile;
+    vec![
+        TreeFile::new("u1/f", 0o100644, "b1"),
+        TreeFile::new("u2/f", 0o100644, "b2"),
+    ]
 }
 
 /// A job of stage `nextest` that keeps a pass per unit (`u1` and `u2`, each with one file), in ROLE.
@@ -1696,10 +1700,7 @@ fn unit_job_as(id: &str, role: forseti::Role) -> Submit {
             dialect: Some("args:--package={name}".into()),
             template: vec!["run".into(), ROWS.into()],
             tree_key: "t1".into(),
-            files: Some(Arc::new(vec![
-                ("u1/f".into(), "b1".into()),
-                ("u2/f".into(), "b2".into()),
-            ])),
+            files: Some(Arc::new(unit_files())),
             ..Default::default()
         }),
         ..Default::default()

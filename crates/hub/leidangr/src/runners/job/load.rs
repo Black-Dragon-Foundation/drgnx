@@ -22,7 +22,7 @@ pub(super) struct Loaded {
     pub cmds: HashMap<(String, String), Kept>,
     pub waiting_on: BTreeMap<String, BTreeSet<String>>,
     pub health: BTreeMap<String, Health>,
-    pub units: HashMap<String, Arc<Vec<(String, String)>>>,
+    pub units: HashMap<String, Arc<Vec<forseti::passkey::TreeFile>>>,
     pub plans: HashMap<String, Listed>,
     pub frozen: HashMap<String, Arc<Frozen>>,
     pub checks: BTreeSet<String>,
@@ -113,7 +113,10 @@ pub(super) fn load(c: &urdr::Connection) -> villa::Result<Loaded> {
     let mut units = HashMap::new();
     for (job, body) in pairs(c, "select job, body from job_units")? {
         if live(&job) {
-            units.insert(job, Arc::new(decode::<Vec<(String, String)>>(&body)?));
+            units.insert(
+                job,
+                Arc::new(decode::<Vec<forseti::passkey::TreeFile>>(&body)?),
+            );
         }
     }
     let mut plans = HashMap::new();

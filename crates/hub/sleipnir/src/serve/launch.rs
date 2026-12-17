@@ -78,6 +78,7 @@ impl Ctx {
                     slot_held = c.held;
                     git_ro = c.git_ro;
                     tree = c.tree;
+                    meta.no_trace = c.no_trace;
                     c.src
                 })
                 .map_err(villa::Error::unavailable),

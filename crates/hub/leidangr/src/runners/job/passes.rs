@@ -48,6 +48,8 @@ pub struct Evidence {
     pub cache: Option<super::phase::CacheStats>,
     /// For an attempt its runner's ladder evicted: the rule's facts ([`Event::Evicted`]).
     pub evict: Option<super::transition::EvictRun>,
+    /// What the job's recording gives besides the passes (recorded keys): manifests, comparisons, compile verdicts.
+    pub recorded: super::recorded::RecordedEvidence,
 }
 
 /// The passes of EV's units that passed, written for job JOB of stage STAGE, ended at AT (in the transaction that ends it).
@@ -63,6 +65,79 @@ pub(super) fn record(
             "insert or replace into job_unit_pass(stage, unit, key, job, at, tests) \
              values (?1, ?2, ?3, ?4, ?5, ?6)",
             (stage, &u.unit, &u.key, job, at as i64, u.tests),
+        )
+        .map_err(db)?;
+    }
+    record_recorded(tx, stage, job, at, &ev.recorded)
+}
+
+/// The recording's rows of job JOB, written in the same transaction as its passes. A manifest that waits on a compile
+/// unit that did not run in this job (`needs`) is written only when the store holds a trusted verdict at that unit's
+/// `(hash, digest)`; else its unit's comparison names the unaudited compile. The manifests of one `(stage, unit, fixed)`
+/// keep the newest `keep`: the older rows go here, in the same transaction.
+fn record_recorded(
+    tx: &urdr::Connection,
+    stage: &str,
+    job: &str,
+    at: u64,
+    r: &super::recorded::RecordedEvidence,
+) -> villa::Result<()> {
+    for (hash, digest, verdict) in &r.verdicts {
+        tx.execute(
+            "insert or replace into job_compile_verdict(hash, digest, verdict, job, at) values (?1, ?2, ?3, ?4, ?5)",
+            (hash, digest, encode(verdict)?, job, at as i64),
+        )
+        .map_err(db)?;
+    }
+    let mut compares: Vec<(String, forseti::recorded::Comparison)> = r.compares.clone();
+    for m in &r.manifests {
+        let mut trusted = true;
+        for (hash, digest) in &m.needs {
+            let stored: Option<String> = tx
+                .query_row(
+                    "select verdict from job_compile_verdict where hash = ?1 and digest = ?2 and job <> ?3 \
+                     order by at desc limit 1",
+                    (hash, digest, job),
+                    |row| row.get(0),
+                )
+                .ok();
+            trusted &= stored
+                .and_then(|v| decode::<forseti::recorded::Verdict>(&v).ok())
+                .is_some_and(|v| v == forseti::recorded::Verdict::Trusted);
+        }
+        if !trusted {
+            if let Some((_, c)) = compares.iter_mut().find(|(u, _)| *u == m.unit) {
+                c.losses.push(forseti::recorded::Loss {
+                    reason: forseti::recorded::LossReason::UnauditedCompile,
+                    path: None,
+                });
+            }
+            continue;
+        }
+        tx.execute(
+            "insert or replace into job_unit_manifest(stage, unit, fixed, job, at, body) values (?1, ?2, ?3, ?4, ?5, ?6)",
+            (stage, &m.unit, &m.fixed, job, at as i64, encode(&m.entries)?),
+        )
+        .map_err(db)?;
+        tx.execute(
+            "delete from job_unit_manifest where stage = ?1 and unit = ?2 and fixed = ?3 and (at, job) not in \
+             (select at, job from job_unit_manifest where stage = ?1 and unit = ?2 and fixed = ?3 \
+              order by at desc, job desc limit ?4)",
+            (stage, &m.unit, &m.fixed, r.keep.max(1) as i64),
+        )
+        .map_err(db)?;
+    }
+    if let Some(stats) = &r.stage {
+        tx.execute(
+            "insert or replace into job_unit_compare(job, stage, unit, body) values (?1, ?2, ?3, ?4)",
+            (job, stage, super::recorded::STAGE_ROW, encode(stats)?),
+        )
+        .map_err(db)?;
+    }
+    for (unit, c) in &compares {
+        tx.execute(
+            "insert or replace into job_unit_compare(job, stage, unit, body) values (?1, ?2, ?3, ?4)",
+            (job, stage, unit, encode(c)?),
         )
         .map_err(db)?;
     }
@@ -152,7 +227,7 @@ impl Store {
         &mut self,
         id: &StageId,
         tree: &str,
-        files: &[(String, String)],
+        files: &[forseti::passkey::TreeFile],
         now: u64,
         max_age: Option<u64>,
     ) -> super::store::Later<Option<Vec<String>>> {
@@ -165,7 +240,7 @@ impl Store {
         &mut self,
         id: &StageId,
         tree: &str,
-        files: &[(String, String)],
+        files: &[forseti::passkey::TreeFile],
     ) -> super::store::Later<Option<(String, u64)>> {
         let (id, tree, files) = (id.clone(), tree.to_string(), files.to_vec());
         self.later(move |c| reuse_in(c, &id, &tree, &files))
@@ -210,7 +285,7 @@ impl Store {
         &self,
         id: &StageId,
         tree: &str,
-        files: &[(String, String)],
+        files: &[forseti::passkey::TreeFile],
         now: u64,
         max_age: Option<u64>,
     ) -> Option<Vec<String>> {
@@ -223,7 +298,7 @@ impl Store {
         &self,
         id: &StageId,
         tree: &str,
-        files: &[(String, String)],
+        files: &[forseti::passkey::TreeFile],
     ) -> Option<(String, u64)> {
         let (id, tree, files) = (id.clone(), tree.to_string(), files.to_vec());
         self.read_sync(move |c| reuse_in(c, &id, &tree, &files))
@@ -264,7 +339,7 @@ fn keys_at(
     c: &urdr::Connection,
     id: &StageId,
     tree: &str,
-    files: &[(String, String)],
+    files: &[forseti::passkey::TreeFile],
     gate: bool,
 ) -> Option<std::collections::BTreeMap<String, String>> {
     let units = if id.needs_listing() {
@@ -284,7 +359,7 @@ pub(super) fn green_in(
     c: &urdr::Connection,
     id: &StageId,
     tree: &str,
-    files: &[(String, String)],
+    files: &[forseti::passkey::TreeFile],
     now: u64,
     max_age: Option<u64>,
 ) -> Option<Vec<String>> {
@@ -306,7 +381,7 @@ pub(super) fn reuse_in(
     c: &urdr::Connection,
     id: &StageId,
     tree: &str,
-    files: &[(String, String)],
+    files: &[forseti::passkey::TreeFile],
 ) -> Option<(String, u64)> {
     let keys = keys_at(c, id, tree, files, false)?;
     let stage = id.digest();
@@ -328,6 +403,8 @@ mod tests {
     use forseti::Role;
     use forseti::stage::KeyCfg;
     use proptest::prelude::*;
+
+    mod rk;
 
     fn unit(name: &str, dir: &str) -> UnitDef {
         UnitDef {
@@ -354,10 +431,11 @@ mod tests {
         }
     }
 
-    fn files(a: &str, b: &str) -> Vec<(String, String)> {
+    fn files(a: &str, b: &str) -> Vec<forseti::passkey::TreeFile> {
+        use forseti::passkey::TreeFile;
         vec![
-            ("crates/a/lib.rs".into(), a.into()),
-            ("crates/b/lib.rs".into(), b.into()),
+            TreeFile::new("crates/a/lib.rs", 0o100644, a),
+            TreeFile::new("crates/b/lib.rs", 0o100644, b),
         ]
     }
 
@@ -372,7 +450,7 @@ mod tests {
         j: &str,
         id: &StageId,
         tree: &str,
-        f: &[(String, String)],
+        f: &[forseti::passkey::TreeFile],
         (verdict, a, b): (Verdict, bool, bool),
         now: u64,
     ) {

@@ -528,6 +528,7 @@ fn state(stages: &[(&str, &str, Option<&str>)]) -> CheckState {
                 log: None,
                 outputs: None,
                 needs_user: vec![],
+                warnings: vec![],
             })
             .collect(),
         ended: None,
@@ -1233,6 +1234,14 @@ fn every_other_subcommand_maps_to_its_method() {
         assert_eq!(m(&[]), Some(("jobs/status", all.clone())));
         assert_eq!(m(&["--once"]), Some(("jobs/status", all)));
         assert_eq!(m(&["why", "j1"]), Some(("jobs/why", json!({"id": "j1"}))));
+        assert_eq!(
+            m(&["compare", "j1", "--unit", "hrafn"]),
+            Some(("jobs/compare", json!({"id": "j1", "unit": "hrafn"})))
+        );
+        assert_eq!(
+            m(&["compare", "j1"]),
+            Some(("jobs/compare", json!({"id": "j1"})))
+        );
         assert_eq!(m(&["stop", "j1"]), Some(("exec/stop", json!({"id": "j1"}))));
         assert_eq!(
             m(&["log", "j1"]),

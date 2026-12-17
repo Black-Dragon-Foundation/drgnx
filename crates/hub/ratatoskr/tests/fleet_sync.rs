@@ -928,7 +928,7 @@ mod pool_rows {
         use ratatoskr::runners::unitcache::UnitCache;
         let script =
             format!("[ \"$(cat $OUT/log 2>/dev/null | wc -l)\" = {n} ] && echo ran >> $OUT/log");
-        let files = FrozenFiles::new(b, &frozen).unwrap().listing().to_vec();
+        let files = FrozenFiles::new(b, &frozen).unwrap().files().to_vec();
         let mut s = pooled(id, &script, frozen.clone(), img, "/src/a", Reuse::Always);
         s.place.pack = Some(PackJob {
             stage: "units".into(),
@@ -995,7 +995,7 @@ mod pool_rows {
         use ratatoskr::runners::check::PackJob;
         use ratatoskr::runners::frozen::FrozenFiles;
         use ratatoskr::runners::unitcache::UnitCache;
-        let files = FrozenFiles::new(b, &frozen).unwrap().listing().to_vec();
+        let files = FrozenFiles::new(b, &frozen).unwrap().files().to_vec();
         let mut s = pooled(id, script, frozen.clone(), img, "/src/a", Reuse::Always);
         let template: Vec<String> = ["sh", "-c", script, "sh", "{rows}"]
             .map(String::from)

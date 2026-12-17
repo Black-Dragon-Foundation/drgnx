@@ -347,6 +347,8 @@ wait-limit = 3600
 quiet-minutes = 10
 # how many ended checks `jobs checks` and the jobs panel list besides the open ones (1 to 200)
 checks-shown = 20
+# how many manifests of one recorded unit (recorded keys, compare mode) the job store keeps for one fixed part of its key
+manifests-per-key = 4
 # days an ended job is kept, with its history
 ended-days = 7
 # how the runners size a job (job-sizing design §5.9); empty: every default of `forseti::SizingSettings`

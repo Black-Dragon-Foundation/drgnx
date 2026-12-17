@@ -533,6 +533,15 @@ fn remove_dot_git(b: &saman::Blocking, dir: &Path) -> io::Result<()> {
 /// Every file of slot P with its blob id, as the slot's index holds it after `update` (what the output pool compares
 /// with a folder's manifest). Paths that are not UTF-8 are left out.
 pub fn tree_blobs(b2: &saman::Blocking, p: &SlotPaths) -> Result<Vec<(String, String)>> {
+    Ok(tree_files(b2, p)?
+        .into_iter()
+        .map(|t| (t.path, t.blob))
+        .collect())
+}
+
+/// [`tree_blobs`] with each file's git mode: the slot's listing that a runner compares with the hub's (a gitlink is no
+/// file and is left out).
+pub fn tree_files(b2: &saman::Blocking, p: &SlotPaths) -> Result<Vec<forseti::passkey::TreeFile>> {
     let git = Git {
         git_dir: p.git_dir.clone(),
         work_tree: Some(p.slot.clone()),
@@ -549,9 +558,11 @@ pub fn tree_blobs(b2: &saman::Blocking, p: &SlotPaths) -> Result<Vec<(String, St
         .filter_map(|rec| {
             let tab = rec.iter().position(|&b| b == b'\t')?;
             let head = std::str::from_utf8(&rec[..tab]).ok()?;
-            let blob = head.split(' ').nth(1)?;
+            let mut w = head.split(' ');
+            let mode = u32::from_str_radix(w.next()?, 8).ok()?;
+            let blob = w.next()?;
             let path = std::str::from_utf8(&rec[tab + 1..]).ok()?;
-            Some((path.to_string(), blob.to_string()))
+            (mode != 0o160000).then(|| forseti::passkey::TreeFile::new(path, mode, blob))
         })
         .collect())
 }

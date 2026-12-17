@@ -217,6 +217,11 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         "when the machine's queue calls a running job quiet",
     ),
     (
+        "jobs.manifests-per-key",
+        D,
+        "how many manifests of recorded reads the machine's job store keeps",
+    ),
+    (
         "jobs.checks-shown",
         D,
         "how many ended checks the checks list shows",

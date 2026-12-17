@@ -270,6 +270,10 @@ impl Ctx {
         .map_err(sync_err)?
         .ok_or("the checkout: every slot of its family is in use by jobs at other inputs")?;
         let (p, held, id) = (lease.paths, lease.held, key.instance_id(lease.n));
+        // a traced job is recorded only when the slot holds the files the hub keyed; a mismatch never stops the job
+        let no_trace =
+            crate::sync::listing::check(b, &p, meta.spec.derived.listing_digest.as_deref())
+                .unwrap_or(Some(forseti::recorded::NoTraceReason::ListingMismatch));
         // the files the job reads, for the output pool's manifests
         let tree = if outputs::pooled(&meta.spec.derived, meta.spec.trust) {
             slot::tree_blobs(b, &p).map_err(sync_err)?
@@ -298,6 +302,7 @@ impl Ctx {
                 held: None,
                 git_ro,
                 tree,
+                no_trace,
             });
         }
         // a pooled output whose tool trusts mtimes sets the source's mtimes against its own folder: the slot is shared by
@@ -311,6 +316,7 @@ impl Ctx {
                 held: None,
                 git_ro,
                 tree,
+                no_trace,
             });
         }
         slot::write_job_hold(b, dir, &p, &meta.input_key)
@@ -321,6 +327,7 @@ impl Ctx {
             held: Some(held),
             git_ro,
             tree,
+            no_trace,
         })
     }
 

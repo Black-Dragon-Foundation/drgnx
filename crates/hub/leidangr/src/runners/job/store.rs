@@ -185,7 +185,7 @@ fn shown(epoch: u64, rev: u64) -> u64 {
 }
 
 /// The tables that hold rows of one job (by `job`), which go with it.
-const JOB_TABLES: [&str; 7] = [
+const JOB_TABLES: [&str; 10] = [
     "job_event",
     "job_input",
     "job_units",
@@ -193,6 +193,9 @@ const JOB_TABLES: [&str; 7] = [
     "job_listing",
     "job_tests",
     "job_unit_pass",
+    "job_unit_manifest",
+    "job_unit_compare",
+    "job_compile_verdict",
 ];
 
 /// When the clock next changes something in a job in phase P: a ready job's deadline passes (the clock acts when `now >
@@ -301,7 +304,7 @@ pub struct Store {
     waiting_on: BTreeMap<String, BTreeSet<String>>,
     health: BTreeMap<String, Health>,
     /// The frozen file listings, plans and inputs of the live jobs.
-    pub(super) units: HashMap<String, Arc<Vec<(String, String)>>>,
+    pub(super) units: HashMap<String, Arc<Vec<forseti::passkey::TreeFile>>>,
     pub(super) plans: HashMap<String, Listed>,
     pub(super) frozen: HashMap<String, Arc<Frozen>>,
     /// The checks the file holds, and the ends not told yet.
@@ -905,7 +908,7 @@ impl Store {
 
     /// Job ID's frozen file listing (`(path, git blob id)`), when it is a unit-keyed stage's: what its units' keys are
     /// computed from ([`super::super::unitcache::UnitCache::files`]).
-    pub fn unit_files(&self, id: &str) -> Option<Arc<Vec<(String, String)>>> {
+    pub fn unit_files(&self, id: &str) -> Option<Arc<Vec<forseti::passkey::TreeFile>>> {
         self.units.get(id).cloned()
     }
 

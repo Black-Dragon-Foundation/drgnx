@@ -83,6 +83,9 @@ pub(crate) struct Core {
     /// The reader of `jobs.quiet-minutes` ([`Queue::read_quiet_minutes`]), asked at every read of a quiet mark; none:
     /// the default.
     pub(super) quiet_minutes: Option<QuietRead>,
+    /// The reader of `jobs.manifests-per-key` ([`Queue::read_manifests_per_key`]), asked at the end of a recorded job;
+    /// none: the default.
+    pub(super) manifests_per_key: Option<super::asks::ManifestsRead>,
     /// The live facts of the running jobs (their tests, when they last showed life): this state is their one writer.
     pub(super) live: super::live::Live,
     /// What each job here used at this tick's reading of its slice (MiB): an observation keyed by the store's jobs
@@ -176,6 +179,15 @@ pub(crate) struct Core {
 }
 
 impl Core {
+    /// How many manifests one `(stage, unit, fixed part)` keeps: `jobs.manifests-per-key` as the settings say now, at
+    /// least 1 (never kept: a change applies to the next recorded end).
+    pub(super) fn manifests_per_key(&self) -> usize {
+        self.manifests_per_key
+            .as_ref()
+            .map_or(jb::recorded::MANIFESTS_PER_KEY, |r| r() as usize)
+            .max(1)
+    }
+
     /// Whether the machine's use is read on the sampler's beat: a job runs here, or a job waits for this machine's own
     /// admission ([`Core::local_wait`]).
     pub(super) fn wants_sampling(&self) -> bool {
@@ -247,6 +259,7 @@ impl Core {
             writer_stalled: false,
             wait_limit: None,
             quiet_minutes: None,
+            manifests_per_key: None,
             live: Default::default(),
             measured: Default::default(),
             last_local_start: Default::default(),

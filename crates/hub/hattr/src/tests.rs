@@ -46,6 +46,20 @@ fn quiet_minutes_is_a_setting() {
     );
 }
 
+// [D] pure: `jobs.manifests-per-key` takes at least one manifest, and ships as 4
+#[test]
+fn manifests_per_key_is_a_setting() {
+    let mut v = defaults().values.clone();
+    assert_eq!(v.jobs_manifests_per_key, 4);
+    assert!(overrides::from_json("jobs.manifests-per-key", &json!(0), &mut v).is_err());
+    overrides::from_json("jobs.manifests-per-key", &json!(6), &mut v).unwrap();
+    assert_eq!(v.jobs_manifests_per_key, 6);
+    assert_eq!(
+        overrides::to_json("jobs.manifests-per-key", &v),
+        Some(json!(6))
+    );
+}
+
 // [D] pure (D8): `jobs.checks-shown` takes a whole number of checks from 1 to 200, and ships as 20
 #[test]
 fn checks_shown_is_a_setting() {
@@ -285,7 +299,7 @@ layers = ["vscode"]
         assert_eq!(or.zdr, Some(true));
         assert_eq!(v.ai_roles[0].chain.len(), 2);
         // what is not a runtime setting has no place to go: RUNTIME is the whole list
-        assert_eq!(RUNTIME_NAMES.len(), 107);
+        assert_eq!(RUNTIME_NAMES.len(), 108);
         assert!(RUNTIME_NAMES.iter().all(|n| {
             [
                 "agents.",

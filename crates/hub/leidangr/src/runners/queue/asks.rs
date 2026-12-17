@@ -30,7 +30,15 @@ pub(super) async fn reclaim_answer(
     }
 }
 
+/// The reader of `jobs.manifests-per-key` ([`Queue::read_manifests_per_key`]).
+pub type ManifestsRead = std::sync::Arc<dyn Fn() -> u64 + Send + Sync>;
+
 impl Queue {
+    /// `jobs.manifests-per-key` from now on, as READ says at each end of a recorded job (never kept).
+    pub fn read_manifests_per_key(&self, read: ManifestsRead) {
+        self.setup_tell(move |_, _, st| st.manifests_per_key = Some(read));
+    }
+
     // checks and views
 
     /// `jobs/check-state`: where CHECK stands.
@@ -97,6 +105,19 @@ impl Queue {
             .await
             .map_err(|_| villa::Error::cancelled("the job store's writer ended"))?
             .map_err(|e| villa::Error::invalid(e.to_string()))
+    }
+
+    /// `jobs/compare`: the comparison rows job ID's recording left, as `(unit, body)`; the stage's own row has the empty
+    /// unit ([`jb::recorded::STAGE_ROW`]). None: the store has no such job.
+    pub async fn compare_rows(&self, id: &str) -> villa::Result<Option<Vec<(String, String)>>> {
+        let job = id.to_string();
+        let later = self
+            .ask_owner(move |_, _, st| {
+                st.store
+                    .read_later(move |c| jb::recorded::compare_rows_in(c, &job))
+            })
+            .await?;
+        jb::answered(later).await
     }
 
     /// `jobs/why`: what job ID waits for, and what that waits for, to the end of the chain.
@@ -403,7 +424,7 @@ impl Queue {
         &self,
         id: &forseti::stage::StageId,
         tree_key: &str,
-        files: &[(String, String)],
+        files: &[forseti::passkey::TreeFile],
         now: u64,
         max_age: Option<u64>,
     ) -> villa::Result<Option<Vec<String>>> {
@@ -419,7 +440,7 @@ impl Queue {
         &self,
         id: &forseti::stage::StageId,
         tree_key: &str,
-        files: &[(String, String)],
+        files: &[forseti::passkey::TreeFile],
         fresh: bool,
         timing: bool,
     ) -> villa::Result<Option<(String, u64)>> {

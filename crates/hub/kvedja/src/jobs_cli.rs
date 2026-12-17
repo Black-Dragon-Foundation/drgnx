@@ -2,6 +2,7 @@
 //! client of the running hub, `ensure`d first: every subcommand is one or a few hub calls, so the rules are the hub's.
 //!
 //! - `jobs [--once]`: the live jobs and each machine (free memory, pressure, reservations, the island's holder, the disk).
+//! - `jobs compare J [--unit U]`: what a recorded job's units read against their declared keys (recorded keys).
 //! - `jobs why J`, `jobs log J [-f]`, `jobs stop J`, `jobs history JOB` (also `jobs --history JOB`).
 //! - `jobs peaks [JOB] [--top N] [--over 3G]`: the biggest processes by memory peak, by command and unit.
 //! - `jobs check WORKTREE [tag=NAME] STAGE… [--wait|--detach] [--out DIR] [--fresh] [--role gate]`: a check; with
@@ -62,6 +63,11 @@ pub enum Sub {
     },
     Why {
         id: String,
+    },
+    /// `compare JOB [--unit U]`: what a recorded job's units read against their declared keys.
+    Compare {
+        id: String,
+        unit: Option<String>,
     },
     /// `checks [--limit N]`: the open checks and the last ended ones, each with how its stages stand.
     Checks {
@@ -297,6 +303,13 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
             } else {
                 allowed(&["once"])?;
                 Sub::Status { once: has("once") }
+            }
+        }
+        Some("compare") => {
+            allowed(&["unit"])?;
+            Sub::Compare {
+                id: one("a job id", &rest)?,
+                unit: val("unit"),
             }
         }
         Some("why") => {
@@ -677,6 +690,13 @@ impl JobsCommand {
                 json!({"limit": runstav::methods::runners::JOBS_STATUS_MAX_LIMIT}),
             ),
             Sub::Why { id } => ("jobs/why", json!({"id": id})),
+            Sub::Compare { id, unit } => (
+                "jobs/compare",
+                match unit {
+                    Some(u) => json!({"id": id, "unit": u}),
+                    None => json!({"id": id}),
+                },
+            ),
             Sub::Checks { limit } => (
                 "jobs/checks",
                 limit.map_or_else(|| json!({}), |l| json!({"limit": l})),
@@ -1138,6 +1158,39 @@ pub fn render_checks(c: &runstav::methods::runners::Checks) -> String {
 }
 
 /// `jobs why J`'s lines.
+/// `jobs compare`'s text: for each unit the warning line, the declared files never read, the losses and the aborted
+/// calls; then the recorder's calls by kind and the histogram of its answer times.
+pub fn render_compare(c: &runstav::methods::runners::Compare) -> String {
+    let mut out = String::new();
+    match &c.outcome {
+        Some(o) => out.push_str(&format!("recording: {o}\n")),
+        None => out.push_str("no recording\n"),
+    }
+    for u in &c.units {
+        match &u.warning {
+            Some(w) => out.push_str(&format!("{w}\n")),
+            None => out.push_str(&format!("{}: the declared key covers every read\n", u.unit)),
+        }
+        for p in &u.outside {
+            out.push_str(&format!("  read, not declared: {p}\n"));
+        }
+        out.push_str(&format!("  declared, never read: {}\n", u.unread));
+        for l in &u.losses {
+            out.push_str(&format!("  lost: {l}\n"));
+        }
+        if u.aborted > 0 {
+            out.push_str(&format!("  aborted calls: {}\n", u.aborted));
+        }
+    }
+    for (kind, n) in &c.counts {
+        out.push_str(&format!("calls {kind}: {n}\n"));
+    }
+    for (bound, n) in &c.answer_ns {
+        out.push_str(&format!("answers up to {bound} ns: {n}\n"));
+    }
+    out
+}
+
 pub fn render_why(w: &Why) -> String {
     let mut out = String::new();
     // a job that ended says how: its reason, then the last lines of its log
@@ -1649,6 +1702,13 @@ fn follow_check(
                 say(&line);
                 said.push(line);
             }
+            // where the declared key of its pass records misses what its recorded units read (compare mode)
+            for w in &st.warnings {
+                if !said.contains(w) {
+                    say(w);
+                    said.push(w.clone());
+                }
+            }
         }
         write_ended_logs(b, &s, out, &mut logs_written)?;
         if s.done {
@@ -1895,6 +1955,13 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
         Sub::Checks { .. } => match decode::<runstav::methods::runners::Checks>(answer) {
             Ok(c) => {
                 annall::out_text(&render_checks(&c));
+                0
+            }
+            Err(e) => fail("the hub", e),
+        },
+        Sub::Compare { .. } => match decode::<runstav::methods::runners::Compare>(answer) {
+            Ok(c) => {
+                annall::out_text(&render_compare(&c));
                 0
             }
             Err(e) => fail("the hub", e),

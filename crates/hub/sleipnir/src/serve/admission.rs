@@ -254,6 +254,7 @@ impl Ctx {
             input_key: o.input_key,
             slot: None,
             pool_base_mib: takes_part.then_some(admitted.grant.mem_cap_mib),
+            no_trace: None,
         };
         // R1: the register entry first, then the folder; an entry that cannot be written refuses the offer
         if let Err(e) = self.register_job(b, &dir, &meta.spec) {
@@ -631,6 +632,7 @@ mod tests {
                 input_key: key.into(),
                 slot: started.then_some(slot),
                 pool_base_mib: None,
+                no_trace: None,
             },
         )
     }

@@ -147,6 +147,7 @@ fn meta_of(started: Option<u64>) -> attempts::Meta {
         input_key: String::new(),
         slot: None,
         pool_base_mib: None,
+        no_trace: None,
     }
 }
 

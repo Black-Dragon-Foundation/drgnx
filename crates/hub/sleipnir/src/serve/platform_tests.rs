@@ -399,6 +399,7 @@ fn the_live_ids_name_the_caches_a_running_attempt_mounts() {
             input_key: String::new(),
             slot: None,
             pool_base_mib: None,
+            no_trace: None,
         };
         let dir = attempts::dir(&d.path().join("root"), "j1", 1);
         s.live.insert(("j1".into(), 1), Live::new(dir, meta));
@@ -454,6 +455,7 @@ fn a_running_probes_reservation_follows_the_peak_its_job_exec_told() {
             input_key: String::new(),
             slot: None,
             pool_base_mib: None,
+            no_trace: None,
         };
         let dir = attempts::dir(&root, "j1", 1);
         eitri::fs::create_dir_all(b, &dir).unwrap();
@@ -2005,6 +2007,7 @@ fn a_pass_keeps_an_uncollected_job_folder_and_drops_a_collected_one() {
                 input_key: String::new(),
                 slot: None,
                 pool_base_mib: None,
+                no_trace: None,
             };
             // the record says whether the hub took the result: closed, or kept for it
             meta.record.phase = if collected {

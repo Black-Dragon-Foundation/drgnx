@@ -410,6 +410,13 @@ pub struct Derived {
     /// A fetch artifact's tree: the files it keeps (see [`FetchKeep`]); none for every other job.
     #[serde(default)]
     pub fetch: Option<FetchKeep>,
+    /// The stage is traced (recorded keys): the facts it names and the tables of its preset. None: not traced.
+    #[serde(default)]
+    pub trace: Option<crate::recorded::TraceSpec>,
+    /// The digest of the hub's frozen listing ([`crate::passkey::listing_digest`]) for a traced stage: the runner
+    /// recomputes it from its slot and records only when the two are equal.
+    #[serde(default)]
+    pub listing_digest: Option<String>,
 }
 
 /// What a fetch artifact's tree holds: only these files of the tree under test, nothing else. Globs, as the pack's

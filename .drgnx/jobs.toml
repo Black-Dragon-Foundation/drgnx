@@ -298,13 +298,8 @@ uses = [
   { artifact = "test-models", use = "ro" },
   { artifact = "ghostty-vt-tarballs", use = "ro" },
 ]
-# a job's own variable never starts with DRGNX_ (the runner refuses it): the test variables are exported by the script
-run = [
-  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; shift; exec "$@"',
-  "{art:hub-grammars}", "{art:test-models}",
-  "cargo", "nextest", "run", "--profile", "ci", "--locked", "--no-fail-fast", "--retries", "0", "--workspace", "--test-threads", "16", "--build-jobs", "{jobs}",
-  "--features", "ratatoskr/test-hooks,ferja/test-hooks", "{rows}",
-]
+# the program is a script (test/jobs/nextest.sh): the build step makes an archive, the run step runs it; `{rows}` reaches the run step only
+run = ["bash", "test/jobs/nextest.sh", "{art:hub-grammars}", "{art:test-models}", "--", "{rows}"]
 parser = "junit"
 progress = "nextest"
 # a row a report listed keeps its binary; a test no report has seen (`nextest=PATH`) has no class, so its selector is the

@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use forseti::dialect;
-use forseti::passkey::{self, Extras, Plan, PlanIn, UnitDef};
+use forseti::passkey::{self, Extras, Plan, PlanIn, TreeFile, UnitDef};
 use forseti::stage::{KeyCfg, StageId};
 use forseti::{Canon, Row, RowVerdict};
 use serde::{Deserialize, Serialize};
@@ -42,9 +42,9 @@ pub struct UnitCache {
     pub whole_if_missing: bool,
     /// The tree the keys are of (the frozen tree's key): what the unit list is stored under.
     pub tree_key: String,
-    /// `(path, git blob id)` of the frozen tree's files, for the keys; not in the job's row (the store's `job_units`).
+    /// The files (path, mode, git blob id) of the frozen tree's files, for the keys; not in the job's row (the store's `job_units`).
     #[serde(skip)]
-    pub files: Option<Arc<Vec<(String, String)>>>,
+    pub files: Option<Arc<Vec<TreeFile>>>,
 }
 
 /// What a listed stage ran, kept until its job ends.
@@ -118,7 +118,7 @@ impl UnitCache {
         template: &[String],
         filtered: bool,
         tree_key: &str,
-        files: Arc<Vec<(String, String)>>,
+        files: Arc<Vec<TreeFile>>,
     ) -> Option<UnitCache> {
         // a stage with no `units` listing has the one unit, the project: nothing to list
         let units = canon.get("units");
@@ -209,13 +209,31 @@ pub fn key_cfg(canon: &Canon, inputs: &[String], key_ignore: &[String], lists: b
             deps: pairs(canon.get("key-extra-deps")),
             whole_tree: canon.get("key-whole-tree").map(strs).unwrap_or_default(),
             global_dirs: canon.get("key-global-dirs").map(strs).unwrap_or_default(),
-            files: canon.get("key-extra-files").map(strs).unwrap_or_default(),
+            files: extra_files(canon),
             key_paths: match canon.get("key-paths") {
                 Some(Canon::Plist(kv)) => kv.iter().map(|(u, v)| (u.clone(), strs(v))).collect(),
                 _ => vec![],
             },
         },
     }
+}
+
+/// The files that are in every unit's key whatever the stage's `inputs` say: its `key-extra-files`, and each argv word of
+/// its `run` (a word that names a tree file is a script or a config the stage runs, so an edit of it moves every unit; a
+/// word that names no tree file matches nothing). The rule is generic: no word is known to be a script.
+fn extra_files(canon: &Canon) -> Vec<String> {
+    fn words(c: &Canon, out: &mut Vec<String>) {
+        match c {
+            Canon::Str(s) => out.push(s.clone()),
+            Canon::List(l) => l.iter().for_each(|x| words(x, out)),
+            _ => {}
+        }
+    }
+    let mut files = canon.get("key-extra-files").map(strs).unwrap_or_default();
+    if let Some(run) = canon.get("run") {
+        words(run, &mut files);
+    }
+    files
 }
 
 /// The hash of a stage's resolved CANON (its tools, `env`, command and dialect are in it).
@@ -422,6 +440,8 @@ pub fn rows_of(result: &serde_json::Value) -> Vec<Row> {
 mod tests {
     use super::*;
 
+    mod rk;
+
     const METADATA: &str = "hub-core crates/hub/core\n\
         hub-wire crates/hub/wire hub-core\n\
         ui-kit crates/ui/kit\n\
@@ -446,7 +466,7 @@ mod tests {
         id
     }
 
-    fn cache(files: Vec<(String, String)>, filtered: bool) -> UnitCache {
+    fn cache(files: Vec<TreeFile>, filtered: bool) -> UnitCache {
         UnitCache {
             list: vec!["units".into()],
             reader: "lines".into(),
@@ -459,11 +479,17 @@ mod tests {
         }
     }
 
-    fn tree() -> Vec<(String, String)> {
+    fn tree() -> Vec<TreeFile> {
         let units = read_units("lines", METADATA).unwrap();
         units
             .iter()
-            .map(|u| (format!("{}/src/lib.rs", u.dir), format!("b-{}", u.name)))
+            .map(|u| {
+                TreeFile::new(
+                    format!("{}/src/lib.rs", u.dir),
+                    0o100644,
+                    format!("b-{}", u.name),
+                )
+            })
             .collect()
     }
 
@@ -530,7 +556,7 @@ mod tests {
     }
 
     /// A cache for a stage with `key-paths` ([`claiming`]).
-    fn claimed(files: Vec<(String, String)>) -> UnitCache {
+    fn claimed(files: Vec<TreeFile>) -> UnitCache {
         cache(files, false)
     }
 
@@ -554,7 +580,7 @@ mod tests {
         );
         // an edit in a file a unit claims moves the whole key, though it moves only that unit's key
         let mut edited = tree();
-        edited.push(("docs/hub-core/a.md".into(), "b1".into()));
+        edited.push(TreeFile::new("docs/hub-core/a.md", 0o100644, "b1"));
         let after = claimed(edited);
         assert_ne!(after.whole_key(&id), uc.whole_key(&id));
         let plain = cache(tree(), false);

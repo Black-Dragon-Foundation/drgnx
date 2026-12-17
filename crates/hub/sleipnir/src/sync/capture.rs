@@ -319,6 +319,8 @@ mod tests {
     use super::super::testutil::{self, DirBlobs, user_git, write};
     use super::*;
 
+    mod rk;
+
     fn paths(entries: &[Entry]) -> Vec<(&[u8], bool)> {
         entries
             .iter()
