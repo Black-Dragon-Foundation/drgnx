@@ -139,7 +139,8 @@ fn arg_of(b: &[char], at: usize) -> Option<(String, usize)> {
 enum Ast {
     Or(Vec<Ast>),
     And(Vec<Ast>),
-    Not(Box<Ast>),
+    /// A negation: its operand is parsed but never read, because a negated part selects nothing in particular (no scope).
+    Not,
     Call(String, String),
 }
 
@@ -177,7 +178,8 @@ impl Parser<'_> {
                 }
                 Some(Tok::Minus) => {
                     self.at += 1;
-                    parts.push(Ast::Not(Box::new(self.not()?)));
+                    self.not()?;
+                    parts.push(Ast::Not);
                 }
                 _ => break,
             }
@@ -192,7 +194,8 @@ impl Parser<'_> {
     fn not(&mut self) -> Option<Ast> {
         if self.peek() == Some(&Tok::Not) {
             self.at += 1;
-            return Some(Ast::Not(Box::new(self.not()?)));
+            self.not()?;
+            return Some(Ast::Not);
         }
         match self.toks.get(self.at)? {
             Tok::Open => {
@@ -218,7 +221,7 @@ use std::collections::BTreeSet;
 /// The packages the tree selects at most; none when it may select any.
 fn scope(a: &Ast) -> Option<BTreeSet<String>> {
     match a {
-        Ast::Not(_) => None,
+        Ast::Not => None,
         Ast::Call(n, arg) => exact_package(n, arg).map(|p| BTreeSet::from([p])),
         Ast::Or(parts) => {
             let mut all = BTreeSet::new();
