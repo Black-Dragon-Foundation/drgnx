@@ -263,7 +263,9 @@ impl VectorCache {
             b,
             StoreSpec {
                 path: path.clone(),
-                mode: Mode::ReadOnly,
+                mode: Mode::ReadOnly {
+                    readers: urdr::READERS,
+                },
                 schema: None,
             },
         )?;
@@ -826,7 +828,7 @@ impl VectorCache {
 
 /// PATH's `meta.fingerprint`, read without a write, must be FP_HEX (a file not stamped yet passes).
 fn check_fingerprint(path: &Path, fp_hex: &str) -> Result<(), StoreError> {
-    let c = urdr::open_readonly(path)?;
+    let c = urdr::open_probe(path)?;
     match urdr::meta(&c, "fingerprint")? {
         Some(f) if f != fp_hex => Err(StoreError::Mismatch(format!(
             "{} holds the vectors of fingerprint {f}, not {fp_hex}",

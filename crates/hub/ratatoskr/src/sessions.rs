@@ -1930,7 +1930,7 @@ mod tests {
     }
 
     fn count(db: &Path, sql: &str) -> i64 {
-        urdr::open_readonly(db)
+        urdr::open_probe(db)
             .unwrap()
             .query_row(sql, [], |r| r.get(0))
             .unwrap()
