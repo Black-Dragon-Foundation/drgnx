@@ -137,14 +137,16 @@ impl Pumps {
     /// Send `ev` to subscription `id`'s stream.
     pub(crate) fn publish(&self, id: SubId, ev: &Event) {
         let sub = saman::lock(&self.subs).get(&id).cloned();
-        if let Some(s) = sub {
-            s.send(Frame::Event(ev.clone()));
+        match sub {
+            Some(s) => s.send(Frame::Event(ev.clone())),
+            None => tracing::trace!(sub = id, "publish: no pump"),
         }
     }
 
     /// The stream of `id` ends: its end frame is queued, and the pump ends once it has written what is queued.
     pub(crate) fn end(&self, id: SubId, complete: bool) {
         let sub = saman::lock(&self.subs).get(&id).cloned();
+        tracing::trace!(sub = id, complete, found = sub.is_some(), "pump end");
         if let Some(s) = sub {
             s.end(complete);
         }
@@ -153,6 +155,7 @@ impl Pumps {
     /// Subscription `id` is over before anyone read its stream: its pump is asked to go.
     pub(crate) fn cancel(&self, id: SubId) {
         let sub = saman::lock(&self.subs).remove(&id);
+        tracing::trace!(sub = id, found = sub.is_some(), "pump cancel");
         if let Some(s) = sub {
             s.cancel();
         }
@@ -280,6 +283,7 @@ fn socketpair() -> io::Result<(OwnedFd, OwnedFd)> {
 /// The pump thread: read the inner supervisor's `Hello`, then write each queued frame as that peer asked for it.
 fn pump(b: &Blocking, sock: OwnedFd, rx: Receiver<Frame>, sub: &Sub) {
     let Some((hello, pid)) = read_hello(&sock, &sub.stop) else {
+        tracing::trace!("pump: no hello");
         return;
     };
     let peer = Peer {
@@ -288,11 +292,17 @@ fn pump(b: &Blocking, sock: OwnedFd, rx: Receiver<Frame>, sub: &Sub) {
     };
     while let Ok(f) = saman::recv(b, &rx) {
         let end = matches!(f, Frame::End { .. });
-        let Some(f) = peer.apply(f) else { continue };
-        if write_all(&sock, &line(&f), &sub.stop).is_err() || end {
+        let Some(f) = peer.apply(f) else {
+            tracing::trace!("pump: a frame the inner did not ask for");
+            continue;
+        };
+        let failed = write_all(&sock, &line(&f), &sub.stop).is_err();
+        tracing::trace!(end, failed, "pump wrote a frame");
+        if failed || end {
             return;
         }
     }
+    tracing::trace!("pump: queue closed");
 }
 
 /// Write `bytes` on the non-blocking socket. A socket that is full waits for room or for the stop, which ends the write

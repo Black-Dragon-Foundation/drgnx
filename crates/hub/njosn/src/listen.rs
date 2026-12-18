@@ -400,7 +400,9 @@ impl Shared {
         if let Event::Loss { .. } = &e {
             self.counts.losses.fetch_add(1, Ordering::Relaxed);
         }
-        if let Some(sub) = task.and_then(|t| self.tasks.route(t)) {
+        let routed = task.and_then(|t| self.tasks.route(t));
+        tracing::trace!(?task, ?routed, event = ?e, "emit");
+        if let Some(sub) = routed {
             self.pumps.publish(sub, &e);
         }
         let sink = saman::lock(&self.sink);
@@ -1088,6 +1090,7 @@ impl Shared {
             },
             Err(e) => AddFd::Failed(e.raw_os_error().unwrap_or(libc::EMFILE)),
         };
+        tracing::trace!(?task, sub, ?result, "install answered");
         if result == AddFd::Gone {
             self.counts.aborted.fetch_add(1, Ordering::Relaxed);
         }

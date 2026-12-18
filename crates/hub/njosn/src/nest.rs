@@ -152,6 +152,25 @@ impl Tree {
 
     /// The one writer: decide and commit `input`, and say what to do.
     pub(crate) fn apply(&mut self, input: Input) -> Vec<Output> {
+        // the state history of the whole nesting: one line per input, with what it decided and every subscription after
+        let shown = tracing::enabled!(tracing::Level::TRACE).then(|| format!("{input:?}"));
+        let out = self.step(input);
+        if let Some(input) = shown {
+            tracing::trace!(%input, ?out, subs = %self.summary(), "nest apply");
+        }
+        out
+    }
+
+    /// Every subscription's state and counts, for the trace.
+    fn summary(&self) -> String {
+        self.subs
+            .iter()
+            .map(|(id, s)| format!("{id}:{:?} live={} inflight={}", s.state, s.live, s.inflight))
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
+    fn step(&mut self, input: Input) -> Vec<Output> {
         let mut out = Vec::new();
         match input {
             Input::Notified { task, forks } => self.notified(task, forks, &mut out),
