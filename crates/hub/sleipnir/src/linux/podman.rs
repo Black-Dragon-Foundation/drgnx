@@ -928,6 +928,8 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                         "a traced job has no keys and no network (its reads would reach outside the container's files)",
                     ));
                 }
+                // the container's type is named here, and the helper's socket takes the same one ([`trace::CONTAINER_TYPE`])
+                a.push(format!("--security-opt={}", trace::label_arg()).into());
                 // read-only: the shim is run, and `connect` on a socket needs no write on its file system
                 a.push("-v".into());
                 a.push(format!("{}:{}:ro,z", mount_source(&t.shim)?, trace::SHIM_INSIDE).into());

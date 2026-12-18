@@ -21,14 +21,14 @@ pub const SOCK_INSIDE: &str = "/run/drgnx/njosn.sock";
 /// allowed (SELinux answered `EACCES` to the default `unconfined_service_t` socket, live run 2026-12-18).
 pub const CONTAINER_TYPE: &str = "container_t";
 
-/// The label for the helper's socket, `sockcreate` form (STUB).
+/// The label for the helper's socket, `sockcreate` form: [`CONTAINER_TYPE`] at the lowest level.
 pub fn socket_label() -> String {
-    String::new()
+    format!("system_u:system_r:{CONTAINER_TYPE}:s0")
 }
 
-/// The `--security-opt` value that gives the container [`CONTAINER_TYPE`] (STUB).
+/// The `--security-opt` value that gives the container [`CONTAINER_TYPE`].
 pub fn label_arg() -> String {
-    String::new()
+    format!("label=type:{CONTAINER_TYPE}")
 }
 
 /// The host files of a traced job: the shim binary, the helper's socket and the attempt's nonce.

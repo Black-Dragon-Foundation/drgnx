@@ -196,7 +196,19 @@ impl Recorder {
     /// Binds `DIR/njosn.sock` and waits for the shim in a thread of its own.
     pub fn start(b: &saman::Blocking, dir: &Path, spec: RecordSpec) -> io::Result<Recorder> {
         let sock = dir.join(SOCK);
-        let listener: UnixListener = eitri::socket::listen_unix(b, &sock)?;
+        // the one writer of the socket's label: this thread, around the bind. With the container's type on the socket the
+        // container may connect to it (SELinux refused the helper's own type); where that cannot be set (no SELinux) the
+        // socket is made as it was, and the line says so
+        let (listener, label) = super::label::with_socket_label(
+            b,
+            &super::label::sockcreate_path(),
+            &crate::linux::podman::trace::socket_label(),
+            || eitri::socket::listen_unix(b, &sock),
+        );
+        if let Some(e) = label {
+            tracing::info!(error = %e, "the helper's socket keeps its own SELinux label: the label was not set");
+        }
+        let listener: UnixListener = listener?;
         // the container's user is not the runner's: the socket is open to connect
         rustix::fs::chmod(&sock, rustix::fs::Mode::from_bits_truncate(0o666))
             .map_err(io::Error::from)?;

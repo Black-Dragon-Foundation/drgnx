@@ -120,6 +120,17 @@ helper reads `N` back from the stage's log (`record::no_recorder_errno`), so the
 `Untraced(NoConnect(N))` (13 is SELinux: the container's type may not connect to the helper's socket). If the helper does not take the fd, the shim
 exits with 125. An exec failure is 127.
 
+**The socket's SELinux label.** On a runner with SELinux enforcing, a container (`container_t`) may not `connect` to a
+socket that the helper made with its own type (`unconfined_service_t`): the shim got `EACCES` (live run, 2026-12-18).
+The helper therefore writes `system_u:system_r:container_t:s0` to the `sockcreate` attribute of the thread that binds
+`njosn.sock`, just before the `bind`, and clears it right after (`helper::label::with_socket_label`; one writer, the
+thread of `Recorder::start`). The type has one source, `podman::trace::CONTAINER_TYPE`: the traced container gets it
+as `--security-opt=label=type:container_t`, and the socket's label is built from the same constant. Where the label
+cannot be set (no SELinux, or the write is refused) the socket is made as before and the helper logs a line.
+Isolation does not come from the label: a container with other categories (`s0:c101,c201`) connects to a socket
+labelled `s0:c100,c200` as well, so the level would add nothing. It comes from the mount: a job reaches only the
+sockets that its own podman line mounts, and the nonce in the shim's hello is checked by the helper.
+
 `probe::kernel()` tests the features with real calls on its own process (`pidfd_getfd`, `SECCOMP_GET_NOTIF_SIZES`) and
 reads the kernel release for the ones that have no test; `Features::access` means that the notification sizes answer.
 `Listener::tasks_alive` tells, by `POLLHUP` on the listener fd, whether a traced task is left.
