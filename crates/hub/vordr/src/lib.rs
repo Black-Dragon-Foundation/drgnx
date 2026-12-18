@@ -38,5 +38,7 @@ pub mod push;
 pub mod redfirst;
 pub mod reruns;
 pub mod rows;
+#[cfg(test)]
+mod shape_tests;
 pub mod units;
 mod used;
