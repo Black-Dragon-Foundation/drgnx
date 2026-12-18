@@ -436,3 +436,146 @@ fn facts_changed_sends_one_probe_to_that_runner() {
     })
     .unwrap();
 }
+
+/// The two result rows of the traced job, from machine MACHINE (none: the row names none).
+fn rows_from(machine: Option<&str>) -> Vec<serde_json::Value> {
+    ["u1::t", "u2::t"]
+        .iter()
+        .map(|n| match machine {
+            Some(m) => json!({"name": n, "verdict": "pass", "machine": m}),
+            None => json!({"name": n, "verdict": "pass"}),
+        })
+        .collect()
+}
+
+/// The stored stage row of job ID (none: the job has no stage row).
+async fn stage_row(q: &Queue, id: &str) -> Option<crate::runners::job::recorded::StageStats> {
+    let rows = q.reads_rows(id).await.unwrap().unwrap_or_default();
+    let (_, body) = rows.into_iter().find(|(u, _)| u.is_empty())?;
+    Some(serde_json::from_str(&body).unwrap())
+}
+
+/// A traced job `x1` on runner r1 whose listing came when LISTED, ended with RESULT: how its stage row says its recording
+/// ended.
+async fn outcome_of_end(
+    b: &saman::Blocking,
+    listed: bool,
+    result: serde_json::Value,
+) -> Option<String> {
+    let dir = tempfile::tempdir().unwrap();
+    let (q, _rx) = test_queue(b, dir.path(), None, true);
+    let (mut heard, _answer) = add_heard(&q, "r1");
+    hello(&q, "r1", true, 100);
+    ready(&q, "r1", 8000, &[], &[], 100);
+    let s = traced_job("x1", "t1", unit_files());
+    let r = if listed {
+        let listing = Listing {
+            text: "u1 u1\nu2 u2\n",
+            err: None,
+        };
+        listed_plan_on(b, &q, &mut heard, "r1", s, listing, 1)
+            .await
+            .0
+    } else {
+        q.submit_on_owner(s, 100);
+        q.tick(100);
+        let r = current(&q, "x1");
+        admitted(&q, "r1", &r, 64, 100);
+        started(&q, "r1", &r, 100);
+        r
+    };
+    frame(&q, "r1", Frame::Finished { r, result }, 110);
+    stage_row(&q, "x1").await.map(|s| s.outcome)
+}
+
+// [D] pure: a traced stage's end that the hub cannot make evidence of says why in its stage row, one typed reason for
+// each way. Before, each way ended with nothing: `jobs reads` said "no recording" and no warning came (x1a288c6ba1b2)
+#[test]
+fn a_traced_end_that_makes_no_evidence_stores_its_reason() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let ok = |rows| json!({"verdict": "Pass", "wall_s": 1.0, "rows": rows, "recorded": recording("7.3")});
+            // the rows come from a machine that is not one of the user's runners: the host name of a runner whose
+            // record has another name
+            let r = ok(rows_from(Some("fedora")));
+            assert_eq!(
+                outcome_of_end(b, true, r).await.as_deref(),
+                Some("not recorded (ForeignMachine)")
+            );
+            // the result has no recording at all
+            let r = json!({"verdict": "Pass", "wall_s": 1.0, "rows": rows_from(None)});
+            assert_eq!(
+                outcome_of_end(b, true, r).await.as_deref(),
+                Some("not recorded (NoRecording)")
+            );
+            // a recording that does not read
+            let r = json!({
+                "verdict": "Pass", "wall_s": 1.0, "rows": rows_from(None), "recorded": {"outcome": "nonsense"},
+            });
+            assert_eq!(
+                outcome_of_end(b, true, r).await.as_deref(),
+                Some("not recorded (BadRecording)")
+            );
+            // the job ended before its plan was made: no listing came
+            assert_eq!(
+                outcome_of_end(b, false, ok(rows_from(None))).await.as_deref(),
+                Some("not recorded (NoPlan)")
+            );
+            // a job that did not end with a pass or a red has no recording to read
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            q.submit_on_owner(traced_job("x1", "t1", unit_files()), 100);
+            let result = json!({"verdict": "Timeout", "wall_s": 1.0, "rows": rows_from(None)});
+            let ev = q.core(move |st| Queue::evidence_of(st, "x1", &result, Some("r1")));
+            assert_eq!(
+                ev.recorded.stage.map(|s| s.outcome).as_deref(),
+                Some("not recorded (DidNotEnd)")
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: a stage that its runner could not trace (`Untraced`, with the runner's reason) reaches the stage row with
+// that reason, and the warning of `jobs check` names it
+#[test]
+fn an_untraced_outcome_reaches_the_stage_row_with_its_reason() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (mut heard, _answer) = add_heard(&q, "r1");
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            let s = traced_job("x1", "t1", unit_files());
+            let listing = Listing {
+                text: "u1 u1\nu2 u2\n",
+                err: None,
+            };
+            let (r, _) = listed_plan_on(b, &q, &mut heard, "r1", s, listing, 1).await;
+            let mut rec: forseti::recorded::Recorded =
+                serde_json::from_value(recording("7.3")).unwrap();
+            rec.outcome =
+                forseti::recorded::Outcome::Untraced(forseti::recorded::NoTraceReason::NoHandoff);
+            finished_recorded(&q, &r, serde_json::to_value(rec).unwrap());
+            let stats = stage_row(&q, "x1").await.expect("a stage row");
+            assert_eq!(stats.outcome, "untraced (NoHandoff)");
+            let line = crate::runners::job::recorded::no_record_line("t", "x1", &stats, &[]);
+            assert!(line.is_some_and(|l| l.contains("no-handoff")));
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: the warning for a stage whose end the hub could not make evidence of names the reason, with the units' count
+// unknown (the stage row of such an end has no passed units)
+#[test]
+fn the_warning_names_why_the_hub_made_no_evidence() {
+    let stats = crate::runners::job::recorded::NotRecorded::ForeignMachine.stats("t");
+    let line = crate::runners::job::recorded::no_record_line("t", "x1", &stats, &[]);
+    assert!(
+        line.as_deref()
+            .is_some_and(|l| l.contains("not recorded") && l.contains("foreign-machine")),
+        "{line:?}"
+    );
+}

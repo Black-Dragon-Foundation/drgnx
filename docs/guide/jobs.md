@@ -312,6 +312,13 @@ the hub does not know yet gets no lookup, so every unit runs, and the job record
 warning: nextest: 3 units not recorded, they run again (cross-unit 2, escape 1): ratatoskr jobs reads J
 ```
 
+A traced stage whose end the hub cannot read a recording from says why, in the same line and in `jobs reads` (`recording:
+not recorded (ForeignMachine)`; the warning spells it `foreign-machine`). The reasons are `did-not-end` (a timeout, a kill or an infra stop), `foreign-machine` (a
+result row names a machine that is not one of your runners), `no-plan` (the hub holds no listing for the job),
+`no-recording` (the result has no recording) and `bad-recording` (it does not read). A runner that could not trace the
+stage says its own reason (`untraced (no-handoff)`). A runner is named by its record: `ratatoskr runner list` shows the
+name that its result rows carry.
+
 `ratatoskr jobs reads J [--unit U]` lists them: for each unit that it has a record (with its entries) or the losses
 with their paths, and the calls the recorder could not answer in time; then the recorder's calls by kind and the
 histogram of its answer times. `jobs green` takes the manifests of a traced stage under the facts of any of your own

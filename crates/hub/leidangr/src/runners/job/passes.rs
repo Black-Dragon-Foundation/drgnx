@@ -102,7 +102,6 @@ pub(super) fn record(
 fn warn_silent(job: &str, recorded: &super::recorded::RecordedEvidence) {
     if let Some(stats) = &recorded.stage
         && recorded.reports.is_empty()
-        && stats.passed > 0
         && let Some(line) = super::recorded::no_record_line(&stats.stage, job, stats, &[])
     {
         tracing::warn!("runners: job {job}: {line}");
