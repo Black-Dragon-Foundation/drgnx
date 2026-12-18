@@ -365,11 +365,15 @@ impl<'a> Reducer<'a> {
                     _ => ReadKind::Stat,
                 }
             };
-            self.read(&c.task, &step.path, kind);
+            self.read(&c.task, &step.path, kind, step.exists);
         }
     }
 
-    fn read(&mut self, task: &TaskId, path: &Path, kind: ReadKind) {
+    fn read(&mut self, task: &TaskId, path: &Path, kind: ReadKind, exists: bool) {
+        // every path walk starts at `/`: a stat or an open of it as a folder is a step, no input. Its listing reads names.
+        if path == Path::new("/") && kind != ReadKind::List {
+            return;
+        }
         let Some((class, mount)) = self.t.mounts.class_of(path) else {
             self.lose(task, LossReason::Escape, Some(path));
             return;
@@ -402,6 +406,12 @@ impl<'a> Reducer<'a> {
                 }
             }
             MountClass::Artifact | MountClass::Scratch | MountClass::Kernel => {}
+            // a probe finds nothing: a file that is there is an input that no key holds
+            MountClass::Probe => {
+                if exists {
+                    self.lose(task, LossReason::Escape, Some(path));
+                }
+            }
             MountClass::Tree => {
                 // what the job made is its own content, not an input
                 if self.made.made(&site) {

@@ -57,6 +57,16 @@ pub fn resolve_in(
     if !full.is_absolute() || through_magic_link(&full) {
         return Err(LossReason::UnreadPath);
     }
+    if starts_in_kernel(&full) {
+        // design 5.4: `/proc`, `/sys` and `/dev` are not inputs, so they are not walked (the helper is outside the
+        // task's pid namespace, where `readlink /proc/self` fails). A link of the tree that leads there is walked up to it.
+        return Ok(vec![Resolved {
+            path: lexical(&full),
+            link: false,
+            exists: true,
+            dir: false,
+        }]);
+    }
     if is_plain(&full)
         && let Some(r) = fast(b, root, &full)
     {
@@ -96,6 +106,29 @@ fn magic_in_proc(rest: &[&str]) -> bool {
         ["task", tid, more @ ..] if digits(tid) => magic_in_proc(more),
         _ => false,
     }
+}
+
+/// Whether the first component of PATH (absolute) is `proc`, `sys` or `dev`.
+fn starts_in_kernel(path: &Path) -> bool {
+    matches!(
+        path.components().nth(1),
+        Some(Component::Normal(n)) if n == "proc" || n == "sys" || n == "dev"
+    )
+}
+
+/// PATH without its `.` and `..` components (`..` takes the component before it).
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::from("/");
+    for c in path.components() {
+        match c {
+            Component::Normal(n) => out.push(n),
+            Component::ParentDir => {
+                out.pop();
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Absolute, with normal components only: no `.`, no `..`.
@@ -445,6 +478,66 @@ mod tests {
         })
         .unwrap();
         assert_eq!(r, Err(LossReason::UnreadPath));
+    }
+
+    /// Design 5.4: `/proc`, `/sys` and `/dev` are not inputs, so they are not walked. In a container the helper is not in
+    /// the task's pid namespace, and `readlink /proc/self` fails there: a walk of `/proc/self/exe`, `/proc/mounts` or
+    /// `/dev/fd` gave a loss. Here `proc/self` is a link that never ends, as that failure is for the walk.
+    #[test]
+    fn a_path_under_proc_sys_or_dev_is_not_walked() {
+        let (_t, root) = tree();
+        saman::entry(|b| {
+            for d in ["proc", "dev", "sys"] {
+                eitri::fs::create_dir_all(b, root.join(d)).unwrap();
+            }
+            eitri::fs::symlink(b, "self", root.join("proc/self")).unwrap();
+            eitri::fs::symlink(b, "self/mounts", root.join("proc/mounts")).unwrap();
+            eitri::fs::symlink(b, "/proc/self/fd", root.join("dev/fd")).unwrap();
+        })
+        .unwrap();
+        let fd = dir_fd(&root);
+        for p in [
+            "/proc/self/exe",
+            "/proc/self/cgroup",
+            "/proc/mounts",
+            "/dev/fd",
+            "/dev/fd/3",
+            "/sys/fs/cgroup",
+        ] {
+            let r = resolve_in(fd.as_fd(), None, Path::new(p));
+            assert_eq!(
+                r.map(|v| v.last().map(|x| x.path.display().to_string())),
+                Ok(Some(p.into())),
+                "{p}"
+            );
+        }
+        // through a descriptor link the target is unknown: still a typed loss
+        assert_eq!(
+            resolve_in(fd.as_fd(), None, Path::new("/proc/self/fd/3/x")),
+            Err(LossReason::UnreadPath)
+        );
+    }
+
+    /// Only a path that STARTS at `/proc`, `/sys` or `/dev` (after the lexical join) is not walked. A link of the tree
+    /// that leads there is walked up to that point, and past it.
+    #[test]
+    fn a_tree_link_into_proc_is_still_walked() {
+        let (_t, root) = tree();
+        saman::entry(|b| {
+            eitri::fs::create_dir_all(b, root.join("proc")).unwrap();
+            eitri::replace_file(b, &root.join("proc/version"), b"v").unwrap();
+            eitri::fs::symlink(b, "/proc", root.join("lnk")).unwrap();
+        })
+        .unwrap();
+        let fd = dir_fd(&root);
+        let r = resolve_in(fd.as_fd(), None, Path::new("/lnk/version")).unwrap();
+        assert_eq!(
+            paths(&r),
+            vec![
+                ("/lnk".into(), true, true, false),
+                ("/proc/version".into(), false, true, false)
+            ]
+        );
     }
 
     /// Review Focus 3: a loop is a typed loss, never a hang.

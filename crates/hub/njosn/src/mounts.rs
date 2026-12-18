@@ -20,6 +20,9 @@ pub enum MountClass {
     Scratch,
     /// `/proc`, `/sys`, `/dev`.
     Kernel,
+    /// A place a tool looks in and finds nothing (the preset's `probe-roots`): the stat of an absent path is no input,
+    /// a file that exists there is an escape.
+    Probe,
 }
 
 /// The mounts of a job. A path under none of them is an escape (`None`).
