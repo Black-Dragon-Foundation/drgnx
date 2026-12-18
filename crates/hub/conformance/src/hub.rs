@@ -964,7 +964,9 @@ impl Conn {
             .helper
             .as_mut()
             .ok_or("the connection is not a child process")?;
-        let mut deadline = Deadline::new(within, None);
+        // the window is the child's own time, as a hub's is: what the host's disk or run queue kept from it is not
+        // charged (a bridge that gave up still read as running after 3 s on a machine of load 17: c24b, 2026-12-18)
+        let mut deadline = Deadline::new(within, Some(child.id()));
         loop {
             if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
                 return Ok(s);

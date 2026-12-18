@@ -2068,7 +2068,8 @@ impl Runner<'_> {
                     "{name:?} is not a process this scenario spawned (only those can be waited for)"
                 )
             })?;
-            let mut deadline = hub::Deadline::new(within, None);
+            // the child's own time, as a hub's window is ([`hub::Deadline`])
+            let mut deadline = hub::Deadline::new(within, Some(child.id()));
             loop {
                 if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
                     break s;

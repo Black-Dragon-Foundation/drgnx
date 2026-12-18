@@ -1472,6 +1472,15 @@ async fn until_settled(p: &Project) {
     );
 }
 
+/// The hub's stop for one project: the project ends (its tasks awaited, its store's thread joined: `Project::close`),
+/// then the vector caches, so the next project over the same state has the only connection and finds the writer lock
+/// free. A project that is only dropped keeps its store's thread for a while, and the next open finds the file busy
+/// (`DatabaseBusy`, "the cache is written by hub PID": the 17 failures of this property, 2026-12-10 to 2026-12-18).
+async fn end(p: Project, state: &Path) {
+    p.close().await;
+    Caches::shared(state).close().await;
+}
+
 proptest::proptest! {
     #![proptest_config(proptest::prelude::ProptestConfig { cases: 16, ..Default::default() })]
 
@@ -1532,11 +1541,7 @@ proptest::proptest! {
                         assert_eq!(p.state(), RootState::Stopped, "stop works from every state");
                     }
                     T2Ev::Restart => {
-                        // the hub's stop: the project ends (its tasks awaited), then the vector caches, so the next
-                        // hub's caches are its own and find the writer lock free
-                        p.close().await;
-                        Caches::shared(state.path()).close().await;
-                        drop(p);
+                        end(p, state.path()).await;
                         p = reopen(sources.clone()).await;
                         p.start_tier2();
                     }
@@ -1561,10 +1566,10 @@ proptest::proptest! {
             p.set_sources(sources.clone(), false);
             until_settled(&p).await;
             // a restart is idempotent: opened twice over the same state, the same state and keys missing
-            drop(p);
+            end(p, state.path()).await;
             let once = reopen(sources.clone()).await;
             let (s1, m1) = (once.state(), missing(&once, &id).await);
-            drop(once);
+            end(once, state.path()).await;
             let twice = reopen(sources.clone()).await;
             assert_eq!((twice.state(), missing(&twice, &id).await), (s1, m1), "a restart is idempotent");
             // stop works, and nothing is asked of the source after it
