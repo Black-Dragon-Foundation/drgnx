@@ -22,6 +22,8 @@ mod retain;
 mod revert;
 mod schema;
 mod seal;
+#[cfg(test)]
+mod shape_tests;
 mod store;
 mod stream_settings;
 mod stream_state;

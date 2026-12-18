@@ -382,6 +382,16 @@ fn the_unit_reads_row_needs_only_its_identity() {
     );
 }
 
+/// `job_unit_reads.body` of the stage's own row (the unit is empty): what the whole recording says. `passed` and `unread`
+/// came later and carry a default.
+#[test]
+fn the_stage_reads_row_needs_only_its_words_and_counts() {
+    assert_required::<super::recorded::StageStats>(
+        "job_unit_reads.body of the stage row",
+        &["answer_ns", "counts", "outcome", "stage"],
+    );
+}
+
 /// What a stage's keys read besides its identity, held in a stage's identity.
 #[test]
 fn the_key_config_needs_only_its_identity() {

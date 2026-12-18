@@ -28,6 +28,7 @@ similar = { workspace = true }
 
 [dev-dependencies]
 proptest.workspace = true
+skuld = { path = "../skuld", version = "0.1.0" }  # the shape test of the cause row
 flate2.workspace = true
 tempfile.workspace = true
 
