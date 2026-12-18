@@ -491,6 +491,39 @@ pub async fn records_prune(
     })
 }
 
+/// `jobs/records-forget`: the passes and recorded manifests of the stages of one name go. No job of that name is an
+/// error, so a wrong name is never an answer of zero.
+pub async fn records_forget(
+    f: &Front,
+    c: &Caller,
+    p: runstav::methods::runners::RecordsForgetParams,
+) -> Result<runstav::methods::runners::RecordsForgotten, Error> {
+    use runstav::methods::runners::{ForgottenProject, RecordsForgotten};
+    user_only(c, "records forget")?;
+    let q = crate::exec::queue(f)?;
+    let name = p.stage.as_str().to_string();
+    let rows = q
+        .forget_records(name.clone(), p.project.map(|p| p.as_str().to_string()))
+        .await
+        .map_err(owner_error)?;
+    if rows.is_empty() {
+        return Err(error(
+            ErrorCode::InvalidParams,
+            format!("no stage named `{name}` has a job here: nothing was forgotten"),
+        ));
+    }
+    Ok(RecordsForgotten {
+        projects: rows
+            .into_iter()
+            .map(|r| ForgottenProject {
+                project: r.project,
+                passes: r.passes,
+                manifests: r.manifests,
+            })
+            .collect(),
+    })
+}
+
 /// `runners/graph`: the resource graph now or at a past time, or the subgraph around a node.
 pub async fn graph(
     f: &Front,

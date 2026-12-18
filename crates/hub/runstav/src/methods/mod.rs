@@ -529,6 +529,7 @@ params! {
     JobsGreen(runners::GreenParams),
     JobsOutput(runners::OutputParams),
     JobsRecordsPrune(Empty),
+    JobsRecordsForget(runners::RecordsForgetParams),
     // the resource graph and this machine's switches (runners lane C2: Tasks 33 and 39)
     RunnersGraph(runners::GraphParams),
     RunnersWhy(runners::RunnerWhyParams),

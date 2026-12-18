@@ -1,0 +1,5 @@
+{"scenario": "jobs/records-forget-unknown-stage", "requires": ["v1"], "doc": "jobs/records-forget of a stage name that no kept job carries is refused with invalid-params, never answered with zero."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/records-forget", "params": {"stage": "no-such-stage"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "error": {"code": "invalid-params"}}, "within_ms": 5000}
