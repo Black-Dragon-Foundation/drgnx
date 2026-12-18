@@ -14,7 +14,7 @@
 //!   listener holds the next install back until the result is applied (its install gate), so the next decision never
 //!   sees a membership that is about to be dropped.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use crate::event::TaskId;
 
@@ -101,6 +101,10 @@ struct Sub {
     state: SubState,
     live: u32,
     inflight: u32,
+    /// A task may be a member that this subscription does not have (a new thread that could belong to this one or to
+    /// another): its stream ends as incomplete (`End { complete: false }`, which the recorder reads as "key the whole
+    /// tree"), never as complete.
+    uncertain: bool,
 }
 
 struct Rec {
@@ -236,6 +240,7 @@ impl Tree {
                 },
                 live: 0,
                 inflight: 0,
+                uncertain: false,
             },
         );
         self.set_member(task, Some(id), false);
@@ -349,9 +354,11 @@ impl Tree {
     /// The subscription that a new thread of a known process is born into. A thread is made by another thread of its
     /// process, and which one is not told: each thread that made a task has a note of what covered it then. The
     /// new thread takes one note from each such thread: with one candidate that is certain. With several, nobody can
-    /// tell whose the thread is, so it takes the subscription of any candidate (the lowest number): a record that is
-    /// too wide only widens a stream (a miss in the cache), one that lacks a task's calls could be a false green. With no
-    /// candidate (its creator was never seen) it takes the subscription of any thread of its process that is in one.
+    /// tell whose the thread is. If the candidates are in one subscription (or none), the thread is a member of that
+    /// one (too wide only widens a stream: a miss in the cache). If they are in several, the thread can be in only one
+    /// (the lowest number), and every one of them is marked uncertain: its stream ends as incomplete, which the recorder
+    /// reads as "key the whole tree" (a stream that lacks a task's calls could be a false green). With no candidate (its
+    /// creator was never seen) the candidates are the threads of its process that are in a subscription.
     fn thread_sub(&mut self, task: TaskId) -> Option<SubId> {
         let mut fronts: Vec<(u32, Option<SubId>)> = self
             .tasks
@@ -359,21 +366,33 @@ impl Tree {
             .filter(|r| r.task.tgid == task.tgid && r.task.tid != task.tid)
             .filter_map(|r| r.forks.front().map(|f| (r.task.tid, *f)))
             .collect();
-        if fronts.is_empty() {
-            return self
-                .tasks
+        let candidates: BTreeSet<SubId> = if fronts.is_empty() {
+            self.tasks
                 .values()
                 .filter(|r| r.task.tgid == task.tgid && r.task.tid != task.tid)
                 .filter_map(|r| self.open_sub(r.sub))
-                .min();
-        }
-        fronts.sort_unstable_by_key(|(tid, _)| *tid);
-        for (tid, _) in &fronts {
-            if let Some(r) = self.tasks.get_mut(tid) {
-                r.forks.pop_front();
+                .collect()
+        } else {
+            fronts.sort_unstable_by_key(|(tid, _)| *tid);
+            for (tid, _) in &fronts {
+                if let Some(r) = self.tasks.get_mut(tid) {
+                    r.forks.pop_front();
+                }
+            }
+            fronts
+                .iter()
+                .filter_map(|(_, s)| self.open_sub(*s))
+                .collect()
+        };
+        if candidates.len() > 1 {
+            // the thread is in one of them at most: each of them may lack its calls
+            for s in &candidates {
+                if let Some(x) = self.subs.get_mut(s) {
+                    x.uncertain = true;
+                }
             }
         }
-        fronts.iter().filter_map(|(_, s)| self.open_sub(*s)).min()
+        candidates.first().copied()
     }
 
     fn born(&mut self, task: TaskId, parent: Option<TaskId>, out: &mut Vec<Output>) {
@@ -443,11 +462,9 @@ impl Tree {
             return;
         };
         if s.state == SubState::Installed && s.live == 0 && s.inflight == 0 {
-            s.state = SubState::Ending { complete: true };
-            out.push(Output::EndStream {
-                sub,
-                complete: true,
-            });
+            let complete = !s.uncertain;
+            s.state = SubState::Ending { complete };
+            out.push(Output::EndStream { sub, complete });
         }
     }
 
@@ -459,7 +476,9 @@ impl Tree {
             match self.subs[&id].state {
                 SubState::Pending { .. } => self.drop_pending(id, out),
                 SubState::Installed => {
+                    let mut complete = complete;
                     if let Some(s) = self.subs.get_mut(&id) {
+                        complete &= !s.uncertain;
                         s.state = SubState::Ending { complete };
                     }
                     out.push(Output::EndStream { sub: id, complete });

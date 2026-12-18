@@ -370,6 +370,54 @@ fn a_new_thread_whose_creator_is_not_certain_is_a_member_of_the_candidates_subsc
     assert_eq!(tr.route(d), Some(sub), "might be q's");
 }
 
+// [D] pure (N9, threads, two subscriptions): two threads of one process are in two different subscriptions and both
+// clone at the same moment: the new thread is in one of them at most, so both streams are marked, and each ends as
+// incomplete (the recorder then keys the whole tree), not as complete
+#[test]
+fn a_thread_that_could_belong_to_two_subscriptions_makes_both_streams_incomplete() {
+    let mut tr = Tree::default();
+    let (p, q) = (t(10), thread(11, 10));
+    born(&mut tr, p, None);
+    born(&mut tr, q, Some(p));
+    let a = installed(&mut tr, p, 1);
+    let b = installed(&mut tr, q, 2);
+    assert_ne!(a, b);
+    tr.apply(Input::Notified {
+        task: p,
+        forks: true,
+    });
+    tr.apply(Input::Notified {
+        task: q,
+        forks: true,
+    });
+    let c = thread(12, 10);
+    born(&mut tr, c, Some(p));
+    assert_eq!(tr.route(c), Some(a.min(b)), "in one of them");
+    tr.apply(Input::Emitted { sub: a });
+    tr.apply(Input::Emitted { sub: b });
+    let mut ends = Vec::new();
+    for task in [p, q, c] {
+        ends.extend(tr.apply(Input::Gone { task }));
+    }
+    ends.sort_by_key(|o| match o {
+        Output::EndStream { sub, .. } => *sub,
+        _ => u64::MAX,
+    });
+    assert_eq!(
+        ends,
+        [
+            Output::EndStream {
+                sub: a,
+                complete: false
+            },
+            Output::EndStream {
+                sub: b,
+                complete: false
+            }
+        ]
+    );
+}
+
 // [D] pure (N9, threads, creator never seen): a thread of a process whose threads no call showed is a member of what
 // covers the process's threads (the safe side), not of none
 #[test]
