@@ -124,6 +124,11 @@ pub struct Mark {
     /// findings listed, with a count, and the audit's task fixes them (docs/develop/standards/places.md).
     #[serde(default)]
     pub places: bool,
+    /// The `clippy-lean` stage builds the crate with its features off (`cargo clippy -p P --all-targets
+    /// --no-default-features`): the crate may have `cfg(not(feature = ..))` code, the rule `feature-off-built` refuses it
+    /// in any other crate.
+    #[serde(default)]
+    pub lean: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -202,6 +207,11 @@ impl Table {
     /// Whether the places rule is enforced on KRATE.
     pub fn is_places(&self, krate: &str) -> bool {
         self.crates.get(krate).is_some_and(|m| m.places)
+    }
+
+    /// Whether the `clippy-lean` stage builds KRATE with its features off.
+    pub fn is_lean(&self, krate: &str) -> bool {
+        self.crates.get(krate).is_some_and(|m| m.lean)
     }
 
     /// Every clippy lint the table denies: the rows' `lints`, and the disallowed-* lints when any row feeds them.

@@ -824,6 +824,39 @@ fn a_system_place_literal_fails_on_a_crate_marked_places() {
     .unwrap();
 }
 
+/// `cfg(not(feature = ..))` code (in `cfg`, `cfg_attr` and `cfg!`, also under `all` and `any`) in a crate not marked
+/// `lean` is a finding of `feature-off-built`; a crate marked `lean` has none; a `cfg(feature = ..)` and a `not` of
+/// something else are no finding.
+#[test]
+fn feature_off_code_fails_in_a_crate_not_marked_lean() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (code, out) = run(b, ws.path(), &[]);
+        let hits = lines(
+            &out,
+            "crates/bad/src/feature_off.rs",
+            "[standards/feature-off-built]",
+        );
+        let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
+        assert_eq!(at, ["1", "3", "5", "8"], "{out}");
+        assert_eq!(code, 1, "{out}");
+        let table = ws.path().join("standards.toml");
+        let text = get(b, &table).unwrap();
+        put(
+            b,
+            &table,
+            text.replace(
+                "bad = { clean = true }",
+                "bad = { clean = true, lean = true }",
+            ),
+        )
+        .unwrap();
+        let (_, out) = run(b, ws.path(), &[]);
+        assert!(!out.contains("feature-off-built"), "{out}");
+    })
+    .unwrap();
+}
+
 #[test]
 fn colour_literal_fails() {
     saman::entry(|b| {
