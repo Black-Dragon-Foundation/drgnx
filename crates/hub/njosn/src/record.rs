@@ -32,6 +32,19 @@ pub const NOT_TAKEN: i32 = 125;
 /// The exit status of a shim that cannot run CMD.
 pub const NOT_RUN: i32 = 127;
 
+/// The line that starts the shim's report of a connect that failed.
+pub const NO_RECORDER: &str = "drgnx-njosn: no recorder: errno=";
+
+/// The one line the shim writes to stderr when it cannot connect to the helper (STUB).
+pub fn no_recorder_line(_e: &io::Error) -> String {
+    String::new()
+}
+
+/// The errno in the shim's report in LOG (the stage's log), if it holds one (STUB).
+pub fn no_recorder_errno(_log: &str) -> Option<i32> {
+    None
+}
+
 /// Writes all of BYTES to the stream with `write(2)` only.
 fn put(s: &UnixStream, mut bytes: &[u8]) -> io::Result<()> {
     while !bytes.is_empty() {
@@ -165,4 +178,9 @@ fn run_shim(
             NOT_TAKEN
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    mod rk;
 }
