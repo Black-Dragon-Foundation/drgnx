@@ -215,6 +215,11 @@ pub trait Host {
     fn default_commit(&self) -> villa::Result<String>;
     /// Does `ratatoskr jobs green COMMIT` call it green?
     fn green(&self, b: &saman::Blocking, commit: &str) -> villa::Result<bool>;
+    /// What the installed hub's pack lint says of the pack that COMMIT holds (one text for each refusal); empty: it reads
+    /// the pack, or there is no pack to read here. The installed hub must read the pack of the commit that it builds.
+    fn pack_errors(&self, _b: &saman::Blocking, _commit: &str) -> villa::Result<Vec<String>> {
+        Ok(vec![])
+    }
     /// A build of COMMIT made through the hub's runners, in the layout `--from` takes.
     fn build(&self, b: &saman::Blocking, commit: &str) -> villa::Result<PathBuf>;
     /// `BIN version --json`.
@@ -555,7 +560,10 @@ fn forward(
             return refused(
                 Step::Choose,
                 2,
-                format!("cannot tell whether {commit} is green: {e}"),
+                format!(
+                    "cannot tell whether {commit} is green: {e}; {}",
+                    without_the_hub(&commit)
+                ),
             );
         }
     }
@@ -563,11 +571,37 @@ fn forward(
     if let Some(end) = early(host, Step::Build) {
         return end;
     }
+    // the installed hub builds with the pack of the commit: a pack it cannot read (keys of another version, newer or
+    // older) is refused here, with its refusals, and not at the build
+    if args.from.is_none() {
+        match host.pack_errors(b, &commit) {
+            Ok(errors) if !errors.is_empty() => {
+                let shown: Vec<&str> = errors.iter().take(3).map(String::as_str).collect();
+                return refused(
+                    Step::Build,
+                    2,
+                    format!(
+                        "the installed hub cannot read the pack of {commit}: {}{}; {}",
+                        shown.join("; "),
+                        if errors.len() > 3 { "; …" } else { "" },
+                        without_the_hub(&commit)
+                    ),
+                );
+            }
+            Ok(_) => {}
+            // the build step says what is wrong when the pack cannot be looked at
+            Err(e) => host.say(&format!(
+                "WARNING: the pack of {commit} was not linted: {e}"
+            )),
+        }
+    }
     let from = match &args.from {
         Some(d) => d.clone(),
         None => match host.build(b, &commit) {
             Ok(d) => d,
-            Err(e) => return refused(Step::Build, 1, e.to_string()),
+            Err(e) => {
+                return refused(Step::Build, 1, format!("{e}; {}", without_the_hub(&commit)));
+            }
         },
     };
     // step 4: stage
@@ -723,6 +757,15 @@ fn forward(
         return after.roll_back(b, old_id.as_deref(), &e.to_string());
     }
     finish(b, host, env, layout, args, warnings)
+}
+
+/// The way to an update that needs neither the installed hub's pack nor its runner system: a build that a maintainer made
+/// with the script, in a clean worktree at COMMIT on a machine that can build, taken with `--from`. `--force` stands for
+/// the green record that the hub cannot give then, and `--runners later` for the runners that it cannot reach.
+fn without_the_hub(commit: &str) -> String {
+    format!(
+        "without the installed hub's runners: in a clean worktree at {commit}, run `bash xtask/runner-bundle.sh --install DIR`, then `ratatoskr update --from DIR --force --runners later`"
+    )
 }
 
 /// Does TYPED, a commit as the user typed it, name the build whose manifest holds FULL? A hex text of four or more

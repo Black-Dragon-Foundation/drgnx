@@ -171,6 +171,12 @@ impl Host for RealHost<'_> {
         self.ask_green(b, &top.to_string_lossy())
     }
 
+    fn pack_errors(&self, b: &saman::Blocking, commit: &str) -> villa::Result<Vec<String>> {
+        let cwd = std::env::current_dir()
+            .map_err(|e| villa::Error::io(format!("the folder the update runs in: {e}")))?;
+        pack_errors_in(b, &cwd, commit)
+    }
+
     /// The build of COMMIT: the runners' `install-bundle` stage, run as the `jobs check` the user would type in the worktree
     /// that holds exactly COMMIT (the same one `green` asks about). The check waits on the hub's events and writes the
     /// stage's output folder into the product's own state folder; `stage` then checks every file against its manifest.
@@ -605,6 +611,23 @@ pub fn hub_from(status: Option<HubStatus>, lock_free: bool) -> Option<HubNow> {
         build_id: None,
         busy,
     })
+}
+
+/// What this binary's pack lint says of the project file that the clean worktree CWD holds at COMMIT (`.drgnx/jobs.toml`):
+/// this binary is the installed hub's, so it reads the file as the hub would. Empty: the pack is read, or there is no
+/// clean worktree at COMMIT here or no project file in it (the build step then says what is missing).
+pub fn pack_errors_in(b: &saman::Blocking, cwd: &Path, commit: &str) -> villa::Result<Vec<String>> {
+    let Some(top) = clean_worktree_at(b, cwd, commit) else {
+        return Ok(vec![]);
+    };
+    let file = ".drgnx/jobs.toml";
+    let path = top.join(file);
+    if !eitri::fs::present(b, &path) {
+        return Ok(vec![]);
+    }
+    let text = eitri::fs::read_to_string(b, &path)
+        .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
+    Ok(crate::jobs_cli::pack_lint(&text, file))
 }
 
 /// The worktree that holds exactly COMMIT, found from CWD: CWD's repository top, when its HEAD is COMMIT and no file

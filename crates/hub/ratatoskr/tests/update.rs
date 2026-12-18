@@ -177,6 +177,10 @@ struct Fake {
     /// The commit the new hub says it is; none: the one `current` names.
     says_commit: RefCell<Option<String>>,
     runners: Vec<String>,
+    /// The hub's runner system is down: `green` and `runners` fail with this text.
+    runner_system_down: Cell<bool>,
+    /// What the installed hub's pack lint says of the candidate's pack.
+    pack_errors: RefCell<Vec<String>>,
     failing_runner: Option<String>,
     /// The runner whose canary ends with a failure (its bundle copied, its health check not passed), with the reason.
     failing_canary: Option<(String, String)>,
@@ -209,6 +213,8 @@ impl Fake {
             calls: RefCell::new(vec![]),
             says_commit: RefCell::new(None),
             runners: vec![],
+            runner_system_down: Cell::new(false),
+            pack_errors: RefCell::new(vec![]),
             failing_runner: None,
             failing_canary: None,
             terminal: Cell::new(false),
@@ -258,10 +264,19 @@ impl Host for Fake {
     }
 
     fn green(&self, _b: &saman::Blocking, _: &str) -> villa::Result<bool> {
+        if self.runner_system_down.get() {
+            return Err(villa::Error::invalid("the runner system does not answer"));
+        }
         Ok(self.green.get())
     }
 
+    fn pack_errors(&self, _b: &saman::Blocking, _: &str) -> villa::Result<Vec<String>> {
+        self.note("pack_errors");
+        Ok(self.pack_errors.borrow().clone())
+    }
+
     fn build(&self, _: &saman::Blocking, _: &str) -> villa::Result<PathBuf> {
+        self.note("build");
         self.built
             .borrow()
             .clone()
@@ -407,6 +422,9 @@ impl Host for Fake {
 
     fn runners(&self, _b: &saman::Blocking, _: &Layout) -> villa::Result<Vec<String>> {
         self.note("runners");
+        if self.runner_system_down.get() {
+            return Err(villa::Error::invalid("the runner system does not answer"));
+        }
         Ok(self.runners.clone())
     }
 
@@ -1573,6 +1591,92 @@ fn runners_upgrade_one_at_a_time_in_the_same_run() {
         let at = |s: &str| calls.iter().position(|c| c == s).unwrap_or(usize::MAX);
         assert!(at("check") < at("upgrade a"), "after the check: {calls:?}");
         assert!(at("upgrade a") < at("upgrade b"), "{calls:?}");
+    })
+    .unwrap();
+}
+
+/// The text that names the way out when the hub cannot build or judge a commit.
+const WAY_OUT: &str = "update --from DIR";
+
+/// [D] pure (the user, 2026-12-18, install gaps): the installed hub reads the candidate's pack before anything is built.
+/// A pack it refuses (keys of another version) stops the update at the build step with the refusals and the way that needs
+/// no pack of the installed hub (`--from DIR`); nothing is built. The same check covers a downgrade: any pack the installed
+/// hub cannot read stops it, whichever way the versions differ. A pack it reads goes on to the build.
+#[test]
+fn a_pack_the_installed_hub_refuses_stops_the_update_before_the_build() {
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        let b = build(b2, d.path(), "c1");
+        *fake.built.borrow_mut() = Some(b);
+        let args = Args {
+            commit: Some("c1".into()),
+            ..Args::default()
+        };
+        *fake.pack_errors.borrow_mut() =
+            vec![".drgnx/jobs.toml:12: unknown key `key-whole-tree` in a stage".into()];
+        let end = fake.update(b2, &args);
+        let UpdateEnd::Refused { at, code, why } = &end else {
+            panic!("{end:?}");
+        };
+        assert_eq!((*at, *code), (Step::Build, 2), "{end:?}");
+        assert!(why.contains("key-whole-tree"), "{why}");
+        assert!(why.contains(WAY_OUT), "{why}");
+        assert!(
+            !fake.called().iter().any(|c| c == "build"),
+            "nothing was built: {:?}",
+            fake.called()
+        );
+        // a pack the hub reads goes on to the build
+        fake.pack_errors.borrow_mut().clear();
+        let end = fake.update(b2, &args);
+        assert_eq!(end.code(), 0, "{end:?} {}", fake.said());
+        assert!(fake.called().iter().any(|c| c == "build"));
+    })
+    .unwrap();
+}
+
+/// [D] pure (the user, 2026-12-18, install gaps): with the hub's runner system down, the update that needs a build or an
+/// answer from it names the way out (`update --from DIR`, a build made with the old script), and that way works: a build
+/// from `--from`, with `--force` and `--runners later`, installs without one call of the runner system.
+#[test]
+fn an_update_without_the_runner_system_names_its_way_out_and_that_way_works() {
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        fake.runner_system_down.set(true);
+        let b = build(b2, d.path(), "c1");
+        // no --force: the green record cannot be read, and the refusal names the way out
+        let end = fake.update(b2, &fake.from(&b));
+        let UpdateEnd::Refused { code, why, .. } = &end else {
+            panic!("{end:?}");
+        };
+        assert_eq!(*code, 2, "{end:?}");
+        assert!(why.contains(WAY_OUT), "{why}");
+        assert!(why.contains("--force"), "{why}");
+        assert_eq!(fake.layout.current_id(b2), None, "nothing was installed");
+        // a failed build says the same
+        let args = Args {
+            commit: Some("c1".into()),
+            force: true,
+            ..Args::default()
+        };
+        let end = fake.update(b2, &args);
+        let UpdateEnd::Refused { why, .. } = &end else {
+            panic!("{end:?}");
+        };
+        assert!(why.contains(WAY_OUT), "{why}");
+        // the way out
+        let mut out = fake.from(&b);
+        out.force = true;
+        out.runners = RunnersMode::Later;
+        let end = fake.update(b2, &out);
+        assert!(
+            matches!(end, UpdateEnd::Done { .. }),
+            "{end:?} {}",
+            fake.said()
+        );
+        assert_eq!(fake.current_commit(b2), "c1");
     })
     .unwrap();
 }
