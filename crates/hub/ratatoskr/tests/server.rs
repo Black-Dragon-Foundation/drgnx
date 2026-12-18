@@ -7,11 +7,11 @@ use ratatoskr::proc::{Command, Io};
 use runstav::paths;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use support::{BIN, Hub, Root, ping};
+use support::{BIN, FAILED_AFTER, Hub, Root, ping};
 #[cfg(feature = "test-hooks")]
 use {
     serde_json::{Value, json},
-    support::{Client, FAILED_AFTER, mock_binary},
+    support::{Client, mock_binary},
 };
 
 fn mode(b: &saman::Blocking, p: &Path) -> u32 {

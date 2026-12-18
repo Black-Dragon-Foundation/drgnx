@@ -701,6 +701,7 @@ fn no_download_on_an_idle_path() {
 /// formed again) and nothing but the reopen starts them again, since no call names the root afterwards. The model
 /// is `test-tiny`, served by `ratatoskr-mock` from its fixtures; `search/list` reads the open flag without opening
 /// anything, so the root stays open for more samples than the drop and the reopen take.
+#[cfg(feature = "test-hooks")]
 #[test]
 fn an_install_end_reopens_the_open_projects() {
     saman::entry(|b| {
@@ -813,6 +814,7 @@ fn an_install_end_reopens_the_open_projects() {
 /// Pattern D. One install of a model at a time, through its row: while a download of `test-tiny` runs (its host takes
 /// the connection and never answers), a second download joins it (`started: false`) and an import is refused, typed;
 /// nothing is installed twice.
+#[cfg(feature = "test-hooks")]
 #[test]
 fn an_import_while_a_download_runs_is_refused_and_a_second_download_joins() {
     saman::entry(|b| {
