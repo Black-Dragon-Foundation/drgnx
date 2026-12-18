@@ -2240,4 +2240,6 @@ pub async fn visible(r: &Runner, c: &stofn::caller::Caller, id: &str) -> Result<
 }
 
 #[cfg(test)]
+mod shape_tests;
+#[cfg(test)]
 mod tests;

@@ -176,6 +176,9 @@ fn config_path(p: &Path) -> Result<&str, String> {
 }
 
 #[cfg(test)]
+mod shape_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

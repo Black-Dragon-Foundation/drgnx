@@ -616,4 +616,6 @@ pub fn print_form(name: &str, spec: &SearchSpec) -> String {
 }
 
 #[cfg(test)]
+mod shape_tests;
+#[cfg(test)]
 mod tests;

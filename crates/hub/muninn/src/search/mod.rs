@@ -828,6 +828,9 @@ async fn engine_systemd() -> Option<PathBuf> {
 }
 
 #[cfg(test)]
+mod shape_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use hrafn_embed::cache::{ModelState, state};

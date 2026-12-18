@@ -1637,3 +1637,6 @@ mod kept_tests;
 
 #[cfg(test)]
 mod moved_tests;
+
+#[cfg(test)]
+mod shape_tests;

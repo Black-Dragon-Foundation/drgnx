@@ -65,6 +65,10 @@ took the runner system down). `skuld::shape::assert_required::<T>(what, &[..])` 
 `T` cannot be read without, found from the type alone (no sample): a new field fails the test and names it. The
 `jobs.db` rows are pinned in `leidangr/src/runners/job/shape_tests.rs`. The probe reads the first variant of each enum
 and then each other one; a variant that it cannot read (an odd text, a tuple) is a gap in the list, marked `?place#n`.
+Other stores are pinned the same way: the exec layer's `summary.json` and `pending`, the runner registry's record, a
+stage's unit-cache config and a check's reused job end (`leidangr`), a job's facts, rows and evidence (`vordr`), the model
+consent and install rows and the saved searches file (`muninn`), and the saved budget (`stjorn`). A column that is read
+as untyped `serde_json::Value` (most of `norn`, `stjorn`, `spor` and `urdr`'s graph data) has no type to pin.
 A field with a default hides its type, so such a type has its own test. An enum with an internal tag whose variants hold
 enums has no place in its errors: `required_paths_from` starts from a seed that names the tag.
 
