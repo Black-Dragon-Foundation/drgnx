@@ -221,9 +221,20 @@ pub fn held_mib(
     p95_mib: Option<u64>,
     s: &crate::sizing::HoldRule,
 ) -> u64 {
-    // STUB for the red run
-    let _stub = (peak_mib, p95_mib, s);
-    grant_mib
+    let history = p95_mib.map_or(0, |p| up(p as f64 * s.margin));
+    if peak_mib == 0 && history == 0 {
+        return grant_mib;
+    }
+    let by_peak = if peak_mib == 0 {
+        0
+    } else {
+        up(peak_mib as f64 * s.margin)
+    };
+    by_peak
+        .max(history)
+        .max(s.floor_mib)
+        .min(grant_mib)
+        .max(peak_mib)
 }
 
 /// The decision for a job with ESTIMATE under CTX and S: its grant, or why it waits.
