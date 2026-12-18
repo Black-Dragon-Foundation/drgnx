@@ -476,6 +476,20 @@ impl Queue {
         jb::answered(later).await
     }
 
+    /// The units of traced stage ID at TREE_KEY that are green by the whole-tree pass, not by a manifest.
+    pub async fn green_by_tree(
+        &self,
+        id: &forseti::stage::StageId,
+        tree_key: &str,
+        files: &[forseti::passkey::TreeFile],
+    ) -> villa::Result<Vec<String>> {
+        let (id, tree_key, files) = (id.clone(), tree_key.to_string(), files.to_vec());
+        let later = self
+            .ask_owner(move |_, q, st| q.green_by_tree_in(st, &id, &tree_key, &files))
+            .await?;
+        Ok(jb::answered(later).await?.unwrap_or_default())
+    }
+
     /// The pass that answers a check's job in place of a run (see `reusable_in`).
     pub async fn reusable(
         &self,

@@ -318,6 +318,13 @@ histogram of its answer times. `jobs green` takes the manifests of a traced stag
 runners of the architecture; with no runner's facts known it prints `NOTE stage: no runner's facts are known` and the
 stage's units are missing. `jobs.manifests-per-key` (default 4) is how many manifests one unit keeps for one fixed part.
 
+A unit that can never be recorded (its tasks run in a mount view that the recorder cannot resolve: the sandbox units)
+has no manifest, but it is green when it ran and passed at exactly this tree. This pass is kept by the whole tree id,
+never by a manifest, and it needs no runner facts. `jobs reads` says `green by its manifest` or `green by the whole-tree
+pass` for each unit, and `jobs green` prints `NOTE stage unit: green by the whole-tree pass` for each unit that is green
+by that rule. When a traced stage has passed units and the recorder has no reads for any of them, `jobs check` and the hub
+log print a warning that names the stage and says that every unit runs again.
+
 ## Output
 
 ```

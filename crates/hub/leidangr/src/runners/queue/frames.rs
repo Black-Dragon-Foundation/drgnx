@@ -1701,7 +1701,7 @@ impl Queue {
                         .is_some_and(|x| x.r.trust == RunnerTrust::Shared)
                 });
                 let evidence = Self::evidence_of(st, job, &result, runner.as_deref());
-                if let (true, Some(r)) = (evidence.recorded.facts_changed, runner.as_deref()) {
+                if let (true, Some(r)) = (evidence.facts_changed(), runner.as_deref()) {
                     Self::reprobe(st, r);
                 }
                 let ran = Ran {
@@ -1987,28 +1987,36 @@ impl Queue {
                 .collect()
         };
         // the recording the runner put in its result (recorded keys): its manifests and what each unit read or lost
-        let recorded = result
+        // it is made into evidence on the job store's thread, in the transaction that ends the job: the owner thread
+        // does no tree-sized work here (the control plane answers in 100 ms)
+        let tree = st
+            .store
+            .get(job)
+            .and_then(|j| j.stage)
+            .map(|s| s.tree)
+            .unwrap_or_default();
+        let pending = result
             .get("recorded")
             .and_then(|v| serde_json::from_value::<forseti::recorded::Recorded>(v.clone()).ok())
             .filter(|_| traced)
             .map(|rec| {
-                jb::recorded::of(
-                    &rec,
-                    &pack.stage_id,
-                    &files,
-                    &passed_tests,
-                    lookup.as_deref(),
-                    st.manifests_per_key(),
-                )
-            })
-            .unwrap_or_default();
+                std::sync::Arc::new(jb::recorded::RecordedInput {
+                    rec: std::sync::Arc::new(rec),
+                    id: pack.stage_id.clone(),
+                    files: files.clone(),
+                    passed: passed_tests,
+                    lookup,
+                    keep: st.manifests_per_key(),
+                    tree,
+                })
+            });
         jb::Evidence {
             units,
             failure: None,
             cache: None,
             evict: None,
-            recorded,
-            pending: None,
+            recorded: jb::recorded::RecordedEvidence::default(),
+            pending,
         }
     }
 
@@ -2569,7 +2577,7 @@ impl Queue {
                     }
                     // the units it ran that passed go with its end, in the store's one transaction
                     let mut evidence = Self::evidence_of(st, &job, &result, runner.as_deref());
-                    if let (true, Some(r)) = (evidence.recorded.facts_changed, runner.as_deref()) {
+                    if let (true, Some(r)) = (evidence.facts_changed(), runner.as_deref()) {
                         Self::reprobe(st, r);
                     }
                     // what its compiler cache did for it, as the runner read it after the job

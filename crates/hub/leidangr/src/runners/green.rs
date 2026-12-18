@@ -77,7 +77,13 @@ pub fn lines(g: &Green) -> String {
     let notes = g.no_facts.iter().map(|s| {
         format!("NOTE {s}: no runner's facts are known, so its recorded units are missing\n")
     });
-    missing.chain(notes).collect()
+    // the rule that made a unit green is named when it is not the usual one (a manifest or a declared key)
+    let by_tree = g.by_tree.iter().map(|(s, u)| {
+        format!(
+            "NOTE {s} {u}: green by the whole-tree pass (the unit can never be recorded; it passed at exactly this tree)\n"
+        )
+    });
+    missing.chain(notes).chain(by_tree).collect()
 }
 
 /// The stages with something missing, once each, in the gate's order: what `--run` submits.

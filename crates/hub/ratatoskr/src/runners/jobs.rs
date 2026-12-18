@@ -212,7 +212,11 @@ pub async fn reads(
             recorded: c.recorded,
             entries: c.entries,
             aborted: c.aborted,
-            green_by: None,
+            green_by: match (c.recorded, c.tree_pass) {
+                (true, _) => Some("manifest".to_string()),
+                (false, true) => Some("tree-pass".to_string()),
+                (false, false) => None,
+            },
             losses: c
                 .losses
                 .iter()

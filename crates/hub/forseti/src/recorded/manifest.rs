@@ -23,29 +23,80 @@ enum Node<'a> {
 /// The tree as a path index: files by path, and the directories that hold a file. Made once for a tree and asked for
 /// each manifest that is tried against it.
 pub struct TreeIndex<'a> {
-    all: &'a [TreeFile],
     files: BTreeMap<&'a str, &'a TreeFile>,
     dirs: BTreeSet<String>,
+    /// For each directory (the root is `""`): the names directly under it with their modes, so that a directory's digest
+    /// is made without a scan of the listing.
+    children: BTreeMap<&'a str, BTreeMap<&'a str, u32>>,
+    /// A row has no mode: the listing is in the old format, which makes no entries.
+    old_listing: bool,
 }
 
 impl<'a> TreeIndex<'a> {
     /// The index of the listing FILES.
     pub fn of(files: &'a [TreeFile]) -> TreeIndex<'a> {
         let mut dirs = BTreeSet::new();
+        let mut children: BTreeMap<&'a str, BTreeMap<&'a str, u32>> = BTreeMap::new();
         for t in files {
-            let mut p = t.path.as_str();
-            while let Some((parent, _)) = p.rsplit_once('/') {
-                if !dirs.insert(parent.to_string()) {
-                    break;
-                }
-                p = parent;
+            let (parent, name) = t.path.rsplit_once('/').unwrap_or(("", t.path.as_str()));
+            children
+                .entry(parent)
+                .or_default()
+                .insert(name, t.mode.unwrap_or(0));
+            let mut d = parent;
+            while !d.is_empty() && dirs.insert(d.to_string()) {
+                let (up, base) = d.rsplit_once('/').unwrap_or(("", d));
+                children.entry(up).or_default().insert(base, DIR_MODE);
+                d = up;
             }
         }
         TreeIndex {
-            all: files,
             files: files.iter().map(|t| (t.path.as_str(), t)).collect(),
             dirs,
+            children,
+            old_listing: files.iter().any(|t| t.mode.is_none()),
         }
+    }
+
+    /// The blob of the file at PATH; none for a path the listing does not hold as a file.
+    pub fn blob(&self, path: &str) -> Option<&'a str> {
+        self.files.get(path).map(|t| t.blob.as_str())
+    }
+
+    /// The digest of the names and modes directly under PATH ([`dir_digest`], without a scan of the listing).
+    pub fn dir_digest(&self, path: &str) -> String {
+        let key = match path {
+            "." => "",
+            p => p.trim_end_matches('/'),
+        };
+        self.children
+            .get(key)
+            .map_or_else(|| digest_of(&BTreeMap::new()), digest_of)
+    }
+
+    /// The manifest entries of READS in this tree, sorted and without repeats (see [`entries`]).
+    pub fn entries(&self, reads: &[Read]) -> Result<Vec<Entry>, NoTraceReason> {
+        if self.old_listing {
+            return Err(NoTraceReason::OldListing);
+        }
+        let mut out = BTreeSet::new();
+        for r in reads {
+            let path = r.path.clone();
+            out.insert(match (self.node(&r.path), r.kind) {
+                (Node::File(t), _) => Entry::File {
+                    path,
+                    mode: t.mode.unwrap_or(0),
+                    blob: t.blob.clone(),
+                },
+                (Node::Dir, ReadKind::List) => Entry::Dir {
+                    digest: self.dir_digest(&r.path),
+                    path,
+                },
+                (Node::Dir, _) => Entry::IsDir { path },
+                (Node::Nothing, _) => Entry::Absent { path },
+            });
+        }
+        Ok(out.into_iter().collect())
     }
 
     /// Whether every entry holds in the tree: the same mode and blob, the same directory digest, a directory that is
@@ -57,7 +108,7 @@ impl<'a> TreeIndex<'a> {
                 Node::File(t) if t.mode == Some(*mode) && &t.blob == blob
             ),
             Entry::Dir { path, digest } => {
-                matches!(self.node(path), Node::Dir) && &dir_digest(path, self.all) == digest
+                matches!(self.node(path), Node::Dir) && &self.dir_digest(path) == digest
             }
             Entry::IsDir { path } => matches!(self.node(path), Node::Dir),
             Entry::Absent { path } => matches!(self.node(path), Node::Nothing),
@@ -78,24 +129,11 @@ impl<'a> TreeIndex<'a> {
 /// The digest of the names and modes directly under PATH (a hex SHA-256): a new, removed or re-moded file in the
 /// directory moves it. A subdirectory counts by its name.
 pub fn dir_digest(path: &str, files: &[TreeFile]) -> String {
-    let prefix = match path {
-        "" | "." => String::new(),
-        p => format!("{}/", p.trim_end_matches('/')),
-    };
-    let mut children: BTreeMap<&str, u32> = BTreeMap::new();
-    for t in files {
-        let Some(rest) = t.path.strip_prefix(prefix.as_str()) else {
-            continue;
-        };
-        match rest.split_once('/') {
-            Some((dir, _)) => {
-                children.insert(dir, DIR_MODE);
-            }
-            None => {
-                children.insert(rest, t.mode.unwrap_or(0));
-            }
-        }
-    }
+    TreeIndex::of(files).dir_digest(path)
+}
+
+/// The digest of a directory's children (name to mode).
+fn digest_of(children: &BTreeMap<&str, u32>) -> String {
     let mut f = Feed(Sha256::new());
     f.str("dir-v1");
     f.0.update((children.len() as u64).to_le_bytes());
@@ -110,28 +148,7 @@ pub fn dir_digest(path: &str, files: &[TreeFile]) -> String {
 /// not hold is `Absent` (also a path that the job made later: the fact at the start is what counts). A listing with a
 /// row that has no mode is the old format: no manifest.
 pub fn entries(reads: &[Read], files: &[TreeFile]) -> Result<Vec<Entry>, NoTraceReason> {
-    if files.iter().any(|t| t.mode.is_none()) {
-        return Err(NoTraceReason::OldListing);
-    }
-    let index = TreeIndex::of(files);
-    let mut out = BTreeSet::new();
-    for r in reads {
-        let path = r.path.clone();
-        out.insert(match (index.node(&r.path), r.kind) {
-            (Node::File(t), _) => Entry::File {
-                path,
-                mode: t.mode.unwrap_or(0),
-                blob: t.blob.clone(),
-            },
-            (Node::Dir, ReadKind::List) => Entry::Dir {
-                digest: dir_digest(&r.path, files),
-                path,
-            },
-            (Node::Dir, _) => Entry::IsDir { path },
-            (Node::Nothing, _) => Entry::Absent { path },
-        });
-    }
-    Ok(out.into_iter().collect())
+    TreeIndex::of(files).entries(reads)
 }
 
 #[cfg(test)]

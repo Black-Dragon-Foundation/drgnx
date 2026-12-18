@@ -61,6 +61,14 @@ pub struct Evidence {
     pub pending: Option<std::sync::Arc<super::recorded::RecordedInput>>,
 }
 
+impl Evidence {
+    /// Whether the runner's key facts at the job's end are not the facts of the lookup before it: the hub asks that runner
+    /// for its facts again. Cheap: it does no tree work.
+    pub fn facts_changed(&self) -> bool {
+        self.recorded.facts_changed || self.pending.as_ref().is_some_and(|p| p.facts_changed())
+    }
+}
+
 /// The passes of EV's units that passed, written for job JOB of stage STAGE, ended at AT (in the transaction that ends it).
 pub(super) fn record(
     tx: &urdr::Connection,
@@ -77,7 +85,23 @@ pub(super) fn record(
         )
         .map_err(db)?;
     }
-    record_recorded(tx, stage, job, at, &ev.recorded)
+    // a traced job's recording is made into evidence here, on the job store's thread, never on the queue's owner thread
+    let made;
+    let recorded = match &ev.pending {
+        Some(input) => {
+            made = input.compute();
+            &made
+        }
+        None => &ev.recorded,
+    };
+    if let Some(stats) = &recorded.stage
+        && recorded.reports.is_empty()
+        && stats.passed > 0
+        && let Some(line) = super::recorded::no_record_line(&stats.stage, job, stats, &[])
+    {
+        tracing::warn!("runners: job {job}: {line}");
+    }
+    record_recorded(tx, stage, job, at, recorded)
 }
 
 /// The recording's rows of job JOB, written in the same transaction as its passes. A manifest that waits on a compile
@@ -112,6 +136,15 @@ fn record_recorded(
         tx.execute(
             "insert or replace into job_compile_verdict(hash, digest, verdict, job, at) values (?1, ?2, ?3, ?4, ?5)",
             (hash, digest, encode(verdict)?, job, at as i64),
+        )
+        .map_err(db)?;
+    }
+    // a unit that can never be recorded and passed: its pass is the whole tree's (the user's decision: a unit that ran
+    // and passed at this exact tree is green, with no manifest)
+    for (unit, tests) in &r.tree_passes {
+        tx.execute(
+            "insert or replace into job_unit_pass(stage, unit, key, job, at, tests) values (?1, ?2, ?3, ?4, ?5, ?6)",
+            (stage, unit, tree_key(&r.tree), job, at as i64, tests),
         )
         .map_err(db)?;
     }
@@ -274,6 +307,19 @@ impl Store {
         self.later(move |c| green_in(c, &id, &tree, &files, now, max_age, &facts))
     }
 
+    /// The units of traced stage ID at TREE that are green by the whole-tree pass and not by a manifest (the rule `jobs
+    /// green` names for them); none: no job listed the units at this tree.
+    pub fn green_by_tree_later(
+        &mut self,
+        id: &StageId,
+        tree: &str,
+        files: &[forseti::passkey::TreeFile],
+        facts: Vec<BTreeMap<String, String>>,
+    ) -> super::store::Later<Option<Vec<String>>> {
+        let (id, tree, files) = (id.clone(), tree.to_string(), files.to_vec());
+        self.later(move |c| by_tree_in(c, &id, &tree, &files, &facts))
+    }
+
     /// The job and time of the pass that answers stage ID at TREE whole, when every unit of it has a pass at its key.
     pub fn reuse_later(
         &mut self,
@@ -351,12 +397,15 @@ impl Store {
     /// (the rule `jobs green` names for them).
     pub fn green_by_tree(
         &self,
-        _id: &StageId,
-        _tree: &str,
-        _files: &[forseti::passkey::TreeFile],
-        _facts: &[BTreeMap<String, String>],
+        id: &StageId,
+        tree: &str,
+        files: &[forseti::passkey::TreeFile],
+        facts: &[BTreeMap<String, String>],
     ) -> Vec<String> {
-        vec![]
+        let (id, tree, files, facts) =
+            (id.clone(), tree.to_string(), files.to_vec(), facts.to_vec());
+        self.read_sync(move |c| by_tree_in(c, &id, &tree, &files, &facts))
+            .unwrap_or_default()
     }
 
     /// See [`Store::reuse_later`].
@@ -494,9 +543,55 @@ fn keys_at(
 /// Every row of a unit's manifests is looked at when no `jobs.manifests-per-key` is at hand: the writer's prune keeps few.
 const ALL_ROWS: usize = i64::MAX as usize;
 
+/// The key of the whole-tree pass of a unit that can never be recorded: the tree id, never a manifest.
+pub(super) fn tree_key(tree: &str) -> String {
+    format!("tree:{tree}")
+}
+
+/// The traced stage ID's units at TREE, each with the pass that makes it green: the newest manifest that holds in FILES
+/// under the fixed part of any of the key facts FACTS (a runner's), else the whole-tree pass of a unit that can never be
+/// recorded and ran and passed at exactly TREE. None: no job listed the units at this tree.
+fn traced_hits(
+    c: &urdr::Connection,
+    id: &StageId,
+    tree: &str,
+    files: &[forseti::passkey::TreeFile],
+    facts: &[BTreeMap<String, String>],
+) -> Option<BTreeMap<String, Option<(String, u64)>>> {
+    let stage = id.digest();
+    let by_tree = tree_key(tree);
+    let mut hits = manifest_hits(c, id, tree, files, facts)?;
+    for (unit, hit) in &mut hits {
+        if hit.is_none() {
+            *hit = pass_in(c, &stage, unit, &by_tree);
+        }
+    }
+    Some(hits)
+}
+
+/// The traced stage ID's units at TREE that are green by the whole-tree pass and not by a manifest (what `jobs green`
+/// names). None: no job listed the units at this tree.
+fn by_tree_in(
+    c: &urdr::Connection,
+    id: &StageId,
+    tree: &str,
+    files: &[forseti::passkey::TreeFile],
+    facts: &[BTreeMap<String, String>],
+) -> Option<Vec<String>> {
+    let stage = id.digest();
+    let by_tree = tree_key(tree);
+    Some(
+        manifest_hits(c, id, tree, files, facts)?
+            .into_iter()
+            .filter(|(unit, hit)| hit.is_none() && pass_in(c, &stage, unit, &by_tree).is_some())
+            .map(|(unit, _)| unit)
+            .collect(),
+    )
+}
+
 /// The traced stage ID's units at TREE (its listing, kept by a job of the stage) each with the newest manifest that holds
 /// in FILES under the fixed part of any of the key facts FACTS (a runner's). None: no job listed the units at this tree.
-fn traced_hits(
+fn manifest_hits(
     c: &urdr::Connection,
     id: &StageId,
     tree: &str,

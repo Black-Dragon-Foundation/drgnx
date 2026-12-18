@@ -1168,7 +1168,15 @@ pub fn render_reads(c: &runstav::methods::runners::Reads) -> String {
     }
     for u in &c.units {
         if u.recorded {
-            out.push_str(&format!("{}: recorded, {} entries\n", u.unit, u.entries));
+            out.push_str(&format!(
+                "{}: recorded, {} entries, green by its manifest\n",
+                u.unit, u.entries
+            ));
+        } else if u.green_by.as_deref() == Some("tree-pass") {
+            out.push_str(&format!(
+                "{}: not recorded, green by the whole-tree pass (it can never be recorded)\n",
+                u.unit
+            ));
         } else {
             out.push_str(&format!("{}: not recorded, it runs again\n", u.unit));
         }

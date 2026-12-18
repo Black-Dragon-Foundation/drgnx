@@ -158,6 +158,7 @@ pub(crate) async fn green(
     } = ask_tree(f, worktree.as_str(), p.role, None).await?;
     let mut answers = vec![];
     let mut no_facts = vec![];
+    let mut by_tree_units: Vec<(String, String)> = vec![];
     for (stage, max_age) in &gate {
         let pl = planned
             .iter()
@@ -176,6 +177,14 @@ pub(crate) async fn green(
             .await
             .map_err(villa_err)?;
         answers.push((stage.clone(), missing));
+        // the units that are green by the whole-tree pass, not by a manifest: the answer names that rule for them
+        if pl.job.stage_id.recorded.is_some() {
+            let by_tree = q
+                .green_by_tree(&pl.job.stage_id, &pl.job.tree_key, files.files())
+                .await
+                .map_err(villa_err)?;
+            by_tree_units.extend(by_tree.into_iter().map(|u| (stage.clone(), u)));
+        }
         // a traced stage is judged by manifests under the key facts of the user's runners: with none known, say so
         if pl.job.stage_id.recorded.is_some()
             && q.key_facts(&pl.job.stage_id.arch)
@@ -188,6 +197,7 @@ pub(crate) async fn green(
     }
     let mut g = crate::runners::green::missing_of(answers);
     g.no_facts = no_facts;
+    g.by_tree = by_tree_units;
     let mut ran = vec![];
     if p.run && !g.missing.is_empty() {
         let names = crate::runners::green::run_stages(&g);
@@ -219,7 +229,11 @@ pub(crate) async fn green(
             .collect(),
         ran,
         no_facts: g.no_facts,
-        by_tree: vec![],
+        by_tree: g
+            .by_tree
+            .into_iter()
+            .map(|(stage, unit)| GreenMissing { stage, unit })
+            .collect(),
     })
 }
 

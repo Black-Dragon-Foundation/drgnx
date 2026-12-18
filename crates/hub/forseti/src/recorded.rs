@@ -50,8 +50,7 @@ impl LossReason {
     /// Whether no run can ever make this loss go away: the unit's tasks live in a mount view that the recorder cannot
     /// resolve (a sandbox unit). Its pass is then kept by the whole tree id, never by a manifest (the user's decision).
     pub fn never_recordable(self) -> bool {
-        // stub: no loss is yet known as never recordable
-        false
+        matches!(self, LossReason::ForeignView)
     }
 }
 

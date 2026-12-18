@@ -2459,6 +2459,19 @@ impl Queue {
             .green_later(id, tree_key, files, now, max_age, facts)
     }
 
+    /// The units of traced stage ID at TREE_KEY that are green by the whole-tree pass and not by a manifest
+    /// ([`jb::Store::green_by_tree_later`]): the rule `jobs green` names for them.
+    pub(super) fn green_by_tree_in(
+        &self,
+        st: &mut Core,
+        id: &forseti::stage::StageId,
+        tree_key: &str,
+        files: &[forseti::passkey::TreeFile],
+    ) -> jb::Later<Option<Vec<String>>> {
+        let facts = Self::key_facts_of(st, &id.arch);
+        st.store.green_by_tree_later(id, tree_key, files, facts)
+    }
+
     /// The job and time of the pass that answers stage ID at TREE_KEY whole ([`jb::Store::reuse_later`]).
     pub(super) fn reuse_in(
         &self,

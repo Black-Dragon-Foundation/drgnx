@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use forseti::passkey::TreeFile;
 use forseti::recorded::{
-    self, Entry, Loss, LossReason, Outcome, Read, ReadKind, Recorded, UnitReport, Verdict,
+    Entry, Loss, LossReason, Outcome, Read, ReadKind, Recorded, TreeIndex, UnitReport, Verdict,
 };
 use forseti::stage::StageId;
 use serde::{Deserialize, Serialize};
@@ -111,16 +111,18 @@ impl RecordedInput {
 /// The digest of the blobs of the paths that a compile unit's lines list, from the listing: a change of one listed file
 /// is another digest. A path that the listing does not hold counts as absent.
 pub fn compile_digest(lines: &[String], files: &[TreeFile]) -> String {
+    compile_digest_in(lines, &TreeIndex::of(files))
+}
+
+/// [`compile_digest`] over an index of the listing, made once for the whole job (a path is looked up, not searched for).
+fn compile_digest_in(lines: &[String], index: &TreeIndex<'_>) -> String {
     let mut paths: Vec<&String> = lines.iter().collect();
     paths.sort();
     paths.dedup();
     let mut h = Sha256::new();
     h.update(b"compile-v1");
     for p in paths {
-        let blob = files
-            .iter()
-            .find(|t| &t.path == p)
-            .map_or("absent", |t| t.blob.as_str());
+        let blob = index.blob(p).unwrap_or("absent");
         h.update((p.len() as u64).to_le_bytes());
         h.update(p.as_bytes());
         h.update((blob.len() as u64).to_le_bytes());
@@ -153,18 +155,23 @@ pub fn of(
         },
         counts: rec.counts.clone(),
         answer_ns: rec.answer_ns.clone(),
-        passed: 0,
-        unread: 0,
+        passed: passed.len() as u32,
+        unread: passed
+            .iter()
+            .filter(|(u, _)| !rec.units.contains_key(u))
+            .count() as u32,
     });
     let stage_losses = match &rec.outcome {
         Outcome::Untraced(_) => return out,
         Outcome::Complete => vec![],
         Outcome::Incomplete(l) => l.clone(),
     };
+    // one index of the listing for the whole job: no unit and no compile line scans the listing
+    let index = TreeIndex::of(files);
     let digests: BTreeMap<&String, String> = rec
         .compile
         .iter()
-        .map(|(h, c)| (h, compile_digest(&c.lines, files)))
+        .map(|(h, c)| (h, compile_digest_in(&c.lines, &index)))
         .collect();
     for (h, c) in &rec.compile {
         if !matches!(c.verdict, Verdict::NotRun) {
@@ -214,13 +221,18 @@ pub fn of(
         losses.sort();
         losses.dedup();
         // a listing in the old format makes no entries: no record
-        let Ok(entries) = recorded::entries(&reads, files) else {
+        let Ok(entries) = index.entries(&reads) else {
             continue;
         };
         let record = match (&fixed, losses.is_empty()) {
             (Some(f), true) => Some(f.clone()),
             _ => None,
         };
+        // a unit that can never be recorded takes the whole tree's pass: it ran and passed at exactly this tree
+        let tree_pass = !losses.is_empty() && losses.iter().all(|l| l.reason.never_recordable());
+        if tree_pass {
+            out.tree_passes.push((unit.clone(), *tests));
+        }
         out.reports.push((
             unit.clone(),
             UnitReport {
@@ -232,7 +244,7 @@ pub fn of(
                 },
                 aborted: ur.aborted,
                 recorded: record.is_some(),
-                tree_pass: false,
+                tree_pass,
             },
         ));
         if let Some(fixed) = record {
@@ -283,10 +295,20 @@ pub fn no_record_line(
             kebab(reason)
         ));
     }
+    // the silent case: units passed and the recorder has no reads for any of them, so no unit has a report at all
+    if reports.is_empty() && stats.passed > 0 {
+        let n = stats.passed;
+        let units = if n == 1 { "unit" } else { "units" };
+        return Some(format!(
+            "warning: {stage}: {n} {units} passed and the recorder has no reads for any of them (outcome: {}): every unit runs again: ratatoskr jobs reads {job}",
+            stats.outcome
+        ));
+    }
+    // a unit with the whole-tree pass is green and has nothing to say
     let lost: Vec<&UnitReport> = reports
         .iter()
         .map(|(_, r)| r)
-        .filter(|r| !r.recorded)
+        .filter(|r| !r.recorded && !r.tree_pass)
         .collect();
     if lost.is_empty() {
         return None;
