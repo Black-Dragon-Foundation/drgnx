@@ -22,7 +22,7 @@ struct Open {
 /// The lane's one state: not open yet (or the file was missing), open on a file, or ended for good.
 enum Phase {
     Idle,
-    Open(Open),
+    Open(Box<Open>),
     Closed,
 }
 
@@ -119,11 +119,11 @@ impl Reopen {
                     answer
                 }
                 Phase::Idle => {
-                    *held = Phase::Open(Open {
+                    *held = Phase::Open(Box::new(Open {
                         id,
                         store,
                         handle: handle.clone(),
-                    });
+                    }));
                     Ok(handle)
                 }
             }

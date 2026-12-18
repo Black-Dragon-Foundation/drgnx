@@ -161,10 +161,13 @@ pub(crate) struct Out {
 /// [`Mode::ReadOnly`] names its own.
 pub const READERS: usize = 2;
 
+/// One read: the reader thread's token and its connection (`&mut`, for a caller that uses a backup or a savepoint).
+pub(crate) type ReadJob = Box<dyn FnOnce(&saman::Blocking, &mut Connection) + Send>;
+
 /// A message to a reader thread.
 pub(crate) enum ReadMsg {
-    /// A read: the reader thread's token and its connection (`&mut`, for a caller that uses a backup or a savepoint).
-    Run(Box<dyn FnOnce(&saman::Blocking, &mut Connection) + Send>),
+    /// A read.
+    Run(ReadJob),
     Stop,
 }
 

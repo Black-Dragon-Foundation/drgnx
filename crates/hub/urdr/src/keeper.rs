@@ -86,11 +86,6 @@ impl Keeper {
         true
     }
 
-    /// The store's own pressure reading now.
-    pub(crate) fn reading(&self) -> crate::pressure::Reading {
-        self.gauge.reading()
-    }
-
     /// The sync thread ends, and its connection closes.
     pub(crate) fn end(self, b: &saman::Blocking) {
         if let Some(s) = self.syncer {
