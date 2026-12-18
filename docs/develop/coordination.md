@@ -152,8 +152,8 @@ conformance data). Rules:
   (see "Excise" below).
 - **Writers take the transaction.** Each `norn::write::*` writer takes `&mut WTx` (`urdr::graph::Tx`), runs its SQL
   through `tx.sql()` and the entity and link primitives with `&mut tx`; readers take the read connection (`&Tx`,
-  a plain `Connection`) and read the kept tables and the compat views. `CoordDb::read` runs on a read-only connection
-  of its own, outside any transaction.
+  a plain `Connection`) and read the kept tables and the compat views. `CoordDb::read` runs on a reader thread of
+  the file's read lane, outside any transaction.
 - **Hub keys are `meta`.** `write::meta` (`log-version`, `seen:AGENT`, `held:AGENT`, `rate-told:AGENT`,
   `event-pruned`) reads and writes the `meta` table, through the class guard (`setting:` keys are the user's). Since
   schema 23 `meta` is the one table of the keys and the schema number (`kv` and the read-only view are gone).
@@ -174,9 +174,10 @@ conformance data). Rules:
 - **Not ready.** While the graph writer is not ready (the opening rule failed or waits) a
   write is `NotReady` with the opening rule's text, and a read too. There is no read-only mode for a newer schema: a
   file of another schema is made again.
-- **Follows the file.** The hub's 2 s schema tick calls the writer's `tick` and `CoordDb::tick`: the writer runs its
-  rule again while not ready and opens a replaced file (R-T14-2); the read connection opens when not open and again
-  when the file's `(dev, inode)` changed. A read or write that finds the store not open asks the writer to look once
+- **Follows the file.** The hub's 2 s schema tick calls the writer's `tick`: the writer runs its rule again while not
+  ready and opens a replaced file (R-T14-2). The reads follow the file on their own: they run on the file's read lane
+  (`urdr::Reopen`), which opens at the first read and again when the file's `(dev, inode)` changed, checked on each
+  read. A read or write that finds the store not open asks the writer to look once
   itself first, so a `work.db` made or migrated after the hub started is used by the next call, the front's methods
   and the coordination tools alike, not 2 s later.
 - **Excise.** `write::CoordBlanker` (`write::blankers()`, added to every `urdr::graph::excise::excise` call) blanks

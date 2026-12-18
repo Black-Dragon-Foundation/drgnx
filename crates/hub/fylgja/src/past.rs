@@ -833,7 +833,9 @@ impl History {
         }
         let spec = urdr::StoreSpec {
             path: path.clone(),
-            mode: urdr::Mode::ReadOnly,
+            mode: urdr::Mode::ReadOnly {
+                readers: urdr::READERS,
+            },
             schema: None,
         };
         urdr::open_store(b, &spec)

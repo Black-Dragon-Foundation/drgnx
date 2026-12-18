@@ -523,7 +523,9 @@ fn proc_pids(b: &saman::Blocking, dir: &Path) -> Vec<i32> {
         b,
         &urdr::StoreSpec {
             path: dir.join("runtime.db"),
-            mode: urdr::Mode::ReadOnly,
+            mode: urdr::Mode::ReadOnly {
+                readers: urdr::READERS,
+            },
             schema: Some(&runtime_db::SCHEMA),
         },
     )

@@ -157,12 +157,14 @@ struct Out {
     held: Arc<crate::readers::Log>,
 }
 
-/// How many reader threads a store has (each owns a read-only connection of its file).
-const READERS: usize = 2;
+/// How many reader threads a writable store has (each owns a read-only connection of its file); a read-only store's
+/// [`Mode::ReadOnly`] names its own.
+pub const READERS: usize = 2;
 
 /// A message to a reader thread.
 enum ReadMsg {
-    Run(Box<dyn FnOnce(&Connection) + Send>),
+    /// A read: the reader thread's token and its connection (`&mut`, for a caller that uses a backup or a savepoint).
+    Run(Box<dyn FnOnce(&saman::Blocking, &mut Connection) + Send>),
     Stop,
 }
 
@@ -174,22 +176,36 @@ struct Readers {
 }
 
 impl Readers {
-    /// [`READERS`] threads on read-only connections of PATH (opened here, so a failure is the caller's).
-    fn start(path: &std::path::Path) -> Result<Readers> {
+    /// N threads on read-only connections of PATH (opened here, so a failure is the caller's).
+    fn start(path: &std::path::Path, n: usize) -> Result<Readers> {
         let (tx, rx) = std::sync::mpsc::channel::<ReadMsg>();
         let rx = Arc::new(Mutex::new(rx));
         let mut threads = Vec::new();
-        for _ in 0..READERS {
+        for _ in 0..n {
             // `mode=ro`: the owner thread is the store's one writer, and a `read` that writes fails with the error that
             // names it (it belongs on `write`, or on `on_owner` when it needs the owner connection)
-            let conn = crate::open::open_readonly(path)?;
+            let mut conn = crate::open::open_readonly(path)?;
             let rx = rx.clone();
+            let path = path.to_path_buf();
             let thread = saman::spawn_thread("urdr-read", move |b| {
                 loop {
                     // one reader waits for the next message; the others wait for the lock
                     let msg = saman::recv(b, &saman::lock(&rx));
                     match msg {
-                        Ok(ReadMsg::Run(job)) => job(&conn),
+                        Ok(ReadMsg::Run(job)) => {
+                            job(b, &mut conn);
+                            // a read that left its connection inside a transaction holds a snapshot that would block
+                            // the checkpoints: the connection is closed and a fresh one takes its place
+                            if !conn.is_autocommit() {
+                                match crate::open::open_readonly(&path) {
+                                    Ok(fresh) => conn = fresh,
+                                    Err(e) => {
+                                        tracing::warn!("a urdr reader cannot reopen its file: {e}");
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                         Ok(ReadMsg::Stop) | Err(_) => break,
                     }
                 }
@@ -264,7 +280,7 @@ pub struct Handle {
     lane: Lane,
     /// The room of the background lane: a background request holds one permit until it has run.
     room: Arc<tokio::sync::Semaphore>,
-    /// The store's read lane (none: a read-only store reads on its owner thread).
+    /// The store's read lane.
     reads: Option<std::sync::mpsc::Sender<ReadMsg>>,
     /// Whether `read` goes to the read lane; [`Handle::on_owner`] turns it off.
     pooled: bool,
@@ -307,7 +323,25 @@ impl Store {
         spec: StoreSpec,
         disks: &Disks,
     ) -> Result<(Store, Handle)> {
-        Store::spawn_in(b, spec, Limits::standard(), None, Some(disks))
+        Store::spawn_in(b, spec, Limits::standard(), None, Some(disks), None)
+    }
+
+    /// [`Store::spawn_on`] with READERS threads on the read lane (at least one), for a store whose readers run long and
+    /// many at once (Hrafn's queries): the number is the owner's data, never a literal at the call.
+    pub fn spawn_readers(
+        b: &saman::Blocking,
+        spec: StoreSpec,
+        disks: &Disks,
+        readers: usize,
+    ) -> Result<(Store, Handle)> {
+        Store::spawn_in(
+            b,
+            spec,
+            Limits::standard(),
+            None,
+            Some(disks),
+            Some(readers.max(1)),
+        )
     }
 
     /// [`Store::spawn_with`] with BEFORE, which the sync thread runs ahead of each checkpoint (a test holds the thread).
@@ -317,7 +351,7 @@ impl Store {
         limits: Limits,
         before: Option<Before>,
     ) -> Result<(Store, Handle)> {
-        Store::spawn_in(b, spec, limits, before, None)
+        Store::spawn_in(b, spec, limits, before, None, None)
     }
 
     /// The one open: DISKS (none: a private one, with LIMITS' hold) say which disk the store joins.
@@ -327,8 +361,9 @@ impl Store {
         limits: Limits,
         before: Option<Before>,
         disks: Option<&Disks>,
+        readers: Option<usize>,
     ) -> Result<(Store, Handle)> {
-        let writable = !matches!(spec.mode, Mode::ReadOnly);
+        let writable = !matches!(spec.mode, Mode::ReadOnly { .. });
         let mut conn = open_store(b, &spec)?;
         // the frames in the log after the last commit: SQLite's WAL hook sets it on this thread, and this thread reads it
         let log = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -349,12 +384,12 @@ impl Store {
             4096
         };
         let (tx, mut rx) = mpsc::channel::<Job>(QUEUE);
-        // a writable store reads on connections of its own, and its WAL is flushed by a thread of its own
-        let readers = if writable {
-            Some(Readers::start(&spec.path)?)
-        } else {
-            None
-        };
+        // every store reads on connections of its own (a read-only store too: its owner thread only holds the file open);
+        // a writable store's WAL is flushed by a thread of its own
+        let readers = Some(Readers::start(
+            &spec.path,
+            readers.unwrap_or_else(|| spec.mode.readers()),
+        )?);
         let reads = readers.as_ref().map(|r| r.tx.clone());
         let syncer = if writable {
             let counted = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -675,7 +710,7 @@ impl Handle {
     }
 
     /// Run `f` with a read-only connection of the file, on a reader thread of the store: a read never waits for a write,
-    /// a commit or a checkpoint of the owner thread (a read-only store reads on its owner thread). It sees every commit
+    /// a commit or a checkpoint of the owner thread (every store has the lane, a read-only one too). It sees every commit
     /// that ended before it was asked.
     #[track_caller]
     pub fn read<R: Send + 'static>(
@@ -685,9 +720,41 @@ impl Handle {
         let at = std::panic::Location::caller();
         async move {
             match (&self.reads, self.pooled) {
-                (Some(reads), true) => self.submit_read(reads, at, f).await,
+                (Some(reads), true) => self.submit_read(reads, at, move |_b, c| f(c)).await,
                 _ => self.submit(at, f, false, None, None).await,
             }
+        }
+    }
+
+    /// [`read`](Self::read) inside one read transaction: every statement of `f` sees the file as it was at `f`'s first
+    /// read, whatever commits meanwhile (a reader that needs one version of several queries, as Hrafn's planned read does).
+    /// The transaction ends with `f`.
+    #[track_caller]
+    pub fn read_tx<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Connection) -> Result<R> + Send + 'static,
+    ) -> impl std::future::Future<Output = Result<R>> + Send {
+        self.read(move |c| {
+            // deferred: the snapshot starts at the first read of `f`; the guard rolls back at the end, `Ok` or `Err`
+            let tx = c.unchecked_transaction()?;
+            let out = f(&tx);
+            drop(tx);
+            out
+        })
+    }
+
+    /// [`read`](Self::read) for a caller that needs the reader thread's own token and its connection as `&mut` (a backup
+    /// copy, a savepoint): `f` runs on a reader thread. A connection that `f` leaves inside a transaction is closed and
+    /// replaced, so it never holds a snapshot that would block a checkpoint.
+    #[track_caller]
+    pub fn read_with<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&saman::Blocking, &mut Connection) -> R + Send + 'static,
+    ) -> impl std::future::Future<Output = Result<R>> + Send {
+        let at = std::panic::Location::caller();
+        async move {
+            let reads = self.reads.as_ref().ok_or(Error::Closed)?;
+            self.submit_read(reads, at, move |b, c| Ok(f(b, c))).await
         }
     }
 
@@ -696,7 +763,7 @@ impl Handle {
         &self,
         reads: &std::sync::mpsc::Sender<ReadMsg>,
         at: &'static std::panic::Location<'static>,
-        f: impl FnOnce(&Connection) -> Result<R> + Send + 'static,
+        f: impl FnOnce(&saman::Blocking, &mut Connection) -> Result<R> + Send + 'static,
     ) -> Result<R> {
         #[cfg(feature = "test-hooks")]
         let _waiting = crate::wait::begin();
@@ -713,10 +780,12 @@ impl Handle {
         let (reply, answer) = oneshot::channel();
         let held = Arc::clone(&self.held);
         let label = format!("{}:{}", at.file(), at.line());
-        let run = Box::new(move |conn: &Connection| {
+        let run = Box::new(move |b: &saman::Blocking, conn: &mut Connection| {
             let _room = room;
-            let _held = held.begin(label);
-            let out = catch_unwind(AssertUnwindSafe(|| f(conn)));
+            let held = held.begin(label);
+            let out = catch_unwind(AssertUnwindSafe(|| f(b, conn)));
+            // the read is no longer in flight when its caller has the answer
+            drop(held);
             saman::delivered(
                 reply.send(out.unwrap_or(Err(Error::Panicked))),
                 "urdr read reply",

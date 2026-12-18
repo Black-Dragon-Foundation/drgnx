@@ -377,25 +377,25 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             return Exit::CannotStart;
         }
     };
-    let work_db = match WorkDb::spawn(paths::data_dir(&env).join(urdr::graph::WORK_DB)) {
-        Ok(w) => w,
-        Err(e) => {
-            tracing::error!("cannot start: no work.db reader: {e}");
-            sweep(&agent_paths, &socket, &cap_path).await;
-            return Exit::CannotStart;
-        }
-    };
+    // work.db's one read lane: the front's reads, the coordination store's, the tools' pool and the backup's all read on it
+    let work_lane = Arc::new(urdr::Reopen::new(
+        paths::data_dir(&env).join(urdr::graph::WORK_DB),
+        norn::store::READ_LANE,
+        disks.clone(),
+    ));
+    let work_db = WorkDb::on(Arc::clone(&work_lane));
     // the graph writer: work.db made at schema 7, or a schema-6 file migrated, before anything is served
     // the hub's one change bus: work.db's writer publishes on it from its first commit, the front serves it
     let bus = straumr::Bus::new(straumr::Limits::default());
-    let (graph_writer, graph, coord_db, home) = match open_store(&env, bus.clone(), &disks).await {
-        Ok(x) => x,
-        Err(e) => {
-            tracing::error!("cannot start: no work.db writer: {e}");
-            sweep(&agent_paths, &socket, &cap_path).await;
-            return Exit::CannotStart;
-        }
-    };
+    let (graph_writer, graph, coord_db, home) =
+        match open_store(&env, bus.clone(), &work_lane).await {
+            Ok(x) => x,
+            Err(e) => {
+                tracing::error!("cannot start: no work.db writer: {e}");
+                sweep(&agent_paths, &socket, &cap_path).await;
+                return Exit::CannotStart;
+            }
+        };
     // the reader's thread is an owner of the hub's tree: the stop ends it, after every task that reads through it
     work_db.register(&tree);
     // what a crashed run left, or an older hub's Lisp backend: killed before anything is served
@@ -1419,7 +1419,7 @@ async fn accept(listener: UnixListener, front: Arc<Front>, socket: Socket) {
 async fn open_store(
     env: &Env,
     bus: straumr::Bus,
-    disks: &urdr::disk::Disks,
+    lane: &Arc<urdr::Reopen>,
 ) -> Result<
     (
         urdr::graph::Writer,
@@ -1487,14 +1487,10 @@ async fn open_store(
     let deny: norn::deny::SharedDeny = Arc::new(std::sync::RwLock::new(Arc::new(list)));
     let graph = norn::tools::GraphStore {
         writer: handle.clone(),
-        pool: urdr::graph::ReadPool::open(&path, 4),
+        pool: urdr::graph::ReadPool::on(Arc::clone(lane)),
         deny,
     };
-    let disks = disks.clone();
-    let db =
-        crate::clock::blocking(move |b| norn::store::CoordDb::with_graph_on(b, handle, &disks))
-            .await
-            .map_err(|e| e.to_string())?;
+    let db = norn::store::CoordDb::with_lane(handle, Arc::clone(lane));
     Ok((writer, graph, db, home))
 }
 
@@ -1551,11 +1547,6 @@ async fn watch_schema(front: Arc<Front>, shots: crate::clock::Shots) {
             Err(e) => tracing::warn!("cannot read work.db's schema: {e}"),
         }
         note_store_marks(&front).await;
-        let db = front.writer.db.clone();
-        annall::done(
-            crate::clock::blocking(move |b| db.tick(b)).await,
-            "crate::clock::blocking",
-        );
         // the personal-notes opt-ins: applied when their file changed (norn::privacy, Task 9b)
         if let (Some(g), Some(d)) = (front.tools.graph(), front.dirs.get())
             && let Some(r) =

@@ -1,36 +1,34 @@
-//! The read pool: 2–4 `mode=ro` connections from [`crate::open_readonly`] (never checkpoint), handed out one at a
-//! time on a blocking thread, never held across an await by callers (Task 6).
+//! The read pool: a facade over a read lane ([`crate::Reopen`]): every closure runs on one of the lane's reader
+//! threads, on its `mode=ro` connection (never checkpoints), never held across an await by callers. The lane is the one
+//! owner of the threads, the connections and the re-open of a replaced file.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use rusqlite::Connection;
-use tokio::sync::Semaphore;
 
 use super::backup::Copies;
-use crate::{Error, open_readonly};
+use crate::Reopen;
+use crate::disk::Disks;
 
-/// Read-only connections to one database file; cheap to clone.
+/// A read lane of one database file, as closures; cheap to clone.
 #[derive(Clone)]
 pub struct ReadPool {
-    path: Arc<PathBuf>,
-    /// Connections not in use. At most `size` exist at once: a call holds a permit while it holds one.
-    idle: Arc<Mutex<Vec<Connection>>>,
-    permits: Arc<Semaphore>,
-    size: usize,
+    lane: Arc<Reopen>,
     /// The backup copies running on this pool's connections, and whether the hub is stopping them.
     copies: Arc<Copies>,
 }
 
 impl ReadPool {
-    /// A pool of SIZE connections (at least one) to PATH, opened when first used.
+    /// A lane of SIZE reader threads (at least one) over PATH, opened when first used (a test's, a tool's own).
     pub fn open(path: impl Into<PathBuf>, size: usize) -> ReadPool {
-        let size = size.max(1);
+        ReadPool::on(Arc::new(Reopen::new(path, size.max(1), Disks::default())))
+    }
+
+    /// A pool over the read lane LANE (every closure runs on one of its reader threads).
+    pub fn on(lane: Arc<Reopen>) -> ReadPool {
         ReadPool {
-            path: Arc::new(path.into()),
-            idle: Arc::new(Mutex::new(Vec::with_capacity(size))),
-            permits: Arc::new(Semaphore::new(size)),
-            size,
+            lane,
             copies: Arc::default(),
         }
     }
@@ -40,46 +38,30 @@ impl ReadPool {
         &self.copies
     }
 
-    /// The connections in use now (`status.store.readers`).
+    /// The reads in flight now (`status.store.readers`).
     pub fn in_use(&self) -> usize {
-        self.size.saturating_sub(self.permits.available_permits())
+        self.lane.in_use()
     }
 
-    /// Run F with one connection, off the async workers, and give the connection back. `Err` when no connection
-    /// could be opened. A connection F leaves inside a transaction (holding a snapshot that would block
-    /// checkpoints) is closed instead of given back. F gets the blocking thread's own token.
+    /// Run F on a reader thread of the lane with its connection, off the async workers. `Err` when the file cannot be
+    /// opened (`Error::Missing` when there is none). A connection F leaves inside a transaction (holding a snapshot that
+    /// would block checkpoints) is closed and replaced. F gets the reader thread's own token.
     pub async fn with<R, F>(&self, f: F) -> crate::Result<R>
     where
         R: Send + 'static,
         F: FnOnce(&saman::Blocking, &mut Connection) -> R + Send + 'static,
     {
-        #[cfg(feature = "test-hooks")]
-        let _waiting = crate::wait::begin();
-        let permit = Arc::clone(&self.permits)
-            .acquire_owned()
-            .await
-            .map_err(|_| Error::Closed)?;
-        let path = Arc::clone(&self.path);
-        let idle = Arc::clone(&self.idle);
-        saman::spawn_blocking("urdr-read-pool", move |b| {
-            let _permit = permit;
-            let mut conn = match saman::lock(&idle).pop() {
-                Some(conn) => conn,
-                None => open_readonly(&path)?,
-            };
-            let out = f(b, &mut conn);
-            if conn.is_autocommit() {
-                saman::lock(&idle).push(conn);
-            }
-            Ok(out)
-        })
-        .await
-        .map_err(|_| Error::Panicked)?
+        self.lane.handle().await?.read_with(f).await
     }
 
     /// The database file.
     pub fn path(&self) -> &Path {
-        &self.path
+        self.lane.path()
+    }
+
+    /// The lane under the pool (the owner of its threads and of the re-open of a replaced file).
+    pub fn lane(&self) -> &Arc<Reopen> {
+        &self.lane
     }
 }
 
