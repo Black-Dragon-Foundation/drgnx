@@ -6,7 +6,9 @@
 //! - [`Verdict::Quiet`]: not late, and nothing held.
 //! - [`Verdict::Held`]: the hub's own code held a worker. A named poll in progress past the threshold, a blocking job past
 //!   it, or (no named poll) a worker that ran on the CPU, or sat in a wait inside a file system, for half the lateness or
-//!   more while the machine shows no load. This is a stall and fails a test. A worker asleep in the disk's wait inside a
+//!   more while the machine shows no load. This is a stall and fails a test. The wait of a thread in the disk's wait is
+//!   one rule ([`DiskWait`]) for a held poll and for a worker of the evidence alike. A worker asleep in the disk's wait
+//!   inside a
 //!   file call (`openat`, `read`, …: `/proc/<pid>/task/<tid>/syscall`) is the hub's own file call made on a worker: held
 //!   and named, whatever the load of the disk. The same sleep in no call at all is a page fault: the machine's
 //!   ([`Verdict::Late`]) when the page of the worker's program counter is not mapped (it waits to run code it has not run:
@@ -52,6 +54,10 @@ pub enum PressureFrom {
 pub struct Pressure {
     pub cpu: f64,
     pub io: f64,
+    /// How long some task of the hub's cgroup waited for the disk over the lateness (the growth of `io.pressure`'s
+    /// `some total=`): the evidence of one short stall, which the ten-second mean `io` cannot show. Zero when the
+    /// counter is not read (the host's files, another OS).
+    pub io_stalled: Duration,
     pub from: PressureFrom,
 }
 
@@ -65,6 +71,11 @@ pub struct Worker {
     pub wchan: String,
     pub on_cpu: Duration,
     pub run_wait: Duration,
+    /// Where the worker is in the kernel now ([`super::Syscall`]), the program counter of a worker blocked in no call, and
+    /// whether the page of it is mapped: what [`HeldPoll`] holds for a held poll. None where the kernel does not say.
+    pub call: Option<super::Syscall>,
+    pub pc: Option<u64>,
+    pub pc_present: Option<bool>,
 }
 
 impl Worker {
@@ -296,6 +307,12 @@ pub fn evidence_line(e: &Evidence) -> String {
 /// The machine's cause of the lateness LATE in the evidence, in words, if there is one: a worker waited on a run queue for
 /// half of the lateness or more, the container was throttled, or the pressure of the CPU or the disk is over its bound.
 pub fn machine_cause(late: Duration, e: &Evidence) -> Option<String> {
+    machine_cause_in(late, e, true)
+}
+
+/// [`machine_cause`], with the disk's load counted only when DISK: a file call that the hub made on a worker is the
+/// hub's whatever the load of the disk, so the disk's load is no cause where one is seen.
+fn machine_cause_in(late: Duration, e: &Evidence, disk: bool) -> Option<String> {
     let Evidence::Read {
         workers,
         throttled,
@@ -318,27 +335,120 @@ pub fn machine_cause(late: Duration, e: &Evidence) -> Option<String> {
         if p.cpu >= PSI_CPU_BOUND {
             return Some(format!("the CPU's pressure is {:.1}", p.cpu));
         }
-        if p.io >= PSI_IO_BOUND {
+        if disk && p.io >= PSI_IO_BOUND {
             return Some(format!("the disk's pressure is {:.1}", p.io));
+        }
+        if disk && stalled_by_disk(late, p) {
+            return Some(format!(
+                "the disk kept the cgroup waiting {} ms",
+                ms(p.io_stalled)
+            ));
         }
     }
     None
 }
 
-/// Whether the disk's pressure is over its bound.
-fn io_loaded(e: &Evidence) -> bool {
-    matches!(e, Evidence::Read { pressure: Some(p), .. } if p.io >= PSI_IO_BOUND)
+/// Whether the disk stalled the hub's cgroup for half of the lateness or more: some task of it waited for the disk that
+/// long (`io_stalled`, the growth of the counter). The ten-second mean cannot show one short stall (a stall of 334 ms adds
+/// 3.3 to it); the counter does.
+fn stalled_by_disk(late: Duration, p: &Pressure) -> bool {
+    // STUB for the red run
+    let _stub = (late, p);
+    false
 }
 
-/// A worker that ran on the CPU for half of the lateness or more, or waits inside a file system now.
-fn busy_worker(late: Duration, e: &Evidence) -> Option<&Worker> {
+/// Whether the disk is loaded: the mean pressure over its bound, or the counter's growth over half of the lateness.
+fn io_loaded(late: Duration, e: &Evidence) -> bool {
+    matches!(e, Evidence::Read { pressure: Some(p), .. } if p.io >= PSI_IO_BOUND || stalled_by_disk(late, p))
+}
+
+/// What a thread that sleeps in the disk's wait waits in: the one rule for it, whether a poll names the thread
+/// ([`HeldPoll`]) or the evidence does ([`Worker`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum DiskWait {
+    /// In a file call (`openat`, `read`, …) that the hub made on a thread that runs tasks: the hub's, whatever the load.
+    FileCall(&'static str),
+    /// In no call, for a page of the hub's own code: the machine's. UNMAPPED: the page of the pc is not mapped (it waits to
+    /// run code it has not run); else the pc is in the binary or a library and the process maps no data file.
+    Page { unmapped: bool },
+    /// In no call, for a page of data that the hub maps, or with the pc in no code of the hub's, or with its mappings
+    /// unknown: read by the hub's own code, so the hub's. The text says why.
+    HubPage(String),
+    /// No word of the call, or a call that is no file call: judged by the load of the disk.
+    Unknown,
+}
+
+fn disk_wait(
+    call: Option<super::Syscall>,
+    pc: Option<u64>,
+    pc_present: Option<bool>,
+    maps: Option<&[super::Mapping]>,
+) -> DiskWait {
+    match call {
+        Some(super::Syscall::In(nr)) => {
+            super::file_call(nr).map_or(DiskWait::Unknown, DiskWait::FileCall)
+        }
+        Some(super::Syscall::Outside) => {
+            let Some(maps) = maps else {
+                return DiskWait::HubPage("the process's mappings could not be read".to_owned());
+            };
+            let in_image = pc.is_some_and(|pc| super::pc_in_image(pc, maps));
+            let files = super::data_files(maps);
+            if in_image && pc_present == Some(false) {
+                DiskWait::Page { unmapped: true }
+            } else if in_image && files.is_empty() {
+                DiskWait::Page { unmapped: false }
+            } else if files.is_empty() {
+                DiskWait::HubPage(
+                    "the program counter is in no code of the binary or a library".to_owned(),
+                )
+            } else {
+                DiskWait::HubPage(format!("the process maps data files: {}", files.join(", ")))
+            }
+        }
+        None => DiskWait::Unknown,
+    }
+}
+
+impl Worker {
+    /// What the worker waits in, when it sleeps in a file system's wait now.
+    fn disk_wait(&self, maps: Option<&[super::Mapping]>) -> Option<DiskWait> {
+        self.in_fs_wait()
+            .then(|| disk_wait(self.call, self.pc, self.pc_present, maps))
+    }
+}
+
+/// A worker that ran on the CPU for half of the lateness or more, or waits inside a file system now in a wait that the
+/// hub made ([`DiskWait`]: a file call, a page of data it maps, or no word of the call). A worker that waits for a page of
+/// its own code is the machine's, not busy.
+fn busy_worker<'e>(
+    late: Duration,
+    e: &'e Evidence,
+    maps: Option<&[super::Mapping]>,
+) -> Option<&'e Worker> {
     let Evidence::Read { workers, .. } = e else {
         return None;
     };
+    // STUB for the red run
+    let _stub = maps;
     workers
         .iter()
         .filter(|w| w.on_cpu * 2 >= late || w.in_fs_wait())
         .max_by_key(|w| w.on_cpu)
+}
+
+/// The worker that waits in a file call now, when there is one: the hub's own call, made on a worker.
+fn file_call_worker<'e>(
+    e: &'e Evidence,
+    maps: Option<&[super::Mapping]>,
+) -> Option<(&'e Worker, &'static str)> {
+    let Evidence::Read { workers, .. } = e else {
+        return None;
+    };
+    workers.iter().find_map(|w| match w.disk_wait(maps) {
+        Some(DiskWait::FileCall(name)) => Some((w, name)),
+        _ => None,
+    })
 }
 
 fn held_line(p: &HeldPoll) -> String {
@@ -385,52 +495,36 @@ pub fn judge(look: &Look<'_>) -> Verdict {
                     .collect::<Vec<_>>()
                     .join("; ")
             };
-            match look.maps {
+            // the one rule for a disk wait ([`disk_wait`]), thread by thread
+            let waits: Vec<DiskWait> = look
+                .held
+                .iter()
+                .map(|p| disk_wait(p.call, p.pc, p.pc_present, look.maps))
+                .collect();
+            if waits.iter().all(|w| matches!(w, DiskWait::Page { .. })) {
                 // the page of the pc itself is not mapped: the thread waits to run code it has not run (a page of the binary
                 // read from the disk), which the stores the hub maps do not change
-                Some(maps)
-                    if look.held.iter().all(|p| {
-                        p.pc_present == Some(false)
-                            && p.pc.is_some_and(|pc| super::pc_in_image(pc, maps))
-                    }) =>
-                {
-                    return Verdict::Late(format!(
-                        "late {} ms; held by the disk (every held worker waits for the page of its own code, which is not mapped yet, in no call): {}; {}",
-                        ms(look.late),
-                        lines(),
-                        evidence_line(&look.evidence)
-                    ));
-                }
-                Some(maps)
-                    if look
-                        .held
-                        .iter()
-                        .all(|p| p.pc.is_some_and(|pc| super::pc_in_image(pc, maps)))
-                        && super::data_files(maps).is_empty() =>
-                {
-                    return Verdict::Late(format!(
-                        "late {} ms; held by the disk (every held worker waits for a page of the hub's own binary or a library, in no call; the process maps no data file): {}; {}",
-                        ms(look.late),
-                        lines(),
-                        evidence_line(&look.evidence)
-                    ));
-                }
-                Some(maps) => {
-                    let files = super::data_files(maps);
-                    let mut out: Vec<String> = look.held.iter().map(held_line).collect();
-                    out.push(if files.is_empty() {
-                        "the program counter is in no code of the binary or a library".to_owned()
+                let unmapped = waits
+                    .iter()
+                    .all(|w| matches!(w, DiskWait::Page { unmapped: true }));
+                return Verdict::Late(format!(
+                    "late {} ms; held by the disk ({}): {}; {}",
+                    ms(look.late),
+                    if unmapped {
+                        "every held worker waits for the page of its own code, which is not mapped yet, in no call"
                     } else {
-                        format!("the process maps data files: {}", files.join(", "))
-                    });
-                    return Verdict::Held(out);
-                }
-                None => {
-                    let mut out: Vec<String> = look.held.iter().map(held_line).collect();
-                    out.push("the process's mappings could not be read".to_owned());
-                    return Verdict::Held(out);
-                }
+                        "every held worker waits for a page of the hub's own binary or a library, in no call; the process maps no data file"
+                    },
+                    lines(),
+                    evidence_line(&look.evidence)
+                ));
             }
+            let mut out: Vec<String> = look.held.iter().map(held_line).collect();
+            out.extend(waits.into_iter().find_map(|w| match w {
+                DiskWait::HubPage(why) => Some(why),
+                _ => None,
+            }));
+            return Verdict::Held(out);
         }
         // every held worker sleeps uninterruptibly in the kernel (a file system, a page, a block, or the memory map that a
         // page read holds: `vm_mmap_pgoff`) while the disk is loaded: the disk's load, not the hub's call
@@ -442,7 +536,7 @@ pub fn judge(look: &Look<'_>) -> Verdict {
             .iter()
             .all(|p| p.in_disk_sleep() || p.in_futex_wait())
             && look.held.iter().any(HeldPoll::in_disk_sleep);
-        if disk && io_loaded(&look.evidence) {
+        if disk && io_loaded(look.late, &look.evidence) {
             return Verdict::Late(format!(
                 "late {} ms; held by the disk (every held worker waits in a file system, the disk is loaded): {}; {}",
                 ms(look.late),
@@ -487,21 +581,41 @@ pub fn judge(look: &Look<'_>) -> Verdict {
             evidence_line(&look.evidence)
         )),
         e => {
-            if let Some(cause) = machine_cause(look.late, e) {
+            // a worker in a file call made it itself, whatever the disk's load: the disk's load is no cause then
+            let call = file_call_worker(e, look.maps);
+            if let Some(cause) = machine_cause_in(look.late, e, call.is_none()) {
                 return Verdict::Late(format!(
                     "late {late} ms, held by the machine: {cause}; {}",
                     evidence_line(e)
                 ));
             }
-            if let Some(w) = busy_worker(look.late, e) {
+            if let Some(w) = busy_worker(look.late, e, look.maps) {
+                let in_call = match call {
+                    Some((c, name)) if c.tid == w.tid => format!(", in the file call {name}"),
+                    _ => String::new(),
+                };
                 return Verdict::Held(vec![format!(
-                    "late {late} ms; no named task; {} ran {} ms on the CPU (state {}, wchan {}) with no load of the machine; {}",
+                    "late {late} ms; no named task; {} ran {} ms on the CPU (state {}, wchan {}{in_call}) with no load of the machine; {}",
                     w.thread,
                     ms(w.on_cpu),
                     w.state,
                     w.wchan,
                     evidence_line(e)
                 )]);
+            }
+            // a worker that waits for a page of its own code, and nothing else: the machine's
+            if let Evidence::Read { workers, .. } = e
+                && let Some(w) = workers
+                    .iter()
+                    .find(|w| matches!(w.disk_wait(look.maps), Some(DiskWait::Page { .. })))
+            {
+                return Verdict::Late(format!(
+                    "late {late} ms; held by the disk ({} waits for a page of its own code, in no call; state {}, wchan {}); {}",
+                    w.thread,
+                    w.state,
+                    w.wchan,
+                    evidence_line(e)
+                ));
             }
             Verdict::Unexplained(format!(
                 "late {late} ms with no poll held past {} ms, no machine cause and no worker on the CPU; {}",
@@ -546,11 +660,15 @@ pub fn process_evidence(cpu_used: Duration, host_busy: Option<f64>) -> Evidence 
             wchan: String::new(),
             on_cpu: cpu_used,
             run_wait: Duration::ZERO,
+            call: None,
+            pc: None,
+            pc_present: None,
         }],
         throttled: None,
         pressure: host_busy.map(|cpu| Pressure {
             cpu,
             io: 0.0,
+            io_stalled: Duration::ZERO,
             from: PressureFrom::Host,
         }),
     }
@@ -614,8 +732,21 @@ pub fn pressure_from(
     Some(Pressure {
         cpu,
         io,
+        // the growth of the counter is the reader's, from two looks ([`parse_pressure_total`])
+        io_stalled: Duration::ZERO,
         from: cpu_from,
     })
+}
+
+/// The `some total=` of a pressure file: the time (us, since the start) in which some task waited, as a duration.
+pub fn parse_pressure_total(text: &str) -> Option<Duration> {
+    let some = text.lines().find(|l| l.starts_with("some "))?;
+    let us: u64 = some
+        .split_whitespace()
+        .find_map(|f| f.strip_prefix("total="))?
+        .parse()
+        .ok()?;
+    Some(Duration::from_micros(us))
 }
 
 #[cfg(test)]

@@ -14,6 +14,9 @@ fn worker(on_cpu: u64, run_wait: u64) -> Worker {
         wchan: "0".into(),
         on_cpu: MS(on_cpu),
         run_wait: MS(run_wait),
+        call: None,
+        pc: None,
+        pc_present: None,
     }
 }
 
@@ -24,6 +27,7 @@ fn read(workers: Vec<Worker>, throttled: Option<u64>, pressure: Option<(f64, f64
         pressure: pressure.map(|(cpu, io)| Pressure {
             cpu,
             io,
+            io_stalled: Duration::ZERO,
             from: PressureFrom::Cgroup,
         }),
     }
@@ -240,6 +244,103 @@ fn a_disk_sleep_with_no_word_of_its_call_is_judged_by_the_disks_pressure() {
     assert!(matches!(calm, Verdict::Held(_)), "{calm:?}");
     let loaded = judged(55, &p, read(vec![worker(0, 0)], Some(0), Some((0.0, 12.0))));
     assert!(matches!(loaded, Verdict::Late(_)), "{loaded:?}");
+}
+
+/// A worker that no poll names, asleep in the disk's wait (`read_extent_buffer_pages`) in CALL with its pc at PC, whose
+/// page is PRESENT or not.
+fn worker_asleep(call: Option<Syscall>, pc: Option<u64>, pc_present: Option<bool>) -> Worker {
+    Worker {
+        state: "D (disk sleep)".into(),
+        wchan: "read_extent_buffer_pages".into(),
+        call,
+        pc,
+        pc_present,
+        ..worker(6, 0)
+    }
+}
+
+/// The evidence of the gate `c26b` (`agents/update-waits-only-for-a-running-turn`): the disk's mean pressure 3.2, the CPU's
+/// 0.1, and STALLED the time that some task of the cgroup waited for the disk over the lateness.
+fn calm_disk(workers: Vec<Worker>, stalled: u64) -> Evidence {
+    Evidence::Read {
+        workers,
+        throttled: Some(MS(0)),
+        pressure: Some(Pressure {
+            cpu: 0.1,
+            io: 3.2,
+            io_stalled: MS(stalled),
+            from: PressureFrom::Cgroup,
+        }),
+    }
+}
+
+/// The same wait is judged the same on both paths: as a poll that is held (a named task) and as a worker that no poll
+/// names (the evidence's workers). The case of `c26b`: late 334 ms, the wait in the file system, the mean pressure low.
+/// The old judge said the machine's for the poll in no call, and the hub's for the worker with no look at its call.
+#[test]
+fn the_same_disk_wait_is_judged_alike_as_a_held_poll_and_as_a_worker() {
+    let code = maps_with("");
+    let store = maps_with("7f8dd0000000-7f8dd0100000 r--s 00000000 00:2a 99 /state/index.db\n");
+    // (what the kernel says of the thread, the maps, the verdict both paths must give)
+    let cases: [(Syscall, Option<bool>, &[Mapping], bool); 4] = [
+        // a page of its own code that is not mapped yet: the machine's
+        (Syscall::Outside, Some(false), &code, false),
+        // in the binary, and the hub maps no data file: the machine's
+        (Syscall::Outside, Some(true), &code, false),
+        // a data file that the hub maps is read by its own code: the hub's
+        (Syscall::Outside, Some(true), &store, true),
+        // a file call made on a worker: the hub's, whatever the load
+        (Syscall::In(OPENAT), None, &code, true),
+    ];
+    for (call, present, maps, hub_made_it) in cases {
+        let pc = (call == Syscall::Outside).then_some(PC_IN_BINARY);
+        let poll = HeldPoll {
+            pc,
+            pc_present: present,
+            ..sleeping_in("past:follow", call)
+        };
+        let as_poll = judged_in(334, &[poll], calm_disk(vec![worker(0, 0)], 0), Some(maps));
+        let w = worker_asleep(Some(call), pc, present);
+        let as_worker = judged_in(334, &[], calm_disk(vec![w], 0), Some(maps));
+        assert_eq!(
+            as_poll.is_held(),
+            hub_made_it,
+            "{call:?} present {present:?}: the poll: {as_poll:?}"
+        );
+        assert_eq!(
+            as_worker.is_held(),
+            hub_made_it,
+            "{call:?} present {present:?}: the worker: {as_worker:?}"
+        );
+        if hub_made_it && call != Syscall::Outside {
+            let Verdict::Held(lines) = as_worker else {
+                unreachable!()
+            };
+            assert!(lines.join(";").contains("openat"), "{lines:?}");
+        }
+    }
+}
+
+/// With no word of the call, one short stall of the disk is shown by the counter, not by the ten-second mean: the disk
+/// stalled the cgroup for half of the lateness or more is the machine's, on both paths; less is the hub's.
+#[test]
+fn a_short_stall_of_the_disk_shows_in_the_counter_when_the_mean_cannot() {
+    for (stalled, machines) in [(200, true), (60, false)] {
+        let w = worker_asleep(None, None, None);
+        let as_worker = judged(334, &[], calm_disk(vec![w], stalled));
+        let poll = HeldPoll {
+            call: None,
+            ..sleeping_in("past:follow", Syscall::Outside)
+        };
+        let as_poll = judged(334, &[poll], calm_disk(vec![worker(0, 0)], stalled));
+        for (path, v) in [("worker", as_worker), ("poll", as_poll)] {
+            assert_eq!(
+                matches!(v, Verdict::Late(_)),
+                machines,
+                "stalled {stalled} ms, the {path}: {v:?}"
+            );
+        }
+    }
 }
 
 /// The case of the gate `ui-w6-g4`: late 1505 ms, the workers ran and did not wait, the machine shows no load: the hub's
@@ -601,6 +702,16 @@ fn a_pressure_file_gives_some_avg10() {
     let text = "some avg10=23.45 avg60=10.00 avg300=1.00 total=123456\nfull avg10=1.00 avg60=0.00 avg300=0.00 total=1\n";
     assert_eq!(parse_pressure(text), Some(23.45));
     assert_eq!(parse_pressure("full avg10=1.00\n"), None);
+}
+
+#[test]
+fn a_pressure_file_gives_the_time_some_task_waited_in_total() {
+    let text = "some avg10=3.20 avg60=1.00 avg300=0.10 total=1234567\nfull avg10=1.00 avg60=0.00 avg300=0.00 total=9\n";
+    assert_eq!(
+        parse_pressure_total(text),
+        Some(Duration::from_micros(1_234_567))
+    );
+    assert_eq!(parse_pressure_total("full total=9\n"), None);
 }
 
 #[test]
