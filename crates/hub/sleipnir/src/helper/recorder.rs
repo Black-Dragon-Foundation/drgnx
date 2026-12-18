@@ -407,6 +407,17 @@ pub fn conclude(
             path: None,
         });
     }
+    // Calls that went on unread (reading off) and a listener that ended with an error are reads that were not seen: a typed
+    // loss, not only a count (audit L1)
+    if ended
+        .as_ref()
+        .is_some_and(|e| e.unread > 0 || e.error.is_some())
+    {
+        losses.push(Loss {
+            reason: LossReason::Writer,
+            path: None,
+        });
+    }
     let mut rec = reduce(events.into_iter(), &tables);
     rec.outcome = merge(state, rec.outcome, losses);
     rec.facts = super::facts::collect(b, &spec.trace.facts);

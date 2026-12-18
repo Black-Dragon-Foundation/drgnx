@@ -508,6 +508,15 @@ Else the stage runs as before and the recorder says why it recorded nothing (`Ou
 - At the end of a job the recorder waits at most 3 s (one poll, woken by the kernel's `POLLHUP`) for the last traced task,
   so a server that the build started does not lose the recording. A task that never ends makes the end a stop.
 - A trusted compile verdict never replaces an untrusted one at the same key.
+- Batch 2b rules: a unit with no row in `unit-edges.tsv` is incomplete (`UnauditedCompile`), not a unit with an empty
+  closure. A unit that runs a program of `output-units.tsv` whose compile unit is not in its own closure is incomplete
+  (`CrossUnit`): it reads another package's code through it. The reducer reads the calls in the order of their numbers,
+  and njosn takes a call's numbers before the call goes on, so two answering threads cannot turn the order of a write
+  and the read that follows it. Calls that went on unread and a listener that ended with an error are a `Writer` loss.
+  `/run` and `/var/tmp` (the tmpfs that `--read-only` leaves writable) are scratch, like `/tmp`. The cache folders stay
+  artifacts: cargo's registry is read by every compile, and its content is fixed by `Cargo.lock`, which is a stage
+  input. A tree's `TreeIndex` keeps each directory's children, so the check of a `Dir` entry costs that directory, not
+  the whole listing.
 
 ## Keys
 

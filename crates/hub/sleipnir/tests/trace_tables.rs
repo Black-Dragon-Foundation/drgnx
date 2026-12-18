@@ -167,6 +167,15 @@ fn the_tables_of_a_real_cargo_build_name_existing_dep_files() {
             assert_eq!(unit, "fix");
             assert!(eitri::fs::present(b, Path::new(exe)), "{exe}");
             assert!(outputs.lines().any(|o| o == exe), "{exe} is not in the outputs table");
+            // L3: the program names the compile unit that made it, and that unit is a row
+            let made = eitri::read_string(b, &dir.join("output-units.tsv"), 1 << 20).unwrap();
+            let hash = made
+                .lines()
+                .filter_map(|m| m.split_once('\t'))
+                .find(|(p, _)| *p == exe)
+                .map(|(_, h)| h)
+                .unwrap_or_else(|| panic!("{exe} is not in output-units: {made}"));
+            assert!(rows.iter().any(|r| r[0] == hash), "{exe}: no row has hash {hash}");
         }
         let edges = eitri::read_string(b, &dir.join("unit-edges.tsv"), 1 << 20).unwrap();
         for l in edges.lines() {

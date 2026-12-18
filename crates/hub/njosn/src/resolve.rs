@@ -54,7 +54,7 @@ pub fn resolve_in(
     } else {
         base.ok_or(LossReason::UnreadPath)?.join(path)
     };
-    if !full.is_absolute() {
+    if !full.is_absolute() || through_magic_link(&full) {
         return Err(LossReason::UnreadPath);
     }
     if is_plain(&full)
@@ -63,6 +63,39 @@ pub fn resolve_in(
         return Ok(vec![r]);
     }
     walk(b, root, &full)
+}
+
+/// Whether PATH goes on through a magic link of `/proc` or `/dev/fd`: `cwd`, `root` or a descriptor of a process, or a
+/// standard descriptor, with something after it. The helper is not in the task's pid namespace, so `proc/self` is not
+/// the task there, and the link's target cannot be found. The link itself (the last component) is no such path.
+pub(crate) fn through_magic_link(path: &Path) -> bool {
+    let parts: Vec<&str> = path
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(n) => n.to_str(),
+            _ => None,
+        })
+        .collect();
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    match parts.as_slice() {
+        ["proc", who, rest @ ..] if *who == "self" || *who == "thread-self" || digits(who) => {
+            magic_in_proc(rest)
+        }
+        ["dev", "fd", n, _, ..] => digits(n),
+        ["dev", "stdin" | "stdout" | "stderr", _, ..] => true,
+        _ => false,
+    }
+}
+
+/// The part of a `/proc/PID/...` path after the process: through `cwd`, `root` or `fd/N`, with more after it.
+fn magic_in_proc(rest: &[&str]) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    match rest {
+        ["cwd" | "root", _, ..] => true,
+        ["fd", n, _, ..] => digits(n),
+        ["task", tid, more @ ..] if digits(tid) => magic_in_proc(more),
+        _ => false,
+    }
 }
 
 /// Absolute, with normal components only: no `.`, no `..`.
@@ -210,12 +243,10 @@ fn walk(_b: &Blocking, root: BorrowedFd<'_>, full: &Path) -> Result<Vec<Resolved
     Ok(out)
 }
 
-/// A missing path, or one the task may not look at: absent for the task.
+/// A missing path: absent for the task. A folder that may not be searched is not absent (audit L2): the rest of the
+/// path would be joined as text and a link after that point would not be followed; it is a loss.
 fn is_absent(e: rustix::io::Errno) -> bool {
-    matches!(
-        e,
-        rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR | rustix::io::Errno::ACCESS
-    )
+    matches!(e, rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR)
 }
 
 #[cfg(test)]
@@ -334,6 +365,86 @@ mod tests {
             paths(&r),
             vec![("/a/b/file/below".into(), false, false, false)]
         );
+    }
+
+    /// F7: a path that goes on through `cwd`, `root` or a descriptor of `/proc/self` (or `/dev/fd`) cannot be resolved by
+    /// the helper (it is not in the task's pid namespace): a typed loss. The magic link itself (`/proc/self/exe`,
+    /// `/proc/self/fd/3`, the listing of `/proc/self/fd`) goes on as before.
+    #[test]
+    fn a_path_through_a_proc_magic_link_is_unread() {
+        for p in [
+            "/proc/self/cwd/x",
+            "/proc/self/root/work/x",
+            "/proc/self/fd/3/x",
+            "/proc/thread-self/cwd/a/b",
+            "/proc/1234/cwd/x",
+            "/proc/self/task/77/root/x",
+            "/dev/fd/4/x",
+            "/dev/stdin/x",
+        ] {
+            assert!(through_magic_link(Path::new(p)), "{p}");
+        }
+        for p in [
+            "/proc/self/exe",
+            "/proc/self/cwd",
+            "/proc/self/fd",
+            "/proc/self/fd/3",
+            "/proc/self/status",
+            "/proc/cpuinfo",
+            "/dev/null",
+            "/dev/fd",
+            "/work/proc/self/cwd/x",
+        ] {
+            assert!(!through_magic_link(Path::new(p)), "{p}");
+        }
+        let (_t, root) = tree();
+        let fd = dir_fd(&root);
+        assert_eq!(
+            resolve_in(fd.as_fd(), None, Path::new("/proc/self/cwd/x")),
+            Err(LossReason::UnreadPath)
+        );
+    }
+
+    /// L2 (also as a superuser, who searches every folder): refusing to look is not absence.
+    #[test]
+    fn permission_denied_is_not_absent() {
+        assert!(!is_absent(rustix::io::Errno::ACCESS));
+        assert!(is_absent(rustix::io::Errno::NOENT));
+        assert!(is_absent(rustix::io::Errno::NOTDIR));
+    }
+
+    /// L2: a folder that the helper may not search is a loss, not an absent path: the rest of the path would be joined as
+    /// text and a link after that point would not be followed.
+    #[test]
+    fn an_unsearchable_folder_is_a_loss_not_absent() {
+        use std::os::unix::fs::PermissionsExt;
+        // a superuser searches every folder
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let (_t, root) = tree();
+        saman::entry(|b| {
+            eitri::fs::create_dir_all(b, root.join("locked/inner")).unwrap();
+            eitri::fs::set_permissions(
+                b,
+                root.join("locked"),
+                std::fs::Permissions::from_mode(0o000),
+            )
+            .unwrap();
+        })
+        .unwrap();
+        let fd = dir_fd(&root);
+        let r = resolve_in(fd.as_fd(), None, Path::new("/locked/inner/file"));
+        saman::entry(|b| {
+            eitri::fs::set_permissions(
+                b,
+                root.join("locked"),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+        })
+        .unwrap();
+        assert_eq!(r, Err(LossReason::UnreadPath));
     }
 
     /// Review Focus 3: a loop is a typed loss, never a hang.

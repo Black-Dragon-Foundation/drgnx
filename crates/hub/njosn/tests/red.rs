@@ -743,6 +743,32 @@ fn r06_a_nested_install_gets_its_subtree_and_the_outer_keeps_it() {
     assert_eq!(inner.ended.error, None);
 }
 
+/// R8: `openat2` with `RESOLVE_IN_ROOT` makes an absolute path relative to the descriptor, which the recorder does not
+/// read: a typed loss, never a key for the wrong path.
+#[test]
+fn r24_openat2_in_root_is_a_typed_loss() {
+    let (_t, root) = tree();
+    let dir = cstr(root.to_str().unwrap());
+    let (seen, ()) = run(CallSet::Opens, move |_b| {
+        // SAFETY: valid C strings; `open_how` is three words (flags, mode, resolve), 24 bytes.
+        unsafe {
+            let d = libc::open(dir.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY);
+            assert!(d >= 0);
+            let how: [u64; 3] = [libc::O_RDONLY as u64, 0, 0x10];
+            let p = cstr("/target.txt");
+            let fd = libc::syscall(libc::SYS_openat2, d, p.as_ptr(), how.as_ptr(), 24usize);
+            assert!(fd >= 0, "{}", errno());
+            libc::close(fd as i32);
+            libc::close(d);
+        }
+    });
+    assert!(
+        seen.losses(LossReason::UnreadPath) >= 1,
+        "{:?}",
+        seen.events
+    );
+}
+
 /// A second install under a subscription, and an unmarked program, get `EBUSY`; the unmarked one is a typed loss.
 #[test]
 fn r07_a_second_install_in_a_subscription_and_an_unmarked_program_get_ebusy() {

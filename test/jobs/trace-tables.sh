@@ -9,7 +9,8 @@
 #                      run are one row, keyed by the compile's hash (the hash of the running program's path)
 #   compile-exes.tsv   EXE<TAB>HASH                      a build script's programs (the path cargo runs) and their compile's hash
 #   unit-edges.tsv     UNIT<TAB>COMPILE_HASH            every compile unit of a package in the unit's closure (wider is safe)
-#   outputs.tsv        PATH                             every file that the build step names as an artifact (fresh or built)
+#   output-units.tsv   PATH<TAB>COMPILE_HASH            each program that the build step made, and its compile unit
+#   outputs.tsv        PATH                          every file that the build step names as an artifact (fresh or built)
 # A table that cannot be made is a warning on stderr and a non-zero exit; the recorder then reports the stage as
 # incomplete.
 set -euo pipefail
@@ -87,6 +88,11 @@ jq -c "$hash"'select(.reason == "compiler-artifact" and hf != null) | {id: .pack
 jq -r "$hash"'select(.reason == "compiler-artifact" and (.target.kind | index("custom-build")) and hf != null)
   | uh as $h | (.executable?, .filenames[]?) | select(. != null) | "\(.)\t\($h)"' "$msgs" \
   | sort -u > "$trace/compile-exes.tsv" || { echo "warning: no compile-exes table" >&2; rc=1; }
+
+# PATH<TAB>HASH: each program that the build step made (a binary or a test binary, and its hard link) and its compile unit
+jq -r "$hash"'select(.reason == "compiler-artifact" and hf != null and ((.target.kind | index("custom-build")) | not))
+  | uh as $h | (.executable?, (.filenames[]? | select(test("/[^/]*$") and (test("\\.(rlib|rmeta|d|so|a|dylib)$") | not)))) | select(. != null) | "\(.)\t\($h)"' "$msgs" \
+  | sort -u > "$trace/output-units.tsv" || { echo "warning: no output-units table" >&2; rc=1; }
 
 # PATH: the artifacts that the build step names
 jq -r 'select(.reason == "compiler-artifact") | (.filenames[]?, .executable?) | select(. != null)' "$msgs" \
