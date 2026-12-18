@@ -26,6 +26,17 @@ fn install_opts(calls: CallSet) -> InstallOptions {
     }
 }
 
+/// Start the log capture of every thread (the answering and pump threads log what a failed test needs to show). Once per
+/// process: nextest runs each test in its own.
+fn trace_on() {
+    drop(annall::daily::capture_all());
+}
+
+/// What those threads logged so far, in order, as JSON lines.
+fn trace_text() -> String {
+    String::from_utf8_lossy(&saman::lock(&annall::daily::capture_all())).into_owned()
+}
+
 /// The events of one listener, and how it ended.
 struct Seen {
     events: Vec<Event>,
@@ -683,6 +694,7 @@ fn raw_listener_install() -> i32 {
 /// A nested install gets its subtree; the outer keeps all of it.
 #[test]
 fn r06_a_nested_install_gets_its_subtree_and_the_outer_keeps_it() {
+    trace_on();
     let (outer, inner) = saman::entry(|b| {
         let (fd_tx, fd_rx) = mpsc::channel();
         let (inner_tx, inner_rx) = mpsc::channel();
@@ -733,7 +745,14 @@ fn r06_a_nested_install_gets_its_subtree_and_the_outer_keeps_it() {
         (outer, inner)
     })
     .unwrap();
-    assert!(inner.call_at("/x").is_some(), "{:?}", inner.events);
+    assert!(
+        inner.call_at("/x").is_some(),
+        "{:?} ended {:?}; outer {:?}\n{}",
+        inner.events,
+        inner.ended,
+        outer.events,
+        trace_text()
+    );
     assert!(inner.call_at("/y").is_none(), "{:?}", inner.events);
     assert!(
         outer.call_at("/x").is_some() && outer.call_at("/y").is_some(),
@@ -772,6 +791,7 @@ fn r24_openat2_in_root_is_a_typed_loss() {
 /// A second install under a subscription, and an unmarked program, get `EBUSY`; the unmarked one is a typed loss.
 #[test]
 fn r07_a_second_install_in_a_subscription_and_an_unmarked_program_get_ebusy() {
+    trace_on();
     let (seen, (second, unmarked)) = run(CallSet::Reads, |b| {
         let a = saman::spawn_thread("njosn-test-a", |_b| {
             let first = njosn::install(&install_opts(CallSet::Opens)).expect("the nested install");
@@ -785,7 +805,7 @@ fn r07_a_second_install_in_a_subscription_and_an_unmarked_program_get_ebusy() {
         let t2 = saman::spawn_thread("njosn-test-b", |_b| raw_listener_install()).unwrap();
         (saman::join(b, a).unwrap(), saman::join(b, t2).unwrap())
     });
-    assert_eq!(second, Some(libc::EBUSY));
+    assert_eq!(second, Some(libc::EBUSY), "{}", trace_text());
     assert_eq!(unmarked, libc::EBUSY);
     assert_eq!(
         seen.losses(LossReason::ListenerRefused),
@@ -872,6 +892,7 @@ fn r23_wait_gone_waits_for_the_last_task() {
 /// run.)
 #[test]
 fn r16_a_gleipnir_style_hand_off_is_unchanged_under_an_outer_recorder() {
+    trace_on();
     let (outer, inner) = saman::entry(|b| {
         let (fd_tx, fd_rx) = mpsc::channel();
         let (inner_tx, inner_rx) = mpsc::channel();
@@ -926,7 +947,13 @@ fn r16_a_gleipnir_style_hand_off_is_unchanged_under_an_outer_recorder() {
         )
     })
     .unwrap();
-    assert!(inner.call_at("/handoff").is_some(), "{:?}", inner.events);
+    assert!(
+        inner.call_at("/handoff").is_some(),
+        "{:?} ended {:?}\n{}",
+        inner.events,
+        inner.ended,
+        trace_text()
+    );
     assert!(outer.call_at("/handoff").is_some());
 }
 

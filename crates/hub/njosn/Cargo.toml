@@ -23,6 +23,7 @@ stig.workspace = true  # the shim passes its own environment on (`stig::vars`)
 stund = { path = "../stund", version = "0.1.0" }  # the answer time is real time (`stund::real`)
 
 [dev-dependencies]
+annall = { workspace = true, features = ["test-support"] }  # the log capture of every thread, for a failing test
 skuld = { path = "../skuld", version = "0.1.0" }
 proptest.workspace = true
 tempfile.workspace = true
