@@ -344,7 +344,8 @@ run is limited to some units, and how a result row names its unit).
   a shared or cloud runner (its first attempt, lost before the rest reran on yours) records nothing. A
   gate's `max-age` (`[gate] max-age = { deny = "24h" }`) makes older records count as missing. (The stage key
   `record-max-age` is gone: `pack lint` refuses it and names `[gate] max-age`.) Records unused for 14 days are dropped
-  daily; `ratatoskr jobs records prune` does it now.
+  daily; `ratatoskr jobs records prune` does it now. `ratatoskr jobs records forget STAGE` drops all records of one
+  stage at once, whatever their age.
 - `--fresh` ignores the records and still writes them. A stage filtered with `STAGE=ROW` is never skipped and never
   recorded.
 - `key-paths` makes a unit's key narrower than its folder's closure. It maps a unit to the path prefixes it claims

@@ -460,6 +460,17 @@ impl Queue {
             .await
     }
 
+    /// `jobs records forget`: the passes and recorded manifests of every stage named NAME (of PROJECT, or of all) go;
+    /// what went for each project.
+    pub async fn forget_records(
+        &self,
+        name: String,
+        project: Option<String>,
+    ) -> villa::Result<Vec<super::super::job::Forgotten>> {
+        self.ask_owner(move |b, _, st| st.store.forget(b, &name, project.as_deref()))
+            .await?
+    }
+
     /// The units of stage ID at TREE_KEY (its files FILES) that `jobs green` finds no pass for within MAX_AGE of NOW.
     pub async fn green_missing(
         &self,

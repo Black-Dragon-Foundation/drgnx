@@ -270,7 +270,15 @@ ratatoskr runner graph [--around NODE] [--depth N] [--at SECONDS]   # JSON: node
 ```
 ratatoskr jobs green WORKTREE|COMMIT [--run [--wait]] [--tag T]
 ratatoskr jobs records prune
+ratatoskr jobs records forget STAGE [--project P]
 ```
+
+`records forget` drops every pass record and every recorded manifest of the stages named STAGE (the name in the project
+file), so the next check runs their units again. The hub finds the stage identities from the jobs it keeps: a pass
+record always has its job there, so the jobs name each identity that has rows, also for a project that is no longer
+registered. `--project P` (a project id) limits it to one project. It prints one line for each project with the count of
+passes and manifests dropped, and exits 1 when the hub has no job of a stage with that name (a wrong name is never "0
+dropped"). Only the user's connection may use it.
 
 (`jobs output` is below, after this section.)
 

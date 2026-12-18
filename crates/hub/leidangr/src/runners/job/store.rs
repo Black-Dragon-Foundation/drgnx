@@ -178,6 +178,14 @@ pub(in crate::runners) fn row_op(
     Box::new(move |c| f(c).map_err(|e| urdr::Error::Refused(e.message().to_string())))
 }
 
+/// What [`Store::forget`] removed for one project: the pass rows and the recorded manifests.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Forgotten {
+    pub project: String,
+    pub passes: u32,
+    pub manifests: u32,
+}
+
 /// The number a rev has outside the store: the owner's epoch above its own count, so a rev read before an owner start never
 /// matches the same count after it.
 fn shown(epoch: u64, rev: u64) -> u64 {
@@ -1544,6 +1552,59 @@ impl Store {
         drop(ended);
         self.done();
         Ok(gone.len())
+    }
+
+    /// `jobs records forget`: every pass row and recorded manifest of each stage named NAME goes, in one transaction on
+    /// the writer's thread. The stage identities (their digests) come from the jobs this store keeps: a pass row always
+    /// has its job here (a prune drops both), so the jobs name every digest that has rows. PROJECT limits it to one
+    /// project's jobs. One row for each project that has such a job, with what went; empty: no job of that name.
+    pub fn forget(
+        &mut self,
+        b: &saman::Blocking,
+        name: &str,
+        project: Option<&str>,
+    ) -> villa::Result<Vec<Forgotten>> {
+        let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for j in self.all_arcs() {
+            if let Some(st) = &j.stage
+                && j.spec.name == name
+                && project.is_none_or(|p| j.spec.project.as_str() == p)
+            {
+                found
+                    .entry(j.spec.project.as_str().to_string())
+                    .or_default()
+                    .insert(st.digest.clone());
+            }
+        }
+        if found.is_empty() {
+            return Ok(vec![]);
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.stage(row_op(move |c| {
+            for (project, digests) in found {
+                let (mut passes, mut manifests) = (0, 0);
+                for d in &digests {
+                    passes += c
+                        .execute("delete from job_unit_pass where stage = ?1", [d])
+                        .map_err(db)?;
+                    manifests += c
+                        .execute("delete from job_unit_manifest where stage = ?1", [d])
+                        .map_err(db)?;
+                }
+                saman::delivered(
+                    tx.send(Forgotten {
+                        project,
+                        passes: passes as u32,
+                        manifests: manifests as u32,
+                    }),
+                    "the rows a forget removed",
+                );
+            }
+            Ok(())
+        }));
+        self.done();
+        self.flush(b);
+        Ok(rx.try_iter().collect())
     }
 
     /// Runner NAME's health is H now (none: the runner is gone, and its row with it).

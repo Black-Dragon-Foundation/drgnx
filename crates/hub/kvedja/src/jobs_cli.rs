@@ -16,6 +16,8 @@
 //! - `jobs output WORKTREE STAGE [--path]`: the folder of the files STAGE returned in the pass that answers it at that
 //!   tree; exit 1 with the command that makes a pass when there is none.
 //! - `jobs records prune`: the pass records unused for 14 days go now.
+//! - `jobs records forget STAGE [--project P]`: the pass records and recorded manifests of every stage named STAGE go;
+//!   one line for each project; exit 1 when no stage of that name is known.
 //! - `jobs project add PATH [--name N]`, `jobs project list`, `jobs project remove ID`: register a repository (prints
 //!   its id), list them, forget one.
 //! - `jobs move J --machine M`, `jobs start J --force`, `jobs project send ID heavy|all|none`: place a waiting job,
@@ -33,7 +35,7 @@ use std::time::Duration;
 
 use runstav::methods::runners::{
     Artifacts, CheckPriority, CheckRole, CheckStarted, CheckState, GreenAnswer, History,
-    JobsStatus, Peaks, Pins, RecordsPruned, Verdict, Why,
+    JobsStatus, Peaks, Pins, RecordsForgotten, RecordsPruned, Verdict, Why,
 };
 use runstav::paths::Env;
 use serde_json::{Value, json};
@@ -153,6 +155,11 @@ pub enum Sub {
     },
     /// `records prune`: the pass records unused for 14 days go now.
     RecordsPrune,
+    /// `records forget STAGE [--project P]`: the pass records of the stages of that name go.
+    RecordsForget {
+        stage: String,
+        project: Option<String>,
+    },
     /// `project add PATH [--name N]`: the repository PATH is in, registered (only the user may).
     ProjectAdd {
         path: PathBuf,
@@ -541,7 +548,14 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                 allowed(&[])?;
                 Sub::RecordsPrune
             }
-            _ => return Err(bad("records is `prune`")),
+            [v, stage] if v == "forget" => {
+                allowed(&["project"])?;
+                Sub::RecordsForget {
+                    stage: stage.clone(),
+                    project: val("project"),
+                }
+            }
+            _ => return Err(bad("records is `prune` or `forget STAGE`")),
         },
         Some("green") => {
             allowed(&["run", "wait", "tag", "role"])?;
@@ -826,6 +840,13 @@ impl JobsCommand {
                 json!({"worktree": absolute(cwd, worktree), "stage": stage}),
             ),
             Sub::RecordsPrune => ("jobs/records-prune", json!({})),
+            Sub::RecordsForget { stage, project } => {
+                let mut p = json!({"stage": stage});
+                if let Some(pr) = project {
+                    p["project"] = json!(pr);
+                }
+                ("jobs/records-forget", p)
+            }
             Sub::ProjectAdd { path, name } => {
                 let mut p = json!({"path": absolute(cwd, path)});
                 if let Some(n) = name {
@@ -2173,6 +2194,23 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
         Sub::RecordsPrune => match decode::<RecordsPruned>(answer) {
             Ok(r) => {
                 say(&format!("{} pass record(s) pruned", r.pruned));
+                0
+            }
+            Err(e) => fail("the hub", e),
+        },
+        Sub::RecordsForget { .. } => match decode::<RecordsForgotten>(answer) {
+            Ok(r) => {
+                for p in &r.projects {
+                    let project = if p.project.is_empty() {
+                        "(no project)"
+                    } else {
+                        &p.project
+                    };
+                    say(&format!(
+                        "{project}: {} pass record(s), {} manifest(s) forgotten",
+                        p.passes, p.manifests
+                    ));
+                }
                 0
             }
             Err(e) => fail("the hub", e),

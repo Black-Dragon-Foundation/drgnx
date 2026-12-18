@@ -27,8 +27,8 @@ pub use phase::{
 pub use publish::{Cmd, Outcome, STORE};
 pub use reason::{cache_hits, end_reason};
 pub use store::{
-    ASK_ACK_BOUND, Behind, CLOSE_BOUND, Ended, Later, Store, ViewSlot, Views, WRITER_ACK_BOUND,
-    WRITER_AGE_MAX, WRITER_DEPTH_MAX, answered,
+    ASK_ACK_BOUND, Behind, CLOSE_BOUND, Ended, Forgotten, Later, Store, ViewSlot, Views,
+    WRITER_ACK_BOUND, WRITER_AGE_MAX, WRITER_DEPTH_MAX, answered,
 };
 pub use transition::{
     Ctx, Effect, Event, EvictRun, OomRun, Reported, STOP_WAIT_S, WAIT_LIMIT_S, infra_retry, passed,

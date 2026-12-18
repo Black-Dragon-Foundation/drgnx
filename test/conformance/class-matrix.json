@@ -210,6 +210,7 @@
   "jobs/project-list": ["user"],
   "jobs/project-remove": ["user"],
   "jobs/records-prune": ["user"],
+  "jobs/records-forget": ["user"],
   "jobs/retire": ["user"],
   "jobs/checks": ["user", "agent"],
   "jobs/reads": ["user", "agent"],

@@ -1930,6 +1930,33 @@ pub struct RecordsPruned {
     pub pruned: u32,
 }
 
+/// `jobs/records-forget`'s params: the stage's name as the project file spells it, and the project (a project id) to
+/// limit it to (none: every project that has a stage of this name).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecordsForgetParams {
+    pub stage: Bounded<String, 64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<Bounded<String, 64>>,
+}
+
+/// What `jobs/records-forget` removed for one project: the pass rows, and the recorded manifests that are the passes of
+/// a traced stage.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ForgottenProject {
+    pub project: String,
+    pub passes: u32,
+    pub manifests: u32,
+}
+
+/// `jobs/records-forget`'s answer: one row for each project that has the stage.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecordsForgotten {
+    pub projects: Vec<ForgottenProject>,
+}
+
 /// The levels a series is about, from the whole machine down to one job (`sleipnir::proto::telemetry::Level`).
 pub const TELEMETRY_LEVELS: [&str; 4] = ["runner", "slot", "reservation", "job"];
 /// The widest span `runners/telemetry/range` answers.
@@ -2457,6 +2484,12 @@ pub(crate) fn methods() -> Vec<Method> {
             size: Small,
             classes: [User], writes: false,
             doc: "the pass records unused for 14 days dropped now (the hub also does it daily); the user's connection only",
+        ),
+        method!(
+            "jobs/records-forget", JobsRecordsForget(RecordsForgetParams) -> RecordsForgotten,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "the pass records and recorded manifests of every stage of this name dropped, for one project or all that the hub knows (by the jobs it kept), with the count for each project; an error when no job of such a stage is known; the user's connection only",
         ),
         method!(
             "runners/graph", RunnersGraph(GraphParams) -> GraphAnswer,

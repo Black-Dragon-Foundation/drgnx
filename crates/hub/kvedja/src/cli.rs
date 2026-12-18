@@ -38,7 +38,7 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20      ratatoskr jobs check WORKTREE [tag=NAME] [STAGE[@PRIORITY]...] [--wait|--detach] [--out DIR] [--fresh] [--role gate] [--image NAME] [--priority urgent|gate|author|background]\n\
     \x20      ratatoskr jobs green WORKTREE|COMMIT [--run [--wait]] [--tag T] [--role author|gate]   (exit 0: every gate unit has a pass record; 1: MISSING lines)\n\
     \x20      ratatoskr jobs run [--light] [--machine M] [--mem SIZE] [--wall MIN] [--feature F]... --image NAME -- CMD...\n\
-    \x20      ratatoskr jobs pin add|rm ID | pin list | artifacts [--kind K] | records prune | retire NAME...\n\
+    \x20      ratatoskr jobs pin add|rm ID | pin list | artifacts [--kind K] | records prune | records forget STAGE [--project P] | retire NAME...\n\
     \x20      ratatoskr jobs pack show [--json] [--overlay DIR] [WORKTREE] | pack lint FILE   (the project file)\n\
     \x20      ratatoskr jobs project add PATH [--name N] | project list | project remove ID | project send ID heavy|all|none   (the registered repositories)\n\
     \x20      ratatoskr jobs move J --machine M | start J --force   (place a waiting job; start it past the soft holds)\n\

@@ -692,6 +692,7 @@ mod tests {
     use forseti::stage::KeyCfg;
     use proptest::prelude::*;
 
+    mod forget;
     mod rk;
 
     fn unit(name: &str, dir: &str) -> UnitDef {
