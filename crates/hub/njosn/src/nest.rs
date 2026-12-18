@@ -329,13 +329,16 @@ impl Tree {
         // a record under this tid: the child learned before its first call, or a reused tid's old task
         let mut sub = None;
         let mut old_sub = None;
+        let mut known = false;
         if let Some(r) = self.tasks.get(&task.tid) {
             old_sub = r.sub;
             if r.learned {
+                // decided when the parent was seen to have it, even when that was "in none"
                 sub = r.sub;
+                known = true;
             }
         }
-        if sub.is_none() {
+        if !known {
             sub = self.inherited(parent);
         }
         self.set_member(task, sub, false);

@@ -733,7 +733,13 @@ fn r06_a_nested_install_gets_its_subtree_and_the_outer_keeps_it() {
         (outer, inner)
     })
     .unwrap();
-    assert!(inner.call_at("/x").is_some(), "{:?}", inner.events);
+    assert!(
+        inner.call_at("/x").is_some(),
+        "{:?} ended {:?}; outer {:?}",
+        inner.events,
+        inner.ended,
+        outer.events
+    );
     assert!(inner.call_at("/y").is_none(), "{:?}", inner.events);
     assert!(
         outer.call_at("/x").is_some() && outer.call_at("/y").is_some(),
