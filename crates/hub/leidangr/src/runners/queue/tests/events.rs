@@ -373,3 +373,41 @@ fn a_job_on_a_runner_still_counts_on_its_machine_after_a_restart() {
     })
     .unwrap();
 }
+
+// [D] pure (gate cand26, 12 reds of the cross-path row): a hand-fed link event is applied in a batch of its own, and the
+// test settles after that batch ended (the order the owner's wake-up makes on a loaded machine). What the event made for
+// the job layer is still told: the end of a job on a runner is not lost with its batch.
+#[test]
+fn the_end_a_link_event_made_is_told_when_the_settle_comes_in_a_later_batch() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let q = settled(b, dir.path(), true);
+            q.submit_on_owner(job("x1", Priority::P3, 64), 101);
+            assert!(q.batch_end(101).is_some());
+            let r = current(&q, "x1");
+            admitted(&q, "r1", &r, 256, 102);
+            started(&q, "r1", &r, 102);
+            let link = link_of(&q, "r1");
+            q.mail.tell(Msg::Link(Box::new(LinkEvent::Frame {
+                runner: "r1".into(),
+                link,
+                frame: Frame::Finished {
+                    r,
+                    result: json!({ "verdict": "Pass" }),
+                },
+            })));
+            // an ask is a message of a later batch than the event's, or of its own: the event's batch has ended when it
+            // answers, and no settle was in it
+            q.core(|_| ());
+            let told = q.settle_owner(false).outcomes;
+            assert!(
+                told.iter()
+                    .any(|o| matches!(o, Outcome::Done { id, .. } if id == "x1")),
+                "the job layer was told the end of x1: {} outcomes",
+                told.len()
+            );
+        })
+    })
+    .unwrap();
+}

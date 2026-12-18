@@ -176,6 +176,10 @@ pub(crate) struct Core {
     pub(super) wake: Wake,
     /// The last placement stopped because the job store's writer was behind: its next ack places again.
     pub(super) behind_hold: bool,
+    /// What the link events of a hand-fed queue made, until a test's settle takes it: a settle may come in a later batch
+    /// than the event's, and the outcomes are not lost with the batch. Its one writer is the owner's thread.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) taken: Vec<Outcome>,
 }
 
 impl Core {
@@ -304,6 +308,8 @@ impl Core {
             restored: false,
             wake: Wake::BOTH,
             behind_hold: false,
+            #[cfg(any(test, feature = "test-support"))]
+            taken: vec![],
         }
     }
 
