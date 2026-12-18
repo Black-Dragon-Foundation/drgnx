@@ -1774,8 +1774,8 @@ fn a_pause_publishes_one_change_and_a_resume_another() {
 /// The longest a test of the real gauge waits for a state that must come; past it the row fails on its assertion.
 const SHORT: Duration = Duration::from_secs(10);
 
-/// Pattern C (B4: the real gauge). With no test limits on the store (the gauge of a hub), tier 2 of a quiet machine runs
-/// to its end: the store's gauge has heard the pass (its reading is the disk's, never asserted) and nothing is held by it.
+/// Pattern C (B4: the real gauge). With the store's own gauge and the hub's WAL and depth limits (the disk's speed is out
+/// of it), tier 2 of a quiet machine runs to its end: the store's gauge has heard the pass and nothing is held by it.
 #[test]
 fn tier_2_runs_to_its_end_under_the_real_pressure_gauge() {
     saman::entry(|b| {
@@ -1791,13 +1791,22 @@ fn tier_2_runs_to_its_end_under_the_real_pressure_gauge() {
             let permits = Arc::new(Semaphore::new(1000));
             let host = machine(b, sys.path(), 0.5, 4, 500 * GB, 1000 * GB);
             let sources: Vec<Arc<dyn Source>> = vec![local.clone()];
+            let hour = std::time::Duration::from_secs(3600);
             let p = open_judged(
                 b,
                 home.path(),
                 state.path(),
                 &root,
                 (sources, &host, &permits),
-                None,
+                // the gauge is the store's own and hears the pass, but the disk's speed is out of its judgement (a
+                // loaded build machine read "commits take 196 ms" and held tier 2 past the wait, 2026-12-18): the speed
+                // is the slow-commit row's, with a forced commit time
+                Some(urdr::pressure::Limits {
+                    commit_slow: hour,
+                    commit_stall: hour,
+                    queue_slow: hour,
+                    ..urdr::pressure::Limits::DEFAULT
+                }),
             )
             .await;
             p.start_tier2();
