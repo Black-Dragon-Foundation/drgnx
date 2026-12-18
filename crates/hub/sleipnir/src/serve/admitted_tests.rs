@@ -414,3 +414,17 @@ fn a_canary_is_refused_naming_a_bundle_helper_that_is_missing() {
     })
     .unwrap();
 }
+
+/// [D] (audit A3) The fields that `attempt.json` cannot be read without are the ones it had when this test was written;
+/// every field added since has a default. A runner that starts again over the folders of a running attempt of the build
+/// before it reads them (a new required field would end the attempt as unreadable).
+#[test]
+fn a_new_field_of_attempt_json_has_a_default() {
+    assert_eq!(
+        crate::shape::required(&meta_of(None)),
+        [
+            "bundle", "grant", "hub_id", "priority", "r", "record", "spec"
+        ],
+        "a field added to attempt.json needs #[serde(default)]"
+    );
+}

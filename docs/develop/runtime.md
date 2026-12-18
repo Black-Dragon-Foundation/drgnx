@@ -330,7 +330,8 @@ child gets exactly 0–2 and the targets, in this order:
 On Linux a start is `posix_spawn` called by draugr (`native.rs`), with no fork of the hub and no code of ours in the
 child. Steps 1 and 3 become file actions: the targets are checked and every source (the pass-fds and the stdio sources)
 is copied close-on-exec to a number above the highest target; the child gets `adddup2(copy, target)` for each (the `dup2`
-clears close-on-exec on the target, in the child only) and then `addclosefrom_np(highest target + 1)`, so nothing else
+clears close-on-exec on the target, in the child only) and then `addclosefrom_np(highest target + 1)` and an `addclose`
+for each descriptor from 3 to the highest target that is open without close-on-exec and is no target, so nothing else
 reaches the program, also a descriptor the hub inherited without close-on-exec. The parent never holds a descriptor
 without close-on-exec. A failed exec is the error of `posix_spawn`, so there is no report socket and no filler (step 2).
 Steps 2 and 3 below are the forking start (`Opts::deny_syscall`, other systems, Linux on musl).

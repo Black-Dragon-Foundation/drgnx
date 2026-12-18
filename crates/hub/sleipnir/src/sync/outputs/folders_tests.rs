@@ -70,6 +70,55 @@ fn the_newest_folder_and_the_newest_toolchain_follow_the_registers_use_number() 
     .unwrap();
 }
 
+// [D] (audit C4) A register that an older runner wrote has no use number (`used_seq` is 0 for every entry): the newest
+// folder of a stage and the newest toolchain are then read from the entry's last-use time, never from the order of the
+// names (the first name won, so the disk guard could take the newest folder of a stage).
+#[test]
+fn a_register_without_use_numbers_keeps_the_folder_used_last() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let mut p = pool(b, root.path(), 4);
+        let k = key(Role::Author, None);
+        let (first, second) = (
+            staged(b, &mut p, &k, "w", "compile"),
+            staged(b, &mut p, &k, "w", "compile"),
+        );
+        let (first_id, second_id) = (first.id.clone(), second.id.clone());
+        done(b, &mut p, first, "w");
+        done(b, &mut p, second, "w");
+        // the later name was used last
+        {
+            let mut reg = Register::open(b, root.path()).unwrap();
+            reg.touch(b, &first_id, 4_000_000_000).unwrap();
+            reg.touch(b, &second_id, 5_000_000_000).unwrap();
+        }
+        // the file as the older runner wrote it: no use numbers
+        let file = root.path().join(crate::sync::register::FILE);
+        let text = eitri::read_string(b, &file, eitri::SMALL_FILE).unwrap();
+        let mut doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+        doc.as_object_mut().unwrap().remove("use_seq");
+        for it in doc["items"].as_array_mut().unwrap() {
+            it.as_object_mut().unwrap().remove("used_seq");
+        }
+        eitri::replace_file(b, &file, doc.to_string().as_bytes()).unwrap();
+        let reg = Register::open(b, root.path()).unwrap();
+        assert_eq!(reg.used_seq(&second_id), 0, "the number is gone");
+        let live: BTreeSet<String> = ["tc1".to_string()].into();
+        assert_eq!(
+            best_per_stage(
+                b,
+                root.path(),
+                &reg,
+                [first_id.as_str(), second_id.as_str()],
+                &live
+            ),
+            BTreeSet::from([second_id]),
+            "the folder used last, not the first name"
+        );
+    })
+    .unwrap();
+}
+
 // [D] `meta.json` keeps facts about the content (worktree, stage, share, manifest, times, trim) and no use record: the
 // register is the one record of "last used".
 #[test]

@@ -153,12 +153,14 @@ struct OnDisk {
     version: u32,
     #[serde(default)]
     round: u64,
-    items: Vec<Entry>,
+    /// The entries, each read alone ([`Register::load`]): one of a shape this build does not know stays as it is.
+    items: Vec<serde_json::Value>,
     /// The hub's last `disk-policy`. One of an older shape is dropped ([`policy_of_this_shape`]).
     #[serde(default, deserialize_with = "policy_of_this_shape")]
     policy: Option<DiskPolicy>,
-    /// Each pool partition's borrow costs, by its path under the runner folder.
-    #[serde(default)]
+    /// Each pool partition's borrow costs, by its path under the runner folder. A cost of another shape is dropped (it
+    /// is measured again at the next borrow).
+    #[serde(default, deserialize_with = "costs_of_this_shape")]
     partitions: BTreeMap<String, PartitionCost>,
     /// The next trash folder's number.
     #[serde(default)]
@@ -166,6 +168,23 @@ struct OnDisk {
     /// The last number given to a use ([`Entry::used_seq`]).
     #[serde(default)]
     use_seq: u64,
+}
+
+/// The partition costs that fit this build's shape; the others are dropped with a warning.
+fn costs_of_this_shape<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<String, PartitionCost>, D::Error> {
+    let raw = BTreeMap::<String, serde_json::Value>::deserialize(d)?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|(k, v)| match serde_json::from_value(v) {
+            Ok(c) => Some((k, c)),
+            Err(e) => {
+                tracing::warn!(partition = %k, error = %e, "the disk register: a partition's costs are of another shape and are dropped");
+                None
+            }
+        })
+        .collect())
 }
 
 /// The stored policy, or none when it does not fit the policy of this build (a runner of an older bundle wrote it,
@@ -194,6 +213,11 @@ pub struct Register {
     partitions: BTreeMap<String, PartitionCost>,
     trash_next: u64,
     use_seq: u64,
+    /// The version the file had when it was read, when a newer build wrote it (a downgrade): written back as it was,
+    /// so the newer build still reads its own file.
+    seen: u32,
+    /// The entries of a shape this build does not know (a newer build wrote them): kept as they are, and written back.
+    foreign: Vec<serde_json::Value>,
 }
 
 fn io_err(what: &str, e: impl Into<io::Error>) -> villa::Error {
@@ -217,6 +241,8 @@ impl Register {
             partitions: BTreeMap::new(),
             trash_next: 0,
             use_seq: 0,
+            seen: VERSION,
+            foreign: Vec::new(),
         };
         // a register of an older version is stepped forward under its lock and written at once
         if r.load(b)? {
@@ -242,6 +268,8 @@ impl Register {
                 self.partitions = d.partitions;
                 self.trash_next = d.trash_next;
                 self.use_seq = d.use_seq;
+                self.seen = VERSION;
+                self.foreign.clear();
                 return Ok(false);
             }
             r => r.map_err(|e| io_err("read", e))?,
@@ -249,28 +277,42 @@ impl Register {
         let d: OnDisk = serde_json::from_str(&text).map_err(|e| {
             villa::Error::invalid(format!("the disk register {FILE} does not parse: {e}"))
         })?;
-        if !(1..=VERSION).contains(&d.version) {
+        if d.version == 0 {
             return Err(villa::Error::invalid(format!(
-                "the disk register is version {}, not {VERSION}",
-                d.version
+                "the disk register is version 0, not 1 to {VERSION}"
             )));
         }
+        // a newer build wrote it (this is a downgrade): what this build reads, it reads; the rest stays as it is, and
+        // the version stays, so the newer build reads its own file again. Refusing the file would turn every job away.
+        if d.version > VERSION {
+            tracing::warn!(
+                version = d.version,
+                "the disk register is of a newer build: read as far as this build can, the rest kept"
+            );
+        }
+        self.seen = d.version.max(VERSION);
         let v1 = d.version == 1;
         self.round = d.round;
         self.policy = d.policy;
         self.partitions = d.partitions;
         self.trash_next = d.trash_next;
         self.use_seq = d.use_seq;
-        self.entries = d
-            .items
-            .into_iter()
-            .map(|mut e| {
-                if v1 {
-                    e.decayed_at = e.item.last_used;
+        self.entries.clear();
+        self.foreign.clear();
+        for raw in d.items {
+            match serde_json::from_value::<Entry>(raw.clone()) {
+                Ok(mut e) => {
+                    if v1 {
+                        e.decayed_at = e.item.last_used;
+                    }
+                    self.entries.insert(e.item.id.clone(), e);
                 }
-                (e.item.id.clone(), e)
-            })
-            .collect();
+                Err(e) => {
+                    tracing::warn!(error = %e, "the disk register: an entry of a shape this build does not know is kept as it is");
+                    self.foreign.push(raw);
+                }
+            }
+        }
         let old = d.version < VERSION;
         if old {
             self.step_variants(b);
@@ -360,10 +402,18 @@ impl Register {
     }
 
     fn save(&self, b: &saman::Blocking) -> villa::Result<()> {
+        let mut items = Vec::with_capacity(self.entries.len() + self.foreign.len());
+        for e in self.entries.values() {
+            items.push(
+                serde_json::to_value(e)
+                    .map_err(|e| villa::Error::internal(format!("the disk register: {e}")))?,
+            );
+        }
+        items.extend(self.foreign.iter().cloned());
         let d = OnDisk {
-            version: VERSION,
+            version: self.seen,
             round: self.round,
-            items: self.entries.values().cloned().collect(),
+            items,
             policy: self.policy.clone(),
             partitions: self.partitions.clone(),
             trash_next: self.trash_next,
@@ -612,6 +662,15 @@ impl Register {
     /// 0: never used, or an item an older file wrote).
     pub fn used_seq(&self, id: &str) -> u64 {
         self.entries.get(id).map_or(0, |e| e.used_seq)
+    }
+
+    /// How recently item ID was used, to compare: its use number, then its last-use time. An entry that an older runner
+    /// wrote has no number (0 for all), so the time orders those; a name never does (audit C4: the first name won, and
+    /// the disk guard could take the newest folder of a stage).
+    pub fn use_order(&self, id: &str) -> (u64, u64) {
+        self.entries
+            .get(id)
+            .map_or((0, 0), |e| (e.used_seq, e.item.last_used))
     }
 
     /// Item ID's state.
@@ -1441,15 +1500,265 @@ mod tests {
             let file = t.path().join(FILE);
             let text = eitri::read_string(b, file.as_path(), eitri::SMALL_FILE).unwrap();
             let mut doc: serde_json::Value = serde_json::from_str(&text).unwrap();
-            let removed = doc["policy"]
-                .as_object_mut()
-                .unwrap()
-                .remove("share_copy_cap");
+            let removed = doc["policy"].as_object_mut().unwrap().remove("stop_floor");
             assert!(removed.is_some(), "the policy has the field to remove");
             eitri::replace_file(b, file.as_path(), doc.to_string().as_bytes()).unwrap();
             let again = Register::open(b, t.path()).unwrap();
             assert_eq!(again.policy(), None);
             assert!(again.entries.contains_key("jobs/a.1"), "the entries stay");
+        })
+        .unwrap();
+    }
+
+    /// [D] (audit A3, the downgrade: `ratatoskr update --back` starts the previous hub, whose runner reads the file that
+    /// the new one wrote) A register of a newer build opens: unknown fields are ignored, an entry of a kind this build does
+    /// not know is kept as it is and written back, and the newer version number stays. It never turns every job away.
+    #[test]
+    fn a_register_written_by_a_newer_build_opens_and_keeps_what_it_cannot_read() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            {
+                let mut r = Register::open(b, t.path()).unwrap();
+                r.add(
+                    b,
+                    item("jobs/a.1", ItemKind::JobFolder),
+                    Path::new("jobs/a.1"),
+                )
+                .unwrap();
+            }
+            let file = t.path().join(FILE);
+            let text = eitri::read_string(b, file.as_path(), eitri::SMALL_FILE).unwrap();
+            let mut doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+            doc["version"] = (VERSION + 1).into();
+            doc["a_field_of_the_next_build"] = serde_json::json!({"x": 1});
+            doc["items"][0]["a_field_too"] = serde_json::json!(true);
+            let mut future = doc["items"][0].clone();
+            future["item"]["id"] = "jobs/future.1".into();
+            future["item"]["kind"] = "a-kind-of-the-next-build".into();
+            doc["items"].as_array_mut().unwrap().push(future.clone());
+            eitri::replace_file(b, file.as_path(), doc.to_string().as_bytes()).unwrap();
+
+            let mut r = Register::open(b, t.path()).expect("a newer register opens");
+            assert!(r.get("jobs/a.1").is_some(), "the entry it knows is read");
+            assert!(
+                r.get("jobs/future.1").is_none(),
+                "the one it does not know is not"
+            );
+            // a change of this build is written, and what it could not read stays, with the newer version
+            r.add(
+                b,
+                item("jobs/b.1", ItemKind::JobFolder),
+                Path::new("jobs/b.1"),
+            )
+            .unwrap();
+            let text = eitri::read_string(b, file.as_path(), eitri::SMALL_FILE).unwrap();
+            let back: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(back["version"], VERSION + 1, "the newer version stays");
+            assert!(
+                back["items"].as_array().unwrap().contains(&future),
+                "the entry of the newer build is written back as it was: {text}"
+            );
+            assert_eq!(back["items"].as_array().unwrap().len(), 3);
+        })
+        .unwrap();
+    }
+
+    /// The fields of `register.json` and of its parts, for each version of the file. A field added to a part without a new
+    /// version fails [`the_fields_of_the_register_file_are_the_ones_its_version_names`]: the change is a new version
+    /// (add its row, never change an old one), so an older runner can tell what it reads.
+    const SHAPES: &[(u32, &[&str])] = &[(
+        3,
+        &[
+            "file.items",
+            "file.partitions",
+            "file.policy",
+            "file.round",
+            "file.trash_next",
+            "file.use_seq",
+            "file.version",
+            "entry.cost_s",
+            "entry.decayed_at",
+            "entry.digest",
+            "entry.image",
+            "entry.item",
+            "entry.measured",
+            "entry.rel",
+            "entry.state",
+            "entry.used_seq",
+            "entry.uses",
+            "item.budget_bytes",
+            "item.bytes",
+            "item.created",
+            "item.family",
+            "item.id",
+            "item.kind",
+            "item.last_used",
+            "item.machine",
+            "item.name",
+            "item.owner",
+            "item.shared",
+            "item.sizing",
+            "item.trust",
+            "policy.check",
+            "policy.clean_below",
+            "policy.clean_to",
+            "policy.folder_cap",
+            "policy.hash",
+            "policy.idle_delay_s",
+            "policy.keep_uncollected_s",
+            "policy.kinds",
+            "policy.max_folders",
+            "policy.max_pass_s",
+            "policy.max_removals",
+            "policy.notices",
+            "policy.pace_io_pct",
+            "policy.pace_max_s",
+            "policy.projects",
+            "policy.quota",
+            "policy.report_paths",
+            "policy.reserve",
+            "policy.share_copy_cap",
+            "policy.slice_bytes",
+            "policy.stop_floor",
+            "policy.total",
+            "policy.unset_floor",
+            "cost.cold",
+            "cost.warm",
+        ],
+    )];
+
+    /// The fields of the file's parts that they cannot be read without (the audit's baseline, 2026-12-18): a new field
+    /// has a default and never joins this list.
+    const REQUIRED: &[&str] = &[
+        "file.items",
+        "file.version",
+        "entry.item",
+        "entry.rel",
+        "item.bytes",
+        "item.created",
+        "item.id",
+        "item.kind",
+        "item.last_used",
+        "item.machine",
+        "item.owner",
+        "item.trust",
+        "policy.check",
+        "policy.clean_below",
+        "policy.clean_to",
+        "policy.folder_cap",
+        "policy.hash",
+        "policy.idle_delay_s",
+        "policy.keep_uncollected_s",
+        "policy.kinds",
+        "policy.max_folders",
+        "policy.max_pass_s",
+        "policy.max_removals",
+        "policy.pace_io_pct",
+        "policy.pace_max_s",
+        "policy.projects",
+        "policy.reserve",
+        "policy.stop_floor",
+        "policy.total",
+        "cost.cold",
+        "cost.warm",
+    ];
+
+    /// A register file with one entry of each part: the entry, its item, the policy and a partition's costs.
+    fn written_register(b: &saman::Blocking, root: &Path) -> serde_json::Value {
+        let (policy, _) = forseti::disk::policy::resolve(
+            500 * 1_000_000_000,
+            forseti::Profile::Dedicated,
+            &Default::default(),
+            Default::default(),
+        );
+        let mut r = Register::open(b, root).unwrap();
+        r.add(
+            b,
+            item("jobs/a.1", ItemKind::JobFolder),
+            Path::new("jobs/a.1"),
+        )
+        .unwrap();
+        r.set_policy(b, &policy).unwrap();
+        r.record_borrow(b, "pool/p/private/author/tc/out", Borrow::Cold, 30.0)
+            .unwrap();
+        let text = eitri::read_string(b, root.join(FILE).as_path(), eitri::SMALL_FILE).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    /// [D] (audit A3) The fields of the file, an entry, its item, the policy and a partition's costs are the ones that
+    /// the table names for `VERSION`.
+    #[test]
+    fn the_fields_of_the_register_file_are_the_ones_its_version_names() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let doc = written_register(b, t.path());
+            let cost = doc["partitions"].as_object().unwrap().values().next().unwrap();
+            let mut got = crate::shape::dotted("file", crate::shape::fields(&doc));
+            got.extend(crate::shape::dotted("entry", crate::shape::fields(&doc["items"][0])));
+            got.extend(crate::shape::dotted("item", crate::shape::fields(&doc["items"][0]["item"])));
+            got.extend(crate::shape::dotted("policy", crate::shape::fields(&doc["policy"])));
+            got.extend(crate::shape::dotted("cost", crate::shape::fields(cost)));
+            let (_, want) = SHAPES
+                .iter()
+                .find(|(v, _)| *v == VERSION)
+                .unwrap_or_else(|| panic!("no row for version {VERSION}: add one for the new shape"));
+            assert_eq!(
+                got,
+                want.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+                "the shape of register.json changed: a new version number (VERSION) and a new row of SHAPES"
+            );
+        })
+        .unwrap();
+    }
+
+    /// [D] (audit A3, C4, C8) The fields that the file's parts cannot be read without are the ones they had when this
+    /// test was written; every field added since has a default. A new required field fails here, and a runner of the
+    /// next build would refuse the register of this one (2026-12-17).
+    #[test]
+    fn a_new_field_of_the_register_parts_has_a_default() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let doc = written_register(b, t.path());
+            let cost = doc["partitions"]
+                .as_object()
+                .unwrap()
+                .values()
+                .next()
+                .unwrap();
+            let part = |ty: &str, v: Vec<String>| crate::shape::dotted(ty, v);
+            let mut got = part(
+                "file",
+                crate::shape::required(&serde_json::from_value::<OnDisk>(doc.clone()).unwrap()),
+            );
+            got.extend(part(
+                "entry",
+                crate::shape::required(
+                    &serde_json::from_value::<Entry>(doc["items"][0].clone()).unwrap(),
+                ),
+            ));
+            got.extend(part(
+                "item",
+                crate::shape::required(
+                    &serde_json::from_value::<DiskItem>(doc["items"][0]["item"].clone()).unwrap(),
+                ),
+            ));
+            got.extend(part(
+                "policy",
+                crate::shape::required(
+                    &serde_json::from_value::<DiskPolicy>(doc["policy"].clone()).unwrap(),
+                ),
+            ));
+            got.extend(part(
+                "cost",
+                crate::shape::required(
+                    &serde_json::from_value::<PartitionCost>(cost.clone()).unwrap(),
+                ),
+            ));
+            assert_eq!(
+                got,
+                REQUIRED.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+                "a field added to a part of register.json needs #[serde(default)]"
+            );
         })
         .unwrap();
     }

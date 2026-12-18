@@ -385,6 +385,26 @@ pub fn with_the_rest(
     foreign
 }
 
+/// What the runner's state files lack for a job to run here: the register of ROOT that cannot be read, named with its
+/// file and the error, in the words of the host's other lacks (`hello-ok` and `probe-result` carry it, so the hub and the
+/// user see why every offer is refused; audit A2, 2026-12-17: the desktop said "no inventory" in its own log only).
+pub(super) fn unreadable_state(b: &saman::Blocking, root: &Path) -> Vec<crate::proto::Missing> {
+    match Register::open(b, root) {
+        Ok(_) => Vec::new(),
+        Err(e) => vec![crate::proto::Missing {
+            what: format!(
+                "the runner's state file {}: {e}",
+                crate::sync::register::FILE
+            ),
+            fix: format!(
+                "read {} under the runner folder: move it aside, and the runner builds its register again",
+                crate::sync::register::FILE
+            ),
+            late: false,
+        }],
+    }
+}
+
 /// The bytes are GiB, rounded up.
 pub(super) fn gib(bytes: u64) -> u64 {
     bytes.div_ceil(1 << 30)

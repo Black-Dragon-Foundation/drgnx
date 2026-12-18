@@ -267,6 +267,47 @@ fn a_pong_answers_while_a_blocking_call_is_held() {
     .unwrap();
 }
 
+/// [D] (audit A2, 2026-12-17: the desktop's serve said "no inventory" in its own log only) A register that `serve`
+/// cannot read is told to the hub in the `hello-ok` and in each `probe-result`, with the file and the error, so the
+/// hub and the user see why every offer is refused.
+#[test]
+fn a_register_that_cannot_be_read_is_told_in_hello_ok_and_probe_result() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("root");
+        eitri::fs::create_dir_all(b, &root).unwrap();
+        eitri::replace_file(
+            b,
+            &root.join(crate::sync::register::FILE),
+            b"{\"version\": 3, \"items\": [".as_slice(),
+        )
+        .unwrap();
+        let hub = start(d.path(), Fake::new(d.path().join("run")));
+        hub.hello();
+        let told = |m: &Vec<crate::proto::Missing>| {
+            m.iter()
+                .find(|m| m.what.contains(crate::sync::register::FILE))
+                .map(|m| m.what.clone())
+        };
+        let said = hub.next(b, "the hello-ok", |f| match f {
+            Frame::HelloOk { missing, .. } => Some(told(missing)),
+            _ => None,
+        });
+        assert!(said.is_some(), "the hello-ok does not name the register");
+        hub.send(&Frame::Probe);
+        let said = hub.next(b, "the probe-result", |f| match f {
+            Frame::ProbeResult { missing, .. } => Some(told(missing)),
+            _ => None,
+        });
+        assert!(
+            said.is_some(),
+            "the probe-result does not name the register"
+        );
+        hub.close(b);
+    })
+    .unwrap();
+}
+
 /// [D] (serve frame loop design, item 5) The pong names the oldest call in flight: the held contract call, with an age
 /// at least the time it has been held.
 #[test]

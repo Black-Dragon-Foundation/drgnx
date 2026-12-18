@@ -1110,11 +1110,19 @@ attempt ends. A running probe's `mem-peak` file (written by job-exec) sets its r
   holds. **A copy is a read:** it takes the folder's `seed` lock shared (while it holds `hold`, which it then lets go),
   so several new folders may copy one folder at once, and each takes the folder of its own share, never the folder of
   another share because a sibling holds the best one. A job that writes (a borrow, a trim, the guard's removal) needs
-  `hold` and `seed` both free, so no copy sees a folder change. **The way a new folder starts follows what the file system does**, never its name: the runner probes with a real clone and a real mount (`sync::share`, the `share` facts of the probe), and `forseti::share::choose` picks. A file system that clones clones. One that cannot clone but overlays (a rootless kernel overlay in a user namespace) starts the job as a **layer** over the idle folder (below). One with neither copies the bytes when the folder is at most `disk.share-copy-cap` (default 2 GiB; the runner's disk policy carries it to `Pool::with_copy_cap`), else the folder starts empty; `runner disk` then notes that jobs on this machine build cold. macOS keeps `clonefile`. A new or empty folder is a **cold** borrow, one with
+  `hold` and `seed` both free, so no copy sees a folder change. **The way a new folder starts follows what the file system does**, never its name: the runner probes with a real clone and a real mount (`sync::share`, the `share` facts of the probe), and `forseti::share::choose` picks. The overlay is asked first (the user's rule: overlay, then clone, then copy): a file system where a rootless kernel overlay in a user namespace mounts starts the job as a **layer** over the idle folder (below), also where it clones. One that cannot overlay but clones clones. One with neither copies the bytes when the folder is at most `disk.share-copy-cap` (default 2 GiB; the runner's disk policy carries it to `Pool::with_copy_cap`), else the folder starts empty; `runner disk` then notes that jobs on this machine build cold. macOS keeps `clonefile`. A new or empty folder is a **cold** borrow, one with
   earlier work in it a **warm** one (`Lease::borrow`). Several outputs are borrowed in name order, all or none.
 - **The order of use** is the register's: each release gives the item the register's next use number (`used_seq`, one
   counter in `register.json`, a file with none reads 0; the register keeps its own version and `reconcile`, not
-  `urdr::schema`, so the field needs no step). The newest folder of a stage and the toolchain used last are read from it, and
+  `urdr::schema`, so the field needs no step; an entry of an older runner has no number, so its last-use time orders it).
+  **The register reads forward and backward**: a field that a build adds has `#[serde(default)]`, and a test
+  (`a_new_field_of_the_register_parts_has_a_default`) fails when a part gains a required field; a change of the fields
+  needs a new `VERSION` and a row of the table in `the_fields_of_the_register_file_are_the_ones_its_version_names`. A file
+  of a newer build (a downgrade) is read as far as this build can: unknown fields are ignored, an entry of a shape it does
+  not know is kept as it is and written back, and the newer version number stays. A stored policy or partition cost of
+  another shape is dropped (the hub sends the policy again). A register that cannot be read at all is named in the
+  `hello-ok` and every `probe-result` (`missing`), and each offer is refused with the error. The newest folder of a stage
+  and the toolchain used last are read from it, and
   a folder's own record (`meta.json`) holds no clock.
 - **A new folder copies only a folder of its own share** (a stage with no `outputs-share` is its own share; a job of no
   stage copies the folder of its worktree): a folder of another share holds output the job never reads. A borrow is **warm**

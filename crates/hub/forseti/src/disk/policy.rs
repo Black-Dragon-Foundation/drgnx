@@ -323,6 +323,10 @@ pub struct ChildPolicy {
 /// The bytes of one slice of a tree removal: 256 MiB ([`DiskPolicy::slice_bytes`]).
 pub const SLICE_BYTES: u64 = 256 << 20;
 
+fn default_share_copy_cap() -> u64 {
+    crate::share::COPY_CAP_BYTES
+}
+
 fn default_slice_bytes() -> u64 {
     SLICE_BYTES
 }
@@ -343,7 +347,8 @@ pub struct DiskPolicy {
     /// One pool folder over this is trimmed before any folder goes.
     pub folder_cap: u64,
     /// A plain copy of a pool folder is made only up to this many bytes, where the file system neither clones nor
-    /// overlays ([`crate::share`]).
+    /// overlays ([`crate::share`]). A policy of an older hub has none: the default (audit C8).
+    #[serde(default = "default_share_copy_cap")]
     pub share_copy_cap: u64,
     /// The owner's quota, when one is set: step 2 takes what is over it.
     pub quota: Option<u64>,

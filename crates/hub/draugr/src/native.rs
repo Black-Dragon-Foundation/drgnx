@@ -400,6 +400,11 @@ mod spawn_linux {
             })
         }
 
+        fn close(&mut self, fd: RawFd) -> io::Result<()> {
+            // SAFETY: as above.
+            check(unsafe { libc::posix_spawn_file_actions_addclose(&raw mut self.0, fd) })
+        }
+
         fn close_from(&mut self, first: RawFd) -> io::Result<()> {
             // SAFETY: as above.
             check(unsafe { posix_spawn_file_actions_addclosefrom_np(&raw mut self.0, first) })
@@ -604,8 +609,18 @@ mod spawn_linux {
             actions.dup2(source, target)?;
         }
         if !opts.inherit_fds {
-            // the copies above and every descriptor the parent has without close-on-exec
+            // the copies above and every descriptor the parent has without close-on-exec above the targets
             actions.close_from(above)?;
+            // and below them: a descriptor of 3 up to the highest target that is no target and has no close-on-exec
+            // (a driver or a library opened it) would reach the program, as `closefrom(above)` does not see it
+            let targets: Vec<RawFd> = spec.pass_fds.iter().map(|p| p.target).collect();
+            for fd in 3..above {
+                // SAFETY: F_GETFD on a number reads its flags: -1 for a closed one.
+                let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+                if flags >= 0 && flags & libc::FD_CLOEXEC == 0 && !targets.contains(&fd) {
+                    actions.close(fd)?;
+                }
+            }
         }
         let attr = Attr::new(spec.new_session, !opts.inherit_group)?;
 
