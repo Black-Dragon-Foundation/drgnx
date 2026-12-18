@@ -1240,8 +1240,13 @@ impl Runner<'_> {
                 .map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
             children.push((child, out_path, err_path));
         }
-        // the window counts the time this run ran, not the time a loaded host took to run it
-        let mut deadline = hub::Deadline::new(within, None);
+        // the window counts the time these runs ran, not the time a loaded host took to run them: it looks at their
+        // processes (a window with no process to look at charges every millisecond: a `git init` that a host of load
+        // 59 did not run for 30 s failed a row, gate c26b)
+        let mut deadline = hub::Deadline::watching(
+            within,
+            hub::watched(None, children.iter().map(|(c, _, _)| Some(c.id()))),
+        );
         let mut done = Vec::new();
         for (mut child, out_path, err_path) in children {
             let status = loop {
@@ -1743,12 +1748,12 @@ impl Runner<'_> {
         );
         let line = format!("{request}\n");
         let name = str_of(&step.obj, "conn").unwrap_or("c").to_string();
-        let hub_pid = idx.and_then(|i| self.hubs.get(i)).map(|h| h.pid);
+        let pids = self.watched_pids(idx);
         let conn = self
             .conns
             .get_mut(&name)
             .ok_or_else(|| format!("no connection named {name:?}"))?;
-        let mut deadline = hub::Deadline::new(within, hub_pid);
+        let mut deadline = hub::Deadline::watching(within, pids);
         loop {
             conn.send_bytes(line.as_bytes())?;
             let left = deadline.left(b);
@@ -2113,8 +2118,8 @@ impl Runner<'_> {
             .unwrap_or(true);
         if want && step.obj.contains_key("contains") {
             let text = self.text(b, idx, step, "contains")?;
-            let hub_pid = idx.and_then(|i| self.hubs.get(i)).map(|h| h.pid);
-            let mut deadline = hub::Deadline::new(ms(&step.obj, "within_ms", 5000), hub_pid);
+            let mut deadline =
+                hub::Deadline::watching(ms(&step.obj, "within_ms", 5000), self.watched_pids(idx));
             // "count" N: at least N times
             let need = step.obj.get("count").and_then(Value::as_u64).unwrap_or(1) as usize;
             // a log is written a moment later: wait for its folder to say so (the watch is made before each look)
@@ -2381,6 +2386,15 @@ impl Runner<'_> {
         Ok(())
     }
 
+    /// The processes a wait of the row depends on ([`hub::watched`]): the hub of IDX, the child of every connection
+    /// (a bridge), and every process the row spawned. The window of the wait is the own time of all of them.
+    fn watched_pids(&self, idx: Option<usize>) -> Vec<u32> {
+        let hub = idx.and_then(|i| self.hubs.get(i)).map(|h| h.pid);
+        let conns = self.conns.values().map(Conn::child_pid);
+        let spawned = self.spawned.values().map(|c| Some(c.id()));
+        hub::watched(hub, conns.chain(spawned))
+    }
+
     /// `spawn_conn`: a child whose stdin and stdout are connection `conn`.  `env` is its whole environment (`{}` is
     /// empty, never the harness's); its stderr goes to `spawn-conn-CONN.err` in the current root (the report reads it).
     fn spawn_conn(&mut self, b: &saman::Blocking, step: &Step) -> R {
@@ -2460,8 +2474,8 @@ impl Runner<'_> {
             .ok_or("\"capture\" names the value")?
             .to_string();
         let jp = str_of(&step.obj, "json_path").unwrap_or("$");
-        let hub_pid = idx.and_then(|i| self.hubs.get(i)).map(|h| h.pid);
-        let mut deadline = hub::Deadline::new(ms(&step.obj, "within_ms", 5000), hub_pid);
+        let mut deadline =
+            hub::Deadline::watching(ms(&step.obj, "within_ms", 5000), self.watched_pids(idx));
         loop {
             // the watch is made before the look, so a change in between is never missed
             let folder = watch_near(b, Path::new(&path))?;
