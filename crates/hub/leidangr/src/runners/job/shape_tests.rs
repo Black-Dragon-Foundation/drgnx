@@ -21,13 +21,21 @@ use super::passes::Listed;
 use super::phase::{Job, Kept, Phase};
 use super::publish::Outcome;
 use super::transition::Effect;
-use skuld::shape::assert_required;
+use skuld::shape::{assert_paths, assert_required, lines, required_paths_with};
+
+/// A wait reason names a pressure by one word of a set (`forseti::model::PRESSURE_NAMES`), which no kind of text that the
+/// probe tries is.
+const PRESSURE: &[&str] = &["cpu"];
 
 /// `job.body`: the whole job (its spec, its placement, its phase and what it carries), the row that every start reads.
+/// What is inside its phase is pinned by the test of the phase.
 #[test]
 fn the_job_row_needs_only_its_identity() {
-    assert_required::<Job>(
+    let mut now = required_paths_with::<Job>(PRESSURE);
+    now.retain(|p| !p.starts_with("phase."));
+    assert_paths(
         "job.body",
+        now,
         &[
             "attempt",
             "id",
@@ -95,7 +103,11 @@ fn an_artifact_key_needs_only_its_identity() {
 /// `job_event.phase`, and the phase inside the job.
 #[test]
 fn the_phase_row_needs_only_its_kind() {
-    assert_required::<Phase>("job_event.phase", &[]);
+    assert_paths(
+        "job_event.phase",
+        required_paths_with::<Phase>(PRESSURE),
+        &lines(include_str!("shape/phase.txt")),
+    );
 }
 
 /// The freeze a detached phase keeps (under a default).
@@ -312,7 +324,11 @@ fn the_present_copy_needs_only_its_digest() {
 
 #[test]
 fn the_evicting_copy_needs_only_its_reason() {
-    assert_eq!(copy_state("evicting"), [""; 0]);
+    // `?why#7`: the variant `folder` of the reason holds a tuple, which the probe does not read inside an internal tag
+    assert_eq!(
+        copy_state("evicting"),
+        ["?why#7", "digest", "since", "state", "wanted", "why"]
+    );
 }
 
 #[test]

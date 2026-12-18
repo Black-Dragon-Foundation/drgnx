@@ -26,14 +26,20 @@ const STEPS: usize = 600;
 /// When the reading fails in a way that no value of the kinds tried helps (an odd `Deserialize` of its own): the
 /// message names the path, and the test for that type pins its list by hand.
 pub fn required_paths<T: DeserializeOwned>() -> Vec<String> {
-    explore::<T>(&Value::Object(Map::new()))
+    required_paths_with::<T>(&[])
+}
+
+/// [`required_paths`] with TEXTS that the probe also tries for a field (one that reads only a word of a set, as a
+/// pressure name).
+pub fn required_paths_with<T: DeserializeOwned>(texts: &[&str]) -> Vec<String> {
+    explore::<T>(&Value::Object(Map::new()), texts)
 }
 
 /// [`required_paths`] for a type that the probe cannot read alone (an enum with an internal tag that holds enums with
 /// tuple variants: such an error names no place): the reading starts at SEED, a value that is read except for what the
 /// probe finds. The top-level fields of the seed count as required, as the tag of such an enum is.
 pub fn required_paths_from<T: DeserializeOwned>(seed: &Value) -> Vec<String> {
-    let mut all = explore::<T>(seed);
+    let mut all = explore::<T>(seed, &[]);
     if let Value::Object(m) = seed {
         all.extend(m.keys().cloned());
     }
@@ -42,7 +48,7 @@ pub fn required_paths_from<T: DeserializeOwned>(seed: &Value) -> Vec<String> {
     all
 }
 
-fn explore<T: DeserializeOwned>(start: &Value) -> Vec<String> {
+fn explore<T: DeserializeOwned>(start: &Value, texts: &[&str]) -> Vec<String> {
     let mut all: Vec<String> = Vec::new();
     let mut seen: Vec<Picks> = vec![Vec::new()];
     let mut queue: Vec<Picks> = vec![Vec::new()];
@@ -52,7 +58,7 @@ fn explore<T: DeserializeOwned>(start: &Value) -> Vec<String> {
             seen.len() <= MAX_PROBES,
             "the type has more than {MAX_PROBES} enum choices; pin its list by hand"
         );
-        let (paths, enums) = match probe::<T>(&picks, start.clone()) {
+        let (paths, enums) = match probe::<T>(&picks, start.clone(), texts) {
             Ok(done) => done,
             Err(why) if picks.is_empty() => panic!("{why}"),
             // a variant that the probe cannot read (a payload of an odd text, a tuple): it is in the list as a gap, so
@@ -102,7 +108,11 @@ const MAX_PROBES: usize = 3000;
 
 /// One reading to its end, with the variants of PICKS (the first variant where none is named). It gives the fields that it
 /// needed, and the enums that it met with the number of their variants.
-fn probe<T: DeserializeOwned>(picks: &Picks, mut root: Value) -> Result<Probed, String> {
+fn probe<T: DeserializeOwned>(
+    picks: &Picks,
+    mut root: Value,
+    texts: &[&str],
+) -> Result<Probed, String> {
     let mut enums: Vec<(Vec<String>, usize)> = Vec::new();
     let mut tries: Vec<(Vec<String>, Tries)> = Vec::new();
     let mut out: Vec<String> = Vec::new();
@@ -190,7 +200,11 @@ fn probe<T: DeserializeOwned>(picks: &Picks, mut root: Value) -> Result<Probed, 
         let slot = match tries.iter().position(|(k, _)| *k == key) {
             Some(i) => i,
             None => {
-                tries.push((key.clone(), Tries::default()));
+                let fresh = Tries {
+                    texts: texts.iter().map(|t| json!(t)).collect(),
+                    ..Tries::default()
+                };
+                tries.push((key.clone(), fresh));
                 tries.len() - 1
             }
         };
@@ -252,9 +266,27 @@ pub fn assert_required<T: DeserializeOwned>(what: &str, expected: &[&str]) {
     pinned(what, required_paths::<T>(), expected);
 }
 
+/// [`assert_required`] with TEXTS that the probe also tries ([`required_paths_with`]).
+pub fn assert_required_with<T: DeserializeOwned>(what: &str, texts: &[&str], expected: &[&str]) {
+    pinned(what, required_paths_with::<T>(texts), expected);
+}
+
 /// [`assert_required`] for a probe that starts at SEED ([`required_paths_from`]).
 pub fn assert_required_from<T: DeserializeOwned>(what: &str, seed: &Value, expected: &[&str]) {
     pinned(what, required_paths_from::<T>(seed), expected);
+}
+
+/// The lines of a list kept in a file: no empty line, no line that starts with `#`.
+pub fn lines(text: &str) -> Vec<&str> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect()
+}
+
+/// [`assert_required`] for a list that the test made itself (a probe of its own, a part of the list left out).
+pub fn assert_paths(what: &str, now: Vec<String>, expected: &[&str]) {
+    pinned(what, now, expected);
 }
 
 fn pinned(what: &str, now: Vec<String>, expected: &[&str]) {
@@ -273,12 +305,14 @@ fn pinned(what: &str, now: Vec<String>, expected: &[&str]) {
 struct Tries {
     next: usize,
     variant: Option<String>,
+    /// Texts of the test's own, tried after the kinds (a field that reads only a word of a set).
+    texts: Vec<Value>,
 }
 
 impl Tries {
     /// The next value to try here (none: the kinds are used up).
     fn another(&mut self) -> Option<Value> {
-        let list: Vec<Value> = match &self.variant {
+        let mut list: Vec<Value> = match &self.variant {
             // an enum: the variant as a bare name (a unit), then with a payload of each kind
             Some(v) => vec![
                 json!(v),
@@ -304,6 +338,9 @@ impl Tries {
                 json!(["", "", ""]),
             ],
         };
+        if self.variant.is_none() {
+            list.extend(self.texts.iter().cloned());
+        }
         let v = list.get(self.next).cloned();
         self.next += 1;
         v
