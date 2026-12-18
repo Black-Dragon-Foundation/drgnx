@@ -127,7 +127,7 @@ How it is built (`nest.rs`, `forward.rs`):
   waiting is written.
 - **Known limits.** A member that is killed with no notified `exit_group` keeps its stream open until the kernel's
   hangup. A task made before the install, whose parent was not seen make it, is matched by order of the parent's
-  calls. A sibling thread of a member is matched to the process that it was made by.
+  calls. A new thread takes the note of what covered the thread that made it; when two threads of one process made tasks and nobody can tell whose the new thread is, it is a member of the lowest-numbered subscription among them (a record too wide only widens a stream, one too narrow could miss a call). A thread whose creator was never seen joins the subscription of any thread of its process. The known gap: two threads of one process in two different subscriptions that clone at the same moment give the new thread only one of them.
 
 ## Loopback owners
 

@@ -336,6 +336,46 @@ impl Tree {
         .then_some(s)
     }
 
+    /// `s` when it is a subscription that is not over.
+    fn open_sub(&self, s: Option<SubId>) -> Option<SubId> {
+        let s = s?;
+        matches!(
+            self.subs.get(&s)?.state,
+            SubState::Pending { .. } | SubState::Installed
+        )
+        .then_some(s)
+    }
+
+    /// The subscription that a new thread of a known process is born into. A thread is made by another thread of its
+    /// process, and which one is not told: each thread that made a task has a note of what covered it then. The
+    /// new thread takes one note from each such thread: with one candidate that is certain. With several, nobody can
+    /// tell whose the thread is, so it takes the subscription of any candidate (the lowest number): a record that is
+    /// too wide only widens a stream (a miss in the cache), one that lacks a task's calls could be a false green. With no
+    /// candidate (its creator was never seen) it takes the subscription of any thread of its process that is in one.
+    fn thread_sub(&mut self, task: TaskId) -> Option<SubId> {
+        let mut fronts: Vec<(u32, Option<SubId>)> = self
+            .tasks
+            .values()
+            .filter(|r| r.task.tgid == task.tgid && r.task.tid != task.tid)
+            .filter_map(|r| r.forks.front().map(|f| (r.task.tid, *f)))
+            .collect();
+        if fronts.is_empty() {
+            return self
+                .tasks
+                .values()
+                .filter(|r| r.task.tgid == task.tgid && r.task.tid != task.tid)
+                .filter_map(|r| self.open_sub(r.sub))
+                .min();
+        }
+        fronts.sort_unstable_by_key(|(tid, _)| *tid);
+        for (tid, _) in &fronts {
+            if let Some(r) = self.tasks.get_mut(tid) {
+                r.forks.pop_front();
+            }
+        }
+        fronts.iter().filter_map(|(_, s)| self.open_sub(*s)).min()
+    }
+
     fn born(&mut self, task: TaskId, parent: Option<TaskId>, out: &mut Vec<Output>) {
         // a record under this tid: the child learned before its first call, or a reused tid's old task
         let mut sub = None;
@@ -350,7 +390,11 @@ impl Tree {
             }
         }
         if !known {
-            sub = self.inherited(parent);
+            sub = if task.tid == task.tgid {
+                self.inherited(parent)
+            } else {
+                self.thread_sub(task)
+            };
         }
         self.set_member(task, sub, false);
         // a reused tid's old task was a member that is gone now
