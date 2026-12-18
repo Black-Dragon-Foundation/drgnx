@@ -26,6 +26,10 @@ use crate::linux::jobexec::RecordSpec;
 pub const SOCK: &str = "njosn.sock";
 /// The events, one JSON line each.
 pub const READS: &str = "reads.jsonl";
+/// The stage's log in the attempt's folder: the shim's report of a connect that failed is in it.
+const STAGE_LOG: &str = "log";
+/// The most of the stage's log that the end reads for that report (a longer log keeps the reason `NoHandoff`).
+const STAGE_LOG_CAP: u64 = 64 << 20;
 /// How long a shim that has connected may take to say hello (a one-shot bound: a peer can vanish with no notice).
 const HELLO_WITHIN: Duration = Duration::from_secs(10);
 /// The queue between the answering threads and the writer: a full queue blocks the answering thread, which has its
@@ -192,7 +196,19 @@ impl Recorder {
     /// Binds `DIR/njosn.sock` and waits for the shim in a thread of its own.
     pub fn start(b: &saman::Blocking, dir: &Path, spec: RecordSpec) -> io::Result<Recorder> {
         let sock = dir.join(SOCK);
-        let listener: UnixListener = eitri::socket::listen_unix(b, &sock)?;
+        // the one writer of the socket's label: this thread, around the bind. With the container's type on the socket the
+        // container may connect to it (SELinux refused the helper's own type); where that cannot be set (no SELinux) the
+        // socket is made as it was, and the line says so
+        let (listener, label) = super::label::with_socket_label(
+            b,
+            &super::label::sockcreate_path(),
+            &crate::linux::podman::trace::socket_label(),
+            || eitri::socket::listen_unix(b, &sock),
+        );
+        if let Some(e) = label {
+            tracing::info!(error = %e, "the helper's socket keeps its own SELinux label: the label was not set");
+        }
+        let listener: UnixListener = listener?;
         // the container's user is not the runner's: the socket is open to connect
         rustix::fs::chmod(&sock, rustix::fs::Mode::from_bits_truncate(0o666))
             .map_err(io::Error::from)?;
@@ -392,8 +408,16 @@ pub fn conclude(
     state: Outcome,
     ended: Option<njosn::Ended>,
 ) -> Recorded {
-    if let Outcome::Untraced(_) = state {
-        return empty(state);
+    if let Outcome::Untraced(reason) = state {
+        // nobody came: if the shim wrote why it could not connect, the stage's log (in the attempt's folder) says it
+        let reason = match reason {
+            NoTraceReason::NoHandoff => eitri::read_string(b, &dir.join(STAGE_LOG), STAGE_LOG_CAP)
+                .ok()
+                .and_then(|log| njosn::record::no_recorder_errno(&log))
+                .map_or(reason, NoTraceReason::NoConnect),
+            other => other,
+        };
+        return empty(Outcome::Untraced(reason));
     }
     let tree = Path::new(crate::linux::podman::WORK);
     let (tables, mut losses) = super::tables::load(b, spec, tree);

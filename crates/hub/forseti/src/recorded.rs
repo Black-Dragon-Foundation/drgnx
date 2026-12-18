@@ -66,6 +66,9 @@ pub struct Loss {
 pub enum NoTraceReason {
     /// The runner could not hand the listener over.
     NoHandoff,
+    /// The shim could not connect to the helper's socket: the errno of the `connect` (13: the container's SELinux type
+    /// may not connect to the helper's socket).
+    NoConnect(i32),
     /// The runner has no access to the facility.
     NoAccess,
     /// The job has network or keys.

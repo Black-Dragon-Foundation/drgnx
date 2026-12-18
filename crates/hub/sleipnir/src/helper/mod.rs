@@ -19,6 +19,7 @@
 pub use crate::linux::disk;
 pub mod facts;
 pub mod keys;
+pub mod label;
 #[cfg(feature = "runner")]
 pub mod net;
 pub mod record;

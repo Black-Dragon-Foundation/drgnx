@@ -175,3 +175,48 @@ fn the_outcomes_of_the_state_and_the_reducer_merge() {
         Outcome::Incomplete(vec![loss(LossReason::UnreadPath)])
     );
 }
+
+/// A stage that ran untraced because the shim could not connect says so with the errno that the shim wrote in the
+/// stage's log (`EACCES` from SELinux in the live run of 2026-12-18); without the line the reason stays `NoHandoff`.
+#[test]
+fn an_untraced_stage_carries_the_errno_of_the_shims_failed_connect() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let spec = RecordSpec {
+            nonce: 1,
+            untraced: None,
+            mounts: njosn::MountTable::default(),
+            trace: forseti::recorded::TraceSpec::default(),
+            tables_dir: None,
+            maps: vec![],
+            lowers: vec![],
+        };
+        let none = conclude(
+            b,
+            &spec,
+            d.path(),
+            Outcome::Untraced(NoTraceReason::NoHandoff),
+            None,
+        );
+        assert_eq!(none.outcome, Outcome::Untraced(NoTraceReason::NoHandoff));
+        let line = njosn::record::no_recorder_line(&io::Error::from_raw_os_error(13));
+        eitri::replace_file(
+            b,
+            &d.path().join("log"),
+            format!("Compiling x\n{line}\n").as_bytes(),
+        )
+        .unwrap();
+        let said = conclude(
+            b,
+            &spec,
+            d.path(),
+            Outcome::Untraced(NoTraceReason::NoHandoff),
+            None,
+        );
+        assert_eq!(
+            said.outcome,
+            Outcome::Untraced(NoTraceReason::NoConnect(13))
+        );
+    })
+    .unwrap();
+}
