@@ -42,8 +42,10 @@ pub struct UnitDef {
 }
 
 /// The project file's extras for a stage's keys (the shell's `RC_EXTRA_DEPS`, `RC_WHOLE_TREE`, `RC_GLOBAL_DIRS` and
-/// `RC_EXTRA_FILES`).
+/// `RC_EXTRA_FILES`). Stored in the job store's rows: every field has a default, so a row that a hub with fewer
+/// fields wrote is still read (the hub of recorded keys phase 2 wrote none of `whole_tree` and `key_paths`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Extras {
     /// `(unit, dependency)`: an edge the unit lister does not know.
     pub deps: Vec<(String, String)>,
@@ -501,6 +503,19 @@ mod tests {
             dir: format!("crates/{name}"),
             deps: deps.iter().map(|d| d.to_string()).collect(),
         }
+    }
+
+    /// [D] (2026-12-18, the c24 install) a job store row that the hub of recorded keys phase 2 wrote has no
+    /// `whole_tree` and no `key_paths` (that hub had removed them); the hub that has them again reads that row with
+    /// both empty, and does not take its whole runner system down with "missing field `whole_tree`"
+    #[test]
+    fn extras_written_without_whole_tree_or_key_paths_read_as_empty() {
+        let old: Extras =
+            serde_json::from_str(r#"{"deps":[["a","b"]],"global_dirs":[],"files":["f"]}"#).unwrap();
+        assert_eq!(old.deps, vec![("a".to_string(), "b".to_string())]);
+        assert!(old.whole_tree.is_empty());
+        assert!(old.key_paths.is_empty());
+        assert_eq!(old.files, vec!["f".to_string()]);
     }
 
     /// a <- b (b uses a), c alone.
