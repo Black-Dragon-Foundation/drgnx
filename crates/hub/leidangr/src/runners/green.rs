@@ -19,6 +19,9 @@ pub struct Green {
     /// The traced stages whose units cannot be judged, because no runner of the stage's architecture has told its key
     /// facts yet: their units are missing, and `lines` says why.
     pub no_facts: Vec<String>,
+    /// `(stage, unit)` of the units that are green by the whole-tree pass and not by a manifest: they can never be
+    /// recorded, and each passed at exactly this tree.
+    pub by_tree: Vec<(String, String)>,
 }
 
 /// The stages the project file's `[gate]` names, in its order, each with its `max-age`.
@@ -61,6 +64,7 @@ pub fn missing_of(answers: Vec<(String, Option<Vec<String>>)>) -> Green {
             })
             .collect(),
         no_facts: vec![],
+        by_tree: vec![],
     }
 }
 
@@ -160,6 +164,21 @@ mod tests {
         };
         assert_eq!(run_stages(&g), ["nextest", "deny"]);
         assert!(run_stages(&Green::default()).is_empty());
+    }
+
+    // [D] pure: a unit that is green by the whole-tree pass says so: its rule is not a manifest
+    #[test]
+    fn lines_name_the_rule_of_a_unit_green_by_the_tree_pass() {
+        let g = Green {
+            by_tree: vec![("nextest".into(), "sandbox".into())],
+            ..Green::default()
+        };
+        let text = lines(&g);
+        assert!(
+            text.contains("NOTE nextest sandbox: green by the whole-tree pass"),
+            "{text}"
+        );
+        assert!(!text.contains("MISSING"), "{text}");
     }
 
     // [D] pure: a traced stage whose runner facts are unknown is missing, and the line says why: the user must not read it

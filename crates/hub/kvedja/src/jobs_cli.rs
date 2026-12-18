@@ -1583,6 +1583,7 @@ fn green_wait(
         Ok(Green {
             missing: g.missing.into_iter().map(|m| (m.stage, m.unit)).collect(),
             no_facts: g.no_facts,
+            by_tree: g.by_tree.into_iter().map(|m| (m.stage, m.unit)).collect(),
         })
     };
     let first = ask(hub)?;
@@ -2072,6 +2073,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
                 let green = Green {
                     missing: g.missing.into_iter().map(|m| (m.stage, m.unit)).collect(),
                     no_facts: g.no_facts,
+                    by_tree: g.by_tree.into_iter().map(|m| (m.stage, m.unit)).collect(),
                 };
                 annall::out_text(&green::lines(&green));
                 green::exit_code(&Ok(green))

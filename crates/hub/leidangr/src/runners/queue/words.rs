@@ -5,7 +5,7 @@ use super::super::job::Class;
 use forseti::{Os, WaitReason};
 
 /// Why a runner turned a health check's canary down, in the words the check's result carries ("on battery").
-pub(super) fn turned_down_words(r: &WaitReason) -> String {
+pub(in crate::runners) fn turned_down_words(r: &WaitReason) -> String {
     match r {
         WaitReason::OnBattery => "on battery".into(),
         other => wait_text(other),

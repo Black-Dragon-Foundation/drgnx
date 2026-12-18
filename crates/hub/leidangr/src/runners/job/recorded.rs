@@ -4,6 +4,7 @@
 //! the transaction that ends the job. A traced stage has no declared pass: a unit's manifest is its pass record.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use forseti::passkey::TreeFile;
 use forseti::recorded::{
@@ -38,6 +39,12 @@ pub struct StageStats {
     pub counts: BTreeMap<String, u64>,
     /// `(upper bound in ns, count)`.
     pub answer_ns: Vec<(u64, u64)>,
+    /// How many units of the stage passed in the job.
+    #[serde(default)]
+    pub passed: u32,
+    /// How many of them the recorder has no reads for at all.
+    #[serde(default)]
+    pub unread: u32,
 }
 
 /// The unit of the stage's own row in `job_unit_reads`: no unit has an empty name.
@@ -58,6 +65,47 @@ pub struct RecordedEvidence {
     /// The runner's facts at the job's end are not the facts of the lookup: nothing is recorded, and the hub asks that
     /// runner for its facts again.
     pub facts_changed: bool,
+    /// The tree id that the tree passes are kept by (the job's stage tree).
+    pub tree: String,
+    /// `(unit, tests)` of each passed unit that can never be recorded: its pass is the whole tree's, never a manifest.
+    pub tree_passes: Vec<(String, u32)>,
+}
+
+/// What a traced job's end needs to make its [`RecordedEvidence`]: the recording and the tree, as they are, so that the
+/// work (digests of the compile units, manifest entries) runs on the job store's thread and not on the queue's owner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedInput {
+    pub rec: Arc<Recorded>,
+    pub id: StageId,
+    pub files: Arc<Vec<TreeFile>>,
+    pub passed: Vec<(String, u32)>,
+    pub lookup: Option<String>,
+    pub keep: usize,
+    pub tree: String,
+}
+
+impl RecordedInput {
+    /// The evidence of this input ([`of`]), with the tree id set.
+    pub fn compute(&self) -> RecordedEvidence {
+        let mut out = of(
+            &self.rec,
+            &self.id,
+            &self.files,
+            &self.passed,
+            self.lookup.as_deref(),
+            self.keep,
+        );
+        out.tree = self.tree.clone();
+        out
+    }
+
+    /// Whether the facts the job measured are not the facts of the lookup before it (cheap: no tree work).
+    pub fn facts_changed(&self) -> bool {
+        matches!(
+            (self.id.fixed_part(&self.rec.facts), self.lookup.as_deref()),
+            (Some(f), Some(l)) if f != l
+        )
+    }
 }
 
 /// The digest of the blobs of the paths that a compile unit's lines list, from the listing: a change of one listed file
@@ -105,6 +153,8 @@ pub fn of(
         },
         counts: rec.counts.clone(),
         answer_ns: rec.answer_ns.clone(),
+        passed: 0,
+        unread: 0,
     });
     let stage_losses = match &rec.outcome {
         Outcome::Untraced(_) => return out,
@@ -182,6 +232,7 @@ pub fn of(
                 },
                 aborted: ur.aborted,
                 recorded: record.is_some(),
+                tree_pass: false,
             },
         ));
         if let Some(fixed) = record {

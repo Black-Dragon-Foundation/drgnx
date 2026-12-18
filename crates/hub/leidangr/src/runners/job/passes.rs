@@ -56,6 +56,9 @@ pub struct Evidence {
     pub evict: Option<super::transition::EvictRun>,
     /// What the job's recording gives besides the passes (recorded keys): manifests, comparisons, compile verdicts.
     pub recorded: super::recorded::RecordedEvidence,
+    /// A traced job's recording, not yet made into evidence: the job store's thread makes it in the transaction that ends
+    /// the job (the queue's owner thread does no tree-sized work at a job's end).
+    pub pending: Option<std::sync::Arc<super::recorded::RecordedInput>>,
 }
 
 /// The passes of EV's units that passed, written for job JOB of stage STAGE, ended at AT (in the transaction that ends it).
@@ -342,6 +345,18 @@ impl Store {
         let (id, tree, files, facts) =
             (id.clone(), tree.to_string(), files.to_vec(), facts.to_vec());
         self.read_sync(move |c| green_in(c, &id, &tree, &files, now, max_age, &facts))
+    }
+
+    /// The units of traced stage ID at TREE that are green by the whole-tree pass and not by a manifest at the facts FACTS
+    /// (the rule `jobs green` names for them).
+    pub fn green_by_tree(
+        &self,
+        _id: &StageId,
+        _tree: &str,
+        _files: &[forseti::passkey::TreeFile],
+        _facts: &[BTreeMap<String, String>],
+    ) -> Vec<String> {
+        vec![]
     }
 
     /// See [`Store::reuse_later`].

@@ -281,6 +281,40 @@ fn why_lines_indent_each_step_and_say_the_time() {
     );
 }
 
+/// [D] pure: `jobs reads` names the rule that makes each unit green: a manifest, or the whole-tree pass of a unit that can
+/// never be recorded.
+#[test]
+fn reads_names_the_rule_that_makes_a_unit_green() {
+    use runstav::methods::runners::{Reads, UnitReadsRow};
+    let row = |unit: &str, recorded: bool, green_by: Option<&str>| UnitReadsRow {
+        unit: unit.into(),
+        recorded,
+        entries: u64::from(recorded),
+        losses: vec![],
+        aborted: 0,
+        green_by: green_by.map(str::to_string),
+    };
+    let text = render_reads(&Reads {
+        outcome: Some("complete".into()),
+        units: vec![
+            row("a", true, Some("manifest")),
+            row("b", false, Some("tree-pass")),
+            row("c", false, None),
+        ],
+        counts: vec![],
+        answer_ns: vec![],
+    });
+    assert!(
+        text.contains("a: recorded, 1 entries, green by its manifest"),
+        "{text}"
+    );
+    assert!(
+        text.contains("b: not recorded, green by the whole-tree pass (it can never be recorded)"),
+        "{text}"
+    );
+    assert!(text.contains("c: not recorded, it runs again"), "{text}");
+}
+
 /// [D] pure (D1): an ended job's reason and the last lines of its log, never "no such job".
 #[test]
 fn render_why_prints_an_ended_jobs_reason_and_tail() {

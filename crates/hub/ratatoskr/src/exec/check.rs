@@ -219,6 +219,7 @@ pub(crate) async fn green(
             .collect(),
         ran,
         no_facts: g.no_facts,
+        by_tree: vec![],
     })
 }
 

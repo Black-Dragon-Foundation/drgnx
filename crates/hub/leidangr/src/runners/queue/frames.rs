@@ -2008,6 +2008,7 @@ impl Queue {
             cache: None,
             evict: None,
             recorded,
+            pending: None,
         }
     }
 

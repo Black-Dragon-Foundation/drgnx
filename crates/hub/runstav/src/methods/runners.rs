@@ -1641,6 +1641,10 @@ pub struct UnitReadsRow {
     pub losses: Vec<String>,
     /// The calls the recorder could not answer in time.
     pub aborted: u64,
+    /// The rule that makes the unit green: `manifest` (its manifest holds at a tree) or `tree-pass` (the unit can never
+    /// be recorded, and it passed at exactly this tree). None: the unit is not green by a record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub green_by: Option<String>,
 }
 
 /// `jobs/reads`' answer.
@@ -1893,6 +1897,10 @@ pub struct GreenAnswer {
     /// The traced stages whose units are missing because no runner has told its key facts yet.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub no_facts: Vec<String>,
+    /// The units that are green by the whole-tree pass, not by a manifest: they can never be recorded, and each passed
+    /// at exactly this tree.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub by_tree: Vec<GreenMissing>,
 }
 
 /// `jobs/output`'s params: the worktree, the stage, and whose pass answers (the author's own by default, as the check of
