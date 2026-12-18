@@ -186,6 +186,42 @@ fn a_clean_worktree_at_the_commit_is_found_from_a_subfolder() {
     .unwrap();
 }
 
+/// [D] The update lints the project file that the clean worktree at the commit holds, with this binary's own rules (the
+/// installed hub's): a key it does not know is a refusal with its line; a file it reads, a commit that is not the
+/// worktree's, and a worktree with no project file say nothing.
+#[test]
+fn the_pack_of_the_commit_is_linted_with_this_binarys_rules() {
+    saman::entry(|b| {
+        let tmp = tempfile::tempdir().unwrap();
+        let top = tmp.path().join("app");
+        eitri::fs::create_dir_all(b, top.join(".drgnx")).unwrap();
+        eitri::fs::write(
+            b,
+            top.join(".drgnx/jobs.toml"),
+            "jobs = 1\nproject = \"p\"\nfrobnicate = 1\n",
+        )
+        .unwrap();
+        let commit = "git init -q -b main && git config user.name t && git config user.email t@example.com \
+             && git config commit.gpgsign false && git add . && git commit -q -m init && git rev-parse HEAD > ../sha";
+        sh(b, &top, commit);
+        let sha = eitri::fs::read_to_string(b, tmp.path().join("sha")).unwrap();
+        let sha = sha.trim();
+        let errors = pack_errors_in(b, &top, sha).unwrap();
+        assert!(
+            errors.iter().any(|e| e.contains("unknown key `frobnicate`")),
+            "{errors:?}"
+        );
+        // another commit is not this worktree: nothing to lint here
+        assert!(pack_errors_in(b, &top, &"0".repeat(40)).unwrap().is_empty());
+        // a pack that the binary reads says nothing
+        eitri::fs::write(b, top.join(".drgnx/jobs.toml"), "jobs = 1\nproject = \"p\"\n").unwrap();
+        sh(b, &top, "git add . && git commit -q -m fix && git rev-parse HEAD > ../sha");
+        let sha = eitri::fs::read_to_string(b, tmp.path().join("sha")).unwrap();
+        assert!(pack_errors_in(b, &top, sha.trim()).unwrap().is_empty());
+    })
+    .unwrap();
+}
+
 /// [D] The update waits on the hub's event `runners/health-ended` for its runner and on nothing else: a pass is Ok, a
 /// failure or an unknown is an error that carries the reason, and the event of another runner or another name is not an
 /// answer.

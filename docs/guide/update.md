@@ -64,6 +64,17 @@ The steps, in order:
    is built. The manifest is in the same folder; the update waits on the hub's events, and its log is in
    `STATE/build/C/install-bundle/`. A build that did not pass stops the update before anything changes (exit 2).
    The files are checked against the manifest. A relative `DIR` is read from the folder you run the command in.
+
+   Before a build from `--commit`, the update reads the commit's `.drgnx/jobs.toml` with the installed hub's own pack
+   rules, in the clean worktree that holds the commit. A pack that the installed hub refuses (keys of another version,
+   a newer one or an older one) stops the update at once (exit 2), with the refusals, and nothing is built.
+
+   **When the installed hub cannot build or judge the commit** (its pack is refused, or its runner system does not
+   answer), the refusal says how to go on without it. On a machine that can build, in a clean worktree at the commit,
+   run `bash xtask/runner-bundle.sh --install DIR`. Then run `ratatoskr update --from DIR --force --runners later`.
+   `--from` needs neither the pack nor the runners of the installed hub. `--force` stands for the green record that it
+   cannot give. `--runners later` leaves the runners; run `ratatoskr runner upgrade NAME` for each one when the
+   new hub's runner system answers.
 4. Plan the stores, as `store plan` does. The plan shows a loss of data as a warning. Without `--accept-loss` (or a
    yes at the terminal) the update stops with 2 and changes nothing.
 5. Wait until the hub is idle, up to `--wait` (30 minutes): no session is in a turn, and no job runs that a restart
