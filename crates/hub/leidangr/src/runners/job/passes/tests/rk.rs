@@ -367,7 +367,14 @@ fn the_rule_that_made_a_unit_green_is_named() {
         let rec = RecordedEvidence {
             keep: 4,
             tree: "t1".into(),
-            manifests: vec![manifest("b", &fixed, "b1", vec![])],
+            manifests: vec![UnitManifest {
+                entries: vec![Entry::File {
+                    path: "crates/b/lib.rs".into(),
+                    mode: 0o100644,
+                    blob: "b1".into(),
+                }],
+                ..manifest("b", &fixed, "b1", vec![])
+            }],
             tree_passes: vec![("a".into(), 3)],
             reports: vec![tree_pass("a"), report("b")],
             ..RecordedEvidence::default()
