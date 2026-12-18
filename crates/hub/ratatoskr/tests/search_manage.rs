@@ -1251,6 +1251,79 @@ fn a_slow_store_holds_tier_2_until_its_pressure_clears() {
     .unwrap()
 }
 
+/// Pattern C (audit C6, 2026-12-18: every hub test turns the disk's speed out of the pressure, so none could fail on a
+/// pressure bug). A slow COMMIT, the cause of the loaded gate's `store-slow` (12-17: "commits take 1258 ms"), through the
+/// real path: the store thread's gauge takes the commit's time, the stores' readings carry it, tier 2 holds with the
+/// words of that reason and asks the source nothing, and the commits that are fast again end it with no other event
+/// (the gauge smooths the commit time, so the way down is several commits: the test feeds as many as a pass has).
+#[test]
+fn a_slow_commit_holds_tier_2_and_fast_commits_end_it() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state, sys) = (
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+            );
+            let root = repo(b, home.path(), "a", 5, false);
+            let id = ident("builtin");
+            let local = Gated::new(SourceKind::Builtin, &id, None);
+            let permits = Arc::new(Semaphore::new(1000));
+            let host = machine(b, sys.path(), 0.5, 4, 500 * GB, 1000 * GB);
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                vec![local.clone()],
+                &host,
+                &permits,
+            )
+            .await;
+            senses_the_store(&p).await;
+            press(
+                &p,
+                // a minute: the real commits that the store makes meanwhile (the gauge smooths their times in) leave it
+                // far over the stall limit, so the state does not depend on how many of them there are
+                urdr::pressure::Event::Commit(std::time::Duration::from_secs(60)),
+            )
+            .await;
+            pressed(&p).await;
+            p.start_tier2();
+            until(&p, "held by the slow commit", |t| {
+                matches!(
+                    t,
+                    Tier2::Waiting(Wait::StoreSlow(
+                        urdr::pressure::PressureWhy::CommitSlow { .. }
+                    ))
+                )
+            })
+            .await;
+            assert!(local.texts().is_empty(), "a slow commit did not hold");
+            let stores = p.store_pressures().await;
+            let code = stores
+                .iter()
+                .find(|s| s.store.starts_with("code/"))
+                .unwrap();
+            assert_eq!(
+                code.state, "saturated",
+                "a minute a commit is over the stall"
+            );
+            assert!(
+                code.why
+                    .as_deref()
+                    .is_some_and(|w| w.contains("commits take")),
+                "{:?}",
+                code.why
+            );
+            calm(&p).await;
+            until(&p, "done", |t| *t == Tier2::Idle).await;
+            assert!(!local.texts().is_empty());
+        })
+    })
+    .unwrap()
+}
+
 /// Pattern C. `index now` goes through an `elevated` store, as it goes through the load.
 #[test]
 fn index_now_goes_through_an_elevated_store() {
@@ -1701,8 +1774,8 @@ fn a_pause_publishes_one_change_and_a_resume_another() {
 /// The longest a test of the real gauge waits for a state that must come; past it the row fails on its assertion.
 const SHORT: Duration = Duration::from_secs(10);
 
-/// Pattern C (B4: the real gauge). With no test limits on the store (the gauge of a hub), tier 2 of a quiet machine runs
-/// to its end: the store's gauge has heard the pass (its reading is the disk's, never asserted) and nothing is held by it.
+/// Pattern C (B4: the real gauge). With the store's own gauge and the hub's WAL and depth limits (the disk's speed is out
+/// of it), tier 2 of a quiet machine runs to its end: the store's gauge has heard the pass and nothing is held by it.
 #[test]
 fn tier_2_runs_to_its_end_under_the_real_pressure_gauge() {
     saman::entry(|b| {
@@ -1718,13 +1791,22 @@ fn tier_2_runs_to_its_end_under_the_real_pressure_gauge() {
             let permits = Arc::new(Semaphore::new(1000));
             let host = machine(b, sys.path(), 0.5, 4, 500 * GB, 1000 * GB);
             let sources: Vec<Arc<dyn Source>> = vec![local.clone()];
+            let hour = std::time::Duration::from_secs(3600);
             let p = open_judged(
                 b,
                 home.path(),
                 state.path(),
                 &root,
                 (sources, &host, &permits),
-                None,
+                // the gauge is the store's own and hears the pass, but the disk's speed is out of its judgement (a
+                // loaded build machine read "commits take 196 ms" and held tier 2 past the wait, 2026-12-18): the speed
+                // is the slow-commit row's, with a forced commit time
+                Some(urdr::pressure::Limits {
+                    commit_slow: hour,
+                    commit_stall: hour,
+                    queue_slow: hour,
+                    ..urdr::pressure::Limits::DEFAULT
+                }),
             )
             .await;
             p.start_tier2();
