@@ -30,7 +30,7 @@ fn the_lane_reads_the_stores_commits_and_the_pressure_is_calm() {
                 .expect("a read");
             assert!(wrote.is_err(), "the lane's connection is read-only");
         });
-        st.close(b);
+        st.end(b);
     })
     .unwrap();
 }
@@ -47,7 +47,7 @@ fn a_store_opened_on_disks_joins_them() {
             0,
             "a store with nothing in its log asks for no checkpoint"
         );
-        st.close(b);
+        st.end(b);
     })
     .unwrap();
 }

@@ -91,7 +91,7 @@ impl Owner {
                     drop(batch.holds);
                 }
                 // the sync and reader threads end with the store: its file is free when the thread's end is signalled
-                store.close(b);
+                store.end(b);
             },
         )?;
         Ok(Owner {

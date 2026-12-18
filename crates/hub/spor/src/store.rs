@@ -344,7 +344,7 @@ impl Store {
 
     /// The upkeep ends (the sync and reader threads, with their connections); the store's own connection closes when
     /// the store drops. Blocking.
-    pub fn close(self, b: &saman::Blocking) {
+    pub fn end(self, b: &saman::Blocking) {
         let Store { owned, conn, .. } = self;
         drop(conn);
         owned.end(b);
