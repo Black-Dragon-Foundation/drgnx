@@ -283,8 +283,6 @@ fn run(
     let mut waiting: Vec<(String, core::SubmitReply)> = vec![];
     #[cfg(any(test, feature = "test-support"))]
     let mut settles: Vec<(bool, tokio::sync::oneshot::Sender<Vec<Outcome>>)> = vec![];
-    // what the link events of a hand-fed queue made: answered to the test that settles (it reads it as the answer of its feed)
-    let mut taken: Vec<Outcome> = vec![];
     // a hand-fed queue passes only for a message that drives it ([`Queue::step`]); the hub's owner for each batch
     let stepping = q.stepping();
     let mut driven = !stepping;
@@ -320,7 +318,9 @@ fn run(
                 let lost = LinkEvent::ends_link(&ev);
                 let mut got = core.handle(b, q, Msg::Link(ev), now);
                 if stepping {
-                    taken.append(&mut got.outcomes);
+                    // answered to the test that settles (it reads it as the answer of its feed), in this batch or a later one
+                    #[cfg(any(test, feature = "test-support"))]
+                    core.taken.append(&mut got.outcomes);
                 } else {
                     fx.outcomes.append(&mut got.outcomes);
                 }
@@ -491,7 +491,7 @@ fn run(
     // thread, in order
     #[cfg(any(test, feature = "test-support"))]
     for (pass, reply) in settles {
-        let mine = std::mem::take(&mut taken);
+        let mine = std::mem::take(&mut core.taken);
         if pass {
             core.gate.push(Box::new(move |_, q, _| {
                 q.files.run(Box::new(move |_b| {
