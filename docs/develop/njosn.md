@@ -83,7 +83,11 @@ the paths, then the answer, then the events. A call that goes away before the an
 ## Mount classes and the write log
 
 `MountTable` maps the inside paths of a recorded job to a class by the longest mount prefix: `Tree`, `GitDir`,
-`Output`, `Artifact`, `Scratch`, `Kernel`; a path under no mount is an escape. `WriteLog` keeps which unit (or the stage)
+`Output`, `Artifact`, `Scratch`, `Kernel`, `Probe`; a path under no mount is an escape. `Probe` is a place that a tool
+looks in and finds nothing (the preset's `probe-roots`): the stat of an absent path is no input, a file that exists there
+is an escape. A path that starts at `/proc`, `/sys` or `/dev` is not walked (the helper is outside the task's pid
+namespace, where `/proc/self` cannot be read); the folder `/` is a step of every walk, so a stat or an open of it is no
+input, and only its listing is an escape. `WriteLog` keeps which unit (or the stage)
 made each path or abstract socket name, so a read by another unit is `Loss(CrossUnit)`. Both are plain data: the
 reducer in `sleipnir` uses them.
 

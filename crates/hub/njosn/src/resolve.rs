@@ -57,6 +57,16 @@ pub fn resolve_in(
     if !full.is_absolute() || through_magic_link(&full) {
         return Err(LossReason::UnreadPath);
     }
+    if starts_in_kernel(&full) {
+        // design 5.4: `/proc`, `/sys` and `/dev` are not inputs, so they are not walked (the helper is outside the
+        // task's pid namespace, where `readlink /proc/self` fails). A link of the tree that leads there is walked up to it.
+        return Ok(vec![Resolved {
+            path: lexical(&full),
+            link: false,
+            exists: true,
+            dir: false,
+        }]);
+    }
     if is_plain(&full)
         && let Some(r) = fast(b, root, &full)
     {
@@ -96,6 +106,29 @@ fn magic_in_proc(rest: &[&str]) -> bool {
         ["task", tid, more @ ..] if digits(tid) => magic_in_proc(more),
         _ => false,
     }
+}
+
+/// Whether the first component of PATH (absolute) is `proc`, `sys` or `dev`.
+fn starts_in_kernel(path: &Path) -> bool {
+    matches!(
+        path.components().nth(1),
+        Some(Component::Normal(n)) if n == "proc" || n == "sys" || n == "dev"
+    )
+}
+
+/// PATH without its `.` and `..` components (`..` takes the component before it).
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::from("/");
+    for c in path.components() {
+        match c {
+            Component::Normal(n) => out.push(n),
+            Component::ParentDir => {
+                out.pop();
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Absolute, with normal components only: no `.`, no `..`.

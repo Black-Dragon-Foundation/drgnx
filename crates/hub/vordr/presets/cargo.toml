@@ -154,8 +154,10 @@ unit-edges = ["sh", "-c", 'cat "${CARGO_TARGET_DIR:-target}/drgnx-trace/unit-edg
 compile-from-argv = '-C extra-filename=-([0-9a-f]{16})'
 # only a rustc is a compile: `sccache` has the same argv and runs no compile on a hit
 compile-exe = '(^|/)rustc$'
-# cargo looks for its config in every parent folder of the tree, up to `/`: a stat of an absent file there is no escape
-probe-roots = ["/.cargo"]
+# cargo looks for its config in every parent folder of the tree, up to `/`, and rustup, rustc and libselinux look for
+# files at `/` too (`+stable`, `rust-toolchain(.toml)`, the target json, `selinux`, the std source under `/rustc`): a stat
+# of an absent path there is no escape; a file that exists there stays one
+probe-roots = ["/.cargo", "/+stable", "/rust-toolchain", "/rust-toolchain.toml", "/x86_64-unknown-linux-gnu.json", "/selinux", "/rustc"]
 # the build script's program: `build/PKG-HASH/build-script-build`, or in a newer cargo `build/PKG/HASH/out/build_script_build`
 # (the stage's `compile-exes.tsv` names the exact paths; this reads a path it does not list)
 build-script-from-exe = '/build/(?:[^/]+-|[^/]+/)([0-9a-f]{16})/(?:out/)?build[-_]script'

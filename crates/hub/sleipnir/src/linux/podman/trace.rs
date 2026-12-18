@@ -95,11 +95,7 @@ pub fn mount_table(req: &ContainerReq) -> njosn::MountTable {
         }
         // the preset's tool looks for its config in every folder up to `/`: the stat of an absent file is no escape (R2)
         if let Some(t) = &m.trace {
-            rows.extend(
-                t.probe_roots
-                    .iter()
-                    .map(|r| (r.into(), MountClass::Artifact)),
-            );
+            rows.extend(t.probe_roots.iter().map(|r| (r.into(), MountClass::Probe)));
         }
         rows.extend(
             m.outputs
