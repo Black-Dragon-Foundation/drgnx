@@ -390,15 +390,14 @@ impl CodeStore {
     }
 
     /// [`snapshot_narrowed`](Self::snapshot_narrowed) with the lists the plan read. The read runs on a read-only
-    /// connection of the store's pool, in a job of the blocking pool: it needs the store thread for nothing, so a long
+    /// connection of the store's read lane: it needs the store thread for nothing, so a long
     /// write does not hold a query.
     pub async fn snapshot_planned(
         &self,
         view: View,
         need: crate::ngram::Need,
     ) -> Result<Narrowed, StoreError> {
-        let shared = self.shared();
-        blocking(move || shared.planned(view, &need)).await
+        Ok(self.shared().planned(view, need).await?)
     }
 
     /// How many times a view's snapshot was built by reading every file row (at open, and for a view the owner does not
@@ -511,7 +510,7 @@ impl CodeStore {
         let shared = self.shared();
         match view {
             View::Base => Ok(shared.published.current()),
-            View::Tree(_) => blocking(move || shared.snapshot(view)).await,
+            View::Tree(_) => Ok(shared.snapshot(view).await?),
         }
     }
 }
