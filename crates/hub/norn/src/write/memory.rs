@@ -955,7 +955,7 @@ pub fn entity_write(
             )?;
         }
     }
-    entity_read(tx.sql(), &id)?.ok_or_else(|| Refused::Missing { kind: "entity", id })
+    entity_read(tx.sql(), &id)?.ok_or(Refused::Missing { kind: "entity", id })
 }
 
 fn entity_of(e: &Ent) -> EntityRec {
