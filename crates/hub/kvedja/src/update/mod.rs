@@ -12,6 +12,7 @@ pub mod host;
 pub mod last;
 pub mod links;
 pub mod manifest;
+pub mod phases;
 pub mod plan;
 pub mod stage;
 pub mod swap;
@@ -451,6 +452,30 @@ pub fn run(
     env: &Env,
     layout: &Layout,
     args: &Args,
+) -> UpdateEnd {
+    run_timed(b, host, env, layout, args).0
+}
+
+/// [`run`], and the phase rows of the steps that ran ([`phases::Phases`]).
+pub fn run_timed(
+    b: &saman::Blocking,
+    host: &dyn Host,
+    env: &Env,
+    layout: &Layout,
+    args: &Args,
+) -> (UpdateEnd, Vec<forseti::phase_row::PhaseRow>) {
+    let ph = phases::Phases::default();
+    let end = run_with(b, host, env, layout, args, &ph);
+    (end, ph.rows())
+}
+
+fn run_with(
+    b: &saman::Blocking,
+    host: &dyn Host,
+    env: &Env,
+    layout: &Layout,
+    args: &Args,
+    _ph: &phases::Phases,
 ) -> UpdateEnd {
     if let Err(e) = eitri::fs::create_dir_all(b, &layout.root) {
         return refused(Step::Lock, 1, format!("{}: {e}", layout.root.display()));

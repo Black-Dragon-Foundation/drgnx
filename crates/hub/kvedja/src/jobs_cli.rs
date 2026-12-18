@@ -1344,7 +1344,17 @@ pub fn summary_of(state: &CheckState) -> (String, i32) {
     } else {
         check::exit_code(check::worst(&verdicts))
     };
-    (check::summary_lines(&rows), code)
+    let mut text = check::summary_lines(&rows);
+    text.push_str(&phase_lines(state));
+    (text, code)
+}
+
+/// The phase rows of a check, as lines after the `STAGE rc=N` lines of its `summary.txt`: `phase check check` (the whole
+/// check, from its first row to the end of its last), then for each stage `phase STAGE stage` (the same for the stage) and
+/// `phase STAGE NAME` for each row of its job (the hub's phases, then its runner's), each as `start=EPOCH secs=S.S`. The
+/// rows come from the hub (`StageState::phases`): no clock is read here. A name is any word. No row: no line.
+pub fn phase_lines(_state: &CheckState) -> String {
+    String::new()
 }
 
 /// The project file as `jobs pack show` prints it: every stage and artifact with the preset it resolved and whether the

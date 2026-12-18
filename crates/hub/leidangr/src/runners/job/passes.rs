@@ -52,6 +52,8 @@ pub struct Evidence {
     pub failure: Option<super::phase::Failure>,
     /// What the attempt's compiler cache did for it, as its runner read it ([`Event::Verdict`]).
     pub cache: Option<super::phase::CacheStats>,
+    /// The attempt's phases as its runner measured them ([`Event::Verdict`]).
+    pub phases: Vec<forseti::phase_row::PhaseRow>,
     /// For an attempt its runner's ladder evicted: the rule's facts ([`Event::Evicted`]).
     pub evict: Option<super::transition::EvictRun>,
     /// What the job's recording gives besides the passes (recorded keys): manifests, comparisons, compile verdicts.
@@ -239,6 +241,7 @@ impl Store {
                 verdict,
                 failure: ev.failure.clone(),
                 cache: ev.cache,
+                phases: ev.phases.clone(),
             },
         };
         Ok(self

@@ -1,0 +1,129 @@
+//! One phase of a job, a check or an update, with its start and its length: the row that every part writes and that
+//! `jobs why`, `jobs history` and a check's `summary.txt` show. The row has no clock: the writer reads its own (`stund`).
+//!
+//! The NAME of a phase is an open string on the wire and in the store: a reader that does not know a name still reads
+//! the row and shows it. [`name`] is the closed list for the WRITERS only, so that a name is spelled one way.
+
+use serde::{Deserialize, Serialize};
+
+/// The phase names that the writers use. A reader never matches on them.
+pub mod name {
+    // the hub's view of a job (its phase history, `job_event`)
+    /// Waiting to be placed (its reason is in the phase history).
+    pub const QUEUED: &str = "queued";
+    /// Held until the artifacts it uses are present on the machine that was chosen for it.
+    pub const HELD_INPUTS: &str = "held-inputs";
+    /// Held for any other reason (the jobs it needs, a path it holds).
+    pub const HELD: &str = "held";
+    /// Placed, and its start is out (launch here or offer to a runner), not yet running.
+    pub const STARTING: &str = "starting";
+    /// Its attempt runs (or is detached or frozen: the attempt is still there).
+    pub const RUNNING: &str = "running";
+    /// Stopped and waiting for the attempt's end.
+    pub const STOPPING: &str = "stopping";
+    // the runner's view of an attempt (its `result.json`)
+    /// The checkout: the tree the job reads (a slot borrowed or copied).
+    pub const CHECKOUT: &str = "checkout";
+    /// The output folders borrowed for the job.
+    pub const OUTPUTS_BORROW: &str = "outputs-borrow";
+    /// The unit launched (the container's start is part of the command until the container reports ready).
+    pub const LAUNCH: &str = "launch";
+    /// Before the command: the swap check and the helper's start.
+    pub const SETUP: &str = "setup";
+    /// The job's command, to its exit.
+    pub const COMMAND: &str = "command";
+    /// The result and the records written.
+    pub const RESULTS_WRITE: &str = "results-write";
+    // a check
+    /// The whole check, from its start to the end of its last stage.
+    pub const CHECK: &str = "check";
+    /// One stage of a check, from its job's first phase to its end.
+    pub const STAGE: &str = "stage";
+    // `ratatoskr update`
+    /// The bundle is checked.
+    pub const BUNDLE_CHECK: &str = "bundle-check";
+    /// The store is kept (a backup, or the proof that it is kept).
+    pub const STORE_KEEP: &str = "store-keep";
+    /// The old hub stops.
+    pub const HUB_STOP: &str = "hub-stop";
+    /// The new hub starts, to its first answer.
+    pub const HUB_START: &str = "hub-start";
+    /// The runner's files are copied.
+    pub const RUNNER_COPY: &str = "runner-copy";
+    /// The canary job runs.
+    pub const CANARY: &str = "canary";
+}
+
+/// A phase: its NAME, when it began (seconds since the epoch) and how long it lasted (seconds).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PhaseRow {
+    pub phase: String,
+    pub start: u64,
+    pub secs: f64,
+}
+
+impl PhaseRow {
+    /// The row as one line, as every reader shows it: `NAME start=EPOCH secs=S.S`.
+    pub fn line(&self) -> String {
+        String::new()
+    }
+
+    /// A row from [`PhaseRow::line`]'s text. The name may be any word; none for text that is no row.
+    pub fn parse(_text: &str) -> Option<PhaseRow> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// [D] The one line of a row: name, start, length with one decimal.
+    #[test]
+    fn a_row_is_one_line_with_its_name_start_and_length() {
+        let r = PhaseRow {
+            phase: name::COMMAND.into(),
+            start: 1_797_634_495,
+            secs: 12.34,
+        };
+        assert_eq!(r.line(), "command start=1797634495 secs=12.3");
+    }
+
+    /// [D] A reader reads a name it does not know: the name is an open string.
+    #[test]
+    fn a_line_reads_back_and_a_name_that_is_not_known_still_reads() {
+        for p in [name::QUEUED, "a-phase-of-a-newer-runner"] {
+            let r = PhaseRow {
+                phase: p.into(),
+                start: 7,
+                secs: 0.5,
+            };
+            assert_eq!(PhaseRow::parse(&r.line()), Some(r));
+        }
+    }
+
+    /// [D] Text that is no row is no row.
+    #[test]
+    fn text_that_is_no_row_does_not_read() {
+        for t in [
+            "",
+            "command",
+            "command start=x secs=1.0",
+            "command secs=1.0",
+        ] {
+            assert_eq!(PhaseRow::parse(t), None, "{t:?}");
+        }
+    }
+
+    /// [D] A row survives the store's JSON, and the name is kept as written.
+    #[test]
+    fn a_row_round_trips_through_json() {
+        let r = PhaseRow {
+            phase: "x-y".into(),
+            start: 3,
+            secs: 2.0,
+        };
+        let j = serde_json::to_string(&r).unwrap();
+        assert_eq!(serde_json::from_str::<PhaseRow>(&j).unwrap(), r);
+    }
+}

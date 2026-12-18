@@ -95,6 +95,10 @@ pub struct ResultJson {
     /// recorder ended before the job (the verdict is then `infra: recorder`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recorded: Option<forseti::recorded::Recorded>,
+    /// The attempt's phases as the runner measured them, in the order they ended ([`super::phases`]): the checkout, the
+    /// output folders, the launch, the setup, the command and the result's making. None for a result an older runner wrote.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phases: Vec<forseti::phase_row::PhaseRow>,
     /// Something outside the job slowed it (paused, throttled); its time is not a fair sample.
     pub disturbed: bool,
     /// The attempt's log.
@@ -163,6 +167,7 @@ mod tests {
                 peaks: vec![],
                 cache: None,
                 recorded: None,
+                phases: vec![],
                 disturbed: false,
                 log: "/r/jobs/a.1/a.1.log".into(),
             };
@@ -203,5 +208,71 @@ mod tests {
             assert!(!eitri::fs::present(b, d.path().join(".result.json.tmp")));
         })
         .unwrap();
+    }
+
+    fn passing() -> ResultJson {
+        ResultJson {
+            verdict: Verdict::Pass,
+            step: None,
+            infra: None,
+            counts: Counts::default(),
+            rows: vec![],
+            failing: vec![],
+            machine: "desk".into(),
+            grant: Grant {
+                cores: 1,
+                mem_cap_mib: 512,
+                reserve_mib: 256,
+            },
+            wall_s: 1.0,
+            cpu_s: 0.5,
+            mem_peak_mib: 1,
+            peak_with_cache_mib: 1,
+            io_mib: 0,
+            mem_overshoot_mib: None,
+            peaks: vec![],
+            cache: None,
+            recorded: None,
+            phases: vec![],
+            disturbed: false,
+            log: "l".into(),
+        }
+    }
+
+    /// [D] The phase rows go into the file and come back, with a name this reader does not know.
+    #[test]
+    fn a_result_carries_its_phase_rows() {
+        saman::entry(|b| {
+            let mut r = passing();
+            r.phases = vec![
+                forseti::phase_row::PhaseRow {
+                    phase: "command".into(),
+                    start: 100,
+                    secs: 2.5,
+                },
+                forseti::phase_row::PhaseRow {
+                    phase: "a-phase-of-a-newer-runner".into(),
+                    start: 103,
+                    secs: 0.5,
+                },
+            ];
+            let v = serde_json::to_value(&r).unwrap();
+            assert_eq!(v["phases"][0]["phase"], "command");
+            assert_eq!(v["phases"][1]["phase"], "a-phase-of-a-newer-runner");
+            let d = tempfile::tempdir().unwrap();
+            r.write(b, d.path()).unwrap();
+            assert_eq!(ResultJson::read(b, d.path()).unwrap(), r);
+        })
+        .unwrap();
+    }
+
+    /// [D] A result that an older runner wrote has no `phases`, and reads with none; a result with none writes no key.
+    #[test]
+    fn a_result_of_an_older_runner_has_no_phase_rows() {
+        let mut v = serde_json::to_value(passing()).unwrap();
+        assert!(v.get("phases").is_none());
+        v.as_object_mut().unwrap().remove("phases");
+        let r: ResultJson = serde_json::from_value(v).unwrap();
+        assert!(r.phases.is_empty());
     }
 }

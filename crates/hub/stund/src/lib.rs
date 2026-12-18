@@ -27,6 +27,11 @@ mod runtime;
 pub use runtime::*;
 
 #[cfg(feature = "runtime")]
+mod lap;
+#[cfg(feature = "runtime")]
+pub use lap::Lap;
+
+#[cfg(feature = "runtime")]
 mod lease;
 #[cfg(feature = "runtime")]
 pub use lease::{Expired, Lease, Schedule};

@@ -178,6 +178,8 @@ pub type CheckView = (
     CheckState,
     BTreeMap<String, Option<JobEnd>>,
     BTreeMap<String, Vec<String>>,
+    // the phase rows of each stage's job, as lines (by job id; `super::phase_rows`)
+    BTreeMap<String, Vec<String>>,
 );
 
 /// The checks that ended and were not told yet, on C, oldest first: what a start reads.
@@ -421,7 +423,14 @@ impl Store {
                 })
                 .filter(|(_, w)| !w.is_empty())
                 .collect();
-            Some((rec, state, ends, warnings))
+            let now = crate::clock::wall_secs() as u64;
+            let phases = rec
+                .stages
+                .iter()
+                .map(|s| (s.job.clone(), super::phase_rows::lines_in(c, &s.job, now)))
+                .filter(|(_, p)| !p.is_empty())
+                .collect();
+            Some((rec, state, ends, warnings, phases))
         })
     }
 

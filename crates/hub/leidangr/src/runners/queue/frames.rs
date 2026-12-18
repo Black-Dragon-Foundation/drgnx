@@ -2035,6 +2035,7 @@ impl Queue {
             units,
             failure: None,
             cache: None,
+            phases: vec![],
             evict: None,
             recorded: jb::recorded::RecordedEvidence::default(),
             pending,
@@ -2603,6 +2604,8 @@ impl Queue {
                     }
                     // what its compiler cache did for it, as the runner read it after the job
                     evidence.cache = cache_of(&result);
+                    // the phases its runner measured for the attempt
+                    evidence.phases = jb::phase_rows::of_result(&result);
                     // an eviction by its runner's ladder: the store counts it, and ends the job at `evict-max`
                     evidence.evict = Self::evict_run(st, &job, &verdict, runner.as_deref());
                     // what it failed with, from the runner's result (a verdict it says nothing of is filled by the

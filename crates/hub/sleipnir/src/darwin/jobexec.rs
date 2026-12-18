@@ -457,6 +457,7 @@ fn judge(b: &saman::Blocking, dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f
         peaks: vec![],
         cache: None,
         recorded: None,
+        phases: vec![],
         disturbed,
         log: spec.log.display().to_string(),
     }

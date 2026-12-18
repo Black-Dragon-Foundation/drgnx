@@ -599,6 +599,7 @@ impl Ctx {
             peaks: vec![],
             cache: None,
             recorded: None,
+            phases: vec![],
             disturbed: false,
             log: dir.join(LOG).display().to_string(),
         };
