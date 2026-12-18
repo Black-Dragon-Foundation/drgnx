@@ -33,6 +33,7 @@
 mod bin;
 mod count;
 mod explore;
+pub mod shape;
 mod task;
 mod wait;
 

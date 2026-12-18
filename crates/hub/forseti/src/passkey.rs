@@ -42,8 +42,10 @@ pub struct UnitDef {
 }
 
 /// The project file's extras for a stage's keys (the shell's `RC_EXTRA_DEPS`, `RC_WHOLE_TREE`, `RC_GLOBAL_DIRS` and
-/// `RC_EXTRA_FILES`).
+/// `RC_EXTRA_FILES`). Stored in the job store's rows: every field has a default, so a row that a hub with fewer
+/// fields wrote is still read (the hub of recorded keys phase 2 wrote none of `whole_tree` and `key_paths`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Extras {
     /// `(unit, dependency)`: an edge the unit lister does not know.
     pub deps: Vec<(String, String)>,

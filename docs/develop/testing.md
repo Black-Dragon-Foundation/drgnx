@@ -57,6 +57,17 @@ The lanes name rows by a filter on `it`, never by a `--test` target:
 A new test file is a `mod` line in `tests/main.rs`. `xtask/tests/test_targets.rs` fails when the package's targets are
 not `it` and the fleet ones, and when a script, a doc or a source comment names a `--test` target that is a module now.
 
+## Shapes of stored JSON
+
+A type that the hub keeps as JSON in a store row or a file is read by the next build, so a field that a change adds
+without `#[serde(default)]` makes the new hub refuse the rows of the old one (2026-12-18: `missing field whole_tree`
+took the runner system down). `skuld::shape::assert_required::<T>(what, &[..])` pins the list of fields that a value of
+`T` cannot be read without, found from the type alone (no sample): a new field fails the test and names it. The
+`jobs.db` rows are pinned in `leidangr/src/runners/job/shape_tests.rs`. The probe reads the first variant of each enum
+and then each other one; a variant that it cannot read (an odd text, a tuple) is a gap in the list, marked `?place#n`.
+A field with a default hides its type, so such a type has its own test. An enum with an internal tag whose variants hold
+enums has no place in its errors: `required_paths_from` starts from a seed that names the tag.
+
 ## The stall checks
 
 A test fails when a task held a thread of a hub's runtime for too long, and the failure names the task. Every harness
