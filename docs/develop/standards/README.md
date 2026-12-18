@@ -18,7 +18,11 @@ right instead of being migrated later.
 | `scan` | the scanner's rule ids |
 | `conformance` | the test that drives the API |
 
-`[crates]` marks crates `clean` (no finding; everything enforced) and `ui` (code on the UI thread). `[[layer]]` rows say
+`[crates]` marks crates `clean` (no finding; everything enforced) and `ui` (code on the UI thread). It marks `lean` a crate
+that the `clippy-lean` check stage builds with its features off (`cargo clippy -p P --all-targets --no-default-features`).
+The `clippy` stage runs `--all-features`, so code behind `cfg(not(feature = ..))` is built by no other stage: the rule
+`standards/feature-off-built` refuses such code (in `cfg`, `cfg_attr` and `cfg!`) in a crate that is not marked `lean`.
+`[[layer]]` rows say
 what a crate may not depend on, directly or through other workspace crates. A row with `dev = true` also counts the
 crate's own dev-dependencies (a test back-edge); the dev-dependencies of its dependencies never count. A row whose
 `crate` is not a workspace member is a finding.
