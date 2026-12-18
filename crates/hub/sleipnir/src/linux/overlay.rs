@@ -196,6 +196,27 @@ pub fn clear_stale_report(
     }
 }
 
+/// The folder where the stage's script writes the recording's tables (`drgnx-trace`), under the first output FIRST: a
+/// layer's upper folder when it has a layer (what an earlier job wrote is only in the lower folder, which is not read);
+/// else the output's own folder, from which the tables of an earlier job are removed first (same rule as
+/// [`clear_stale_report`]: the tables are only ever read where THIS attempt wrote them).
+pub fn tables_folder(b: &saman::Blocking, first: &OutputMount) -> villa::Result<PathBuf> {
+    let base = first.layer.as_ref().map_or(&first.host, |l| &l.upper);
+    let dir = base.join(crate::helper::tables::DIR);
+    if first.layer.is_none() {
+        match eitri::fs::remove_dir_all(b, &dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(villa::Error::io(format!(
+                    "the tables of an earlier job in {} can't be removed: {e}",
+                    dir.display()
+                )));
+            }
+            _ => {}
+        }
+    }
+    Ok(dir)
+}
+
 /// The text the parser reads: the report's (REPORT), or none (the log, LOG, is read then); and, for a report the
 /// stage did not write, the line that says so. The report is read never following a link: the stage made the file.
 pub fn report_text(
@@ -432,6 +453,41 @@ mod tests {
             // a report that is not there is no failure; one in the layer's upper folder (no output) is left alone
             clear_stale_report(b, rel, Path::new(""), &decls, &mounts).unwrap();
             clear_stale_report(b, "junit.xml", Path::new(""), &decls, &mounts).unwrap();
+        })
+        .unwrap();
+    }
+
+    /// [D] the recording's tables are read where this attempt's script wrote them: under a layer, from its upper folder;
+    /// under an output written directly, from the folder, with the tables of an earlier job removed first
+    #[test]
+    fn the_recordings_tables_are_the_attempts_own() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let table = |dir: &Path| dir.join("exec-units.tsv");
+            // a direct output holds the tables of an earlier job
+            let direct = OutputMount {
+                host: d.path().join("pool"),
+                inside: "/work/target".into(),
+                layer: None,
+            };
+            let old = d.path().join("pool").join(crate::helper::tables::DIR);
+            write_at(b, &table(&old), "old tables");
+            let dir = tables_folder(b, &direct).unwrap();
+            assert_eq!(dir, old);
+            assert!(
+                !eitri::fs::present(b, table(&dir)),
+                "the tables of an earlier job stayed"
+            );
+            // a layered output: the upper folder, whatever the lower folder holds
+            let (_, mounts, upper) = lent_target(&d.path().join("lent"));
+            write_at(
+                b,
+                &table(&d.path().join("lent/lower").join(crate::helper::tables::DIR)),
+                "old tables",
+            );
+            let dir = tables_folder(b, &mounts[0]).unwrap();
+            assert_eq!(dir, upper.join(crate::helper::tables::DIR));
+            assert!(!eitri::fs::present(b, table(&dir)));
         })
         .unwrap();
     }

@@ -598,8 +598,7 @@ impl Platform for LinuxPlatform {
                 rs.mounts = podman::trace::mount_table(&creq);
                 // the stage's script writes its tables in the first output folder (a layer's upper, if it has one)
                 if let Some(first) = r.outputs.first() {
-                    let base = first.layer.as_ref().map_or(&first.host, |l| &l.upper);
-                    rs.tables_dir = Some(base.join(crate::helper::tables::DIR));
+                    rs.tables_dir = Some(crate::linux::overlay::tables_folder(b, first)?);
                 }
                 rs.maps = r
                     .outputs
