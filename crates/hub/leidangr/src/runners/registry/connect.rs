@@ -16,9 +16,7 @@ impl Drop for UpgradeEnds<'_> {
 
 impl Registry {
     /// Every record linked, as the hub starts. A runner that can't be reached stays recorded (and `unreachable` in
-    /// the list); `runners/check` links it again. The hub's bundle is copied only after the runner's attempts are done,
-    /// as in `runners/upgrade` (audit A6): a runner that still holds attempts starts from the bundle it has, and its row
-    /// says the copy waits (`ratatoskr runner upgrade NAME`).
+    /// the list); `runners/check` links it again.
     pub async fn connect_all(self: &Arc<Self>) {
         let recs = match self.cfg.store.list().await {
             Ok(r) => r,
@@ -34,26 +32,7 @@ impl Registry {
             let name = rec.name.clone();
             let linked = self
                 .turn(move |me| async move {
-                    let drain = UpgradeEnds {
-                        q: &me.cfg.queue,
-                        name: &rec.name,
-                    };
-                    let answer = me.cfg.queue.upgrade_drain(&rec.name).await.map_err(owner)?;
-                    let copy = match answer.await {
-                        Ok(Ok(())) => true,
-                        Ok(Err(left)) => {
-                            tracing::warn!(
-                                "runners: {}: attempts still running ({}): its bundle is not copied at the start",
-                                rec.name,
-                                left.join(", ")
-                            );
-                            false
-                        }
-                        Err(_) => false,
-                    };
-                    let end = me.connect_with(&rec, copy).await;
-                    drop(drain);
-                    if let Err(e) = end {
+                    if let Err(e) = me.connect(&rec).await {
                         tracing::warn!("runners: {} isn't connected: {e}", rec.name);
                     }
                     Ok(())

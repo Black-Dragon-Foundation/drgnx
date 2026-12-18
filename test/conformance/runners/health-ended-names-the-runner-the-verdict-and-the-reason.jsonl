@@ -1,0 +1,17 @@
+{"scenario": "runners/health-ended-names-the-runner-the-verdict-and-the-reason", "requires": ["v1", "test-hooks"], "doc": "[B] a runner's health check that ends is told to a subscribed user connection as the event runners/health-ended: the runner's name, the verdict (pass, unknown or fail) and the reason in words. The runner here refuses the canary with text and no typed reason (a bundle that lacks a helper) and answers the ping with a clock far off the hub's, so the check ends at once with `fail` and a reason (it needs no 120 s wait for an answer that never comes). `ratatoskr update` waits on this event for each upgraded runner's canary."}
+{"do": "root"}
+{"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "profile": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
+{"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "subscribe"}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": true}}
+{"do": "runner_accept", "runner": "r1", "within_ms": 15000}
+{"do": "expect", "conn": "r1", "json": {"t": "hello", "hub_id": "hub"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": 9, "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
+{"do": "expect", "conn": "r1", "json": {"t": "probe"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "probe-result", "facts": {"arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100}, "missing": [], "features": [], "mem_available_mib": 4096}}
+{"do": "expect", "conn": "r1", "json": {"t": "ping", "at": "$capture:at", "ms": "$capture:ms"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "pong", "at": "$at", "ms": "$ms", "now_ms": 1}}
+{"do": "expect", "conn": "r1", "json": {"t": "offer", "r": "$capture:r"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "refuse", "r": "$r", "why": "the runner bundle lacks `drgnx-njosn`"}}
+{"do": "expect", "conn": "c", "json": {"event": "runners/health-ended", "data": {"name": "r1", "verdict": "fail", "reason": "$string"}}, "within_ms": 20000}

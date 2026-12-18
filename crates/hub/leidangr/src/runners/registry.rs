@@ -1391,20 +1391,10 @@ impl Registry {
     /// recorded bundle is not the hub's gets the hub's first ([`Registry::upgrade_bundle`]), so `serve` starts from
     /// it; a failed copy is said in its row and it starts from the one it has. The record it was linked with.
     pub async fn connect(&self, rec: &Record) -> Result<Record, RegError> {
-        self.connect_with(rec, true).await
-    }
-
-    /// [`Registry::connect`]; with COPY false the hub's bundle is not copied (the runner starts from the one it has).
-    async fn connect_with(&self, rec: &Record, copy: bool) -> Result<Record, RegError> {
         if let Some(old) = self.cfg.queue.session(&rec.name).await.map_err(owner)? {
             old.close().await;
         }
-        let copied = if copy {
-            self.upgrade_bundle(rec).await
-        } else {
-            Ok(None)
-        };
-        let rec = match copied {
+        let rec = match self.upgrade_bundle(rec).await {
             Ok(up) => {
                 saman::lock(&self.stale).remove(&rec.name);
                 match up {
