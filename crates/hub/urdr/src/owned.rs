@@ -63,7 +63,7 @@ pub fn open_owned(
     if matches!(spec.mode, Mode::ReadOnly { .. }) {
         return Err(Error::ReadOnly);
     }
-    let conn = open_store(b, &spec)?;
+    let mut conn = open_store(b, &spec)?;
     // the WAL is checkpointed by the sync thread, never inside a commit and never by the owner (`WAL_SOFT`)
     conn.pragma_update(None, "wal_autocheckpoint", 0)?;
     conn.pragma_update(None, "journal_size_limit", WAL_LIMIT)?;

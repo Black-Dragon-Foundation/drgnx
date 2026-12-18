@@ -483,13 +483,6 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     for (name, stopper) in tree.take_forced() {
         control.add_drain(control::Drain { name, stopper });
     }
-    // the coordination store's read connection: its store thread ends in the stores' sub-tree (asked, then joined), where
-    // the stop waits for the writes to the files too
-    let coord_reader = coord_db.clone();
-    stores.blocking(
-        Spec::new("work.db's read connection thread", Kind::Store),
-        move |_b| coord_reader.close_reader(),
-    );
     let front = Arc::new(
         Front::with_graph(
             cap,
