@@ -2306,7 +2306,13 @@ fn a_bound_outside_agent_lists_no_stream_tool_and_reaches_the_stream_methods() {
             assert!(!names.iter().any(|n| n.starts_with("stream_")), "{names:?}");
             let (f, at) = (w.f.clone(), w.dir.path().join("streams"));
             let svc = crate::clock::blocking(move |b| {
-                f.streams.start(b, &at, f.bus.bus().clone(), &f.tree)
+                f.streams.start(
+                    b,
+                    &at,
+                    f.bus.bus().clone(),
+                    &urdr::disk::Disks::default(),
+                    &f.tree,
+                )
             })
             .await
             .unwrap()

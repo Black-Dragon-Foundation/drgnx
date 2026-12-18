@@ -74,6 +74,9 @@ impl Owner {
                         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             job(b, &mut store)
                         }));
+                        // what the job committed goes to the file's pressure, and a WAL past its limit asks urdr's sync
+                        // thread for a checkpoint: the owner never waits for the flush
+                        store.upkeep();
                         if let Err(panic) = ran {
                             let what = panic
                                 .downcast_ref::<&str>()
@@ -87,6 +90,8 @@ impl Owner {
                     }
                     drop(batch.holds);
                 }
+                // the sync and reader threads end with the store: its file is free when the thread's end is signalled
+                store.close(b);
             },
         )?;
         Ok(Owner {
@@ -165,8 +170,18 @@ pub struct Service {
 impl Service {
     /// The service over the store in `dir` (`<state>/hub/streams`; made when missing), publishing on `bus`.
     pub fn open(b: &saman::Blocking, dir: &Path, bus: Bus) -> villa::Result<Service> {
+        Service::open_on(b, dir, bus, &urdr::disk::Disks::default())
+    }
+
+    /// [`Service::open`] with the store's file on DISKS (the hub's): its pressure is the disk's one state.
+    pub fn open_on(
+        b: &saman::Blocking,
+        dir: &Path,
+        bus: Bus,
+        disks: &urdr::disk::Disks,
+    ) -> villa::Result<Service> {
         eitri::fs::create_dir_all(b, dir)?;
-        let store = Store::open(b, dir, seal_key(b, dir)?, bus)?;
+        let store = Store::open_on(b, dir, seal_key(b, dir)?, bus, disks)?;
         Ok(Service {
             owner: Owner::start(store)?,
             dir: dir.to_path_buf(),
@@ -399,10 +414,13 @@ pub fn start(b: &saman::Blocking, front: &Arc<crate::front::Front>, tree: &saman
     let Some(dirs) = front.dirs().get() else {
         return;
     };
-    let svc = match front
-        .streams
-        .start(b, &dirs.hub.join("streams"), front.bus.bus().clone(), tree)
-    {
+    let svc = match front.streams.start(
+        b,
+        &dirs.hub.join("streams"),
+        front.bus.bus().clone(),
+        &front.search.disks(),
+        tree,
+    ) {
         Ok(s) => s,
         Err(e) => {
             tracing::warn!("the streams did not start: {}", e.message());

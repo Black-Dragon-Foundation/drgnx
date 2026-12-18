@@ -297,7 +297,13 @@ impl Live {
                 "live",
             );
             f.streams
-                .start(b, &p("hub").join("streams"), f.bus.bus().clone(), &f.tree)
+                .start(
+                    b,
+                    &p("hub").join("streams"),
+                    f.bus.bus().clone(),
+                    &urdr::disk::Disks::default(),
+                    &f.tree,
+                )
                 .unwrap();
             f.core.agents.open_store(runtime);
             f
