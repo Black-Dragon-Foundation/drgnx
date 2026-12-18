@@ -12,8 +12,15 @@ pub struct Phases(RefCell<Vec<PhaseRow>>);
 
 impl Phases {
     /// Runs F and keeps a row named NAME for it.
-    pub fn time<T>(&self, _name: &str, f: impl FnOnce() -> T) -> T {
-        f()
+    pub fn time<T>(&self, name: &str, f: impl FnOnce() -> T) -> T {
+        let lap = stund::Lap::start();
+        let out = f();
+        self.0.borrow_mut().push(PhaseRow {
+            phase: name.into(),
+            start: lap.start_s(),
+            secs: lap.secs(),
+        });
+        out
     }
 
     /// The rows kept so far.

@@ -20,18 +20,20 @@ pub fn row(name: &str, lap: &stund::Lap) -> PhaseRow {
 }
 
 /// ROW added to the attempt's file in DIR, after the rows that are there.
-pub fn note(_b: &saman::Blocking, _dir: &Path, _row: PhaseRow) -> io::Result<()> {
-    Ok(())
+pub fn note(b: &saman::Blocking, dir: &Path, row: PhaseRow) -> io::Result<()> {
+    let mut rows = read(b, dir);
+    rows.push(row);
+    let text = serde_json::to_string(&rows).map_err(io::Error::other)?;
+    eitri::fs::write_atomic(b, &dir.join(FILE), &text)
 }
 
 /// The rows in DIR's file, oldest first; none when there is no file, or when it is no list of rows (a phase time is a
 /// measure, never a reason to fail an attempt).
-pub fn read(_b: &saman::Blocking, _dir: &Path) -> Vec<PhaseRow> {
-    vec![PhaseRow {
-        phase: "stub".into(),
-        start: 0,
-        secs: 0.0,
-    }]
+pub fn read(b: &saman::Blocking, dir: &Path) -> Vec<PhaseRow> {
+    eitri::fs::read_to_string(b, dir.join(FILE))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

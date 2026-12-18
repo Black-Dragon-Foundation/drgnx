@@ -23,6 +23,7 @@ use std::time::Duration;
 use runstav::paths::Env;
 use serde_json::Value;
 
+use forseti::phase_row::name;
 use plan::{Act, Row, StorePlan};
 use swap::Layout;
 
@@ -475,7 +476,7 @@ fn run_with(
     env: &Env,
     layout: &Layout,
     args: &Args,
-    _ph: &phases::Phases,
+    ph: &phases::Phases,
 ) -> UpdateEnd {
     if let Err(e) = eitri::fs::create_dir_all(b, &layout.root) {
         return refused(Step::Lock, 1, format!("{}: {e}", layout.root.display()));
@@ -496,9 +497,9 @@ fn run_with(
         return refused(Step::Lock, 130, "interrupted");
     }
     let end = if args.back {
-        back(b, host, env, layout, args)
+        back(b, host, env, layout, args, ph)
     } else {
-        forward(b, host, env, layout, args)
+        forward(b, host, env, layout, args, ph)
     };
     record(b, host, env, args, &end);
     end
@@ -531,6 +532,7 @@ fn forward(
     env: &Env,
     layout: &Layout,
     args: &Args,
+    ph: &phases::Phases,
 ) -> UpdateEnd {
     // step 2: choose
     if let Some(end) = early(host, Step::Choose) {
@@ -713,7 +715,7 @@ fn forward(
     // from here the install changes: no more interrupts are taken
     // step 8: stop
     let was_running = host.hub(b).is_some();
-    if was_running && let Err(e) = host.stop(b) {
+    if was_running && let Err(e) = ph.time(name::HUB_STOP, || host.stop(b)) {
         return refused(Step::Stop, 1, format!("the hub did not stop: {e}"));
     }
     let after = After {
@@ -727,7 +729,9 @@ fn forward(
         return after.unwind(b, Step::Stop, 1, "the hub's lock is still held");
     }
     // step 9: back up, then let the new build open every file (a migration, or the rebuild the user accepted)
-    match back_up(b, host, &plan, layout, &commit) {
+    match ph.time(name::STORE_KEEP, || {
+        back_up(b, host, &plan, layout, &commit)
+    }) {
         Ok(n) if n > 0 => host.say(&format!(
             "  backed up {n} store(s) to {}",
             layout.backup_root().join(format!("pre-{commit}")).display()
@@ -765,7 +769,7 @@ fn forward(
         return after.unwind(b, Step::Swap, 1, &e.to_string());
     }
     // step 11: start
-    if let Err(e) = host.start(b, layout) {
+    if let Err(e) = ph.time(name::HUB_START, || host.start(b, layout)) {
         return after.roll_back(
             b,
             old_id.as_deref(),
@@ -773,7 +777,11 @@ fn forward(
         );
     }
     // step 12: check
-    match judged(host.check(b, layout, &plan), &commit, &staged.id) {
+    match judged(
+        ph.time(name::BUNDLE_CHECK, || host.check(b, layout, &plan)),
+        &commit,
+        &staged.id,
+    ) {
         Ok(line) => host.say(&line),
         Err(why) => return after.roll_back(b, old_id.as_deref(), &why),
     }
@@ -781,7 +789,7 @@ fn forward(
     if let Err(e) = host.editor_check(b, layout) {
         return after.roll_back(b, old_id.as_deref(), &e.to_string());
     }
-    finish(b, host, env, layout, args, warnings)
+    finish(b, host, env, layout, args, ph, warnings)
 }
 
 /// The way to an update that needs neither the installed hub's pack nor its runner system: a build that a maintainer made
@@ -962,6 +970,7 @@ fn finish(
     env: &Env,
     layout: &Layout,
     args: &Args,
+    ph: &phases::Phases,
     mut warnings: u32,
 ) -> UpdateEnd {
     // the desktop entry and the icons point at `current`: written once the new version has passed its checks
@@ -1005,19 +1014,20 @@ fn finish(
         match host.runners(b, layout) {
             Ok(names) => {
                 for name in names {
-                    match host.upgrade_runner(b, layout, &name) {
+                    match ph.time(name::RUNNER_COPY, || host.upgrade_runner(b, layout, &name)) {
                         // the copy is done; the canary's verdict is asked and waited for, never taken as given
-                        Ok(()) => match host.canary_verdict(b, layout, &name) {
-                            Ok(()) => {
-                                host.say(&format!("  runner {name}: bundle copied, canary passed"))
-                            }
-                            Err(e) => {
-                                warnings += 1;
-                                host.say(&format!(
+                        Ok(()) => {
+                            match ph.time(name::CANARY, || host.canary_verdict(b, layout, &name)) {
+                                Ok(()) => host
+                                    .say(&format!("  runner {name}: bundle copied, canary passed")),
+                                Err(e) => {
+                                    warnings += 1;
+                                    host.say(&format!(
                                     "WARNING: runner {name}: bundle copied, canary NOT passed ({e}); it takes no jobs. Fix it, then: ratatoskr runner upgrade {name}"
                                 ));
+                                }
                             }
-                        },
+                        }
                         Err(e) => {
                             warnings += 1;
                             host.say(&format!(
@@ -1064,6 +1074,7 @@ fn back(
     env: &Env,
     layout: &Layout,
     args: &Args,
+    ph: &phases::Phases,
 ) -> UpdateEnd {
     if let Some(end) = early(host, Step::Choose) {
         return end;
@@ -1145,7 +1156,7 @@ fn back(
         return end;
     }
     let was_running = host.hub(b).is_some();
-    if was_running && let Err(e) = host.stop(b) {
+    if was_running && let Err(e) = ph.time(name::HUB_STOP, || host.stop(b)) {
         return refused(Step::Stop, 1, format!("the hub did not stop: {e}"));
     }
     if !wait_lock_free(b, host) {
@@ -1163,10 +1174,10 @@ fn back(
     if let Err(e) = swap::swap_back(b, layout) {
         return refused(Step::Swap, 1, e.to_string());
     }
-    if let Err(e) = host.start(b, layout) {
+    if let Err(e) = ph.time(name::HUB_START, || host.start(b, layout)) {
         return refused(Step::Start, 1, format!("the old hub did not start: {e}"));
     }
-    match host.check(b, layout, &plan) {
+    match ph.time(name::BUNDLE_CHECK, || host.check(b, layout, &plan)) {
         Ok(c) if c.commit == prev_m.commit => {
             host.say(&format!("  hub restarted: {}", c.commit));
         }
@@ -1179,7 +1190,7 @@ fn back(
         }
         Err(e) => return refused(Step::Check, 1, format!("the check failed: {e}")),
     }
-    finish(b, host, env, layout, args, 0)
+    finish(b, host, env, layout, args, ph, 0)
 }
 
 #[cfg(test)]

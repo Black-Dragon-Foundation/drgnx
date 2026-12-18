@@ -721,17 +721,21 @@ pub fn run(b: &saman::Blocking, env: &Env, args: &Args) -> i32 {
         json: args.json,
         held: Default::default(),
     };
-    let end = super::run(b, &host, env, &layout, args);
+    let (end, phases) = super::run_timed(b, &host, env, &layout, args);
     if args.json {
-        let doc = match &end {
+        let mut doc = match &end {
             UpdateEnd::Done { warnings } => json!({"ok": true, "warnings": warnings}),
             UpdateEnd::Refused { at, code, why } => {
                 json!({"ok": false, "code": code, "at": format!("{at:?}"), "why": why})
             }
             UpdateEnd::RolledBack { why } => json!({"ok": false, "code": 6, "rolled_back": why}),
         };
+        doc["phases"] = json!(phases);
         annall::out_line(&doc.to_string());
     } else {
+        for r in &phases {
+            annall::out_line(&format!("  phase {}", r.line()));
+        }
         match &end {
             UpdateEnd::Refused { at, why, .. } => {
                 annall::err_line(&format!("ratatoskr update: stopped at {at:?}: {why}"));

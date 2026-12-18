@@ -65,12 +65,19 @@ pub struct PhaseRow {
 impl PhaseRow {
     /// The row as one line, as every reader shows it: `NAME start=EPOCH secs=S.S`.
     pub fn line(&self) -> String {
-        String::new()
+        format!("{} start={} secs={:.1}", self.phase, self.start, self.secs)
     }
 
     /// A row from [`PhaseRow::line`]'s text. The name may be any word; none for text that is no row.
-    pub fn parse(_text: &str) -> Option<PhaseRow> {
-        None
+    pub fn parse(text: &str) -> Option<PhaseRow> {
+        let mut words = text.split_whitespace();
+        let phase = words.next()?.to_string();
+        let start = words.next()?.strip_prefix("start=")?.parse().ok()?;
+        let secs: f64 = words.next()?.strip_prefix("secs=")?.parse().ok()?;
+        if words.next().is_some() || !secs.is_finite() || secs < 0.0 {
+            return None;
+        }
+        Some(PhaseRow { phase, start, secs })
     }
 }
 

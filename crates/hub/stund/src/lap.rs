@@ -15,7 +15,9 @@ impl Lap {
     /// A lap that begins now.
     pub fn start() -> Lap {
         Lap {
-            wall_s: 0,
+            wall_s: crate::wall()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
             at: Instant::now(),
         }
     }
@@ -27,7 +29,7 @@ impl Lap {
 
     /// How long it has lasted, seconds.
     pub fn secs(&self) -> f64 {
-        0.0
+        self.at.elapsed().as_secs_f64()
     }
 }
 
