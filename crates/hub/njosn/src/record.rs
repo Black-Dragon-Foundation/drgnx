@@ -35,14 +35,20 @@ pub const NOT_RUN: i32 = 127;
 /// The line that starts the shim's report of a connect that failed.
 pub const NO_RECORDER: &str = "drgnx-njosn: no recorder: errno=";
 
-/// The one line the shim writes to stderr when it cannot connect to the helper (STUB).
-pub fn no_recorder_line(_e: &io::Error) -> String {
-    String::new()
+/// The one line the shim writes to stderr when it cannot connect to the helper: the errno first (the helper reads it back
+/// from the stage's log), then the error in words.
+pub fn no_recorder_line(e: &io::Error) -> String {
+    let words = e.to_string().replace('\n', " ");
+    format!("{NO_RECORDER}{}: {words}", e.raw_os_error().unwrap_or(0))
 }
 
-/// The errno in the shim's report in LOG (the stage's log), if it holds one (STUB).
-pub fn no_recorder_errno(_log: &str) -> Option<i32> {
-    None
+/// The errno in the shim's report in LOG (the stage's log), if it holds one.
+pub fn no_recorder_errno(log: &str) -> Option<i32> {
+    log.lines().find_map(|l| {
+        let rest = l.strip_prefix(NO_RECORDER)?;
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok()
+    })
 }
 
 /// Writes all of BYTES to the stream with `write(2)` only.
@@ -145,8 +151,13 @@ fn run_shim(
     features: &Features,
     cmd: &[OsString],
 ) -> i32 {
-    let Ok(stream) = eitri::socket::connect_unix(b, sock) else {
-        return become_cmd(cmd);
+    let stream = match eitri::socket::connect_unix(b, sock) {
+        Ok(s) => s,
+        Err(e) => {
+            // CMD runs untraced: the stage's log says why, and the helper reads the errno from it
+            say(&no_recorder_line(&e));
+            return become_cmd(cmd);
+        }
     };
     let opts = InstallOptions {
         calls: CallSet::Reads,

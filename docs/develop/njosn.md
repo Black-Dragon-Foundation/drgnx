@@ -114,7 +114,10 @@ are gone after the job) and emits `Event::Owner { call, owner }`. The reducer us
 `record::record_main` is the shim (`drgnx-njosn record [--sock PATH] [--nonce N] -- CMD`). It connects to the helper's
 socket, installs the filter (`CallSet::Reads`, the features of `probe::kernel`), and sends `Hello { nonce, fd }` with a
 raw `write` (std's socket write is a `send`, which the filter notifies). It reads one line; after `ready` it execs CMD.
-If the connect fails or the kernel refuses the filter, CMD runs untraced. If the helper does not take the fd, the shim
+If the connect fails or the kernel refuses the filter, CMD runs untraced. A failed connect is never silent: the shim
+writes one line to stderr, `drgnx-njosn: no recorder: errno=N: words` (`record::no_recorder_line`), and at the end the
+helper reads `N` back from the stage's log (`record::no_recorder_errno`), so the recording's outcome is
+`Untraced(NoConnect(N))` (13 is SELinux: the container's type may not connect to the helper's socket). If the helper does not take the fd, the shim
 exits with 125. An exec failure is 127.
 
 `probe::kernel()` tests the features with real calls on its own process (`pidfd_getfd`, `SECCOMP_GET_NOTIF_SIZES`) and
