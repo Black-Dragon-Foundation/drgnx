@@ -1283,7 +1283,9 @@ fn a_slow_commit_holds_tier_2_and_fast_commits_end_it() {
             senses_the_store(&p).await;
             press(
                 &p,
-                urdr::pressure::Event::Commit(std::time::Duration::from_millis(1500)),
+                // a minute: the real commits that the store makes meanwhile (the gauge smooths their times in) leave it
+                // far over the stall limit, so the state does not depend on how many of them there are
+                urdr::pressure::Event::Commit(std::time::Duration::from_secs(60)),
             )
             .await;
             pressed(&p).await;
@@ -1291,9 +1293,9 @@ fn a_slow_commit_holds_tier_2_and_fast_commits_end_it() {
             until(&p, "held by the slow commit", |t| {
                 matches!(
                     t,
-                    Tier2::Waiting(Wait::StoreSlow(urdr::pressure::PressureWhy::CommitSlow {
-                        ms: 1500
-                    }))
+                    Tier2::Waiting(Wait::StoreSlow(
+                        urdr::pressure::PressureWhy::CommitSlow { .. }
+                    ))
                 )
             })
             .await;
@@ -1303,9 +1305,14 @@ fn a_slow_commit_holds_tier_2_and_fast_commits_end_it() {
                 .iter()
                 .find(|s| s.store.starts_with("code/"))
                 .unwrap();
-            assert_eq!(code.state, "saturated", "1.5 s a commit is over the stall");
+            assert_eq!(
+                code.state, "saturated",
+                "a minute a commit is over the stall"
+            );
             assert!(
-                code.why.as_deref().is_some_and(|w| w.contains("1500 ms")),
+                code.why
+                    .as_deref()
+                    .is_some_and(|w| w.contains("commits take")),
                 "{:?}",
                 code.why
             );
