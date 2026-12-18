@@ -94,6 +94,12 @@ pub(super) fn record(
         }
         None => &ev.recorded,
     };
+    warn_silent(job, recorded);
+    record_recorded(tx, stage, job, at, recorded)
+}
+
+/// The hub log names a traced stage whose passed units have no reads at all (the same line `jobs check` prints).
+fn warn_silent(job: &str, recorded: &super::recorded::RecordedEvidence) {
     if let Some(stats) = &recorded.stage
         && recorded.reports.is_empty()
         && stats.passed > 0
@@ -101,7 +107,6 @@ pub(super) fn record(
     {
         tracing::warn!("runners: job {job}: {line}");
     }
-    record_recorded(tx, stage, job, at, recorded)
 }
 
 /// The recording's rows of job JOB, written in the same transaction as its passes. A manifest that waits on a compile

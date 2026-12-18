@@ -173,8 +173,6 @@ pub async fn reads(
     _: &Caller,
     p: runstav::methods::runners::ReadsParams,
 ) -> Result<runstav::methods::runners::Reads, Error> {
-    use leidangr::runners::job::recorded::{STAGE_ROW, StageStats};
-    use runstav::methods::runners::{Reads, UnitReadsRow};
     let q = crate::exec::queue(f)?;
     let rows = q
         .reads_rows(p.id.0.as_str())
@@ -186,6 +184,13 @@ pub async fn reads(
                 format!("no job {}", p.id.0.as_str()),
             )
         })?;
+    Ok(reads_of(rows, p.unit.as_ref().map(|u| u.0.as_str())))
+}
+
+/// The answer of `jobs/reads` from the rows of a job's recording `(unit, body)`, for the unit ONLY when given.
+fn reads_of(rows: Vec<(String, String)>, only: Option<&str>) -> runstav::methods::runners::Reads {
+    use leidangr::runners::job::recorded::{STAGE_ROW, StageStats};
+    use runstav::methods::runners::{Reads, UnitReadsRow};
     let mut out = Reads {
         outcome: None,
         units: vec![],
@@ -201,7 +206,7 @@ pub async fn reads(
             }
             continue;
         }
-        if p.unit.as_ref().is_some_and(|u| u.0 != unit) {
+        if only.is_some_and(|u| u != unit) {
             continue;
         }
         let Ok(c) = serde_json::from_str::<forseti::recorded::UnitReport>(&body) else {
@@ -227,7 +232,56 @@ pub async fn reads(
                 .collect(),
         });
     }
-    Ok(out)
+    out
+}
+
+#[cfg(test)]
+mod reads_tests {
+    use super::*;
+    use forseti::recorded::{Loss, LossReason, UnitReport};
+
+    /// [D] pure: `jobs/reads` says which rule makes each unit green, from the rows of the job's recording (the rows are
+    /// what the job store keeps; the method's own work is this mapping, and the hub's wire adds nothing to it).
+    #[test]
+    fn reads_names_the_rule_of_each_unit() {
+        let body = |r: &UnitReport| serde_json::to_string(r).unwrap();
+        let rows = vec![
+            (
+                "a".to_string(),
+                body(&UnitReport {
+                    recorded: true,
+                    entries: 2,
+                    ..UnitReport::default()
+                }),
+            ),
+            (
+                "b".to_string(),
+                body(&UnitReport {
+                    losses: vec![Loss {
+                        reason: LossReason::ForeignView,
+                        path: None,
+                    }],
+                    tree_pass: true,
+                    ..UnitReport::default()
+                }),
+            ),
+            ("c".to_string(), body(&UnitReport::default())),
+        ];
+        let got = reads_of(rows, None);
+        let by: Vec<(&str, Option<&str>)> = got
+            .units
+            .iter()
+            .map(|u| (u.unit.as_str(), u.green_by.as_deref()))
+            .collect();
+        assert_eq!(
+            by,
+            [
+                ("a", Some("manifest")),
+                ("b", Some("tree-pass")),
+                ("c", None)
+            ]
+        );
+    }
 }
 
 /// `jobs/tests`: how far job ID's tests are, as its runner last told.

@@ -326,6 +326,53 @@ fn the_end_of_a_traced_job_computes_no_evidence_on_the_owner_thread() {
     .unwrap();
 }
 
+// [D] pure: a traced unit that passed with only foreign-view losses is green by the whole-tree pass: the queue's answer to
+// `jobs green` (`green_by_tree`) names it, and its reads row says so; the unit with a clean recording is not named
+#[test]
+fn a_foreign_view_unit_is_green_by_the_tree_pass_and_the_queue_says_so() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (mut heard, _answer) = add_heard(&q, "r1");
+            hello(&q, "r1", true, 100);
+            frame(&q, "r1", probe(Some(facts(&[("kernel", "7.3")]))), 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            let s = traced_job("x1", "t1", unit_files());
+            let (r, _plan) = listed_plan_on(
+                b,
+                &q,
+                &mut heard,
+                "r1",
+                s,
+                Listing {
+                    text: "u1 u1\nu2 u2\n",
+                    err: None,
+                },
+                1,
+            )
+            .await;
+            let mut rec: forseti::recorded::Recorded =
+                serde_json::from_value(recording("7.3")).unwrap();
+            rec.units.get_mut("u1").unwrap().losses = vec![forseti::recorded::Loss {
+                reason: forseti::recorded::LossReason::ForeignView,
+                path: None,
+            }];
+            finished_recorded(&q, &r, serde_json::to_value(rec).unwrap());
+            let by_tree = q
+                .green_by_tree(&traced_id(), "t1", &unit_files())
+                .await
+                .unwrap();
+            assert_eq!(by_tree, ["u1"]);
+            let rows = q.reads_rows("x1").await.unwrap().unwrap();
+            let u1: forseti::recorded::UnitReport =
+                serde_json::from_str(&rows.iter().find(|(u, _)| u == "u1").unwrap().1).unwrap();
+            assert!(u1.tree_pass && !u1.recorded);
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: a traced unit with a manifest that holds in the tree is left out of the command; the unit whose file changed
 // runs. The manifest is the pass: no declared pass is read
 #[test]

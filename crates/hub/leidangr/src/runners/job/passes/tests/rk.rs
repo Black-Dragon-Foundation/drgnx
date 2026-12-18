@@ -389,6 +389,39 @@ fn the_rule_that_made_a_unit_green_is_named() {
     .unwrap();
 }
 
+// [D] pure: the hub log names a traced stage whose passed units have no reads at all, with the stage and the reason (the
+// log is read on this thread: `warn_silent` is the one place that writes the line)
+#[test]
+fn a_silent_traced_stage_is_named_in_the_hub_log() {
+    let log = annall::daily::capture();
+    let rec = RecordedEvidence {
+        stage: Some(StageStats {
+            stage: "nextest".into(),
+            outcome: "complete".into(),
+            passed: 2,
+            unread: 2,
+            ..StageStats::default()
+        }),
+        ..RecordedEvidence::default()
+    };
+    warn_silent("xj0", &rec);
+    let text = String::from_utf8(saman::lock(&log).clone()).unwrap();
+    assert!(text.contains("nextest"), "{text}");
+    assert!(text.contains("no reads"), "{text}");
+    // a stage with nothing passed says nothing
+    saman::lock(&log).clear();
+    let quiet = RecordedEvidence {
+        stage: Some(StageStats {
+            stage: "nextest".into(),
+            outcome: "complete".into(),
+            ..StageStats::default()
+        }),
+        ..RecordedEvidence::default()
+    };
+    warn_silent("xj1", &quiet);
+    assert!(saman::lock(&log).is_empty());
+}
+
 // [D] pure (a file): a unit with a loss that a later run can lift (not a foreign view) gets no tree pass in the store: an
 // evidence that names none writes none
 #[test]
