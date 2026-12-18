@@ -119,7 +119,9 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
   lock is still held. It then closes every connection, after what is queued for each is written (at most 1 s for all
   of them), and the outside bridges' connections `mcp/attach` handed to MCP, so its clients see the end before the hub
   waits on anything that can hang. Last, it stops its store
-  threads (runtime.db's, jobs.db's, decisions.db's, search.db's and work.db's writer). Each writes what is queued to it first: no queued write is dropped
+  threads (runtime.db's, jobs.db's, decisions.db's, search.db's and work.db's writer), and with them the threads of the
+  read connections that no one else ends: work.db's coordination reader and the past sessions' index (history.db): each is
+  asked to end and joined, never dropped (a drop is an error line in the hub log). Each writes what is queued to it first: no queued write is dropped
   unless the user ends the wait (a second signal, below), and the wait has no time limit. Every 5 s while a thread is still stopping, the log names it as an error, with how many
   requests it still has queued, and for runtime.db's the request it runs now (where it was asked from, how long it has
   run). A second SIGTERM or SIGINT during that wait ends the hub at once, and the log says

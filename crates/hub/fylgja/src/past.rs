@@ -475,6 +475,16 @@ impl History {
         lock(&self.list).len()
     }
 
+    /// The hub's stop: the index's store thread (if a scan opened it) is asked to end, and joined; the file is free when
+    /// this returns. Blocking. The scans are one step each ([`History::scan`]), so a scan that runs now ends first.
+    pub fn close(&self, b: &saman::Blocking) {
+        let _turn = self.scan_turn.enter(b);
+        let db = lock(&self.state).db.take();
+        if let Some(db) = db {
+            db.end();
+        }
+    }
+
     /// Read the CLIs' folders ROOTS into the index at DB_PATH from now on.
     pub fn configure(&self, db_path: PathBuf, roots: Roots) {
         self.configure_on(db_path, roots, None);

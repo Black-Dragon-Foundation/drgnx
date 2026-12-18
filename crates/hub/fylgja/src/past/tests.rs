@@ -124,6 +124,29 @@ fn a_scan_finds_the_two_clis_under_their_roots() {
     .unwrap();
 }
 
+// [D] real store (the hub's stop, 2026-12-18: the index's store thread was dropped with no end): `close` ends the thread
+// that a scan opened, and joins it
+#[test]
+fn closing_the_history_ends_the_index_thread() {
+    saman::entry(|b2| {
+        let h = Home::new(b2);
+        h.claude(b2, "5f0c", "count the apples");
+        assert_eq!(h.history.scan(b2).unwrap(), 1);
+        let urdr = "urdr".to_string();
+        assert!(
+            saman::live_threads().contains(&urdr),
+            "the scan opened the index's store"
+        );
+        h.history.close(b2);
+        assert!(
+            !saman::live_threads().contains(&urdr),
+            "the index's thread ended and was joined: {:?}",
+            saman::live_threads()
+        );
+    })
+    .unwrap();
+}
+
 /// Gemini CLI is no provider (the user, 2026-11-30: Antigravity only): its session folder is not scanned, and no past
 /// session is of it.
 #[test]
