@@ -1,0 +1,221 @@
+//! The words of a wait: why a job waits ([`WaitReason`]), how an input is made present, and why it can't be, as text.
+//! Pure functions of the state types; split from `mod.rs` so that file stays under the size standard.
+
+use super::super::job::Class;
+use forseti::{Os, WaitReason};
+
+/// Why a runner turned a health check's canary down, in the words the check's result carries ("on battery").
+pub(super) fn turned_down_words(r: &WaitReason) -> String {
+    match r {
+        WaitReason::OnBattery => "on battery".into(),
+        other => wait_text(other),
+    }
+}
+
+/// The words a waiting job shows.
+pub fn wait_text(r: &WaitReason) -> String {
+    match r {
+        WaitReason::Needs(j) => format!("waits for job {j}"),
+        WaitReason::Behind(p) => format!("behind priority {} work", p.number()),
+        WaitReason::NoRoom { need_mib, free_mib } => {
+            format!("needs {need_mib} MiB of memory; {free_mib} MiB is free for jobs")
+        }
+        WaitReason::LadderStop => {
+            "its runner's memory ladder stops admissions until memory pressure eases".into()
+        }
+        WaitReason::HeadProtection(j) => format!("room is kept for job {j}"),
+        WaitReason::State { dir, holder } => {
+            format!("{} is held by job {holder}", dir.display())
+        }
+        WaitReason::IoBandwidth {
+            need_mbps,
+            free_mbps,
+        } => format!("needs {need_mbps:.0} MiB/s of disk bandwidth; {free_mbps:.0} MiB/s is free"),
+        WaitReason::IslandBusy => "the timing island is busy".into(),
+        WaitReason::NoIsland => {
+            "its machine has no timing island (a whole-machine run asks for whole_machine)".into()
+        }
+        WaitReason::DrainWaits => "the machine is draining".into(),
+        WaitReason::DesktopUnreachable { .. } => "its runner can't be reached".into(),
+        WaitReason::SpillIn { minutes } => format!("may go to a runner in {minutes} min"),
+        WaitReason::DiskFloorStop { free_mib, stop_mib } => format!(
+            "the disk has {:.1} GB free, at its floor of {:.1} GB: nothing starts until space is free",
+            *free_mib as f64 / 1024.0,
+            *stop_mib as f64 / 1024.0
+        ),
+        WaitReason::DiskNeed {
+            free_mib,
+            need_mib,
+            reserved_mib,
+            stop_mib,
+        } => format!(
+            "needs {:.1} GB of disk; {:.1} GB is free, {:.1} GB of it reserved by jobs admitted before it, and the floor is {:.1} GB",
+            *need_mib as f64 / 1024.0,
+            *free_mib as f64 / 1024.0,
+            *reserved_mib as f64 / 1024.0,
+            *stop_mib as f64 / 1024.0
+        ),
+        WaitReason::OnBattery => "this machine is on battery".into(),
+        WaitReason::Pressure { what, value, limit } => {
+            format!("{what} pressure is {value:.0} % (the limit is {limit:.0} %)")
+        }
+        WaitReason::Gap { secs } => format!("the next start is in {secs} s"),
+        WaitReason::Threads => "every job slot of the machine is in use".into(),
+        WaitReason::Busy => "its runner is answering other offers".into(),
+        WaitReason::Trust(why) => why.clone(),
+        WaitReason::Pinned(to) => {
+            format!("fixed to {to}, which can't take it now (a pin, not a limit of the others)")
+        }
+        WaitReason::NeedsLogin => "its runner needs a login".into(),
+        WaitReason::NeedsKeys => "its runner needs keys".into(),
+        WaitReason::CloudCap(why) => why.clone(),
+        WaitReason::Benched => "its runner is benched".into(),
+        WaitReason::OldProtocol => "its runner speaks an old protocol".into(),
+        WaitReason::Unproven => "its runner's health check has not passed yet".into(),
+        WaitReason::Unanswered(why) => format!(
+            "its runner's health checks got no answer, so its health is not known: {why}"
+        ),
+        WaitReason::Mode => "the project's send mode keeps it on this machine".into(),
+        WaitReason::LightOnly => {
+            "the machine takes light jobs only now (its light-only mode); a heavy job waits for its window".into()
+        }
+        WaitReason::JobsOff => "this machine's jobs are switched off".into(),
+        WaitReason::Os(Os::Macos) => "needs a Mac runner".into(),
+        WaitReason::Os(Os::Linux) => "needs a Linux machine".into(),
+        WaitReason::Features(f) => {
+            // a Mac's Homebrew packages are the user's to install (the runner user never writes into Homebrew); its
+            // toolchains go into the runner's folder at its next check
+            let brew: Vec<&str> = f
+                .iter()
+                .filter_map(|x| x.strip_prefix("brew:"))
+                .map(|x| x.split('@').next().unwrap_or(x))
+                .collect();
+            let mut hints = vec![];
+            if !brew.is_empty() {
+                hints.push(format!("on the Mac, brew install {}", brew.join(" ")));
+            }
+            if f.iter().any(|x| x.starts_with("tool:")) {
+                hints.push("`ratatoskr runner check` on the Mac installs the toolchains".to_string());
+            }
+            if hints.is_empty() {
+                // one machine's refusal: what it lacks ("no /dev/kvm"), the machine named beside it
+                let words: Vec<String> = f.iter().map(|x| forseti::place::feature_words(x)).collect();
+                format!("no {}", words.join(", "))
+            } else {
+                format!("no machine has {}: {}", f.join(", "), hints.join("; "))
+            }
+        }
+        WaitReason::Matrix => "the matrix keeps it on this machine".into(),
+        WaitReason::AwaitingConfirm => "its runner waits for your confirm".into(),
+        WaitReason::NoRunner => "no machine may take it".into(),
+        WaitReason::NotRegistered(why) => why.clone(),
+        WaitReason::NotAllowed(needs) => needs
+            .iter()
+            .map(|n| n.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        WaitReason::OutputBusy { output } => {
+            format!("every build folder of its `{output}` output is held by a running job")
+        }
+        WaitReason::Probe { key } => format!(
+            "a heavy job with no measured cold run is running ({key}): only one runs on a machine at a time"
+        ),
+        WaitReason::DiskAlloc => {
+            "btrfs has under 4 GiB unallocated: a heavy job waits (`runner disk` shows the balance command)".into()
+        }
+        WaitReason::DiskNetwork => {
+            "the runner's work disk is a network filesystem: a heavy job never places there".into()
+        }
+        WaitReason::DiskReadOnly => {
+            "the runner's work disk went read-only (a remount after errors): it waits".into()
+        }
+        WaitReason::InputsMaking { machine, inputs } => {
+            let each: Vec<String> = inputs
+                .iter()
+                .map(|(name, w)| format!("{name} {}", way_text(w)))
+                .collect();
+            format!("held on {machine} while its inputs are made there: {}", each.join("; "))
+        }
+        WaitReason::InputUnreachable { name, why } => {
+            format!("its input {name} can't be made: {}", unreach_text(why))
+        }
+        WaitReason::InputEvicted { name, machine } => {
+            format!("its input {name} was evicted on {machine}; it is made again")
+        }
+        WaitReason::StoreBehind { depth, age_ms } => format!(
+            "the hub's job store is behind ({depth} writes wait, the oldest for {} s): no new start until it catches up",
+            age_ms / 1000
+        ),
+    }
+}
+
+/// How one input is made present, in words.
+fn way_text(w: &forseti::Way) -> String {
+    let mins = |s: f64| (s / 60.0).ceil().max(1.0);
+    match w {
+        forseti::Way::Present => "is there".into(),
+        forseti::Way::Copying {
+            from,
+            done,
+            total,
+            eta_s,
+        } => format!(
+            "is copied from {from} ({} of {} MiB, about {:.0} min)",
+            done >> 20,
+            total >> 20,
+            mins(*eta_s)
+        ),
+        forseti::Way::Building { job, eta_s } => {
+            format!("is built by job {job} (about {:.0} min)", mins(*eta_s))
+        }
+        forseti::Way::Waiting { job, on } => {
+            format!("is copied once job {job} on {on} has built it")
+        }
+    }
+}
+
+/// Why an input can't be made present, in words. The command that ends a refusal is its class's ([`unreach_class`]),
+/// which the refusal's words add once (`job::render::refusal`).
+fn unreach_text(u: &forseti::Unreach) -> String {
+    match u {
+        forseti::Unreach::NoGrant { feature, .. } => {
+            format!("its build needs {feature}, not granted")
+        }
+        forseti::Unreach::NoAllow { class, value, .. } => {
+            format!("{value} is not on the project's {class} list")
+        }
+        forseti::Unreach::TrustForbids { machine, trust } => {
+            format!("{machine} ({trust}) may not hold it")
+        }
+        forseti::Unreach::BuildFails { job, error } => {
+            format!("its build (job {job}) failed: {error}")
+        }
+        forseti::Unreach::NoRoom {
+            machine,
+            need,
+            free,
+        } => format!(
+            "{machine} has room for {} MiB more, it needs {} MiB",
+            free >> 20,
+            need >> 20
+        ),
+        forseti::Unreach::NoSource => "no machine holds it and none may build it".into(),
+        forseti::Unreach::CantStart { machine, why } => {
+            format!("{machine} can't start its build now: {}", wait_text(why))
+        }
+    }
+}
+
+/// How a machine's refusal for input reason U ends.
+pub(super) fn unreach_class(u: &forseti::Unreach) -> Class {
+    match u {
+        forseti::Unreach::NoGrant { command, .. } | forseti::Unreach::NoAllow { command, .. } => {
+            Class::NeedsUser(command.clone())
+        }
+        // the light-only rule ends with the laptop's heavy mode, the battery with mains power, memory when it frees
+        forseti::Unreach::NoRoom { .. } | forseti::Unreach::CantStart { .. } => Class::Transient,
+        forseti::Unreach::TrustForbids { .. }
+        | forseti::Unreach::BuildFails { .. }
+        | forseti::Unreach::NoSource => Class::Never,
+    }
+}
