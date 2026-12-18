@@ -4,14 +4,19 @@
 //! the other end, and sends the subscription's events over it. The inner supervisor gets a socket fd where it expected a
 //! listener fd; [`crate::Listener::start`] knows a socket and reads frames.
 //!
-//! - A subscription's root is the installing process; its members are that process and the processes it starts later
-//!   (a task whose parent is a member). One level: a task in a subscription gets `EBUSY`.
-//! - The outer never waits for the inner: each subscription has a bounded queue and a writer thread; a full queue drops
-//!   the event and the inner gets one `Overflow` frame.
+//! - **What a subscription is, who is in it, and when it ends** is [`crate::nest::Tree`]'s, the one owner. This file
+//!   holds the I/O only: one pump per subscription, [`Pumps`], keyed by the tree's subscription number.
+//! - The outer never waits for the inner: each pump has a bounded queue, its own stop and a non-blocking socket that it
+//!   polls together with that stop; a full queue drops the event and the inner gets one `Overflow` frame. The stop of a
+//!   pump ends only that pump: the listener's own stop is never asked from here.
+//! - The pump applies what the inner asked for (`Hello`: the call set, pid hiding) when it writes a frame, never when the
+//!   frame is queued, so no event is written before the `Hello` with the default.
 //! - Frames are JSON lines. The inner starts with `Hello` (its call set, with `SCM_CREDENTIALS`, so the outer knows the
 //!   inner supervisor's pid and its pid namespace). The stream ends with `End`; an EOF before `End` is `OuterGone`.
+//! - An inner supervisor must start before its tasks end: a stream whose `Hello` is not read when the outer ends is
+//!   closed with its queued events unsent (the inner reads `OuterGone`).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -20,10 +25,12 @@ use std::sync::{Arc, Mutex};
 
 use forseti::recorded::{Loss, LossReason};
 use saman::Blocking;
+use saman::owner::ThreadEnd;
 use serde::{Deserialize, Serialize};
 
 use crate::event::{Call, CallKind, EndError, Ended, Event, Histogram, TaskId};
 use crate::listen::{Sink, Stop};
+use crate::nest::SubId;
 use crate::program::CallSet;
 
 /// The events that wait for a slow inner supervisor, per subscription.
@@ -52,7 +59,7 @@ fn line(f: &Frame) -> Vec<u8> {
     v
 }
 
-/// What the writer thread learned from the inner supervisor's `Hello`.
+/// What the pump learned from the inner supervisor's `Hello`.
 #[derive(Clone, Copy, Debug, Default)]
 struct Peer {
     calls: Option<CallSet>,
@@ -60,98 +67,110 @@ struct Peer {
     hidden: bool,
 }
 
-pub(crate) struct Sub {
-    members: Mutex<HashSet<u32>>,
+impl Peer {
+    /// The frame as this inner supervisor gets it: none for a call it did not ask for, and no pids for a peer that cannot
+    /// see them.
+    fn apply(&self, f: Frame) -> Option<Frame> {
+        let Frame::Event(ev) = f else { return Some(f) };
+        if let Event::Call(c) = &ev
+            && !wants(self.calls, c.kind)
+        {
+            return None;
+        }
+        Some(Frame::Event(if self.hidden { hide(&ev) } else { ev }))
+    }
+}
+
+/// One subscription's queue and stop: what the answering threads reach. The pump thread holds a second handle.
+struct Sub {
     tx: Mutex<Option<SyncSender<Frame>>>,
     overflow: AtomicBool,
-    peer: Mutex<Peer>,
-    thread: Mutex<Option<saman::owner::ThreadEnd>>,
+    /// This pump's own stop: asking it ends this pump and nothing else.
+    stop: Stop,
 }
 
-/// The subscriptions of one outer listener.
+/// The pumps of one outer listener, by the tree's subscription number. The pump threads are owned here, in a plain list,
+/// the ones of dropped subscriptions too: no handle of a thread is ever dropped on that thread itself.
 #[derive(Default)]
-pub(crate) struct Subs {
-    list: Mutex<Vec<Arc<Sub>>>,
+pub(crate) struct Pumps {
+    subs: Mutex<HashMap<SubId, Arc<Sub>>>,
+    threads: Mutex<Vec<(SubId, ThreadEnd)>>,
 }
 
-impl Subs {
-    /// Whether the process `tgid` is in a subscription.
-    pub(crate) fn member(&self, tgid: u32) -> bool {
-        saman::lock(&self.list)
-            .iter()
-            .any(|s| saman::lock(&s.members).contains(&tgid))
-    }
-
-    /// A new task whose parent is a member is a member too.
-    pub(crate) fn born(&self, task: TaskId, parent: Option<TaskId>) {
-        let Some(p) = parent else { return };
-        for s in saman::lock(&self.list).iter() {
-            let mut m = saman::lock(&s.members);
-            if m.contains(&p.tgid) {
-                m.insert(task.tgid);
-            }
-        }
-    }
-
-    /// Send `ev` of process `tgid` to each subscription it is in.
-    pub(crate) fn publish(&self, tgid: u32, ev: &Event) {
-        let subs: Vec<Arc<Sub>> = {
-            let g = saman::lock(&self.list);
-            if g.is_empty() {
-                return;
-            }
-            g.clone()
+impl Pumps {
+    /// The pump of subscription `id`, and the inner end of its stream.
+    pub(crate) fn start(&self, id: SubId) -> io::Result<OwnedFd> {
+        let (outer, inner) = socketpair()?;
+        let on: libc::c_int = 1;
+        // SAFETY: setsockopt on a socket we own, with an int that outlives the call.
+        let r = unsafe {
+            libc::setsockopt(
+                outer.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PASSCRED,
+                (&raw const on).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
         };
-        for s in subs {
-            if !saman::lock(&s.members).contains(&tgid) {
-                continue;
-            }
-            let peer = *saman::lock(&s.peer);
-            if let Event::Call(c) = ev
-                && !wants(peer.calls, c.kind)
-            {
-                continue;
-            }
-            let ev = if peer.hidden { hide(ev) } else { ev.clone() };
-            s.send(Frame::Event(ev));
+        if r != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        set_nonblocking(&outer)?;
+        let (tx, rx) = sync_channel(QUEUE);
+        let sub = Arc::new(Sub {
+            tx: Mutex::new(Some(tx)),
+            overflow: AtomicBool::new(false),
+            stop: Stop::new()?,
+        });
+        let (ask, run) = (sub.clone(), sub.clone());
+        let thread = ThreadEnd::start(
+            "njosn-forward",
+            move || ask.cancel(),
+            move |b| pump(b, outer, rx, &run),
+        )
+        .map_err(io::Error::other)?;
+        saman::lock(&self.subs).insert(id, sub);
+        saman::lock(&self.threads).push((id, thread));
+        Ok(inner)
+    }
+
+    /// Send `ev` to subscription `id`'s stream.
+    pub(crate) fn publish(&self, id: SubId, ev: &Event) {
+        let sub = saman::lock(&self.subs).get(&id).cloned();
+        if let Some(s) = sub {
+            s.send(Frame::Event(ev.clone()));
         }
     }
 
-    /// The process `tgid` ended: when it was the last member of a subscription, that stream ends, complete.
-    pub(crate) fn left(&self, tgid: u32) {
-        let subs: Vec<Arc<Sub>> = saman::lock(&self.list).clone();
-        for s in subs {
-            let empty = {
-                let mut m = saman::lock(&s.members);
-                m.remove(&tgid) && m.is_empty()
-            };
-            if empty {
-                s.end(true);
-            }
-        }
-    }
-
-    pub(crate) fn add(&self, s: Arc<Sub>) {
-        saman::lock(&self.list).push(s);
-    }
-
-    /// Takes S out again (its install did not happen).
-    pub(crate) fn remove(&self, s: &Arc<Sub>) {
-        saman::lock(&self.list).retain(|x| !Arc::ptr_eq(x, s));
-    }
-
-    /// The listener ends: each stream that is still open ends (`complete`: the listener ended because every task is gone).
-    pub(crate) fn end_all(&self, complete: bool) {
-        let subs: Vec<Arc<Sub>> = std::mem::take(&mut *saman::lock(&self.list));
-        for s in subs {
+    /// The stream of `id` ends: its end frame is queued, and the pump ends once it has written what is queued.
+    pub(crate) fn end(&self, id: SubId, complete: bool) {
+        let sub = saman::lock(&self.subs).get(&id).cloned();
+        if let Some(s) = sub {
             s.end(complete);
-            let thread = saman::lock(&s.thread).take();
-            if let Some(mut t) = thread
-                && t.wait_blocking() == saman::tree::End::Panicked
-            {
+        }
+    }
+
+    /// Subscription `id` is over before anyone read its stream: its pump is asked to go.
+    pub(crate) fn cancel(&self, id: SubId) {
+        let sub = saman::lock(&self.subs).remove(&id);
+        if let Some(s) = sub {
+            s.cancel();
+        }
+    }
+
+    /// The listener ends: each pump is asked to stop (what its socket takes without waiting is written; a stuck inner
+    /// supervisor is never waited for) and joined. The subscriptions that ended.
+    pub(crate) fn finish(&self) -> Vec<SubId> {
+        let threads = std::mem::take(&mut *saman::lock(&self.threads));
+        saman::lock(&self.subs).clear();
+        let mut ended = Vec::new();
+        for (id, mut t) in threads {
+            if t.end_unbounded() == saman::tree::End::Panicked {
                 tracing::debug!("a forwarding thread panicked");
             }
+            ended.push(id);
         }
+        ended
     }
 }
 
@@ -210,7 +229,7 @@ impl Sub {
         }
     }
 
-    /// Send the end frame, and drop the queue's sender, which ends the writer thread once it has written what is queued.
+    /// Send the end frame, and drop the queue's sender, which ends the pump once it has written what is queued.
     fn end(&self, complete: bool) {
         let mut g = saman::lock(&self.tx);
         if let Some(tx) = g.take() {
@@ -220,45 +239,24 @@ impl Sub {
             }
         }
     }
+
+    /// The pump is asked to end: its queue closes (what is queued is still written, where the socket takes it) and its
+    /// waits wake.
+    fn cancel(&self) {
+        drop(saman::lock(&self.tx).take());
+        self.stop.ask();
+    }
 }
 
-/// Make the subscription of the process `tgid` and the inner end of its stream: `(subscription, inner end)`.
-pub(crate) fn subscribe(tgid: u32, stop: Arc<Stop>) -> io::Result<(Arc<Sub>, OwnedFd)> {
-    let (outer, inner) = socketpair()?;
-    let on: libc::c_int = 1;
-    // SAFETY: setsockopt on a socket we own, with an int that outlives the call.
-    let r = unsafe {
-        libc::setsockopt(
-            outer.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PASSCRED,
-            (&raw const on).cast(),
-            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-        )
-    };
-    if r != 0 {
-        return Err(io::Error::last_os_error());
+fn set_nonblocking(fd: &OwnedFd) -> io::Result<()> {
+    // SAFETY: fcntl on a socket we own, with flags that we read first.
+    unsafe {
+        let flags = libc::fcntl(fd.as_raw_fd(), libc::F_GETFL);
+        if flags < 0 || libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+            return Err(io::Error::last_os_error());
+        }
     }
-    let (tx, rx) = sync_channel(QUEUE);
-    let sub = Arc::new(Sub {
-        members: Mutex::new(HashSet::from([tgid])),
-        tx: Mutex::new(Some(tx)),
-        overflow: AtomicBool::new(false),
-        peer: Mutex::new(Peer::default()),
-        thread: Mutex::new(None),
-    });
-    let for_thread = sub.clone();
-    let thread = saman::owner::ThreadEnd::start(
-        "njosn-forward",
-        {
-            let stop = stop.clone();
-            move || stop.ask()
-        },
-        move |b| pump(b, outer, rx, &for_thread, &stop),
-    )
-    .map_err(io::Error::other)?;
-    *saman::lock(&sub.thread) = Some(thread);
-    Ok((sub, inner))
+    Ok(())
 }
 
 fn socketpair() -> io::Result<(OwnedFd, OwnedFd)> {
@@ -279,26 +277,27 @@ fn socketpair() -> io::Result<(OwnedFd, OwnedFd)> {
     Ok(unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) })
 }
 
-/// The writer thread: read the inner supervisor's `Hello`, then write each queued frame.
-fn pump(b: &Blocking, sock: OwnedFd, rx: Receiver<Frame>, sub: &Sub, stop: &Stop) {
-    if let Some((hello, pid)) = read_hello(&sock, stop) {
-        let hidden = pid.is_some_and(|p| !same_pid_ns(b, p));
-        *saman::lock(&sub.peer) = Peer {
-            calls: Some(hello),
-            hidden,
-        };
-    } else {
+/// The pump thread: read the inner supervisor's `Hello`, then write each queued frame as that peer asked for it.
+fn pump(b: &Blocking, sock: OwnedFd, rx: Receiver<Frame>, sub: &Sub) {
+    let Some((hello, pid)) = read_hello(&sock, &sub.stop) else {
         return;
-    }
+    };
+    let peer = Peer {
+        calls: Some(hello),
+        hidden: pid.is_some_and(|p| !same_pid_ns(b, p)),
+    };
     while let Ok(f) = saman::recv(b, &rx) {
         let end = matches!(f, Frame::End { .. });
-        if write_all(&sock, &line(&f)).is_err() || end {
+        let Some(f) = peer.apply(f) else { continue };
+        if write_all(&sock, &line(&f), &sub.stop).is_err() || end {
             return;
         }
     }
 }
 
-fn write_all(fd: &OwnedFd, mut bytes: &[u8]) -> io::Result<()> {
+/// Write `bytes` on the non-blocking socket. A socket that is full waits for room or for the stop, which ends the write
+/// at once: the pump never waits for an inner supervisor that does not read.
+fn write_all(fd: &OwnedFd, mut bytes: &[u8], stop: &Stop) -> io::Result<()> {
     while !bytes.is_empty() {
         // SAFETY: a buffer of `bytes.len()` readable bytes and a socket we own.
         let n = unsafe {
@@ -311,23 +310,29 @@ fn write_all(fd: &OwnedFd, mut bytes: &[u8]) -> io::Result<()> {
         };
         if n < 0 {
             let e = io::Error::last_os_error();
-            if e.raw_os_error() == Some(libc::EINTR) {
-                continue;
+            match e.raw_os_error() {
+                Some(libc::EINTR) => continue,
+                Some(libc::EAGAIN) => {
+                    if wait(fd.as_raw_fd(), libc::POLLOUT, stop) {
+                        continue;
+                    }
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
+                }
+                _ => return Err(e),
             }
-            return Err(e);
         }
         bytes = &bytes[n as usize..];
     }
     Ok(())
 }
 
-/// Wait for readable data on `fd` or the stop: `false` when stop was asked or the poll failed.
-fn wait_readable(fd: RawFd, stop: &Stop) -> bool {
+/// Wait for `events` on `fd` or the stop: `false` when stop was asked or the poll failed.
+fn wait(fd: RawFd, events: libc::c_short, stop: &Stop) -> bool {
     loop {
         let mut p = [
             libc::pollfd {
                 fd,
-                events: libc::POLLIN,
+                events,
                 revents: 0,
             },
             libc::pollfd {
@@ -351,6 +356,11 @@ fn wait_readable(fd: RawFd, stop: &Stop) -> bool {
             return true;
         }
     }
+}
+
+/// Wait for readable data on `fd` or the stop: `false` when stop was asked or the poll failed.
+fn wait_readable(fd: RawFd, stop: &Stop) -> bool {
+    wait(fd, libc::POLLIN, stop)
 }
 
 /// The inner supervisor's `Hello`, and its pid from `SCM_CREDENTIALS`.
@@ -377,7 +387,11 @@ fn read_hello(sock: &OwnedFd, stop: &Stop) -> Option<(CallSet, Option<i32>)> {
             msg.msg_controllen = space as _;
             let n = libc::recvmsg(sock.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC);
             if n < 0 {
-                return None;
+                // the socket is non-blocking: nothing to read yet is back to the wait
+                match io::Error::last_os_error().raw_os_error() {
+                    Some(libc::EAGAIN | libc::EINTR) => continue,
+                    _ => return None,
+                }
             }
             let c = libc::CMSG_FIRSTHDR(&msg);
             if !c.is_null()
@@ -598,5 +612,115 @@ fn deliver(sh: &Shared, sink: &Sink, e: Event) {
     }
     if sink.send(e).is_err() {
         sh.reading.store(false, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use super::*;
+
+    fn call(kind: CallKind, seq: u64, path: &str) -> Event {
+        Event::Call(Call {
+            seq,
+            task: TaskId {
+                tid: 7,
+                tgid: 7,
+                start: 1,
+            },
+            kind,
+            nr: 0,
+            path: Some(PathBuf::from(path)),
+            base: None,
+            flags: 0,
+            resolved: Vec::new(),
+            addr: None,
+        })
+    }
+
+    /// N8: what the inner asked for (`Hello`) is applied when a frame is written, so a call that was queued before the
+    /// `Hello` is still filtered by it.
+    #[test]
+    fn a_call_queued_before_the_hello_is_filtered_by_the_hello() {
+        let pumps = Pumps::default();
+        let inner = pumps.start(0).expect("a pump");
+        pumps.publish(0, &call(CallKind::Open, 0, "/a"));
+        pumps.publish(0, &call(CallKind::Change, 1, "/b"));
+        pumps.end(0, true);
+        let (tx, _rx) = sync_channel(16);
+        let inbound = Inbound::start(inner, CallSet::Opens, tx).expect("the inner side");
+        let ended = inbound.join();
+        assert_eq!(ended.counts.get(&CallKind::Open), Some(&1), "{ended:?}");
+        assert_eq!(ended.counts.get(&CallKind::Change), None, "{ended:?}");
+        assert!(ended.error.is_none(), "{ended:?}");
+        assert_eq!(pumps.finish(), vec![0]);
+    }
+
+    /// N1: a subscription that is cancelled (its install was not answered, or its inner end was dropped) ends its own
+    /// pump only. Another subscription of the same listener still gets its whole stream, and the end of the listener
+    /// joins both pumps.
+    #[test]
+    fn a_cancelled_pump_leaves_the_other_pumps_alone() {
+        let pumps = Pumps::default();
+        let gone = pumps.start(0).expect("a pump");
+        let kept = pumps.start(1).expect("a pump");
+        drop(gone);
+        pumps.cancel(0);
+        pumps.publish(0, &call(CallKind::Open, 0, "/nobody"));
+        pumps.publish(1, &call(CallKind::Open, 1, "/a"));
+        pumps.end(1, true);
+        let (tx, _rx) = sync_channel(16);
+        let ended = Inbound::start(kept, CallSet::Reads, tx)
+            .expect("the inner side")
+            .join();
+        assert_eq!(ended.counts.get(&CallKind::Open), Some(&1), "{ended:?}");
+        assert!(ended.error.is_none(), "{ended:?}");
+        assert_eq!(pumps.finish(), vec![0, 1]);
+    }
+
+    /// N10: an inner supervisor that never reads does not hold the end of the listener: the pump waits for room on its
+    /// socket and for its stop, and the stop ends the write.
+    #[test]
+    fn an_inner_that_never_reads_does_not_hold_the_end() {
+        saman::entry(|b| {
+            let pumps = Arc::new(Pumps::default());
+            let inner = pumps.start(0).expect("a pump");
+            send_hello(
+                &inner,
+                &Frame::Hello {
+                    calls: CallSet::Reads,
+                },
+            )
+            .expect("the hello");
+            // far more than a socket takes
+            let big = "a".repeat(60_000);
+            for i in 0..64 {
+                pumps.publish(0, &call(CallKind::Open, i, &big));
+            }
+            pumps.end(0, true);
+            let (tx, rx) = sync_channel(1);
+            let p = pumps.clone();
+            let mut t = ThreadEnd::start(
+                "njosn-test-finish",
+                || {},
+                move |_| {
+                    p.finish();
+                    if tx.send(()).is_err() {
+                        tracing::debug!("the test stopped waiting");
+                    }
+                },
+            )
+            .expect("a thread");
+            let r = saman::recv_timeout(b, &rx, Duration::from_secs(10));
+            assert!(
+                r.is_ok(),
+                "the end of the listener waits for an inner that does not read"
+            );
+            t.wait_blocking();
+            drop(inner);
+        })
+        .expect("a token");
     }
 }

@@ -27,7 +27,8 @@ use forseti::recorded::{Loss, LossReason};
 use saman::Blocking;
 
 use crate::event::{Call, CallKind, EndError, Ended, Event, Histogram, Resolved, SockAddr, TaskId};
-use crate::forward::{self, Inbound, Subs};
+use crate::forward::{Inbound, Pumps};
+use crate::nest::{AddFd, Input, Output, SubId};
 use crate::program::{Arch, CallSet, MARKER_VERSION, SockFilter, marker_version, native};
 use crate::read::{self, ReadError};
 use crate::table::{Op, OpenForm, PathArg, Row, SockForm};
@@ -142,7 +143,8 @@ struct Shared {
     /// [`Listener::stop`] was called: the listener ends before every task is gone.
     stopped: AtomicBool,
     tasks: Tasks,
-    subs: Subs,
+    /// The streams of the nested subscriptions: their pumps. The state of each subscription is in `tasks`' tree.
+    pumps: Pumps,
     reading: AtomicBool,
     ignore: Option<u32>,
     seq: AtomicU64,
@@ -218,7 +220,7 @@ impl Listener {
             live: AtomicUsize::new(usize::from(o.threads.max(1))),
             stopped: AtomicBool::new(false),
             tasks: Tasks::default(),
-            subs: Subs::default(),
+            pumps: Pumps::default(),
             reading: AtomicBool::new(true),
             ignore: o.ignore_tgid,
             seq: AtomicU64::new(0),
@@ -391,12 +393,12 @@ impl Shared {
 
     /// Give an event to the sink and to the subscriptions of its process. A sink that nobody reads any more turns the
     /// reading off: only the round trip is left.
-    fn emit(&self, tgid: Option<u32>, e: Event) {
+    fn emit(&self, task: Option<TaskId>, e: Event) {
         if let Event::Loss { .. } = &e {
             self.counts.losses.fetch_add(1, Ordering::Relaxed);
         }
-        if let Some(g) = tgid {
-            self.subs.publish(g, &e);
+        if let Some(sub) = task.and_then(|t| self.tasks.route(t)) {
+            self.pumps.publish(sub, &e);
         }
         let sink = saman::lock(&self.sink);
         if let Some(s) = sink.as_ref()
@@ -411,7 +413,25 @@ impl Shared {
             reason,
             path: path.map(|p| p.to_string_lossy().into_owned()),
         };
-        self.emit(task.map(|t| t.tgid), Event::Loss { task, loss });
+        self.emit(task, Event::Loss { task, loss });
+    }
+
+    /// Carry out what the tree decided: end a stream, let a pump go.
+    fn carry(&self, outs: Vec<Output>) {
+        for o in outs {
+            match o {
+                Output::EndStream { sub, complete } => self.pumps.end(sub, complete),
+                Output::Drop(sub) => self.pumps.cancel(sub),
+                Output::Counted(_) | Output::Serve(_) | Output::Busy | Output::Refuse { .. } => {}
+            }
+        }
+    }
+
+    /// Tell the tree that `task`s are gone, and carry out what it says (its events were emitted before).
+    fn gone(&self, ids: Vec<TaskId>) {
+        for task in ids {
+            self.carry(self.tasks.nest(Input::Gone { task }));
+        }
     }
 
     fn serve(&self, b: &Blocking) {
@@ -426,12 +446,23 @@ impl Shared {
     /// The last answering thread ends: the tasks still in the table are gone, each subscription's stream ends, and the
     /// sink closes, which ends the receiver's loop.
     fn finish(&self) {
-        for e in self.tasks.drain() {
-            self.emit(None, e);
+        let (events, ids) = self.tasks.drain();
+        for e in events {
+            let task = match &e {
+                Event::Gone { task } => Some(*task),
+                _ => None,
+            };
+            self.emit(task, e);
         }
-        // a subscription's writer thread may still wait for a `Hello`
-        self.stop.ask();
-        self.subs.end_all(!self.stopped.load(Ordering::Relaxed));
+        // a stop ends every stream incomplete; the kernel's hangup ends what is left as complete as the tree knows
+        if self.stopped.load(Ordering::Relaxed) {
+            self.carry(self.tasks.nest(Input::Stop));
+        }
+        self.gone(ids);
+        self.carry(self.tasks.nest(Input::Hup));
+        for sub in self.pumps.finish() {
+            self.tasks.nest(Input::PumpEnded { sub });
+        }
         saman::lock(&self.sink).take();
     }
 
@@ -544,6 +575,7 @@ impl Shared {
         if n.data.arch != self.arch.audit() || (self.arch == Arch::X86_64 && nr & 0x4000_0000 != 0)
         {
             let task = self.known(b, tid);
+            let _call = task.map(|t| self.begin(t, n.id, false));
             self.lose(task, LossReason::ForeignAbi, None);
             self.cont(n.id);
             return;
@@ -574,6 +606,13 @@ impl Shared {
             self.cont(n.id);
             return;
         }
+        self.carry(sight.outs);
+        // the call is counted in its stream until its events are out; a call that makes a task is noted before the answer
+        let _call = self.begin(
+            task,
+            n.id,
+            matches!(row.name, "fork" | "vfork" | "clone" | "clone3"),
+        );
         let mut pre = sight.events;
         let mut foreign = sight.foreign;
         if sight.watch_view
@@ -587,10 +626,12 @@ impl Shared {
         }
         self.tasks.scan_children(b, task, false);
         for e in pre {
-            if let Event::Born { task, parent } = &e {
-                self.subs.born(*task, *parent);
-            }
-            self.emit(Some(task.tgid), e);
+            // a `Gone` of a reused tid's old task belongs to the old task's stream
+            let of = match &e {
+                Event::Gone { task } => *task,
+                _ => task,
+            };
+            self.emit(Some(of), e);
         }
         if row.kind == CallKind::Nesting {
             self.nest(b, n, task);
@@ -622,7 +663,7 @@ impl Shared {
         }
         for l in losses {
             self.emit(
-                Some(task.tgid),
+                Some(task),
                 Event::Loss {
                     task: Some(task),
                     loss: l,
@@ -639,8 +680,13 @@ impl Shared {
             return None;
         }
         let s = self.tasks.see(b, tid)?;
+        self.carry(s.outs);
         for e in s.events {
-            self.emit(Some(s.task.tgid), e);
+            let of = match &e {
+                Event::Gone { task } => *task,
+                _ => s.task,
+            };
+            self.emit(Some(of), e);
         }
         Some(s.task)
     }
@@ -691,7 +737,7 @@ impl Shared {
                 resolved: it.resolved.clone(),
                 addr: got.addr.clone(),
             };
-            self.emit(Some(task.tgid), Event::Call(call));
+            self.emit(Some(task), Event::Call(call));
         }
         if got.items.is_empty() {
             let seq = got.seq0;
@@ -706,9 +752,9 @@ impl Shared {
                 resolved: Vec::new(),
                 addr: got.addr.clone(),
             };
-            self.emit(Some(task.tgid), Event::Call(call));
+            self.emit(Some(task), Event::Call(call));
             if let Some(owner) = got.owner {
-                self.emit(Some(task.tgid), Event::Owner { call: seq, owner });
+                self.emit(Some(task), Event::Owner { call: seq, owner });
             }
         }
         match row.name {
@@ -718,12 +764,15 @@ impl Shared {
                 if group {
                     self.tasks.scan_children(b, task, true);
                 }
-                for e in self.tasks.exited(task, group) {
-                    self.emit(Some(task.tgid), e);
+                let (events, ids) = self.tasks.exited(task, group);
+                for e in events {
+                    let of = match &e {
+                        Event::Gone { task } => *task,
+                        _ => task,
+                    };
+                    self.emit(Some(of), e);
                 }
-                if group {
-                    self.subs.left(task.tgid);
-                }
+                self.gone(ids);
             }
             _ => {}
         }
@@ -1011,27 +1060,80 @@ impl Shared {
             self.cont(n.id);
             return;
         }
-        if self.subs.member(task.tgid) {
-            self.cont(n.id);
-            return;
-        }
-        let Ok((sub, inner)) = forward::subscribe(task.tgid, self.stop.clone()) else {
-            self.lose(Some(task), LossReason::ListenerRefused, None);
+        // The tree decides, and commits the membership BEFORE the answer: the answer wakes the task, and its next call (a
+        // second install, from it or from a sibling thread) must find the membership, whatever the order of the threads.
+        let decided = self.tasks.nest(Input::Install { task, notif: n.id });
+        let Some(sub) = decided.into_iter().find_map(|o| match o {
+            Output::Serve(sub) => Some(sub),
+            _ => None,
+        }) else {
+            // the task is in a subscription already: the kernel refuses (`EBUSY`), as with any listener above the task
             self.cont(n.id);
             return;
         };
-        // The task is a member BEFORE its install is answered: the answer wakes it, and its next call (a second install)
-        // must find the membership, whatever the order of the two threads.
-        self.subs.add(sub.clone());
-        if !self.addfd_send(n.id, &inner) {
-            // the task went, or the kernel refused: nothing was installed; the sub's thread ends with the listener
-            self.subs.remove(&sub);
+        let result = match self.pumps.start(sub) {
+            Ok(inner) => match self.addfd_send(n.id, &inner) {
+                Ok(()) => AddFd::Ok,
+                Err(libc::ENOENT | libc::ESRCH) => AddFd::Gone,
+                Err(e) => AddFd::Failed(e),
+            },
+            Err(e) => AddFd::Failed(e.raw_os_error().unwrap_or(libc::EMFILE)),
+        };
+        if result == AddFd::Gone {
+            self.counts.aborted.fetch_add(1, Ordering::Relaxed);
+        }
+        let outs = self.tasks.nest(Input::AddfdDone {
+            task,
+            notif: n.id,
+            sub,
+            result,
+        });
+        for o in &outs {
+            if let Output::Refuse { errno } = o {
+                // the task is not left blocked: it gets the error
+                self.lose(Some(task), LossReason::ListenerRefused, None);
+                self.answer_error(n.id, *errno);
+            }
+        }
+        self.carry(outs);
+    }
+
+    /// Answer a call with an error.
+    fn answer_error(&self, id: u64, errno: i32) {
+        let resp = libc::seccomp_notif_resp {
+            id,
+            val: 0,
+            error: -errno,
+            flags: 0,
+        };
+        // SAFETY: an ioctl on our listener fd with a struct seccomp_notif_resp.
+        let r = unsafe {
+            libc::ioctl(
+                self.fd.as_raw_fd(),
+                libc::SECCOMP_IOCTL_NOTIF_SEND as _,
+                &resp as *const libc::seccomp_notif_resp,
+            )
+        };
+        if r != 0 {
+            // the task went meanwhile
             self.counts.aborted.fetch_add(1, Ordering::Relaxed);
         }
     }
 
-    /// Give the task `fd` as the call's return value, and answer, in one step.
-    fn addfd_send(&self, id: u64, fd: &OwnedFd) -> bool {
+    /// The call is in flight in its stream until the guard drops, after its events were emitted. `forks`: the call makes
+    /// a task, so the tree notes what covers the caller now, before the answer.
+    fn begin(&self, task: TaskId, notif: u64, forks: bool) -> InFlight<'_> {
+        let outs = self.tasks.nest(Input::Notified { task, notif, forks });
+        let sub = outs.iter().find_map(|o| match o {
+            Output::Counted(s) => Some(*s),
+            _ => None,
+        });
+        self.carry(outs);
+        InFlight { shared: self, sub }
+    }
+
+    /// Give the task `fd` as the call's return value, and answer, in one step. The error is the kernel's errno.
+    fn addfd_send(&self, id: u64, fd: &OwnedFd) -> Result<(), i32> {
         let req = libc::seccomp_notif_addfd {
             id,
             flags: libc::SECCOMP_ADDFD_FLAG_SEND as u32,
@@ -1040,12 +1142,29 @@ impl Shared {
             newfd_flags: libc::O_CLOEXEC as u32,
         };
         // SAFETY: an ioctl on our listener fd with a struct seccomp_notif_addfd.
-        unsafe {
+        let r = unsafe {
             libc::ioctl(
                 self.fd.as_raw_fd(),
                 libc::SECCOMP_IOCTL_NOTIF_ADDFD as _,
                 &req as *const libc::seccomp_notif_addfd,
-            ) >= 0
+            )
+        };
+        if r >= 0 { Ok(()) } else { Err(errno()) }
+    }
+}
+
+/// A call that is counted in its stream (see [`Shared::begin`]): when it drops, the tree is told that the call's events
+/// are out, and a stream that waited for it may end.
+struct InFlight<'a> {
+    shared: &'a Shared,
+    sub: Option<SubId>,
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        if let Some(sub) = self.sub {
+            self.shared
+                .carry(self.shared.tasks.nest(Input::Emitted { sub }));
         }
     }
 }

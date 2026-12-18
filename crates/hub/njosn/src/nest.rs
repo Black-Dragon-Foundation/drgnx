@@ -126,6 +126,10 @@ impl Tree {
     /// The subscription whose stream gets `task`'s events: none for a task that is in none.
     pub(crate) fn route(&self, task: TaskId) -> Option<SubId> {
         let r = self.tasks.get(&task.tid)?;
+        // an event of another task of this tid (a reused tid's old task) is not this record's
+        if r.task != task && !r.learned {
+            return None;
+        }
         let s = r.sub?;
         matches!(
             self.subs.get(&s)?.state,
@@ -149,10 +153,6 @@ impl Tree {
 
     /// The one writer: decide and commit `input`, and say what to do.
     pub(crate) fn apply(&mut self, input: Input) -> Vec<Output> {
-        // STUB: the red run
-        if matches!(input, Input::Hup | Input::Stop | Input::Emitted { .. }) || true {
-            return Vec::new();
-        }
         let mut out = Vec::new();
         match input {
             Input::Notified { task, notif, forks } => self.notified(task, notif, forks, &mut out),
