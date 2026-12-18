@@ -486,6 +486,16 @@ impl Platform for LinuxPlatform {
         let (overlay, report) = match &plan {
             super::artifacts::Plan::Run(r) if !meta.spec.writes_tree => {
                 let o = crate::linux::overlay::make(b, dir, "tree")?;
+                // an old report is never read as this attempt's: one in an output that the stage writes directly goes now
+                if let Some(rel) = meta.spec.derived.report.as_deref() {
+                    crate::linux::overlay::clear_stale_report(
+                        b,
+                        rel,
+                        &subdir,
+                        &meta.spec.derived.outputs,
+                        &r.outputs,
+                    )?;
+                }
                 let report = meta.spec.derived.report.as_deref().map(|rel| {
                     crate::linux::overlay::report_file(
                         rel,

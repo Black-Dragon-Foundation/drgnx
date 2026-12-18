@@ -238,8 +238,11 @@ not write its private copy mounts the slot as the read-only lower layer of podma
 work folders `tree.upper` and `tree.work` in its attempt folder (the units listing gets its own `units.*`). Podman takes
 no `z` with `O`; the layer's mount carries the container's label. What the stage writes (a lock file, a report, a
 second build folder, pnpm's per-package `node_modules`) lands in the upper folder; the slot, the next stage and the cache
-keys never see it. The preset's report (`Derived::report`) is read from the upper folder, or from the output folder it
-is under, before job-exec removes the layer; a report the preset names and the stage did not write makes a pass red, the
+keys never see it. The preset's report (`Derived::report`) is read where this attempt wrote it, before job-exec removes
+the layer: the upper folder; or, under an output that has a layer over it (a lent folder, whose own files are only the
+lower layer and may hold an earlier job's report), that layer's upper folder; or, under an output the stage writes
+directly, the output's folder, from which `overlay::clear_stale_report` removed an earlier job's report at the attempt's
+start. An old report is never read. A report the preset names and the stage did not write makes a pass red, the
 log saying which. The layer counts in the attempt folder's growth, so the disk watch stops a job past its `disk_gib`
 (`disk-cap`, `disk::over_cap`) whatever the free space. Removal opens folders left at mode 0 and removes the kernel's
 `work/work` (a sub-uid's, mode 0, in a rootless overlay) with `podman unshare rm -r`. Checked on podman 6.2.0,

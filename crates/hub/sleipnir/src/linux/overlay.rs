@@ -127,8 +127,28 @@ pub fn output_inside(subdir: &Path, d: &OutputDecl) -> String {
     at.display().to_string()
 }
 
-/// Where the report REL of a stage run in SUBDIR (relative to the tree's top) is on the host: under the output it
-/// names by its path (DECLS, mounted at MOUNTS by [`output_inside`]), else in the stage's layer UPPER.
+/// The mount that the report REL of a stage run in SUBDIR is under (the output it names by its path, DECLS mounted at
+/// MOUNTS by [`output_inside`]), and the report's path under that output; none: the report is in the stage's own layer.
+fn mount_of<'m>(
+    rel: &str,
+    subdir: &Path,
+    decls: &[OutputDecl],
+    mounts: &'m [OutputMount],
+) -> Option<(&'m OutputMount, PathBuf)> {
+    decls.iter().find_map(|d| {
+        let rest = Path::new(rel)
+            .strip_prefix(d.path.trim_start_matches("./"))
+            .ok()?;
+        let inside = output_inside(subdir, d);
+        let m = mounts.iter().find(|m| m.inside == inside)?;
+        Some((m, rest.to_path_buf()))
+    })
+}
+
+/// Where the report REL of a stage run in SUBDIR (relative to the tree's top) is on the host: where THIS attempt writes
+/// it. Under an output with a layer over it (a lent folder: the folder is only the lower layer, which an earlier job's
+/// report may be in) that is the layer's upper folder; under an output the stage writes directly it is the folder (see
+/// [`clear_stale_report`]); else it is in the stage's layer UPPER.
 pub fn report_file(
     rel: &str,
     subdir: &Path,
@@ -136,16 +156,43 @@ pub fn report_file(
     mounts: &[OutputMount],
     upper: &Path,
 ) -> ReportFile {
-    let path = Path::new(rel);
-    let under_output = decls.iter().find_map(|d| {
-        let rest = path.strip_prefix(d.path.trim_start_matches("./")).ok()?;
-        let inside = output_inside(subdir, d);
-        let m = mounts.iter().find(|m| m.inside == inside)?;
-        Some(m.host.join(rest))
-    });
+    let host = match mount_of(rel, subdir, decls, mounts) {
+        Some((m, rest)) => match &m.layer {
+            Some(l) => l.upper.join(rest),
+            None => m.host.join(rest),
+        },
+        None => upper.join(subdir).join(rel),
+    };
     ReportFile {
         rel: rel.into(),
-        host: under_output.unwrap_or_else(|| upper.join(subdir).join(path)),
+        host,
+    }
+}
+
+/// The report of an earlier job that the attempt could read as its own is removed before the attempt starts (a report is
+/// only ever read where THIS attempt wrote it): a report under an output whose folder the stage writes directly (no
+/// layer over it) is in the pool's folder, which an earlier job wrote into. A report in a layer's upper folder, or under
+/// an output with a layer, is read from the upper folder ([`report_file`]), which holds nothing of an earlier job.
+pub fn clear_stale_report(
+    b: &saman::Blocking,
+    rel: &str,
+    subdir: &Path,
+    decls: &[OutputDecl],
+    mounts: &[OutputMount],
+) -> villa::Result<()> {
+    let Some((m, rest)) = mount_of(rel, subdir, decls, mounts) else {
+        return Ok(());
+    };
+    if m.layer.is_some() {
+        return Ok(());
+    }
+    let old = m.host.join(rest);
+    match eitri::fs::remove_file(b, &old) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(villa::Error::io(format!(
+            "an old report {} can't be removed: {e}",
+            old.display()
+        ))),
+        _ => Ok(()),
     }
 }
 
@@ -301,6 +348,92 @@ mod tests {
             Path::new("/u"),
         );
         assert_eq!(r.host, PathBuf::from("/u/targets/x.xml"));
+    }
+
+    /// A pool folder PARENT/lower that holds an old report at `nextest/ci/junit.xml`, mounted at `/work/target` with a
+    /// layer over it (what a warm lent output is: the job's writes land in the layer's upper folder, the folder is the
+    /// lower layer), and the stage's declaration of that output.
+    fn lent_target(parent: &Path) -> (Vec<OutputDecl>, Vec<OutputMount>, PathBuf) {
+        let lay =
+            crate::sync::outputs::Layer::at_for_test(&parent.join("l1").display().to_string());
+        let upper = lay.upper.clone();
+        let mounts = vec![OutputMount {
+            host: parent.join("lower"),
+            inside: "/work/target".into(),
+            layer: Some(lay),
+        }];
+        let decls = vec![decl(
+            "target",
+            "target",
+            Point::Env("CARGO_TARGET_DIR".into()),
+        )];
+        (decls, mounts, upper)
+    }
+
+    fn write_at(b: &saman::Blocking, p: &Path, text: &str) {
+        eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
+        eitri::replace_file(b, p, text.as_bytes()).unwrap();
+    }
+
+    /// [D] (false green, 2026-12-18: a stage read the junit report of an earlier job from the warm output's lower folder,
+    /// and ended with its rows: stale passes in the result cache, or the earlier job's failures) with a layer over the
+    /// output, the report is read from the layer's upper folder, where this attempt wrote it; the old report in the lower
+    /// folder is never read, and a stage that wrote none has none
+    #[test]
+    fn a_report_under_a_lent_output_is_the_attempts_own() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (decls, mounts, upper) = lent_target(d.path());
+            let rel = "target/nextest/ci/junit.xml";
+            write_at(
+                b,
+                &d.path().join("lower/nextest/ci/junit.xml"),
+                "old report",
+            );
+            let log = d.path().join("log");
+            let r = report_file(rel, Path::new(""), &decls, &mounts, Path::new("/u"));
+            // the stage wrote nothing: not written, never the old file
+            let (text, missing) = report_text(b, Some(&r), &log);
+            assert_eq!(text, None, "the old report was read");
+            assert!(missing.is_some(), "no line says the report is missing");
+            // the stage wrote a new one: that one is read
+            write_at(b, &upper.join("nextest/ci/junit.xml"), "new report");
+            let (text, missing) = report_text(b, Some(&r), &log);
+            assert_eq!(text, Some(b"new report".to_vec()), "{missing:?}");
+        })
+        .unwrap();
+    }
+
+    /// [D] an output that the stage writes directly (no layer over it: the pool's folder is its own) may hold the report of
+    /// an earlier job: it is removed before the attempt starts, so a stage that writes none has none
+    #[test]
+    fn a_report_under_a_direct_output_is_removed_before_the_attempt() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let decls = vec![decl(
+                "target",
+                "target",
+                Point::Env("CARGO_TARGET_DIR".into()),
+            )];
+            let mounts = vec![OutputMount {
+                host: d.path().join("pool"),
+                inside: "/work/target".into(),
+                layer: None,
+            }];
+            let rel = "target/nextest/ci/junit.xml";
+            let old = d.path().join("pool/nextest/ci/junit.xml");
+            write_at(b, &old, "old report");
+            clear_stale_report(b, rel, Path::new(""), &decls, &mounts).unwrap();
+            let r = report_file(rel, Path::new(""), &decls, &mounts, Path::new("/u"));
+            assert_eq!(r.host, old);
+            let (text, missing) = report_text(b, Some(&r), &d.path().join("log"));
+            assert_eq!(text, None, "the old report was read");
+            assert!(missing.is_some());
+            // a report that is not there is no failure; one in the layer's upper folder (no output) is left alone
+            clear_stale_report(b, rel, Path::new(""), &decls, &mounts).unwrap();
+            clear_stale_report(b, "junit.xml", Path::new(""), &decls, &mounts).unwrap();
+        })
+        .unwrap();
     }
 
     /// [D] the parser reads the report the stage wrote; one it did not write is named, and the log is read instead
