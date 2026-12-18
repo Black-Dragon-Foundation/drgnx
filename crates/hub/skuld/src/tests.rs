@@ -679,3 +679,87 @@ fn wait_until_names_what_it_waited_for() {
     });
     assert!(msg.contains("the socket"), "{msg}");
 }
+
+/// The shape helper: a field with a default or an `Option` is not in the list, at any depth, and the list names the ones
+/// that are.
+mod shape {
+    use crate::shape::{assert_required, required_paths};
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct Item {
+        k: String,
+        #[serde(default)]
+        note: String,
+    }
+
+    #[derive(Deserialize)]
+    struct Inner {
+        name: String,
+        #[serde(default)]
+        n: u32,
+        maybe: Option<u8>,
+    }
+
+    #[derive(Deserialize)]
+    enum Phase {
+        Run { pid: u32 },
+        Idle,
+    }
+
+    #[derive(Deserialize)]
+    struct Row {
+        id: String,
+        #[serde(default)]
+        later: Vec<String>,
+        inner: Inner,
+        list: Vec<Item>,
+        phase: Phase,
+    }
+
+    /// The row as the type reads it, every field looked at (so the fields are used, and a read is a read).
+    #[test]
+    fn a_whole_row_reads() {
+        let row: Row = serde_json::from_value(serde_json::json!({
+            "id": "r", "later": ["x"], "inner": {"name": "n", "n": 3, "maybe": 1},
+            "list": [{"k": "k", "note": "z"}], "phase": {"Run": {"pid": 7}},
+        }))
+        .unwrap();
+        assert_eq!((row.id.as_str(), row.later.len()), ("r", 1));
+        assert_eq!(
+            (row.inner.name.as_str(), row.inner.n, row.inner.maybe),
+            ("n", 3, Some(1))
+        );
+        assert_eq!(
+            (row.list[0].k.as_str(), row.list[0].note.as_str()),
+            ("k", "z")
+        );
+        assert!(matches!(row.phase, Phase::Run { pid: 7 }));
+        assert!(!matches!(row.phase, Phase::Idle));
+    }
+
+    const REQUIRED: [&str; 7] = [
+        "id",
+        "inner",
+        "inner.name",
+        "list",
+        "list[].k",
+        "phase",
+        "phase.Run.pid",
+    ];
+
+    #[test]
+    fn a_field_with_a_default_or_an_option_is_not_required_at_any_depth() {
+        assert_eq!(required_paths::<Row>(), REQUIRED);
+    }
+
+    #[test]
+    fn a_new_required_field_fails_the_pinned_list_and_names_it() {
+        let msg = super::panic_text(|| {
+            assert_required::<Row>("row", &["id", "inner", "list", "phase"]);
+        });
+        assert!(msg.contains("inner.name"), "{msg}");
+        assert!(msg.contains("list[].k"), "{msg}");
+        assert_required::<Row>("row", &REQUIRED);
+    }
+}

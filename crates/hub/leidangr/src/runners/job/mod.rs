@@ -47,6 +47,8 @@ mod props;
 #[cfg(test)]
 mod restart_tests;
 #[cfg(test)]
+mod shape_tests;
+#[cfg(test)]
 pub(crate) mod testkit;
 #[cfg(test)]
 mod tests;

@@ -24,7 +24,7 @@ use super::super::check::{wire_verdict, worst};
 
 /// What a check row keeps of it: the check, and the ends of the stages a reused pass answered.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct Held {
+pub(super) struct Held {
     rec: CheckRec,
     reused: BTreeMap<String, JobEnd>,
 }
