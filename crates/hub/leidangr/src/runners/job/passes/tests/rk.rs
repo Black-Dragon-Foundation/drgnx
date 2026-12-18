@@ -310,6 +310,152 @@ fn reuse_of_a_traced_stage_takes_its_manifests() {
     .unwrap();
 }
 
+/// The report of a unit that can never be recorded and has the whole-tree pass.
+fn tree_pass(unit: &str) -> (String, UnitReport) {
+    (
+        unit.into(),
+        UnitReport {
+            losses: vec![Loss {
+                reason: LossReason::ForeignView,
+                path: None,
+            }],
+            tree_pass: true,
+            ..UnitReport::default()
+        },
+    )
+}
+
+// [D] pure (a file): a traced unit that can never be recorded is green when it ran and passed at exactly this tree: the
+// pass is keyed by the whole tree id, with no manifest and no runner facts
+#[test]
+fn green_passes_when_a_unit_is_never_recordable_but_ran_and_passed_at_this_tree() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(b, dir.path());
+        let id = traced(Role::Gate);
+        let f = files("a1", "b1");
+        let rec = RecordedEvidence {
+            keep: 4,
+            tree: "t1".into(),
+            tree_passes: vec![("a".into(), 3)],
+            reports: vec![tree_pass("a")],
+            ..RecordedEvidence::default()
+        };
+        end_with(&mut s, "xj0", &id, 200, rec);
+        assert_eq!(count(&s, "job_unit_manifest"), 0);
+        // `a` is green with no facts of any runner; `b` never ran
+        assert_eq!(
+            s.green_at(&id, "t1", &f, 300, None, &[]),
+            Some(vec!["b".to_string()])
+        );
+        // a reuse of the whole stage needs every unit: `b` has no record
+        assert_eq!(s.reuse_at(&id, "t1", &f, &[]), None);
+    })
+    .unwrap();
+}
+
+// [D] pure (a file): `jobs green` names the rule that made a unit green: a unit with a manifest is green by it, a unit
+// that can never be recorded by the whole-tree pass
+#[test]
+fn the_rule_that_made_a_unit_green_is_named() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(b, dir.path());
+        let id = traced(Role::Gate);
+        let f = files("a1", "b1");
+        let fixed = id.fixed_part(&kernel("k1")).unwrap();
+        let rec = RecordedEvidence {
+            keep: 4,
+            tree: "t1".into(),
+            manifests: vec![UnitManifest {
+                entries: vec![Entry::File {
+                    path: "crates/b/lib.rs".into(),
+                    mode: 0o100644,
+                    blob: "b1".into(),
+                }],
+                ..manifest("b", &fixed, "b1", vec![])
+            }],
+            tree_passes: vec![("a".into(), 3)],
+            reports: vec![tree_pass("a"), report("b")],
+            ..RecordedEvidence::default()
+        };
+        end_with(&mut s, "xj0", &id, 200, rec);
+        let facts = [kernel("k1")];
+        assert_eq!(s.green_at(&id, "t1", &f, 300, None, &facts), Some(vec![]));
+        assert_eq!(s.green_by_tree(&id, "t1", &f, &facts), ["a"]);
+        // a tree that has no pass of `a`: nothing is green by the tree rule
+        assert!(s.green_by_tree(&id, "t2", &f, &facts).is_empty());
+    })
+    .unwrap();
+}
+
+// [D] pure: the hub log names a traced stage whose passed units have no reads at all, with the stage and the reason (the
+// log is read on this thread: `warn_silent` is the one place that writes the line)
+#[test]
+fn a_silent_traced_stage_is_named_in_the_hub_log() {
+    let log = annall::daily::capture();
+    let rec = RecordedEvidence {
+        stage: Some(StageStats {
+            stage: "nextest".into(),
+            outcome: "complete".into(),
+            passed: 2,
+            unread: 2,
+            ..StageStats::default()
+        }),
+        ..RecordedEvidence::default()
+    };
+    warn_silent("xj0", &rec);
+    let text = String::from_utf8(saman::lock(&log).clone()).unwrap();
+    assert!(text.contains("nextest"), "{text}");
+    assert!(text.contains("no reads"), "{text}");
+    // a stage with nothing passed says nothing
+    saman::lock(&log).clear();
+    let quiet = RecordedEvidence {
+        stage: Some(StageStats {
+            stage: "nextest".into(),
+            outcome: "complete".into(),
+            ..StageStats::default()
+        }),
+        ..RecordedEvidence::default()
+    };
+    warn_silent("xj1", &quiet);
+    assert!(saman::lock(&log).is_empty());
+}
+
+// [D] pure (a file): a unit with a loss that a later run can lift (not a foreign view) gets no tree pass in the store: an
+// evidence that names none writes none
+#[test]
+fn a_unit_with_no_tree_pass_in_its_evidence_is_not_green_by_the_tree() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(b, dir.path());
+        let id = traced(Role::Gate);
+        let f = files("a1", "b1");
+        let rec = RecordedEvidence {
+            keep: 4,
+            tree: "t1".into(),
+            reports: vec![(
+                "a".into(),
+                UnitReport {
+                    losses: vec![Loss {
+                        reason: LossReason::Network,
+                        path: None,
+                    }],
+                    ..UnitReport::default()
+                },
+            )],
+            ..RecordedEvidence::default()
+        };
+        end_with(&mut s, "xj0", &id, 200, rec);
+        assert_eq!(
+            s.green_at(&id, "t1", &f, 300, None, &[]),
+            Some(vec!["a".to_string(), "b".to_string()])
+        );
+        assert!(s.green_by_tree(&id, "t1", &f, &[]).is_empty());
+    })
+    .unwrap();
+}
+
 // [D] pure (a file): only the newest manifests of one `(stage, unit, fixed)` stay; another fixed part keeps its own rows
 #[test]
 fn only_the_newest_manifests_per_key_stay() {

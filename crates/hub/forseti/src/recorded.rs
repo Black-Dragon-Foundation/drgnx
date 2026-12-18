@@ -46,6 +46,14 @@ pub enum LossReason {
     FactsChanged,
 }
 
+impl LossReason {
+    /// Whether no run can ever make this loss go away: the unit's tasks live in a mount view that the recorder cannot
+    /// resolve (a sandbox unit). Its pass is then kept by the whole tree id, never by a manifest (the user's decision).
+    pub fn never_recordable(self) -> bool {
+        matches!(self, LossReason::ForeignView)
+    }
+}
+
 /// One loss: the reason and, when known, the path.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Loss {
@@ -163,6 +171,10 @@ pub struct UnitReport {
     pub aborted: u64,
     /// Whether a manifest was stored.
     pub recorded: bool,
+    /// The unit can never be recorded (every loss of it is [`LossReason::never_recordable`]) and it passed: its pass
+    /// is the whole-tree pass, green at exactly this tree.
+    #[serde(default)]
+    pub tree_pass: bool,
 }
 
 /// A machine fact that enters the fixed part of a unit's key.

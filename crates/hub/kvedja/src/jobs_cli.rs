@@ -1168,7 +1168,15 @@ pub fn render_reads(c: &runstav::methods::runners::Reads) -> String {
     }
     for u in &c.units {
         if u.recorded {
-            out.push_str(&format!("{}: recorded, {} entries\n", u.unit, u.entries));
+            out.push_str(&format!(
+                "{}: recorded, {} entries, green by its manifest\n",
+                u.unit, u.entries
+            ));
+        } else if u.green_by.as_deref() == Some("tree-pass") {
+            out.push_str(&format!(
+                "{}: not recorded, green by the whole-tree pass (it can never be recorded)\n",
+                u.unit
+            ));
         } else {
             out.push_str(&format!("{}: not recorded, it runs again\n", u.unit));
         }
@@ -1583,6 +1591,7 @@ fn green_wait(
         Ok(Green {
             missing: g.missing.into_iter().map(|m| (m.stage, m.unit)).collect(),
             no_facts: g.no_facts,
+            by_tree: g.by_tree.into_iter().map(|m| (m.stage, m.unit)).collect(),
         })
     };
     let first = ask(hub)?;
@@ -2072,6 +2081,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
                 let green = Green {
                     missing: g.missing.into_iter().map(|m| (m.stage, m.unit)).collect(),
                     no_facts: g.no_facts,
+                    by_tree: g.by_tree.into_iter().map(|m| (m.stage, m.unit)).collect(),
                 };
                 annall::out_text(&green::lines(&green));
                 green::exit_code(&Ok(green))

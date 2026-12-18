@@ -271,3 +271,83 @@ fn no_line_when_every_unit_is_recorded() {
         None
     );
 }
+
+fn foreign() -> Loss {
+    Loss {
+        reason: LossReason::ForeignView,
+        path: None,
+    }
+}
+
+// [D] pure: a passed unit whose every loss is a foreign view can never be recorded: it takes the whole-tree pass, with no
+// manifest; a unit with one more loss of another kind does not
+#[test]
+fn a_unit_that_can_never_be_recorded_takes_a_tree_pass() {
+    let mut rec = recording("7.3.6", &[]);
+    rec.units.get_mut("a").unwrap().losses = vec![foreign()];
+    rec.units.get_mut("b").unwrap().losses = vec![
+        foreign(),
+        Loss {
+            reason: LossReason::Network,
+            path: None,
+        },
+    ];
+    let ev = of(&rec, &id(), &files(), &passed(), None, 4);
+    assert_eq!(ev.tree_passes, [("a".to_string(), 3)]);
+    assert!(ev.manifests.is_empty());
+    let a = &ev.reports.iter().find(|(u, _)| u == "a").unwrap().1;
+    assert!(a.tree_pass && !a.recorded);
+    let b = &ev.reports.iter().find(|(u, _)| u == "b").unwrap().1;
+    assert!(!b.tree_pass && !b.recorded);
+}
+
+// [D] pure: a loss of the whole stage that a run could lift keeps even a foreign-view unit from the tree pass
+#[test]
+fn a_stage_loss_that_can_be_lifted_gives_no_tree_pass() {
+    let mut rec = recording("7.3.6", &[]);
+    rec.outcome = Outcome::Incomplete(vec![Loss {
+        reason: LossReason::Escape,
+        path: Some("/etc/x".into()),
+    }]);
+    rec.units.get_mut("a").unwrap().losses = vec![foreign()];
+    let ev = of(&rec, &id(), &files(), &passed(), None, 4);
+    assert!(ev.tree_passes.is_empty());
+}
+
+// [D] pure: the recording of the stage says how many units passed and how many of them it has no reads for
+#[test]
+fn the_stage_row_counts_the_passed_units_and_the_unread_ones() {
+    let mut rec = recording("7.3.6", &[]);
+    rec.units.remove("b");
+    let ev = of(&rec, &id(), &files(), &passed(), None, 4);
+    let stats = ev.stage.unwrap();
+    assert_eq!((stats.passed, stats.unread), (2, 1));
+}
+
+// [D] pure: a stage with passed units that the recorder has no reads for at all prints a warning that names the stage and
+// the reason (the same line goes to the hub's log)
+#[test]
+fn a_stage_whose_units_have_no_reads_prints_a_warning() {
+    let mut rec = recording("7.3.6", &[]);
+    rec.units.clear();
+    let ev = of(&rec, &id(), &files(), &passed(), None, 4);
+    assert!(ev.reports.is_empty());
+    let line = no_record_line("nextest", "J", ev.stage.as_ref().unwrap(), &ev.reports)
+        .expect("a stage with passed units and no reads says so");
+    assert!(line.contains("nextest"), "{line}");
+    assert!(line.contains("2 units passed"), "{line}");
+    assert!(line.contains("no reads"), "{line}");
+    assert!(line.contains("ratatoskr jobs reads J"), "{line}");
+}
+
+// [D] pure: a stage in which no unit passed has nothing to warn of
+#[test]
+fn a_stage_with_no_passed_unit_prints_no_warning() {
+    let mut rec = recording("7.3.6", &[]);
+    rec.units.clear();
+    let ev = of(&rec, &id(), &files(), &[], None, 4);
+    assert_eq!(
+        no_record_line("nextest", "J", ev.stage.as_ref().unwrap(), &ev.reports),
+        None
+    );
+}

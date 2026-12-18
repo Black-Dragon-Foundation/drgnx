@@ -273,6 +273,106 @@ fn a_runner_without_key_facts_runs_every_unit_and_the_end_records() {
     .unwrap();
 }
 
+// [D] pure: the end of a traced job does no tree-sized work on the queue's owner thread (the control plane answers in 100
+// ms): its evidence holds the recording whole and nothing made from it, and the job store's thread makes the manifests in
+// the transaction of the end
+#[test]
+fn the_end_of_a_traced_job_computes_no_evidence_on_the_owner_thread() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (mut heard, _answer) = add_heard(&q, "r1");
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            let s = traced_job("x1", "t1", unit_files());
+            let (r, _plan) = listed_plan_on(
+                b,
+                &q,
+                &mut heard,
+                "r1",
+                s,
+                Listing {
+                    text: "u1 u1\nu2 u2\n",
+                    err: None,
+                },
+                1,
+            )
+            .await;
+            let rows: Vec<serde_json::Value> = ["u1::t", "u2::t"]
+                .iter()
+                .map(|n| json!({"name": n, "verdict": "pass"}))
+                .collect();
+            let result = json!({
+                "verdict": "Pass", "wall_s": 1.0, "rows": rows, "recorded": recording("7.3"),
+            });
+            let ev = q.core(move |st| Queue::evidence_of(st, "x1", &result, Some("r1")));
+            let pending = ev
+                .pending
+                .as_ref()
+                .expect("the recording waits for the store");
+            assert_eq!(pending.passed.len(), 2);
+            assert_eq!(
+                ev.recorded,
+                crate::runners::job::recorded::RecordedEvidence::default(),
+                "nothing was made on the owner thread"
+            );
+            // the end still records, on the store's thread
+            finished_recorded(&q, &r, recording("7.3"));
+            assert!(manifest_of(&q, "u1", "7.3", unit_files()));
+            assert!(manifest_of(&q, "u2", "7.3", unit_files()));
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: a traced unit that passed with only foreign-view losses is green by the whole-tree pass: the queue's answer to
+// `jobs green` (`green_by_tree`) names it, and its reads row says so; the unit with a clean recording is not named
+#[test]
+fn a_foreign_view_unit_is_green_by_the_tree_pass_and_the_queue_says_so() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (mut heard, _answer) = add_heard(&q, "r1");
+            hello(&q, "r1", true, 100);
+            frame(&q, "r1", probe(Some(facts(&[("kernel", "7.3")]))), 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            let s = traced_job("x1", "t1", unit_files());
+            let (r, _plan) = listed_plan_on(
+                b,
+                &q,
+                &mut heard,
+                "r1",
+                s,
+                Listing {
+                    text: "u1 u1\nu2 u2\n",
+                    err: None,
+                },
+                1,
+            )
+            .await;
+            let mut rec: forseti::recorded::Recorded =
+                serde_json::from_value(recording("7.3")).unwrap();
+            rec.units.get_mut("u1").unwrap().losses = vec![forseti::recorded::Loss {
+                reason: forseti::recorded::LossReason::ForeignView,
+                path: None,
+            }];
+            finished_recorded(&q, &r, serde_json::to_value(rec).unwrap());
+            let by_tree = q
+                .green_by_tree(&traced_id(), "t1", &unit_files())
+                .await
+                .unwrap();
+            assert_eq!(by_tree, ["u1"]);
+            let rows = q.reads_rows("x1").await.unwrap().unwrap();
+            let u1: forseti::recorded::UnitReport =
+                serde_json::from_str(&rows.iter().find(|(u, _)| u == "u1").unwrap().1).unwrap();
+            assert!(u1.tree_pass && !u1.recorded);
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: a traced unit with a manifest that holds in the tree is left out of the command; the unit whose file changed
 // runs. The manifest is the pass: no declared pass is read
 #[test]

@@ -142,7 +142,6 @@ pub(crate) async fn green(
     c: &Caller,
     p: runstav::methods::runners::GreenParams,
 ) -> Result<runstav::methods::runners::GreenAnswer, Error> {
-    use runstav::methods::runners::{GreenAnswer, GreenMissing};
     let no_answer = |why: String| error(ErrorCode::Internal, format!("no answer: {why}"));
     let Some(worktree) = p.worktree.clone() else {
         return Err(no_answer(
@@ -158,6 +157,7 @@ pub(crate) async fn green(
     } = ask_tree(f, worktree.as_str(), p.role, None).await?;
     let mut answers = vec![];
     let mut no_facts = vec![];
+    let mut by_tree_units: Vec<(String, String)> = vec![];
     for (stage, max_age) in &gate {
         let pl = planned
             .iter()
@@ -176,6 +176,14 @@ pub(crate) async fn green(
             .await
             .map_err(villa_err)?;
         answers.push((stage.clone(), missing));
+        // the units that are green by the whole-tree pass, not by a manifest: the answer names that rule for them
+        if pl.job.stage_id.recorded.is_some() {
+            let by_tree = q
+                .green_by_tree(&pl.job.stage_id, &pl.job.tree_key, files.files())
+                .await
+                .map_err(villa_err)?;
+            by_tree_units.extend(by_tree.into_iter().map(|u| (stage.clone(), u)));
+        }
         // a traced stage is judged by manifests under the key facts of the user's runners: with none known, say so
         if pl.job.stage_id.recorded.is_some()
             && q.key_facts(&pl.job.stage_id.arch)
@@ -188,6 +196,7 @@ pub(crate) async fn green(
     }
     let mut g = crate::runners::green::missing_of(answers);
     g.no_facts = no_facts;
+    g.by_tree = by_tree_units;
     let mut ran = vec![];
     if p.run && !g.missing.is_empty() {
         let names = crate::runners::green::run_stages(&g);
@@ -211,15 +220,26 @@ pub(crate) async fn green(
         .await?;
         ran = started.stages.iter().map(|s| s.stage.clone()).collect();
     }
-    Ok(GreenAnswer {
-        missing: g
-            .missing
-            .into_iter()
+    Ok(green_answer(g, ran))
+}
+
+/// The answer of `jobs/green` from what the tree lacks (G) and the stages that `run` submitted (RAN).
+fn green_answer(
+    g: crate::runners::green::Green,
+    ran: Vec<String>,
+) -> runstav::methods::runners::GreenAnswer {
+    use runstav::methods::runners::{GreenAnswer, GreenMissing};
+    let named = |v: Vec<(String, String)>| -> Vec<GreenMissing> {
+        v.into_iter()
             .map(|(stage, unit)| GreenMissing { stage, unit })
-            .collect(),
+            .collect()
+    };
+    GreenAnswer {
+        missing: named(g.missing),
         ran,
         no_facts: g.no_facts,
-    })
+        by_tree: named(g.by_tree),
+    }
 }
 
 /// A tree frozen and its stages planned, as `jobs/green` and `jobs/output` ask the pass index about them.
@@ -1060,6 +1080,27 @@ mod green_tests {
         assert_eq!(t.overlay.as_deref(), Some("overlay"));
         assert_eq!(t.base.as_deref(), Some("base"));
         assert_eq!(t.tree.as_deref(), Some("tree"));
+    }
+
+    /// [D] pure: the answer of `jobs/green` carries the units that are green by the whole-tree pass beside the missing
+    /// ones, and the stages `run` submitted. A real `jobs/green` needs a frozen git tree and a project file with a traced
+    /// gate stage, which no conformance scenario can hold, so the answer's assembly is the part this test proves.
+    #[test]
+    fn the_green_answer_carries_the_units_green_by_the_tree_pass() {
+        let g = crate::runners::green::Green {
+            missing: vec![("nextest".into(), "a".into())],
+            no_facts: vec!["deny".into()],
+            by_tree: vec![("nextest".into(), "sandbox".into())],
+        };
+        let a = green_answer(g, vec!["nextest".into()]);
+        assert_eq!(a.by_tree.len(), 1);
+        assert_eq!(
+            (a.by_tree[0].stage.as_str(), a.by_tree[0].unit.as_str()),
+            ("nextest", "sandbox")
+        );
+        assert_eq!(a.missing.len(), 1);
+        assert_eq!(a.ran, ["nextest"]);
+        assert_eq!(a.no_facts, ["deny"]);
     }
 
     /// [D] (Task 31) a check with no stage word runs the default pipeline; a project file without one asks for a stage;
