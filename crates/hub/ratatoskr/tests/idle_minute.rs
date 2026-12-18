@@ -188,6 +188,12 @@ fn own_bundle(b: &saman::Blocking, root: &Root) -> String {
     eitri::fs::create_dir_all(b, &arch).unwrap();
     // a copy, not a link: the hub never follows a link in the bundle's path
     eitri::fs::copy(b, &sleipnir, arch.join("sleipnir")).unwrap();
+    // the install refuses a bundle that lacks a listed file (audit A8), and the health canary needs the two helpers
+    // beside `sleipnir` (A9); the minute runs no keyed, traced or proxied job, so their bytes are never run
+    let px = format!("drgnx-px-{}-linux-musl", std::env::consts::ARCH);
+    for helper in ["drgnx-key", "drgnx-njosn", px.as_str()] {
+        eitri::replace_file(b, &arch.join(helper), b"not run in the idle minute").unwrap();
+    }
     dir.display().to_string()
 }
 
