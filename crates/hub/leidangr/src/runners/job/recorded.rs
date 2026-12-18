@@ -47,6 +47,35 @@ pub struct StageStats {
     pub unread: u32,
 }
 
+/// Why the hub made no evidence of a traced stage's job end (the runner's side of "not traced" is
+/// `forseti::recorded::NoTraceReason`, which arrives inside the recording). The reason is stored in the stage row, so
+/// `jobs reads` and the warning of `jobs check` name it; before this, each of these exits ended the evidence with
+/// nothing, and the job showed only "no recording" (x1a288c6ba1b2, 2026-12-18).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotRecorded {
+    /// The job did not end with a pass or a red (a timeout, a kill, an infra stop): it has no recording to read.
+    DidNotEnd,
+    /// A row of the result names a machine that is not one of the user's runners.
+    ForeignMachine,
+    /// The hub holds no plan or no unit files for the job.
+    NoPlan,
+    /// The result has no `recorded` part.
+    NoRecording,
+    /// The result's `recorded` part does not read as a recording.
+    BadRecording,
+}
+
+impl NotRecorded {
+    /// The stage row of a job whose end left no recording for this reason.
+    pub fn stats(self, stage: &str) -> StageStats {
+        StageStats {
+            stage: stage.to_string(),
+            outcome: format!("not recorded ({self:?})"),
+            ..StageStats::default()
+        }
+    }
+}
+
 /// The unit of the stage's own row in `job_unit_reads`: no unit has an empty name.
 pub const STAGE_ROW: &str = "";
 
@@ -292,6 +321,17 @@ pub fn no_record_line(
     {
         return Some(format!(
             "warning: {stage}: not recorded, untraced ({}): every unit runs again",
+            kebab(reason)
+        ));
+    }
+    // the hub could not make evidence of the end: no unit has a report, and the reason is the stage row's outcome
+    if let Some(reason) = stats
+        .outcome
+        .strip_prefix("not recorded (")
+        .and_then(|r| r.strip_suffix(')'))
+    {
+        return Some(format!(
+            "warning: {stage}: not recorded ({}): every unit runs again: ratatoskr jobs reads {job}",
             kebab(reason)
         ));
     }

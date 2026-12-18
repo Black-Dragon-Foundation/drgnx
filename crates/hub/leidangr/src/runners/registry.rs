@@ -381,6 +381,26 @@ fn profile_word(p: Profile) -> &'static str {
     }
 }
 
+/// The command that runs `serve` for RECORD on its runner, before the flags of [`serve_flags`].
+fn serve_command(r: &Record, hub_id: &str) -> Vec<String> {
+    vec![
+        format!("{}/bin/{}/sleipnir", r.root, r.bundle),
+        "serve".into(),
+        "--root".into(),
+        r.root.clone(),
+        "--prefix".into(),
+        r.prefix.clone(),
+        "--hub-id".into(),
+        hub_id.to_string(),
+        "--profile".into(),
+        profile_word(r.profile).into(),
+        // the runner's name in its result rows is the record's, the one name the hub knows it by (without this, `serve`
+        // names itself by its host name, and the hub takes its own runner's rows for a stranger's)
+        "--name".into(),
+        r.name.clone(),
+    ]
+}
+
 /// `serve`'s flags for what the user allowed of RECORD's account, the reserve for the user as the machine's `jobs.sizing`
 /// keys S say now, and the timing island.
 fn serve_flags(r: &Record, s: &forseti::SizingSettings) -> Vec<String> {
@@ -555,18 +575,7 @@ impl Registry {
             .map_err(owner)?;
         let mut c = self.record_cfg(r);
         c.linger = r.linger;
-        c.remote.control = vec![
-            format!("{}/bin/{}/sleipnir", r.root, r.bundle),
-            "serve".into(),
-            "--root".into(),
-            r.root.clone(),
-            "--prefix".into(),
-            r.prefix.clone(),
-            "--hub-id".into(),
-            self.cfg.hub_id.clone(),
-            "--profile".into(),
-            profile_word(r.profile).into(),
-        ];
+        c.remote.control = serve_command(r, &self.cfg.hub_id);
         c.remote.control.extend(serve_flags(r, &s));
         // the sync channels are Task 20's; until then they hold the sessions open and carry nothing
         c.remote.bulk_in = vec!["cat".into()];
@@ -1971,6 +1980,22 @@ mod tests {
         for want in ["cgroup v2", "enable delegation", "git", "install git"] {
             assert!(t.contains(want), "{want}: {t}");
         }
+    }
+
+    // [D] pure: a runner has one name end to end: the record's, which the hub keys its runners and its "mine" check by.
+    // `serve` named itself by its host name when it was given none, so a desktop recorded as `desktop` stamped its rows
+    // `fedora`, and the hub took its own runner's rows for a stranger's (x1a288c6ba1b2, 2026-12-18)
+    #[test]
+    fn serve_is_given_the_name_of_its_record() {
+        let r: Record = serde_json::from_value(serde_json::json!({
+            "name": "desktop", "host": "h", "trust": "mine", "profile": "dedicated", "accept": "all", "root": "/r",
+            "prefix": "drgnx-", "bundle": "b", "arch": "x86_64", "os": "fedora 45", "cores": 10, "mem_mib": 1,
+            "disk_free_gb": 1, "podman": "", "linger": true, "landlock_abi": 0
+        }))
+        .unwrap();
+        let cmd = serve_command(&r, "hub1");
+        let at = cmd.iter().position(|a| a == "--name").expect("--name");
+        assert_eq!(cmd[at + 1], "desktop", "{cmd:?}");
     }
 
     // [D] pure: a record kept before the allowances existed has none; each allowance becomes its `serve` flag

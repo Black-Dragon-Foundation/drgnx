@@ -1917,9 +1917,29 @@ impl Queue {
         machine: Option<&str>,
     ) -> jb::Evidence {
         let none = jb::Evidence::default();
+        let Some(j) = st.job(job) else {
+            return none;
+        };
+        let Some(pack) = j.place.pack.as_ref() else {
+            return none;
+        };
+        // a traced stage's end that makes no evidence says why in its stage row (`jobs reads`, the warning of `jobs check`)
+        let traced = pack.stage_id.recorded.is_some();
+        let unrecorded = |why: jb::recorded::NotRecorded| {
+            if !traced {
+                return jb::Evidence::default();
+            }
+            jb::Evidence {
+                recorded: jb::recorded::RecordedEvidence {
+                    stage: Some(why.stats(&pack.stage_id.stage)),
+                    ..jb::recorded::RecordedEvidence::default()
+                },
+                ..jb::Evidence::default()
+            }
+        };
         let Some(verdict @ (forseti::Verdict::Pass | forseti::Verdict::Red)) = verdict_of(result)
         else {
-            return none;
+            return unrecorded(jb::recorded::NotRecorded::DidNotEnd);
         };
         let mine = Self::mine_names(st);
         let is_mine = |m: &str| m == LOCAL || mine.iter().any(|n| n == m);
@@ -1932,16 +1952,10 @@ impl Queue {
             .filter_map(|r| r.get("machine").and_then(Value::as_str))
             .any(|m| !is_mine(m));
         if foreign || machine.is_some_and(|m| !is_mine(m)) {
-            return none;
+            return unrecorded(jb::recorded::NotRecorded::ForeignMachine);
         }
-        let Some(j) = st.job(job) else {
-            return none;
-        };
-        let Some(pack) = j.place.pack.as_ref() else {
-            return none;
-        };
         let (Some(listed), Some(files)) = (st.store.plan_of(job), st.store.unit_files(job)) else {
-            return none;
+            return unrecorded(jb::recorded::NotRecorded::NoPlan);
         };
         let ok_exits = pack
             .units
@@ -1949,7 +1963,6 @@ impl Queue {
             .map(|u| u.ok_exits.clone())
             .unwrap_or_default();
         // a traced stage has one key for every unit (its fixed part), and its pass record is the manifest, not a declared pass
-        let traced = pack.stage_id.recorded.is_some();
         let lookup = listed.fixed.clone();
         let keys = if traced {
             let k = lookup.clone().unwrap_or_default();
@@ -1995,21 +2008,29 @@ impl Queue {
             .and_then(|j| j.stage)
             .map(|s| s.tree)
             .unwrap_or_default();
-        let pending = result
-            .get("recorded")
-            .and_then(|v| serde_json::from_value::<forseti::recorded::Recorded>(v.clone()).ok())
-            .filter(|_| traced)
-            .map(|rec| {
-                std::sync::Arc::new(jb::recorded::RecordedInput {
-                    rec: std::sync::Arc::new(rec),
-                    id: pack.stage_id.clone(),
-                    files: files.clone(),
-                    passed: passed_tests,
-                    lookup,
-                    keep: st.manifests_per_key(),
-                    tree,
-                })
-            });
+        let pending = if traced {
+            let rec = match result.get("recorded").filter(|v| !v.is_null()) {
+                None => return unrecorded(jb::recorded::NotRecorded::NoRecording),
+                Some(v) => match serde_json::from_value::<forseti::recorded::Recorded>(v.clone()) {
+                    Ok(rec) => rec,
+                    Err(e) => {
+                        tracing::warn!("runners: job {job}: its recording does not read: {e}");
+                        return unrecorded(jb::recorded::NotRecorded::BadRecording);
+                    }
+                },
+            };
+            Some(std::sync::Arc::new(jb::recorded::RecordedInput {
+                rec: std::sync::Arc::new(rec),
+                id: pack.stage_id.clone(),
+                files: files.clone(),
+                passed: passed_tests,
+                lookup,
+                keep: st.manifests_per_key(),
+                tree,
+            }))
+        } else {
+            None
+        };
         jb::Evidence {
             units,
             failure: None,
