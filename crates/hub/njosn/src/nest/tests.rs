@@ -307,17 +307,6 @@ fn a_stop_ends_streams_incomplete_and_a_hangup_complete() {
 
 // the model --------------------------------------------------------------------------------------------------------
 
-/// What the script asks of a task.
-#[derive(Clone, Copy, Debug)]
-enum Op {
-    Fork,
-    Open,
-    Install(Res),
-    Exit,
-    Interrupt,
-    Kill,
-}
-
 /// What the kernel does with the `ADDFD` of an install.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Res {
