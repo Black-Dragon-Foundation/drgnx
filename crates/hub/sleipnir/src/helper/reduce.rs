@@ -401,7 +401,8 @@ impl<'a> Reducer<'a> {
                     self.lose(task, LossReason::StaleOutput, Some(path));
                 }
             }
-            MountClass::Artifact | MountClass::Scratch | MountClass::Kernel => {}
+            MountClass::Artifact | MountClass::Scratch | MountClass::Kernel | MountClass::Probe => {
+            }
             MountClass::Tree => {
                 // what the job made is its own content, not an input
                 if self.made.made(&site) {

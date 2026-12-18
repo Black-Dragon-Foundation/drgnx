@@ -447,6 +447,44 @@ mod tests {
         assert_eq!(r, Err(LossReason::UnreadPath));
     }
 
+    /// Design 5.4: `/proc`, `/sys` and `/dev` are not inputs, so they are not walked. In a container the helper is not in
+    /// the task's pid namespace, and `readlink /proc/self` fails there: a walk of `/proc/self/exe`, `/proc/mounts` or
+    /// `/dev/fd` gave a loss. Here `proc/self` is a link that never ends, as that failure is for the walk.
+    #[test]
+    fn a_path_under_proc_sys_or_dev_is_not_walked() {
+        let (_t, root) = tree();
+        saman::entry(|b| {
+            for d in ["proc", "dev", "sys"] {
+                eitri::fs::create_dir_all(b, root.join(d)).unwrap();
+            }
+            eitri::fs::symlink(b, "self", root.join("proc/self")).unwrap();
+            eitri::fs::symlink(b, "self/mounts", root.join("proc/mounts")).unwrap();
+            eitri::fs::symlink(b, "/proc/self/fd", root.join("dev/fd")).unwrap();
+        })
+        .unwrap();
+        let fd = dir_fd(&root);
+        for p in [
+            "/proc/self/exe",
+            "/proc/self/cgroup",
+            "/proc/mounts",
+            "/dev/fd",
+            "/dev/fd/3",
+            "/sys/fs/cgroup",
+        ] {
+            let r = resolve_in(fd.as_fd(), None, Path::new(p));
+            assert_eq!(
+                r.map(|v| v.last().map(|x| x.path.display().to_string())),
+                Ok(Some(p.into())),
+                "{p}"
+            );
+        }
+        // through a descriptor link the target is unknown: still a typed loss
+        assert_eq!(
+            resolve_in(fd.as_fd(), None, Path::new("/proc/self/fd/3/x")),
+            Err(LossReason::UnreadPath)
+        );
+    }
+
     /// Review Focus 3: a loop is a typed loss, never a hang.
     #[test]
     fn a_symlink_loop_is_unread_path() {

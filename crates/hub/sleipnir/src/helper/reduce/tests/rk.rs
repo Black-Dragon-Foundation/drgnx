@@ -245,6 +245,30 @@ fn r18_a_read_of_work_git_head_gives_git_dir() {
     assert!(r.units["a"].reads.is_empty());
 }
 
+/// Design 5.4: a probe root (the preset's `probe-roots`: the places rustup, rustc and cargo look in, up to `/`) holds no
+/// input. The stat of an absent path there is no escape; a read of a file that EXISTS there is one.
+#[test]
+fn a_probe_of_an_absent_path_is_no_escape_but_a_file_that_exists_is() {
+    let mut t = tables();
+    t.mounts = MountTable::new(vec![
+        ("/work".into(), MountClass::Tree),
+        ("/rust-toolchain".into(), MountClass::Probe),
+    ]);
+    let mut ev = two_units();
+    ev.push(call(
+        10,
+        CallKind::Stat,
+        "newfstatat",
+        0,
+        vec![step("/rust-toolchain", false, false)],
+    ));
+    let r = reduce(ev.clone().into_iter(), &t);
+    assert!(r.units["a"].losses.is_empty(), "{:?}", r.units["a"].losses);
+    ev.push(read_file(10, "/rust-toolchain"));
+    let r = reduce(ev.into_iter(), &t);
+    assert_eq!(reasons(&r.units["a"].losses), vec![LossReason::Escape]);
+}
+
 /// R19: a file of the borrowed target folder that the job did not make is stale; one it made is no input.
 #[test]
 fn r19_a_stale_file_in_a_borrowed_target_tmp_gives_stale_output() {

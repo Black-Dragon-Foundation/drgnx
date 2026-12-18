@@ -118,7 +118,7 @@ fn the_jobserver_fifo_is_not_an_escape() {
     let t = trace::mount_table(&req);
     let class = |p: &str| t.class_of(std::path::Path::new(p)).map(|(c, _)| c);
     assert_eq!(class("/jobserver"), Some(MountClass::Kernel));
-    assert_eq!(class("/.cargo/config.toml"), Some(MountClass::Artifact));
+    assert_eq!(class("/.cargo/config.toml"), Some(MountClass::Probe));
     // a neighbour of the fifo is still an escape
     assert_eq!(class("/jobserver2/x"), None);
 }

@@ -134,6 +134,28 @@ fn the_cargo_preset_has_a_trace_table() {
     assert!(!t.compile_exe.is_empty());
 }
 
+// [D] pure: the places that rustup, rustc and libselinux look in at `/` (live run live6) are probe roots of the generic
+// cargo preset: the stat of an absent path there is no escape
+#[test]
+fn the_cargo_preset_probes_what_rustup_rustc_and_libselinux_look_for() {
+    let t = crate::preset::builtin("cargo").unwrap().trace.unwrap();
+    for p in [
+        "/.cargo",
+        "/+stable",
+        "/rust-toolchain",
+        "/rust-toolchain.toml",
+        "/x86_64-unknown-linux-gnu.json",
+        "/selinux",
+        "/rustc",
+    ] {
+        assert!(
+            t.probe_roots.iter().any(|r| r == p),
+            "{p}: {:?}",
+            t.probe_roots
+        );
+    }
+}
+
 // [D] pure: a trace table that lacks a key is refused at its line
 #[test]
 fn a_trace_table_needs_every_key() {
