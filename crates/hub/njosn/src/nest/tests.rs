@@ -117,12 +117,42 @@ fn two_threads_installing_at_once_each_get_one_subscription() {
         [Output::Serve(1)]
     );
     assert_ne!(tr.route(a), tr.route(b));
-    // the same thread again, before its first answer was taken: the pending one is its membership
+    // the first install of `a` is answered; the same thread installs again: it is in a subscription, so it is refused
+    tr.apply(Input::AddfdDone {
+        task: a,
+        notif: 1,
+        sub: 0,
+        result: AddFd::Ok,
+    });
     notified(&mut tr, a, 3);
     assert_eq!(
         tr.apply(Input::Install { task: a, notif: 3 }),
         [Output::Busy]
     );
+}
+
+// [D] pure (N4/N9): a child that died before any call was made before the install, and nothing ever shows it: what its
+// fork noted must not shift the children that the task makes after the install
+#[test]
+fn a_child_that_died_unseen_does_not_shift_the_children_made_after_the_install() {
+    let mut tr = Tree::default();
+    let p = t(10);
+    born(&mut tr, p, None);
+    // a fork whose child dies at once and is never seen
+    tr.apply(Input::Notified {
+        task: p,
+        notif: 1,
+        forks: true,
+    });
+    let sub = installed(&mut tr, p, 2);
+    tr.apply(Input::Notified {
+        task: p,
+        notif: 3,
+        forks: true,
+    });
+    let c = t(11);
+    born(&mut tr, c, Some(p));
+    assert_eq!(tr.route(c), Some(sub), "made after the install");
 }
 
 // [D] pure (N3): a signal removes the install and the call restarts as a new notification: the pending subscription

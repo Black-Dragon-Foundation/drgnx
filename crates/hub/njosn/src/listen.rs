@@ -1062,6 +1062,9 @@ impl Shared {
         }
         // The tree decides, and commits the membership BEFORE the answer: the answer wakes the task, and its next call (a
         // second install, from it or from a sibling thread) must find the membership, whatever the order of the threads.
+        // the children that this task made and that no call has shown yet are read first: they are made before the
+        // install, so they are in no subscription
+        self.tasks.scan_children(b, task, true);
         let decided = self.tasks.nest(Input::Install { task, notif: n.id });
         let Some(sub) = decided.into_iter().find_map(|o| match o {
             Output::Serve(sub) => Some(sub),

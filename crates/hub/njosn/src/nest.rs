@@ -228,6 +228,12 @@ impl Tree {
             },
         );
         self.set_member(task, Some(id), false);
+        // The task was in no subscription, so what its earlier forks noted is "covered by none". The children that are
+        // alive were learned before this input (the caller reads them first); the entries of children that died unseen
+        // would shift the order for the children made from now on.
+        if let Some(r) = self.tasks.get_mut(&task.tid) {
+            r.forks.clear();
+        }
         out.push(Output::Serve(id));
     }
 
@@ -345,15 +351,14 @@ impl Tree {
         if self.tasks.contains_key(&child) {
             return;
         }
-        let Some(sub) = self.inherited(Some(parent)) else {
-            return;
-        };
+        // a child that nothing covers is recorded too: its first call must not take what covers its parent later
+        let sub = self.inherited(Some(parent));
         let task = TaskId {
             tid: child,
             tgid: child,
             start: 0,
         };
-        self.set_member(task, Some(sub), true);
+        self.set_member(task, sub, true);
     }
 
     fn gone(&mut self, task: TaskId, out: &mut Vec<Output>) {
