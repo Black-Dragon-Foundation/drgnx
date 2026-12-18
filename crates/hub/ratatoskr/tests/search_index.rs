@@ -1056,6 +1056,10 @@ async fn with_trees(b: &saman::Blocking, n: usize) -> (Fixture, Project, Vec<Pat
     let p = Project::open(project_spec(b, &f, vec![], Path::new("/nonexistent")))
         .await
         .unwrap();
+    // the rows under this fixture ask for the answer of the check their query starts. The product's own 2 s bound on that
+    // wait ("checking" in the answer) is another row's (`the_base_gate_never_waits_for_a_pass_past_its_wait`): on a
+    // loaded build machine a check took longer than 2 s and the answer lagged in `Checking` (c24b, 2026-12-18)
+    p.set_gate_wait(BOUND);
     p.refresh_now().await.unwrap();
     (f, p, trees)
 }
