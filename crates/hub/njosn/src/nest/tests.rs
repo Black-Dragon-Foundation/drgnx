@@ -293,11 +293,11 @@ fn a_child_is_a_member_from_its_first_sight_by_its_parent() {
 }
 
 // [D] pure (N9, older children): a child that the installer made before it installed is in no subscription, and a
-// sibling thread is not a member of the installer's
+// task of another process that has no ancestor in it is not a member of the installer's
 #[test]
-fn a_task_made_before_the_install_and_a_sibling_are_no_members() {
+fn a_task_made_before_the_install_and_an_unrelated_task_are_no_members() {
     let mut tr = Tree::default();
-    let (p, old, sibling) = (t(10), t(11), thread(12, 10));
+    let (p, old, sibling) = (t(10), t(11), t(20));
     born(&mut tr, p, None);
     tr.apply(Input::Notified {
         task: p,
@@ -314,6 +314,70 @@ fn a_task_made_before_the_install_and_a_sibling_are_no_members() {
     assert_eq!(tr.route(old), None, "forked before the install");
     assert_eq!(tr.route(sibling), None, "no ancestor in it");
     assert_eq!(tr.route(p), Some(sub));
+}
+
+/// Two threads of one process: `q` is in a subscription (it installed), `p` is not.
+fn two_threads() -> (Tree, TaskId, TaskId, SubId) {
+    let mut tr = Tree::default();
+    let (p, q) = (t(10), thread(11, 10));
+    born(&mut tr, p, None);
+    born(&mut tr, q, Some(p));
+    let sub = installed(&mut tr, q, 1);
+    (tr, p, q, sub)
+}
+
+// [D] pure (N9, threads, the clear case): each new thread is a member of what covered the thread that cloned it, when
+// one thread cloned and the other did not. The sibling heuristic "the thread that was seen last" is not used.
+#[test]
+fn a_new_thread_has_the_membership_of_the_thread_that_cloned_it() {
+    let (mut tr, p, q, sub) = two_threads();
+    // `q` (in the subscription) clones; its child is seen after that
+    tr.apply(Input::Notified {
+        task: q,
+        forks: true,
+    });
+    let d = thread(13, 10);
+    born(&mut tr, d, Some(p));
+    assert_eq!(tr.route(d), Some(sub), "cloned by a member");
+    // `p` (in none) clones; its child is seen after that, though `q` was seen later than `p`
+    tr.apply(Input::Notified {
+        task: p,
+        forks: true,
+    });
+    let c = thread(12, 10);
+    born(&mut tr, c, Some(q));
+    assert_eq!(tr.route(c), None, "cloned by a thread that is in none");
+}
+
+// [D] pure (N9, threads, the ambiguous case): two threads of one process clone at the same time, one is a member and
+// one is not: nobody can tell which child is whose, so each child is a member (the wider record is the safe side: the
+// stream of a subscription never lacks a call of its own tasks; an extra call only widens it)
+#[test]
+fn a_new_thread_whose_creator_is_not_certain_is_a_member_of_the_candidates_subscription() {
+    let (mut tr, p, q, sub) = two_threads();
+    tr.apply(Input::Notified {
+        task: p,
+        forks: true,
+    });
+    tr.apply(Input::Notified {
+        task: q,
+        forks: true,
+    });
+    let (c, d) = (thread(12, 10), thread(13, 10));
+    born(&mut tr, c, Some(p));
+    born(&mut tr, d, Some(p));
+    assert_eq!(tr.route(c), Some(sub), "might be q's");
+    assert_eq!(tr.route(d), Some(sub), "might be q's");
+}
+
+// [D] pure (N9, threads, creator never seen): a thread of a process whose threads no call showed is a member of what
+// covers the process's threads (the safe side), not of none
+#[test]
+fn a_thread_with_no_creator_seen_joins_the_threads_that_are_members() {
+    let (mut tr, _p, _q, sub) = two_threads();
+    let e = thread(14, 10);
+    born(&mut tr, e, None);
+    assert_eq!(tr.route(e), Some(sub));
 }
 
 // [D] pure (N9, pid reuse): a new task with the tid of a gone member is no member
