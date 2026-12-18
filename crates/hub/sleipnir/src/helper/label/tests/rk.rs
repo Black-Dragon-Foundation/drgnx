@@ -16,7 +16,11 @@ fn the_label_is_set_while_the_socket_is_made_and_reset_after() {
         });
         assert_eq!(seen, "system_u:system_r:container_t:s0");
         assert!(err.is_none(), "{err:?}");
-        assert_eq!(eitri::read_string(b, &attr, eitri::SMALL_FILE).unwrap(), "");
+        // a newline is what clears the attribute (the kernel takes it as no label)
+        assert_eq!(
+            eitri::read_string(b, &attr, eitri::SMALL_FILE).unwrap(),
+            "\n"
+        );
     })
     .unwrap();
 }
