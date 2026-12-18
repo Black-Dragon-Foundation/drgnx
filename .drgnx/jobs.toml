@@ -255,7 +255,7 @@ git = "ro"
 preset = "cargo"
 deps = true
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
-run = ["bash", "-c", 'rc=0; for p in $(grep -E "^[A-Za-z0-9_-]+ *= *\{[^}]*lean *= *true" standards.toml | sed "s/ *=.*//"); do echo "== $p"; cargo clippy --locked -p "$p" --all-targets --no-default-features -j {jobs} -- -D warnings || rc=1; done; exit $rc']
+run = ["bash", "-c", 'rc=0; for p in $(grep -E "^[A-Za-z0-9_-]+ *= *\{([^}]*[ ,])?lean *= *true" standards.toml | sed "s/ *=.*//"); do echo "== $p"; cargo clippy --locked -p "$p" --all-targets --no-default-features -j {jobs} -- -D warnings || rc=1; done; exit $rc']
 parser = "exit"
 caches = ["sccache"]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
