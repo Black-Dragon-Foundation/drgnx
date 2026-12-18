@@ -287,7 +287,9 @@ A pack of format 2 (`jobs = 2`) may set two keys on a stage.
 A preset's `[trace]` table says how a recording maps to the preset's units: three commands that print the tables
 `EXE<TAB>UNIT`, `HASH<TAB>PACKAGE_DIR<TAB>DEPFILE<TAB>BUILD_OUTPUT` and `UNIT<TAB>COMPILE_HASH` (the stage's script writes
 them, because the container ends with its command; the script also writes `compile-exes.tsv`, `EXE<TAB>HASH` of the
-programs that run a build script, and `outputs.tsv`, the artifacts that the build step names), and these patterns:
+programs that run a build script, `outputs.tsv`, the artifacts that the build step names, and `output-units.tsv`,
+`PATH<TAB>HASH` of each program that the build step made: a unit that runs a program of a compile unit outside its own
+closure is incomplete), and these patterns:
 `compile-from-argv`, `compile-exe`, `build-script-from-exe`, `rerun-if-changed` and `build-step`, and a list
 `probe-roots` (optional: folders at the top of the file system where the tool looks for its config in every parent folder
 of the tree; a stat of an absent file there is no escape). The hash of a unit is
@@ -296,7 +298,10 @@ is a compile: an `sccache` client has the compile's argv and runs no compile on 
 of the recorder, or of a `[trace]` pattern, changes the fixed part of every key: old records are no longer found.
 
 Risks that a recorded key accepts, by design: the wall time (the recorder adds a cost to each call it watches), the
-hardware facts that a stage does not name, and the environment. A compile unit sees only the container's environment and
+hardware facts that a stage does not name, kernel settings and live kernel patches (a `sysctl` such as
+`kernel.yama.ptrace_scope` or `user.max_user_namespaces` changes no fact: the facts are read when a runner says `hello`
+and when a job ends, and a fully cached stage runs no job, so it never sees such a change; a test that depends on one
+must name `kernel` in `facts` and the change must come with a reboot), and the environment. A compile unit sees only the container's environment and
 the values that cargo sets from files it reads. The container's environment comes from the stage's `env` (it is in the
 stage's entry hash), the image (in the toolchain key) and the runner's own constant variables. So the fixed part and the
 files that a unit read decide it. The named risk: a change of a runner's own constant variable (for example

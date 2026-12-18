@@ -40,9 +40,12 @@ pub fn unit_edges(text: &str) -> BTreeMap<String, Vec<String>> {
     m
 }
 
-/// `PATH\tHASH` lines of `output-units.tsv`: the compile unit that made each program of the build step (STUB).
-pub fn output_units(_text: &str) -> BTreeMap<PathBuf, String> {
-    BTreeMap::new()
+/// `PATH\tHASH` lines of `output-units.tsv`: the compile unit that made each program of the build step.
+pub fn output_units(text: &str) -> BTreeMap<PathBuf, String> {
+    text.lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(p, h)| (PathBuf::from(p), h.to_string()))
+        .collect()
 }
 
 /// One line of `compile-units.tsv`: `HASH\tPACKAGE_DIR\tDEPFILE|-\tBUILD_OUTPUT|-`.
@@ -215,6 +218,9 @@ pub fn load(b: &saman::Blocking, spec: &RecordSpec, tree: &Path) -> (Tables, Vec
     }
     if let Some(text) = optional("outputs.tsv") {
         t.outputs_named = output_paths(&text).into_iter().collect();
+    }
+    if let Some(text) = optional("output-units.tsv") {
+        t.output_hashes = output_units(&text);
     }
     let rerun = Regex::new(&spec.trace.tables.rerun_if_changed).ok();
     if let Some(text) = read("compile-units.tsv", &mut losses) {

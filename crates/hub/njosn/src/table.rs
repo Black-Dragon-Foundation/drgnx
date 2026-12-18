@@ -195,6 +195,16 @@ pub(crate) static ROWS: &[Row] = &[
     r("faccessat2", Stat, 439, 439, Always, Op::One(at(0, 1))),
     r("readlink", Stat, 89, NONE, Always, Op::One(p(0))),
     r("readlinkat", Stat, 267, 78, Always, Op::One(at(0, 1))),
+    // `chdir` into a folder that may be absent is an existence read; the newer path calls (kernel 6.13 and later) have the
+    // same numbers on every architecture
+    r("chdir", Stat, 80, 49, Always, Op::One(p(0))),
+    r("getxattrat", Stat, 464, 464, Always, Op::One(at(0, 1))),
+    r("listxattrat", Stat, 465, 465, Always, Op::One(at(0, 1))),
+    r("file_getattr", Stat, 468, 468, Always, Op::One(at(0, 1))),
+    r("setxattrat", Change, 463, 463, Always, Op::One(at(0, 1))),
+    r("removexattrat", Change, 466, 466, Always, Op::One(at(0, 1))),
+    r("file_setattr", Change, 469, 469, Always, Op::One(at(0, 1))),
+    r("open_tree_attr", View, 467, 467, Always, Op::One(at(0, 1))),
     r("getxattr", Stat, 191, 8, Always, Op::One(p(0))),
     r("lgetxattr", Stat, 192, 9, Always, Op::One(p(0))),
     r("listxattr", Stat, 194, 11, Always, Op::One(p(0))),

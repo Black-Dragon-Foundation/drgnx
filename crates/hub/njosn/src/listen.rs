@@ -611,6 +611,11 @@ impl Shared {
             self.counts.aborted.fetch_add(1, Ordering::Relaxed);
             return;
         }
+        // The numbers of this call's events are taken BEFORE the call goes on: another task that sees what this call did
+        // takes its numbers later, so the call that came first has the lower number, whatever thread sends first (audit R9).
+        got.seq0 = self
+            .seq
+            .fetch_add(got.items.len().max(1) as u64, Ordering::Relaxed);
         if !self.cont(n.id) {
             self.counts.aborted.fetch_add(1, Ordering::Relaxed);
             return;
@@ -672,7 +677,7 @@ impl Shared {
                 _ => 0,
             };
             let call = Call {
-                seq: self.seq.fetch_add(1, Ordering::Relaxed),
+                seq: got.seq0 + i as u64,
                 task,
                 kind: row.kind,
                 nr,
@@ -689,7 +694,7 @@ impl Shared {
             self.emit(Some(task.tgid), Event::Call(call));
         }
         if got.items.is_empty() {
-            let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+            let seq = got.seq0;
             let call = Call {
                 seq,
                 task,
@@ -745,6 +750,8 @@ struct Got {
     argv: Option<Vec<OsString>>,
     /// A connect to the loopback: the task that listens there (none: nobody found), looked up while the call waited.
     owner: Option<Option<TaskId>>,
+    /// The first of the numbers taken for this call's events (one per item, one for a call with none).
+    seq0: u64,
 }
 
 /// The loopback address that a `connect` goes to.
@@ -793,7 +800,20 @@ impl Shared {
                     OpenForm::Open => a[1],
                     OpenForm::Creat => 0o1101,
                     OpenForm::Openat => a[2],
-                    OpenForm::Openat2 => read::read_u64(task.tid, a[2]).unwrap_or(0),
+                    OpenForm::Openat2 => {
+                        // `struct open_how { flags, mode, resolve }`. `RESOLVE_IN_ROOT` makes an absolute path relative
+                        // to the descriptor, which the recorder does not read: a typed loss (audit R8)
+                        const RESOLVE_IN_ROOT: u64 = 0x10;
+                        if read::read_u64(task.tid, a[2].wrapping_add(16))
+                            .is_none_or(|r| r & RESOLVE_IN_ROOT != 0)
+                        {
+                            losses.push(Loss {
+                                reason: LossReason::UnreadPath,
+                                path: None,
+                            });
+                        }
+                        read::read_u64(task.tid, a[2]).unwrap_or(0)
+                    }
                 };
                 self.item(b, task, a, pa, &mut got, losses);
             }

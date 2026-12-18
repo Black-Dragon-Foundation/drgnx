@@ -23,15 +23,18 @@ enum Node<'a> {
 /// The tree as a path index: files by path, and the directories that hold a file. Made once for a tree and asked for
 /// each manifest that is tried against it.
 pub struct TreeIndex<'a> {
-    all: &'a [TreeFile],
     files: BTreeMap<&'a str, &'a TreeFile>,
     dirs: BTreeSet<String>,
+    /// Each directory (the root is `""`) to the names and modes directly under it: what [`dir_digest`] scans the whole
+    /// listing for, made once with the index (a derived view of an immutable listing, never stale).
+    children: BTreeMap<&'a str, BTreeMap<&'a str, u32>>,
 }
 
 impl<'a> TreeIndex<'a> {
     /// The index of the listing FILES.
     pub fn of(files: &'a [TreeFile]) -> TreeIndex<'a> {
         let mut dirs = BTreeSet::new();
+        let mut children: BTreeMap<&'a str, BTreeMap<&'a str, u32>> = BTreeMap::new();
         for t in files {
             let mut p = t.path.as_str();
             while let Some((parent, _)) = p.rsplit_once('/') {
@@ -40,11 +43,30 @@ impl<'a> TreeIndex<'a> {
                 }
                 p = parent;
             }
+            // every directory on the way holds the next name: a folder by its name, the last one by its mode
+            let full = t.path.as_str();
+            let mut start = 0;
+            loop {
+                let dir = if start == 0 { "" } else { &full[..start - 1] };
+                match full[start..].split_once('/') {
+                    Some((name, _)) => {
+                        children.entry(dir).or_default().insert(name, DIR_MODE);
+                        start += name.len() + 1;
+                    }
+                    None => {
+                        children
+                            .entry(dir)
+                            .or_default()
+                            .insert(&full[start..], t.mode.unwrap_or(0));
+                        break;
+                    }
+                }
+            }
         }
         TreeIndex {
-            all: files,
             files: files.iter().map(|t| (t.path.as_str(), t)).collect(),
             dirs,
+            children,
         }
     }
 
@@ -57,16 +79,24 @@ impl<'a> TreeIndex<'a> {
                 Node::File(t) if t.mode == Some(*mode) && &t.blob == blob
             ),
             Entry::Dir { path, digest } => {
-                matches!(self.node(path), Node::Dir) && &dir_digest(path, self.all) == digest
+                matches!(self.node(path), Node::Dir) && &self.dir_digest(path) == digest
             }
             Entry::IsDir { path } => matches!(self.node(path), Node::Dir),
             Entry::Absent { path } => matches!(self.node(path), Node::Nothing),
         })
     }
 
-    /// The digest of the names and modes directly under PATH, as [`dir_digest`] gives it for the listing (STUB).
-    pub fn dir_digest(&self, _path: &str) -> String {
-        String::new()
+    /// The digest of the names and modes directly under PATH, as [`dir_digest`] gives it for the listing, from this
+    /// directory's own children: the work of one directory, not of the whole tree, for each `Dir` entry of each manifest.
+    pub fn dir_digest(&self, path: &str) -> String {
+        let key = match path {
+            "." => "",
+            p => p.trim_end_matches('/'),
+        };
+        match self.children.get(key) {
+            Some(c) => digest_of(c.iter().map(|(n, m)| (*n, *m)), c.len()),
+            None => digest_of(std::iter::empty(), 0),
+        }
     }
 
     fn node(&self, path: &str) -> Node<'_> {
@@ -101,9 +131,15 @@ pub fn dir_digest(path: &str, files: &[TreeFile]) -> String {
             }
         }
     }
+    let n = children.len();
+    digest_of(children.into_iter(), n)
+}
+
+/// The digest of N `(name, mode)` pairs in name order.
+fn digest_of<'n>(children: impl Iterator<Item = (&'n str, u32)>, n: usize) -> String {
     let mut f = Feed(Sha256::new());
     f.str("dir-v1");
-    f.0.update((children.len() as u64).to_le_bytes());
+    f.0.update((n as u64).to_le_bytes());
     for (name, mode) in children {
         f.str(name);
         f.0.update(mode.to_le_bytes());

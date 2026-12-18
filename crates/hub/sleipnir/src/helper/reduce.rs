@@ -32,7 +32,8 @@ pub struct Tables {
     /// is found by its file name when exactly one entry has that name (the run step executes copies of the build
     /// step's binaries in an extract folder; the hash in the name says which binary).
     pub exec_units: BTreeMap<PathBuf, String>,
-    /// The programs that the build step made, each to the hash of the compile unit that made it (STUB: unused).
+    /// The programs that the build step made, each to the hash of the compile unit that made it. A unit that runs one
+    /// whose compile unit is not in the unit's own closure (`edges`) reads another package's code through it.
     pub output_hashes: BTreeMap<PathBuf, String>,
     /// The programs that run a compile unit's code (a build script) to the compile unit's hash.
     pub compile_exes: BTreeMap<PathBuf, String>,
@@ -239,7 +240,20 @@ impl<'a> Reducer<'a> {
             self.compile_ran.entry(h.clone()).or_insert(None);
             o.compile = Some(h);
         }
+        let unit_now = o.unit.clone();
         self.tasks.insert(task, o);
+        // A program that the build step made from another package's code: the unit reads that code through it, and the
+        // code is not in the unit's closure, so the unit's key would not hold it (audit L3).
+        if let Some(u) = unit_now
+            && let Some(h) = self.t.output_hashes.get(exe)
+            && !self
+                .t
+                .edges
+                .get(&u)
+                .is_some_and(|closure| closure.contains(h))
+        {
+            self.lose(&task, LossReason::CrossUnit, Some(exe));
+        }
     }
 
     fn call(&mut self, c: &Call) {
@@ -488,13 +502,22 @@ impl<'a> Reducer<'a> {
             .units
             .into_iter()
             .map(|(u, acc)| {
-                let compile = t.edges.get(&u).cloned().unwrap_or_default();
+                // a unit with no row has no known compile closure: its sources are not in its key (audit R7)
+                let known = t.edges.get(&u);
+                let compile = known.cloned().unwrap_or_default();
+                let mut losses = acc.losses;
+                if known.is_none() {
+                    losses.insert(Loss {
+                        reason: LossReason::UnauditedCompile,
+                        path: Some(u.clone()),
+                    });
+                }
                 (
                     u,
                     UnitReads {
                         reads: acc.reads.into_iter().collect(),
                         compile,
-                        losses: acc.losses.into_iter().collect(),
+                        losses: losses.into_iter().collect(),
                         aborted: 0,
                     },
                 )
@@ -521,10 +544,32 @@ impl<'a> Reducer<'a> {
 /// The recording of one stage, from its events in order.
 pub fn reduce(events: impl Iterator<Item = Event>, t: &Tables) -> Recorded {
     let mut r = Reducer::new(t);
-    for e in events {
+    for e in in_number_order(events.collect()) {
         r.event(e);
     }
     r.finish()
+}
+
+/// The events with their calls in the order of the call numbers. Two answering threads send in their own order, but a
+/// call's number is taken before the call goes on, so the call that came first has the lower number. The calls go back
+/// into the places that calls had; the other events (a task born, a program run, a task gone) stay where they were (audit
+/// R9). Equal numbers keep their order.
+fn in_number_order(events: Vec<Event>) -> Vec<Event> {
+    let mut slots: Vec<Option<Event>> = events.into_iter().map(Some).collect();
+    let seq = |e: &Option<Event>| match e {
+        Some(Event::Call(c)) => Some(c.seq),
+        _ => None,
+    };
+    let places: Vec<usize> = (0..slots.len())
+        .filter(|i| seq(&slots[*i]).is_some())
+        .collect();
+    let mut order = places.clone();
+    order.sort_by_key(|i| seq(&slots[*i]));
+    let moved: Vec<Option<Event>> = order.iter().map(|i| slots[*i].take()).collect();
+    for (place, e) in places.into_iter().zip(moved) {
+        slots[place] = e;
+    }
+    slots.into_iter().flatten().collect()
 }
 
 #[cfg(test)]

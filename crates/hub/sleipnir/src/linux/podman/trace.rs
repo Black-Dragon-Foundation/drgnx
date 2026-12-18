@@ -40,9 +40,13 @@ pub fn traced_argv(nonce: u64, cmd: &[String]) -> Vec<String> {
 }
 
 /// The roots of the image: its files are fixed by the image's key, so a read of one is no input.
-const IMAGE_ROOTS: [&str; 11] = [
-    "/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/opt", "/var", "/root", "/home", "/run",
+const IMAGE_ROOTS: [&str; 10] = [
+    "/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/opt", "/var", "/root", "/home",
 ];
+
+/// The writable tmpfs of a `--read-only` container, besides `/tmp` and `/dev/shm`: podman mounts one on `/run` and on
+/// `/var/tmp`. What a unit writes there is data between units (audit F5).
+const TMPFS_ROOTS: [&str; 2] = ["/run", "/var/tmp"];
 
 /// The job's mounts with their classes, from the same fields that the podman argv reads. The longest mount decides.
 pub fn mount_table(req: &ContainerReq) -> njosn::MountTable {
@@ -63,6 +67,11 @@ pub fn mount_table(req: &ContainerReq) -> njosn::MountTable {
         IMAGE_ROOTS
             .iter()
             .map(|r| (PathBuf::from(r), MountClass::Artifact)),
+    );
+    rows.extend(
+        TMPFS_ROOTS
+            .iter()
+            .map(|r| (PathBuf::from(r), MountClass::Scratch)),
     );
     if let Some(m) = &req.runner {
         // the jobserver fifo: cargo and each rustc open it by path, and it holds no file content (audit B3)

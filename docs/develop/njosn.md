@@ -66,6 +66,15 @@ the paths, then the answer, then the events. A call that goes away before the an
   the answer time in a histogram (bounds 1 µs, 2 µs, 4 µs … 1.05 s).
 - **Pids** are in the supervisor's pid namespace. A notification with pid 0 (a task the supervisor cannot see) gives
   `Loss(PidInvisible)`.
+- **Paths the helper cannot place.** A path that goes on through `cwd`, `root` or `fd/N` of `/proc/self`,
+  `/proc/<pid>`, or through `/dev/fd/N` (or a standard descriptor), is `Loss(UnreadPath)`: the helper is not in the task's
+  pid namespace, so the link's target is not found. `openat2` with `RESOLVE_IN_ROOT` is the same loss (an absolute path
+  is then relative to the descriptor). A folder that the helper may not search (`EACCES`) is that loss, not an absent
+  path. The numbers of a call's events are taken before the call goes on, so the call that came first has the lower
+  number whatever answering thread sends first; the reducer reads the calls in that order.
+- **More rows.** `chdir` (an existence read), and the calls of newer kernels (`getxattrat`, `listxattrat`, `setxattrat`,
+  `removexattrat`, `file_getattr`, `file_setattr`, `open_tree_attr`) are in the table. A kernel `#!` or `PT_INTERP` read
+  has no notified call: the interpreter is a tracked file only through the image or the tree, as for any program.
 - **The last task.** `Listener::wait_gone(within)` is one `poll` on the listener fd: the kernel sets `POLLHUP` when no
   traced task is left. `exit` and `exit_group` stay notified (a task's end attributes its orphans). The recorder uses it
   at the end of a job, so a long-lived task (a cache server) does not lose the recording. `njosn::SOURCES` holds the

@@ -65,9 +65,37 @@ pub fn resolve_in(
     walk(b, root, &full)
 }
 
-/// Whether PATH goes on through a magic link of `/proc` or `/dev/fd` (STUB).
-pub(crate) fn through_magic_link(_path: &Path) -> bool {
-    false
+/// Whether PATH goes on through a magic link of `/proc` or `/dev/fd`: `cwd`, `root` or a descriptor of a process, or a
+/// standard descriptor, with something after it. The helper is not in the task's pid namespace, so `proc/self` is not
+/// the task there, and the link's target cannot be found. The link itself (the last component) is no such path.
+pub(crate) fn through_magic_link(path: &Path) -> bool {
+    let parts: Vec<&str> = path
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(n) => n.to_str(),
+            _ => None,
+        })
+        .collect();
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    match parts.as_slice() {
+        ["proc", who, rest @ ..] if *who == "self" || *who == "thread-self" || digits(who) => {
+            magic_in_proc(rest)
+        }
+        ["dev", "fd", n, _, ..] => digits(n),
+        ["dev", "stdin" | "stdout" | "stderr", _, ..] => true,
+        _ => false,
+    }
+}
+
+/// The part of a `/proc/PID/...` path after the process: through `cwd`, `root` or `fd/N`, with more after it.
+fn magic_in_proc(rest: &[&str]) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    match rest {
+        ["cwd" | "root", _, ..] => true,
+        ["fd", n, _, ..] => digits(n),
+        ["task", tid, more @ ..] if digits(tid) => magic_in_proc(more),
+        _ => false,
+    }
 }
 
 /// Absolute, with normal components only: no `.`, no `..`.
@@ -215,12 +243,10 @@ fn walk(_b: &Blocking, root: BorrowedFd<'_>, full: &Path) -> Result<Vec<Resolved
     Ok(out)
 }
 
-/// A missing path, or one the task may not look at: absent for the task.
+/// A missing path: absent for the task. A folder that may not be searched is not absent (audit L2): the rest of the
+/// path would be joined as text and a link after that point would not be followed; it is a loss.
 fn is_absent(e: rustix::io::Errno) -> bool {
-    matches!(
-        e,
-        rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR | rustix::io::Errno::ACCESS
-    )
+    matches!(e, rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR)
 }
 
 #[cfg(test)]
@@ -377,6 +403,14 @@ mod tests {
             resolve_in(fd.as_fd(), None, Path::new("/proc/self/cwd/x")),
             Err(LossReason::UnreadPath)
         );
+    }
+
+    /// L2 (also as a superuser, who searches every folder): refusing to look is not absence.
+    #[test]
+    fn permission_denied_is_not_absent() {
+        assert!(!is_absent(rustix::io::Errno::ACCESS));
+        assert!(is_absent(rustix::io::Errno::NOENT));
+        assert!(is_absent(rustix::io::Errno::NOTDIR));
     }
 
     /// L2: a folder that the helper may not search is a loss, not an absent path: the rest of the path would be joined as
