@@ -1109,7 +1109,7 @@ mod tests {
             }))
         );
         #[cfg(not(feature = "test-hooks"))]
-        assert!(r.unwrap_err().contains("--bwrap"));
+        assert!(r.unwrap_err().message().contains("--bwrap"));
     }
 
     /// A release build has no `sandbox run`: a spec from a file never runs there.
@@ -1126,7 +1126,7 @@ mod tests {
             "--",
             "/bin/true",
         ]);
-        assert!(r.unwrap_err().contains("test-hooks"));
+        assert!(r.unwrap_err().message().contains("test-hooks"));
     }
 
     #[cfg(feature = "test-hooks")]
