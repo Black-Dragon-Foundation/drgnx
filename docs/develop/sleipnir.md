@@ -1121,7 +1121,7 @@ The folders are `<root>/pool/<project>/<trust>/<role>/<toolchain>[~<lock hash>]/
 (`Free`), and a new folder (`New`, started as a reflink copy of the closest free folder, the same
 `Derived::outputs_share` first; see "Borrow" below). The runner's
 result carries the `lend` fact; the hub keeps it as `Job::lends` (`job::Event::Lent`) so `jobs why` names it after the
-attempt ends. A running probe's `mem-peak` file (written by job-exec) sets its reservation (`grant::probe_reserve`).
+attempt ends. A running job's `mem-peak` file (written by job-exec) sets what it holds (`grant::held_mib`).
 
 - **Borrow.** `<partition>/lock` is taken, briefly, by every borrow and trim. A folder is held while anyone holds a
   shared lock on its `hold` file: `serve` from the borrow, and the job's `job-exec` for its whole life (`hold_for_job`,

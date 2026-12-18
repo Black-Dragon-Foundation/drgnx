@@ -50,9 +50,10 @@ pub(super) fn peak_told(b: &saman::Blocking, root: &Path, m: &Meta) -> Option<u6
 }
 
 /// Our running attempts METAS as `forseti` counts them (an admitted attempt that has not launched yet counts from its
-/// admission, with its whole reserve and no use), with CURRENT their memory in use and PEAK the peak of each so far. A probe reserved its whole ceiling at its start; its reservation then follows its peak
-/// ([`forseti::grant::probe_reserve`]): the memory it does not need frees the budget at every look, and the offer that
-/// waited on it is judged again.
+/// admission, with its whole reserve and no use), with CURRENT their memory in use and PEAK the peak of each so far. A
+/// job reserved its whole grant at its admission; once it has run, what it holds is one rule for every job
+/// ([`forseti::grant::held_mib`]): its peak at the margin, or the key's learned p95 at the margin when that is more. The
+/// memory it does not need frees the budget at every look, and the offer that waited on it is judged again.
 pub(super) fn running_of(
     metas: &[Meta],
     current: impl Fn(&str) -> Option<u64>,
@@ -62,18 +63,14 @@ pub(super) fn running_of(
         .iter()
         .map(|m| {
             let started = m.started().unwrap_or_else(|| m.admitted());
-            let reserve_mib = if m.probe {
-                forseti::grant::probe_reserve(m.grant.reserve_mib, peak(m).unwrap_or(0), &m.follow)
-            } else if m.started().is_some() {
-                // a job that has run half its expected time holds what its peak needs, not what it was sized for
+            let reserve_mib = if m.probe || m.started().is_some() {
+                // a running job holds what its peak (or its key's history) needs, not what it was sized for
                 // (the grant is unchanged: a view at every look, no second store)
-                let expected_s = m.expected.map_or(0.0, |e| e.minutes * 60.0) as u64;
-                forseti::grant::follow_reserve(
+                forseti::grant::held_mib(
                     m.grant.reserve_mib,
                     peak(m).unwrap_or(0),
-                    super::now_s().saturating_sub(started),
-                    expected_s,
-                    &m.follow,
+                    m.expected.and_then(|e| e.mem_p95_mib),
+                    &m.hold,
                 )
             } else {
                 m.grant.reserve_mib

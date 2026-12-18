@@ -29,17 +29,17 @@ pub enum RerunMode {
     Smart,
 }
 
-/// What decides a running probe's reservation ([`crate::grant::probe_reserve`]): the hub's settings, carried into the
-/// attempt's record when the runner admits it, so the runner applies the hub's values and never its own.
+/// What decides what a running job holds ([`crate::grant::held_mib`]): the hub's settings, carried into the attempt's
+/// record when the runner admits it, so the runner applies the hub's values and never its own.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ProbeFollow {
+pub struct HoldRule {
     pub margin: f64,
     pub floor_mib: u64,
 }
 
-impl Default for ProbeFollow {
+impl Default for HoldRule {
     fn default() -> Self {
-        SizingSettings::default().follow()
+        SizingSettings::default().hold()
     }
 }
 
@@ -68,15 +68,16 @@ pub struct SizingSettings {
     /// Warm rows older than this are pruned, seconds; the cold window is never pruned by age.
     pub keep_for_s: u64,
     /// The most heavy jobs with no cold row (probes) that run at a time on one machine: an upper bound. A probe starts at
-    /// its ceiling and its reservation follows its peak ([`crate::grant::probe_reserve`]), so how many run is what the
+    /// its ceiling and what it holds follows its peak ([`crate::grant::held_mib`]), so how many run is what the
     /// machine's memory budget lets in.
     pub probes: u32,
-    /// A probe's reservation is `peak so far × probe_margin` (never below its peak, never above its ceiling).
-    pub probe_margin: f64,
-    /// The least a probe's reservation falls to, MiB.
-    pub probe_floor_mib: u64,
+    /// What a running job holds is `peak so far × hold_margin`, and the key's learned p95 peak `× hold_margin` when it has
+    /// one (never below its peak, never above its grant).
+    pub hold_margin: f64,
+    /// The least a running job's hold falls to, MiB.
+    pub hold_floor_mib: u64,
     /// What a heavy job with no cold row of its own starts at, MiB (never over its ceiling): the class figure, about the
-    /// largest single process of a Rust build (rustc on the biggest library, ~9 GiB) at `probe-margin`. A job that needs
+    /// largest single process of a Rust build (rustc on the biggest library, ~9 GiB) at `hold-margin`. A job that needs
     /// more is raised ahead of its tokens, or re-run by its `oom`; one that needs less gives the rest back.
     pub probe_start_mib: u64,
     /// A job whose `mem_max` is at least this share of the machine's usable memory is heavy, percent.
@@ -129,8 +130,8 @@ impl Default for SizingSettings {
             keep_warm: 20,
             keep_for_s: 30 * 86_400,
             probes: 4,
-            probe_margin: 1.25,
-            probe_floor_mib: 2048,
+            hold_margin: 1.25,
+            hold_floor_mib: 2048,
             probe_start_mib: 11_264,
             heavy_share_pct: 25,
             unit_mib: 2048,
@@ -152,11 +153,11 @@ impl Default for SizingSettings {
 }
 
 impl SizingSettings {
-    /// The part of these settings a running probe's reservation follows.
-    pub fn follow(&self) -> ProbeFollow {
-        ProbeFollow {
-            margin: self.probe_margin,
-            floor_mib: self.probe_floor_mib,
+    /// The part of these settings that decides what a running job holds.
+    pub fn hold(&self) -> HoldRule {
+        HoldRule {
+            margin: self.hold_margin,
+            floor_mib: self.hold_floor_mib,
         }
     }
 
@@ -191,12 +192,12 @@ impl SizingSettings {
         });
         let probes = repo.probes;
         take("probes", probes <= self.probes, &mut |o| o.probes = probes);
-        let (margin, floor) = (repo.probe_margin, repo.probe_floor_mib);
-        take("probe-margin", margin >= self.probe_margin, &mut |o| {
-            o.probe_margin = margin
+        let (margin, floor) = (repo.hold_margin, repo.hold_floor_mib);
+        take("hold-margin", margin >= self.hold_margin, &mut |o| {
+            o.hold_margin = margin
         });
-        take("probe-floor", floor >= self.probe_floor_mib, &mut |o| {
-            o.probe_floor_mib = floor
+        take("hold-floor", floor >= self.hold_floor_mib, &mut |o| {
+            o.hold_floor_mib = floor
         });
         let start = repo.probe_start_mib;
         take("probe-start", start >= self.probe_start_mib, &mut |o| {

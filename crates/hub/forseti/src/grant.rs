@@ -207,41 +207,23 @@ pub fn size_for(
     size(&estimate, &ctx, &settings)
 }
 
-/// What a running probe reserves, MiB: it starts at its CEILING and its reservation follows its peak so far, `peak ×
-/// probe_margin` (the settings' `probe-margin`) but never under `probe-floor`, never under the peak itself, and never over
-/// the ceiling (a peak that passed the ceiling is the ceiling's breach, which the ladder judges). No peak told yet
-/// (PEAK_MIB 0) keeps the whole ceiling. Pure: the one rule of a probe's held memory, read by admission at every look.
-pub fn probe_reserve(ceiling_mib: u64, peak_mib: u64, s: &crate::sizing::ProbeFollow) -> u64 {
-    if peak_mib == 0 {
-        return ceiling_mib;
-    }
-    let followed = up(peak_mib as f64 * s.margin).max(s.floor_mib);
-    followed.min(ceiling_mib).max(peak_mib)
-}
-
-/// How far into its expected time a running job is before its peak stands for what it needs, percent.
-pub const FOLLOW_AFTER_PCT: u64 = 50;
-/// The least run time, seconds, before a peak is followed (a job with no expected time, or a short one).
-pub const FOLLOW_MIN_S: u64 = 120;
-
-/// What a running job holds, MiB: its GRANT_MIB while it is young, and from half of its expected time (EXPECTED_S; at
-/// least [`FOLLOW_MIN_S`] seconds) on, what its peak so far needs ([`probe_reserve`]: the peak at the margin, never under
-/// the floor or the peak, never over the grant). The memory a job was sized for and does not use then goes back to the
-/// budget at every look, so a machine with two big grants and little use takes the next job (proof ipf13: 24 GB held by
-/// two jobs that used 3.6 GB). A view, never a store: the grant itself is unchanged, and a peak that rises raises what is
-/// held at the next look. No peak told yet (0) holds the grant.
-pub fn follow_reserve(
+/// What a running job holds, MiB: the one rule, for a probe and every other job. A job is sized for its need (its GRANT_MIB,
+/// the worst case it may use: the cap it can never pass); what admission counts as held is `peak so far × margin`, never
+/// under `hold-floor`, never under the peak itself, never over the grant (a peak that passed the grant is the cap's breach,
+/// which the ladder judges), from the first peak told. A key with history (P95_MIB: the p95 of the peaks of its past runs)
+/// holds at least that p95 `× margin` from its start, so a build that is known to grow is not given away while it is
+/// young: a cached clippy has a small p95 and a cold build keeps a large one. No peak told yet (PEAK_MIB 0) and no history
+/// holds the whole grant. A view, never a store: the grant is unchanged, and a peak that rises raises the hold at the next
+/// look (proof ipf13: 24 GB held by two jobs that used 3.6 GB; F8: 18 GB held by two jobs that used 0.5 GB).
+pub fn held_mib(
     grant_mib: u64,
     peak_mib: u64,
-    elapsed_s: u64,
-    expected_s: u64,
-    s: &crate::sizing::ProbeFollow,
+    p95_mib: Option<u64>,
+    s: &crate::sizing::HoldRule,
 ) -> u64 {
-    let after = (expected_s * FOLLOW_AFTER_PCT / 100).max(FOLLOW_MIN_S);
-    if peak_mib == 0 || elapsed_s < after {
-        return grant_mib;
-    }
-    probe_reserve(grant_mib, peak_mib, s).min(grant_mib.max(peak_mib))
+    // STUB for the red run
+    let _stub = (peak_mib, p95_mib, s);
+    grant_mib
 }
 
 /// The decision for a job with ESTIMATE under CTX and S: its grant, or why it waits.
