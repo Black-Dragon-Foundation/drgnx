@@ -145,6 +145,7 @@ impl Tree {
     }
 
     /// Whether any subscription is not over.
+    #[cfg(test)]
     pub(crate) fn open(&self) -> bool {
         self.subs
             .values()
