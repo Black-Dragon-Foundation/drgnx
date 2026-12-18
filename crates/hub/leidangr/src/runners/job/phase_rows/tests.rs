@@ -1,7 +1,7 @@
 //! The hub's phase rows from a job's phase history.
 
 use super::*;
-use crate::runners::job::phase::{End, How, Site, Why};
+use crate::runners::job::phase::{End, Held, How, Site, Why};
 use forseti::Verdict;
 
 fn ev(at: u64, phase: Phase) -> JobEvent {

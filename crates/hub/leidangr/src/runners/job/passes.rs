@@ -45,7 +45,7 @@ pub struct UnitResult {
 
 /// What a job's end carries to the store: the units it ran for the pass index (empty for a job that is no stage's, and
 /// for one whose machine is not the user's own: a shared runner's word is no pass), and what it failed with.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Evidence {
     pub units: Vec<UnitResult>,
     /// What the attempt failed with, for a verdict that is not a pass ([`Event::Verdict`]).
