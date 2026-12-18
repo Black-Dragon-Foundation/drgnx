@@ -197,6 +197,10 @@ impl CoordDb {
         Some(&self.graph)
     }
 
+    /// The hub's stop: the read connection's store thread is asked to end, and joined. Blocking. A read after it finds no
+    /// connection (the tick opens one again, so this is only for the end of the hub).
+    pub fn close_reader(&self) {}
+
     /// The hub's schema tick: open the read connection when not open; open it again when the file at the path
     /// changed (dev, inode).  Blocking for the length of an open: call it from a blocking context (the graph writer's
     /// own tick first).
@@ -520,6 +524,90 @@ pub(crate) mod tests {
                 hop(move |b| d.tick(b)).await;
                 let e = db.write(hub_meta(), |_| Ok(())).await.unwrap_err();
                 assert!(e.to_string().starts_with("work.db is schema 99"), "{e}");
+                saman::spawn_blocking("writer-shutdown", move |_b| writer.shutdown())
+                    .await
+                    .unwrap();
+            })
+        })
+        .unwrap();
+    }
+
+    // [D] real store (the hub's stop, 2026-12-18: the read connection's store thread was dropped with no end): `close_reader`
+    // ends the thread that `with_graph` opened, and joins it
+    #[test]
+    fn closing_the_reader_ends_its_store_thread() {
+        saman::entry(|b2| {
+            saman::block_on_current(async {
+                use urdr::graph::{Writer, WriterOpts};
+                let dir = tempfile::tempdir().unwrap();
+                let file = dir.path().join("work.db");
+                make(&file, SCHEMA);
+                let (f2, install) = (file.clone(), accepting(dir.path()));
+                let rule = hop(move |b| crate::schema::open_rule_with(b, &f2, &install)).await;
+                let (writer, handle) =
+                    Writer::spawn(b2, &file, WriterOpts::default(), rule).unwrap();
+                handle.tick().await;
+                let h2 = handle.clone();
+                let db = hop(move |b| CoordDb::with_graph(b, h2)).await;
+                let urdr = "urdr".to_string();
+                assert!(
+                    saman::live_threads().contains(&urdr),
+                    "the read connection's store is open"
+                );
+                let d = db.clone();
+                hop(move |_b| d.close_reader()).await;
+                assert!(
+                    !saman::live_threads().contains(&urdr),
+                    "the reader's thread ended and was joined: {:?}",
+                    saman::live_threads()
+                );
+                saman::spawn_blocking("writer-shutdown", move |_b| writer.shutdown())
+                    .await
+                    .unwrap();
+            })
+        })
+        .unwrap();
+    }
+
+    // [D] real store: a file put in place while the hub runs is opened at the tick, and the connection it replaces ends
+    // with its thread asked to end and joined, never dropped (the drop reports)
+    #[test]
+    fn a_replaced_file_ends_the_old_reader_thread_and_reports_no_drop() {
+        saman::entry(|b2| {
+            saman::block_on_current(async {
+                use urdr::graph::{Writer, WriterOpts};
+                let dir = tempfile::tempdir().unwrap();
+                let file = dir.path().join("work.db");
+                make(&file, SCHEMA);
+                let (f2, install) = (file.clone(), accepting(dir.path()));
+                let rule = hop(move |b| crate::schema::open_rule_with(b, &f2, &install)).await;
+                let (writer, handle) =
+                    Writer::spawn(b2, &file, WriterOpts::default(), rule).unwrap();
+                handle.tick().await;
+                let h2 = handle.clone();
+                let db = hop(move |b| CoordDb::with_graph(b, h2)).await;
+                let next = dir.path().join("next.db");
+                make(&next, SCHEMA);
+                for ext in ["-wal", "-shm"] {
+                    crate::removed(
+                        eitri::fs::remove_file(b2, dir.path().join(format!("work.db{ext}"))),
+                        "a stale work.db sidecar",
+                    );
+                }
+                eitri::rename_file(b2, &next, &file).unwrap();
+                handle.tick().await;
+                let d = db.clone();
+                // the tick runs on this one thread of the pool: its log lines are the ones captured
+                let text = hop(move |b| {
+                    let log = annall::daily::capture();
+                    d.tick(b);
+                    String::from_utf8(saman::lock(&log).clone()).unwrap()
+                })
+                .await;
+                assert!(
+                    !text.contains("dropped without its end"),
+                    "the old connection's thread was dropped:\n{text}"
+                );
                 saman::spawn_blocking("writer-shutdown", move |_b| writer.shutdown())
                     .await
                     .unwrap();
