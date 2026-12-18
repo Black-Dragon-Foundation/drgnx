@@ -96,9 +96,19 @@ fn file_id(b: &saman::Blocking, path: &Path) -> Option<(u64, u64)> {
 struct Open {
     /// `(dev, inode)` of the file when it was opened; `None` while not open.
     id: Option<(u64, u64)>,
-    /// Owns the thread; dropping it stops the thread and closes the connection.
-    _store: Option<Store>,
+    /// Owns the thread: [`Open::end`] asks it to end and joins it (a drop only reports and does not join).
+    store: Option<Store>,
     handle: Option<Handle>,
+}
+
+impl Open {
+    /// The connection ends: its handle is let go, its thread is asked to end and joined, and the file is closed. Blocking.
+    fn end(mut self) {
+        drop(self.handle.take());
+        if let Some(store) = self.store.take() {
+            store.shutdown();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -117,12 +127,12 @@ fn open_on(b: &saman::Blocking, path: &Path, disks: &urdr::disk::Disks) -> Open 
     match Store::spawn_on(b, ro, disks) {
         Ok((store, handle)) => Open {
             id,
-            _store: Some(store),
+            store: Some(store),
             handle: Some(handle),
         },
         Err(_) => Open {
             id: None,
-            _store: None,
+            store: None,
             handle: None,
         },
     }
@@ -199,7 +209,15 @@ impl CoordDb {
 
     /// The hub's stop: the read connection's store thread is asked to end, and joined. Blocking. A read after it finds no
     /// connection (the tick opens one again, so this is only for the end of the hub).
-    pub fn close_reader(&self) {}
+    pub fn close_reader(&self) {
+        let none = Open {
+            id: None,
+            store: None,
+            handle: None,
+        };
+        let ended = std::mem::replace(&mut *saman::lock(&self.state), none);
+        ended.end();
+    }
 
     /// The hub's schema tick: open the read connection when not open; open it again when the file at the path
     /// changed (dev, inode).  Blocking for the length of an open: call it from a blocking context (the graph writer's
@@ -219,9 +237,9 @@ impl CoordDb {
         }
         // the open runs without the lock: every read looks at the state, and none waits for an open
         let fresh = open(&self.path);
-        // the old connection ends after the lock is let go
+        // the old connection ends after the lock is let go: its thread is asked to end and joined
         let old = std::mem::replace(&mut *saman::lock(&self.state), fresh);
-        drop(old);
+        old.end();
     }
 
     /// Why the store is not open: the writer's rule says (a migration that failed or waits).

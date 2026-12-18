@@ -222,7 +222,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     );
     tree.kept(
         "read-connections",
-        "work.db's reader and the graph's read pool hold no write and no lease: they end with the process",
+        "the graph's read pool holds no write and no lease: it ends with the process",
     );
     // the control plane: its own thread and socket, started right after the lock so a hub that stalls while it starts is
     // watched too (docs/develop/hub.md, "The control plane")
@@ -482,6 +482,13 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     for (name, stopper) in tree.take_forced() {
         control.add_drain(control::Drain { name, stopper });
     }
+    // the coordination store's read connection: its store thread ends in the stores' sub-tree (asked, then joined), where
+    // the stop waits for the writes to the files too
+    let coord_reader = coord_db.clone();
+    stores.blocking(
+        Spec::new("work.db's read connection thread", Kind::Store),
+        move |_b| coord_reader.close_reader(),
+    );
     let front = Arc::new(
         Front::with_graph(
             cap,
@@ -494,6 +501,11 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         )
         .with_stop(stop.clone()),
     );
+    // the past sessions' index (history.db): its store thread, if a scan opened it, ends in the same sub-tree
+    let past = front.core.past.clone();
+    stores.blocking(Spec::new("history.db's thread", Kind::Store), move |b| {
+        past.close(b)
+    });
     // the watchdog's notices reach the clients as `notice` events; the queue's depth and the session count are
     // published for `status` once a second (real time: `status` is about the real hub)
     if let Some(mut notices) = control.take_notices() {
