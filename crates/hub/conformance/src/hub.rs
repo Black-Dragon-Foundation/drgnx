@@ -686,7 +686,8 @@ impl Deadline {
         d
     }
 
-    /// The processes the window is the own time of.
+    /// The processes the window is the own time of (read by the tests of the set).
+    #[cfg(test)]
     pub fn pids(&self) -> &[u32] {
         &self.pids
     }
