@@ -9,7 +9,21 @@
 use super::checks::JobEnd;
 use super::registry::Record;
 use super::unitcache::UnitCache;
-use skuld::shape::assert_required;
+use runstav::methods::runners::AuditRow;
+use skuld::shape::{assert_required, assert_required_with};
+
+/// A key's name is a word of a pattern (`^[A-Za-z_][A-Za-z0-9_]*$`), which no kind of text that the probe tries is.
+const KEY_NAME: &[&str] = &["KEY"];
+
+/// A key's audit row (`key_sent` and `key_use` records of the graph, read back by `runners/audit`).
+#[test]
+fn a_key_audit_row_needs_its_job_key_and_time() {
+    assert_required_with::<AuditRow>(
+        "key audit row",
+        KEY_NAME,
+        &["at", "attempt", "job", "key", "kind", "runner"],
+    );
+}
 
 /// A runner's record in the registry.
 #[test]
