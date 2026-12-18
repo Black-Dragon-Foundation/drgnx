@@ -184,7 +184,7 @@ fn no_access_gives_untraced_no_access() {
 }
 
 /// The container and the helper's socket take the SELinux type from one place: a traced job's argv has the type, and the
-/// socket's label (`sockcreate` form) has the same type.
+/// socket's label has the same type.
 #[test]
 fn a_traced_job_and_the_helper_socket_use_one_container_type() {
     let a = on_runner(&traced_req(&["cargo", "build"]), &rcaps()).unwrap();

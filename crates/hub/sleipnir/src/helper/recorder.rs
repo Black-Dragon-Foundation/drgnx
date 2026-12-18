@@ -201,7 +201,7 @@ impl Recorder {
         // socket is made as it was, and the line says so
         let (listener, label) = super::label::with_socket_label(
             b,
-            &super::label::sockcreate_path(),
+            &super::label::attr_path(),
             &crate::linux::podman::trace::socket_label(),
             || eitri::socket::listen_unix(b, &sock),
         );

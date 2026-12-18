@@ -17,11 +17,11 @@ pub const SHIM_INSIDE: &str = "/run/drgnx/njosn";
 pub const SOCK_INSIDE: &str = "/run/drgnx/njosn.sock";
 
 /// The SELinux type of a traced job's container. Both the container (`--security-opt label=type:`) and the helper's
-/// socket (its `sockcreate` label) take it from here: with that type on the socket, `connect` from the container is
+/// socket (its label, [`crate::helper::label`]) take it from here: with that type on the socket, `connect` from the container is
 /// allowed (SELinux answered `EACCES` to the default `unconfined_service_t` socket, live run 2026-12-18).
 pub const CONTAINER_TYPE: &str = "container_t";
 
-/// The label for the helper's socket, `sockcreate` form: [`CONTAINER_TYPE`] at the lowest level.
+/// The label for the helper's socket: [`CONTAINER_TYPE`] at the lowest level.
 pub fn socket_label() -> String {
     format!("system_u:system_r:{CONTAINER_TYPE}:s0")
 }
