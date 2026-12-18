@@ -196,8 +196,10 @@ fn a_broken_override_keeps_the_last_good_chrome() {
         assert!(!said[0].2);
         // a good edit applies at once and takes the notice away
         write(b, &env, "notices.luau", &part("mine-2"));
-        wait_readable(docs.watch_fd().expect("the watch"));
-        assert!(docs.reload(b, &mut env.e));
+        // a file replaced by a rename says more than once: the first reading may hold only the temporary name
+        assert!(reload_until(b, &mut env, &mut docs, |d| d
+            .errors()
+            .is_empty()));
         assert_eq!(shown(&mut env, &mut docs), "mine-2");
         let said = load_notices(&notices);
         assert_eq!(said.len(), 1, "{said:?}");

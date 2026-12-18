@@ -192,6 +192,11 @@ fn no_libstdcxx_reference() {
     );
 }
 
+/// How long the offline build may take: the test ends itself with its reason before nextest's end for this test
+/// (`.config/nextest.toml`, 15 minutes) ends it with none.
+#[cfg(target_os = "linux")]
+const BUILD_BOUND: Duration = Duration::from_secs(840);
+
 /// Linux only: macOS has no network namespace to build in (`unshare` is util-linux). The build reads the same pinned
 /// tarballs there, so this row on Linux covers both.
 #[cfg(target_os = "linux")]
@@ -261,9 +266,15 @@ fn builds_offline() {
             ("CARGO_TARGET_DIR", target.as_os_str()),
             ("GHOSTTY_VT_TARBALLS", tarballs.as_os_str()),
         ],
-        Duration::from_secs(3600),
+        BUILD_BOUND,
     )
-    .expect("unshare (util-linux)")
+    .unwrap_or_else(|e| {
+        panic!(
+            "the offline build did not end in {} s (it builds the engine with Zig from source in an empty cache, 270 s to 680 s \
+             on a loaded runner), or `unshare` (util-linux) is missing: {e}",
+            BUILD_BOUND.as_secs()
+        )
+    })
     .status;
     if let Err(e) = eitri::fs::remove_dir_all(b, &target) {
         tracing::warn!("removing {}: {e}", target.display());
