@@ -147,43 +147,47 @@ fn ctx() -> SizeCtx {
 // ---- a probe's reservation follows its peak (proof 10e: nextest held 22528 MiB while it used a few GiB, and the other
 // stages waited on it one by one)
 
-/// [D] (proof ipf13: two running jobs held 24146 MiB and used 3640) A job that is not a probe holds its grant while it is
-/// young, and from half of its expected time (at least two minutes) on, what its peak needs: the rest goes back to the
-/// budget. Never over the grant, never under the peak, and no peak told holds the grant.
+/// [D] (proof ipf13: two running jobs held 24146 MiB and used 3640; F8: 18330 MiB held by two jobs that used 521) A
+/// running job holds `peak × hold-margin` from the first peak told, at once and not after half of its time: a cached
+/// clippy that lives a minute gives its grant back while it runs. Never over the grant, never under the peak or the floor,
+/// and no peak told (and no history) holds the grant.
 #[test]
-fn a_running_job_holds_what_its_peak_needs_once_it_has_run_half_its_time() {
-    use forseti::grant::follow_reserve;
-    let s = SizingSettings::default().follow();
-    // expected 20 minutes: young under 10 minutes
-    assert_eq!(follow_reserve(20_000, 4000, 300, 1200, &s), 20_000, "young");
+fn a_running_job_holds_what_its_peak_needs_from_the_first_peak_told() {
+    use forseti::grant::held_mib;
+    let s = SizingSettings::default().hold();
+    assert_eq!(held_mib(9000, 4000, None, &s), 5000, "peak 4000 at 1.25");
     assert_eq!(
-        follow_reserve(20_000, 4000, 600, 1200, &s),
-        5000,
-        "peak 4000 at 1.25"
-    );
-    assert_eq!(
-        follow_reserve(20_000, 100, 900, 1200, &s),
+        held_mib(9000, 300, None, &s),
         s.floor_mib,
-        "the floor"
+        "a young job with a small peak holds the floor, not its grant of 9000"
     );
     assert_eq!(
-        follow_reserve(20_000, 0, 900, 1200, &s),
-        20_000,
-        "no peak told"
+        held_mib(9000, 0, None, &s),
+        9000,
+        "no peak told, no history"
     );
-    assert_eq!(
-        follow_reserve(3000, 2900, 900, 1200, &s),
-        3000,
-        "never over the grant"
-    );
-    assert_eq!(
-        follow_reserve(3000, 3500, 900, 1200, &s),
-        3500,
-        "never under the peak"
-    );
-    // no expected time: two minutes
-    assert_eq!(follow_reserve(20_000, 4000, 119, 0, &s), 20_000);
-    assert_eq!(follow_reserve(20_000, 4000, 120, 0, &s), 5000);
+    assert_eq!(held_mib(3000, 2900, None, &s), 3000, "never over the grant");
+    assert_eq!(held_mib(3000, 3500, None, &s), 3500, "never under the peak");
+    // it follows the growth of the peak
+    assert_eq!(held_mib(20_000, 6000, None, &s), 7500);
+}
+
+/// [D] A key with history holds its own p95 peak at the margin from its start: a build that is known to grow is not given
+/// away while it is young, even when its first peak is small (the growth guard that the old half-of-its-time rule was).
+#[test]
+fn a_key_with_history_holds_its_p95_peak_from_its_start() {
+    use forseti::grant::held_mib;
+    let s = SizingSettings::default().hold();
+    // p95 8000: 10000 from the start, at any first peak, and no peak told yet
+    assert_eq!(held_mib(20_000, 300, Some(8000), &s), 10_000);
+    assert_eq!(held_mib(20_000, 0, Some(8000), &s), 10_000);
+    // a peak above the p95 at the margin raises it
+    assert_eq!(held_mib(20_000, 9000, Some(8000), &s), 11_250);
+    // a small p95 (a cached clippy) holds little: the floor
+    assert_eq!(held_mib(9000, 300, Some(500), &s), s.floor_mib);
+    // never over the grant, never under the peak
+    assert_eq!(held_mib(9000, 300, Some(20_000), &s), 9000);
+    assert_eq!(held_mib(9000, 9500, Some(20_000), &s), 9500);
 }
 
 // ---- a probe does not hold the machine (proof ipf13: xtask-bin asked 24312 MiB, hub-grammars 22 GB, conformance-1 24 GB,
@@ -308,23 +312,23 @@ fn a_keys_siblings_are_the_same_stage_on_other_trees() {
     assert!(forseti::sibling_keys("build\u{1f}cmd\u{1f}x", all.iter()).is_empty());
 }
 
-/// [D] A probe starts at its ceiling, and its reservation then is `peak × probe-margin`: never under `probe-floor`, never
-/// under its peak, never over its ceiling while the peak is under it.
+/// [D] A probe starts at its ceiling, and what it holds then is `peak × hold-margin`: never under `hold-floor`, never
+/// under its peak, never over its ceiling while the peak is under it (the same rule as every other job).
 #[test]
-fn a_probes_reservation_follows_its_peak_and_never_goes_under_it() {
-    use forseti::grant::probe_reserve;
-    let s = SizingSettings::default().follow();
-    assert_eq!(probe_reserve(22_528, 0, &s), 22_528, "no peak told yet");
-    assert_eq!(probe_reserve(22_528, 4000, &s), 5000, "peak 4000 at 1.25");
-    assert_eq!(probe_reserve(22_528, 100, &s), s.floor_mib, "the floor");
-    assert_eq!(probe_reserve(22_528, 20_000, &s), 22_528, "never over");
-    let flat = forseti::sizing::ProbeFollow {
+fn a_probes_hold_follows_its_peak_and_never_goes_under_it() {
+    use forseti::grant::held_mib;
+    let s = SizingSettings::default().hold();
+    assert_eq!(held_mib(22_528, 0, None, &s), 22_528, "no peak told yet");
+    assert_eq!(held_mib(22_528, 4000, None, &s), 5000, "peak 4000 at 1.25");
+    assert_eq!(held_mib(22_528, 100, None, &s), s.floor_mib, "the floor");
+    assert_eq!(held_mib(22_528, 20_000, None, &s), 22_528, "never over");
+    let flat = forseti::sizing::HoldRule {
         margin: 1.0,
         floor_mib: 0,
     };
-    assert_eq!(probe_reserve(22_528, 9000, &flat), 9000);
+    assert_eq!(held_mib(22_528, 9000, None, &flat), 9000);
     assert_eq!(
-        probe_reserve(22_528, 30_000, &s),
+        held_mib(22_528, 30_000, None, &s),
         30_000,
         "never under its peak, though that is past the ceiling"
     );

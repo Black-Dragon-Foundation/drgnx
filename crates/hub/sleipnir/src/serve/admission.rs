@@ -254,11 +254,11 @@ impl Ctx {
             }
             Ok(a) => a,
         };
-        // the hub's settings of the probe's reservation ride in the offer's basis
-        let follow = offer
+        // the hub's settings of what a running job holds ride in the offer's basis
+        let hold = offer
             .basis
             .as_ref()
-            .map_or_else(Default::default, |b| b.settings.follow());
+            .map_or_else(Default::default, |b| b.settings.hold());
         let need_mib = o.spec.mem_mib.min;
         let takes_part = o.spec.derived.jobserver;
         let meta = Meta {
@@ -269,7 +269,7 @@ impl Ctx {
             grant: admitted.grant,
             jobs: admitted.jobs,
             probe: admitted.probe,
-            follow,
+            hold,
             expected: o.expected,
             bundle: self.bundle.clone(),
             unit: None,
@@ -653,7 +653,7 @@ mod tests {
                 },
                 jobs: 1,
                 probe: false,
-                follow: Default::default(),
+                hold: Default::default(),
                 expected: None,
                 bundle: "v1".into(),
                 unit: None,

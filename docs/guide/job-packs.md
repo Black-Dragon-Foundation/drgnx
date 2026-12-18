@@ -263,8 +263,9 @@ each time (a row of a split): the next job would find its units gone. The cargo 
 `check` and `clippy` (`used-units`, the 16-digit unit hash in `debug/deps`, `debug/build`, `debug/.fingerprint`); a
 command of any other `cargo` subcommand runs as it is.
 
-A job that is a **probe** (heavy, with no recorded peak) reserves `probe-start` at first, and the reservation then
-follows its peak (peak times the hub's `probe-margin`, never under `probe-floor`).
+A job that is a **probe** (heavy, with no recorded peak) reserves `probe-start` at first. Every running job, a probe or
+not, then holds what its peak needs: the peak times the hub's `hold-margin`, never under `hold-floor`, and for a key with
+history never under its recorded p95 peak at that margin. The memory it does not hold goes back to the queue at once.
 
 A stage reaches its output folders through its preset (the `cargo` preset sets `CARGO_TARGET_DIR`), or by name with
 `{out:NAME}`. `{build}` and a bare `{out}` are an artifact build's own folders: a stage that names one is refused with

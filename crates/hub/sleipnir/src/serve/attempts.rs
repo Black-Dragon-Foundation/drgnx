@@ -42,9 +42,9 @@ pub struct Meta {
     /// The attempt holds the probe slot: its whole cap is reserved, and at most `probes` such attempts run at once.
     #[serde(default)]
     pub probe: bool,
-    /// What a probe's reservation follows (the hub's `probe-margin` and `probe-floor`, from the offer's sizing).
+    /// What a running job holds follows (the hub's `hold-margin` and `hold-floor`, from the offer's sizing).
     #[serde(default)]
-    pub follow: forseti::sizing::ProbeFollow,
+    pub hold: forseti::sizing::HoldRule,
     #[serde(default)]
     pub expected: Option<Expected>,
     /// The `bin/<name>` folder whose `sleipnir` runs the attempt's job-exec.

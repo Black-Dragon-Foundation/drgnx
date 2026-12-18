@@ -267,16 +267,25 @@ a timer or a count of runs.
   that job off that runner until a `finished` frame, a `hello-ok` or a lost link of the runner (the queue's
   `Remote::probe_held`, docs/develop/hub.md). `grant::size_for(basis, key, spec, m, limits, budget, probes)` builds the
   context from a runner's own machine and the hub's `Basis` (the offer frame's `sizing`).
-- **A probe's reservation follows its peak** (`grant::probe_reserve`): a probe starts at its ceiling, and the budget
-  counts `peak × probe-margin` (default 1.25), never under `probe-floor` (2048 MiB), never under the peak, never over
-  the ceiling. The peak is a fact of the attempt's job-exec: it writes `mem-peak` (MiB) in the attempt's folder each time
+- **What a running job holds follows its use** (`grant::held_mib`): one rule for a probe and for every other job. A job
+  starts at its grant (a probe at its ceiling), and from the first peak told the budget counts `peak × hold-margin`
+  (`jobs.sizing.hold-margin`, default 1.25), never under `hold-floor` (`jobs.sizing.hold-floor`, 2048 MiB), never under
+  the peak, never over the grant. A key with history counts at least its learned p95 peak (`Expected::mem_p95_mib`) at
+  the margin from its start, so a build that is known to grow is not given away while its first peak is small; a key
+  with a small p95 (a cached `clippy`) holds the floor. There is no age gate (an older rule held the whole grant for
+  half of the expected time, and two young jobs then held 18 GB while they used 0.5 GB, runner finding F8). The cap
+  (`MemoryMax`, the grant) does not change: the hold is a view of the budget, never a limit. One window remains: a job
+  that grows faster than job-exec's look (every 1 s, in 64 MiB steps) can use more than it holds for one look. The
+  memory ladder covers it: the grow rule (`GROW_AT_PCT`, 85% of the cap) raises the cap, the budget counts the real
+  `MemAvailable`, and the `oom` re-run follows a kill. `memory.high` is not used for this: a throttle at the hold
+  livelocked a job (proof 10j2), because a throttled job cannot tell its peak. The peak is a fact of the attempt's job-exec: it writes `mem-peak` (MiB) in the attempt's folder each time
   its peak grew by 64 MiB (an event on growth, no clock), and `serve` reads it at every machine read (`work::running_of`),
   so a restart restores the reservation from the folder. `probes` is the upper bound of probes at once; how many run is
   what the budget lets in. A stage writes no memory number (a `mem` line is refused when it is planned): its spec's
   `mem_mib.max` is `ceiling::AUTO`, and `ceiling::hard(spec_max, machine_mib)` is the one ceiling, the machine's room (the
   runner's per-job figure, else its usable memory). The grant, the live grow and the `oom` re-run go up to it and not past
   it; the figure of a key is its rows (the need, times `cap-margin`). A key with no cold row and not heavy starts at
-  `light-cap` (`jobs.sizing.light-cap`, 1024 MiB); a heavy one is a probe that starts at `probe-start` (`jobs.sizing.probe-start`, 11264 MiB: about the largest single process of a Rust build at `probe-margin`), never over its ceiling, and never at the whole room (a probe must not hold the machine; a miss is raised ahead of the tokens or re-run by its `oom`). Only the attempt after `evict-max` evictions keeps the whole ceiling. A key with no rows of its own reads its siblings first (`forseti::sibling_keys`: the same stage on another tree-size bucket or selection; `Rows::neighbour`), so a tree that grew across a power of two does not start blind. A clean cold run ends an older `oom` row's `peak × oom-bump` guess. A running job that has run half its expected time (at least 120 s) holds `peak × probe-margin` and gives the rest back to the budget (`grant::follow_reserve`). The room is never more
+  `light-cap` (`jobs.sizing.light-cap`, 1024 MiB); a heavy one is a probe that starts at `probe-start` (`jobs.sizing.probe-start`, 11264 MiB: about the largest single process of a Rust build at `hold-margin`), never over its ceiling, and never at the whole room (a probe must not hold the machine; a miss is raised ahead of the tokens or re-run by its `oom`). Only the attempt after `evict-max` evictions keeps the whole ceiling. A key with no rows of its own reads its siblings first (`forseti::sibling_keys`: the same stage on another tree-size bucket or selection; `Rows::neighbour`), so a tree that grew across a power of two does not start blind. A clean cold run ends an older `oom` row's `peak × oom-bump` guess. The room is never more
   than `SizeCtx::reachable_mib`: what is free if all our running jobs ended (the memory the OS and the user's programs
   leave, less the floor and the user's reserve). A demand above it would wait for a room that no end of any job can make
   (proof ipf12: the machine's total less floor and reserve was 2,786 MiB above it), and every job behind it. A disturbed run (paused,

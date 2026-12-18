@@ -391,7 +391,7 @@ fn the_live_ids_name_the_caches_a_running_attempt_mounts() {
             },
             jobs: 1,
             probe: false,
-            follow: Default::default(),
+            hold: Default::default(),
             expected: None,
             bundle: String::new(),
             unit: None,
@@ -444,7 +444,7 @@ fn a_running_probes_reservation_follows_the_peak_its_job_exec_told() {
             },
             jobs: 1,
             probe,
-            follow: forseti::sizing::ProbeFollow {
+            hold: forseti::sizing::HoldRule {
                 margin: 2.0,
                 floor_mib: 2048,
             },
@@ -1999,7 +1999,7 @@ fn a_pass_keeps_an_uncollected_job_folder_and_drops_a_collected_one() {
                 },
                 jobs: 1,
                 probe: false,
-                follow: Default::default(),
+                hold: Default::default(),
                 expected: None,
                 bundle: "v1".into(),
                 unit: None,

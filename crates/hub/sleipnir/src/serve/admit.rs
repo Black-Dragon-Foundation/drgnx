@@ -724,10 +724,11 @@ mod tests {
                 "{refused:?}"
             );
             // its peak so far is 300 MiB: its reservation is the floor, and the job is admitted
-            let followed = forseti::grant::probe_reserve(
+            let followed = forseti::grant::held_mib(
                 7168,
                 300,
-                &forseti::SizingSettings::default().follow(),
+                None,
+                &forseti::SizingSettings::default().hold(),
             );
             assert_eq!(followed, 2048);
             let at_peak = probe_job(followed);
