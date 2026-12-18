@@ -97,6 +97,8 @@ fn a_recording_carries_the_recorder_version() {
 fn unread_or_an_end_error_makes_the_recording_incomplete() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
+        // an event file with no event: a missing one is a writer loss of its own
+        eitri::replace_file(b, &d.path().join(READS), b"").unwrap();
         let spec = RecordSpec {
             nonce: 1,
             untraced: None,
