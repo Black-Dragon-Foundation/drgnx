@@ -64,6 +64,7 @@ impl Hub {
     }
 
     /// This hub's test blocks its workers on purpose: its end does not fail the test for the stall line.
+    #[cfg(feature = "test-hooks")]
     pub fn stall_expected(&mut self) {
         self.stalls_expected = true;
     }
@@ -101,6 +102,7 @@ impl Client {
     }
 
     /// A connection whose lines carry `__seq` from SEQ.
+    #[cfg(feature = "test-hooks")]
     pub fn gated(b: &saman::Blocking, socket: &Path, seq: &Arc<AtomicU64>) -> Client {
         Client {
             seq: Some(seq.clone()),
@@ -180,6 +182,7 @@ impl Client {
 }
 
 /// `ratatoskr-mock`, in the test build's profile folder ([`skuld::profile_dir`]); built once when it is not there.
+#[cfg(feature = "test-hooks")]
 pub fn mock_binary(b: &saman::Blocking) -> PathBuf {
     skuld::workspace_bin_built(b, "domr", "ratatoskr-mock", None)
 }

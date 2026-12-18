@@ -3,7 +3,9 @@
 //! The engine's rows serve a llama.cpp release archive from the same host; `no_download_on_an_idle_path` runs the real
 //! hub with the built-in model of the model volume (`DRGNX_TEST_MODELS`).
 
-use crate::support::{self, FAILED_AFTER, SETTLED_AFTER, wait_with_hub};
+#[cfg(feature = "test-hooks")]
+use crate::support::FAILED_AFTER;
+use crate::support::{self, SETTLED_AFTER, wait_with_hub};
 use bifrost::Uri;
 use draugr::StdChild as Child;
 use hrafn_embed::cache::{self, ModelState, model_dir};
@@ -1122,8 +1124,10 @@ fn run_installs(b: &saman::Blocking, evs: Vec<InstallEv>) {
 }
 
 /// A mock process that ends with the test, however it ends.
+#[cfg(feature = "test-hooks")]
 struct Kill(Child);
 
+#[cfg(feature = "test-hooks")]
 impl Drop for Kill {
     fn drop(&mut self) {
         annall::done(self.0.kill(), "kill the mock");
