@@ -181,20 +181,46 @@ fn no_source_makes_or_mounts_a_key_socket() {
         }
         assert!(files.len() > 20, "the sources: {}", files.len());
         let local_key_server = ["ratatoskr/src/exec/keys.rs", "ratatoskr/src/exec/tests.rs"];
+        // the one writer of the socket-create attribute: the recorder's helper labels the njosn socket for the traced
+        // container (`helper/label.rs`, its tests); no other file names the attribute
+        let label_writer = [
+            "sleipnir/src/helper/label.rs",
+            "sleipnir/src/helper/label/tests/rk.rs",
+        ];
+        let call = concat!("with_socket", "_label(");
         let mut hits = vec![];
+        let mut calls = vec![];
         for f in files {
             let text = eitri::read_string(b, std::path::Path::new(&f), eitri::SMALL_FILE).unwrap();
             let local = local_key_server.iter().any(|s| f.ends_with(s));
-            for (i, l) in text.lines().enumerate() {
-                if needles
-                    .iter()
-                    .any(|n| l.contains(n) && !(local && *n == needles[1]))
-                {
+            let writer = label_writer.iter().any(|s| f.ends_with(s));
+            let lines: Vec<&str> = text.lines().collect();
+            for (i, l) in lines.iter().enumerate() {
+                if needles.iter().any(|n| {
+                    l.contains(n) && !(local && *n == needles[1]) && !(writer && *n == needles[0])
+                }) {
                     hits.push(format!("{}:{}: {}", f.display(), i + 1, l.trim()));
+                }
+                // the label wraps one thing: the bind of the njosn socket. Every call outside the writer's own file and
+                // its tests is the recorder's, and the lines of its call hold that bind and no key socket
+                if l.contains(call) && !writer {
+                    let at: String = lines[i..lines.len().min(i + 8)].join("\n");
+                    calls.push((f.display().to_string(), i + 1, at));
                 }
             }
         }
         assert!(hits.is_empty(), "{hits:#?}");
+        assert_eq!(calls.len(), 1, "the label wraps one bind: {calls:#?}");
+        let (file, line, at) = &calls[0];
+        assert!(
+            file.ends_with("sleipnir/src/helper/recorder.rs"),
+            "{file}:{line}"
+        );
+        assert!(at.contains("listen_unix(b, &sock)"), "{file}:{line}: {at}");
+        assert!(
+            !at.contains("key") && !at.contains("drgnx-key"),
+            "{file}:{line}: {at}"
+        );
     })
     .unwrap();
 }

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 const CLEAR: &[u8] = b"\n";
 
 /// The `sockcreate` file of the calling thread. A path without a link in it: the file writer follows none.
-pub fn sockcreate_path() -> PathBuf {
+pub fn attr_path() -> PathBuf {
     // SAFETY: `gettid` takes no argument and cannot fail.
     let tid = unsafe { libc::gettid() };
     PathBuf::from(format!("/proc/self/task/{tid}/attr/sockcreate"))
