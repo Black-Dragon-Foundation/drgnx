@@ -269,6 +269,38 @@ fn a_probe_of_an_absent_path_is_no_escape_but_a_file_that_exists_is() {
     assert_eq!(reasons(&r.units["a"].losses), vec![LossReason::Escape]);
 }
 
+/// A stat or an open of `/` as a directory step (every path walk starts there) is no input and no escape; a listing of
+/// `/` reads its names, and stays an escape.
+#[test]
+fn the_root_folder_is_a_step_not_an_input_but_its_listing_is_an_escape() {
+    let mut ev = two_units();
+    ev.push(call(
+        10,
+        CallKind::Stat,
+        "newfstatat",
+        0,
+        vec![step("/", true, true)],
+    ));
+    ev.push(call(
+        10,
+        CallKind::Open,
+        "openat",
+        0,
+        vec![step("/", true, true)],
+    ));
+    let r = reduce(ev.clone().into_iter(), &tables());
+    assert!(r.units["a"].losses.is_empty(), "{:?}", r.units["a"].losses);
+    ev.push(call(
+        10,
+        CallKind::List,
+        "getdents64",
+        0,
+        vec![step("/", true, true)],
+    ));
+    let r = reduce(ev.into_iter(), &tables());
+    assert_eq!(reasons(&r.units["a"].losses), vec![LossReason::Escape]);
+}
+
 /// R19: a file of the borrowed target folder that the job did not make is stale; one it made is no input.
 #[test]
 fn r19_a_stale_file_in_a_borrowed_target_tmp_gives_stale_output() {

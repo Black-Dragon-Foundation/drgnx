@@ -485,6 +485,28 @@ mod tests {
         );
     }
 
+    /// Only a path that STARTS at `/proc`, `/sys` or `/dev` (after the lexical join) is not walked. A link of the tree
+    /// that leads there is walked up to that point, and past it.
+    #[test]
+    fn a_tree_link_into_proc_is_still_walked() {
+        let (_t, root) = tree();
+        saman::entry(|b| {
+            eitri::fs::create_dir_all(b, root.join("proc")).unwrap();
+            eitri::replace_file(b, &root.join("proc/version"), b"v").unwrap();
+            eitri::fs::symlink(b, "/proc", root.join("lnk")).unwrap();
+        })
+        .unwrap();
+        let fd = dir_fd(&root);
+        let r = resolve_in(fd.as_fd(), None, Path::new("/lnk/version")).unwrap();
+        assert_eq!(
+            paths(&r),
+            vec![
+                ("/lnk".into(), true, true, false),
+                ("/proc/version".into(), false, true, false)
+            ]
+        );
+    }
+
     /// Review Focus 3: a loop is a typed loss, never a hang.
     #[test]
     fn a_symlink_loop_is_unread_path() {
