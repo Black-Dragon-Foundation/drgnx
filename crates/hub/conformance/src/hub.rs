@@ -612,6 +612,21 @@ fn starved_since(before: &BTreeMap<u32, u64>, now: &BTreeMap<u32, u64>) -> Durat
     Duration::from_nanos(most)
 }
 
+/// The processes a wait depends on, once each and in the order given: the HUB (when there is one) and then the OTHERS (a
+/// bridge or helper that a connection talks to, a child the row spawned). The one rule for the set; the window of every
+/// wait is the own time of all of them, because a wait that looks at the hub alone charges the time that the host kept
+/// a bridge, or a child it waits for, from running (gate c26b, 2026-12-18: load average 59, a bridge that had just
+/// started was charged 5 s in which the hub was idle).
+pub fn watched(hub: Option<u32>, others: impl IntoIterator<Item = Option<u32>>) -> Vec<u32> {
+    let mut set: Vec<u32> = Vec::new();
+    for pid in hub.into_iter().chain(others.into_iter().flatten()) {
+        if !set.contains(&pid) {
+            set.push(pid);
+        }
+    }
+    set
+}
+
 /// How often a wait looks at what the hub is doing.
 pub const SLICE: Duration = Duration::from_millis(100);
 
@@ -622,8 +637,10 @@ pub const SLICE: Duration = Duration::from_millis(100);
 /// ([`stund::Budget`]); a wait the host never runs ends at six windows and says so ([`Deadline::ended`]).
 pub struct Deadline {
     budget: stund::Budget,
-    pid: Option<u32>,
-    /// The hub's threads' run-queue delays at the last look.
+    /// The processes the wait depends on: the hub, and the helper or the children that the row waits for. The one set
+    /// that a wait's window is the own time of (thread ids are machine-wide, so one map of delays serves all of them).
+    pids: Vec<u32>,
+    /// The watched threads' run-queue delays at the last look.
     delays: BTreeMap<u32, u64>,
     /// The time of the last look, and what the window did not charge so far: the hub waited on its disk, or was kept
     /// from running. A failure names both (the window is the hub's own time; the machine's part is said, not hidden).
@@ -636,7 +653,7 @@ impl Deadline {
     pub fn new(within: Duration, pid: Option<u32>) -> Deadline {
         Deadline {
             budget: stund::Budget::new(within, SLICE),
-            pid,
+            pids: pid.into_iter().collect(),
             delays: BTreeMap::new(),
             last: None,
             on_disk: Duration::ZERO,
@@ -662,10 +679,28 @@ impl Deadline {
         self.budget.look_credited(now, !blocked, credit)
     }
 
-    /// The time left now (zero: the wait is over), looking at the hub: blocked on its disk, or kept from running.
+    /// A window that is the own time of every process of PIDS (see [`watched`]).
+    pub fn watching(within: Duration, pids: Vec<u32>) -> Deadline {
+        let mut d = Deadline::new(within, None);
+        d.pids = pids;
+        d
+    }
+
+    /// The processes the window is the own time of.
+    pub fn pids(&self) -> &[u32] {
+        &self.pids
+    }
+
+    /// The time left now (zero: the wait is over), looking at the watched processes: one blocked on its disk, or kept
+    /// from running.
     pub fn left(&mut self, b: &saman::Blocking) -> Duration {
-        let blocked = self.pid.is_some_and(|pid| blocked_on_disk(b, pid));
-        let delays = self.pid.map(|pid| run_delays(b, pid));
+        let blocked = self.pids.iter().any(|&pid| blocked_on_disk(b, pid));
+        let delays = (!self.pids.is_empty()).then(|| {
+            self.pids
+                .iter()
+                .flat_map(|&pid| run_delays(b, pid))
+                .collect::<BTreeMap<_, _>>()
+        });
         self.left_seen(stund::real::instant(), blocked, delays)
     }
 
@@ -949,6 +984,11 @@ impl Conn {
         })
     }
 
+    /// The window of a wait on this connection: the own time of the hub it works with and of the child it talks to.
+    pub(crate) fn deadline(&self, within: Duration) -> Deadline {
+        Deadline::watching(within, watched(self.hub_pid, [self.child_pid()]))
+    }
+
     /// The pid of the child this connection talks to (none: a socket's connection).
     pub(crate) fn child_pid(&self) -> Option<u32> {
         self.helper.as_ref().map(Child::id)
@@ -1085,7 +1125,7 @@ impl Conn {
             }
             i += 1;
         }
-        let mut deadline = Deadline::new(within, self.hub_pid);
+        let mut deadline = self.deadline(within);
         let mut seen: Vec<String> = Vec::new();
         loop {
             let left = deadline.left(b);
@@ -1172,7 +1212,7 @@ impl Conn {
         within: Duration,
         held: &mut Vec<String>,
     ) -> Result<Value, String> {
-        let mut deadline = Deadline::new(within, self.hub_pid);
+        let mut deadline = self.deadline(within);
         loop {
             let left = deadline.left(b);
             match self.fetch(b, left.min(SLICE)) {
@@ -1239,7 +1279,7 @@ impl Conn {
             *caps = trial;
             None
         };
-        let mut deadline = Deadline::new(within, self.hub_pid);
+        let mut deadline = self.deadline(within);
         loop {
             let Some(w) = missing(&entries, caps) else {
                 return Ok(());
@@ -1525,6 +1565,38 @@ mod tests {
                 && said.contains("50 ms the host kept it from running"),
             "{said}"
         );
+    }
+
+    /// The set of a wait's processes holds each once, in order, and skips what is not there.
+    #[test]
+    fn the_watched_set_is_the_hub_and_the_others_once_each() {
+        assert_eq!(
+            watched(Some(5), [Some(7), None, Some(5), Some(9), Some(7)]),
+            vec![5, 7, 9]
+        );
+        assert_eq!(watched(None, [Some(3), None]), vec![3]);
+        assert!(watched(None, [None, None]).is_empty());
+    }
+
+    /// A window is the own time of the processes it is given, so a wait on a bridge looks at the bridge too, and a
+    /// window with no process to look at is not made for a wait that has one.
+    #[test]
+    fn a_connections_window_watches_its_hub_and_its_child() {
+        saman::entry(|b| {
+            let child = Command::new("cat")
+                .spawn(b, Io::Pipe, Io::Pipe, Io::Null)
+                .unwrap();
+            let child_pid = child.id();
+            let mut conn = Conn::from_child(child).unwrap();
+            // a pid that is not the hub's here: the set is read, no process is looked at
+            conn.hub_pid = Some(1);
+            let d = conn.deadline(Duration::from_secs(5));
+            assert_eq!(d.pids(), [1, child_pid]);
+            // no hub (a row with none): the child alone
+            conn.hub_pid = None;
+            assert_eq!(conn.deadline(Duration::from_secs(5)).pids(), [child_pid]);
+        })
+        .unwrap();
     }
 
     /// The entries a row wants come in one event or in two: the step holds in both, takes the events of its session
