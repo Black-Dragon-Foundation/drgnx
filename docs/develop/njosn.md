@@ -117,7 +117,7 @@ How it is built (`nest.rs`, `forward.rs`):
   answered call of a member is still waiting for its events. A listener that is stopped ends every stream with
   `complete: false`; the kernel's hangup ends them as complete as the tree knows.
 - **One install per task.** A second install of a task that is in a subscription gets `EBUSY`, whichever thread asks
-  first. A restarted install call (a signal) is decided again. An install whose `ADDFD` fails is answered with the
+  first. One install runs at a time, from its decision to the result of its answer (the install gate), so a restarted install call (a signal) is decided afresh after the result of the removed one, and a task that the answer woke never sees an install that is half done. An install whose `ADDFD` fails is answered with the
   error (and `Loss(ListenerRefused)`), and only that subscription goes: the listener goes on.
 - **Pumps.** Each subscription has one pump thread, a bounded queue, a non-blocking socket and its own stop. The pump
   applies the `Hello` (call set, pid hiding) when it writes a frame. The end of the listener asks each pump to stop and

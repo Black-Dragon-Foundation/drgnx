@@ -145,6 +145,8 @@ struct Shared {
     tasks: Tasks,
     /// The streams of the nested subscriptions: their pumps. The state of each subscription is in `tasks`' tree.
     pumps: Pumps,
+    /// Held by an install from its decision to the result of its answer.
+    installs: Mutex<()>,
     reading: AtomicBool,
     ignore: Option<u32>,
     seq: AtomicU64,
@@ -221,6 +223,7 @@ impl Listener {
             stopped: AtomicBool::new(false),
             tasks: Tasks::default(),
             pumps: Pumps::default(),
+            installs: Mutex::new(()),
             reading: AtomicBool::new(true),
             ignore: o.ignore_tgid,
             seq: AtomicU64::new(0),
@@ -575,7 +578,7 @@ impl Shared {
         if n.data.arch != self.arch.audit() || (self.arch == Arch::X86_64 && nr & 0x4000_0000 != 0)
         {
             let task = self.known(b, tid);
-            let _call = task.map(|t| self.begin(t, n.id, false));
+            let _call = task.map(|t| self.begin(t, false));
             self.lose(task, LossReason::ForeignAbi, None);
             self.cont(n.id);
             return;
@@ -610,7 +613,6 @@ impl Shared {
         // the call is counted in its stream until its events are out; a call that makes a task is noted before the answer
         let _call = self.begin(
             task,
-            n.id,
             matches!(row.name, "fork" | "vfork" | "clone" | "clone3"),
         );
         let mut pre = sight.events;
@@ -1060,11 +1062,15 @@ impl Shared {
             self.cont(n.id);
             return;
         }
-        // The tree decides, and commits the membership BEFORE the answer: the answer wakes the task, and its next call (a
-        // second install, from it or from a sibling thread) must find the membership, whatever the order of the threads.
-        // the children that this task made and that no call has shown yet are read first: they are made before the
-        // install, so they are in no subscription
+        // The install gate: one install at a time, from the decision to the result of its answer. The answer wakes the
+        // task, and its next install (or a sibling thread's, or the restart of a removed call) must be decided after the
+        // result is applied: a decision beside a pending one would see a membership that is about to be dropped, or
+        // drop one that the answer just made. An install is rare, and it never waits for anything but this gate.
+        // The children that this task made and that no call has shown yet are read first: they are made before the
+        // install, so they are in no subscription. (The read takes the token, so it is before the gate.)
         self.tasks.scan_children(b, task, true);
+        let _gate = saman::lock(&self.installs);
+        // The tree decides, and commits the membership BEFORE the answer.
         let decided = self.tasks.nest(Input::Install { task, notif: n.id });
         let Some(sub) = decided.into_iter().find_map(|o| match o {
             Output::Serve(sub) => Some(sub),
@@ -1125,8 +1131,8 @@ impl Shared {
 
     /// The call is in flight in its stream until the guard drops, after its events were emitted. `forks`: the call makes
     /// a task, so the tree notes what covers the caller now, before the answer.
-    fn begin(&self, task: TaskId, notif: u64, forks: bool) -> InFlight<'_> {
-        let outs = self.tasks.nest(Input::Notified { task, notif, forks });
+    fn begin(&self, task: TaskId, forks: bool) -> InFlight<'_> {
+        let outs = self.tasks.nest(Input::Notified { task, forks });
         let sub = outs.iter().find_map(|o| match o {
             Output::Counted(s) => Some(*s),
             _ => None,

@@ -30,12 +30,8 @@ fn born(tr: &mut Tree, task: TaskId, parent: Option<TaskId>) {
     assert!(tr.apply(Input::Born { task, parent }).is_empty());
 }
 
-fn notified(tr: &mut Tree, task: TaskId, notif: u64) -> Vec<Output> {
-    tr.apply(Input::Notified {
-        task,
-        notif,
-        forks: false,
-    })
+fn notified(tr: &mut Tree, task: TaskId, _notif: u64) -> Vec<Output> {
+    tr.apply(Input::Notified { task, forks: false })
 }
 
 /// `task` installs at `notif` and the kernel takes the fd: the subscription.
@@ -141,13 +137,11 @@ fn a_child_that_died_unseen_does_not_shift_the_children_made_after_the_install()
     // a fork whose child dies at once and is never seen
     tr.apply(Input::Notified {
         task: p,
-        notif: 1,
         forks: true,
     });
     let sub = installed(&mut tr, p, 2);
     tr.apply(Input::Notified {
         task: p,
-        notif: 3,
         forks: true,
     });
     let c = t(11);
@@ -155,9 +149,9 @@ fn a_child_that_died_unseen_does_not_shift_the_children_made_after_the_install()
     assert_eq!(tr.route(c), Some(sub), "made after the install");
 }
 
-// [D] pure (N3): a signal removes the install and the call restarts as a new notification: the pending subscription
-// is over, the restart is decided afresh (not refused for a membership that never was), and the late failure of the
-// first answer changes nothing
+// [D] pure (N3): a signal removes the install and the call restarts as a new notification. The new notification decides
+// nothing; the result of the first answer ends the pending install; and the restart's install (which the listener's
+// install gate holds back until then) is decided afresh, not refused for a membership that never was
 #[test]
 fn a_restarted_install_is_decided_afresh() {
     let mut tr = Tree::default();
@@ -168,23 +162,55 @@ fn a_restarted_install_is_decided_afresh() {
         tr.apply(Input::Install { task: p, notif: 1 }),
         [Output::Serve(0)]
     );
-    // the kernel removed notification 1; the call came again as 2
-    let out = notified(&mut tr, p, 2);
-    assert_eq!(out, [Output::Drop(0)]);
+    // the kernel removed notification 1; the call came again as 2: nothing is decided by that
+    assert_eq!(notified(&mut tr, p, 2), []);
+    assert_eq!(tr.state(0), Some(SubState::Pending { tid: 10, notif: 1 }));
+    // the first answer found its call removed
+    let late = tr.apply(Input::AddfdDone {
+        task: p,
+        notif: 1,
+        sub: 0,
+        result: AddFd::Gone,
+    });
+    assert_eq!(late, [Output::Drop(0)]);
     assert_eq!(
         tr.apply(Input::Install { task: p, notif: 2 }),
         [Output::Serve(1)],
         "no wrong refusal"
     );
-    // the old answer fails late: it is not this subscription's pending any more
-    let late = tr.apply(Input::AddfdDone {
+}
+
+// [D] pure (N2, the answer wakes the task): the answer went out and its result is not applied yet; the task's next
+// notification is in the same tree state as before, and the result then makes the subscription installed
+#[test]
+fn a_notification_between_an_answer_and_its_result_does_not_undo_the_install() {
+    let mut tr = Tree::default();
+    let p = t(10);
+    born(&mut tr, p, None);
+    notified(&mut tr, p, 1);
+    let sub = match tr.apply(Input::Install { task: p, notif: 1 }).as_slice() {
+        [Output::Serve(s)] => *s,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        notified(&mut tr, p, 2),
+        [],
+        "the task went on; nothing is decided"
+    );
+    let out = tr.apply(Input::AddfdDone {
         task: p,
         notif: 1,
-        sub: 0,
-        result: AddFd::Failed(libc::ENOENT),
+        sub,
+        result: AddFd::Ok,
     });
-    assert!(late.is_empty(), "{late:?}");
-    assert_eq!(tr.state(1), Some(SubState::Pending { tid: 10, notif: 2 }));
+    assert!(out.is_empty(), "{out:?}");
+    assert_eq!(tr.state(sub), Some(SubState::Installed));
+    assert_eq!(tr.route(p), Some(sub));
+    notified(&mut tr, p, 3);
+    assert_eq!(
+        tr.apply(Input::Install { task: p, notif: 3 }),
+        [Output::Busy]
+    );
 }
 
 // [D] pure (N4): the last member exits before a child of it has made a call: the stream stays open for that child,
@@ -198,7 +224,6 @@ fn a_child_with_no_call_yet_keeps_the_stream_open_after_its_parent_exits() {
     // p forks c; c is blocked in a call that is not notified
     tr.apply(Input::Notified {
         task: p,
-        notif: 2,
         forks: true,
     });
     tr.apply(Input::Emitted { sub });
@@ -261,7 +286,6 @@ fn a_child_is_a_member_from_its_first_sight_by_its_parent() {
     let sub = installed(&mut tr, p, 1);
     tr.apply(Input::Notified {
         task: p,
-        notif: 2,
         forks: true,
     });
     born(&mut tr, c, Some(p));
@@ -277,7 +301,6 @@ fn a_task_made_before_the_install_and_a_sibling_are_no_members() {
     born(&mut tr, p, None);
     tr.apply(Input::Notified {
         task: p,
-        notif: 1,
         forks: true,
     });
     // the caller reads the installer's children before the install: the child is learned, in no subscription
@@ -485,7 +508,6 @@ fn step(w: &mut World, tree: &mut Tree, e: usize) -> bool {
             }
             let out = tree.apply(Input::Notified {
                 task,
-                notif,
                 forks: kind == Kind::Fork,
             });
             w.outputs(Some(e), out);
@@ -709,6 +731,17 @@ fn run(ops: &[(u8, u8, u8)], picks: &[u8]) {
                 _ => {}
             }
             continue;
+        }
+        // the install gate: an install's decision waits while another install is between its decision and its result
+        let mut c = c;
+        if w.execs[c].kind == Kind::Install
+            && w.execs[c].step == 1
+            && let Some(holder) = w
+                .execs
+                .iter()
+                .position(|x| x.kind == Kind::Install && x.step == 2)
+        {
+            c = holder;
         }
         if !step(&mut w, &mut tree, c) {
             w.execs.remove(c);

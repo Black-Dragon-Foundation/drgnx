@@ -9,8 +9,10 @@
 //! - **A stream ends only when the tree says so.** `live` counts the members that are not gone (a child that a parent
 //!   was seen to make counts from the moment it is learned, before its first call). `inflight` counts the calls of
 //!   members that are answered and not yet emitted. The end is an output of whichever input brings both to zero.
-//! - **A thread has one call in flight.** A new notification of a tid proves that its old one was answered or removed:
-//!   a pending install of that tid is dropped then (a signal that restarted the call).
+//! - **A pending install is ended by the result of its answer only.** A notification of the installer while its install
+//!   is pending (a restart after a signal, or an answer that went out and woke the task first) decides nothing. The
+//!   listener holds the next install back until the result is applied (its install gate), so the next decision never
+//!   sees a membership that is about to be dropped.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -46,14 +48,10 @@ pub(crate) enum SubState {
 /// What the answering threads and the table tell the tree.
 #[derive(Clone, Debug)]
 pub(crate) enum Input {
-    /// A notification of `task`: a pending install of that tid with another id is over; the call is counted in flight.
+    /// A notification of `task`: the call is counted in flight in its subscription.
     /// `forks`: the call makes a task (a fork or a clone). It is decided before the answer, because the new task may
     /// make its first call as soon as the answer is sent: the new task is covered by what covers `task` now.
-    Notified {
-        task: TaskId,
-        notif: u64,
-        forks: bool,
-    },
+    Notified { task: TaskId, forks: bool },
     /// `task`'s install call is one that the outer serves: decide it.
     Install { task: TaskId, notif: u64 },
     /// The answer to an install, as the kernel took it.
@@ -156,7 +154,7 @@ impl Tree {
     pub(crate) fn apply(&mut self, input: Input) -> Vec<Output> {
         let mut out = Vec::new();
         match input {
-            Input::Notified { task, notif, forks } => self.notified(task, notif, forks, &mut out),
+            Input::Notified { task, forks } => self.notified(task, forks, &mut out),
             Input::Install { task, notif } => self.install(task, notif, &mut out),
             Input::AddfdDone {
                 task,
@@ -184,25 +182,19 @@ impl Tree {
         out
     }
 
-    fn notified(&mut self, task: TaskId, notif: u64, forks: bool, out: &mut Vec<Output>) {
-        // a pending install of this tid with another id: the call was removed (a signal) and restarted
-        let stale: Vec<SubId> = self
-            .subs
-            .iter()
-            .filter_map(|(id, s)| match s.state {
-                SubState::Pending { tid, notif: n } if tid == task.tid && n != notif => Some(*id),
-                _ => None,
-            })
-            .collect();
-        for s in stale {
-            self.drop_pending(s, out);
-        }
+    fn notified(&mut self, task: TaskId, forks: bool, out: &mut Vec<Output>) {
+        // A notification of the installer while its install is pending (the call restarted after a signal, or the answer
+        // went out and its result is not applied yet) decides nothing: the result of the answer is the one input that
+        // ends a pending install, and the next install waits for it (the listener's install gate).
         let covering = self.route(task);
         if forks && let Some(r) = self.tasks.get_mut(&task.tid) {
             r.forks.push_back(covering);
         }
+        // a call is counted once its subscription has the fd: a pending one has only its installer, whose call is the
+        // install itself
         if let Some(sub) = covering
             && let Some(s) = self.subs.get_mut(&sub)
+            && s.state == SubState::Installed
         {
             s.inflight += 1;
             out.push(Output::Counted(sub));
