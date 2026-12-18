@@ -53,6 +53,10 @@ pub struct StageId {
     /// under [`StageId::fixed_part`]; none: the declared keys.
     #[serde(default)]
     pub recorded: Option<Vec<Fact>>,
+    /// A hash of the preset's `[trace]` patterns (a traced stage): in the fixed part, so a fix of a pattern misses every
+    /// old manifest.
+    #[serde(default)]
+    pub recorder_tables: String,
 }
 
 impl StageId {
@@ -60,15 +64,14 @@ impl StageId {
     /// count); none for a stage that is not traced.
     pub fn fixed_part(&self, facts: &BTreeMap<String, String>) -> Option<String> {
         let named = self.recorded.as_ref()?;
-        // only the named facts; one the machine did not say is absent, which differs from one it said empty
-        let facts: BTreeMap<String, String> = named
-            .iter()
-            .filter_map(|f| {
-                facts
-                    .get(f.word())
-                    .map(|v| (f.word().to_string(), v.clone()))
-            })
-            .collect();
+        let all = facts;
+        // only the named facts. A fact that the machine could not say gives no key at all: a key must never be the same
+        // for a machine whose fact is unknown and for one whose fact is known (audit R6)
+        let mut said: BTreeMap<String, String> = BTreeMap::new();
+        for f in named {
+            said.insert(f.word().to_string(), facts.get(f.word())?.clone());
+        }
+        let facts = said;
         let platform = self.platform();
         let artifact_keys: Vec<(String, String)> = self
             .artifacts
@@ -82,6 +85,8 @@ impl StageId {
             toolchain_key: &self.toolchain,
             artifact_keys: &artifact_keys,
             facts: &facts,
+            recorder: all.get("recorder").map_or("", String::as_str),
+            trace_tables: &self.recorder_tables,
         }))
     }
 
@@ -228,6 +233,7 @@ mod tests {
             arch: "x86_64".into(),
             key: KeyCfg::default(),
             recorded: None,
+            recorder_tables: String::new(),
         }
     }
 

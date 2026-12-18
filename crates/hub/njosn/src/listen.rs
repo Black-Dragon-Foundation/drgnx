@@ -281,6 +281,35 @@ impl Listener {
         }
     }
 
+    /// Waits at most WITHIN for the kernel's notice (`POLLHUP`) that no traced task is left; whether none is. A forwarded
+    /// stream cannot tell, so it does not wait and says no. The wait is one poll on the listener fd, woken by the event
+    /// itself: the deadline only bounds a task that never ends.
+    pub fn wait_gone(&self, within: std::time::Duration) -> bool {
+        let Inner::Kernel { shared, .. } = &self.inner else {
+            return false;
+        };
+        let t0 = stund::real::instant();
+        loop {
+            let left = within.saturating_sub(t0.elapsed());
+            let mut p = libc::pollfd {
+                fd: shared.fd.as_raw_fd(),
+                // no requested event: `POLLHUP` is reported anyway, and a waiting notification (`POLLIN`, the reader
+                // threads' to answer) does not wake this poll
+                events: 0,
+                revents: 0,
+            };
+            let ms = i32::try_from(left.as_millis()).unwrap_or(i32::MAX);
+            // SAFETY: one valid pollfd; the timeout is in milliseconds.
+            let r = unsafe { libc::poll(&mut p, 1, ms) };
+            if r > 0 && p.revents & libc::POLLHUP != 0 {
+                return true;
+            }
+            if r == 0 || left.is_zero() {
+                return false;
+            }
+        }
+    }
+
     /// Notifications so far.
     pub fn notifications(&self) -> u64 {
         match &self.inner {
@@ -971,10 +1000,12 @@ impl Shared {
             self.cont(n.id);
             return;
         };
-        if self.addfd_send(n.id, &inner) {
-            self.subs.add(sub);
-        } else {
+        // The task is a member BEFORE its install is answered: the answer wakes it, and its next call (a second install)
+        // must find the membership, whatever the order of the two threads.
+        self.subs.add(sub.clone());
+        if !self.addfd_send(n.id, &inner) {
             // the task went, or the kernel refused: nothing was installed; the sub's thread ends with the listener
+            self.subs.remove(&sub);
             self.counts.aborted.fetch_add(1, Ordering::Relaxed);
         }
     }

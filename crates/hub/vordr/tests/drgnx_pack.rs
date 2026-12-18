@@ -52,6 +52,27 @@ fn drgnx_build_is_one_cargo_step_over_every_target() {
     assert_eq!(p.entry("nextest").unwrap().outputs_share, "compiled");
 }
 
+/// [D] pure (audit 2026-12-18, B6): a stage with `trace = true` writes the trace tables: its program is `nextest.sh`, which
+/// ends with `trace-tables.sh`. A stage without tables (the conformance shards: one `domr` process serves every group)
+/// never records, pays the tracer's cost and cannot be green.
+#[test]
+fn the_pack_traces_no_stage_that_writes_no_tables() {
+    let p = pack();
+    for s in &p.stages {
+        let r = p.resolve(&s.name).unwrap();
+        if format!("{:?}", r.get("trace")).contains("true") {
+            let run = format!("{:?}", r.get("run"));
+            assert!(
+                run.contains("test/jobs/nextest.sh"),
+                "stage {} is traced but its program does not write the trace tables: {run}",
+                s.name
+            );
+        }
+    }
+    let script = include_str!("../../../../test/jobs/nextest.sh");
+    assert!(script.contains("test/jobs/trace-tables.sh"), "{script}");
+}
+
 /// [D] pure (runners batch 2, the manager 2026-11-28; the proof run 10e, 2026-12-13; F2, 2026-12-16): the heavy stages
 /// write no memory ceiling (it is automatic: the machine's room, and the key's measured history), and nextest runs 16
 /// test threads.

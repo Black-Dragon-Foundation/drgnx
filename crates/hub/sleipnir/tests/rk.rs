@@ -46,6 +46,7 @@ fn record_spec(tree: &Path, nonce: u64) -> RecordSpec {
         trace: forseti::recorded::TraceSpec::default(),
         tables_dir: None,
         maps: vec![],
+        lowers: vec![],
     }
 }
 

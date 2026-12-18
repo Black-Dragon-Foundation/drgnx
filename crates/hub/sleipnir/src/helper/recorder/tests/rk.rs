@@ -68,6 +68,29 @@ fn a_working_writer_writes_one_line_per_event() {
     .unwrap();
 }
 
+/// F4: a recording carries the recorder's version with its facts, so the hub's fixed part holds it.
+#[test]
+fn a_recording_carries_the_recorder_version() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let spec = RecordSpec {
+            nonce: 1,
+            untraced: None,
+            mounts: njosn::MountTable::default(),
+            trace: forseti::recorded::TraceSpec::default(),
+            tables_dir: None,
+            maps: vec![],
+            lowers: vec![],
+        };
+        let rec = conclude(b, &spec, d.path(), Outcome::Complete, None);
+        assert_eq!(
+            rec.facts.get(crate::helper::facts::RECORDER_KEY),
+            Some(&crate::helper::facts::recorder_version())
+        );
+    })
+    .unwrap();
+}
+
 /// The state and the reducer's outcome make one: an untraced stage stays untraced, a loss of either side is kept once.
 #[test]
 fn the_outcomes_of_the_state_and_the_reducer_merge() {

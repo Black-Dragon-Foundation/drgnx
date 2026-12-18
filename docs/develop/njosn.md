@@ -66,6 +66,10 @@ the paths, then the answer, then the events. A call that goes away before the an
   the answer time in a histogram (bounds 1 µs, 2 µs, 4 µs … 1.05 s).
 - **Pids** are in the supervisor's pid namespace. A notification with pid 0 (a task the supervisor cannot see) gives
   `Loss(PidInvisible)`.
+- **The last task.** `Listener::wait_gone(within)` is one `poll` on the listener fd: the kernel sets `POLLHUP` when no
+  traced task is left. `exit` and `exit_group` stay notified (a task's end attributes its orphans). The recorder uses it
+  at the end of a job, so a long-lived task (a cache server) does not lose the recording. `njosn::SOURCES` holds the
+  sources that decide what a recording says; `sleipnir` hashes them into the recorder's version.
 
 ## Mount classes and the write log
 

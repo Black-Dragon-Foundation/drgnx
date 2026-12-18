@@ -145,6 +145,11 @@ pub struct RecordSpec {
     /// Container path prefix to host path prefix, for the files the tables name (a dep file).
     #[serde(default)]
     pub maps: Vec<(PathBuf, PathBuf)>,
+    /// For an output folder that is the lower layer of the job's own layer: its container path prefix and the lower
+    /// folder on the host. A file that the job did not write (a unit that cargo found fresh) is there, not in `maps`'
+    /// upper folder.
+    #[serde(default)]
+    pub lowers: Vec<(PathBuf, PathBuf)>,
 }
 
 /// The record of key requests that got no key in time (the helper writes it before `drgnx-key` exits 75).

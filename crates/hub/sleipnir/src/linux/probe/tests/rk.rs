@@ -13,7 +13,13 @@ fn the_probe_sends_the_key_facts() {
         for word in ["kernel", "cpu", "memory"] {
             assert!(got.contains_key(word), "{word} is missing: {got:?}");
         }
-        assert_eq!(got, collect(b, &ALL));
+        // the hardware facts, and the recorder's version (the runner's recorder is part of every key)
+        let mut want = collect(b, &ALL);
+        want.insert(
+            crate::helper::facts::RECORDER_KEY.into(),
+            crate::helper::facts::recorder_version(),
+        );
+        assert_eq!(got, want);
     })
     .unwrap();
 }

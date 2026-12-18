@@ -734,6 +734,10 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
             canon.get("units").and_then(|u| u.get("command")).is_some(),
         ),
         recorded: trace.as_ref().map(|t| t.facts.clone()),
+        recorder_tables: trace
+            .as_ref()
+            .map(|t| forseti::recorded::tables_hash(&t.tables))
+            .unwrap_or_default(),
     };
     // a timing run measures and a fresh one rebuilds: neither joins a job in flight nor reuses a pass
     let ident = if timing || cx.req.fresh {

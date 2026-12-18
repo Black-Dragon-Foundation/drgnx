@@ -13,6 +13,7 @@ fn record_spec() -> RecordSpec {
         trace: forseti::recorded::TraceSpec::default(),
         tables_dir: None,
         maps: vec![],
+        lowers: vec![],
     }
 }
 

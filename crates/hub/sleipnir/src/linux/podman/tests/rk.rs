@@ -10,6 +10,7 @@ fn mounts() -> TraceMounts {
         shim: "/r/bin/0.1.0/drgnx-njosn".into(),
         sock: "/r/jobs/x1a.1/njosn.sock".into(),
         nonce: 7,
+        probe_roots: vec!["/.cargo".into()],
     }
 }
 
@@ -104,6 +105,22 @@ fn the_mount_table_classes_each_mount() {
     assert_eq!(class("/sys/devices"), Some(MountClass::Kernel));
     assert_eq!(class("/dev/null"), Some(MountClass::Kernel));
     assert_eq!(class("/nowhere/at/all"), None);
+}
+
+/// [D] B3: the jobserver fifo that a cargo job gets at `/jobserver` is no escape (cargo and each rustc open it by path);
+/// R2: cargo looks for `.cargo/config.toml` in every parent folder up to `/`, and the stat of an absent one is no escape.
+#[test]
+fn the_jobserver_fifo_is_not_an_escape() {
+    let mut req = traced_req(&["cargo", "build"]);
+    let without = trace::mount_table(&req);
+    assert_eq!(without.class_of(std::path::Path::new("/jobserver")), None);
+    req.runner.as_mut().unwrap().jobserver = Some("/r/jobserver.fifo".into());
+    let t = trace::mount_table(&req);
+    let class = |p: &str| t.class_of(std::path::Path::new(p)).map(|(c, _)| c);
+    assert_eq!(class("/jobserver"), Some(MountClass::Kernel));
+    assert_eq!(class("/.cargo/config.toml"), Some(MountClass::Artifact));
+    // a neighbour of the fifo is still an escape
+    assert_eq!(class("/jobserver2/x"), None);
 }
 
 /// [D] Q2 B: a job with network or keys is never traced; a runner without access never traces.

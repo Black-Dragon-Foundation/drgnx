@@ -95,23 +95,80 @@ pub fn depfile_paths(text: &str) -> Vec<String> {
     out
 }
 
-/// The tree-relative form of PATH (inside the container) for a tree at TREE; relative paths are PACKAGE's.
-fn tree_rel(tree: &Path, package: &str, path: &str) -> Option<String> {
+/// The absolute path ABS without `.` and `..` (lexically: a `..` at the root stays at the root).
+fn clean(abs: &Path) -> PathBuf {
+    let mut out = PathBuf::from("/");
+    for c in abs.components() {
+        match c {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::Normal(n) => out.push(n),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// ABS cleaned, as a path relative to TREE, if it lies in it.
+fn under(tree: &Path, abs: &Path) -> Option<String> {
+    clean(abs)
+        .strip_prefix(tree)
+        .ok()
+        .and_then(|r| r.to_str())
+        .map(String::from)
+}
+
+/// The container path of a package folder: PACKAGE is relative to TREE, or absolute (a package outside the workspace).
+fn package_at(tree: &Path, package: &str) -> PathBuf {
+    let p = Path::new(package);
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        tree.join(p)
+    }
+}
+
+/// A dep file's line as a path relative to TREE. rustc runs in the workspace root for a workspace member, so a relative
+/// line is the tree's, not the package's; a package outside the tree has its own folder as the base, and so its lines
+/// leave the tree.
+pub fn depfile_rel(tree: &Path, package: &str, path: &str) -> Option<String> {
+    let p = Path::new(path);
+    if p.is_absolute() {
+        return under(tree, p);
+    }
+    let pkg = package_at(tree, package);
+    if !pkg.starts_with(tree) {
+        return None;
+    }
+    under(tree, &tree.join(p))
+}
+
+/// A `rerun-if-changed` line as a path relative to TREE: cargo runs a build script in its package's folder.
+pub fn rerun_rel(tree: &Path, package: &str, path: &str) -> Option<String> {
     let p = Path::new(path);
     let abs = if p.is_absolute() {
         p.to_path_buf()
     } else {
-        Path::new(package).join(p)
+        package_at(tree, package).join(p)
     };
-    let abs = if abs.is_absolute() {
-        abs
-    } else {
-        tree.join(abs)
-    };
-    abs.strip_prefix(tree)
-        .ok()
-        .and_then(|r| r.to_str())
-        .map(String::from)
+    under(tree, &abs)
+}
+
+/// `PATH` lines of `outputs.tsv`: the output files and folders that the build step named.
+pub fn output_paths(text: &str) -> Vec<PathBuf> {
+    text.lines()
+        .filter(|l| !l.is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// `EXE\tHASH` lines of `compile-exes.tsv`.
+pub fn compile_exes(text: &str) -> BTreeMap<PathBuf, String> {
+    text.lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(e, h)| (PathBuf::from(e), h.to_string()))
+        .collect()
 }
 
 /// The host path of the container path INSIDE, by the longest mapped prefix.
@@ -146,15 +203,33 @@ pub fn load(b: &saman::Blocking, spec: &RecordSpec, tree: &Path) -> (Tables, Vec
     if let Some(text) = read("unit-edges.tsv", &mut losses) {
         t.edges = unit_edges(&text);
     }
+    // two tables that a pack may not make: no table is no entries, never a guess
+    let optional = |name: &str| eitri::read_string(b, &dir.join(name), CAP).ok();
+    if let Some(text) = optional("compile-exes.tsv") {
+        t.compile_exes = compile_exes(&text);
+    }
+    if let Some(text) = optional("outputs.tsv") {
+        t.outputs_named = output_paths(&text).into_iter().collect();
+    }
     let rerun = Regex::new(&spec.trace.tables.rerun_if_changed).ok();
     if let Some(text) = read("compile-units.tsv", &mut losses) {
         for row in compile_rows(&text) {
             let mut lines: Vec<String> = vec![];
+            // a file that cargo found fresh is in the lower layer of a borrowed folder, not in the job's own upper one
             let from = |inside: &str, losses: &mut Vec<Loss>| -> Option<String> {
-                let host = host_of(&spec.maps, Path::new(inside))?;
-                eitri::read_string(b, &host, CAP)
-                    .map_err(|_| losses.push(lost(&host)))
-                    .ok()
+                let inside = Path::new(inside);
+                let hosts: Vec<PathBuf> =
+                    [host_of(&spec.maps, inside), host_of(&spec.lowers, inside)]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                for h in &hosts {
+                    if let Ok(text) = eitri::read_string(b, h, CAP) {
+                        return Some(text);
+                    }
+                }
+                hosts.first().map(|h| losses.push(lost(h)))?;
+                None
             };
             if let Some(d) = &row.depfile
                 && let Some(text) = from(d, &mut losses)
@@ -162,7 +237,7 @@ pub fn load(b: &saman::Blocking, spec: &RecordSpec, tree: &Path) -> (Tables, Vec
                 lines.extend(
                     depfile_paths(&text)
                         .iter()
-                        .filter_map(|p| tree_rel(tree, &row.package_dir, p)),
+                        .filter_map(|p| depfile_rel(tree, &row.package_dir, p)),
                 );
             }
             if let (Some(o), Some(re)) = (&row.build_output, &rerun)
@@ -170,7 +245,7 @@ pub fn load(b: &saman::Blocking, spec: &RecordSpec, tree: &Path) -> (Tables, Vec
             {
                 lines.extend(text.lines().filter_map(|l| {
                     let p = re.captures(l)?.get(1)?.as_str();
-                    tree_rel(tree, &row.package_dir, p)
+                    rerun_rel(tree, &row.package_dir, p)
                 }));
             }
             lines.sort();
@@ -212,14 +287,116 @@ mod tests {
     fn a_path_outside_the_tree_is_not_a_line() {
         let tree = Path::new("/work");
         assert_eq!(
-            tree_rel(tree, "/work/p", "src/a.rs").as_deref(),
+            rerun_rel(tree, "/work/p", "src/a.rs").as_deref(),
             Some("p/src/a.rs")
         );
         assert_eq!(
-            tree_rel(tree, "/work/p", "/work/q/b.rs").as_deref(),
+            rerun_rel(tree, "/work/p", "/work/q/b.rs").as_deref(),
             Some("q/b.rs")
         );
-        assert_eq!(tree_rel(tree, "/work/p", "/usr/lib/x.rs"), None);
+        assert_eq!(rerun_rel(tree, "/work/p", "/usr/lib/x.rs"), None);
+    }
+
+    /// F6: rustc runs in the workspace root, so a member's `.d` lists `crates/x/src/lib.rs`, not `src/lib.rs`: the line
+    /// is relative to the tree. (UNVERIFIED against real rustc here: `trace_tables.rs` of vordr runs real cargo.)
+    #[test]
+    fn a_dep_file_line_relative_to_the_workspace_root_names_the_tracked_file() {
+        let tree = Path::new("/work");
+        assert_eq!(
+            depfile_rel(tree, "crates/x", "crates/x/src/lib.rs").as_deref(),
+            Some("crates/x/src/lib.rs")
+        );
+        assert_eq!(
+            depfile_rel(tree, "crates/x", "/work/crates/x/src/a.rs").as_deref(),
+            Some("crates/x/src/a.rs")
+        );
+        assert_eq!(depfile_rel(tree, "crates/x", "/usr/lib/rustlib/x.rs"), None);
+    }
+
+    /// F6: a line with `..` (an `include_str!("../Cargo.toml")`, a build script's `rerun-if-changed=../data`) is
+    /// normalised; a build script's lines are relative to its package.
+    #[test]
+    fn a_dot_dot_line_is_normalised() {
+        let tree = Path::new("/work");
+        assert_eq!(
+            depfile_rel(tree, "crates/x", "crates/x/tests/../Cargo.toml").as_deref(),
+            Some("crates/x/Cargo.toml")
+        );
+        assert_eq!(
+            rerun_rel(tree, "crates/x", "../y/data.txt").as_deref(),
+            Some("crates/y/data.txt")
+        );
+        assert_eq!(
+            rerun_rel(tree, "crates/x", "build.rs").as_deref(),
+            Some("crates/x/build.rs")
+        );
+        // out of the tree by `..`
+        assert_eq!(rerun_rel(tree, "crates/x", "../../../outside"), None);
+    }
+
+    #[test]
+    fn the_outputs_table_lists_paths_and_skips_blank_lines() {
+        assert_eq!(
+            output_paths(
+                "/outputs/target/debug/deps/libfoo-0123456789abcdef.rlib\n\n/outputs/target/debug/.fingerprint/foo-0123456789abcdef\n"
+            ),
+            vec![
+                PathBuf::from("/outputs/target/debug/deps/libfoo-0123456789abcdef.rlib"),
+                PathBuf::from("/outputs/target/debug/.fingerprint/foo-0123456789abcdef"),
+            ]
+        );
+    }
+
+    /// B4: a fresh unit's `.d` is in the lower layer of a borrowed target; the upper holds only what the job wrote.
+    #[test]
+    fn a_dep_file_in_the_lower_layer_is_read() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (tables, upper, lower) =
+                (d.path().join("t"), d.path().join("u"), d.path().join("l"));
+            for p in [&tables, &upper, &lower.join("debug/deps")] {
+                eitri::fs::create_dir_all(b, p).unwrap();
+            }
+            eitri::replace_file(b, &tables.join("exec-units.tsv"), b"").unwrap();
+            eitri::replace_file(b, &tables.join("unit-edges.tsv"), b"").unwrap();
+            eitri::replace_file(
+                b,
+                &tables.join("compile-units.tsv"),
+                b"0123456789abcdef\tcrates/x\t/outputs/target/debug/deps/x-0123456789abcdef.d\t-\n",
+            )
+            .unwrap();
+            eitri::replace_file(
+                b,
+                &tables.join("outputs.tsv"),
+                b"/outputs/target/debug/deps/libx-0123456789abcdef.rlib\n",
+            )
+            .unwrap();
+            eitri::replace_file(
+                b,
+                &lower.join("debug/deps/x-0123456789abcdef.d"),
+                b"x.rlib: crates/x/src/lib.rs\n",
+            )
+            .unwrap();
+            let spec = RecordSpec {
+                nonce: 1,
+                untraced: None,
+                mounts: njosn::MountTable::default(),
+                trace: forseti::recorded::TraceSpec::default(),
+                tables_dir: Some(tables),
+                maps: vec![("/outputs/target".into(), upper)],
+                lowers: vec![("/outputs/target".into(), lower)],
+            };
+            let (t, losses) = load(b, &spec, Path::new("/work"));
+            assert!(losses.is_empty(), "{losses:?}");
+            assert_eq!(
+                t.compile_units["0123456789abcdef"].lines,
+                vec!["crates/x/src/lib.rs".to_string()]
+            );
+            assert!(t.outputs_named.contains(Path::new(
+                "/outputs/target/debug/deps/libx-0123456789abcdef.rlib"
+            )));
+        })
+        .unwrap();
     }
 
     #[test]

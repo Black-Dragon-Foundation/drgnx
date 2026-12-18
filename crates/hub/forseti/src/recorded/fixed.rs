@@ -45,6 +45,20 @@ pub struct FixedPart<'a> {
     pub artifact_keys: &'a [(String, String)],
     /// The facts the stage names, by word, with their values.
     pub facts: &'a BTreeMap<String, String>,
+    /// The runner's recorder version (its call table and its reducer): a fix of the recorder makes every old manifest a
+    /// miss, with no one to remember it.
+    pub recorder: &'a str,
+    /// A hash of the preset's trace patterns ([`tables_hash`]).
+    pub trace_tables: &'a str,
+}
+
+/// A hash of the preset's `[trace]` table (hex SHA-256 of its `Debug` form: every field is in it).
+pub fn tables_hash(t: &super::TraceTables) -> String {
+    let text = format!("{t:?}");
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// The fixed part's key (hex SHA-256). Every list is sorted before it is fed, so the order of the inputs is not part of
@@ -62,6 +76,10 @@ pub fn fixed_part(f: &FixedPart) -> String {
         f.artifact_keys.iter().map(|(a, b)| (a, b)),
     );
     pairs(&mut h, "fact", f.facts.iter());
+    h.str("recorder");
+    h.str(f.recorder);
+    h.str("trace-tables");
+    h.str(f.trace_tables);
     h.0.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 

@@ -129,7 +129,9 @@ fn the_cargo_preset_has_a_trace_table() {
     let t = crate::preset::builtin("cargo").unwrap().trace.unwrap();
     assert!(t.build_step.contains("nextest archive"));
     assert!(!t.exec_units.is_empty() && !t.compile_units.is_empty() && !t.unit_edges.is_empty());
-    assert!(t.compile_from_argv.contains("metadata"));
+    // the hash of a unit's file names, and only a rustc is a compile (an sccache client has the same argv)
+    assert!(t.compile_from_argv.contains("extra-filename"));
+    assert!(!t.compile_exe.is_empty());
 }
 
 // [D] pure: a trace table that lacks a key is refused at its line

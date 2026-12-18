@@ -488,6 +488,26 @@ Else the stage runs as before and the recorder says why it recorded nothing (`Ou
   `Recorded` in `result.json`: reads by unit, the stage-wide reads, the compile audit, the facts and the counts. A read the
   recorder could not see, resolve or attribute is a typed loss, never a silent gap. `docs/develop/njosn.md` has the
   filter and the events.
+- Rules of the reducer (audit 2026-12-18; correctness before hit rate):
+  - A build tool's read (a task of no unit) is always a stage-wide input. A file that some unit's `.d` lists is still one:
+    the lists no longer remove reads. Cost: cargo stats every source, so a size-changing edit of any source misses every
+    unit of the stage.
+  - A call that writes also reads. An open for read and write reads the old content; a creating or truncating open and each
+    change call (`utimensat`, `chmod`, `truncate`, `unlink`, `mkdir`, the source of a `rename`) read the path's existence.
+    Only for the tree: the job's outputs and scratch are not tracked content.
+  - A path that the stage wrote and a unit read is a `CrossUnit` loss, not a dropped read. A read of the build step's
+    outputs by a task of no unit is never stale; a unit's read of an output the step names (`outputs.tsv`) is not either.
+  - A program that is not in `exec-units.tsv` by its path is found by its file name when exactly one entry has that name
+    (the run step executes copies of the build step's binaries).
+  - A compile counts only when its program matches the preset's `compile-exe`; a caching wrapper does not.
+  - A dep file is found in the job's own layer, then in the borrowed lower layer (`RecordSpec.lowers`). Its relative
+    lines are the workspace root's; a `rerun-if-changed` line is its package's. Both have `..` taken out.
+- The recorder's version is a hash of njosn's sources and of the reducer, tables, facts and recorder here. It is the
+  `recorder` fact of every recording and part of the fixed part with a hash of the preset's `[trace]`: a fix of the
+  recorder makes every old manifest a miss. A stage that names a fact the machine could not say has no fixed part.
+- At the end of a job the recorder waits at most 3 s (one poll, woken by the kernel's `POLLHUP`) for the last traced task,
+  so a server that the build started does not lose the recording. A task that never ends makes the end a stop.
+- A trusted compile verdict never replaces an untrusted one at the same key.
 
 ## Keys
 

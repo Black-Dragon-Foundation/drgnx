@@ -22,6 +22,8 @@ pub struct TraceMounts {
     pub shim: PathBuf,
     pub sock: PathBuf,
     pub nonce: u64,
+    /// The preset's folders at the top of the file system that its tool probes ([`forseti::recorded::TraceTables`]).
+    pub probe_roots: Vec<String>,
 }
 
 /// `[SHIM_INSIDE, "record", "--nonce", N, "--", CMD...]`.
@@ -63,6 +65,18 @@ pub fn mount_table(req: &ContainerReq) -> njosn::MountTable {
             .map(|r| (PathBuf::from(r), MountClass::Artifact)),
     );
     if let Some(m) = &req.runner {
+        // the jobserver fifo: cargo and each rustc open it by path, and it holds no file content (audit B3)
+        if m.jobserver.is_some() {
+            rows.push((super::JOBSERVER_INSIDE.into(), MountClass::Kernel));
+        }
+        // the preset's tool looks for its config in every folder up to `/`: the stat of an absent file is no escape (R2)
+        if let Some(t) = &m.trace {
+            rows.extend(
+                t.probe_roots
+                    .iter()
+                    .map(|r| (r.into(), MountClass::Artifact)),
+            );
+        }
         rows.extend(
             m.outputs
                 .iter()

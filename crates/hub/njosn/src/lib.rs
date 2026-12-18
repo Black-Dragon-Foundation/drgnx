@@ -56,6 +56,23 @@ pub use resolve::{open_root, resolve, resolve_in};
 /// that does not know the flag refuses the install with `EINVAL`.
 pub const RESTART_BEFORE_RECV_FLAG: libc::c_ulong = 1 << 6;
 
+/// The sources that decide what a recording says (the call table, the filter, the reader, the path resolution, the task
+/// table, the write log and the mounts). `sleipnir` hashes them into the recorder's version: a change here is a new
+/// version, so the manifests that the old recorder made are misses (recorded keys, audit F4).
+pub const SOURCES: [&str; 11] = [
+    include_str!("event.rs"),
+    include_str!("forward.rs"),
+    include_str!("listen.rs"),
+    include_str!("mounts.rs"),
+    include_str!("program.rs"),
+    include_str!("read.rs"),
+    include_str!("record.rs"),
+    include_str!("resolve.rs"),
+    include_str!("table.rs"),
+    include_str!("tasks.rs"),
+    include_str!("writes.rs"),
+];
+
 /// The name of call `nr` on this architecture, as the table names it (`"rename"`, `"symlinkat"`): the reducer's way to
 /// ask what a [`Call`] was, with no table of its own.
 pub fn call_name(nr: u32) -> Option<&'static str> {

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The `nextest` stage's program (a stage program longer than one line is a script: docs/guide/job-packs.md, "Scripts").
 # Two steps in one job, so that a recorder sees both: the build step makes a nextest archive (and keeps cargo's JSON
-# messages), the run step runs the archive. Then three tables say how a recorded process maps to a compile unit.
+# messages), the run step runs the archive. Then `trace-tables.sh` says how a recorded process maps to a compile unit.
 # Usage: bash test/jobs/nextest.sh GRAMMARS MODELS [CARGO FLAGS] -- [nextest args, the selected rows]
 set -euo pipefail
 grammars=${1:?usage: nextest.sh GRAMMARS MODELS [CARGO FLAGS] -- [ARGS]}
@@ -21,6 +21,8 @@ export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$models"
 
 target=${CARGO_TARGET_DIR:-target}
 trace="$target/drgnx-trace"
+# the tables of an older job are not this job's: a job whose tables cannot be made has none, and says so
+rm -rf "$trace"
 mkdir -p "$trace"
 
 # the build step: cargo's messages (fresh units too) are the set of compile units
@@ -41,41 +43,7 @@ if [ -n "$junit" ]; then
   cp "$junit" "$target/nextest/ci/junit.xml"
 fi
 
-# the three tables of the cargo preset's `[trace]`; a table that cannot be made is a warning, and the recorder reports
-# the stage as incomplete (the stage's own result is the run step's)
-meta=$(mktemp)
-if cargo metadata --locked --format-version 1 > "$meta" 2>/dev/null; then
-  names='(.packages | map({key: .id, value: .name}) | from_entries)'
-  dirs='(.workspace_root as $w | .packages | map({key: .id, value: (.manifest_path | sub("/Cargo.toml$"; "") | ltrimstr($w + "/"))}) | from_entries)'
-  # EXE<TAB>UNIT: a test binary and the package it belongs to
-  jq -r --slurpfile m "$meta" '
-    ($m[0] | '"$names"') as $n
-    | select(.reason == "compiler-artifact" and .executable != null and .profile.test == true)
-    | "\(.executable)\t\($n[.package_id])"' "$trace/cargo.jsonl" | sort -u > "$trace/exec-units.tsv" || echo "warning: no exec-units table" >&2
-  # HASH<TAB>PACKAGE_DIR<TAB>DEPFILE or -<TAB>BUILD_OUTPUT or -
-  jq -r --slurpfile m "$meta" '
-    ($m[0] | '"$dirs"') as $d
-    | if .reason == "compiler-artifact" then
-        (.filenames[0] // empty) as $f
-        | ($f | capture("-(?<h>[0-9a-f]{16})(\\.[a-z]+)?$").h) as $h
-        | "\($h)\t\($d[.package_id] // "-")\t\($f | sub("\\.[a-z]+$"; "") + ".d")\t-"
-      elif .reason == "build-script-executed" then
-        (.out_dir | capture("-(?<h>[0-9a-f]{16})/out$").h) as $h
-        | "\($h)\t\($d[.package_id] // "-")\t-\t\(.out_dir | sub("/out$"; "/output"))"
-      else empty end' "$trace/cargo.jsonl" | sort -u > "$trace/compile-units.tsv" || echo "warning: no compile-units table" >&2
-  # UNIT<TAB>COMPILE_HASH: every compile unit of a package in the unit's dependency closure (wider is safe)
-  jq -c 'select(.reason == "compiler-artifact" or .reason == "build-script-executed")
-    | {id: .package_id, h: ((.filenames[0] // .out_dir) | capture("-(?<h>[0-9a-f]{16})(/out|\\.[a-z]+)?$").h)}' \
-    "$trace/cargo.jsonl" | jq -rs --slurpfile m "$meta" '
-    ($m[0] | '"$names"') as $n
-    | ($m[0].resolve.nodes | map({key: .id, value: [.deps[].pkg]}) | from_entries) as $g
-    | ($m[0].workspace_members) as $ws
-    | def reach($s): ([$s] | until(. as $a | ([$a[] | ($g[.] // [])[]] + $a | unique) == $a; ([.[] | ($g[.] // [])[]] + .) | unique));
-      . as $units
-    | $ws[] | . as $w | reach($w) as $r
-    | $units[] | select(.id as $i | $r | index($i)) | "\($n[$w])\t\(.h)"' | sort -u > "$trace/unit-edges.tsv" || echo "warning: no unit-edges table" >&2
-else
-  echo "warning: no cargo metadata: the trace tables are not made" >&2
-fi
-rm -f "$meta"
+# the trace tables; one that cannot be made is a warning, and the recorder reports the stage as incomplete (the stage's
+# own result is the run step's)
+bash test/jobs/trace-tables.sh "$trace" || echo "warning: the trace tables are not complete" >&2
 exit "$rc"
