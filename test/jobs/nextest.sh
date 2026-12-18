@@ -23,7 +23,8 @@ target=${CARGO_TARGET_DIR:-target}
 trace="$target/drgnx-trace"
 # the tables of an older job are not this job's: a job whose tables cannot be made has none, and says so
 rm -rf "$trace"
-mkdir -p "$trace"
+# the extract folder must exist: nextest canonicalizes it before it extracts
+mkdir -p "$trace/x"
 
 # the build step: cargo's messages (fresh units too) are the set of compile units
 cargo nextest archive --workspace "${cargo_flags[@]}" \
@@ -36,12 +37,8 @@ cargo nextest run --archive-file "$trace/tests.tar.zst" --workspace-remap "$PWD"
   --extract-to "$trace/x" --extract-overwrite \
   --profile ci --no-fail-fast --retries 0 --test-threads 16 "$@" || rc=$?
 
-# the stage's report is read from the target folder (the preset's `[results]`)
-junit=$(find "$trace/x" -path '*/nextest/ci/junit.xml' -print -quit 2>/dev/null || true)
-if [ -n "$junit" ]; then
-  mkdir -p "$target/nextest/ci"
-  cp "$junit" "$target/nextest/ci/junit.xml"
-fi
+# the stage's report (the preset's `[results]`) is written by nextest itself to target/nextest/ci/junit.xml: with
+# `--workspace-remap` its target folder is the remapped one, not the extract folder (live run, 2026-12-18)
 
 # the trace tables; one that cannot be made is a warning, and the recorder reports the stage as incomplete (the stage's
 # own result is the run step's)
