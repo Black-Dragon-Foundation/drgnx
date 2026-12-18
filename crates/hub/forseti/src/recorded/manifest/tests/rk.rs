@@ -12,6 +12,29 @@ fn holds(entries: &[Entry], files: &[TreeFile]) -> bool {
     TreeIndex::of(files).holds(entries)
 }
 
+/// The reference: the digest of the names and modes directly under PATH, by a plain scan of the whole listing (no index).
+fn scan_digest(path: &str, files: &[TreeFile]) -> String {
+    let prefix = match path {
+        "" | "." => String::new(),
+        p => format!("{}/", p.trim_end_matches('/')),
+    };
+    let mut children: BTreeMap<&str, u32> = BTreeMap::new();
+    for t in files {
+        let Some(rest) = t.path.strip_prefix(prefix.as_str()) else {
+            continue;
+        };
+        match rest.split_once('/') {
+            Some((dir, _)) => {
+                children.insert(dir, 0o040000);
+            }
+            None => {
+                children.insert(rest, t.mode.unwrap_or(0));
+            }
+        }
+    }
+    digest_of(&children)
+}
+
 fn tree() -> Vec<TreeFile> {
     vec![
         f("a/x.txt", 0o100644, "b1"),
@@ -52,7 +75,7 @@ fn the_index_digest_equals_the_listing_digest_for_every_directory() {
     let files = tree();
     let idx = TreeIndex::of(&files);
     for p in ["", ".", "a", "a/", "a/sub", "nowhere", "top"] {
-        assert_eq!(idx.dir_digest(p), dir_digest(p, &files), "{p:?}");
+        assert_eq!(idx.dir_digest(p), scan_digest(p, &files), "{p:?}");
     }
     assert_ne!(idx.dir_digest("a"), idx.dir_digest("a/sub"));
 }
