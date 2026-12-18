@@ -1950,12 +1950,17 @@ pub struct ForgottenProject {
     pub manifests: u32,
 }
 
-/// `jobs/records-forget`'s answer: one row for each project that has the stage.
+/// `jobs/records-forget`'s answer: one row for each project that has the stage. A hub holds at most
+/// [`FORGOTTEN_PROJECTS_MAX`] projects with jobs, the same bound that `jobs/audit` uses for its rows.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RecordsForgotten {
+    #[schemars(length(max = 1000))]
     pub projects: Vec<ForgottenProject>,
 }
+
+/// The most rows `jobs/records-forget` answers (the schema's `maxItems` of `projects`).
+pub const FORGOTTEN_PROJECTS_MAX: usize = 1000;
 
 /// The levels a series is about, from the whole machine down to one job (`sleipnir::proto::telemetry::Level`).
 pub const TELEMETRY_LEVELS: [&str; 4] = ["runner", "slot", "reservation", "job"];
