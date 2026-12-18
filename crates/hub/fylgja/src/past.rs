@@ -479,10 +479,6 @@ impl History {
     /// this returns. Blocking. The scans are one step each ([`History::scan`]), so a scan that runs now ends first.
     pub fn close(&self, _b: &saman::Blocking) {}
 
-    /// The hub's stop: the index's store thread (if a scan opened it) is asked to end, and joined; the file is free when
-    /// this returns. Blocking. The scans are one step each ([`History::scan`]), so a scan that runs now ends first.
-    pub fn close(&self, _b: &saman::Blocking) {}
-
     /// Read the CLIs' folders ROOTS into the index at DB_PATH from now on.
     pub fn configure(&self, db_path: PathBuf, roots: Roots) {
         self.configure_on(db_path, roots, None);
