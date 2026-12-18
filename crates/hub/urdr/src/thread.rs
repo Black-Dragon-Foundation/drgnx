@@ -1,9 +1,9 @@
 //! The store thread: it owns the connection and runs closures sent over a bounded channel (design 5.2).
 
 use crate::disk::Disks;
+use crate::keeper::Keeper;
 use crate::pressure::{Event, Gauge, Limits, Reading};
 use crate::sync::{Before, Syncer};
-use crate::wal::Frames;
 use crate::{Connection, Error, Mode, Result, Stopper, StoreSpec, open_store};
 use saman::owner::ThreadEnd;
 use saman::tree::End;
@@ -24,12 +24,12 @@ pub(crate) const BACKGROUND: usize = 32;
 /// which the thread checkpoints between two requests (about 1000 pages: SQLite's own automatic threshold, which runs
 /// inside the commit that crosses it and so makes that commit, and every request behind it, wait for the disk). The
 /// file's size is no measure: a checkpoint leaves it as large as it was.
-const WAL_SOFT: u64 = 4 << 20;
+pub(crate) const WAL_SOFT: u64 = 4 << 20;
 
 /// `journal_size_limit`: the WAL a restart of the log cuts back to this size. It only bounds the file on the disk; the
-/// pressure and the checkpoint trigger read the pending frames ([`Frames`]), so a file that stays at this size with
+/// pressure and the checkpoint trigger read the pending frames ([`crate::wal::Frames`]), so a file that stays at this size with
 /// nothing pending is calm.
-const WAL_LIMIT: i64 = 64 << 20;
+pub(crate) const WAL_LIMIT: i64 = 64 << 20;
 
 /// Whose request it is. The thread takes every waiting interactive request before a background one: a request of the
 /// editor, a query or the control plane waits for the one request that runs, never for the work behind it.
@@ -97,14 +97,14 @@ impl Waiting {
 /// Whether a checkpoint's report asks the next checkpoint at once: it copied frames back and more than [`WAL_SOFT`] bytes
 /// of frames still wait. A report that copied nothing means a reader holds the log: asking again would only spin, and the
 /// next write asks as it always did.
-fn asks_again(copied: u64, pending_bytes: u64) -> bool {
+pub(crate) fn asks_again(copied: u64, pending_bytes: u64) -> bool {
     copied > 0 && pending_bytes > WAL_SOFT
 }
 
 /// The store thread's one writer of its own pressure: EVENT goes to the GAUGE, the store's own reading is published when
 /// the pressure moved (a reading that only got newer wakes nobody), and the store tells its disk its level: the disk's one
 /// state is what producers wait on ([`crate::disk`]). A change is one log line.
-fn feed(gauge: &mut Gauge, out: &Out, event: Event) {
+pub(crate) fn feed(gauge: &mut Gauge, out: &Out, event: Event) {
     let now = Instant::now();
     // a test's new limits come with their hold: the disk holds by it from now on
     #[cfg(feature = "test-hooks")]
@@ -146,15 +146,15 @@ fn feed(gauge: &mut Gauge, out: &Out, event: Event) {
 }
 
 /// Where the store thread says its pressure: the watch every reader holds, and the change bus once the hub gives one.
-struct Out {
-    watch: watch::Sender<Reading>,
+pub(crate) struct Out {
+    pub(crate) watch: watch::Sender<Reading>,
     /// The store's place on its disk: it says the store's level, and leaves when the thread ends.
-    member: crate::disk::Member,
+    pub(crate) member: crate::disk::Member,
     /// The store's folder and file (`code/ab12.db`): its name in the fact.
-    name: String,
-    bus: Arc<std::sync::OnceLock<straumr::Volatile>>,
+    pub(crate) name: String,
+    pub(crate) bus: Arc<std::sync::OnceLock<straumr::Volatile>>,
     /// The read lane's record of the reads in flight (the handles' too).
-    held: Arc<crate::readers::Log>,
+    pub(crate) held: Arc<crate::readers::Log>,
 }
 
 /// How many reader threads a writable store has (each owns a read-only connection of its file); a read-only store's
@@ -162,7 +162,7 @@ struct Out {
 pub const READERS: usize = 2;
 
 /// A message to a reader thread.
-enum ReadMsg {
+pub(crate) enum ReadMsg {
     /// A read: the reader thread's token and its connection (`&mut`, for a caller that uses a backup or a savepoint).
     Run(Box<dyn FnOnce(&saman::Blocking, &mut Connection) + Send>),
     Stop,
@@ -170,14 +170,14 @@ enum ReadMsg {
 
 /// The store's read lane: threads that each own a connection of the file that only reads, so a read never waits for a
 /// request or a commit of the owner thread (WAL readers and the writer do not block each other). The owner thread ends them.
-struct Readers {
-    tx: std::sync::mpsc::Sender<ReadMsg>,
+pub(crate) struct Readers {
+    pub(crate) tx: std::sync::mpsc::Sender<ReadMsg>,
     threads: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl Readers {
     /// N threads on read-only connections of PATH (opened here, so a failure is the caller's).
-    fn start(path: &std::path::Path, n: usize) -> Result<Readers> {
+    pub(crate) fn start(path: &std::path::Path, n: usize) -> Result<Readers> {
         let (tx, rx) = std::sync::mpsc::channel::<ReadMsg>();
         let rx = Arc::new(Mutex::new(rx));
         let mut threads = Vec::new();
@@ -218,7 +218,7 @@ impl Readers {
     }
 
     /// Every read asked so far runs, then the threads end and their connections close.
-    fn end(self, b: &saman::Blocking) {
+    pub(crate) fn end(self, b: &saman::Blocking) {
         for _ in &self.threads {
             saman::delivered(self.tx.send(ReadMsg::Stop), "urdr readers stop");
         }
@@ -227,6 +227,45 @@ impl Readers {
                 tracing::warn!("a urdr reader thread panicked");
             }
         }
+    }
+}
+
+/// F on a reader thread of the lane READS, recorded in HELD while it runs (ROOM, when there is one, is held until it has
+/// run). The one send of a read to a lane: a store's handle and an owned file's [`crate::ReadLane`] both use it.
+pub(crate) async fn lane_read<R: Send + 'static>(
+    reads: &std::sync::mpsc::Sender<ReadMsg>,
+    held: &Arc<crate::readers::Log>,
+    room: Option<tokio::sync::OwnedSemaphorePermit>,
+    at: &'static std::panic::Location<'static>,
+    f: impl FnOnce(&saman::Blocking, &mut Connection) -> Result<R> + Send + 'static,
+) -> Result<R> {
+    let (reply, answer) = oneshot::channel();
+    let held = Arc::clone(held);
+    let label = format!("{}:{}", at.file(), at.line());
+    let run = Box::new(move |b: &saman::Blocking, conn: &mut Connection| {
+        let _room = room;
+        let held = held.begin(label);
+        let out = catch_unwind(AssertUnwindSafe(|| f(b, conn)));
+        // the read is no longer in flight when its caller has the answer
+        drop(held);
+        saman::delivered(
+            reply.send(out.unwrap_or(Err(Error::Panicked))),
+            "urdr read reply",
+        );
+    });
+    reads.send(ReadMsg::Run(run)).map_err(|_| Error::Closed)?;
+    answer.await.map_err(|_| Error::Closed)?
+}
+
+/// The store's folder and file (`code/ab12.db`): its name in the pressure's fact.
+pub(crate) fn name_of(path: &std::path::Path) -> String {
+    let part = |p: Option<&std::ffi::OsStr>| {
+        p.map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    match path.parent().and_then(std::path::Path::file_name) {
+        Some(dir) => format!("{}/{}", part(Some(dir)), part(path.file_name())),
+        None => part(path.file_name()),
     }
 }
 
@@ -424,16 +463,7 @@ impl Store {
         let syncer = syncer.map(|(s, _)| s);
         let path = spec.path.clone();
         // the store's folder and file (`code/ab12.db`): its name in the pressure's fact
-        let name = {
-            let part = |p: Option<&std::ffi::OsStr>| {
-                p.map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            };
-            match path.parent().and_then(std::path::Path::file_name) {
-                Some(dir) => format!("{}/{}", part(Some(dir)), part(path.file_name())),
-                None => part(path.file_name()),
-            }
-        };
+        let name = name_of(&path);
         let (pressure_tx, own) = watch::channel(Reading::UNSEEN);
         let sink = Arc::new(std::sync::OnceLock::new());
         let held = crate::readers::Log::new(name.as_str().into());
@@ -473,13 +503,10 @@ impl Store {
             move |b| {
                 // a panic of a request reads as `Dead`, a quiet end as `Idle`
                 let _alive = mine.guard();
-                // the pressure: this thread is its one writer, and a restart starts it `Normal` again
-                let mut gauge = Gauge::new(limits);
+                // the pressure, the frames that wait for a checkpoint and the sync thread: this thread is their one writer,
+                // and a restart starts the pressure `Normal` again
+                let mut keeper = Keeper::new(Gauge::new(limits), out, page, log, syncer);
                 let mut waiting = Waiting::default();
-                // a write left the WAL past `WAL_SOFT`: a checkpoint is due (an event of a request, never a timer)
-                let mut due = false;
-                // the frames that wait for a checkpoint: this thread is their one writer
-                let mut frames = Frames::default();
                 loop {
                     // what has come is taken in, so that the next request is chosen by lane
                     while !waiting.stopping {
@@ -493,36 +520,22 @@ impl Store {
                     }
                     // a checkpoint ran: what it copied back is no longer pending, and the gauge hears it
                     if let Some((in_log, copied)) = waiting.checkpointed.take() {
-                        frames.checkpointed(in_log, copied);
-                        let pending = frames.pending() * page;
-                        feed(&mut gauge, &out, Event::Checkpointed(pending));
-                        // the report is an event: it asks the next checkpoint while frames wait over the soft limit and
-                        // this one made progress (no progress is a reader holding the log: a write asks again)
-                        if asks_again(copied, pending)
-                            && let Some(s) = &syncer
-                        {
-                            s.ask();
-                        }
+                        // the report is an event: it asks the next checkpoint while frames wait over the soft limit
+                        keeper.checkpointed(in_log, copied);
                     }
                     let next = waiting.interactive.pop_front();
                     let next = match next {
                         Some(req) => Some(req),
-                        None if due => {
-                            // asked of the sync thread, which flushes on a connection of its own: nothing here waits
-                            due = false;
-                            if let Some(s) = &syncer {
-                                s.ask();
-                            }
-                            continue;
-                        }
+                        // asked of the sync thread, which flushes on a connection of its own: nothing here waits
+                        None if keeper.ask_if_due() => continue,
                         None => {
                             let depth = waiting.background.len();
                             let req = waiting.background.pop_front();
                             if let Some(req) = &req {
                                 // what a background request waited, and how many wait with it: the pressure's evidence
                                 let age = req.queued.since(Instant::now());
-                                feed(&mut gauge, &out, Event::QueueAge(age));
-                                feed(&mut gauge, &out, Event::Depth(depth));
+                                keeper.feed(Event::QueueAge(age));
+                                keeper.feed(Event::Depth(depth));
                             }
                             req
                         }
@@ -549,15 +562,10 @@ impl Store {
                     mine.idle();
                     *saman::lock(&seen) = None;
                     if let Some(event) = measured {
-                        feed(&mut gauge, &out, event);
+                        keeper.feed(event);
                     }
                     if write {
-                        frames.committed(log.load(Ordering::Relaxed));
-                        let wal = frames.pending() * page;
-                        feed(&mut gauge, &out, Event::Wal(wal));
-                        if wal > WAL_SOFT {
-                            due = true;
-                        }
+                        keeper.committed();
                     }
                 }
                 debug_assert!(waiting.is_empty());
@@ -566,9 +574,7 @@ impl Store {
                 if let Some(r) = readers {
                     r.end(b);
                 }
-                if let Some(s) = syncer {
-                    s.end(b);
-                }
+                keeper.end(b);
                 drop(conn);
             },
         )
@@ -777,22 +783,7 @@ impl Handle {
                     .map_err(|_| Error::Closed)?,
             ),
         };
-        let (reply, answer) = oneshot::channel();
-        let held = Arc::clone(&self.held);
-        let label = format!("{}:{}", at.file(), at.line());
-        let run = Box::new(move |b: &saman::Blocking, conn: &mut Connection| {
-            let _room = room;
-            let held = held.begin(label);
-            let out = catch_unwind(AssertUnwindSafe(|| f(b, conn)));
-            // the read is no longer in flight when its caller has the answer
-            drop(held);
-            saman::delivered(
-                reply.send(out.unwrap_or(Err(Error::Panicked))),
-                "urdr read reply",
-            );
-        });
-        reads.send(ReadMsg::Run(run)).map_err(|_| Error::Closed)?;
-        answer.await.map_err(|_| Error::Closed)?
+        lane_read(reads, &self.held, room, at, f).await
     }
 
     /// Run `f` on the store thread inside `BEGIN IMMEDIATE`; committed on `Ok`, rolled back on `Err` or panic.

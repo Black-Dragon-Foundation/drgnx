@@ -10,9 +10,11 @@
 
 pub mod disk;
 pub mod graph;
+mod keeper;
 mod migrate;
 mod open;
 pub mod outbox;
+mod owned;
 pub mod pressure;
 pub mod readers;
 mod reopen;
@@ -32,6 +34,7 @@ pub use open::{
     Mode, StoreSpec, open_fixture, open_memory, open_probe, open_readonly, open_scratch,
     open_store, open_store_within, query_json, run_script, set_meta,
 };
+pub use owned::{Owned, ReadLane, open_owned};
 pub use reopen::Reopen;
 pub use rusqlite::types::Value;
 pub use rusqlite::{Connection, Transaction, params_from_iter};
