@@ -182,3 +182,20 @@ fn no_access_gives_untraced_no_access() {
     more.push("--cap-add=SYS_PTRACE".into());
     assert!(!trace::access_args_ok(&more));
 }
+
+/// The container and the helper's socket take the SELinux type from one place: a traced job's argv has the type, and the
+/// socket's label (`sockcreate` form) has the same type.
+#[test]
+fn a_traced_job_and_the_helper_socket_use_one_container_type() {
+    let a = on_runner(&traced_req(&["cargo", "build"]), &rcaps()).unwrap();
+    let i = a
+        .iter()
+        .position(|s| *s == format!("--security-opt={}", trace::label_arg()))
+        .unwrap_or_else(|| panic!("no label option in {a:?}"));
+    assert_eq!(a[i], "--security-opt=label=type:container_t");
+    assert_eq!(trace::socket_label(), "system_u:system_r:container_t:s0");
+    assert!(trace::socket_label().contains(trace::CONTAINER_TYPE));
+    // an untraced job gets no label option
+    let plain = on_runner(&req(&["cargo", "build"]), &rcaps()).unwrap();
+    assert!(!plain.iter().any(|s| s.contains("label=type")), "{plain:?}");
+}

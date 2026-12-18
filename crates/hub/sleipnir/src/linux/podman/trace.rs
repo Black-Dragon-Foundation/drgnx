@@ -16,6 +16,21 @@ pub const SHIM_INSIDE: &str = "/run/drgnx/njosn";
 /// Where the helper's socket appears in the container (read-only: `connect` needs no write on the file system).
 pub const SOCK_INSIDE: &str = "/run/drgnx/njosn.sock";
 
+/// The SELinux type of a traced job's container. Both the container (`--security-opt label=type:`) and the helper's
+/// socket (its `sockcreate` label) take it from here: with that type on the socket, `connect` from the container is
+/// allowed (SELinux answered `EACCES` to the default `unconfined_service_t` socket, live run 2026-12-18).
+pub const CONTAINER_TYPE: &str = "container_t";
+
+/// The label for the helper's socket, `sockcreate` form (STUB).
+pub fn socket_label() -> String {
+    String::new()
+}
+
+/// The `--security-opt` value that gives the container [`CONTAINER_TYPE`] (STUB).
+pub fn label_arg() -> String {
+    String::new()
+}
+
 /// The host files of a traced job: the shim binary, the helper's socket and the attempt's nonce.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TraceMounts {
