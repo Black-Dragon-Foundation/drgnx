@@ -280,6 +280,11 @@ fn a_task_made_before_the_install_and_a_sibling_are_no_members() {
         notif: 1,
         forks: true,
     });
+    // the caller reads the installer's children before the install: the child is learned, in no subscription
+    tr.apply(Input::Learned {
+        child: old.tid,
+        parent: p,
+    });
     let sub = installed(&mut tr, p, 2);
     born(&mut tr, old, Some(p));
     born(&mut tr, sibling, None);
