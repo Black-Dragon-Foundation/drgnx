@@ -10,8 +10,7 @@ fn the_lane_reads_the_stores_commits_and_the_pressure_is_calm() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
-        writer(&mut st, "someone");
-        st.upkeep();
+        st.run_job(|s| writer(s, "someone"));
         assert_eq!(st.pressure().pressure, Pressure::Normal);
         let lane = st.lane();
         saman::block_on_current(async {

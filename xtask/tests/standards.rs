@@ -1615,7 +1615,27 @@ fn a_sqlite_file_is_opened_only_through_urdr() {
         let (_, out) = run(b, ws.path(), &[]);
         assert_eq!(
             state_lines(&out, "sqlite.rs", "no-sqlite-open"),
-            ["4", "8"],
+            ["4", "8", "12"],
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+/// Product code looks at a file it holds no store on through `open_probe`: `urdr::open_readonly` is a finding (line 12 of
+/// the fixture), `open_probe` is not (line 16), and a test may still use `open_readonly` (the test module of
+/// `test_open.rs` has one, and only its `rusqlite` open is a finding).
+#[test]
+fn a_probe_is_open_probe_and_never_open_readonly() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        let at = state_lines(&out, "sqlite.rs", "no-sqlite-open");
+        assert!(at.contains(&"12".to_string()), "{out}");
+        assert!(!at.contains(&"16".to_string()), "{out}");
+        assert_eq!(
+            state_lines(&out, "test_open.rs", "no-sqlite-open"),
+            ["5"],
             "{out}"
         );
     })
@@ -1687,7 +1707,7 @@ fn the_store_rules_take_their_owner_from_the_store_row() {
         assert!(!out.contains("opened through `owner`"), "{out}");
         assert_eq!(
             state_lines(&out, "sqlite.rs", "no-sqlite-open"),
-            ["4", "8"],
+            ["4", "8", "12"],
             "{out}"
         );
         put(b, &table, own("stately")).unwrap();

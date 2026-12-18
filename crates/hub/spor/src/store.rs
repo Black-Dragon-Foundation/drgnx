@@ -317,10 +317,14 @@ impl Store {
         Ok(st)
     }
 
-    /// The owner calls it after each job it ran: the commits of the job go to the file's pressure, and a WAL past the soft
-    /// limit asks urdr's sync thread for a checkpoint (the checkpoint is never this thread's wait).
-    pub fn upkeep(&mut self) {
+    /// Runs one job of the store's owner: F, then the file's upkeep. The commits of the job go to the file's pressure, and a
+    /// WAL past the soft limit asks urdr's sync thread for a checkpoint (the checkpoint is never this thread's wait).
+    /// An owner loop runs every job through here, so no job can leave the WAL without its checkpoint: the hub's only
+    /// owner is `ratatoskr::streams`.
+    pub fn run_job<R>(&mut self, f: impl FnOnce(&mut Store) -> R) -> R {
+        let out = f(self);
         self.owned.committed();
+        out
     }
 
     /// The file's pressure as the commits and the checkpoints have moved it (`urdr::Owned::reading`).

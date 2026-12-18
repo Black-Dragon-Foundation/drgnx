@@ -71,12 +71,12 @@ impl Owner {
                     for job in batch.msgs {
                         // a job that panics fails its own caller (its reply is dropped with it) and is told; the owner goes on
                         // with the next job, so one bad job never stops the machine's streams
-                        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            job(b, &mut store)
-                        }));
-                        // what the job committed goes to the file's pressure, and a WAL past its limit asks urdr's sync
-                        // thread for a checkpoint: the owner never waits for the flush
-                        store.upkeep();
+                        // `run_job` is the one way a job runs: what it committed goes to the file's pressure, and a WAL
+                        // past its limit asks urdr's sync thread for a checkpoint (the owner never waits for the flush),
+                        // after a job that panicked too
+                        let ran = store.run_job(|s| {
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(b, s)))
+                        });
                         if let Err(panic) = ran {
                             let what = panic
                                 .downcast_ref::<&str>()
