@@ -82,19 +82,18 @@ fn the_lane_has_the_readers_its_mode_names() {
             let go_rx = std::sync::Arc::new(std::sync::Mutex::new(go_rx));
             let one = || {
                 let (here, go) = (here_tx.clone(), go_rx.clone());
-                handle.read(move |_| {
+                handle.read_with(move |b, _c| {
                     here.send(()).unwrap();
                     // the read waits for the test; the lock is the queue of the waiters
-                    go.lock().unwrap().recv_timeout(BOUND).unwrap();
-                    Ok(())
+                    saman::recv_timeout(b, &saman::lock(&go), BOUND).unwrap();
                 })
             };
             // three reads are inside their closures at the same time: three lane threads
-            let gate = saman::spawn_blocking("urdr-test", move |_b| {
+            let gate = saman::spawn_blocking("urdr-test", move |b| {
                 // a read that never arrives fails the test here, at the bound
                 let mut seen = 0;
                 for _ in 0..3 {
-                    here_rx.recv_timeout(BOUND).unwrap();
+                    saman::recv_timeout(b, &here_rx, BOUND).unwrap();
                     seen += 1;
                 }
                 for _ in 0..3 {
@@ -139,15 +138,15 @@ fn a_pool_over_a_lane_reads_on_the_lane() {
                 .unwrap();
             let (here_tx, here_rx) = mpsc::channel::<()>();
             let (go_tx, go_rx) = mpsc::channel::<()>();
-            let read = pool.with(move |_b, c| {
+            let read = pool.with(move |b, c| {
                 here_tx.send(()).unwrap();
-                go_rx.recv_timeout(BOUND).unwrap();
+                saman::recv_timeout(b, &go_rx, BOUND).unwrap();
                 (std::thread::current().id(), count(c).unwrap())
             });
             let during = saman::spawn_blocking("urdr-test", {
                 let pool = pool.clone();
-                move |_b| {
-                    here_rx.recv_timeout(BOUND).unwrap();
+                move |b| {
+                    saman::recv_timeout(b, &here_rx, BOUND).unwrap();
                     let in_use = pool.in_use();
                     go_tx.send(()).unwrap();
                     in_use
@@ -191,13 +190,7 @@ fn a_lane_opens_when_the_file_appears() {
             let none = lane.handle().await;
             assert!(matches!(none, Err(urdr::Error::Missing)), "no file yet");
             made_at(&file, 1);
-            let n = lane
-                .handle()
-                .await
-                .unwrap()
-                .read(|c| count(c))
-                .await
-                .unwrap();
+            let n = lane.handle().await.unwrap().read(count).await.unwrap();
             assert_eq!(n, 1);
         });
     })
@@ -214,22 +207,10 @@ fn a_replaced_file_is_read_through_the_new_one() {
         made_at(&file, 1);
         let lane = Reopen::new(&file, 2, Disks::default());
         saman::block_on_current(async {
-            let first = lane
-                .handle()
-                .await
-                .unwrap()
-                .read(|c| count(c))
-                .await
-                .unwrap();
+            let first = lane.handle().await.unwrap().read(count).await.unwrap();
             assert_eq!(first, 1);
             // the same file again: the same store (a read does not open the file again)
-            let again = lane
-                .handle()
-                .await
-                .unwrap()
-                .read(|c| count(c))
-                .await
-                .unwrap();
+            let again = lane.handle().await.unwrap().read(count).await.unwrap();
             assert_eq!(again, 1);
         });
         let other = dir.path().join("restored.db");
@@ -244,13 +225,7 @@ fn a_replaced_file_is_read_through_the_new_one() {
         }
         eitri::fs::rename(b, &other, &file).unwrap();
         saman::block_on_current(async {
-            let now = lane
-                .handle()
-                .await
-                .unwrap()
-                .read(|c| count(c))
-                .await
-                .unwrap();
+            let now = lane.handle().await.unwrap().read(count).await.unwrap();
             assert_eq!(now, 3, "the lane reads the file that stands at the path");
         });
     })
@@ -259,29 +234,18 @@ fn a_replaced_file_is_read_through_the_new_one() {
 
 /// The two counts of `t` that one read of HANDLE takes, with a commit of the file's writer between them.
 async fn two_counts(handle: &Handle, file: &Path, tx: bool) -> (i64, i64) {
-    let (here_tx, here_rx) = mpsc::channel::<()>();
-    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let file = file.to_path_buf();
+    // the file's writer commits between the two statements, on its own connection: no wait is needed
     let body = move |c: &Connection| -> urdr::Result<(i64, i64)> {
         let first = count(c)?;
-        here_tx.send(()).unwrap();
-        go_rx.recv_timeout(BOUND).unwrap();
+        Connection::open(&file)?.execute("insert into t values (2)", [])?;
         Ok((first, count(c)?))
     };
-    let file = file.to_path_buf();
-    let commit = saman::spawn_blocking("urdr-test", move |_b| {
-        here_rx.recv_timeout(BOUND).unwrap();
-        Connection::open(&file)
-            .unwrap()
-            .execute("insert into t values (2)", [])
-            .unwrap();
-        go_tx.send(()).unwrap();
-    });
-    let (read, done) = if tx {
-        tokio::join!(handle.read_tx(body), commit)
+    let read = if tx {
+        handle.read_tx(body).await
     } else {
-        tokio::join!(handle.read(body), commit)
+        handle.read(body).await
     };
-    done.unwrap();
     read.unwrap()
 }
 
