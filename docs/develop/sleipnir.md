@@ -1691,7 +1691,8 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   those). `Register::forget_gone` drops every item (a pool folder too) at rest, held or planned whose every folder is
   gone, with 0 bytes freed. It runs at the start of `serve` (after the restart steps) and before each pass that plans,
   so a runner folder that moved to a disk with no pool never has its recorded bytes counted for the quota, and no real
-  item goes for them. `reconcile` uses the same rule. The free-space timer runs only while a job or an offer waits for
+  item goes for them. An entry whose maker is alive (its maker's lock or the folder's `hold` is held: the entry comes
+  before the folder, R1) is never dropped. `reconcile` uses the same rule. The free-space timer runs only while a job or an offer waits for
   disk, so an idle runner depends on these two events.
 - **Warm pool folders follow the toolchain.** The hub's pins carry `toolchain:sha256:<hex>` for each running or queued
   job (the key its pool folders are partitioned by: an image artifact's key, or a pulled image's platform digest). The
