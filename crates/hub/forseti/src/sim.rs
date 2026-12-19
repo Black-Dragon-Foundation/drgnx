@@ -7,8 +7,11 @@
 //! machine has the cores and the memory its expected figures say, still first come first served, so a job never starts
 //! before one that arrived earlier). Neither models eviction, drains or the memory ladder.
 
+use crate::ceiling::{Mode, Role};
+use crate::control::KeyEstimate;
 use crate::history::history_key;
-use crate::model::{Expected, JobSpec, Lane};
+use crate::model::{Expected, JobId, JobSpec, Lane, Priority};
+use crate::sizing::SizingSettings;
 
 /// How long a cached pass may be reused (§9.2).
 pub const CACHE_MAX_AGE_S: u64 = 24 * 3600;
@@ -169,6 +172,45 @@ fn cache_saved(arrivals: &[(u64, JobSpec, Expected)], order: &[usize]) -> u64 {
     saved
 }
 
+/// The machine of a controller run: it is the same machine at every second; only the jobs change what is free.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ControlMachine {
+    pub role: Role,
+    pub mode: Mode,
+    pub mem_total_mib: u64,
+    /// What the machine has free with no job running, MiB; each job's `need` comes off it.
+    pub avail_mib: u64,
+    pub floor_mib: u64,
+    pub cores: u32,
+    pub user_need_mib: u64,
+    pub settings: SizingSettings,
+}
+
+/// One job of a controller run: its `need` rises in a line from 0 to PEAK_MIB over WALL_S, and it ends then.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ControlJob {
+    pub job: JobId,
+    pub priority: Priority,
+    pub est: KeyEstimate,
+    pub peak_mib: u64,
+    pub wall_s: u64,
+}
+
+/// What a controller run did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ControlRun {
+    /// Each job and the time it started, ms from the start of the run.
+    pub starts: Vec<(JobId, u64)>,
+    /// Each job and the time it ended, ms.
+    pub ends: Vec<(JobId, u64)>,
+}
+
+/// JOBS, in the order the hub would give them, run through the controller on MACHINE for HORIZON_S seconds: a pressure
+/// window every 2 s, and an event at each job end. No pressure: the run shows the start rule alone.
+pub fn control_run(_m: &ControlMachine, _jobs: &[ControlJob], _horizon_s: u64) -> ControlRun {
+    ControlRun::default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,5 +293,83 @@ mod tests {
         // one repeat inside a day; the last is more than a day after the second
         let r = replay(&jobs, &[], &Policy::FixedSlots(7));
         assert_eq!(r.cache_saved_s, 600);
+    }
+
+    /// The desktop's 2026-12-19 mix: three test jobs at 200 MiB (60 s) and one build at 12 288 MiB, on 31 744 MiB with
+    /// 19 456 MiB free before any job.
+    fn desktop(mode: Mode) -> (ControlMachine, Vec<ControlJob>) {
+        let est = |p95: u64, wall: f64| KeyEstimate {
+            mem_p95_mib: Some(p95),
+            wall_p50_s: Some(wall),
+            wall_p95_s: Some(wall),
+            ..KeyEstimate::default()
+        };
+        let m = ControlMachine {
+            role: Role::Shared,
+            mode,
+            mem_total_mib: 31_744,
+            avail_mib: 19_456,
+            floor_mib: 1536,
+            cores: 16,
+            user_need_mib: 0,
+            settings: SizingSettings::default(),
+        };
+        let mut jobs: Vec<ControlJob> = (0..3)
+            .map(|i| ControlJob {
+                job: JobId(format!("test{i}")),
+                priority: Priority::P3,
+                est: est(200, 60.0),
+                peak_mib: 200,
+                wall_s: 60,
+            })
+            .collect();
+        jobs.push(ControlJob {
+            job: JobId("build".into()),
+            priority: Priority::P3,
+            est: est(12_288, 300.0),
+            peak_mib: 12_288,
+            wall_s: 300,
+        });
+        (m, jobs)
+    }
+
+    fn started(r: &ControlRun, name: &str) -> Option<u64> {
+        r.starts.iter().find(|(j, _)| j.0 == name).map(|(_, t)| *t)
+    }
+
+    /// [D] (spec 6.2) Away, the build starts in the first window: free is 16 296 MiB, more than its 12 288 plus its
+    /// 1 229 of margin.
+    #[test]
+    fn the_desktop_mix_starts_all_four_away() {
+        let (m, jobs) = desktop(Mode::Away);
+        let r = control_run(&m, &jobs, 120);
+        assert_eq!(r.starts.len(), 4, "{r:?}");
+        for (j, t) in &r.starts {
+            assert!(
+                *t <= 2000,
+                "{j} started at {t} ms: the first window ends at 2000"
+            );
+        }
+    }
+
+    /// [D] (spec 6.2) Present, the reserve is 4096 MiB: free is 13 224 MiB while the three test jobs run, under the
+    /// build's 13 517, and 13 824 after they end; the build starts at the first event after that.
+    #[test]
+    fn the_desktop_mix_holds_the_build_present() {
+        let (m, jobs) = desktop(Mode::Present);
+        let r = control_run(&m, &jobs, 200);
+        for i in 0..3 {
+            let t = started(&r, &format!("test{i}")).expect("a test job starts");
+            assert!(t <= 2000, "test{i} at {t}");
+        }
+        let last_end = r
+            .ends
+            .iter()
+            .filter(|(j, _)| j.0.starts_with("test"))
+            .map(|(_, t)| *t)
+            .max()
+            .expect("the test jobs end");
+        assert_eq!(last_end, 62_000);
+        assert_eq!(started(&r, "build"), Some(62_000), "{r:?}");
     }
 }

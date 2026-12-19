@@ -1,0 +1,321 @@
+//! The machine controller: one pure function `step(ctl, facts, event, targets, settings) -> (ctl, actions)` (the
+//! allocator design, 5.3). `sleipnir serve` builds the facts, runs `step` on each event and does the actions through
+//! the pool; nothing here reads a clock, a file or a cgroup. Times are `u64` ms from the caller.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::ceiling::{Mode, Role};
+use crate::model::{JobId, Priority};
+use crate::sizing::SizingSettings;
+
+mod freeze;
+mod rank;
+mod targets;
+mod tokens;
+
+#[cfg(test)]
+mod tests;
+
+pub use targets::{Pressure, Signal, StageTargets, Targets};
+
+/// The pressure window, ms: every trigger window and every settle deadline is this long.
+pub const WINDOW_MS: u64 = 2000;
+
+/// What the controller needs of a key's rows. A placeholder of the shape of `estimate::KeyEstimate`: the merge of the
+/// estimate module replaces this block with `pub use crate::estimate::KeyEstimate;`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct KeyEstimate {
+    /// `None`: the key has no rows at all.
+    pub mem_p95_mib: Option<u64>,
+    pub wall_p50_s: Option<f64>,
+    pub wall_p95_s: Option<f64>,
+    pub cpu_p50: Option<f64>,
+    pub par_peak: Option<u32>,
+    /// A job shed `evict-max` times: the runner never sheds, freezes or kills it.
+    pub protected: bool,
+}
+
+/// Why a state holds.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Reason {
+    /// A target is reached.
+    Over {
+        signal: Signal,
+        pct: f64,
+        target: f64,
+    },
+    /// The next job does not fit.
+    NoFit { need_mib: u64, free_mib: i64 },
+    /// A job with no rows started less than a window ago.
+    Settle,
+    /// The hub chose this runner to drain for its head job.
+    Drain { head: JobId },
+    /// A change of mode or role, or a start: one window of Hold.
+    ModeChange,
+    /// The work slice had a contention OOM.
+    ContentionOom,
+}
+
+/// The controller's state. Every state but `Fill` carries its reason.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum State {
+    Fill,
+    Hold(Reason),
+    Slow {
+        reason: Reason,
+        windows: u32,
+    },
+    /// One window after a kill by the runner (a shed, or the one-job kill of a present machine).
+    Shed {
+        reason: Reason,
+        job: JobId,
+        windows: u32,
+    },
+    Freeze {
+        reason: Reason,
+        job: JobId,
+        windows: u32,
+    },
+}
+
+/// The cooldown of one job after a freeze.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cooldown {
+    /// How many times the job was frozen.
+    pub freezes: u32,
+    /// No new freeze before this time.
+    pub until_ms: u64,
+}
+
+/// The controller's state: everything `step` keeps between events.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ctl {
+    pub state: State,
+    /// A job with no rows started: no other such start before this time (`SettleDone`).
+    pub settle_until_ms: Option<u64>,
+    /// Consecutive windows with every hold target under.
+    pub under_windows: u32,
+    /// The armed re-read (5.3.8).
+    pub reread_at_ms: Option<u64>,
+    /// The jobs slowed, in the order they were slowed.
+    pub slowed: Vec<JobId>,
+    pub cooldown: BTreeMap<JobId, Cooldown>,
+    /// The jobserver token total.
+    pub tokens: u32,
+    /// The last frame sent: a frame goes out only when it differs.
+    pub sent: Option<StateFrame>,
+}
+
+/// A running job as the controller sees it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Running {
+    pub job: JobId,
+    pub priority: Priority,
+    /// Its `need` now (anon, without page cache), MiB.
+    pub need_mib: u64,
+    /// Its `memory.current`, MiB.
+    pub current_mib: u64,
+    pub est: KeyEstimate,
+    pub elapsed_s: f64,
+    /// How many times the controller acted on it.
+    pub acted: u32,
+    pub slowed: bool,
+    pub frozen_since_ms: Option<u64>,
+    pub tokens: u32,
+}
+
+/// The job the hub would give next, with its estimate.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Next {
+    pub job: JobId,
+    pub est: KeyEstimate,
+}
+
+/// The head of the hub's queue, which waited `head-wait`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Head {
+    pub job: JobId,
+    pub est: KeyEstimate,
+    /// The hub chose this runner to drain for the head.
+    pub drain_here: bool,
+}
+
+/// Everything `step` reads of the machine, from one look.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Facts {
+    pub now_ms: u64,
+    pub role: Role,
+    pub mode: Mode,
+    pub avail_mib: u64,
+    pub floor_mib: u64,
+    pub ceiling_mib: u64,
+    pub user_need_mib: u64,
+    pub swap: bool,
+    pub cores: u32,
+    pub pressure: Pressure,
+    pub running: Vec<Running>,
+    pub next: Option<Next>,
+    pub head: Option<Head>,
+    /// A job waits in the hub for this runner.
+    pub waiting: bool,
+    /// False: no pressure file can be read; the controller runs on the estimates alone (5.9).
+    pub psi: bool,
+}
+
+/// What happened.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// A fresh pressure reading: a trigger event, or the bounded re-read.
+    Window,
+    JobEnded(JobId),
+    Killed(JobId),
+    Thawed(JobId),
+    /// A change of the work slice's `memory.events`.
+    WorkEvents {
+        oom_grew: bool,
+    },
+    SettleDone,
+    ReRead,
+    JobWaiting,
+    Presence(Mode),
+    Role(Role),
+    Settings,
+}
+
+/// What `serve` does next. Data only.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    /// Ask the hub for a job that fits in FREE_FOR_JOBS_MIB.
+    Pull {
+        free_for_jobs_mib: i64,
+    },
+    ArmSettle {
+        at_ms: u64,
+    },
+    ArmReRead {
+        at_ms: u64,
+    },
+    DisarmReRead,
+    /// `memory.high` of the job's slice to MEMORY_HIGH_MIB (its `memory.current`, never lower), `cpu.weight` 1, its
+    /// free tokens back.
+    Slow {
+        job: JobId,
+        memory_high_mib: u64,
+    },
+    Unslow {
+        job: JobId,
+    },
+    Shed {
+        job: JobId,
+    },
+    Freeze {
+        job: JobId,
+        reclaim_mib: u64,
+    },
+    Thaw {
+        job: JobId,
+    },
+    KillPresent {
+        job: JobId,
+    },
+    RunnerWeights {
+        cpu: u32,
+        io: u32,
+    },
+    Tokens {
+        total: u32,
+    },
+    Send(StateFrame),
+}
+
+/// The terms of `free for jobs`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FreeTerms {
+    pub avail_mib: u64,
+    pub floor_mib: u64,
+    pub reserve_mib: u64,
+    pub owed_mib: u64,
+}
+
+/// What a runner tells the hub about its controller: a hint, sent on change only.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StateFrame {
+    pub state: State,
+    pub free_for_jobs_mib: i64,
+    pub mode: Mode,
+    pub role: Role,
+    pub ceiling_mib: u64,
+    pub need_mib: u64,
+    pub terms: FreeTerms,
+}
+
+/// The values the settings table will carry (`near-end`, `owed-share`, `freeze-max`); until the sizing settings hold
+/// them, these are the pinned defaults. One place to change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Knobs {
+    pub near_end: f64,
+    pub owed_share: f64,
+    pub freeze_max_s: u64,
+}
+
+impl Knobs {
+    pub(crate) fn of(_s: &SizingSettings) -> Knobs {
+        Knobs {
+            near_end: 0.9,
+            owed_share: 1.0,
+            freeze_max_s: 600,
+        }
+    }
+}
+
+/// The room a cache needs on top of a job's estimate: `max(1024, ceil(mem_p95 / 10))`.
+pub fn cache_margin(_mem_p95_mib: u64) -> u64 {
+    0
+}
+
+/// What a job with estimate EST takes on this machine: its `mem_p95`; with no rows, `cache_margin(0)` away and on a
+/// dedicated machine, `ceiling / 2` present.
+pub fn est_mib(_est: &KeyEstimate, _f: &Facts) -> u64 {
+    0
+}
+
+/// The growth that young jobs still have: `owed-share × Σ (est − need)⁺` over running jobs younger than their `wall_p95`.
+pub fn owed(_f: &Facts, _s: &SizingSettings) -> u64 {
+    0
+}
+
+/// `avail − floor − reserve(role, mode) − owed`, with its terms.
+pub fn free_for_jobs(_f: &Facts, _s: &SizingSettings) -> (i64, FreeTerms) {
+    (0, FreeTerms::default())
+}
+
+impl Ctl {
+    /// The controller after a start of `serve`: it holds one window, and takes the slowed and frozen jobs from F.
+    pub fn start(f: &Facts) -> Ctl {
+        Ctl {
+            state: State::Fill,
+            settle_until_ms: None,
+            under_windows: 0,
+            reread_at_ms: None,
+            slowed: vec![],
+            cooldown: BTreeMap::new(),
+            tokens: f.cores,
+            sent: None,
+        }
+    }
+}
+
+/// One step: the new state and what to do.
+pub fn step(
+    c: &Ctl,
+    _f: &Facts,
+    _e: &Event,
+    _t: &Targets,
+    _s: &SizingSettings,
+) -> (Ctl, Vec<Action>) {
+    (c.clone(), vec![])
+}

@@ -1,0 +1,919 @@
+//! test-pattern: pure (D). The controller's rules, one step at a time: facts and an event in, state and actions out. No
+//! clock: the facts carry `now_ms`.
+
+use std::collections::BTreeMap;
+
+use super::*;
+
+fn id(s: &str) -> JobId {
+    JobId(s.into())
+}
+
+fn est(p95: u64) -> KeyEstimate {
+    KeyEstimate {
+        mem_p95_mib: Some(p95),
+        wall_p50_s: Some(60.0),
+        wall_p95_s: Some(60.0),
+        ..KeyEstimate::default()
+    }
+}
+
+fn facts(role: Role, mode: Mode) -> Facts {
+    Facts {
+        now_ms: 100_000,
+        role,
+        mode,
+        avail_mib: 20_000,
+        floor_mib: 1536,
+        ceiling_mib: 26_112,
+        user_need_mib: 0,
+        swap: false,
+        cores: 8,
+        pressure: Pressure::default(),
+        running: vec![],
+        next: None,
+        head: None,
+        waiting: false,
+        psi: true,
+    }
+}
+
+fn job(name: &str, p: Priority, need: u64, current: u64, p95: u64, elapsed: f64) -> Running {
+    Running {
+        job: id(name),
+        priority: p,
+        need_mib: need,
+        current_mib: current,
+        est: est(p95),
+        elapsed_s: elapsed,
+        acted: 0,
+        slowed: false,
+        frozen_since_ms: None,
+        tokens: 1,
+    }
+}
+
+fn frozen(mut j: Running, since_ms: u64) -> Running {
+    j.frozen_since_ms = Some(since_ms);
+    j
+}
+
+fn map(v: &[(Signal, f64)]) -> BTreeMap<Signal, f64> {
+    v.iter().copied().collect()
+}
+
+/// The table of the design (5.3.2), written out: the default must equal it.
+fn spec_targets() -> Targets {
+    Targets {
+        dedicated: StageTargets {
+            hold: map(&[
+                (Signal::MemSomeSystem, 2.0),
+                (Signal::CpuSomeWork, 60.0),
+                (Signal::IoFullSystem, 10.0),
+            ]),
+            slow: map(&[
+                (Signal::MemSomeSystem, 10.0),
+                (Signal::MemSomeOtherJobs, 10.0),
+            ]),
+            shed: map(&[(Signal::MemFullWork, 20.0)]),
+            freeze: map(&[]),
+            runner_weight: 100,
+        },
+        away: StageTargets {
+            hold: map(&[
+                (Signal::MemSomeSystem, 1.0),
+                (Signal::CpuSomeWork, 50.0),
+                (Signal::IoFullSystem, 10.0),
+            ]),
+            slow: map(&[
+                (Signal::MemSomeSystem, 5.0),
+                (Signal::MemSomeOtherJobs, 5.0),
+            ]),
+            shed: map(&[(Signal::MemFullWork, 10.0)]),
+            freeze: map(&[]),
+            runner_weight: 100,
+        },
+        present: StageTargets {
+            hold: map(&[
+                (Signal::MemSomeUser, 0.1),
+                (Signal::CpuSomeUser, 2.0),
+                (Signal::CpuSomeWork, 30.0),
+                (Signal::IoFullSystem, 2.0),
+            ]),
+            slow: map(&[
+                (Signal::MemSomeUser, 0.5),
+                (Signal::CpuSomeUser, 5.0),
+                (Signal::MemSomeOtherJobs, 5.0),
+            ]),
+            shed: map(&[]),
+            freeze: map(&[(Signal::MemSomeUser, 2.0)]),
+            runner_weight: 1,
+        },
+    }
+}
+
+fn ctl_in(f: &Facts, state: State) -> Ctl {
+    Ctl {
+        state,
+        ..Ctl::start(f)
+    }
+}
+
+fn run(c: &Ctl, f: &Facts, e: Event) -> (Ctl, Vec<Action>) {
+    step(c, f, &e, &spec_targets(), &SizingSettings::default())
+}
+
+fn press(f: &mut Facts, s: Signal, v: f64) {
+    f.pressure.pct.insert(s, v);
+}
+
+fn pulls(a: &[Action]) -> usize {
+    a.iter()
+        .filter(|x| matches!(x, Action::Pull { .. }))
+        .count()
+}
+
+fn over(signal: Signal) -> Reason {
+    Reason::Over {
+        signal,
+        pct: 9.0,
+        target: 1.0,
+    }
+}
+
+#[test]
+fn the_cap_has_a_cache_margin() {
+    assert_eq!(cache_margin(300), 1024);
+    assert_eq!(cache_margin(20_000), 2000);
+    assert_eq!(cache_margin(10_241), 1025);
+}
+
+#[test]
+fn the_default_targets_are_the_spec_table() {
+    assert_eq!(Targets::default(), spec_targets());
+    let t = spec_targets();
+    assert_eq!(t.of(Role::Dedicated, Mode::Present), &t.dedicated);
+    assert_eq!(t.of(Role::Shared, Mode::Away), &t.away);
+    assert_eq!(t.of(Role::Shared, Mode::Present), &t.present);
+}
+
+#[test]
+fn a_job_with_no_rows_is_estimated_by_the_mode() {
+    let none = KeyEstimate::default();
+    let away = facts(Role::Shared, Mode::Away);
+    assert_eq!(est_mib(&none, &away), 1024);
+    assert_eq!(est_mib(&est(300), &away), 300);
+    let present = facts(Role::Shared, Mode::Present);
+    assert_eq!(est_mib(&none, &present), 13_056);
+    let dedicated = facts(Role::Dedicated, Mode::Present);
+    assert_eq!(est_mib(&none, &dedicated), 1024);
+}
+
+#[test]
+fn free_for_jobs_is_one_formula() {
+    let mut f = facts(Role::Shared, Mode::Present);
+    f.avail_mib = 19_456;
+    f.running = (0..3)
+        .map(|i| job(&format!("t{i}"), Priority::P3, 100, 100, 200, 30.0))
+        .collect();
+    let (free, terms) = free_for_jobs(&f, &SizingSettings::default());
+    assert_eq!(
+        terms,
+        FreeTerms {
+            avail_mib: 19_456,
+            floor_mib: 1536,
+            reserve_mib: 4096,
+            owed_mib: 300
+        }
+    );
+    assert_eq!(free, 19_456 - 1536 - 4096 - 300);
+}
+
+#[test]
+fn owed_counts_in_every_mode_until_wall_p95() {
+    let s = SizingSettings::default();
+    for (role, mode) in [
+        (Role::Shared, Mode::Away),
+        (Role::Shared, Mode::Present),
+        (Role::Dedicated, Mode::Away),
+    ] {
+        let mut f = facts(role, mode);
+        f.running = vec![job("a", Priority::P3, 400, 400, 1000, 30.0)];
+        assert_eq!(
+            owed(&f, &s),
+            600,
+            "{role:?} {mode:?}: young, below its estimate"
+        );
+        f.running[0].elapsed_s = 60.0;
+        assert_eq!(owed(&f, &s), 0, "past its wall p95");
+        f.running[0].elapsed_s = 30.0;
+        f.running[0].need_mib = 1200;
+        assert_eq!(owed(&f, &s), 0, "at or over its estimate");
+    }
+}
+
+#[test]
+fn a_slow_never_goes_below_memory_current() {
+    let mut f = facts(Role::Shared, Mode::Away);
+    f.running = vec![job("a", Priority::P3, 1200, 3000, 4000, 20.0)];
+    press(&mut f, Signal::MemSomeSystem, 6.0);
+    let c = ctl_in(&f, State::Fill);
+    let (n, a) = run(&c, &f, Event::Window);
+    assert!(
+        a.contains(&Action::Slow {
+            job: id("a"),
+            memory_high_mib: 3000
+        }),
+        "{a:?}"
+    );
+    assert!(
+        matches!(n.state, State::Slow { windows: 0, .. }),
+        "{:?}",
+        n.state
+    );
+    assert_eq!(n.slowed, vec![id("a")]);
+}
+
+#[test]
+fn several_starts_in_one_window_settle_by_effect() {
+    let mut f = facts(Role::Shared, Mode::Away);
+    f.next = Some(Next {
+        job: id("n"),
+        est: est(3000),
+    });
+    let mut c = ctl_in(&f, State::Fill);
+    let mut started = 0;
+    for i in 0..20 {
+        let (n, a) = run(&c, &f, Event::Window);
+        c = n;
+        if pulls(&a) == 0 {
+            break;
+        }
+        started += 1;
+        f.running
+            .push(job(&format!("j{i}"), Priority::P3, 0, 0, 3000, 0.0));
+    }
+    assert_eq!(
+        started, 5,
+        "each start puts its full estimate into owed at once"
+    );
+    let (free, _) = free_for_jobs(&f, &SizingSettings::default());
+    assert!(free >= 0, "{free}");
+    assert!(
+        matches!(c.state, State::Hold(Reason::NoFit { .. })),
+        "{:?}",
+        c.state
+    );
+}
+
+#[test]
+fn no_start_over_the_ceiling() {
+    let mut f = facts(Role::Shared, Mode::Present);
+    f.ceiling_mib = 4000;
+    f.next = Some(Next {
+        job: id("n"),
+        est: est(2000),
+    });
+    let c = ctl_in(&f, State::Fill);
+    let (_, a) = run(&c, &f, Event::Window);
+    assert_eq!(
+        pulls(&a),
+        1,
+        "2000 and its margin fit under 4000 of ceiling: {a:?}"
+    );
+    f.running = vec![job("a", Priority::P3, 2500, 2500, 2500, 100.0)];
+    let (n, a) = run(&c, &f, Event::Window);
+    assert_eq!(pulls(&a), 0, "{a:?}");
+    assert!(
+        matches!(n.state, State::Hold(Reason::NoFit { .. })),
+        "{:?}",
+        n.state
+    );
+}
+
+#[test]
+fn one_no_rows_start_per_window() {
+    let mut f = facts(Role::Shared, Mode::Away);
+    f.next = Some(Next {
+        job: id("n"),
+        est: KeyEstimate::default(),
+    });
+    let c = ctl_in(&f, State::Fill);
+    let (c1, a) = run(&c, &f, Event::Window);
+    assert_eq!(pulls(&a), 1, "{a:?}");
+    assert!(a.contains(&Action::ArmSettle { at_ms: 102_000 }), "{a:?}");
+    assert_eq!(c1.settle_until_ms, Some(102_000));
+    let (c2, a) = run(&c1, &f, Event::Window);
+    assert_eq!(
+        pulls(&a),
+        0,
+        "no other no-rows start until SettleDone: {a:?}"
+    );
+    assert_eq!(c2.state, State::Hold(Reason::Settle));
+    let (c3, a) = run(&c2, &f, Event::SettleDone);
+    assert_eq!(pulls(&a), 1, "{a:?}");
+    assert_eq!(c3.settle_until_ms, Some(102_000));
+}
+
+#[test]
+fn a_hold_target_over_stops_a_start() {
+    let mut f = facts(Role::Shared, Mode::Away);
+    f.next = Some(Next {
+        job: id("n"),
+        est: est(500),
+    });
+    let c = ctl_in(&f, State::Fill);
+    assert_eq!(pulls(&run(&c, &f, Event::Window).1), 1);
+    press(&mut f, Signal::MemSomeSystem, 1.5);
+    let (n, a) = run(&c, &f, Event::Window);
+    assert_eq!(pulls(&a), 0, "{a:?}");
+    assert!(
+        matches!(
+            n.state,
+            State::Hold(Reason::Over {
+                signal: Signal::MemSomeSystem,
+                ..
+            })
+        ),
+        "{:?}",
+        n.state
+    );
+    press(&mut f, Signal::MemSomeSystem, 0.5);
+    let (n, a) = run(&n, &f, Event::Window);
+    assert_eq!(pulls(&a), 1, "under the hold target again: {a:?}");
+    assert_eq!(n.state, State::Fill);
+}
+
+#[test]
+fn a_protected_job_is_never_shed_frozen_or_killed() {
+    // away: the shed names the unprotected job
+    let mut f = facts(Role::Shared, Mode::Away);
+    let mut p = job("prot", Priority::P5, 500, 500, 600, 10.0);
+    p.est.protected = true;
+    f.running = vec![p.clone(), job("b", Priority::P3, 500, 500, 600, 20.0)];
+    press(&mut f, Signal::MemFullWork, 30.0);
+    let c = ctl_in(&f, State::Fill);
+    let (_, a) = run(&c, &f, Event::Window);
+    assert!(a.contains(&Action::Shed { job: id("b") }), "{a:?}");
+    assert!(!a.contains(&Action::Shed { job: id("prot") }), "{a:?}");
+    // present, with swap: the freeze names the unprotected job
+    let mut g = facts(Role::Shared, Mode::Present);
+    g.swap = true;
+    g.running = f.running.clone();
+    press(&mut g, Signal::MemSomeUser, 5.0);
+    let (_, a) = run(&ctl_in(&g, State::Fill), &g, Event::Window);
+    assert!(
+        a.iter()
+            .any(|x| matches!(x, Action::Freeze { job, .. } if *job == id("b"))),
+        "{a:?}"
+    );
+    // present, no swap: the kill names it
+    g.swap = false;
+    let (_, a) = run(&ctl_in(&g, State::Fill), &g, Event::Window);
+    assert!(a.contains(&Action::KillPresent { job: id("b") }), "{a:?}");
+    // only the protected job runs: nothing is shed, frozen or killed
+    for f in [&f, &g] {
+        let mut only = f.clone();
+        only.running = vec![p.clone()];
+        let (_, a) = run(&ctl_in(&only, State::Fill), &only, Event::Window);
+        assert!(
+            !a.iter().any(|x| matches!(
+                x,
+                Action::Shed { .. } | Action::Freeze { .. } | Action::KillPresent { .. }
+            )),
+            "{a:?}"
+        );
+    }
+}
+
+#[test]
+fn no_freeze_without_swap_kills_one_present() {
+    let mut f = facts(Role::Shared, Mode::Present);
+    f.running = vec![
+        job("a", Priority::P3, 800, 800, 900, 100.0),
+        job("b", Priority::P5, 800, 800, 900, 50.0),
+        job("c", Priority::P5, 800, 800, 900, 10.0),
+    ];
+    press(&mut f, Signal::MemSomeUser, 3.0);
+    let (n, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    let kills: Vec<_> = a
+        .iter()
+        .filter(|x| matches!(x, Action::KillPresent { .. }))
+        .collect();
+    assert_eq!(
+        kills,
+        vec![&Action::KillPresent { job: id("c") }],
+        "lowest priority, then youngest"
+    );
+    assert!(
+        !a.iter()
+            .any(|x| matches!(x, Action::Freeze { .. } | Action::Shed { .. }))
+    );
+    assert!(
+        matches!(n.state, State::Shed { .. }),
+        "one window after the kill: {:?}",
+        n.state
+    );
+    f.swap = true;
+    let (n, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    assert!(
+        a.contains(&Action::Freeze {
+            job: id("c"),
+            reclaim_mib: 800
+        }),
+        "{a:?}"
+    );
+    assert!(!a.iter().any(|x| matches!(x, Action::KillPresent { .. })));
+    assert!(matches!(n.state, State::Freeze { .. }), "{:?}", n.state);
+    assert_eq!(n.cooldown[&id("c")].freezes, 1);
+}
+
+#[test]
+fn a_thaw_needs_memory_too() {
+    let mut f = facts(Role::Shared, Mode::Present);
+    f.swap = true;
+    f.running = vec![frozen(
+        job("c", Priority::P5, 3000, 100, 3500, 30.0),
+        50_000,
+    )];
+    f.avail_mib = 5000;
+    let c = ctl_in(
+        &f,
+        State::Freeze {
+            reason: over(Signal::MemSomeUser),
+            job: id("c"),
+            windows: 3,
+        },
+    );
+    let (n, a) = run(&c, &f, Event::Window);
+    assert!(a.contains(&Action::Thaw { job: id("c") }), "{a:?}");
+    assert!(matches!(n.state, State::Slow { .. }), "{:?}", n.state);
+    f.avail_mib = 3500;
+    let (_, a) = run(&c, &f, Event::Window);
+    assert!(
+        !a.iter().any(|x| matches!(x, Action::Thaw { .. })),
+        "need 3000 + margin 1024: {a:?}"
+    );
+    f.avail_mib = 5000;
+    press(&mut f, Signal::MemSomeUser, 0.3);
+    let (_, a) = run(&c, &f, Event::Window);
+    assert!(
+        !a.iter().any(|x| matches!(x, Action::Thaw { .. })),
+        "pressure over the hold target: {a:?}"
+    );
+}
+
+#[test]
+fn the_freeze_cooldown_doubles() {
+    assert_eq!(freeze::cooldown_windows(1), 2);
+    assert_eq!(freeze::cooldown_windows(2), 4);
+    assert_eq!(freeze::cooldown_windows(3), 8);
+    let mut f = facts(Role::Shared, Mode::Present);
+    f.swap = true;
+    f.running = vec![frozen(job("c", Priority::P5, 500, 100, 600, 30.0), 50_000)];
+    let mut c = ctl_in(
+        &f,
+        State::Freeze {
+            reason: over(Signal::MemSomeUser),
+            job: id("c"),
+            windows: 3,
+        },
+    );
+    c.cooldown.insert(
+        id("c"),
+        Cooldown {
+            freezes: 2,
+            until_ms: 0,
+        },
+    );
+    let (n, a) = run(&c, &f, Event::Window);
+    assert!(a.contains(&Action::Thaw { job: id("c") }), "{a:?}");
+    assert_eq!(
+        n.cooldown[&id("c")].until_ms,
+        100_000 + 4 * 2 * 1000,
+        "2 x 2^(2-1) windows"
+    );
+    // inside the cooldown the job is not frozen again: the next one in the rank is
+    let mut g = facts(Role::Shared, Mode::Present);
+    g.swap = true;
+    g.running = vec![
+        job("b", Priority::P4, 500, 500, 600, 20.0),
+        job("c", Priority::P5, 500, 500, 600, 10.0),
+    ];
+    press(&mut g, Signal::MemSomeUser, 3.0);
+    let mut cd = ctl_in(&g, State::Fill);
+    cd.cooldown.insert(
+        id("c"),
+        Cooldown {
+            freezes: 1,
+            until_ms: 101_000,
+        },
+    );
+    let (_, a) = run(&cd, &g, Event::Window);
+    assert!(
+        a.iter()
+            .any(|x| matches!(x, Action::Freeze { job, .. } if *job == id("b"))),
+        "{a:?}"
+    );
+    // all in cooldown: the stall of the user's session goes to the one-job kill
+    cd.cooldown.insert(
+        id("b"),
+        Cooldown {
+            freezes: 1,
+            until_ms: 101_000,
+        },
+    );
+    let (_, a) = run(&cd, &g, Event::Window);
+    assert!(a.contains(&Action::KillPresent { job: id("c") }), "{a:?}");
+}
+
+#[test]
+fn a_job_frozen_past_freeze_max_is_killed_once() {
+    let mut f = facts(Role::Shared, Mode::Present);
+    f.swap = true;
+    f.now_ms = 1_000_000;
+    f.running = vec![
+        frozen(
+            job("c", Priority::P5, 500, 100, 600, 30.0),
+            1_000_000 - 601_000,
+        ),
+        job("a", Priority::P3, 500, 500, 600, 100.0),
+    ];
+    // the user's pressure is under the hold target but memory is short: no thaw
+    f.avail_mib = 100;
+    let c = ctl_in(
+        &f,
+        State::Freeze {
+            reason: over(Signal::MemSomeUser),
+            job: id("c"),
+            windows: 100,
+        },
+    );
+    let (n, a) = run(&c, &f, Event::Window);
+    assert_eq!(
+        a.iter()
+            .filter(|x| matches!(x, Action::KillPresent { .. }))
+            .count(),
+        1,
+        "{a:?}"
+    );
+    assert!(a.contains(&Action::KillPresent { job: id("c") }), "{a:?}");
+    let (_, a) = run(&n, &f, Event::Window);
+    assert!(
+        !a.iter().any(|x| matches!(x, Action::KillPresent { .. })),
+        "once: {a:?}"
+    );
+}
+
+#[test]
+fn slow_escalates_to_shed_only_on_the_others_after_four_windows() {
+    let mut f = facts(Role::Shared, Mode::Away);
+    let mut a = job("a", Priority::P5, 2000, 2000, 2500, 10.0);
+    a.slowed = true;
+    f.running = vec![a, job("b", Priority::P4, 500, 500, 600, 100.0)];
+    press(&mut f, Signal::MemSomeSystem, 6.0);
+    f.pressure.per_job_mem_some.insert(id("b"), 30.0);
+    let mut c = ctl_in(
+        &f,
+        State::Slow {
+            reason: over(Signal::MemSomeSystem),
+            windows: 3,
+        },
+    );
+    c.slowed = vec![id("a")];
+    let (_, acts) = run(&c, &f, Event::Window);
+    assert!(
+        acts.contains(&Action::Shed { job: id("a") }),
+        "after four windows: {acts:?}"
+    );
+    // fewer than four windows: no shed
+    let early = Ctl {
+        state: State::Slow {
+            reason: over(Signal::MemSomeSystem),
+            windows: 1,
+        },
+        ..c.clone()
+    };
+    let (_, acts) = run(&early, &f, Event::Window);
+    assert!(
+        !acts.iter().any(|x| matches!(x, Action::Shed { .. })),
+        "{acts:?}"
+    );
+    // only the slowed job's own slice stalls: never an escalation, however long
+    f.pressure.per_job_mem_some.clear();
+    f.pressure.per_job_mem_some.insert(id("a"), 90.0);
+    let mut late = c.clone();
+    for _ in 0..10 {
+        let (n, acts) = run(&late, &f, Event::Window);
+        assert!(
+            !acts.iter().any(|x| matches!(x, Action::Shed { .. })),
+            "{acts:?}"
+        );
+        late = n;
+    }
+    assert!(
+        matches!(late.state, State::Slow { windows, .. } if windows >= 10),
+        "{:?}",
+        late.state
+    );
+}
+
+#[test]
+fn a_slow_is_undone_in_reverse_after_two_windows_under() {
+    let mut f = facts(Role::Shared, Mode::Away);
+    let mut a = job("a", Priority::P5, 500, 500, 600, 10.0);
+    let mut b = job("b", Priority::P4, 500, 500, 600, 10.0);
+    a.slowed = true;
+    b.slowed = true;
+    f.running = vec![a, b];
+    let mut c = ctl_in(
+        &f,
+        State::Slow {
+            reason: over(Signal::MemSomeSystem),
+            windows: 5,
+        },
+    );
+    c.slowed = vec![id("a"), id("b")];
+    c.under_windows = 0;
+    let (c1, acts) = run(&c, &f, Event::Window);
+    assert!(
+        acts.is_empty() || !acts.iter().any(|x| matches!(x, Action::Unslow { .. })),
+        "{acts:?}"
+    );
+    assert_eq!(c1.under_windows, 1);
+    let (c2, acts) = run(&c1, &f, Event::Window);
+    assert!(
+        acts.contains(&Action::Unslow { job: id("b") }),
+        "reverse order: {acts:?}"
+    );
+    f.running[1].slowed = false;
+    let (c3, acts) = run(&c2, &f, Event::Window);
+    assert!(acts.contains(&Action::Unslow { job: id("a") }), "{acts:?}");
+    assert!(c3.slowed.is_empty());
+    assert!(!matches!(c3.state, State::Slow { .. }), "{:?}", c3.state);
+}
+
+#[test]
+fn tokens_add_one_and_halve() {
+    let mut f = facts(Role::Shared, Mode::Away);
+    let mut j = job("a", Priority::P3, 500, 500, 600, 10.0);
+    j.est.par_peak = Some(8);
+    f.running = vec![j];
+    let mut c = ctl_in(&f, State::Fill);
+    c.tokens = 4;
+    press(&mut f, Signal::CpuSomeWork, 10.0);
+    let (_, a) = run(&c, &f, Event::Window);
+    assert!(a.contains(&Action::Tokens { total: 5 }), "{a:?}");
+    press(&mut f, Signal::CpuSomeWork, 70.0);
+    let (_, a) = run(&c, &f, Event::Window);
+    assert!(a.contains(&Action::Tokens { total: 2 }), "{a:?}");
+    // present: never above cores - reserve-threads (8 - 4)
+    let mut p = facts(Role::Shared, Mode::Present);
+    p.running = f.running.clone();
+    let mut cp = ctl_in(&p, State::Fill);
+    cp.tokens = 3;
+    let (n, a) = run(&cp, &p, Event::Window);
+    assert!(a.contains(&Action::Tokens { total: 4 }), "{a:?}");
+    let (_, a) = run(&n, &p, Event::Window);
+    assert!(
+        !a.iter().any(|x| matches!(x, Action::Tokens { .. })),
+        "at the cap: {a:?}"
+    );
+}
+
+#[test]
+fn a_mode_change_writes_weights_and_tokens_only() {
+    let mut f = facts(Role::Shared, Mode::Present);
+    f.running = vec![job("a", Priority::P3, 500, 500, 600, 10.0)];
+    f.next = Some(Next {
+        job: id("n"),
+        est: est(100),
+    });
+    let c = ctl_in(&f, State::Fill);
+    let (n, a) = run(&c, &f, Event::Presence(Mode::Present));
+    assert!(
+        a.contains(&Action::RunnerWeights { cpu: 1, io: 1 }),
+        "{a:?}"
+    );
+    assert!(a.contains(&Action::Tokens { total: 4 }), "{a:?}");
+    assert_eq!(n.state, State::Hold(Reason::ModeChange));
+    assert!(
+        !a.iter().any(|x| matches!(
+            x,
+            Action::Slow { .. }
+                | Action::Shed { .. }
+                | Action::Freeze { .. }
+                | Action::KillPresent { .. }
+                | Action::Pull { .. }
+        )),
+        "{a:?}"
+    );
+    // back to away: the weights are 100, and a frozen job thaws when memory allows
+    let mut g = facts(Role::Shared, Mode::Away);
+    g.running = vec![frozen(job("c", Priority::P5, 500, 100, 600, 30.0), 50_000)];
+    let (n, a) = run(&n, &g, Event::Presence(Mode::Away));
+    assert!(
+        a.contains(&Action::RunnerWeights { cpu: 100, io: 100 }),
+        "{a:?}"
+    );
+    assert!(a.contains(&Action::Thaw { job: id("c") }), "{a:?}");
+    assert!(
+        !matches!(n.state, State::Hold(Reason::ModeChange)),
+        "{:?}",
+        n.state
+    );
+}
+
+#[test]
+fn the_re_read_arms_only_while_not_fill_and_a_job_waits() {
+    let mut f = facts(Role::Shared, Mode::Away);
+    f.waiting = true;
+    f.next = Some(Next {
+        job: id("n"),
+        est: est(40_000),
+    });
+    let c = ctl_in(&f, State::Fill);
+    let (n, a) = run(&c, &f, Event::Window);
+    let arms = a
+        .iter()
+        .filter(|x| matches!(x, Action::ArmReRead { .. }))
+        .count();
+    assert_eq!(arms, 1, "not Fill and a job waits: {a:?}");
+    assert!(a.contains(&Action::ArmReRead { at_ms: 102_000 }));
+    assert_eq!(n.reread_at_ms, Some(102_000));
+    // no job waits: disarm
+    f.waiting = false;
+    let (m, a) = run(&n, &f, Event::Window);
+    assert!(a.contains(&Action::DisarmReRead), "{a:?}");
+    assert!(!a.iter().any(|x| matches!(x, Action::ArmReRead { .. })));
+    assert_eq!(m.reread_at_ms, None);
+    // Fill: no re-read
+    let mut g = facts(Role::Shared, Mode::Away);
+    g.waiting = true;
+    let (m, a) = run(&ctl_in(&g, State::Fill), &g, Event::Window);
+    assert_eq!(m.state, State::Fill);
+    assert!(
+        !a.iter()
+            .any(|x| matches!(x, Action::ArmReRead { .. } | Action::DisarmReRead)),
+        "{a:?}"
+    );
+}
+
+#[test]
+fn a_job_waiting_event_pulls_at_once_in_fill() {
+    let mut f = facts(Role::Shared, Mode::Away);
+    f.waiting = true;
+    f.next = Some(Next {
+        job: id("n"),
+        est: est(500),
+    });
+    let (_, a) = run(&ctl_in(&f, State::Fill), &f, Event::JobWaiting);
+    assert_eq!(pulls(&a), 1, "{a:?}");
+}
+
+#[test]
+fn the_draining_head_blocks_other_pulls() {
+    let mut f = facts(Role::Shared, Mode::Away);
+    f.head = Some(Head {
+        job: id("h"),
+        est: est(30_000),
+        drain_here: true,
+    });
+    f.next = Some(Next {
+        job: id("small"),
+        est: est(500),
+    });
+    let (n, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    assert_eq!(n.state, State::Hold(Reason::Drain { head: id("h") }));
+    assert_eq!(pulls(&a), 0, "{a:?}");
+    // the head fits: the runner pulls (the hub gives the head)
+    f.head.as_mut().unwrap().est = est(12_000);
+    let (n, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    assert_eq!(pulls(&a), 1, "{a:?}");
+    assert_eq!(n.state, State::Fill);
+    // not drain_here: the small job starts
+    f.head.as_mut().unwrap().drain_here = false;
+    f.head.as_mut().unwrap().est = est(30_000);
+    let (_, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    assert_eq!(pulls(&a), 1, "{a:?}");
+}
+
+#[test]
+fn start_takes_the_slowed_and_frozen_jobs_from_the_facts() {
+    let mut f = facts(Role::Shared, Mode::Away);
+    f.running = vec![job("a", Priority::P3, 500, 500, 600, 10.0)];
+    let c = Ctl::start(&f);
+    assert_eq!(c.state, State::Hold(Reason::ModeChange));
+    assert!(c.slowed.is_empty());
+    assert_eq!(c.tokens, 8);
+    let mut s = job("s", Priority::P3, 500, 500, 600, 10.0);
+    s.slowed = true;
+    f.running.push(s);
+    let c = Ctl::start(&f);
+    assert_eq!(c.slowed, vec![id("s")]);
+    assert!(
+        matches!(
+            c.state,
+            State::Slow {
+                reason: Reason::ModeChange,
+                windows: 0
+            }
+        ),
+        "{:?}",
+        c.state
+    );
+    f.running
+        .push(frozen(job("z", Priority::P5, 500, 100, 600, 30.0), 5000));
+    let c = Ctl::start(&f);
+    assert!(
+        matches!(&c.state, State::Freeze { job, .. } if *job == id("z")),
+        "{:?}",
+        c.state
+    );
+}
+
+#[test]
+fn without_pressure_files_the_controller_never_sheds() {
+    let mut f = facts(Role::Shared, Mode::Away);
+    f.running = vec![job("a", Priority::P3, 500, 500, 600, 10.0)];
+    press(&mut f, Signal::MemFullWork, 50.0);
+    let (_, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    assert!(a.contains(&Action::Shed { job: id("a") }), "{a:?}");
+    f.psi = false;
+    let (_, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    assert!(
+        !a.iter().any(|x| matches!(
+            x,
+            Action::Shed { .. } | Action::Freeze { .. } | Action::KillPresent { .. }
+        )),
+        "{a:?}"
+    );
+    // the platform's signal (carried as memory some of the system) still holds and slows
+    press(&mut f, Signal::MemSomeSystem, 6.0);
+    let (n, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    assert!(
+        a.contains(&Action::Slow {
+            job: id("a"),
+            memory_high_mib: 500
+        }),
+        "{a:?}"
+    );
+    assert!(matches!(n.state, State::Slow { .. }));
+    // and with room, the start rule works on the estimates alone
+    let mut g = facts(Role::Shared, Mode::Away);
+    g.psi = false;
+    g.next = Some(Next {
+        job: id("n"),
+        est: est(500),
+    });
+    let (_, a) = run(&ctl_in(&g, State::Fill), &g, Event::Window);
+    assert_eq!(pulls(&a), 1);
+}
+
+#[test]
+fn a_dedicated_machine_is_always_away() {
+    let mut f = facts(Role::Dedicated, Mode::Present);
+    f.running = vec![job("a", Priority::P3, 500, 500, 600, 10.0)];
+    press(&mut f, Signal::MemFullWork, 25.0);
+    let (_, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    assert!(a.contains(&Action::Shed { job: id("a") }), "{a:?}");
+    assert!(
+        !a.iter()
+            .any(|x| matches!(x, Action::Freeze { .. } | Action::KillPresent { .. }))
+    );
+    let (_, a) = run(&ctl_in(&f, State::Fill), &f, Event::Role(Role::Dedicated));
+    assert!(
+        a.contains(&Action::RunnerWeights { cpu: 100, io: 100 }),
+        "{a:?}"
+    );
+}
+
+#[test]
+fn a_contention_oom_holds_one_window() {
+    let mut f = facts(Role::Shared, Mode::Away);
+    f.next = Some(Next {
+        job: id("n"),
+        est: est(500),
+    });
+    let c = ctl_in(&f, State::Fill);
+    let (n, a) = run(&c, &f, Event::WorkEvents { oom_grew: true });
+    assert_eq!(n.state, State::Hold(Reason::ContentionOom));
+    assert_eq!(pulls(&a), 0, "{a:?}");
+    let (n, a) = run(&n, &f, Event::Window);
+    assert_eq!(pulls(&a), 1, "{a:?}");
+    assert_eq!(n.state, State::Fill);
+}
+
+#[test]
+fn a_frame_goes_out_only_on_change() {
+    let mut f = facts(Role::Shared, Mode::Away);
+    let c = ctl_in(&f, State::Fill);
+    let (c1, a) = run(&c, &f, Event::Window);
+    let sent = a.iter().filter(|x| matches!(x, Action::Send(_))).count();
+    assert_eq!(sent, 1, "{a:?}");
+    let (c2, a) = run(&c1, &f, Event::Window);
+    assert!(!a.iter().any(|x| matches!(x, Action::Send(_))), "{a:?}");
+    f.mode = Mode::Present;
+    let (_, a) = run(&c2, &f, Event::Presence(Mode::Present));
+    assert!(a.iter().any(|x| matches!(x, Action::Send(_))), "{a:?}");
+}

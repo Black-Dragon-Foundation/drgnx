@@ -1,0 +1,850 @@
+//! test-pattern: property (proptest) over `forseti::control::step`. A model machine (jobs with a growth curve, a queue, a
+//! swap flag, presence and role) is driven by random ops; after every step the invariants of the allocator design 6.2
+//! (rev 4) are checked against the facts the step saw. No real time: the model's clock is a number of ms.
+
+use std::collections::BTreeMap;
+
+use forseti::ceiling::{self, Mode, Role};
+use forseti::control::{
+    Action, Ctl, Event, Facts, Head, KeyEstimate, Next, Pressure, Reason, Running, Signal, State,
+    Targets, cache_margin, est_mib, free_for_jobs, owed, step,
+};
+use forseti::model::{JobId, Priority};
+use forseti::sizing::SizingSettings;
+use proptest::prelude::*;
+use proptest::test_runner::TestCaseError;
+
+const MEM_TOTAL: u64 = 32_768;
+const FLOOR: u64 = 1536;
+const OTHER: u64 = 2048;
+const CORES: u32 = 8;
+const WINDOW_MS: u64 = 2000;
+const FREEZE_MAX_MS: u64 = 600_000;
+const NEAR_END: f64 = 0.9;
+const LEVELS: [f64; 10] = [0.0, 0.05, 0.3, 0.8, 1.5, 3.0, 7.0, 15.0, 30.0, 80.0];
+
+#[derive(Clone, Debug)]
+struct Plan {
+    prio: u8,
+    p95: u64,
+    rows: bool,
+    protected: bool,
+    wall_s: u64,
+    curve: u8,
+    par: u32,
+}
+
+#[derive(Clone, Debug)]
+enum Op {
+    Window([u8; 6], u8),
+    Tick(u64),
+    Enqueue(Plan),
+    Presence(bool),
+    RoleFlip,
+    Settings,
+    Swap(bool),
+    WorkOom(bool),
+    SettleDone,
+    ReRead,
+    JobWaiting,
+    Restart,
+    Head(Option<Plan>),
+    UserNeed(u64),
+}
+
+fn plan() -> impl Strategy<Value = Plan> {
+    (
+        1u8..=5,
+        100u64..6000,
+        0u8..4,
+        0u8..8,
+        10u64..300,
+        0u8..3,
+        1u32..9,
+    )
+        .prop_map(|(prio, p95, norows, prot, wall_s, curve, par)| {
+            let rows = norows != 0;
+            Plan {
+                prio,
+                p95: if rows { p95 } else { p95.min(1024) },
+                rows,
+                protected: rows && prot == 0,
+                wall_s,
+                curve,
+                par,
+            }
+        })
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        6 => (proptest::array::uniform6(0u8..10), any::<u8>()).prop_map(|(l, p)| Op::Window(l, p)),
+        4 => (200u64..5000).prop_map(Op::Tick),
+        4 => plan().prop_map(Op::Enqueue),
+        1 => any::<bool>().prop_map(Op::Presence),
+        1 => Just(Op::RoleFlip),
+        1 => Just(Op::Settings),
+        1 => any::<bool>().prop_map(Op::Swap),
+        1 => any::<bool>().prop_map(Op::WorkOom),
+        1 => Just(Op::SettleDone),
+        1 => Just(Op::ReRead),
+        1 => Just(Op::JobWaiting),
+        1 => Just(Op::Restart),
+        1 => proptest::option::of(plan()).prop_map(Op::Head),
+        1 => (0u64..4000).prop_map(Op::UserNeed),
+    ]
+}
+
+#[derive(Clone, Debug)]
+struct Live {
+    id: JobId,
+    plan: Plan,
+    run_ms: u64,
+    slowed: bool,
+    frozen_since: Option<u64>,
+}
+
+impl Live {
+    fn need(&self) -> u64 {
+        let t = (self.run_ms as f64 / (self.plan.wall_s * 1000) as f64).min(1.0);
+        let shape = match self.plan.curve {
+            0 => t,
+            1 => t * t * t,
+            _ => t.sqrt(),
+        };
+        (self.plan.p95 as f64 * shape) as u64
+    }
+}
+
+fn est_of(p: &Plan) -> KeyEstimate {
+    KeyEstimate {
+        mem_p95_mib: p.rows.then_some(p.p95),
+        wall_p50_s: Some(p.wall_s as f64),
+        wall_p95_s: Some(p.wall_s as f64),
+        cpu_p50: None,
+        par_peak: Some(p.par),
+        protected: p.protected,
+    }
+}
+
+struct World {
+    now: u64,
+    role: Role,
+    mode: Mode,
+    swap: bool,
+    psi: bool,
+    user_need: u64,
+    settings: SizingSettings,
+    targets: Targets,
+    running: Vec<Live>,
+    queue: Vec<Plan>,
+    head: Option<Plan>,
+    pressure: Pressure,
+    oom_pending: bool,
+    next_id: u32,
+    ctl: Ctl,
+}
+
+impl World {
+    fn new(dedicated: bool, present: bool, swap: bool, psi: bool, reserve: u64) -> World {
+        let settings = SizingSettings {
+            reserve_mib: Some(reserve),
+            ..SizingSettings::default()
+        };
+        let mut w = World {
+            now: 1_000_000,
+            role: if dedicated {
+                Role::Dedicated
+            } else {
+                Role::Shared
+            },
+            mode: if present { Mode::Present } else { Mode::Away },
+            swap,
+            psi,
+            user_need: 0,
+            settings,
+            targets: Targets::default(),
+            running: vec![],
+            queue: vec![],
+            head: None,
+            pressure: Pressure::default(),
+            oom_pending: false,
+            next_id: 0,
+            ctl: Ctl::start(&Facts {
+                now_ms: 0,
+                role: Role::Shared,
+                mode: Mode::Away,
+                avail_mib: 0,
+                floor_mib: 0,
+                ceiling_mib: 0,
+                user_need_mib: 0,
+                swap: false,
+                cores: CORES,
+                pressure: Pressure::default(),
+                running: vec![],
+                next: None,
+                head: None,
+                waiting: false,
+                psi: true,
+            }),
+        };
+        let f = w.facts();
+        w.ctl = Ctl::start(&f);
+        w
+    }
+
+    fn id(&mut self) -> JobId {
+        self.next_id += 1;
+        JobId(format!("j{}", self.next_id))
+    }
+
+    fn facts(&self) -> Facts {
+        let need: u64 = self.running.iter().map(Live::need).sum();
+        Facts {
+            now_ms: self.now,
+            role: self.role,
+            mode: self.mode,
+            avail_mib: (MEM_TOTAL - OTHER).saturating_sub(need),
+            floor_mib: FLOOR,
+            ceiling_mib: ceiling::machine(MEM_TOTAL, FLOOR, self.role, &self.settings),
+            user_need_mib: self.user_need,
+            swap: self.swap,
+            cores: CORES,
+            pressure: self.pressure.clone(),
+            running: self
+                .running
+                .iter()
+                .map(|l| Running {
+                    job: l.id.clone(),
+                    priority: Priority::from_number(l.plan.prio),
+                    need_mib: l.need(),
+                    current_mib: l.need(),
+                    est: est_of(&l.plan),
+                    elapsed_s: l.run_ms as f64 / 1000.0,
+                    acted: 0,
+                    slowed: l.slowed,
+                    frozen_since_ms: l.frozen_since,
+                    tokens: u32::from(l.frozen_since.is_none()),
+                })
+                .collect(),
+            next: self.queue.first().map(|p| Next {
+                job: JobId("next".into()),
+                est: est_of(p),
+            }),
+            head: self.head.as_ref().map(|p| Head {
+                job: JobId("head".into()),
+                est: est_of(p),
+                drain_here: true,
+            }),
+            waiting: !self.queue.is_empty(),
+            psi: self.psi,
+        }
+    }
+
+    fn eff_mode(&self) -> Mode {
+        if self.role == Role::Dedicated {
+            Mode::Away
+        } else {
+            self.mode
+        }
+    }
+
+    /// One step with its checks, then the actions applied to the model; returns the actions.
+    fn feed(&mut self, e: &Event) -> Result<Vec<Action>, TestCaseError> {
+        let f = self.facts();
+        let c = self.ctl.clone();
+        let (n, acts) = step(&c, &f, e, &self.targets, &self.settings);
+        check(&c, &f, e, &n, &acts, &self.targets, &self.settings)?;
+        self.ctl = n;
+        for a in &acts {
+            match a {
+                Action::Pull { .. } => self.start_pulled(&f),
+                Action::Slow { job, .. } => self.set(job, |l| l.slowed = true),
+                Action::Unslow { job } => self.set(job, |l| l.slowed = false),
+                Action::Freeze { job, .. } => {
+                    let now = self.now;
+                    self.set(job, |l| l.frozen_since = Some(now));
+                }
+                Action::Thaw { job } => self.set(job, |l| l.frozen_since = None),
+                Action::Shed { job } | Action::KillPresent { job } => {
+                    self.running.retain(|l| l.id != *job);
+                }
+                _ => {}
+            }
+        }
+        Ok(acts)
+    }
+
+    fn set(&mut self, job: &JobId, g: impl FnOnce(&mut Live)) {
+        if let Some(l) = self.running.iter_mut().find(|l| l.id == *job) {
+            g(l);
+        }
+    }
+
+    fn start_pulled(&mut self, f: &Facts) {
+        let drain = f.head.as_ref().is_some_and(|h| h.drain_here);
+        let plan = if drain {
+            self.head.take()
+        } else if self.queue.is_empty() {
+            None
+        } else {
+            Some(self.queue.remove(0))
+        };
+        if let Some(plan) = plan {
+            let id = self.id();
+            self.running.push(Live {
+                id,
+                plan,
+                run_ms: 0,
+                slowed: false,
+                frozen_since: None,
+            });
+        }
+    }
+
+    /// Deliver E and the events it causes (a kill is followed by `Killed`; the armed deadlines fire when due).
+    fn deliver(&mut self, e: Event) -> Result<(), TestCaseError> {
+        let mut todo = vec![e];
+        let mut guard = 0;
+        while let Some(e) = todo.pop() {
+            guard += 1;
+            prop_assert!(guard < 200, "events do not end");
+            let acts = self.feed(&e)?;
+            for a in acts {
+                match a {
+                    Action::Shed { job } | Action::KillPresent { job } => {
+                        todo.push(Event::Killed(job));
+                    }
+                    Action::Pull { .. } => {
+                        // a second start in the same window: the next step sees the first one's full estimate
+                        if matches!(
+                            e,
+                            Event::Window | Event::JobWaiting | Event::ReRead | Event::SettleDone
+                        ) && guard < 20
+                            && !self.queue.is_empty()
+                        {
+                            todo.push(Event::JobWaiting);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn tick(&mut self, ms: u64) -> Result<(), TestCaseError> {
+        self.now += ms;
+        for l in &mut self.running {
+            if l.frozen_since.is_none() {
+                l.run_ms += ms;
+            }
+        }
+        let ended: Vec<JobId> = self
+            .running
+            .iter()
+            .filter(|l| l.run_ms >= l.plan.wall_s * 1000)
+            .map(|l| l.id.clone())
+            .collect();
+        self.running.retain(|l| l.run_ms < l.plan.wall_s * 1000);
+        for j in ended {
+            self.deliver(Event::JobEnded(j))?;
+        }
+        if self.ctl.settle_until_ms.is_some_and(|t| t <= self.now) {
+            self.deliver(Event::SettleDone)?;
+        }
+        if self.ctl.reread_at_ms.is_some_and(|t| t <= self.now) {
+            self.deliver(Event::ReRead)?;
+        }
+        Ok(())
+    }
+
+    fn apply(&mut self, o: &Op) -> Result<(), TestCaseError> {
+        match o {
+            Op::Window(l, seed) => {
+                let sigs = [
+                    Signal::MemSomeSystem,
+                    Signal::MemFullWork,
+                    Signal::MemSomeUser,
+                    Signal::CpuSomeUser,
+                    Signal::CpuSomeWork,
+                    Signal::IoFullSystem,
+                ];
+                self.pressure = Pressure {
+                    pct: sigs
+                        .iter()
+                        .zip(l)
+                        .map(|(s, i)| (*s, LEVELS[usize::from(*i)]))
+                        .collect(),
+                    per_job_mem_some: self
+                        .running
+                        .iter()
+                        .enumerate()
+                        .map(|(i, j)| {
+                            (
+                                j.id.clone(),
+                                LEVELS[(usize::from(*seed) >> (i % 4)) % LEVELS.len()],
+                            )
+                        })
+                        .collect(),
+                };
+                self.now += WINDOW_MS;
+                for l in &mut self.running {
+                    if l.frozen_since.is_none() {
+                        l.run_ms += WINDOW_MS;
+                    }
+                }
+                let ended: Vec<JobId> = self
+                    .running
+                    .iter()
+                    .filter(|l| l.run_ms >= l.plan.wall_s * 1000)
+                    .map(|l| l.id.clone())
+                    .collect();
+                self.running.retain(|l| l.run_ms < l.plan.wall_s * 1000);
+                for j in ended {
+                    self.deliver(Event::JobEnded(j))?;
+                }
+                self.deliver(Event::Window)
+            }
+            Op::Tick(ms) => self.tick(*ms),
+            Op::Enqueue(p) => {
+                self.queue.push(p.clone());
+                self.deliver(Event::JobWaiting)
+            }
+            Op::Presence(p) => {
+                self.mode = if *p { Mode::Present } else { Mode::Away };
+                self.deliver(Event::Presence(self.mode))
+            }
+            Op::RoleFlip => {
+                self.role = if self.role == Role::Shared {
+                    Role::Dedicated
+                } else {
+                    Role::Shared
+                };
+                self.deliver(Event::Role(self.role))
+            }
+            Op::Settings => self.deliver(Event::Settings),
+            Op::Swap(s) => {
+                self.swap = *s;
+                Ok(())
+            }
+            Op::WorkOom(g) => {
+                self.oom_pending = *g;
+                self.deliver(Event::WorkEvents { oom_grew: *g })
+            }
+            Op::SettleDone => self.deliver(Event::SettleDone),
+            Op::ReRead => self.deliver(Event::ReRead),
+            Op::JobWaiting => self.deliver(Event::JobWaiting),
+            Op::Restart => {
+                let f = self.facts();
+                let a = Ctl::start(&f);
+                prop_assert_eq!(&a, &Ctl::start(&f), "restart is idempotent");
+                prop_assert!(
+                    !matches!(a.state, State::Fill),
+                    "a start holds one window (state rules)"
+                );
+                let slowed: Vec<_> = f
+                    .running
+                    .iter()
+                    .filter(|r| r.slowed)
+                    .map(|r| r.job.clone())
+                    .collect();
+                prop_assert_eq!(
+                    a.slowed.clone(),
+                    slowed,
+                    "start reads the slowed jobs from the facts"
+                );
+                self.ctl = a;
+                Ok(())
+            }
+            Op::Head(h) => {
+                self.head = h.clone();
+                Ok(())
+            }
+            Op::UserNeed(n) => {
+                self.user_need = *n;
+                Ok(())
+            }
+        }
+    }
+}
+
+fn stage_over(map: &BTreeMap<Signal, f64>, f: &Facts, skip_others: bool) -> bool {
+    map.iter().any(|(s, t)| {
+        if skip_others && *s == Signal::MemSomeOtherJobs {
+            return false;
+        }
+        value(*s, f) >= *t
+    })
+}
+
+fn value(s: Signal, f: &Facts) -> f64 {
+    if !f.psi && s != Signal::MemSomeSystem {
+        return 0.0;
+    }
+    if s == Signal::MemSomeOtherJobs {
+        return f
+            .running
+            .iter()
+            .filter(|r| !r.slowed)
+            .map(|r| {
+                f.pressure
+                    .per_job_mem_some
+                    .get(&r.job)
+                    .copied()
+                    .unwrap_or(0.0)
+            })
+            .fold(0.0, f64::max);
+    }
+    f.pressure.pct.get(&s).copied().unwrap_or(0.0)
+}
+
+fn proj(f: &Facts, s: &SizingSettings) -> u64 {
+    f.running.iter().map(|r| r.need_mib).sum::<u64>() + owed(f, s)
+}
+
+fn fits(f: &Facts, s: &SizingSettings, cand: &KeyEstimate) -> bool {
+    let (free, _) = free_for_jobs(f, s);
+    let e = est_mib(cand, f);
+    free > (e + cache_margin(e)) as i64 && proj(f, s) + e <= f.ceiling_mib
+}
+
+fn named(a: &Action) -> Option<&JobId> {
+    match a {
+        Action::Shed { job } | Action::Freeze { job, .. } | Action::KillPresent { job } => {
+            Some(job)
+        }
+        _ => None,
+    }
+}
+
+/// The invariants of the design, 6.2, after one step.
+fn check(
+    c: &Ctl,
+    f: &Facts,
+    e: &Event,
+    n: &Ctl,
+    acts: &[Action],
+    t: &Targets,
+    s: &SizingSettings,
+) -> Result<(), TestCaseError> {
+    let mode = if f.role == Role::Dedicated {
+        Mode::Away
+    } else {
+        f.mode
+    };
+    let tg = t.of(f.role, mode);
+    let calm = matches!(e, Event::Presence(_) | Event::Role(_) | Event::Settings);
+    let window = matches!(e, Event::Window | Event::ReRead);
+    let pulls: Vec<_> = acts
+        .iter()
+        .filter(|a| matches!(a, Action::Pull { .. }))
+        .collect();
+    prop_assert!(pulls.len() <= 1, "one pull per step");
+
+    // state rules: Fill and Hold carry no slowed job; the state types carry their reasons
+    if matches!(n.state, State::Fill | State::Hold(_)) {
+        prop_assert!(
+            n.slowed.is_empty(),
+            "no slowed job outside Slow, Shed and Freeze: {:?}",
+            n.state
+        );
+    }
+
+    // 1. a start never takes the machine over the ceiling
+    // 2. no start while a hold target of the mode is over; 3. settle by effect
+    if !pulls.is_empty() {
+        let cand = match &f.head {
+            Some(h) if h.drain_here => Some(&h.est),
+            _ => f.next.as_ref().map(|x| &x.est),
+        };
+        if let Some(cand) = cand {
+            prop_assert!(
+                fits(f, s, cand),
+                "invariant 1/3: a start fits (free and ceiling)"
+            );
+            prop_assert!(
+                !stage_over(&tg.hold, f, true),
+                "invariant 2: no start over a hold target"
+            );
+            if cand.mem_p95_mib.is_none() {
+                prop_assert!(
+                    c.settle_until_ms.is_none(),
+                    "invariant 3: one no-rows start per window"
+                );
+                prop_assert!(
+                    acts.iter().any(|a| matches!(a, Action::ArmSettle { .. })),
+                    "invariant 3: a no-rows start arms the settle"
+                );
+            }
+        }
+    }
+
+    // 4. present: no Shed; a kill only by the one-job rule
+    for a in acts {
+        if matches!(a, Action::Shed { .. }) {
+            prop_assert!(mode == Mode::Away, "invariant 4: present never sheds");
+        }
+        if let Action::KillPresent { job } = a {
+            let past = f.running.iter().any(|r| {
+                r.job == *job
+                    && r.frozen_since_ms
+                        .is_some_and(|s| f.now_ms.saturating_sub(s) >= FREEZE_MAX_MS)
+            });
+            let in_cd = c.cooldown.values().any(|cd| cd.until_ms > f.now_ms);
+            let after_freeze = matches!(c.state, State::Freeze { .. });
+            prop_assert!(
+                past || (stage_over(&tg.freeze, f, false) && (!f.swap || in_cd || after_freeze)),
+                "invariant 4: the one-job kill needs a stalled user session and no freeze to use"
+            );
+        }
+        if matches!(a, Action::Freeze { .. }) {
+            prop_assert!(f.swap, "invariant 12: no freeze without swap");
+        }
+    }
+
+    // 5. owed, from the formula
+    let want: f64 = f
+        .running
+        .iter()
+        .filter(|r| r.est.wall_p95_s.is_none_or(|w| r.elapsed_s < w))
+        .map(|r| est_mib(&r.est, f).saturating_sub(r.need_mib) as f64)
+        .sum();
+    prop_assert_eq!(owed(f, s), want as u64, "invariant 5: owed");
+
+    // 6. work-conserving
+    let in_open_state = matches!(
+        c.state,
+        State::Fill
+            | State::Hold(
+                Reason::Over { .. } | Reason::NoFit { .. } | Reason::Settle | Reason::Drain { .. }
+            )
+    );
+    let cand = match &f.head {
+        Some(h) if h.drain_here => Some(&h.est),
+        _ => f.next.as_ref().map(|x| &x.est),
+    };
+    if let Some(cand) = cand
+        && in_open_state
+        && f.psi
+        && !calm
+        && !matches!(e, Event::WorkEvents { oom_grew: true })
+        && !stage_over(&tg.hold, f, true)
+        && !stage_over(&tg.slow, f, true)
+        && !stage_over(&tg.shed, f, true)
+        && !stage_over(&tg.freeze, f, true)
+        && !(cand.mem_p95_mib.is_none() && c.settle_until_ms.is_some())
+        && fits(f, s, cand)
+        && c.slowed.is_empty()
+        && !f.running.iter().any(|r| r.frozen_since_ms.is_some())
+    {
+        prop_assert!(
+            !pulls.is_empty(),
+            "invariant 6: work-conserving: the next job fits and all targets are under"
+        );
+    }
+
+    // 7. protected and near-end jobs
+    for a in acts {
+        if let Some(j) = named(a) {
+            let r = f.running.iter().find(|r| r.job == *j);
+            prop_assert!(r.is_some(), "an action names a running job");
+            let r = r.unwrap();
+            prop_assert!(
+                !r.est.protected,
+                "invariant 7: a protected job is never shed, frozen or killed"
+            );
+            let frozen = r.frozen_since_ms.is_some();
+            if !frozen && f.running.len() > 1 {
+                let near = r
+                    .est
+                    .wall_p50_s
+                    .is_some_and(|w| r.elapsed_s >= NEAR_END * w);
+                prop_assert!(
+                    !near,
+                    "invariant 7: a near-end job is not acted on while another runs"
+                );
+            }
+        }
+        if let Action::Slow {
+            job,
+            memory_high_mib,
+        } = a
+        {
+            let r = f.running.iter().find(|r| r.job == *job).unwrap();
+            prop_assert!(
+                *memory_high_mib >= r.current_mib,
+                "invariant 11: memory.high never below memory.current"
+            );
+        }
+    }
+
+    // 8. a calm event writes no memory property and acts on no job
+    if calm {
+        prop_assert!(
+            !acts.iter().any(|a| matches!(
+                a,
+                Action::Slow { .. }
+                    | Action::Unslow { .. }
+                    | Action::Shed { .. }
+                    | Action::Freeze { .. }
+                    | Action::KillPresent { .. }
+            )),
+            "invariant 8: a mode, role or settings event writes no memory.high and ends no job"
+        );
+        if matches!(e, Event::Presence(_) | Event::Role(_)) {
+            let w = acts.iter().find_map(|a| match a {
+                Action::RunnerWeights { cpu, io } => Some((*cpu, *io)),
+                _ => None,
+            });
+            prop_assert_eq!(
+                w,
+                Some((tg.runner_weight, tg.runner_weight)),
+                "invariant 8: the weights"
+            );
+            prop_assert!(
+                acts.iter().any(|a| matches!(a, Action::Tokens { .. })),
+                "invariant 8: the tokens"
+            );
+        }
+    }
+
+    // 9. the re-read
+    let arms = acts
+        .iter()
+        .filter(|a| matches!(a, Action::ArmReRead { .. }))
+        .count();
+    prop_assert!(arms <= 1, "invariant 9: at most one re-read per step");
+    let wants = !matches!(n.state, State::Fill) && f.waiting;
+    if window {
+        prop_assert_eq!(
+            arms,
+            usize::from(wants),
+            "invariant 9: one re-read per window, only while not Fill and a job waits"
+        );
+    }
+    if !wants {
+        prop_assert_eq!(
+            arms,
+            0,
+            "invariant 9: no re-read in Fill or with no job waiting"
+        );
+        prop_assert_eq!(n.reread_at_ms, None);
+    }
+
+    // 10. the drain: a pull under drain_here is for the head and the head fits
+    if let Some(h) = &f.head
+        && h.drain_here
+        && !pulls.is_empty()
+    {
+        prop_assert!(
+            fits(f, s, &h.est),
+            "invariant 10: the draining runner pulls only when the head fits"
+        );
+    }
+
+    // 11. slow does not feed shed
+    for a in acts {
+        if matches!(a, Action::Shed { .. } | Action::Freeze { .. }) {
+            let direct = stage_over(&tg.shed, f, true) || stage_over(&tg.freeze, f, true);
+            let delayed = matches!(c.state, State::Slow { windows, .. } if windows + 1 >= 4)
+                && tg
+                    .slow
+                    .iter()
+                    .any(|(sg, tv)| sg.senses_others() && value(*sg, f) >= *tv);
+            prop_assert!(
+                direct || delayed,
+                "invariant 11: a shed or freeze needs a shed target, or the others after four slow windows"
+            );
+        }
+    }
+
+    // 12. a thaw needs the pressure under the hold target AND memory
+    for a in acts {
+        if let Action::Thaw { job } = a {
+            let r = f.running.iter().find(|r| r.job == *job).unwrap();
+            prop_assert!(
+                !stage_over(&tg.hold, f, true),
+                "invariant 12: a thaw needs the pressure under the hold targets"
+            );
+            prop_assert!(
+                f.avail_mib > r.need_mib + cache_margin(r.est.mem_p95_mib.unwrap_or(0)),
+                "invariant 12: a thaw needs memory"
+            );
+        }
+    }
+    for (j, cd) in &n.cooldown {
+        let before = c.cooldown.get(j).map_or(0, |x| x.freezes);
+        let froze = acts
+            .iter()
+            .any(|a| matches!(a, Action::Freeze { job, .. } if job == j));
+        prop_assert_eq!(
+            cd.freezes,
+            before + u32::from(froze),
+            "invariant 12: the count rises at each freeze"
+        );
+    }
+
+    // 13. tokens: AIMD, capped
+    let cap = CORES
+        .saturating_sub(ceiling::reserve(f.role, mode, f.user_need_mib, s).threads)
+        .max(1);
+    if let Some(Action::Tokens { total }) = acts.iter().find(|a| matches!(a, Action::Tokens { .. }))
+    {
+        prop_assert!(
+            *total <= cap.max(c.tokens),
+            "invariant 13: tokens never above the cap"
+        );
+        if window {
+            let cpu_over = tg
+                .hold
+                .get(&Signal::CpuSomeWork)
+                .is_some_and(|tv| value(Signal::CpuSomeWork, f) >= *tv);
+            if cpu_over {
+                prop_assert_eq!(
+                    *total,
+                    (c.tokens / 2).max(1),
+                    "invariant 13: halved while over"
+                );
+            } else {
+                prop_assert_eq!(
+                    *total,
+                    (c.tokens + 1).min(cap),
+                    "invariant 13: plus one under the target"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(2000))]
+
+    /// [D] The controller's invariants (design 6.2) over random job mixes, pressure traces, presence and role changes,
+    /// restarts included; and it returns to `Fill` when the pressure stays calm.
+    #[test]
+    fn controller_invariants(
+        dedicated in any::<bool>(),
+        present in any::<bool>(),
+        swap in any::<bool>(),
+        psi in prop::bool::weighted(0.8),
+        reserve in 1024u64..6000,
+        ops in proptest::collection::vec(op(), 1..60),
+    ) {
+        let mut w = World::new(dedicated, present, swap, psi, reserve);
+        for o in &ops {
+            w.apply(o)?;
+        }
+        // calm: no pressure, nothing waits; the controller must come back to Fill with nothing slowed or frozen
+        w.queue.clear();
+        w.head = None;
+        w.pressure = Pressure::default();
+        for _ in 0..80 {
+            w.apply(&Op::Window([0; 6], 0))?;
+        }
+        prop_assert_eq!(&w.ctl.state, &State::Fill, "every trace reaches Fill when the pressure is calm");
+        prop_assert!(w.ctl.slowed.is_empty());
+        prop_assert!(w.running.iter().all(|l| l.frozen_since.is_none()), "every frozen job thaws");
+    }
+}

@@ -14,6 +14,7 @@ pub mod cachekey;
 pub mod caches;
 pub mod ceiling;
 pub mod classify;
+pub mod control;
 pub mod cost;
 pub mod dialect;
 pub mod disk;
