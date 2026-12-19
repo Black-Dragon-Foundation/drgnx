@@ -25,6 +25,15 @@ pub fn role_of_id(id: &str) -> Option<Role> {
     }
 }
 
+/// The role a cache's register id names (`cache:cache/<project>/<trust>/<role>/<name>`): none for an id that is no cache's.
+pub fn role_of_cache_id(id: &str) -> Option<Role> {
+    match id.strip_prefix("cache:cache/")?.split('/').nth(2)? {
+        "author" => Some(Role::Author),
+        "gate" => Some(Role::Gate),
+        _ => None,
+    }
+}
+
 /// The toolchain a pool folder's register id names, as the bare hex of its image's identity (the folder's partition is
 /// `<project>/<trust>/<role>/<toolchain>[~<lock>]/<output>/oK`): none for a folder of no toolchain (a host stage) or an
 /// id that is no pool folder's.
@@ -130,6 +139,8 @@ pub struct PoolFolders {
     pub dead: BTreeSet<String>,
     /// The role of each pool folder ([`role_of_id`]): the plan splits the quota by it.
     pub roles: BTreeMap<String, Role>,
+    /// The role of each cache ([`role_of_cache_id`]): the plan never takes the cache of a role with a job.
+    pub cache_roles: BTreeMap<String, Role>,
 }
 
 /// The pool folders of IDS, sorted for the plan. A toolchain is live when a running or queued job names it (PINS) or its
@@ -159,10 +170,16 @@ where
         .into_iter()
         .filter_map(|id| role_of_id(id).map(|r| (id.to_string(), r)))
         .collect();
+    let cache_roles = ids
+        .clone()
+        .into_iter()
+        .filter_map(|id| role_of_cache_id(id).map(|r| (id.to_string(), r)))
+        .collect();
     PoolFolders {
         kept: best_per_stage(b, root, reg, ids, &live),
         dead,
         roles,
+        cache_roles,
     }
 }
 

@@ -57,6 +57,9 @@ pub struct PlanPins {
     /// The role of each pool folder (by id) whose id names one: the runner reads it from the folder's partition. It orders
     /// step 2 (the role that is most over its budget gives first, [`super::roles`]) and names the role of a [`Holder`].
     pub roles: BTreeMap<String, Role>,
+    /// The role of each cache (by id) whose id names one (`cache:cache/<project>/<trust>/<role>/<name>`): step 2 never takes
+    /// a cache with a declared budget while a running or queued job of its role holds a pool folder.
+    pub cache_roles: BTreeMap<String, Role>,
 }
 
 /// Why an item stays when the quota can't be met: what holds it.
@@ -642,7 +645,22 @@ impl<'p> Run<'p> {
     /// member goes. So the step takes a family whole or not at all: a family with one member that may not go (a pin, a
     /// running job, a size not read yet) stays whole, and the [`Shortfall`] names that member and its family.
     fn step2(&mut self, cands: &[Cand], quota: u64, items: &[Entry], pins: &PlanPins) {
-        let free_to_go = |c: &&Cand| !c.young && !c.user && !c.queued && self.open(c);
+        // a cache its owner sized (class 4) is never taken while a running or queued job of its role holds a pool folder
+        let in_use: Vec<Role> = pins
+            .active
+            .iter()
+            .chain(&pins.queued)
+            .filter_map(|id| pins.roles.get(id).copied())
+            .collect();
+        let in_use_cache = |c: &Cand| {
+            rebuild_class(c) == 4
+                && pins
+                    .cache_roles
+                    .get(c.id())
+                    .is_some_and(|r| in_use.contains(r))
+        };
+        let free_to_go =
+            |c: &&Cand| !c.young && !c.user && !c.queued && self.open(c) && !in_use_cache(c);
         let may: BTreeSet<&str> = cands.iter().filter(free_to_go).map(|c| c.id()).collect();
         // a family stays whole when one of its members may not go
         let whole = |id: &str| {
