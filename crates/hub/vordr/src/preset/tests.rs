@@ -237,7 +237,7 @@ fn point_env_flag_and_mount_render_against_a_fake_lease() {
     );
     assert_eq!(out("mounted").reuse, Reuse::Lock(vec!["tool.lock".into()]));
     assert_eq!(
-        out("out").trim.prune.map(|p| p.dirs),
+        out("out").trim.prune.as_ref().map(|p| p.dirs.clone()),
         Some(vec!["b".to_string()])
     );
 }

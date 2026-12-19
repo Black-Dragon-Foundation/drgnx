@@ -2431,7 +2431,6 @@ mod tests {
                 key: "-[0-9a-f]{16}".into(),
                 dirs: vec!["debug/deps".into(), "debug/.fingerprint".into()],
             }),
-            ..TrimDecl::default()
         }
     }
 
