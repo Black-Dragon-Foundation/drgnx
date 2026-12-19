@@ -191,3 +191,43 @@ fn the_tables_of_a_real_cargo_build_name_existing_dep_files() {
     })
     .unwrap();
 }
+
+const NEXTEST: &str = include_str!("../../../../test/jobs/nextest.sh");
+
+/// The code lines of a script: no comment, no empty line.
+fn code(script: &str) -> Vec<&str> {
+    script
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect()
+}
+
+// [D] pure (2026-12-20: the nextest stage wrote its test programs three times: cargo's build, an archive with zstd over
+// 16 GB, and an extract folder of 16 GB more that no file system shared; a warm pool folder held 48 GB) The stage's script
+// builds the programs once, with cargo (its JSON messages are the file the tables are made from), and runs them from the
+// target folder: no archive, no extract folder, no remap of the workspace.
+#[test]
+fn the_nextest_script_makes_no_archive_and_no_extract_folder() {
+    let lines = code(NEXTEST).join("\n");
+    for banned in [
+        "nextest archive",
+        "--archive-file",
+        "--extract-to",
+        "--workspace-remap",
+        "tests.tar.zst",
+    ] {
+        assert!(!lines.contains(banned), "the script still has `{banned}`");
+    }
+    assert!(
+        lines.contains("cargo test --no-run")
+            && lines.contains("--message-format json-render-diagnostics"),
+        "the build step: cargo's JSON messages"
+    );
+    assert!(lines.contains("cargo nextest run"), "the run step");
+    // the messages are cargo's own, on stdout, into the file that `trace-tables.sh` reads: nextest's own output is not in it
+    assert!(
+        lines.contains("> \"$trace/cargo.jsonl\""),
+        "the messages go to cargo.jsonl"
+    );
+}

@@ -769,3 +769,26 @@ fn an_unknown_mount_is_an_escape_and_a_remote_connect_is_network() {
     got.sort();
     assert_eq!(got, vec![LossReason::Escape, LossReason::Network]);
 }
+
+/// (2026-12-20) The run step runs the test programs from the target folder, at the paths of the build step's table: the
+/// path alone names the unit (no extract folder, no file-name search), and a second program with the same file name in
+/// another folder does not change that.
+#[test]
+fn a_test_program_run_from_the_target_folder_maps_to_its_unit() {
+    let mut t = tables();
+    t.exec_units
+        .insert("/elsewhere/deps/a-111".into(), "other".into());
+    let ev = vec![
+        born(1, None),
+        exec(1, "/usr/bin/cargo", &["cargo"]),
+        born(5, Some(1)),
+        exec(5, "/outputs/target/debug/deps/a-111", &["a-111"]),
+        read_file(5, "/work/data.txt"),
+    ];
+    let r = reduce(ev.into_iter(), &t);
+    assert_eq!(
+        reads(&r.units, "a"),
+        vec![("data.txt".to_string(), ReadKind::Content)]
+    );
+    assert!(r.stage_wide.is_empty(), "{:?}", r.stage_wide);
+}
