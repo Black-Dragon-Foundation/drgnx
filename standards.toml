@@ -83,7 +83,7 @@ muninn = { clean = true, state = true, state_later = ["no-poll"] }
 skynja = { clean = true, state = true }
 skyggna = { clean = true, state = true }
 leidangr = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
-stjorn = { clean = true, state = true, state_later = ["no-poll"] }
+stjorn = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
 starf = { clean = true, state = true }
 fylgja = { clean = true, state = true }
 hefill = { clean = true, state = true }
