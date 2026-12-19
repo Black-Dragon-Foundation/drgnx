@@ -355,10 +355,11 @@ impl Ctx {
         // a stage in its own layer gets its mountpoints there (the runtime makes them in the layer); only a private
         // copy, mounted as it is, needs them in the source
         for d in &meta.spec.derived.outputs {
-            if d.point == forseti::Point::Mount && meta.spec.writes_tree {
+            if meta.spec.writes_tree {
+                let at = forseti::outputs::contract(&meta.spec.cwd, d).inside;
                 note(
                     "an output's mountpoint",
-                    eitri::fs::create_dir_all(b, src.join(&d.path)),
+                    eitri::fs::create_dir_all(b, src.join(at.trim_start_matches("/work/"))),
                 );
             }
         }

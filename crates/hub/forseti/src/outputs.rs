@@ -92,6 +92,35 @@ pub struct OutputDecl {
     pub trim: TrimDecl,
 }
 
+/// How the job sees one pooled output folder: the one decider of the mount (docs/develop/forseti.md, "Outputs"). A
+/// stage never gets the folder at another place by another rule (a stage that writes its tree, or not).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Contract {
+    /// Where the folder is mounted: the tool's default path, `/work/<cwd>/<path>`, so a script that ignores the preset's
+    /// variable still writes into the folder.
+    pub inside: String,
+    /// The variables that name the same path for a tool that reads one (an `Env` point), set for every job.
+    pub env: Vec<(String, String)>,
+}
+
+/// The [`Contract`] of output O for a stage run in CWD (a folder under the source; empty: its root).
+pub fn contract(cwd: &std::path::Path, o: &OutputDecl) -> Contract {
+    let mut at = std::path::PathBuf::from("/work");
+    for p in [cwd, std::path::Path::new(&o.path)] {
+        for c in p.components() {
+            if let std::path::Component::Normal(n) = c {
+                at.push(n);
+            }
+        }
+    }
+    let inside = at.display().to_string();
+    let env = match &o.point {
+        Point::Env(v) => vec![(v.clone(), inside.clone())],
+        Point::Flag(_) | Point::Mount => vec![],
+    };
+    Contract { inside, env }
+}
+
 /// Where the output appears inside the container: its `path` under `/work` for a mount, else `/outputs/NAME`. The same
 /// path for every job, so package ids, fingerprints and compiler-cache keys are equal across worktrees.
 pub fn inside_of(o: &OutputDecl) -> String {

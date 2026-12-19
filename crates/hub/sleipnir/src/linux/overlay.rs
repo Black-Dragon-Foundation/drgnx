@@ -116,15 +116,7 @@ fn open_up(b: &saman::Blocking, dir: &Path) {
 /// stage's folder, where the tool writes it by default (`/work/SUBDIR/target`), whatever its point; the pool's folder
 /// is mounted there, inside the layer, so the tool's writes there are the pooled folder's.
 pub fn output_inside(subdir: &Path, d: &OutputDecl) -> String {
-    let mut at = PathBuf::from(super::podman::WORK);
-    for p in [subdir, Path::new(&d.path)] {
-        for c in p.components() {
-            if let std::path::Component::Normal(n) = c {
-                at.push(n);
-            }
-        }
-    }
-    at.display().to_string()
+    forseti::outputs::contract(subdir, d).inside
 }
 
 /// The mount that the report REL of a stage run in SUBDIR is under (the output it names by its path, DECLS mounted at

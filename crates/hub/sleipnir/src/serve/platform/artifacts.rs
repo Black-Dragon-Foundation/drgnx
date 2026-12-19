@@ -359,13 +359,10 @@ pub(super) fn prepare(
             .outputs
             .iter()
             .map(|o| {
-                // where `in_layer` mounts it for a stage that writes its tree in its own layer
-                let inside = if spec.writes_tree {
-                    forseti::outputs::inside_of(o)
-                } else {
-                    crate::linux::overlay::output_inside(&spec.cwd, o)
-                };
-                (o.name.clone(), inside)
+                (
+                    o.name.clone(),
+                    forseti::outputs::contract(&spec.cwd, o).inside,
+                )
             })
             .collect(),
         jobs: at.jobs.max(1),
@@ -398,10 +395,9 @@ pub(super) fn prepare(
     let mounts = cache::mounts_for(&job, &spec.derived.outputs, &specs);
     let pooled: &[crate::sync::outputs::Pooled] = if networked { &[] } else { pooled };
     let mut outputs = output_mounts(&mounts, &spec.derived.outputs, pooled);
-    // a stage that does not write its tree writes it in its own layer, its outputs mounted inside that at their paths
-    if !spec.writes_tree {
-        outputs = in_layer(outputs, &spec.derived.outputs, &spec.cwd);
-    }
+    // every pooled output is mounted by the one contract, whatever the stage writes: at the tool's default path
+    // (`/work/<cwd>/<path>`), and named by the point's variable (below)
+    outputs = in_layer(outputs, &spec.derived.outputs, &spec.cwd);
     for o in &outputs {
         eitri::fs::create_dir_all(b2, &o.host)
             .map_err(|e| villa::Error::io(format!("{}: {e}", o.host.display())))?;
@@ -478,6 +474,10 @@ pub(super) fn prepare(
     }
     // each cache whose tool keeps its own size gets its share (`size-env`): the tool trims at write time
     pairs.extend(cache::size_vars(&specs));
+    // a tool that reads its output folder from a variable gets the contract's path, before the stage's own variables
+    for o in &spec.derived.outputs {
+        pairs.extend(forseti::outputs::contract(&spec.cwd, o).env);
+    }
     pairs.extend(spec.derived.env.iter().cloned());
     let (env, key_vars) = if spec.derived.expand || !pairs.is_empty() {
         let e = expand::expand_env(&pairs, &ctx)?;
