@@ -1879,3 +1879,27 @@ fn a_tree_of_another_uid_is_removed_through_podman_unshare() {
         ]
     );
 }
+
+// [D] tmpfs root, real flock (R1: the entry comes before the folder) An entry whose folder is not made yet is not gone: the
+// maker holds its lock from before the entry until the folder's `hold` is taken, so a pass between the entry and the
+// folder keeps it, and drops it once no maker is alive and the folder is still missing.
+#[test]
+fn a_pass_between_a_pool_entry_and_its_folder_keeps_the_entry() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut reg = Register::open(b, t.path()).unwrap();
+        let id = "output:p/private/author/tc/target/o1";
+        let maker = take_lock(b, t.path(), id, false).unwrap();
+        reg.add(
+            b,
+            item(id, ItemKind::Output, 0),
+            Path::new("pool/p/private/author/tc/target/o1"),
+        )
+        .unwrap();
+        assert!(reg.forget_gone(b).is_empty(), "the maker is alive");
+        assert!(reg.get(id).is_some(), "an entry being made was dropped");
+        drop(maker);
+        assert_eq!(reg.forget_gone(b), [id.to_string()], "no maker: it is gone");
+    })
+    .unwrap();
+}
