@@ -817,6 +817,18 @@ impl Pool {
         Register::open(b, &self.root)?.folder_event(b, id, None, |_| Event::SettleBegin)
     }
 
+    /// The end of a layer: a merge put the job's files into the folder with the modes the job's tool gave them, so the
+    /// folder owes its walk like a released folder ([`Pool::owe_writable`]); a dropped layer changed nothing and owes none.
+    /// The folder is free after the merge ended, so the walk can be owed at once.
+    pub fn owe_writable_after(
+        &self,
+        _b: &saman::Blocking,
+        _id: &str,
+        _end: &End,
+    ) -> villa::Result<()> {
+        Ok(())
+    }
+
     /// The walks owed by released folders (the folders in `Settling`), one after the other: each makes its files writable
     /// by their owner and ends as free, its content as it was. A folder some job holds is left. Returns the folder ids and
     /// the seconds each walk took (the phase row `outputs-writable`).

@@ -125,6 +125,57 @@ fn a_merge_makes_the_folder_the_jobs_view_and_its_tree_the_jobs_tree() {
     .unwrap();
 }
 
+fn phase_of(b: &saman::Blocking, root: &Path, id: &str) -> forseti::disk::folder::Phase {
+    Register::open(b, root)
+        .unwrap()
+        .folder(id)
+        .map(|f| f.phase)
+        .unwrap()
+}
+
+fn mode_of(b: &saman::Blocking, p: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    eitri::fs::metadata(b, p).unwrap().permissions().mode() & 0o777
+}
+
+// [D] A merged layer brings the files with the modes the job's tool gave them (a copied read-only input is 0444): the folder
+// owes the walk after the merge, is settling until it ends, and its files are writable after it. A dropped layer owes none.
+#[test]
+fn a_merged_layer_owes_the_walk_and_a_dropped_one_does_not() {
+    use forseti::disk::folder::Phase;
+    use std::os::unix::fs::PermissionsExt;
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = layered(b, root.path());
+        let (l, ty) = at(b, &mut p, &[("a.rs", "2")]);
+        let up = l.layer.clone().unwrap();
+        put(b, &up.upper, "vendor/f.c", "x");
+        eitri::fs::set_permissions(
+            b,
+            up.upper.join("vendor/f.c"),
+            std::fs::Permissions::from_mode(0o444),
+        )
+        .unwrap();
+        let (id, f) = (l.id.clone(), folder_of(&p, &l));
+        let end = p.release_layer(b, l, ("w", &ty), (true, None)).unwrap();
+        assert!(matches!(end, End::Merged { .. }), "{end:?}");
+        p.owe_writable_after(b, &id, &end).unwrap();
+        assert_eq!(phase_of(b, root.path(), &id), Phase::Settling);
+        assert_eq!(mode_of(b, &f.join("data/vendor/f.c")), 0o444);
+        p.settle_writable(b);
+        assert_eq!(phase_of(b, root.path(), &id), Phase::Free);
+        assert_eq!(mode_of(b, &f.join("data/vendor/f.c")) & 0o200, 0o200);
+        // a layer that is dropped changed nothing: no walk is owed
+        let (l, ty) = at(b, &mut p, &[("a.rs", "2")]);
+        let id = l.id.clone();
+        let end = p.release_layer(b, l, ("w", &ty), (false, None)).unwrap();
+        assert!(matches!(end, End::Discarded { .. }), "{end:?}");
+        p.owe_writable_after(b, &id, &end).unwrap();
+        assert_eq!(phase_of(b, root.path(), &id), Phase::Free);
+    })
+    .unwrap();
+}
+
 /// A borrow of STAGE (share `objects`) at the tree of FILES.
 fn at_stage(
     b: &saman::Blocking,
