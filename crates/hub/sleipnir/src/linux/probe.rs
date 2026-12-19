@@ -626,6 +626,11 @@ pub struct CgroupStat {
     pub kernel: u64,
     /// `memory.stat`'s `shmem` (tmpfs and shared memory: counted in `file`, but nothing reclaims it without swap).
     pub shmem: u64,
+    /// `memory.stat`'s `slab_reclaimable` (kernel caches that the kernel gives back under pressure: part of `kernel`).
+    pub slab_reclaimable: u64,
+    /// `memory.events`' `oom`: how often the cgroup's own limit stopped an allocation that the kernel's OOM killer then
+    /// judged (here or below).
+    pub oom: u64,
     /// `memory.peak` (0 on a kernel without it).
     pub peak: u64,
     /// `memory.events`' `oom_kill`: processes the kernel killed for this cgroup's limit, here or below.
@@ -671,6 +676,8 @@ impl CgroupStat {
             anon,
             kernel,
             shmem: key(&stat, "shmem"),
+            slab_reclaimable: key(&stat, "slab_reclaimable"),
+            oom: key(&events, "oom"),
             peak: read("memory.peak").map(|s| num(&s)).unwrap_or(0),
             oom_kill: key(&events, "oom_kill"),
             oom_group_kill: key(&events, "oom_group_kill"),
@@ -685,16 +692,16 @@ impl CgroupStat {
         })
     }
 
-    /// What the job holds that the kernel cannot take back without hurting it: `anon + kernel + shmem`, bytes, never
-    /// the page cache. The one definition of a job's "used" memory (its history row's peak, the ladder's current use,
-    /// admission's held-beyond-use); `memory.current − file` would leave out `shmem`, which `file` holds.
-    pub fn used_bytes(&self) -> u64 {
-        self.anon + self.kernel + self.shmem
+    /// What the job needs that the kernel cannot take back without hurting it: `anon + shmem + (kernel −
+    /// slab_reclaimable)`, bytes, never the page cache. The one definition of a job's `need` (its history row's peak,
+    /// the controller's figure, the display); `memory.current − file` would leave out `shmem`, which `file` holds.
+    pub fn need_bytes(&self) -> u64 {
+        self.anon + self.shmem + self.kernel.saturating_sub(self.slab_reclaimable)
     }
 
-    /// [`Self::used_bytes`] in MiB.
-    pub fn used_mib(&self) -> u64 {
-        self.used_bytes() / (1024 * 1024)
+    /// [`Self::need_bytes`] in MiB.
+    pub fn need_mib(&self) -> u64 {
+        self.need_bytes() / (1024 * 1024)
     }
 }
 
@@ -709,43 +716,99 @@ fn io_bytes(text: &str) -> u64 {
         .sum()
 }
 
+/// The window of every PSI trigger, µs. The kernel accepts a trigger from an unprivileged user only when its window is
+/// a multiple of 2 s (`psi.rst`), so no trigger of this crate has another window.
+pub const PSI_WINDOW_US: u64 = 2_000_000;
+
+/// Which stall a trigger waits for: some tasks stalled, or all tasks stalled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stall {
+    Some,
+    Full,
+}
+
+/// The kernel's trigger text: `<some|full> <STALL_US> <window µs>`, with the one window of [`PSI_WINDOW_US`].
+pub fn trigger_spec(kind: Stall, stall_us: u64) -> String {
+    let word = match kind {
+        Stall::Some => "some",
+        Stall::Full => "full",
+    };
+    format!("{word} {stall_us} {PSI_WINDOW_US}")
+}
+
 /// A PSI trigger on a pressure file: [`PsiTrigger::wait`] wakes when the stall the spec names happens.
 #[derive(Debug)]
 pub struct PsiTrigger {
     file: fs::File,
 }
 
-/// Arms a trigger on PATH (`/proc/pressure/memory`, a cgroup's `memory.pressure`) with SPEC, the kernel's
-/// `some|full <stall µs> <window µs>` (`some 150000 1000000`).
-pub fn psi_trigger(b: &saman::Blocking, path: &Path, spec: &str) -> io::Result<PsiTrigger> {
+/// Arms a trigger on PATH (`/proc/pressure/memory`, a cgroup's `memory.pressure`): KIND with a stall of STALL_US in
+/// the window of [`PSI_WINDOW_US`]. An error when the file does not open or the kernel refuses the trigger.
+pub fn psi_trigger(
+    b: &saman::Blocking,
+    path: &Path,
+    kind: Stall,
+    stall_us: u64,
+) -> io::Result<PsiTrigger> {
     use std::io::Write;
     let mut file = eitri::open_existing(b, std::path::Path::new(&path))?;
-    let mut bytes = spec.as_bytes().to_vec();
+    let mut bytes = trigger_spec(kind, stall_us).into_bytes();
     bytes.push(0);
     file.write_all(&bytes)?;
     Ok(PsiTrigger { file })
+}
+
+/// The triggers that watch what the file SYSTEM (`/proc/pressure/memory`) watches: one on SYSTEM; where the kernel
+/// refuses it, one on each of FALLBACKS (cgroup files) in its place. Empty: none arms.
+pub fn arm_or_fallback(
+    b: &saman::Blocking,
+    system: &Path,
+    fallbacks: &[PathBuf],
+    kind: Stall,
+    stall_us: u64,
+) -> Vec<PsiTrigger> {
+    match psi_trigger(b, system, kind, stall_us) {
+        Ok(t) => vec![t],
+        Err(_) => fallbacks
+            .iter()
+            .filter_map(|p| psi_trigger(b, p, kind, stall_us).ok())
+            .collect(),
+    }
 }
 
 impl PsiTrigger {
     /// Waits up to TIMEOUT for the trigger to fire: true when it did. An error when the file went away (its cgroup
     /// was removed).
     pub fn wait(&self, timeout: Duration) -> io::Result<bool> {
-        use rustix::event::{PollFd, PollFlags, Timespec, poll};
-        let mut fds = [PollFd::new(&self.file, PollFlags::PRI)];
-        let t = Timespec {
-            tv_sec: timeout.as_secs() as _,
-            tv_nsec: timeout.subsec_nanos() as _,
-        };
-        let n = poll(&mut fds, Some(&t))?;
-        let r = fds[0].revents();
+        wait_any(std::slice::from_ref(self), Some(timeout))
+    }
+}
+
+/// Waits for one of TRIGGERS to fire, up to TIMEOUT (none: until one does): true when one did. An error when one
+/// file went away (its cgroup was removed).
+pub fn wait_any(triggers: &[PsiTrigger], timeout: Option<Duration>) -> io::Result<bool> {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    let mut fds: Vec<PollFd<'_>> = triggers
+        .iter()
+        .map(|t| PollFd::new(&t.file, PollFlags::PRI))
+        .collect();
+    let t = timeout.map(|d| Timespec {
+        tv_sec: d.as_secs() as _,
+        tv_nsec: d.subsec_nanos() as _,
+    });
+    let n = poll(&mut fds, t.as_ref())?;
+    let mut fired = false;
+    for f in &fds {
+        let r = f.revents();
         if r.contains(PollFlags::ERR) || r.contains(PollFlags::NVAL) {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "the pressure file went away",
             ));
         }
-        Ok(n > 0 && r.contains(PollFlags::PRI))
+        fired |= r.contains(PollFlags::PRI);
     }
+    Ok(n > 0 && fired)
 }
 
 /// The power supplies.
@@ -1145,7 +1208,9 @@ pub fn contract(b: &saman::Blocking, probe: &Probe, podman: &Path) -> Result<Fac
 mod tests {
     use super::*;
 
+    mod need;
     mod rk;
+    mod trigger;
 
     fn info(
         version: &str,
@@ -1412,7 +1477,7 @@ mod tests {
             ),
             (3145728, 1048576, 4194304, 1, 1, 2500000)
         );
-        assert_eq!(s.used_mib(), 2);
+        assert_eq!(s.need_mib(), 2);
         assert_eq!(s.memory_pressure.full.unwrap().avg10, 60.0);
         // io.stat: read and written bytes over every device (discards are no progress)
         assert_eq!(s.io_bytes, 2024);

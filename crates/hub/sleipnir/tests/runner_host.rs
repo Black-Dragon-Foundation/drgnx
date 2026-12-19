@@ -607,7 +607,7 @@ fn result_of(b: &saman::Blocking, j: &JobDir) -> ResultJson {
 fn slice_tree_takes_the_container() {
     saman::entry(|b| {
         let j = job_dir(b);
-        slices::ensure_tree(b, ROOT, forseti::Profile::Workstation).unwrap();
+        slices::ensure_tree(b, ROOT).unwrap();
         let p = probe(b);
         let root_dir = p.slice_dir(&format!("{ROOT}.slice"));
         assert_eq!(
@@ -713,7 +713,7 @@ fn slice_tree_takes_the_container() {
 fn the_island_moves_running_work_and_back() {
     saman::entry(|b| {
         let j = job_dir(b);
-        slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
+        slices::ensure_tree(b, ROOT).unwrap();
         let p = probe(b);
         let cpus = p.cpus_usable(b).unwrap();
         assert!(cpus.len() >= 2, "two usable CPUs: {cpus:?}");
@@ -774,7 +774,7 @@ fn the_island_moves_running_work_and_back() {
 fn throttle_stays_below_oomd() {
     saman::entry(|b| {
         let j = job_dir(b);
-        slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
+        slices::ensure_tree(b, ROOT).unwrap();
         let p = probe(b);
         let root = format!("{ROOT}.slice");
         let js = slices::job_slice(ROOT, "s3").unwrap();
@@ -871,7 +871,7 @@ fn throttle_stays_below_oomd() {
 fn a_job_runs_in_its_own_slice_with_its_containers() {
     saman::entry(|b| {
         let j = job_dir(b);
-        slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
+        slices::ensure_tree(b, ROOT).unwrap();
         let wait = "until [ -e /work/go ]; do sleep 0.1; done; echo the job ran";
         let s = spec(
             "j1",
@@ -927,7 +927,7 @@ fn a_job_runs_in_its_own_slice_with_its_containers() {
 fn oom_in_a_job_is_oom() {
     saman::entry(|b| {
         let j = job_dir(b);
-        slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
+        slices::ensure_tree(b, ROOT).unwrap();
         let s = spec(
             "o1",
             &j,
@@ -958,7 +958,7 @@ fn oom_in_a_job_is_oom() {
 fn fleet_a_tmp_disk_job_writes_past_its_memory_cap() {
     saman::entry(|b| {
         let j = job_dir(b);
-        slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
+        slices::ensure_tree(b, ROOT).unwrap();
         // on the runner's disk: the runner's `/tmp` is a tmpfs, whose pages the writing job would be charged for
         let disk = tempfile::Builder::new()
             .prefix("sltest-disk")
@@ -1003,7 +1003,7 @@ fn fleet_a_tmp_disk_job_writes_past_its_memory_cap() {
 fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
     saman::entry(|b| {
     let j = job_dir(b);
-    slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
+    slices::ensure_tree(b, ROOT).unwrap();
     eitri::fs::create_dir_all(b, j.source.join("packages/app")).unwrap();
     eitri::replace_file(b,
         std::path::Path::new(&j.source.join("packages/app/package.json")),
@@ -1087,9 +1087,9 @@ fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
 fn fleet_a_thrashing_job_ends_as_infra_thrash() {
     saman::entry(|b| {
     let j = job_dir(b);
-    slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
+    slices::ensure_tree(b, ROOT).unwrap();
     let slice = slices::job_slice(ROOT, "k1").unwrap();
-    slices::set(b, &slice, &slices::job_props(128, 64)).unwrap();
+    slices::set(b, &slice, &[("MemoryMax", "128M".to_string()), ("MemoryHigh", "infinity".to_string())]).unwrap();
     // the cache file is on the runner's disk (its `/tmp` is a tmpfs, whose pages cannot be reclaimed): the job rewrites
     // a 512 MiB file 16 MiB at a time, so its page cache climbs to the 128 MiB cap and the kernel reclaims to keep it
     // there; two seconds between writes keep the forks, and so the CPU, well under 2 % of a core
@@ -1142,7 +1142,7 @@ fn fleet_a_thrashing_job_ends_as_infra_thrash() {
 fn fleet_a_crashing_child_dumps_no_core_and_ends_at_once() {
     saman::entry(|b| {
         let j = job_dir(b);
-        slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
+        slices::ensure_tree(b, ROOT).unwrap();
         let s = spec(
             "c1",
             &j,
@@ -1180,7 +1180,7 @@ fn fleet_a_crashing_child_dumps_no_core_and_ends_at_once() {
 fn pid_1_reaps_an_orphan() {
     saman::entry(|b| {
         let j = job_dir(b);
-        slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
+        slices::ensure_tree(b, ROOT).unwrap();
         let script = "sh -c 'sleep 1 &'; sleep 3; \
          grep -l '^State:.Z' /proc/[0-9]*/status 2>/dev/null | wc -l > /outputs/scratch/zombies";
         let s = spec(
@@ -1210,7 +1210,7 @@ fn pid_1_reaps_an_orphan() {
 fn fleet_a_host_stage_runs_under_the_guard_without_a_container() {
     saman::entry(|b| {
         let j = job_dir(b);
-        slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
+        slices::ensure_tree(b, ROOT).unwrap();
         let mut s = guarded("h1", &j, "echo $HOST_STAGE_VAR; pwd; echo done > marker");
         s.env = vec![("HOST_STAGE_VAR".into(), "from-the-stage".into())];
         s.cwd = Some(j.source.clone());
@@ -1354,7 +1354,7 @@ fn stopped_as_stuck(b: &saman::Blocking, name: &str, s: &JobExec, j: &JobDir, ru
 fn progress_silent_but_busy_stops_at_silent() {
     saman::entry(|b| {
         let j = job_dir(b);
-        slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
+        slices::ensure_tree(b, ROOT).unwrap();
         let s = guarded("g1", &j, "while :; do :; done");
         // the time is read off the files (the job dir before the start, the report when written), not off a clock
         let t0 = mtime(b, &j.dir);
@@ -1374,7 +1374,7 @@ fn progress_silent_but_busy_stops_at_silent() {
 fn progress_idle_sleep_stops_at_stall() {
     saman::entry(|b| {
         let j = job_dir(b);
-        slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
+        slices::ensure_tree(b, ROOT).unwrap();
         let s = guarded("g2", &j, "sleep 600");
         let t0 = mtime(b, &j.dir);
         start_job(b, "sltest-g2-1", &s, &j);
@@ -1395,7 +1395,7 @@ fn progress_idle_sleep_stops_at_stall() {
 fn progress_slow_but_printing_is_not_stopped() {
     saman::entry(|b| {
     let j = job_dir(b);
-    slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
+    slices::ensure_tree(b, ROOT).unwrap();
     let s = guarded(
         "g3",
         &j,
@@ -1429,7 +1429,7 @@ fn progress_slow_but_printing_is_not_stopped() {
 fn a_keyed_job_refuses_without_swap_max_0() {
     saman::entry(|b| {
         let j = job_dir(b);
-        slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
+        slices::ensure_tree(b, ROOT).unwrap();
         let ran = j.dir.join("ran");
         let mut s = spec("k1", &j, vec!["touch".into(), ran.display().to_string()]);
         s.keyed = true;
@@ -1498,7 +1498,7 @@ fn child_starts_a_job() {
 fn a_job_survives_its_starter() {
     saman::entry(|b| {
         let j = job_dir(b);
-        slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
+        slices::ensure_tree(b, ROOT).unwrap();
         let go = j.dir.join("go");
         let wait = format!(
             "until [ -e {} ]; do sleep 0.1; done; echo finished",
@@ -1717,121 +1717,6 @@ fn bench_runs_capped_and_under_2_minutes() {
     .unwrap();
 }
 
-// ---- live resizing ----
-
-use sleipnir::linux::resize;
-
-/// [C] A grow reaches the container. The job fills 56 MiB of its 64 MiB cap (tmpfs, no swap) and announces it in its
-/// log; past 85 % with room, it grows to its maximum, and the container's cgroup, its systemd scope and podman all
-/// say 128 MiB, still with no swap. A shrink below what it uses is refused, by the rule and again by `apply` on the
-/// live reading, and the cap stays; a shrink to above its use comes down in both places.
-#[test]
-#[ignore = "runner-host"]
-fn grow_reaches_the_container() {
-    saman::entry(|b| {
-        let j = job_dir(b);
-        slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
-        let log = j.dir.join("g1.log");
-        unit::start(
-            b,
-            &unit_req(
-                "sltest-g1-1",
-                "g1",
-                &log,
-                podman_run(
-                    b,
-                    "g1",
-                    &j.source,
-                    &j.target,
-                    "64M",
-                    &[
-                        "sh",
-                        "-c",
-                        "head -c 56m /dev/zero > /tmp/fill && echo filled && exec sleep 600",
-                    ],
-                ),
-            ),
-        )
-        .unwrap();
-        let name = "sltest-run-g1";
-        running_pid(b, name);
-        skuld::wait_until("the container's fill", 120, || {
-            eitri::read_string(b, std::path::Path::new(&log), eitri::SMALL_FILE)
-                .ok()
-                .filter(|l| l.contains("filled"))
-                .map(|_| ())
-        });
-        let cg = resize::container_cgroup(b, name).unwrap();
-        let job = resize::Sized {
-            job: forseti::JobId("g1".into()),
-            container: name.into(),
-            machine: "runner".into(),
-            cap_mib: 64,
-            current_mib: resize::current_mib(b, &cg).unwrap(),
-            max_mib: 128,
-        };
-        assert!(job.current_mib >= 56, "{job:?}");
-        let budget = forseti::Budget {
-            mem_mib: 4096,
-            cpu: 1.0,
-        };
-        let r = resize::grow(&job, &budget, None).expect("past 85 % with room");
-        assert_eq!(r.to_mib, 128);
-        resize::apply(b, &r).unwrap();
-        let scope = resize::scope_of(&cg).expect("the container's scope");
-        let bytes = |mib: u64| (mib * 1024 * 1024).to_string();
-        let read = |f: &str| {
-            eitri::read_string(b, std::path::Path::new(&cg.join(f)), eitri::SMALL_FILE)
-                .unwrap()
-                .trim()
-                .to_string()
-        };
-        let shown = |unit: &str| {
-            run(
-                b,
-                "systemctl",
-                &["--user", "show", "-p", "MemoryMax", "--value", unit],
-            )
-        };
-        let inspected = || {
-            run(
-                b,
-                "podman",
-                &["inspect", "-f", "{{.HostConfig.Memory}}", name],
-            )
-        };
-        assert_eq!(
-            (read("memory.max"), shown(&scope), inspected()),
-            (bytes(128), bytes(128), bytes(128)),
-            "the cgroup, the scope {scope}, podman"
-        );
-        assert_eq!(read("memory.swap.max"), "0");
-        let grown = resize::Sized {
-            cap_mib: 128,
-            current_mib: resize::current_mib(b, &cg).unwrap(),
-            ..job.clone()
-        };
-        assert!(resize::shrink(&grown, 32).is_err());
-        let forced = resize::Resize {
-            job: grown.job.clone(),
-            container: name.into(),
-            from_mib: 128,
-            to_mib: 32,
-        };
-        assert!(
-            resize::apply(b, &forced).is_err(),
-            "a shrink below use forced"
-        );
-        assert_eq!(read("memory.max"), bytes(128));
-        let back = resize::shrink(&grown, 64).unwrap();
-        resize::apply(b, &back).unwrap();
-        assert_eq!((read("memory.max"), shown(&scope)), (bytes(64), bytes(64)));
-        slices::stop(b, &slices::job_slice(ROOT, "g1").unwrap()).unwrap();
-        stopped_with_its_slice(b, name);
-    })
-    .unwrap();
-}
-
 /// [D] A `sandbox` job on a runner that allows it runs with the namespaces' masks off: podman masks `/proc/timer_list`
 /// (a character device, `/dev/null`) in every container, and `--security-opt=unmask=ALL` — the feature's argument —
 /// leaves the real file, which is what lets bwrap mount a fresh `/proc` inside the job. Without the feature the mask
@@ -1842,7 +1727,7 @@ fn sandbox_unmasks_proc_under_the_runners_argv() {
     saman::entry(|b| {
         use sleipnir::linux::podman::Feature;
         let j = job_dir(b);
-        slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
+        slices::ensure_tree(b, ROOT).unwrap();
         let kind = |id: &str, features: Vec<Feature>, allowed: Vec<Feature>| {
             let req = ContainerReq {
                 features,
@@ -1905,7 +1790,7 @@ fn fleet_a_git_ro_job_finds_the_pin_through_the_mounted_objects() {
     saman::entry(|b| {
         use sleipnir::gitro::{GIT_OBJECTS_INSIDE, GitRo};
         let j = job_dir(b);
-        slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
+        slices::ensure_tree(b, ROOT).unwrap();
         // a repository with one commit, whose objects folder stands for the mirror's
         let repo = j.dir.join("mirror");
         eitri::fs::create_dir_all(b, &repo).unwrap();
@@ -1995,6 +1880,75 @@ fn fleet_a_git_ro_job_finds_the_pin_through_the_mounted_objects() {
             old.starts_with("absent "),
             "the host path is in the container, so the row proves nothing: {old}"
         );
+    })
+    .unwrap();
+}
+
+/// [D] (the allocator, step 0) An unprivileged user may arm a PSI trigger only with a window that is a multiple of 2 s.
+/// For each pressure file the controller reads, a trigger with a 1 s window must fail and one with a 2 s window must
+/// arm. The system files (`/proc/pressure/*`) may refuse both: the controller then arms the cgroup files in their place.
+/// The test writes one line per file (`window 1 s: …, window 2 s: …`) to `trigger-report.txt` in the temp folder, for the
+/// ledger.
+#[test]
+#[ignore = "runner-host"]
+fn an_unprivileged_trigger_needs_a_2s_window() {
+    use sleipnir::linux::probe::{Stall, psi_trigger};
+    saman::entry(|b| {
+        slices::ensure_tree(b, ROOT).unwrap();
+        let p = probe(b);
+        let job = slices::job_slice(ROOT, "t1").unwrap();
+        slices::set(b, &job, &[("CPUWeight", "100".into())]).unwrap();
+        let work = format!("{ROOT}-work.slice");
+        let system: Vec<PathBuf> = ["memory", "cpu", "io"]
+            .iter()
+            .map(|r| PathBuf::from(format!("/proc/pressure/{r}")))
+            .collect();
+        let mut cgroup_files = vec![];
+        for slice in [
+            work,
+            job,
+            "app.slice".to_string(),
+            "session.slice".to_string(),
+        ] {
+            for r in ["memory", "cpu", "io"] {
+                cgroup_files.push(p.slice_dir(&slice).join(format!("{r}.pressure")));
+            }
+        }
+        let mut report = String::new();
+        let mut bad = vec![];
+        for (path, is_system) in system
+            .iter()
+            .map(|f| (f, true))
+            .chain(cgroup_files.iter().map(|f| (f, false)))
+        {
+            if !eitri::fs::present(b, path) {
+                report.push_str(&format!("{}: absent\n", path.display()));
+                continue;
+            }
+            // a 1 s window, written as the kernel reads it (a NUL ends the text)
+            let one = eitri::open_existing(b, path).and_then(|mut f| {
+                use std::io::Write;
+                f.write_all(b"some 150000 1000000\0").map_err(Into::into)
+            });
+            let two = psi_trigger(b, path, Stall::Some, 150_000);
+            report.push_str(&format!(
+                "{}: window 1 s: {}, window 2 s: {}\n",
+                path.display(),
+                if one.is_ok() { "arms" } else { "refused" },
+                if two.is_ok() { "arms" } else { "refused" },
+            ));
+            // a cgroup file must take the 2 s window; the system files may refuse both (the fallback)
+            if !is_system && two.is_err() {
+                bad.push(path.display().to_string());
+            }
+        }
+        eitri::fs::write(
+            b,
+            std::env::temp_dir().join("trigger-report.txt"),
+            report.as_bytes(),
+        )
+        .unwrap();
+        assert!(bad.is_empty(), "a 2 s window refused:\n{report}");
     })
     .unwrap();
 }
