@@ -236,7 +236,7 @@ impl Store {
         let event = match (&verdict, oom, &ev.evict) {
             (Verdict::Oom, Some(run), _) => Event::Oom(run),
             // an eviction with its facts is the eviction rule's event: back to the queue, counted, or ended `evicted`
-            (Verdict::Evicted, _, Some(run)) => Event::Evicted(run.clone()),
+            (Verdict::Shed | Verdict::ContentionOom, _, Some(run)) => Event::Evicted(run.clone()),
             _ => Event::Verdict {
                 verdict,
                 failure: ev.failure.clone(),

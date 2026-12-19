@@ -809,13 +809,13 @@ impl LocalRunner {
 }
 
 /// What a job here uses, in MiB: its SLICE's non-reclaimable memory (`anon + kernel + shmem`, never the page cache: the
-/// one definition, [`sleipnir::linux::probe::CgroupStat::used_bytes`]), under the user manager's cgroup MANAGER; none
+/// one definition, [`sleipnir::linux::probe::CgroupStat::need_bytes`]), under the user manager's cgroup MANAGER; none
 /// when the slice can't be read (design §0.3 R2).
 #[cfg(target_os = "linux")]
 pub fn slice_used_mib(b: &saman::Blocking, manager: &Path, slice: &str) -> Option<u64> {
     let dir = manager.join(sleipnir::linux::probe::slice_path(slice));
     let s = sleipnir::linux::probe::CgroupStat::read(b, &dir).ok()?;
-    Some(s.used_mib())
+    Some(s.need_mib())
 }
 
 /// The reader of the hub's own jobs' use the queue counts ([`crate::runners::queue::Queue::read_local_use`]): each

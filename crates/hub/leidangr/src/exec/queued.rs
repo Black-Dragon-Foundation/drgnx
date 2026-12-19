@@ -1124,7 +1124,8 @@ pub(super) fn status_of(end: &crate::runners::job::End) -> ExecStatus {
             forseti::Verdict::Cancelled => ExecStatus::Stopped,
             forseti::Verdict::Infra(why) if why == LOST => ExecStatus::Lost,
             forseti::Verdict::Oom
-            | forseti::Verdict::Evicted
+            | forseti::Verdict::Shed
+            | forseti::Verdict::ContentionOom
             | forseti::Verdict::Suspect(_)
             | forseti::Verdict::Infra(_) => ExecStatus::Infra,
         },

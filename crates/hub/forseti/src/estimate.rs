@@ -97,7 +97,7 @@ pub enum Class {
 /// says little, so it never moves the figure; only a censored one stays, as the lower bound it is.
 fn usable(r: &HistRow) -> bool {
     r.sz.mem_basis >= crate::history::MEM_BASIS
-        && !(r.verdict == Verdict::Evicted && !r.sz.censored_mem)
+        && !(matches!(r.verdict, Verdict::Shed | Verdict::ContentionOom) && !r.sz.censored_mem)
         && !(r.disturbed && !r.sz.censored_mem)
 }
 

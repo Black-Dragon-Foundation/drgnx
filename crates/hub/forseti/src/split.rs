@@ -321,7 +321,7 @@ mod tests {
     fn evicted_oom_and_oomd_never_split() {
         assert!(splits(&Verdict::Crash));
         for v in [
-            Verdict::Evicted,
+            Verdict::Shed,
             Verdict::Oom,
             Verdict::Pass,
             Verdict::Red,

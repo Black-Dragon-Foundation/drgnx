@@ -87,7 +87,7 @@ pub enum Requeue {
     /// Its attempt ended `oom` and the re-run rule gives a strictly larger next attempt ([`forseti::rerun`]); counted
     /// apart from evictions and from the attempt count.
     Oom,
-    /// Its runner's memory ladder evicted it ([`forseti::Verdict::Evicted`]): the machine was short of memory, not the job
+    /// Its runner's memory ladder evicted it ([`forseti::Verdict::Shed`]): the machine was short of memory, not the job
     /// at fault. It runs again when the machine takes it; the jobs that need it go on waiting.
     Ladder,
     /// The progress guard stopped its attempt as `stuck (stall)` (no new output, CPU or IO for the stall limit: a download

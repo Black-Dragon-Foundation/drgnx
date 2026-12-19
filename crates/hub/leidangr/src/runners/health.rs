@@ -127,7 +127,8 @@ fn ran(v: &Verdict) -> bool {
             | Verdict::Crash
             | Verdict::Timeout
             | Verdict::Oom
-            | Verdict::Evicted
+            | Verdict::Shed
+            | Verdict::ContentionOom
             | Verdict::Cancelled
     )
 }
@@ -420,7 +421,8 @@ mod tests {
             (infra("killed from outside (sender unknown)"), ctx),
             (Verdict::Timeout, ctx),
             (infra(infra::PREEMPTED), ctx),
-            (Verdict::Evicted, ctx),
+            (Verdict::Shed, ctx),
+            (Verdict::ContentionOom, ctx),
             (Verdict::Cancelled, ctx),
             // a link lost once today, a key lost with its link
             (

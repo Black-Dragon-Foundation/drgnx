@@ -607,7 +607,11 @@ pub enum Verdict {
     Crash,
     Timeout,
     Oom,
-    Evicted,
+    /// The runner's controller killed it to save the machine (the machine's, never the job's fault): it runs again.
+    Shed,
+    /// The kernel's OOM killer ended it in a crowd's stop at the work slice, not at its own limit: the machine's
+    /// contention, not the job's size. It runs again; its peak is no censored row.
+    ContentionOom,
     Suspect(String),
     /// Not the job's fault: a named reason without the `infra: ` prefix (`runner lost`, `disk`, `oomd/killed`, …).
     Infra(String),
@@ -623,7 +627,8 @@ impl fmt::Display for Verdict {
             Verdict::Crash => f.write_str("crash"),
             Verdict::Timeout => f.write_str("timeout"),
             Verdict::Oom => f.write_str("oom"),
-            Verdict::Evicted => f.write_str("evicted"),
+            Verdict::Shed => f.write_str("shed"),
+            Verdict::ContentionOom => f.write_str("contention-oom"),
             Verdict::Suspect(why) => write!(f, "suspect: {why}"),
             Verdict::Infra(why) => write!(f, "infra: {why}"),
             Verdict::Cancelled => f.write_str("cancelled"),

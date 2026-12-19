@@ -362,7 +362,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             run.max, run.state
         );
         end_with(
-            Verdict::Evicted,
+            Verdict::Shed,
             How::Ran(site),
             Some(Failure::Infra {
                 class: "evicted".into(),

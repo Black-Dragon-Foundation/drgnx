@@ -54,10 +54,11 @@ pub enum Predicted {
     Warm,
 }
 
-/// What `HistRow::mem_peak_mib` means, as a number the row carries. Basis 1 is the job's non-reclaimable memory (see
-/// [`HistRow::mem_peak_mib`]); a row without the field (basis 0) counted the job's page cache too (Linux's `memory.peak`),
-/// which a build's written files inflated to many GiB, so an estimate ignores it ([`crate::estimate`]).
-pub const MEM_BASIS: u32 = 1;
+/// What `HistRow::mem_peak_mib` means, as a number the row carries. Basis 2 is the job's `need`: `anon + shmem + (kernel −
+/// slab_reclaimable)` (see [`HistRow::mem_peak_mib`]); basis 1 left the reclaimable slab in; a row without the field (basis
+/// 0) counted the job's page cache too (Linux's `memory.peak`), which a build's written files inflated to many GiB, so an
+/// estimate ignores it ([`crate::estimate`]).
+pub const MEM_BASIS: u32 = 2;
 
 fn old_mem_basis() -> u32 {
     0

@@ -186,7 +186,9 @@ A job is given the memory, the cores and the `{jobs}` its own earlier runs showe
 "Memory, cores and `{jobs}`"). A stage with no cold run yet (a run that built from nothing) is a *probe*: it reserves its
 whole cap and waits until the machine holds all of it (`jobs why` says `probe`); one probe runs at a time per machine. A
 run that ends `oom` goes back to the queue with a larger cap, or fewer `{jobs}`; it ends `oom` for good when the machine
-cannot give more (`needs more than the machine gives`) or the re-runs the setting allows are used.
+cannot give more (`needs more than the machine gives`) or the re-runs the setting allows are used. An end the kernel
+caused for a crowd of jobs, not for this job's own limit, is `contention-oom`: it goes back to the queue against
+`evict-max` and teaches no cap. A job a runner stopped to make room for another (it was `evicted` before) is `shed`.
 
 The setting `jobs.sizing` is one table (user level; a repository's `.drgnx/settings.toml` may only make the rules
 safer: a higher `cap-margin` or `oom-bump`, more `cold-runs`, a longer `settle`, fewer `probes`). Every key is optional,
@@ -224,7 +226,7 @@ may only lower a count (fewer retries are safer); a higher one is ignored and th
 | Key | Default | What it bounds |
 |---|---|---|
 | `oom-rerun-max` | 3 | the `oom` re-runs of one job (`oom-rerun = "smart"`) |
-| `evict-max` | 2 | the evictions of one job by its runners' memory ladders before it ends `evicted` |
+| `evict-max` | 2 | the evictions of one job by its runners' memory ladders (`shed`) and by a crowd's OOM (`contention-oom`) before it ends |
 | `infra-setup-max` | 2 | how many times a job whose attempt could not start (`infra: setup`, for example a slow podman) goes back to the queue before the next such end fails it; no strike for the runner until then |
 | `stall-max` | 1 | how many times an artifact's build runs again after the progress guard stopped it as a stall |
 | `strikes-to-bench` | 2 | the runner's strikes, in a row or within one hour, that bench it |
@@ -235,6 +237,14 @@ may only lower a count (fewer retries are safer); a higher one is ignored and th
 `[retry]`, `end_tries = 5` is how many times the end of an attempt may fail before the runner gives the attempt up.
 The reconnect waits, the retry pause of a health check and the grace of an attempt are timers, not counts, and stay as
 they are.
+
+**More machine keys.** These are the machine's own too (a project never sets them): `away-reserve-mib` (default 1024:
+what a shared machine keeps for its user's working set while the user is away; the reserve of that mode is the larger of
+it and the user's need), `dedicated-reserve-mib` (default 0) and `dedicated-reserve-threads` (default 0): what a
+dedicated machine keeps for you, in both modes, so you can reserve on both kinds of machine; `max-job-mib` (default none:
+the most one job may hold) and `runaway-margin-mib` (default 256: how far a job's own memory limit stays under the work
+slice's). The machine's one ceiling for a job is `MemTotal − floor − the largest reserve`, never above `max-job-mib`; the
+runner sends it to the hub, and the mode (present or away) never moves it.
 
 **The reserve for the user.** A machine keeps memory and threads free for the person at it. The keys are the machine's
 own (`[jobs.sizing.machine.NAME]`; a project never sets them): `reserve-mib` (at least 1024, or 0 for none) and

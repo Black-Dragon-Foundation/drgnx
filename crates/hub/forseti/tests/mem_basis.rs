@@ -122,6 +122,13 @@ fn a_stored_row_without_a_basis_is_old_and_a_new_row_is_current() {
     assert_eq!(stored.mem_basis, 0);
 }
 
+/// [D] pure (allocator, 5.2) The peak of a row is the job's `need` (`anon + shmem + (kernel − slab_reclaimable)`), a new
+/// definition: basis 2. Rows of the charge-based definition (basis 1) are older.
+#[test]
+fn the_basis_counts_the_new_need() {
+    assert_eq!(MEM_BASIS, 2);
+}
+
 /// [D] pure (proof ipf9, conformance-2): one old row of the key ended `oom` at a cap of 12288 MiB, and the pack now
 /// declares the job at 2048 to 6144 MiB. The learned need (`12288 × oom-bump` = 18432) is above the job's own range, so it
 /// never reaches the reservation: the job waits for at most its maximum, never for 18432 that no spec of it can hold.

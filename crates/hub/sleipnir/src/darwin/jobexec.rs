@@ -395,6 +395,8 @@ fn judge(b: &saman::Blocking, dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f
         },
         // the watchdog's kill is the job's own OOM (the kernel's counter on Linux), never `red`
         oom_kill_grew: seen.oom,
+        // no work slice to hold a contention kill apart
+        contention_oom: false,
         oomd_line: None,
         // no systemd-oomd on a Mac
         oomd_marked: false,

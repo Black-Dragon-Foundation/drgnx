@@ -39,8 +39,11 @@ pub struct ExitEvidence {
     /// The reason written before a kill by us (the disk guard, the ladder, a setup refusal, a key not delivered),
     /// with or without its `infra: ` prefix.
     pub kill_reason: Option<String>,
-    /// The job slice's `memory.events` `oom_kill` grew.
+    /// The kernel ended the job at its own limit: the job slice's `memory.events` `oom` grew (or its `oom_kill` grew with
+    /// no crowd's stop behind it).
     pub oom_kill_grew: bool,
+    /// The job slice's `oom_kill` grew, its own `oom` did not, and the work slice's `oom` did: a crowd's stop.
+    pub contention_oom: bool,
     /// A `systemd-oomd` journal line naming the job's cgroup, when the journal is readable.
     pub oomd_line: Option<String>,
     /// The job's cgroup (or one under it) carries the xattrs `systemd-oomd` sets on a cgroup it kills (`user.oomd_kill`,
@@ -77,9 +80,10 @@ pub fn killed_from_outside(who: Option<&str>) -> String {
 
 /// The verdict, first match wins:
 ///
-/// 1. we evicted it → `Evicted`;
+/// 1. we shed it → `Shed`;
 /// 2. a reason was written before our kill → `Infra(reason)`;
-/// 3. `oom_kill` grew → `Oom` (re-run once at × 1.5);
+/// 3. `oom_kill` grew → `Oom` (re-run once at × 1.5), or `ContentionOom` when the kernel ended it in a crowd's stop at the
+///    work slice and not at its own limit ([`ExitEvidence::contention_oom`]);
 /// 4. oomd's xattrs on the job's cgroup, or an oomd line that killed or marked it → `Infra("oomd/killed")`; else a SIGKILL (exit 137) that nothing of ours
 ///    sent and no `oom_kill` counted → `Infra("killed from outside: WHO")`, or `(sender unknown)` ([`killed_from_outside`]);
 /// 5. SIGSEGV or SIGABRT (exit 139 or 134) → `Crash`;
@@ -88,7 +92,7 @@ pub fn killed_from_outside(who: Option<&str>) -> String {
 ///    `Red`.
 pub fn classify(ev: &ExitEvidence) -> Verdict {
     if ev.evicted {
-        return Verdict::Evicted;
+        return Verdict::Shed;
     }
     if let Some(reason) = &ev.kill_reason {
         let reason = reason.trim();
@@ -97,6 +101,9 @@ pub fn classify(ev: &ExitEvidence) -> Verdict {
     }
     if ev.oom_kill_grew {
         return Verdict::Oom;
+    }
+    if ev.contention_oom {
+        return Verdict::ContentionOom;
     }
     if ev.oomd_marked || ev.oomd_line.as_deref().is_some_and(oomd_line_matches) {
         return Verdict::Infra(infra::OOMD_KILLED.into());
@@ -167,7 +174,7 @@ mod tests {
                     kill_reason: Some("infra: disk".into()),
                     ..ev()
                 },
-                Verdict::Evicted,
+                Verdict::Shed,
             ),
             // a written infra: disk beats an exit 1
             (

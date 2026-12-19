@@ -959,7 +959,7 @@ pub fn wire_verdict(v: &forseti::Verdict) -> Verdict {
     match v {
         V::Pass | V::Cached(_) => Verdict::Pass,
         V::Red | V::Crash | V::Timeout | V::Oom | V::Suspect(_) => Verdict::Fail,
-        V::Infra(_) | V::Evicted => Verdict::Infra,
+        V::Infra(_) | V::Shed | V::ContentionOom => Verdict::Infra,
         V::Cancelled => Verdict::Stopped,
     }
 }
@@ -2007,7 +2007,8 @@ run = ["true"]
             assert_eq!(wire_verdict(&red), Verdict::Fail, "{red:?}");
         }
         assert_eq!(wire_verdict(&V::Infra("disk".into())), Verdict::Infra);
-        assert_eq!(wire_verdict(&V::Evicted), Verdict::Infra);
+        assert_eq!(wire_verdict(&V::Shed), Verdict::Infra);
+        assert_eq!(wire_verdict(&V::ContentionOom), Verdict::Infra);
         assert_eq!(wire_verdict(&V::Cancelled), Verdict::Stopped);
     }
 

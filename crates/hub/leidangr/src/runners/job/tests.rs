@@ -1001,7 +1001,7 @@ fn an_attempt_the_ladder_evicted_goes_back_to_the_queue_and_holds_no_end() {
         s.apply("xa", evicted(), &ctx(150)).unwrap();
         match phase(&s, "xa") {
             Phase::Ended(End {
-                verdict: Verdict::Evicted,
+                verdict: Verdict::Shed,
                 failure: Some(Failure::Infra { class, detail }),
                 ..
             }) => {
@@ -1022,7 +1022,7 @@ fn an_attempt_the_ladder_evicted_goes_back_to_the_queue_and_holds_no_end() {
             matches!(
                 phase(&s, "xc"),
                 Phase::Ended(End {
-                    verdict: Verdict::Evicted,
+                    verdict: Verdict::Shed,
                     ..
                 })
             ),

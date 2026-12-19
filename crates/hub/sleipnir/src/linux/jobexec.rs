@@ -296,14 +296,6 @@ fn read_log(b: &saman::Blocking, p: &Path) -> Vec<u8> {
     out
 }
 
-/// Whether the command was killed (exit 137 or SIGKILL) in a slice that had reached its `memory.max`: the kernel killed
-/// it for the slice's limit, whatever `memory.events` counted (a victim in a sub-cgroup that is not counted up, or a count
-/// that was not read). A slice that never reached its limit was killed by something else (systemd-oomd).
-fn at_its_cap(seen: &Seen, after: &CgroupStat) -> bool {
-    let killed = seen.exit_code == Some(128 + 9) || seen.signal == Some(9);
-    killed && after.limit > 0 && after.peak >= after.limit
-}
-
 /// The xattrs `systemd-oomd` sets on a cgroup it kills (its `oomd-util.c`): `user.oomd_ooms` counts the kills of that
 /// cgroup, `user.oomd_kill` the processes killed.
 const OOMD_XATTRS: [&str; 2] = ["user.oomd_ooms", "user.oomd_kill"];
@@ -406,14 +398,19 @@ struct Seen {
     oomd_marked: bool,
     /// A traced job's helper ended without its recording.
     recorder_gone: bool,
+    /// The job slice's own `memory.events` `oom` grew: the job hit its own limit.
     oom: bool,
+    /// The job slice's `oom_kill` (or `oom_group_kill`) grew: the kernel's OOM killer ended processes of the job.
+    oom_kill: bool,
+    /// The work slice's `oom` grew: a crowd of jobs hit the work slice's limit.
+    work_oom: bool,
     timed_out: bool,
     /// A kill reason appeared while the command ran (the scheduler, the disk watch): the job is stopped whole.
     stopped: bool,
     signal: Option<i32>,
     exit_code: Option<i32>,
     setup: Option<String>,
-    /// The most of the job's non-reclaimable memory ([`CgroupStat::used_bytes`]) any look at its slice found, bytes. The
+    /// The most of the job's non-reclaimable memory ([`CgroupStat::need_bytes`]) any look at its slice found, bytes. The
     /// one source of the row's peak: no cgroup file holds the peak of memory without the page cache (`memory.peak` counts
     /// it, and a build's written files make it many GiB).
     mem_peak: u64,
@@ -544,6 +541,16 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
     let before = slice
         .as_ref()
         .ok()
+        .and_then(|d| CgroupStat::read(b, d).ok())
+        .unwrap_or_default();
+    // the work slice (the job slice's parent) holds the crowd's stop: its `oom` counts what the job slice's own does not
+    let work_dir = slice
+        .as_ref()
+        .ok()
+        .and_then(|d| d.parent())
+        .map(Path::to_path_buf);
+    let work_before = work_dir
+        .as_deref()
         .and_then(|d| CgroupStat::read(b, d).ok())
         .unwrap_or_default();
     let killed =
@@ -689,7 +696,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
                         .ok()
                         .and_then(|d| CgroupStat::read(b, d).ok());
                     if let Some(s) = &looked {
-                        seen.mem_peak = seen.mem_peak.max(s.used_bytes());
+                        seen.mem_peak = seen.mem_peak.max(s.need_bytes());
                         // a peak that grew by a step is a fact `serve` reads: a probe's reservation follows it. A write on
                         // a growth, never on a clock: a job that holds its memory writes nothing.
                         if seen.mem_peak >= seen.peak_told.saturating_add(PEAK_STEP_BYTES) {
@@ -701,7 +708,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
                         }
                     }
                     if looked.is_some_and(|s| killed(&s)) {
-                        seen.oom = true;
+                        seen.oom_kill = true;
                         break;
                     }
                     if t0.elapsed() >= Duration::from_secs(spec.timeout_s.max(1)) {
@@ -774,11 +781,18 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
         .ok()
         .and_then(|d| CgroupStat::read(b, d).ok())
         .unwrap_or_default();
-    seen.oom |= killed(&after) || at_its_cap(&seen, &after);
+    let work_after = work_dir
+        .as_deref()
+        .and_then(|d| CgroupStat::read(b, d).ok())
+        .unwrap_or_default();
+    seen.oom |= after.oom > before.oom;
+    seen.oom_kill |= killed(&after);
+    seen.work_oom = work_after.oom > work_before.oom;
     // a SIGKILL that no limit counted and nothing of ours sent: ask podman whether somebody killed the container
     let sigkilled = seen.exit_code == Some(128 + 9) || seen.signal == Some(9);
     if sigkilled
         && !seen.oom
+        && !seen.oom_kill
         && !seen.stopped
         && !seen.timed_out
         && seen.setup.is_none()
@@ -796,7 +810,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
             );
         }
     }
-    let stop_slice = seen.oom || seen.timed_out || seen.stopped;
+    let stop_slice = seen.oom || seen.oom_kill || seen.timed_out || seen.stopped;
     let mut result = judge_run(b, dir, spec, &seen, &before, &after, t0.elapsed());
     result.recorded = recorded;
     result.peaks = end_peaks(b, peaks);
@@ -968,7 +982,10 @@ fn judge_run(
         &text.unwrap_or_else(|| read_log(b, &spec.log)),
     );
     let reason = read_kill_reason(b, dir);
-    let oom = seen.oom || at_its_cap(seen, after);
+    // the verdict follows `memory.events` only (spec 5.3.7): the job's own `oom` is an `oom`; the kernel's kill with no
+    // `oom` of the job, in a work slice whose `oom` grew, is a crowd's stop (`contention-oom`, no censored row)
+    let contention = seen.oom_kill && !seen.oom && seen.work_oom;
+    let oom = seen.oom || (seen.oom_kill && !contention);
     // a key that never came is the runner's failure, known from the helper's record, never from the exit code alone
     let key_missed = eitri::fs::present(b, dir.join(KEY_TIMEOUT));
     let ev = ExitEvidence {
@@ -986,6 +1003,7 @@ fn judge_run(
             _ => None,
         },
         oom_kill_grew: oom,
+        contention_oom: contention,
         oomd_line: None,
         oomd_marked: seen.oomd_marked,
         killer: seen.killer.clone(),
@@ -1037,10 +1055,11 @@ fn judge_run(
         grant: spec.grant,
         wall_s: wall.as_secs_f64(),
         cpu_s: after.cpu_usec.saturating_sub(before.cpu_usec) as f64 / 1e6,
-        // a job the kernel killed at its limit held at least the limit: the looks every TICK miss a spike that reaches it
-        // between two of them, and a row that learned less would size the next run under the cap that killed this one
-        mem_peak_mib: seen.mem_peak.max(after.used_bytes()).max(if oom {
-            spec.grant.mem_cap_mib * 1024 * 1024
+        // the need peak; only a job that hit its own limit (`oom`) held at least the limit live at the end (`memory.max`
+        // read then, which the grant may no longer name): the looks every TICK miss a spike that reaches it between two
+        // of them, and a row that learned less would size the next run under the cap that killed this one
+        mem_peak_mib: seen.mem_peak.max(after.need_bytes()).max(if seen.oom {
+            after.limit
         } else {
             0
         }) / (1024 * 1024),
@@ -1063,6 +1082,7 @@ fn judge_run(
 mod tests {
     use super::*;
 
+    mod oom;
     mod rk;
 
     fn spec(log: &Path) -> JobExec {
@@ -1157,75 +1177,6 @@ mod tests {
                 Duration::from_secs(1),
             );
             assert_eq!(r.step, None);
-        })
-        .unwrap();
-    }
-
-    /// [D] (proof run 10i: `cargo clippy` killed by its own slice at 4167 MiB, recorded `infra: oomd/killed` at 2052 MiB)
-    /// A command that ended 137 in a slice that had reached its `memory.max` was killed for that limit, whatever
-    /// `memory.events` counted: the verdict is `oom`, and its peak is the cap, not the lower figure the looks saw between
-    /// two ticks. A 137 in a slice that never reached its limit is still systemd-oomd's, and its peak is what was seen.
-    #[test]
-    fn a_kill_at_the_slices_limit_is_oom_with_the_cap_as_its_peak() {
-        saman::entry(|b| {
-            let d = tempfile::tempdir().unwrap();
-            let log = d.path().join("a3f.1.log");
-            eitri::replace_file(b, std::path::Path::new(&log), "Checking foo\n".as_bytes())
-                .unwrap();
-            let mut s = spec(&log);
-            s.grant.mem_cap_mib = 4167;
-            let mib = 1024 * 1024;
-            let seen = Seen {
-                exit_code: Some(137),
-                mem_peak: 2052 * mib,
-                ..Default::default()
-            };
-            let at_cap = CgroupStat {
-                limit: 4167 * mib,
-                peak: 4167 * mib,
-                ..CgroupStat::default()
-            };
-            let judge = |after: &CgroupStat| {
-                judge_run(
-                    b,
-                    d.path(),
-                    &s,
-                    &seen,
-                    &CgroupStat::default(),
-                    after,
-                    Duration::from_secs(1),
-                )
-            };
-            let r = judge(&at_cap);
-            assert_eq!(r.verdict, Verdict::Oom);
-            assert_eq!(r.mem_peak_mib, 4167);
-            // the slice never reached its limit: the kill is not the limit's, and with no oomd line it is not oomd's
-            // either: it came from outside
-            let below = CgroupStat {
-                peak: 3000 * mib,
-                ..at_cap
-            };
-            let r = judge(&below);
-            assert_eq!(
-                r.verdict,
-                Verdict::Infra("killed from outside (sender unknown)".into())
-            );
-            assert_eq!(r.mem_peak_mib, 2052);
-            // a kill the slice counted (`memory.events`) is the cap too, with no limit read
-            let counted = Seen {
-                oom: true,
-                ..Default::default()
-            };
-            let r = judge_run(
-                b,
-                d.path(),
-                &s,
-                &counted,
-                &CgroupStat::default(),
-                &CgroupStat::default(),
-                Duration::from_secs(1),
-            );
-            assert_eq!((r.verdict, r.mem_peak_mib), (Verdict::Oom, 4167));
         })
         .unwrap();
     }
@@ -1511,7 +1462,7 @@ mod tests {
                 ..Default::default()
             };
             let r = judge(&killed);
-            assert_eq!((r.verdict, r.disturbed), (Verdict::Evicted, true));
+            assert_eq!((r.verdict, r.disturbed), (Verdict::Shed, true));
         })
         .unwrap();
     }
@@ -1573,7 +1524,7 @@ mod tests {
             kill_reason(b, d.path(), EVICTED).unwrap();
             assert_eq!(
                 judge_run(b, d.path(), &s, &killed, &st, &st, Duration::from_secs(1)).verdict,
-                Verdict::Evicted
+                Verdict::Shed
             );
             // a setup refusal is infra: setup, never red
             eitri::fs::remove_file(b, d.path().join(KILL_REASON)).unwrap();
@@ -1663,7 +1614,7 @@ mod tests {
             };
             let seen = Seen {
                 exit_code: Some(0),
-                mem_peak: mid.used_bytes(),
+                mem_peak: mid.need_bytes(),
                 ..Default::default()
             };
             let r = judge_run(
@@ -1705,14 +1656,14 @@ mod tests {
                 ),
             );
             let s = CgroupStat::read(b, &cg).unwrap();
-            assert_eq!(s.used_mib(), 1700, "{s:?}");
+            assert_eq!(s.need_mib(), 1700, "{s:?}");
             // no `kernel` line: current − file − anon
             put(
                 "memory.stat",
                 &format!("anon {}\nfile {}\nshmem 0\n", 1000 * MIB, 3500 * MIB),
             );
             let s = CgroupStat::read(b, &cg).unwrap();
-            assert_eq!(s.used_mib(), 1500, "{s:?}");
+            assert_eq!(s.need_mib(), 1500, "{s:?}");
         })
         .unwrap();
     }
