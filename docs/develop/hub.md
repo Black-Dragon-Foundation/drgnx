@@ -163,11 +163,16 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
 
 ### Starting, stopping and restarting Ratatoskr
 
-`ratatoskr ensure [--timeout SECS]` (default 5) pings; when nothing answers it starts a hub and waits up to the timeout
-for `ping`. Every wait here (for an update, for a lock, for the started hub, for a stopping hub) wakes on an event, not on
+`ratatoskr ensure [--timeout SECS]` (default 5) pings; when nothing answers it starts a hub and waits for `ping`. For the
+started hub the timeout is a bound on the hub's SILENCE, not on the total time: the hub logs `start: begin WHAT` and
+`start: WHAT` for each start phase (`Phases` in `ratatoskr/src/server.rs`), and `kvedja::start_wait::await_progress`
+fails only when the hub's start log shows no new line for the timeout (the error names the last line). It reads the
+newest `<state>/hub/log/*.jsonl` (a day roll is followed) from the size the files had when the hub was spawned, so
+lines of an older start never count. A write to the log wakes the wait (`OsWake::with_log`). There is no stall credit:
+a phase that is silent for the whole bound fails the wait. Every wait here (for an update, for a lock, for the started hub, for a stopping hub) wakes on an event, not on
 a clock: the end of the process that holds the lock or that was started (a pidfd), or a file made in the folder of the
-hub's socket (inotify), through `kvedja::supervise::Wake`. The timeout is the one deadline: the command's own bound,
-which no event says. Each wake is followed by a look at the lock and the socket, so a missed word costs the wait up to
+hub's socket (inotify), through `kvedja::supervise::Wake`. The timeout is the one deadline (for the lock and update
+waits the total time, for the started hub the silence): the command's own bound, which no event says. Each wake is followed by a look at the lock and the socket, so a missed word costs the wait up to
 its bound and never a wrong answer. Where the OS has neither pidfd nor inotify, the wait is a short bound. A hub that has stopped serving but still writes its store (its lock marked `stopping`, below) is waited for
 first, within the same timeout: no second hub opens that store until the first has ended, and one that was killed
 meanwhile released its lock with its death, so the start goes on at once. Ended means its process is gone, not only its

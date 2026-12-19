@@ -115,8 +115,8 @@ pub fn await_progress(
     look: &mut dyn FnMut() -> Seen,
     wake: &mut dyn Wake,
 ) -> Result<(), Silent> {
-    // STUB for the red run
-    let deadline = now() + bound;
+    let mut quiet_since = now();
+    let mut seen = Seen::default();
     let mut ended = None;
     loop {
         if answers() {
@@ -128,10 +128,17 @@ pub fn await_progress(
         {
             ended = Some(status);
         }
+        let now_seen = look();
+        if now_seen.count > seen.count {
+            // a new line: the hub is alive, the silence starts again
+            quiet_since = now();
+            seen = now_seen;
+        }
+        let deadline = quiet_since + bound;
         if (stop_on_exit && ended.is_some()) || now() >= deadline {
             return Err(Silent {
                 ended,
-                last: look().last,
+                last: seen.last,
             });
         }
         let watched = child.as_ref().filter(|_| ended.is_none()).map(|c| c.id());
