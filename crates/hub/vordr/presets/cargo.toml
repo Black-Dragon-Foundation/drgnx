@@ -162,4 +162,6 @@ probe-roots = ["/.cargo", "/+stable", "/rust-toolchain", "/rust-toolchain.toml",
 # (the stage's `compile-exes.tsv` names the exact paths; this reads a path it does not list)
 build-script-from-exe = '/build/(?:[^/]+-|[^/]+/)([0-9a-f]{16})/(?:out/)?build[-_]script'
 rerun-if-changed = '^cargo::?rerun-if-changed=(.*)$'
-build-step = 'cargo nextest archive'
+# the build step is cargo's own build of the test programs; nextest's build after it runs the same command and finds
+# every unit fresh (the run step runs the programs from the target folder: no archive is made)
+build-step = 'cargo test .*--no-run'

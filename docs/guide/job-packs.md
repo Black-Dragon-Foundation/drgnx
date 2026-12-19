@@ -44,8 +44,10 @@ calls it: `run = ["bash", "test/jobs/nextest.sh", "{art:hub-grammars}", "--", "{
 its name as its arguments, so `{rows}` and the artifact paths reach it as they reach any program. A script is a normal
 file of the tree: a stage reads it, and (recorded keys) its content is in the key of every unit of the stage, because a
 tree file that a stage's `run` names is part of the stage's fixed key. In drgnx's own pack the `nextest` stage is one
-example: its script makes a nextest archive (the build step), then runs the archive (the run step), and writes the
-tables that a recorder reads.
+example: its script builds the test programs with cargo (the build step, which keeps cargo's JSON messages), then runs them
+with nextest from the target folder (the run step: no archive, no extract folder, the programs are written once), and writes
+the tables that a recorder reads. The stage's JUnit report is written by nextest to `target/nextest/ci/junit.xml`, where
+the cargo preset's `[results]` reads it.
 
 ## Rows and parsers
 
