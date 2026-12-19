@@ -275,8 +275,8 @@ impl Config {
     /// one) and the IO limit the hub passed.
     pub fn limits(&self, base: Limits, sizing: &forseti::SizingSettings) -> villa::Result<Limits> {
         let (mib, threads) = match base.role {
-            MachineRole::Dedicated => (sizing.reserve_mib, sizing.reserve_threads),
-            MachineRole::Shared => (
+            MachineRole::Shared => (sizing.reserve_mib, sizing.reserve_threads),
+            MachineRole::Dedicated => (
                 Some(sizing.dedicated_reserve_mib),
                 Some(sizing.dedicated_reserve_threads),
             ),
