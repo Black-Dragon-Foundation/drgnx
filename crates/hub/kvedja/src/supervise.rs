@@ -334,9 +334,15 @@ pub fn systemd_start(
     wake: &mut dyn Wake,
     mut answers: impl FnMut() -> bool,
 ) -> villa::Result<()> {
+    // armed before the first look and kept: the hub's socket made between a look and the next wake is kept
+    wake.arm(None);
+    tracing::info!("ensure wait: systemd start of {unit} begins");
     loop {
         let said = match sd.run(b, args)? {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                tracing::info!("ensure wait: systemd-run started {unit}");
+                return Ok(());
+            }
             Err(said) => said,
         };
         if !(said.contains("already exists") || said.contains("already loaded")) {
@@ -346,6 +352,7 @@ pub fn systemd_start(
             )));
         }
         if answers() {
+            tracing::info!("ensure wait: the hub answers while {unit} still exists");
             return Ok(());
         }
         let state = sd.state(b, unit);
@@ -439,7 +446,9 @@ impl<'a> OsWake<'a> {
 }
 
 impl Wake for OsWake<'_> {
-    fn arm(&mut self, _pid: Option<u32>) {}
+    fn arm(&mut self, pid: Option<u32>) {
+        self.armed = self.build(pid).ok();
+    }
 
     fn wake(&mut self, pid: Option<u32>, within: Duration) -> bool {
         use sleipnir::linux::jobwait::NO_PIDFD_EVERY;
@@ -623,7 +632,8 @@ fn start(
                 &unit,
                 &args,
                 deadline,
-                &mut OsWake::new(b, socket.parent().unwrap_or(Path::new("/"))),
+                &mut OsWake::new(b, socket.parent().unwrap_or(Path::new("/")))
+                    .with_log(crate::start_wait::log_dir(env)),
                 || {
                     client::ping(b, socket, Duration::from_secs(1))
                         .pid()

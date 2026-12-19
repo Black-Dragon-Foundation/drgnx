@@ -118,8 +118,16 @@ pub fn await_progress(
     let mut quiet_since = now();
     let mut seen = Seen::default();
     let mut ended = None;
+    // the watches are armed before the first look and kept: a line or a socket that comes between a look and the next
+    // wake is kept in them, never lost
+    wake.arm(child.as_ref().map(|c| c.id()));
+    tracing::info!("ensure wait: progress wait begins (silence bound {bound:?})");
     loop {
         if answers() {
+            tracing::info!(
+                "ensure wait: the hub answers ({} start lines seen)",
+                seen.count
+            );
             return Ok(());
         }
         if ended.is_none()
@@ -136,6 +144,11 @@ pub fn await_progress(
         }
         let deadline = quiet_since + bound;
         if (stop_on_exit && ended.is_some()) || now() >= deadline {
+            tracing::info!(
+                "ensure wait: silent for {bound:?} or the child ended ({} start lines seen, last {:?})",
+                seen.count,
+                seen.last
+            );
             return Err(Silent {
                 ended,
                 last: seen.last,

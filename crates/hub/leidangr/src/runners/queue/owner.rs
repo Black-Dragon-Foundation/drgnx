@@ -256,10 +256,21 @@ fn acked_within<'a, R: 'a>(
     ask: impl std::future::Future<Output = villa::Result<R>> + Send + 'a,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = villa::Result<R>> + Send + 'a>> {
     Box::pin(async move {
-        let _progress = kinds.ended();
-        stund::timeout(jb::ASK_ACK_BOUND, ask)
-            .await
-            .map_err(|_| store_too_slow())?
+        let mut ask = Box::pin(ask);
+        let mut seen = kinds.ended();
+        loop {
+            match stund::timeout(jb::ASK_ACK_BOUND, &mut ask).await {
+                Ok(answer) => return answer,
+                Err(_) => {
+                    let now = kinds.ended();
+                    if now == seen {
+                        return Err(owner_busy(kinds));
+                    }
+                    // the owner ended messages in this window: it works, and the silence starts again
+                    seen = now;
+                }
+            }
+        }
     })
 }
 
