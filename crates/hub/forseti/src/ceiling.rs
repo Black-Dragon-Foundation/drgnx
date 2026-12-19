@@ -6,10 +6,15 @@
 use crate::model::MachineRole;
 use crate::sizing::SizingSettings;
 
-/// Whether a person is at a `shared` machine now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// Whether a person is at a `shared` machine now. A machine nobody tells of is `Away`. It is a wire value of the runner's
+/// `ready` frame.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
 pub enum Mode {
     Present,
+    #[default]
     Away,
 }
 
