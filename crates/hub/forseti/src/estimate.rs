@@ -43,15 +43,112 @@ pub struct KeyEstimate {
 }
 
 /// The estimate of a key from its ROWS (one key, any order) for MODE (design 5.2).
-pub fn of(_rows: &[HistRow], _mode: RunMode, _shed: &ShedHistory, _evict_max: u32) -> KeyEstimate {
-    KeyEstimate {
-        mem_p95_mib: Some(0),
-        wall_p50_s: None,
-        wall_p95_s: None,
-        cpu_p50: None,
-        par_peak: None,
-        protected: false,
+pub fn of(rows: &[HistRow], mode: RunMode, shed: &ShedHistory, evict_max: u32) -> KeyEstimate {
+    let in_mode: Vec<&HistRow> = rows
+        .iter()
+        .filter(|r| is_warm(r) == (mode == RunMode::Warm))
+        .collect();
+    let all: Vec<&HistRow> = rows.iter().collect();
+    // a mode with no row of its own reads the other rows (a warm run: the cold rows, they are all there is)
+    let basis = if in_mode.is_empty() { &all } else { &in_mode };
+    let mut mem = mem_of(&in_mode);
+    if mem.is_none() && mode == RunMode::Cold {
+        mem = all
+            .iter()
+            .map(|r| r.mem_peak_mib)
+            .max()
+            .map(|m| up(m as f64 * 1.5));
     }
+    if mem.is_none() {
+        mem = mem_of(&all);
+    }
+    let protected = evict_max > 0 && shed.sheds >= evict_max;
+    if protected {
+        let need = shed.last_need_mib.unwrap_or(0);
+        mem = Some(mem.unwrap_or(0).max(need));
+    }
+    let passes = newest(basis, |r| r.verdict == Verdict::Pass && !r.disturbed);
+    let walls: Vec<f64> = passes.iter().map(|r| r.wall_s).collect();
+    let cpu: Vec<f64> = passes
+        .iter()
+        .filter(|r| r.wall_s > 0.0)
+        .map(|r| r.cpu_s / r.wall_s)
+        .collect();
+    let par = passes
+        .iter()
+        .map(|r| {
+            r.sz.peak_par.max(if r.wall_s > 0.0 {
+                (r.cpu_s / r.wall_s).ceil() as u32
+            } else {
+                0
+            })
+        })
+        .max();
+    KeyEstimate {
+        mem_p95_mib: mem,
+        wall_p50_s: rank_f(walls.clone(), 50),
+        wall_p95_s: rank_f(walls, 95),
+        cpu_p50: rank_f(cpu, 50),
+        par_peak: par,
+        protected,
+    }
+}
+
+/// A row of a warm run: it borrowed a folder of the same epoch and ran to the end.
+fn is_warm(r: &HistRow) -> bool {
+    r.sz.reuse == Reuse::SameEpoch && !r.sz.censored_mem
+}
+
+/// The newest [`WINDOW`] of ROWS that PICK takes, in time order of `at`.
+fn newest<'a>(rows: &[&'a HistRow], pick: impl Fn(&HistRow) -> bool) -> Vec<&'a HistRow> {
+    let mut v: Vec<&HistRow> = rows.iter().copied().filter(|r| pick(r)).collect();
+    v.sort_by_key(|r| std::cmp::Reverse(r.at));
+    v.truncate(WINDOW);
+    v
+}
+
+/// The `need` p95 of the newest rows of ROWS (one mode). A row that says little (shed or contention-oom, or disturbed,
+/// and not censored) does not count. Rows of the current basis give the nearest-rank p95 of the uncensored peaks, at
+/// least the highest censored peak; with none of them, rows of an older basis give `1.5 × max` as a lower bound.
+fn mem_of(rows: &[&HistRow]) -> Option<u64> {
+    let says = |r: &HistRow| {
+        r.sz.censored_mem
+            || !(matches!(r.verdict, Verdict::Shed | Verdict::ContentionOom) || r.disturbed)
+    };
+    let fresh = newest(rows, |r| {
+        says(r) && r.sz.mem_basis >= crate::history::MEM_BASIS
+    });
+    if !fresh.is_empty() {
+        let clean: Vec<u64> = fresh
+            .iter()
+            .filter(|r| !r.sz.censored_mem)
+            .map(|r| r.mem_peak_mib)
+            .collect();
+        let bound = fresh
+            .iter()
+            .filter(|r| r.sz.censored_mem)
+            .map(|r| r.mem_peak_mib)
+            .max();
+        return Some(rank(clean, 95).max(bound.unwrap_or(0)));
+    }
+    let older = newest(rows, |r| {
+        says(r) && r.sz.mem_basis < crate::history::MEM_BASIS
+    });
+    older
+        .iter()
+        .map(|r| r.mem_peak_mib)
+        .max()
+        .map(|m| up(m as f64 * 1.5))
+}
+
+/// The nearest-rank percentile PCT of VALUES; none for no value.
+fn rank_f(mut values: Vec<f64>, pct: usize) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_by(f64::total_cmp);
+    let r = (values.len() * pct).div_ceil(100).max(1);
+    Some(values[r - 1])
 }
 
 /// Why a key has no estimate.

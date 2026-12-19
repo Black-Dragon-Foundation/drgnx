@@ -255,7 +255,17 @@ a timer or a count of runs.
   `reuse` (`none`, `other-epoch`, `same-epoch`), `predicted` (`cold` or `warm`), `warm_figure_mib`, `censored_cpu` and
   `units` (the 20 biggest unit peaks). `queue::record_run` is the one writer; it prunes with `estimate::keep` in the same
   call, so the table and the queue's list agree.
-- **The estimate** (`estimate::of(&Rows, &SizingSettings)`, pure): `Known` (a cold window and its envelope, the warm
+- **The key estimate** (`estimate::of(rows, RunMode, &ShedHistory, evict_max) -> KeyEstimate`, pure; allocator design
+  5.2): the one formula for each figure, read from the newest `WINDOW` (20) rows of the run mode (warm: a folder at the
+  same epoch, not censored; else cold). `mem_p95_mib` is the nearest-rank p95 of the `need` peak, so with fewer than 20
+  rows it is the maximum; a censored row (a real OOM) is a lower bound (`max(p95, highest censored)`); a warm run with
+  no warm row reads the cold rows; a cold run with no cold row is `1.5 × max(all rows)`; rows of an older `mem_basis`
+  give `1.5 × max` as a lower bound until a row of the new basis in that mode replaces them. `wall_p50_s`, `wall_p95_s`
+  and `cpu_p50` (median of `cpu_s / wall_s`) read the undisturbed passes of the mode; `par_peak` is the peak
+  parallelism. A key shed `evict-max` times is `protected` and `mem_p95_mib = max(p95, need at the last shed)`.
+  `mem_p95_mib` is none only for a key with no rows. The figures are inputs of the controller, never grants. The
+  window estimate below is `estimate::window_of`; Task 10 of the allocator plan removes it.
+- **The window estimate** (`estimate::window_of(&Rows, &SizingSettings)`, pure): `Known` (a cold window and its envelope, the warm
   figure, the units, the parallelism, the source: this machine, a neighbour key, another machine), `Partial` (warm rows
   only) or `Unknown` (no rows, or only disturbed ones). A *cold* row borrowed no folder at the same epoch, or is
   censored, or measured a heavy unit at 80 % of its known peak. The envelope is the biggest sample of the last
