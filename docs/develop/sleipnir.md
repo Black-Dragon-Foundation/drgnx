@@ -1219,6 +1219,11 @@ attempt ends. A running job's `mem-peak` file (written by job-exec) sets what it
   (`--message-format json-render-diagnostics`: `compiler-artifact` and `build-script-executed` lines). The bytes freed
   are `pruned_bytes` on the folder's entry of the `lend` fact, and `jobs why` says them (`freed 412 MiB of units it did
   not use`). A folder that a new stage copied keeps only its own stage's units after its first pass.
+- **Evidence (2026-12-19).** A release records the job's tree as the folder's source (`manifest`) only when the job built in
+  the folder: `data/` holds an entry besides the used list that the output's prune rule names (`writers::built_here`;
+  for a layer, the merged folder). A job that wrote its output elsewhere leaves no record: the folder is as far from every
+  tree as can be, so the choice never takes it for a close or built folder, the next borrow is cold, and the `lend` fact
+  of the attempt says `built: false` (`jobs why`). The rule names no tool.
 - **Ends that are not a pass or a red.** An evicted, cancelled or infra-ended attempt keeps its folder as the job left
   it (`Pool::release_unfinished`): the manifest stays unknown, the folder counts as used by its stage and worktree. Nothing
   resets a folder.

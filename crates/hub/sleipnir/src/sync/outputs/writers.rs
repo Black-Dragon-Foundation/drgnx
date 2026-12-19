@@ -18,9 +18,6 @@ pub(super) fn built_here(
     data: &Path,
     rule: Option<&forseti::PruneDecl>,
 ) -> bool {
-    if data.as_os_str().len() < usize::MAX {
-        return true;
-    }
     let list = rule.and_then(|r| Path::new(&r.used).components().next());
     let Ok(rd) = eitri::fs::read_dir(b, data) else {
         return false;
