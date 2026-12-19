@@ -454,8 +454,10 @@ impl Queue {
             .filter_map(|j| st.job(&j.id))
             .collect();
         for q in waiting {
+            // no build or copy is made on this machine while the user switched its jobs off
             if let Some(m) = Self::machine_ahead(st, &q, 0)
                 && Self::is_up(st, &m)
+                && (m != LOCAL || self.jobs_off_here().is_none())
             {
                 self.ask_inputs(b, st, &q, &m, now, 0);
             }
