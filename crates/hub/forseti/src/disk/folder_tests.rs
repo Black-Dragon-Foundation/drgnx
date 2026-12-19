@@ -207,6 +207,8 @@ fn event() -> impl Strategy<Value = Event> {
             source: None
         }),
         Just(Event::MergeFailed),
+        Just(Event::SettleBegin),
+        Just(Event::SettleEnd),
         Just(Event::Plan),
         Just(Event::SourceLost),
         any::<bool>().prop_map(|hold_live| Event::Restart { hold_live }),
@@ -240,11 +242,29 @@ proptest! {
             let once = transition(&f, &Event::Restart { hold_live: false }).unwrap();
             let twice = transition(&once, &Event::Restart { hold_live: false }).unwrap();
             prop_assert_eq!(&once, &twice);
-            prop_assert_eq!(once.phase == Phase::Free || once.phase == Phase::Lent, true);
+            prop_assert!(matches!(once.phase, Phase::Free | Phase::Lent | Phase::Settling));
             if f.phase == Phase::Lent {
                 let stop = Event::Unfinished { worktree: "w".into() };
                 prop_assert!(transition(&f, &stop).is_ok());
             }
         }
     }
+}
+
+/// [D] (the lend-walk change, 2026-12-19) A released folder is owed the walk that gives its files their write bits: it
+/// is settling, never planned or lent, until the walk ends, and its content is as the release left it. A restart leaves the
+/// walk owed (it changes modes only), twice the same.
+#[test]
+fn a_folder_owed_its_walk_is_settling_until_it_ends() {
+    let free = built("s1");
+    let s = step(&free, Event::SettleBegin);
+    assert_eq!(s.phase, Phase::Settling);
+    assert!(!s.plannable());
+    assert!(transition(&s, &lend()).is_err());
+    assert!(transition(&s, &Event::PruneBegin).is_err());
+    assert_eq!(step(&s, Event::Restart { hold_live: false }), s);
+    let e = step(&s, Event::SettleEnd);
+    assert_eq!(e, free);
+    assert!(transition(&free, &Event::SettleEnd).is_err());
+    assert!(transition(&step(&free, lend()), &Event::SettleBegin).is_err());
 }

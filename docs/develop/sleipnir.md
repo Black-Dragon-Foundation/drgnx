@@ -1259,9 +1259,15 @@ attempt ends. A running job's `mem-peak` file (written by job-exec) sets what it
   (`Unknown(Interrupted(op))` in its register record): it names no source and its next borrow is cold, so a half-removed
   folder is never warm. The plan never takes a
   cache that has a declared budget while a running or queued job of its role holds a pool folder (`PlanPins::cache_roles`).
-- **Writable at borrow.** A folder that has files is made writable by its owner at borrow (`make_writable`: files and
-  folders, no link followed). A tool that copies a read-only input (a vendored crate's file) keeps its mode, and the job's
-  container has no right to write over such a file, so the next build in the folder would end `Permission denied`.
+- **Writable after the release.** A tool that copies a read-only input (a vendored crate's file) keeps its mode, and the job's
+  container has no right to write over such a file, so the next build in the folder would end `Permission denied`. The
+  lend changes no mode (a walk of every entry of a large folder before each job was a cost of every job). A released
+  folder (no layer) is owed its walk instead: the serve records `settle-begin` (the folder is `Settling`, lent to no job
+  and busy for `outputs_busy`), and after the job's result is sent and its slot is free, one call on the guard class
+  (`Pool::settle_writable`) takes the folder's `hold`, makes its files and folders writable by their owner
+  (`make_writable`, no link followed) and records `settle-end`; its content is as it was. The serve's log names the time
+  as `outputs-writable`. A restart leaves a settling folder as it is (the hello runs the walk again), because a walk
+  changes modes only. A layered folder needs no walk: its merge changes the modes it needs.
 - **Where results are read.** `LaunchReq::pooled` carries the leased `data/` paths; `prepare` mounts them
   (`output_mounts`). The runner reads the build output from the lease, never from the slot. A `mount` output also gets an
   empty mountpoint in the source.
@@ -1681,8 +1687,13 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
 - **An item whose folder is gone leaves the register.** A planned item at rest whose every path is missing (a folder
   removed by hand) is forgotten in the same pass (`forget_if_gone`): removed, 0 bytes freed, no ratio learns from it.
   The register (`register.json` under the runner folder, one writer: `Register::change`) is the only record of what
-  drgnx keeps; a runner restart reads it, it does not scan the disk (only `reconcile`, at a timer pass, drops items whose
-  folder is gone and adds unknown folders).
+  drgnx keeps; a runner restart does not scan the disk for unknown folders (only `reconcile`, at a timer pass, adds
+  those). `Register::forget_gone` drops every item (a pool folder too) at rest, held or planned whose every folder is
+  gone, with 0 bytes freed. It runs at the start of `serve` (after the restart steps) and before each pass that plans,
+  so a runner folder that moved to a disk with no pool never has its recorded bytes counted for the quota, and no real
+  item goes for them. An entry whose maker is alive (its maker's lock or the folder's `hold` is held: the entry comes
+  before the folder, R1) is never dropped. `reconcile` uses the same rule. The free-space timer runs only while a job or an offer waits for
+  disk, so an idle runner depends on these two events.
 - **Warm pool folders follow the toolchain.** The hub's pins carry `toolchain:sha256:<hex>` for each running or queued
   job (the key its pool folders are partitioned by: an image artifact's key, or a pulled image's platform digest). The
   plan keeps the newest folder of a stage only for such a toolchain, and for the toolchain each output's pool used last

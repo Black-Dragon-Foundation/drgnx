@@ -102,7 +102,10 @@ fn a_merge_makes_the_folder_the_jobs_view_and_its_tree_the_jobs_tree() {
         );
         assert_eq!(text(b, &f.join("data/built")), "object file of tree Y");
         assert_eq!(text(b, &f.join("data/deps/test-bin")), "test binary");
-        assert!(!layer::merging(b, &f), "the mark goes with the merge");
+        assert!(
+            !eitri::fs::present(b, f.join("merging")),
+            "no mark file is kept"
+        );
         assert!(!eitri::fs::present(b, &up.upper), "the layer is gone");
         let meta = p.meta_at(b, &f);
         assert_eq!(meta.stage, "compile", "the folder keeps its stage");
@@ -243,29 +246,6 @@ fn a_merge_that_fails_trashes_the_folder() {
     .unwrap();
 }
 
-// [D] A crash in the middle of a merge: the folder carries the mark, no job takes it, and the runner's start trashes it.
-#[test]
-fn a_folder_marked_merging_is_never_lent_and_is_trashed_at_start() {
-    saman::entry(|b| {
-        let root = tempfile::tempdir().unwrap();
-        let (mut p, build) = layered(b, root.path());
-        let dir = p
-            .partition(&key(Role::Author, None))
-            .join(format!("o{build}"));
-        eitri::fs::write_atomic(b, &dir.join(layer::MERGING), "l1").unwrap();
-        let (l, _) = at(b, &mut p, &[("a.rs", "2")]);
-        assert_ne!(l.n, build, "the marked folder is not lent");
-        drop(l);
-        let mut reg = Register::open(b, root.path()).unwrap();
-        assert_eq!(layer::trash_merging(b, &mut reg), 1);
-        assert!(
-            !eitri::fs::present(b, &dir),
-            "the marked folder is trashed whole"
-        );
-    })
-    .unwrap();
-}
-
 // [D] The merge is the job's view: what the job deleted (a whiteout) is deleted, a directory it made anew (opaque) holds
 // only what it wrote, the rest of the folder stays. Made with a real overlay mount in a user namespace.
 #[test]
@@ -365,6 +345,37 @@ fn a_merge_changes_the_modes_only_of_what_it_touches() {
             mode("data/keep"),
             0o500,
             "a directory the merge does not touch keeps its mode"
+        );
+    })
+    .unwrap();
+}
+
+// [D] (output-folder review, 6.6 and test 7) A crash in the middle of a merge: the register's record of the folder is
+// `Changing(Merge)`, no job takes it, and the runner's start trashes it whole. No file in the folder says it.
+#[test]
+fn a_folder_whose_merge_did_not_end_is_never_lent_and_is_trashed_at_start() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, build) = layered(b, root.path());
+        let dir = p
+            .partition(&key(Role::Author, None))
+            .join(format!("o{build}"));
+        let id = p.id_of(&dir);
+        let mut reg = Register::open(b, root.path()).unwrap();
+        reg.folder_event(b, &id, None, |_| forseti::disk::folder::Event::MergeBegin)
+            .unwrap();
+        let (l, _) = at(b, &mut p, &[("a.rs", "2")]);
+        assert_ne!(l.n, build, "the folder that is being merged is not lent");
+        drop(l);
+        let mut reg = Register::open(b, root.path()).unwrap();
+        assert!(crate::sync::guard::restart(b, &mut reg) >= 1);
+        assert!(
+            !eitri::fs::present(b, &dir),
+            "the folder of a merge that did not end is trashed whole"
+        );
+        assert!(
+            !eitri::fs::present(b, dir.join("merging")),
+            "no mark file is kept"
         );
     })
     .unwrap();

@@ -99,10 +99,10 @@ fn idle(b: &saman::Blocking, dir: &Path) -> bool {
     })
 }
 
-/// At the runner's start: a folder whose merge did not end ([`trash_merging`]), every scratch folder and every layer that no
+/// At the runner's start: every scratch folder and every layer that no
 /// job holds are removed whole. Returns how many.
 pub fn trash_unfinished(b: &saman::Blocking, reg: &mut Register) -> usize {
-    let mut acted = trash_merging(b, reg);
+    let mut acted = 0;
     let dirs: Vec<(String, PathBuf)> = reg
         .states()
         .into_iter()

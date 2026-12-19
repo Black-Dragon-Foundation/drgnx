@@ -10,9 +10,9 @@
 //! - **Discarded** (with a typed reason, [`Why`]) when another job reads F, when the job did not end well, or when the
 //!   merge failed.
 //!
-//! The merge is renames on one file system, never a copy of bytes. Before its first rename F is marked `merging` (an
-//! atomic write); a folder with that mark at the runner's start, or after a failed merge, is trashed whole
-//! ([`mark_failed`], `guard::restart`).
+//! The merge is renames on one file system, never a copy of bytes. Before its first rename F is recorded as `Changing(Merge)`
+//! in the register; a folder with that record at the runner's start, or after a failed merge, is trashed whole
+//! ([`trash_whole`], `guard::restart`).
 
 use std::fs;
 use std::io;
@@ -30,9 +30,6 @@ use super::{
 };
 use crate::sync::sources::Source;
 use forseti::disk::folder::Event;
-
-/// The file in a folder that says a merge into it began and did not end.
-pub const MERGING: &str = "merging";
 
 /// The folder under a pool folder that holds its jobs' layers.
 const LAYERS: &str = "layers";
@@ -137,11 +134,6 @@ pub(super) fn make(b: &saman::Blocking, f: &Path) -> villa::Result<Layer> {
         eitri::fs::create_dir_all(b, d).map_err(|e| io_err("a layer", e))?;
     }
     Ok(l)
-}
-
-/// Whether the pool folder F carries the mark of a merge that did not end.
-pub fn merging(b: &saman::Blocking, f: &Path) -> bool {
-    eitri::fs::present(b, f.join(MERGING))
 }
 
 /// A whiteout: the overlay's record that the job deleted a lower file (a character device 0/0).
@@ -257,7 +249,7 @@ impl Pool {
     /// L's job ended; F is its lower folder (L's own): merge or discard as the module says. The caller holds the
     /// partition's lock and has dropped the lease's shared `seed` lock; FINISHED says the job ended well. MERGEABLE:
     /// no other layer reads F (the exclusive `seed` lock was taken). Returns how the layer ended; a failed merge marks
-    /// F, which the caller trashes ([`mark_failed`]).
+    /// F, which the caller trashes ([`trash_whole`]).
     pub(super) fn end_layer(
         &self,
         b: &saman::Blocking,
@@ -288,20 +280,9 @@ impl Pool {
                 why: Why::MergeFailed,
             };
         }
-        // the mark first: a crash from here on is finished at start by trashing the folder whole
-        if let Err(e) = eitri::fs::write_atomic(b, &f.join(MERGING), &layer.name()) {
-            annall::eline!("the output pool: {id}: the merge mark: {e}");
-            self.remove_layer(b, layer);
-            return End::Discarded {
-                why: Why::MergeFailed,
-            };
-        }
         match merge_into(b, &data, &layer.upper) {
             Ok(entries) => {
                 self.remove_layer(b, layer);
-                if let Err(e) = eitri::fs::remove_file(b, f.join(MERGING)) {
-                    annall::eline!("the output pool: {id}: the merge mark stays: {e}");
-                }
                 End::Merged { entries }
             }
             Err(e) => {
@@ -414,7 +395,7 @@ impl Pool {
                 if let Err(e) = reg.folder_event(b, &l.id, None, |_| Event::MergeFailed) {
                     annall::eline!("the output pool: {}: the failed merge: {e}", l.id);
                 }
-                mark_failed(b, &mut reg, &l.id);
+                trash_whole(b, &mut reg, &l.id);
             }
             End::Discarded { .. } => {
                 reg.touch(b, &l.id, now)?;
@@ -425,7 +406,7 @@ impl Pool {
 }
 
 /// The folder ID, whose merge began and did not end, trashed whole.
-fn mark_failed(b: &saman::Blocking, reg: &mut Register, id: &str) {
+pub fn trash_whole(b: &saman::Blocking, reg: &mut Register, id: &str) {
     let evict = fplan::Evict {
         id: id.to_string(),
         step: 0,
@@ -436,21 +417,4 @@ fn mark_failed(b: &saman::Blocking, reg: &mut Register, id: &str) {
     if let Err(e) = crate::sync::guard::remove_one(b, reg, id, &evict, &|_| Ok(())) {
         annall::eline!("the output pool: {id}: the folder of a failed merge stays marked: {e}");
     }
-}
-
-/// At the runner's start: every pool folder marked `merging` (a merge that did not end) is trashed whole, as a folder
-/// that cannot be trusted. Returns how many.
-pub fn trash_merging(b: &saman::Blocking, reg: &mut Register) -> usize {
-    let marked: Vec<String> = reg
-        .states()
-        .into_iter()
-        .filter_map(|(id, _)| {
-            let (_, rel) = reg.get(&id)?;
-            merging(b, &reg.root().join(rel)).then_some(id)
-        })
-        .collect();
-    for id in &marked {
-        mark_failed(b, reg, id);
-    }
-    marked.len()
 }

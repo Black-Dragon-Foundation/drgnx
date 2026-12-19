@@ -464,10 +464,13 @@ impl Ctx {
                     }
                     continue;
                 }
+                let id = l.id.clone();
                 note(
                     "the output pool",
                     pool.release_unfinished(b, l, &p.worktree),
                 );
+                // its walk is owed, and runs after the result is sent
+                note("the output pool's walk", pool.owe_writable(b, &id));
             }
             return out;
         }
@@ -497,6 +500,7 @@ impl Ctx {
             };
             match released {
                 Ok((built, pruned)) => {
+                    note("the output pool's walk", pool.owe_writable(b, &id));
                     match pruned {
                         Ok(0) => {}
                         Ok(bytes) => {
@@ -516,6 +520,13 @@ impl Ctx {
             }
         }
         out
+    }
+
+    /// The walks the released folders owe ([`outputs::Pool::settle_writable`]): each gives its files their write bits, after
+    /// the job's result is sent. Returns the folder ids and the seconds each took.
+    pub(super) fn settle_folders(&self, b: &saman::Blocking) -> Vec<(String, f64)> {
+        self.pool(b)
+            .map_or_else(Vec::new, |mut pool| pool.settle_writable(b))
     }
 
     /// The output a pooled job of SPEC would wait on: every folder of its partition is held and no new one may be
