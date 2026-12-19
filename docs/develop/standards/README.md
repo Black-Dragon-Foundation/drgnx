@@ -115,6 +115,10 @@ the edits that do not overlap and checks the tree again.
   In code this target does not compile, the `blocking` rule reads the call's text: a call that already passes a
   token's name first (`b`, `b2`, …), an async form, and a helper that takes no token are not listed. A second run on
   the same tree changes nothing.
+- **Its own target folder.** The fixer's cargo checks build in `ROOT/target`, whatever `CARGO_TARGET_DIR` the caller
+  has: what a check says (which units compiled, which failed) is a fact of that tree, and a folder that another
+  workspace shares would mix in the units of a package of the same name and path. A job on the runners has the
+  variable set (the output contract); the fixer's own checks, and its tests, do not follow it.
 - **The report.** `target/fix-report.json` and the same as text: for each site rewritten the rule, file and line, and
   for each site left the rule, file, line and the reason; each follow-on and its verdict; every error that the last
   check still has, with its file and line. The exit code is 1 when such an error is left, else 0 (always 0 with
