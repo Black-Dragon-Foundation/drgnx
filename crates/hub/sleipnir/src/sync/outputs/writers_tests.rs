@@ -6,7 +6,6 @@ use super::tests::{decl, key, pool, pruning, source, write};
 use super::{Lease, Pool, Role, TrimDecl, TrimPass, flock, read_meta};
 use crate::sync::register::epoch_s;
 use rustix::fs::FlockOperation;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 /// A trim rule with a drop order and no prune rule.
@@ -55,22 +54,17 @@ fn reader(b: &saman::Blocking, dir: &Path) -> std::fs::File {
     f
 }
 
-/// Makes the folder PATH one that no removal can empty: its file is in a folder that has no write bit.
-fn stuck(b: &saman::Blocking, path: &Path) {
-    write(b, path, "stuck/f", "x");
-    eitri::fs::set_permissions(
+/// Makes `PATH/LINK/NAME` an entry that no removal can take: a link is on its way, and `remove_beneath` follows none (its
+/// error is not "not found").
+fn behind_a_link(b: &saman::Blocking, path: &Path, link: &str, name: &str) {
+    write(b, path, &format!("elsewhere/{name}/f"), "x");
+    let dir = eitri::fs::open(b, path).unwrap();
+    let to = path.join("elsewhere");
+    eitri::symlink_beneath(
         b,
-        path.join("stuck"),
-        std::fs::Permissions::from_mode(0o500),
-    )
-    .unwrap();
-}
-
-fn unstick(b: &saman::Blocking, path: &Path) {
-    eitri::fs::set_permissions(
-        b,
-        path.join("stuck"),
-        std::fs::Permissions::from_mode(0o700),
+        std::os::fd::AsFd::as_fd(&dir),
+        Path::new(link),
+        to.as_os_str().as_encoded_bytes(),
     )
     .unwrap();
 }
@@ -145,13 +139,16 @@ fn a_trim_that_fails_half_way_marks_the_folder_cold() {
         let mut p = pool(b, root.path(), 1);
         let (l, tree, _src) = built(b, &mut p, dropping());
         let (n, path, dir) = (l.n, l.path.clone(), l.dir.clone());
-        stuck(b, &path.join("debug"));
+        behind_a_link(b, &path, "linked", "x");
         p.release(b, l, "w1", &tree).unwrap();
         assert!(
             read_meta(b, &dir).manifest.is_some(),
             "a clean release records its source"
         );
-        let t = dropping();
+        let t = TrimDecl {
+            drop_order: vec!["release".into(), "linked/x".into()],
+            ..TrimDecl::default()
+        };
         let how = TrimPass {
             b,
             rule: &t,
@@ -159,7 +156,6 @@ fn a_trim_that_fails_half_way_marks_the_folder_cold() {
             now: epoch_s(),
         };
         let r = p.trim(b, &key(Role::Author, None), n, &how);
-        unstick(b, &path.join("debug"));
         assert!(r.is_err(), "the removal failed");
         assert!(
             read_meta(b, &dir).manifest.is_none(),
@@ -176,24 +172,12 @@ fn a_prune_that_fails_half_way_marks_the_folder_cold_for_good() {
         let root = tempfile::tempdir().unwrap();
         let mut p = pool(b, root.path(), 1);
         let (l, tree, _src) = built(b, &mut p, working_set());
-        // an unused unit that cannot be removed
-        write(b, &l.path, "debug/deps/old-aaaaaaaaaaaaaaaa/f", "x");
-        eitri::fs::set_permissions(
-            b,
-            l.path.join("debug/deps/old-aaaaaaaaaaaaaaaa"),
-            std::fs::Permissions::from_mode(0o500),
-        )
-        .unwrap();
+        // an unused unit that cannot be removed: `debug/.fingerprint` is a link
+        behind_a_link(b, &l.path, "debug/.fingerprint", "old-aaaaaaaaaaaaaaaa");
         write(b, &l.path, "used-units", "-bbbbbbbbbbbbbbbb\n");
-        let (path, dir) = (l.path.clone(), l.dir.clone());
+        let dir = l.dir.clone();
         let r = p.prune_unused(b, &l);
         p.release(b, l, "w1", &tree).unwrap();
-        eitri::fs::set_permissions(
-            b,
-            path.join("debug/deps/old-aaaaaaaaaaaaaaaa"),
-            std::fs::Permissions::from_mode(0o700),
-        )
-        .unwrap();
         assert!(r.is_err(), "the removal failed");
         assert!(
             read_meta(b, &dir).manifest.is_none(),
@@ -207,7 +191,6 @@ fn a_prune_that_fails_half_way_marks_the_folder_cold_for_good() {
 // folder is no warm build of its tree.
 #[test]
 fn a_merge_that_removed_a_prune_folder_is_cold() {
-    use rustix::fs::{CWD, FileType, Mode, makedev, mknodat};
     saman::entry(|b| {
         let root = tempfile::tempdir().unwrap();
         let mut p = pool(b, root.path(), 4);
@@ -228,19 +211,14 @@ fn a_merge_that_removed_a_prune_folder_is_cold() {
             .unwrap()
             .remove(0);
         let up = l.layer.clone().expect("a layer").upper;
-        eitri::fs::create_dir_all(b, up.join("debug")).unwrap();
-        mknodat(
-            CWD,
-            up.join("debug/deps"),
-            FileType::CharacterDevice,
-            Mode::empty(),
-            makedev(0, 0),
-        )
-        .unwrap();
+        // the job replaced the folder by a file (the merge replaces a folder by a file as it does by a whiteout)
+        write(b, &up, "debug/deps", "x");
         p.release(b, l, "w", &tree2).unwrap();
         assert!(
-            !eitri::fs::present(b, dir.join("data/debug/deps")),
-            "the merge applied the whiteout"
+            !eitri::fs::metadata(b, dir.join("data/debug/deps"))
+                .unwrap()
+                .is_dir(),
+            "the merge applied it"
         );
         assert!(read_meta(b, &dir).manifest.is_none(), "cold");
     })
