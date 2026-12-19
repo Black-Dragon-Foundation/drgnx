@@ -1307,7 +1307,7 @@ drgnx made under the runner folder:
 
 `item` is `forseti::disk::DiskItem` (times in epoch seconds); `rel` is its path under the runner folder, empty for an
 image (it lives in podman's store); `measured` is the `measure` round that last sized it. An artifact's entry also
-keeps its content `digest`, and an image artifact's its podman `image` (version 3). Every change takes
+keeps its content `digest`, and an image artifact's its podman `image` (version 3); a pool folder's entry carries its record (`folder`, version 4). Every change takes
 `<root>/register.lock` (an `flock`), reads the file again, and writes it whole as a new file renamed over the old one,
 so a crash mid-write leaves the old register; a register that does not parse is an error, never an empty one.
 
