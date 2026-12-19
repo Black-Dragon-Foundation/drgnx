@@ -304,7 +304,9 @@ mod tests {
         let e = Parser::from_name("ert").unwrap_err().to_string();
         assert!(e.contains("\"ert\"") && e.contains("junit"), "{e}");
         // (Task B4) the tool-named parsers are gone; the refusal names the generic replacement
-        for old in ["libtest", "libtest-json"] {
+        // (the runner knows no project's runner either: `domr` is one `regex:` pattern over its row lines)
+        for old in ["libtest", "libtest-json", "domr"] {
+            assert!(Parser::from_name(old).is_err(), "{old} is refused");
             let e = Parser::from_name(old).unwrap_err().to_string();
             assert!(
                 e.contains(old) && e.contains("junit") && e.contains("regex:"),
@@ -327,6 +329,29 @@ mod tests {
         let p = Parser::from_name("regex:^(?P<name>\\w+) (?P<verdict>\\w+)$").unwrap();
         let back: Parser = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         assert_eq!(back, p);
+    }
+
+    /// [D] A project's own runner prints one line per row and a summary; one `regex:` pattern reads the row lines (the
+    /// summary line has no row name, so it is no row), and a skipped row is a skip, never a run.
+    #[test]
+    fn a_regex_over_row_lines_counts_a_runners_rows_exactly() {
+        let p = Parser::from_name(r"regex:^(?P<verdict>PASS|FAIL|SKIP) (?P<name>[^\s:/]+/[^\s:]+)")
+            .unwrap();
+        let log = b"PASS a/x\nPASS a/y\nSKIP c/d (no bwrap)\nFAIL k/z: bad: worse\n\
+                    2 passed, 1 skipped, 1 failed\ndomr: note\nPASS nothing\n";
+        let c = parse(&p, log).counts;
+        assert_eq!(
+            c,
+            Counts {
+                ran: 3,
+                passed: 2,
+                failed: 1,
+                skipped: 1,
+                crashed: 0
+            }
+        );
+        let empty = parse(&p, b"0 passed, 0 skipped, 0 failed\n");
+        assert!(empty.counts_rows && empty.counts.ran == 0, "0 is a count");
     }
 
     /// [D]

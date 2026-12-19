@@ -12,6 +12,7 @@ mod browser_real;
 mod browser_sandboxed;
 mod control;
 mod debug_lsp_command;
+mod drgnx_pack_runner;
 mod editor_link;
 mod editor_timing;
 mod embed_serve;
