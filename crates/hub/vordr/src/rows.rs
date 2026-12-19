@@ -1,6 +1,6 @@
 //! A job's log read as rows: each test's name, its verdict and, for a failure, its class.
 //!
-//! The readers are portable: every line is offered to the cargo test, ERT and domr readers whatever the job's kind
+//! The readers are portable: every line is offered to the cargo test and ERT readers whatever the job's kind
 //! (a container job or a script runs any of them), and their shapes don't overlap:
 //!
 //! - cargo test: `test NAME ... ok|FAILED|ignored`; a failed test panicked, class `assert`.  A compile error
@@ -9,7 +9,6 @@
 //! - ERT (batch): `   FAILED  2/4  NAME (… sec) at FILE:LINE`; the `Test NAME condition:` block before it gives the
 //!   class: `(ert-test-failed …` is `assert`, `(void-function S)` or `(void-variable S)` a `build` row naming S,
 //!   anything else `error`.  The harness's `FAILED  load FILE` is a `build` row.
-//! - domr: `PASS GROUP/NAME`, `FAIL GROUP/NAME: why` (class `assert`), `SKIP GROUP/NAME …`.
 //!
 //! [`close`] adds the row that stands for the job itself ([`JOB_ROW`]) when the job ran out of time (`timeout`),
 //! failed for the machine's sake (`infra`) or failed without a failing row (`error`).
@@ -128,7 +127,6 @@ impl Reader {
         if let Some(row) = cargo_row(line)
             .or_else(|| self.compile(line))
             .or_else(|| self.ert_row(line))
-            .or_else(|| domr_row(line))
         {
             self.push(row);
         }
@@ -231,21 +229,6 @@ fn cargo_row(line: &str) -> Option<Row> {
         r if r.starts_with("ignored") => Some(Row::skip(name)),
         _ => None,
     }
-}
-
-fn domr_row(line: &str) -> Option<Row> {
-    let named = |s: &str| {
-        let n = s.split([':', ' ']).next().unwrap_or("").trim();
-        (n.contains('/') && !n.starts_with('/')).then(|| n.to_string())
-    };
-    if let Some(rest) = line.strip_prefix("PASS ") {
-        return named(rest).map(|n| Row::pass(&n));
-    }
-    if let Some(rest) = line.strip_prefix("SKIP ") {
-        return named(rest).map(|n| Row::skip(&n));
-    }
-    let rest = line.strip_prefix("FAIL ")?;
-    named(rest).map(|n| Row::fail(&n, Class::Assert, Vec::new()))
 }
 
 /// An ERT condition's first line as a class.
@@ -381,21 +364,10 @@ mod tests {
     }
 
     #[test]
-    fn domr_rows() {
-        let log = "PASS a/b\nFAIL launch/x: expected y within 50 ms\nSKIP c/d (no bwrap)\nFAIL k/z: bad\nPASS nothing\n";
-        let rows = parse(log);
-        assert_eq!(
-            rows.iter()
-                .map(|r| (r.name.as_str(), r.verdict))
-                .collect::<Vec<_>>(),
-            vec![
-                ("a/b", Verdict::Pass),
-                ("launch/x", Verdict::Fail),
-                ("c/d", Verdict::Skip),
-                ("k/z", Verdict::Fail)
-            ]
-        );
-        assert_eq!(failing(&rows).collect::<Vec<_>>(), vec!["launch/x", "k/z"]);
+    fn a_project_runners_row_lines_are_no_rows_here() {
+        // a project's own runner is read by a pack's `regex:` parser, never by a reader of this layer
+        let log = "PASS a/b\nFAIL launch/x: expected y within 50 ms\nSKIP c/d (no bwrap)\n";
+        assert!(parse(log).is_empty());
     }
 
     #[test]

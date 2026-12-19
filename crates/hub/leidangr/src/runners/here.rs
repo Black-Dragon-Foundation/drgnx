@@ -57,8 +57,9 @@ fn install(b2: &saman::Blocking, spec: &Spec) -> villa::Result<Option<PathBuf>> 
     let from = bundles.join(arch);
     let sleipnir = eitri::fs::read(b2, from.join("sleipnir")).map_err(|e| {
         villa::Error::unavailable(format!(
-            "no runner bundle for {arch} in {}: build it with `bash xtask/runner-bundle.sh --arch {arch}`, then `ratatoskr update` ({e})",
-            bundles.display()
+            "no runner bundle for {arch} in {}: {} ({e})",
+            bundles.display(),
+            bundle::build_hint(Some(arch))
         ))
     })?;
     // the files of the one list (`runners::bundle`); the folder's name is the version that all of them give

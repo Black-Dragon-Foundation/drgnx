@@ -3,7 +3,7 @@
 
 use vordr::jobs::{FILE, JobPack, load};
 
-const TEXT: &str = include_str!("../../../../.drgnx/jobs.toml");
+const TEXT: &str = include_str!("../../.drgnx/jobs.toml");
 
 fn pack() -> JobPack {
     load(TEXT, FILE).unwrap_or_else(|errs| {
@@ -69,7 +69,7 @@ fn the_pack_traces_no_stage_that_writes_no_tables() {
             );
         }
     }
-    let script = include_str!("../../../../test/jobs/nextest.sh");
+    let script = include_str!("../../test/jobs/nextest.sh");
     assert!(script.contains("test/jobs/trace-tables.sh"), "{script}");
 }
 
@@ -85,7 +85,7 @@ fn drgnx_heavy_stages_take_the_desktops_limits() {
     // the stage's program is the script, which holds the run step's flags
     let words = format!("{:?}", p.resolve("nextest").unwrap().get("run"));
     assert!(words.contains("test/jobs/nextest.sh"), "{words}");
-    let run = include_str!("../../../../test/jobs/nextest.sh");
+    let run = include_str!("../../test/jobs/nextest.sh");
     let at = run
         .find("--test-threads")
         .unwrap_or_else(|| panic!("nextest: no --test-threads in {run}"));
@@ -404,7 +404,7 @@ fn the_deny_data_step_names_its_own_manifest_and_removes_it() {
     );
 }
 
-const RUST_IMAGE: &str = include_str!("../../../../test/container/Containerfile.rust");
+const RUST_IMAGE: &str = include_str!("../../test/container/Containerfile.rust");
 
 /// [D] pure: the Rust image recipe names no Nidhogg (retired): no `nidhogg.sh` COPY or RUN, no `DRGNX_EMACS`.
 #[test]
@@ -418,8 +418,8 @@ fn the_rust_image_recipe_downloads_no_nidhogg() {
     );
 }
 
-const RUST_PACKAGES: &str = include_str!("../../../../test/container/rust-packages.sh");
-const MISE_TOOLS: &str = include_str!("../../../../test/container/mise-tools.sh");
+const RUST_PACKAGES: &str = include_str!("../../test/container/rust-packages.sh");
+const MISE_TOOLS: &str = include_str!("../../test/container/mise-tools.sh");
 
 /// [D] pure: the image's package step uses the runner's package cache (the folder the build mounts at
 /// `/var/cache/drgnx-build`, kept between builds) for dnf, keeps the downloaded packages there, downloads many at once (each
@@ -484,13 +484,10 @@ fn the_rust_image_keeps_mise_downloads_in_the_cache_and_locks_it() {
 #[test]
 fn every_curl_of_the_packs_scripts_has_time_limits() {
     let scripts = [
-        (
-            "mise.sh",
-            include_str!("../../../../test/container/mise.sh"),
-        ),
+        ("mise.sh", include_str!("../../test/container/mise.sh")),
         (
             "fetch.sh",
-            include_str!("../../../../crates/hub/ghostty-vt-sys/fetch.sh"),
+            include_str!("../../crates/hub/ghostty-vt-sys/fetch.sh"),
         ),
     ];
     for (name, text) in scripts {
@@ -508,42 +505,63 @@ fn every_curl_of_the_packs_scripts_has_time_limits() {
     }
 }
 
-/// [D] pure: `domr` writes no JUnit report: the `conformance` stage takes the `cargo` preset for its build, whose report is
-/// nextest's file, so it names the `exit` parser as `deny` does (the switch proof of 2026-12-07 ended with the missing
-/// `target/nextest/ci/junit.xml` as the only line the stage said).
+/// [D] pure: the conformance runner writes no JUnit report, and it prints one line per row (`PASS group/name`,
+/// `FAIL group/name: why`, `SKIP group/name (why)`): the `conformance` shards read those lines with one `regex:` parser, so
+/// the check counts their rows exactly (the stage takes the `cargo` preset for its build, whose report is nextest's
+/// file, which the shard never writes; the pattern is the stage's own, the runner knows no row format).
 #[test]
-fn the_conformance_stage_reads_the_exit_code_not_a_nextest_report() {
+fn the_conformance_shards_read_the_runners_row_lines_with_a_regex_parser() {
     let p = pack();
+    let first = p.entry(SHARDS[0]).unwrap().parser.clone().unwrap();
+    assert!(first.starts_with("regex:"), "{first}");
+    for needle in ["(?P<verdict>", "(?P<name>", "PASS", "FAIL", "SKIP"] {
+        assert!(first.contains(needle), "{needle} not in {first}");
+    }
     for shard in SHARDS {
         assert_eq!(
             p.entry(shard).unwrap().parser.as_deref(),
-            Some("exit"),
+            Some(first.as_str()),
             "{shard}"
         );
     }
 }
 
-/// The conformance shards, in the order of the remainder of `cksum(group) mod 3` each one takes.
+/// The conformance shards, in the order of the share `K/3` each one takes.
 const SHARDS: [&str; 3] = ["conformance-1", "conformance-2", "conformance-3"];
 
 /// [D] pure (the manager, 2026-12-15: the warm conformance stage was the critical path, nine minutes of rows one after
 /// another): the conformance rows run in three shards. The three entries are one entry: they differ in their name and in the
-/// remainder their `units` command takes (0, 1, 2), so no shard can drift from another. The pipeline `conformance` runs
-/// all three, the gate needs each, and each shard starts from build's folder (`outputs-share`), as nextest does.
+/// share (`CONFORMANCE_SHARD`, `K/3`) their command takes to `domr --shard K/3 --timings test/conformance/timings.json`, so
+/// no shard can drift from another, and each row is in exactly one shard (a run of the whole suite gives no selection, and
+/// a shard with no `--shard` ran every row: the gate of 2026-12-19 ran 798 rows three times). The pipeline `conformance`
+/// runs all three, the gate needs each, and each shard starts from build's folder (`outputs-share`), as nextest does.
 #[test]
 fn the_conformance_rows_run_in_three_shards_that_are_one_entry() {
     let p = pack();
-    let text = |name: &str, remainder: usize| {
+    let text = |name: &str, k: usize| {
         let mut canon = format!("{:?}", p.resolve(name).unwrap());
         canon = canon.replace(name, "SHARD");
-        canon.replace(&format!(") % 3 )) = {remainder} "), ") % 3 )) = N ")
+        canon.replace(&format!("\"{k}/3\""), "\"N/3\"")
     };
-    let first = text(SHARDS[0], 0);
-    assert!(first.contains("% 3 )) = N"), "no remainder in {first}");
+    let first = text(SHARDS[0], 1);
+    assert!(first.contains("\"N/3\""), "no shard share in {first}");
+    for flag in ["--shard", "--timings", "test/conformance/timings.json"] {
+        assert!(first.contains(flag), "no {flag} in {first}");
+    }
+    assert!(
+        !first.contains("units") && !first.contains("split"),
+        "a shard split into units runs every row when no unit is selected: {first}"
+    );
     for (i, shard) in SHARDS.iter().enumerate() {
-        assert_eq!(text(shard, i), first, "{shard} differs from {}", SHARDS[0]);
+        assert_eq!(
+            text(shard, i + 1),
+            first,
+            "{shard} differs from {}",
+            SHARDS[0]
+        );
         let e = p.entry(shard).unwrap();
         assert_eq!(e.needs, ["build"], "{shard}");
+        assert!(e.split.is_none(), "{shard} is split into units");
     }
     assert!(p.entry("conformance").is_none(), "the word is a pipeline");
     let word = p
@@ -613,18 +631,18 @@ fn the_conformance_shards_run_no_cargo_and_start_from_the_one_artifact() {
 #[test]
 fn gitlinks_equal_the_packs_grammar_pins() {
     let packs = [
-        include_str!("../../../../packs/c/pack.eld"),
-        include_str!("../../../../packs/cpp/pack.eld"),
-        include_str!("../../../../packs/csharp/pack.eld"),
-        include_str!("../../../../packs/go/pack.eld"),
-        include_str!("../../../../packs/java/pack.eld"),
-        include_str!("../../../../packs/javascript/pack.eld"),
-        include_str!("../../../../packs/json/pack.eld"),
-        include_str!("../../../../packs/python/pack.eld"),
-        include_str!("../../../../packs/rust/pack.eld"),
-        include_str!("../../../../packs/shell/pack.eld"),
-        include_str!("../../../../packs/tsx/pack.eld"),
-        include_str!("../../../../packs/typescript/pack.eld"),
+        include_str!("../../packs/c/pack.eld"),
+        include_str!("../../packs/cpp/pack.eld"),
+        include_str!("../../packs/csharp/pack.eld"),
+        include_str!("../../packs/go/pack.eld"),
+        include_str!("../../packs/java/pack.eld"),
+        include_str!("../../packs/javascript/pack.eld"),
+        include_str!("../../packs/json/pack.eld"),
+        include_str!("../../packs/python/pack.eld"),
+        include_str!("../../packs/rust/pack.eld"),
+        include_str!("../../packs/shell/pack.eld"),
+        include_str!("../../packs/tsx/pack.eld"),
+        include_str!("../../packs/typescript/pack.eld"),
     ];
     let quoted = |s: &str, key: &str| -> String {
         let at = s.find(key).unwrap_or_else(|| panic!("no {key} in {s}")) + key.len();
@@ -644,7 +662,7 @@ fn gitlinks_equal_the_packs_grammar_pins() {
         }
     }
     want.sort();
-    let mut have: Vec<String> = include_str!("../../../../.gitlinks")
+    let mut have: Vec<String> = include_str!("../../.gitlinks")
         .lines()
         .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
         .map(str::to_string)
@@ -788,7 +806,7 @@ fn path_closure(
 fn drgnx_xtask_bin_is_keyed_by_its_whole_dependency_closure() {
     let p = pack();
     let e = p.entry("xtask-bin").expect("xtask-bin");
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     saman::entry(|b| {
         let closure = path_closure(b, &root, "xtask");
         assert!(closure.len() > 3, "the closure is read: {closure:?}");
@@ -872,7 +890,7 @@ fn drgnx_dev_stages_build_one_variant_of_each_crate() {
 /// need no setting.
 #[test]
 fn drgnx_dev_profile_has_no_debug_for_dependencies() {
-    let root = include_str!("../../../../Cargo.toml");
+    let root = include_str!("../../Cargo.toml");
     let at = root
         .find("[profile.dev.package.\"*\"]")
         .expect("the dependencies' profile table");
@@ -917,7 +935,7 @@ fn drgnx_build_and_clippy_write_the_list_of_units_they_used() {
         }
     }
     // the script is the preset's: the pack's own text names none of it
-    let raw = include_str!("../../../../.drgnx/jobs.toml");
+    let raw = include_str!("../../.drgnx/jobs.toml");
     assert!(
         !raw.contains("json-render-diagnostics") && !raw.contains("pipefail"),
         "the pack carries the report script"
@@ -1034,7 +1052,7 @@ fn required_features(
 #[test]
 fn every_cargo_command_that_names_a_target_enables_its_required_features() {
     let p = pack();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut required = vec![];
     saman::entry(|b| {
         required_features(b, &root.join("crates"), &mut required);
@@ -1242,7 +1260,7 @@ fn pack_readers(
 #[test]
 fn every_unit_whose_tests_read_the_pack_file_is_keyed_by_the_whole_tree() {
     let p = pack();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut readers = std::collections::BTreeSet::new();
     saman::entry(|b| {
         for top in ["crates", "app", "xtask"] {
@@ -1250,11 +1268,8 @@ fn every_unit_whose_tests_read_the_pack_file_is_keyed_by_the_whole_tree() {
         }
     })
     .unwrap();
-    // the scan reads the sources: this crate and the planner's tests are readers
-    assert!(
-        readers.contains("vordr") && readers.contains("leidangr"),
-        "the scan found {readers:?}"
-    );
+    // the scan reads the sources: this crate's pack tests are readers (the runner crates read no project's pack)
+    assert!(readers.contains("xtask"), "the scan found {readers:?}");
     let key = format!("{:?}", p.resolve("nextest").unwrap().get("key-whole-tree"));
     for r in &readers {
         assert!(
@@ -1270,4 +1285,133 @@ fn the_deny_stage_takes_no_pool_folder() {
     let p = pack();
     let r = format!("{:?}", p.resolve("deny").unwrap().get("outputs-pool"));
     assert!(r.contains("false"), "outputs-pool is {r}");
+}
+
+/// The strings of the list KEY in a resolved entry.
+fn strs(c: &forseti::Canon, key: &str) -> Vec<String> {
+    match c.get(key) {
+        Some(forseti::Canon::List(l)) => l
+            .iter()
+            .filter_map(|x| match x {
+                forseti::Canon::Str(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => vec![],
+    }
+}
+
+/// [D] pure (proof run 2026-12-13: a runner's container refuses the parse worker's sandbox unless the job asked for the
+/// `sandbox` feature): only the `hub-grammars` artifact and the `fsmatrix` stage (with `fs-matrix`) of the pack ask for it.
+#[test]
+fn only_the_hub_grammars_artifact_and_the_fsmatrix_stage_ask_for_the_sandbox() {
+    let p = pack();
+    for e in p.artifacts.iter().chain(p.stages.iter()) {
+        let asked = strs(&p.resolve(&e.name).unwrap(), "features");
+        let want: &[&str] = match e.name.as_str() {
+            "hub-grammars" => &["sandbox"],
+            "fsmatrix" => &["sandbox", "fs-matrix"],
+            _ => &[],
+        };
+        assert_eq!(asked, want, "`{}`", e.name);
+    }
+}
+
+/// [D] pure (the switch proof run of 2026-12-11: conformance ran without the pack grammars that nextest got, and `deny` got
+/// a flag that cargo-deny 0.20 no longer has, and a report it never writes) each stage has the inputs and the arguments that
+/// its command needs:
+/// - a stage that runs the hub's search rows (`nextest`, `conformance`) uses the `hub-grammars` and `test-models`
+///   artifacts, reads the grammars' variables from the one script and names the artifact's folder to it;
+/// - the `deny` stage's command is `cargo deny` with the flags of the version the image pins, and its job reads no report;
+/// - the `hub-grammars` artifact, a compile of the hub, has the compiler cache and the tarballs the build script reads.
+#[test]
+fn every_stage_has_the_inputs_and_arguments_its_command_needs() {
+    let p = pack();
+    let stage = |n: &str| p.entry(n).unwrap();
+    let runs = |n: &str| strs(&p.resolve(n).unwrap(), "run");
+    for n in ["nextest", "conformance-1", "conformance-2", "conformance-3"] {
+        let uses: Vec<&str> = stage(n).uses.iter().map(|u| u.artifact.as_str()).collect();
+        for a in ["hub-grammars", "test-models"] {
+            assert!(uses.contains(&a), "stage {n} does not use `{a}`: {uses:?}");
+        }
+        let run = runs(n);
+        let script = include_str!("../../test/jobs/nextest.sh");
+        let reads = run.iter().any(|a| a.contains("test/packs/hub-grammars.sh"))
+            || (run.iter().any(|a| a == "test/jobs/nextest.sh")
+                && script.contains("test/packs/hub-grammars.sh"));
+        assert!(
+            reads && run.iter().any(|a| a == "{art:hub-grammars}"),
+            "stage {n} does not read the grammars' variables: {run:?}"
+        );
+    }
+    // cargo-deny 0.20: the flags before `check` are the global ones; `check` takes no `--disable-fetch`
+    let deny = runs("deny").join(" ");
+    assert!(
+        deny.contains("cargo deny --locked --offline check"),
+        "{deny}"
+    );
+    assert!(!deny.contains("--disable-fetch"), "{deny}");
+    // a stage keeps its preset's report unless its parser is `exit`
+    let report = |n: &str| {
+        let canon = p.resolve(n).unwrap();
+        let r = vordr::preset::resolve(&p, stage(n), canon).unwrap();
+        r.parser
+            .as_deref()
+            .is_some_and(|x| x != "exit")
+            .then(|| r.preset.results.report.clone())
+            .flatten()
+    };
+    assert_eq!(report("deny"), None, "the deny stage reads no report");
+    assert_eq!(
+        report("nextest").as_deref(),
+        Some("target/nextest/ci/junit.xml")
+    );
+    // `hub-grammars` runs `cargo run -p ratatoskr`: the hub's build script needs the tarballs
+    let g = p
+        .artifacts
+        .iter()
+        .find(|a| a.name == "hub-grammars")
+        .unwrap();
+    let uses: Vec<&str> = g.uses.iter().map(|u| u.artifact.as_str()).collect();
+    assert!(uses.contains(&"ghostty-vt-tarballs"), "{uses:?}");
+    let canon = p.resolve("hub-grammars").unwrap();
+    assert!(format!("{:?}", canon.get("caches")).contains("sccache"));
+}
+
+/// [D] (the switch proof run of 2026-12-12: `deny` copied the advisory database with `cp -a`, which keeps the artifact
+/// store's read-only modes, and cargo-deny could not take its lock) the files a job reads exist, and a script of the pack
+/// never copies an input with its modes:
+/// - every file an artifact's `inputs` and `pins` name is in the tree (a glob: its folder is);
+/// - no step or `run` of the pack keeps modes in a copy (`cp -a`, `cp -p`, `--preserve`).
+#[test]
+fn the_pack_reads_files_that_exist_and_never_copies_an_input_with_its_modes() {
+    let p = pack();
+    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    saman::entry(|b| {
+        for a in &p.artifacts {
+            for f in a.inputs.iter().chain(a.pins.iter()) {
+                // the folder before the first wildcard, or the file itself
+                let fixed: std::path::PathBuf = f
+                    .split('/')
+                    .take_while(|c| !c.contains(['*', '?', '[']))
+                    .collect();
+                assert!(
+                    eitri::fs::present(b, top.join(&fixed)),
+                    "artifact {}: `{f}` names nothing in the tree",
+                    a.name
+                );
+            }
+        }
+    })
+    .unwrap();
+    for e in p.artifacts.iter().chain(p.stages.iter()) {
+        let script = format!("{:?}", p.resolve(&e.name).unwrap());
+        for kept in ["cp -a", "cp -p", "--preserve"] {
+            assert!(
+                !script.contains(kept),
+                "`{}` copies with `{kept}`: an input's modes are read-only, so the copy is too",
+                e.name
+            );
+        }
+    }
 }

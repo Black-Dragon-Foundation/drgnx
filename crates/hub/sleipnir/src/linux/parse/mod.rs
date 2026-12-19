@@ -6,13 +6,11 @@
 //! - `tap`: TAP 13/14 (`ok N name`, `not ok N name`, `# SKIP`; `Bail out!` is a crash).
 //! - `junit`: any JUnit XML report in the log (the stage prints it): pytest, gotestsum, Gradle, Maven surefire, ctest,
 //!   jest, vitest and nextest, including nextest's `flakyFailure`.
-//! - `domr`: the conformance runner's summary line (`N passed, M skipped, K failed`) as the stage's row count; it names
-//!   no row.
 //!
-//! Nothing here knows a tool: a tool's own output format is turned into one of these by its preset (a JUnit report, a
-//! `regex:` line), and the row's unit comes from the preset's naming rule, never from a parser.
+//! Nothing here knows a tool or a project: a tool's own output format is turned into one of these by its preset (a JUnit
+//! report, a `regex:` line), a project's own runner is read by the `regex:` pattern its pack names, and the row's unit
+//! comes from the preset's naming rule, never from a parser.
 
-mod domr;
 mod junit;
 mod regexp;
 mod tap;
@@ -21,7 +19,7 @@ use forseti::{Expect, Row, RowClass, Verdict};
 use serde::{Deserialize, Serialize};
 
 /// The parsers a stage may name (the `regex` parser's pattern follows a `:`).
-pub const PARSERS: [&str; 5] = ["exit", "regex", "tap", "junit", "domr"];
+pub const PARSERS: [&str; 4] = ["exit", "regex", "tap", "junit"];
 
 /// Which parser reads a job's log. On the wire it is its name (`junit`, `regex:^(?P<name>…)`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -31,7 +29,6 @@ pub enum Parser {
     Regex(String),
     Tap,
     Junit,
-    Domr,
 }
 
 impl Parser {
@@ -45,11 +42,10 @@ impl Parser {
             "" | "exit" => Parser::Exit,
             "tap" => Parser::Tap,
             "junit" => Parser::Junit,
-            "domr" => Parser::Domr,
-            "libtest" | "libtest-json" => {
+            "libtest" | "libtest-json" | "domr" => {
                 return Err(villa::Error::invalid(format!(
-                    "the row parser {name:?} is gone: a test tool's own output is read as a JUnit report (`junit`) or by a \
-                     `regex:PATTERN` over its lines"
+                    "the row parser {name:?} is gone: a test tool's or a project runner's own output is read as a JUnit \
+                     report (`junit`) or by a `regex:PATTERN` over its lines"
                 )));
             }
             "regex" => {
@@ -73,7 +69,6 @@ impl Parser {
             Parser::Regex(p) => format!("regex:{p}"),
             Parser::Tap => "tap".into(),
             Parser::Junit => "junit".into(),
-            Parser::Domr => "domr".into(),
         }
     }
 }
@@ -189,7 +184,6 @@ pub fn parse(parser: &Parser, log: &[u8]) -> Parsed {
         Parser::Regex(p) => regexp::parse(p, log),
         Parser::Tap => tap::parse(log),
         Parser::Junit => junit::parse(log),
-        Parser::Domr => domr::parse(log),
     }
 }
 
@@ -304,7 +298,9 @@ mod tests {
         let e = Parser::from_name("ert").unwrap_err().to_string();
         assert!(e.contains("\"ert\"") && e.contains("junit"), "{e}");
         // (Task B4) the tool-named parsers are gone; the refusal names the generic replacement
-        for old in ["libtest", "libtest-json"] {
+        // (the runner knows no project's runner either: `domr` is one `regex:` pattern over its row lines)
+        for old in ["libtest", "libtest-json", "domr"] {
+            assert!(Parser::from_name(old).is_err(), "{old} is refused");
             let e = Parser::from_name(old).unwrap_err().to_string();
             assert!(
                 e.contains(old) && e.contains("junit") && e.contains("regex:"),
@@ -327,6 +323,29 @@ mod tests {
         let p = Parser::from_name("regex:^(?P<name>\\w+) (?P<verdict>\\w+)$").unwrap();
         let back: Parser = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         assert_eq!(back, p);
+    }
+
+    /// [D] A project's own runner prints one line per row and a summary; one `regex:` pattern reads the row lines (the
+    /// summary line has no row name, so it is no row), and a skipped row is a skip, never a run.
+    #[test]
+    fn a_regex_over_row_lines_counts_a_runners_rows_exactly() {
+        let p = Parser::from_name(r"regex:^(?P<verdict>PASS|FAIL|SKIP) (?P<name>[^\s:/]+/[^\s:]+)")
+            .unwrap();
+        let log = b"PASS a/x\nPASS a/y\nSKIP c/d (no bwrap)\nFAIL k/z: bad: worse\n\
+                    2 passed, 1 skipped, 1 failed\ndomr: note\nPASS nothing\n";
+        let c = parse(&p, log).counts;
+        assert_eq!(
+            c,
+            Counts {
+                ran: 3,
+                passed: 2,
+                failed: 1,
+                skipped: 1,
+                crashed: 0
+            }
+        );
+        let empty = parse(&p, b"0 passed, 0 skipped, 0 failed\n");
+        assert!(empty.counts_rows && empty.counts.ran == 0, "0 is a count");
     }
 
     /// [D]

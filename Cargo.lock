@@ -9851,18 +9851,23 @@ version = "0.1.0"
 dependencies = [
  "annall",
  "eitri",
+ "forseti",
+ "leidangr",
  "proc-macro2",
  "saman",
  "serde",
  "serde_json",
+ "sleipnir",
  "stig",
  "stofn",
  "stund",
  "syn 2.0.119",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
+ "toml_edit",
  "vag",
  "villa",
+ "vordr",
  "wit-parser",
 ]
 

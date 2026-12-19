@@ -290,8 +290,8 @@ key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 # the xtask tests walk the sources of the hub crates (`hub_line_limit`, `hub_cap_walker`, `product_names`), which are outside
 # the unit's closure: its key covers the whole tree, else a pass record hides a red in a crate it never listed
 # and no key holds this file (an edit of another stage must not move every key), so the units whose tests read it by path
-# (`vordr`, `leidangr`: an `include_str!` of it; a test of vordr finds every such unit) are keyed by the whole tree too
-key-whole-tree = ["xtask", "vordr", "leidangr"]
+# (`xtask`: an `include_str!` of it in its pack tests; a test of xtask finds every such unit) are keyed by the whole tree
+key-whole-tree = ["xtask"]
 needs = ["build"]
 uses = [
   { artifact = "hub-grammars", use = "ro" },
@@ -420,32 +420,27 @@ caches = ["sccache"]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never" }
 
 
-# The conformance rows, one unit per group folder of test/conformance: an edit to one group's scenarios reruns that
-# group only (any `key-paths` entry switches the stage to per-folder keys; each unit's own folder is claimed by
-# the unit itself); a change to code or to a file no group claims reruns every group.
-#
-# Three shards (the pipeline `conformance` runs them together; the gate needs each): the stage has the same entry three times,
-# and only its name and the share of groups differ (a test of the pack checks it). A group belongs to the shard `cksum(name) mod
-# 3` names (0: `conformance-1`), so a new group changes no other group's shard. Each shard builds nothing and runs no cargo: it
-# runs `domr` from the artifact `conformance-bin` (the binaries and the plugin fixtures, built once for the tree), so its
-# memory is a hub's and its cases', not a compiler's.
+# The conformance rows. Three shards (the pipeline `conformance` runs them together; the gate needs each): the stage has the
+# same entry three times, and only its name and its `CONFORMANCE_SHARD` differ (a test of the pack checks it). Each row is in
+# exactly one shard: `domr --shard K/3 --timings test/conformance/timings.json` takes the rows (of those a selection
+# `conformance=GLOB` leaves) by their times, so the three shards run the rows once between them, balanced. A stage with no
+# `units` has one pass record for its tree. Each shard builds nothing and runs no cargo: it runs `domr` from the artifact
+# `conformance-bin` (the binaries and the plugin fixtures, built once for the tree), so its memory is a hub's and its cases',
+# not a compiler's.
 [[stage]]
 name = "conformance-1"
 toolchain = "ci-rust"
 git = "ro"
 preset = "cargo"
 deps = false
-units = { command = ["bash", "-c", 'for d in test/conformance/*/; do g=$(basename "$d"); [ "$g" = fixtures ] && continue; [ $(( $(printf %s "$g" | cksum | cut -d" " -f1) % 3 )) = 0 ] && echo "$g test/conformance/$g"; done; true'], reader = "lines", dialect = "args:--only={name}/*", name = "the group folder" }
-split = "units"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
-key-paths = { records = ["test/conformance/records"] }
-parser = "exit"
+parser = '''regex:^(?P<verdict>PASS|FAIL|SKIP) (?P<name>[^\s:/]+/[^\s:]+)'''
 needs = ["build"]
 run = [
-  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; bin="$2"; shift 2; mkdir -p target && ln -sfn "$bin/plugin-fixtures" target/plugin-fixtures && exec "$bin/bin/domr" --hub-bin "$bin/bin/ratatoskr" --scenarios test/conformance --require-all "$@"',
+  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; bin="$2"; shift 2; mkdir -p target && ln -sfn "$bin/plugin-fixtures" target/plugin-fixtures && exec "$bin/bin/domr" --hub-bin "$bin/bin/ratatoskr" --scenarios test/conformance --require-all --shard "$CONFORMANCE_SHARD" --timings test/conformance/timings.json "$@"',
   "{art:hub-grammars}", "{art:test-models}", "{art:conformance-bin}", "{rows}",
 ]
-# the `{rows}` item is where a selection of units goes (`units` above); a whole run has none, which `select` says
+# the `{rows}` item is where a selection (`conformance=GLOB`) goes; a whole run has none, which `select` says
 select = "args:--only={name}"
 class = "io-heavy"
 wall-min = 60
@@ -460,7 +455,8 @@ uses = [
   { artifact = "test-models", use = "ro" },
   { artifact = "conformance-bin", use = "ro" },
 ]
-env = { CARGO_TERM_COLOR = "never" }
+# this shard's share of the rows: `domr --shard K/N` takes the Kth of every N rows by their time (the timings file)
+env = { CARGO_TERM_COLOR = "never", CONFORMANCE_SHARD = "1/3" }
 
 [[stage]]
 name = "conformance-2"
@@ -468,14 +464,11 @@ toolchain = "ci-rust"
 git = "ro"
 preset = "cargo"
 deps = false
-units = { command = ["bash", "-c", 'for d in test/conformance/*/; do g=$(basename "$d"); [ "$g" = fixtures ] && continue; [ $(( $(printf %s "$g" | cksum | cut -d" " -f1) % 3 )) = 1 ] && echo "$g test/conformance/$g"; done; true'], reader = "lines", dialect = "args:--only={name}/*", name = "the group folder" }
-split = "units"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
-key-paths = { records = ["test/conformance/records"] }
-parser = "exit"
+parser = '''regex:^(?P<verdict>PASS|FAIL|SKIP) (?P<name>[^\s:/]+/[^\s:]+)'''
 needs = ["build"]
 run = [
-  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; bin="$2"; shift 2; mkdir -p target && ln -sfn "$bin/plugin-fixtures" target/plugin-fixtures && exec "$bin/bin/domr" --hub-bin "$bin/bin/ratatoskr" --scenarios test/conformance --require-all "$@"',
+  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; bin="$2"; shift 2; mkdir -p target && ln -sfn "$bin/plugin-fixtures" target/plugin-fixtures && exec "$bin/bin/domr" --hub-bin "$bin/bin/ratatoskr" --scenarios test/conformance --require-all --shard "$CONFORMANCE_SHARD" --timings test/conformance/timings.json "$@"',
   "{art:hub-grammars}", "{art:test-models}", "{art:conformance-bin}", "{rows}",
 ]
 select = "args:--only={name}"
@@ -488,7 +481,7 @@ uses = [
   { artifact = "test-models", use = "ro" },
   { artifact = "conformance-bin", use = "ro" },
 ]
-env = { CARGO_TERM_COLOR = "never" }
+env = { CARGO_TERM_COLOR = "never", CONFORMANCE_SHARD = "2/3" }
 
 [[stage]]
 name = "conformance-3"
@@ -496,14 +489,11 @@ toolchain = "ci-rust"
 git = "ro"
 preset = "cargo"
 deps = false
-units = { command = ["bash", "-c", 'for d in test/conformance/*/; do g=$(basename "$d"); [ "$g" = fixtures ] && continue; [ $(( $(printf %s "$g" | cksum | cut -d" " -f1) % 3 )) = 2 ] && echo "$g test/conformance/$g"; done; true'], reader = "lines", dialect = "args:--only={name}/*", name = "the group folder" }
-split = "units"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
-key-paths = { records = ["test/conformance/records"] }
-parser = "exit"
+parser = '''regex:^(?P<verdict>PASS|FAIL|SKIP) (?P<name>[^\s:/]+/[^\s:]+)'''
 needs = ["build"]
 run = [
-  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; bin="$2"; shift 2; mkdir -p target && ln -sfn "$bin/plugin-fixtures" target/plugin-fixtures && exec "$bin/bin/domr" --hub-bin "$bin/bin/ratatoskr" --scenarios test/conformance --require-all "$@"',
+  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; bin="$2"; shift 2; mkdir -p target && ln -sfn "$bin/plugin-fixtures" target/plugin-fixtures && exec "$bin/bin/domr" --hub-bin "$bin/bin/ratatoskr" --scenarios test/conformance --require-all --shard "$CONFORMANCE_SHARD" --timings test/conformance/timings.json "$@"',
   "{art:hub-grammars}", "{art:test-models}", "{art:conformance-bin}", "{rows}",
 ]
 select = "args:--only={name}"
@@ -516,7 +506,7 @@ uses = [
   { artifact = "test-models", use = "ro" },
   { artifact = "conformance-bin", use = "ro" },
 ]
-env = { CARGO_TERM_COLOR = "never" }
+env = { CARGO_TERM_COLOR = "never", CONFORMANCE_SHARD = "3/3" }
 
 # What the release build builds, as `drgnx-check.sh`'s `ship` stage runs it: clippy with `-D warnings` over the shipped
 # packages alone (their own feature set, so a path that compiles only there is seen), for both musl targets, no build.
@@ -708,7 +698,7 @@ max-age = { deny = "24h" }
 
 # `conformance` is the three shards together (a word for `jobs check`; `conformance=GLOB` gives the glob to every shard, the
 # ones that own no row of it end 0 with "no row matches", and the check fails when no shard had one; `conformance-2=GLOB`
-# names one shard). The shards' parser `domr` reads the runner's summary line as their row count.
+# names one shard). The shards' `regex:` parser reads the conformance runner's row lines (`PASS`, `FAIL`, `SKIP`) as their rows.
 [pipelines]
 quick = ["fmt", "clippy", "build"]
 conformance = ["conformance-1", "conformance-2", "conformance-3"]

@@ -55,8 +55,10 @@ that needs one exports it itself (`sh -c 'export DRGNX_X="$0"; exec "$@"' {art:N
 
 A stage's `parser` is one of `exit`, `regex:PATTERN` (named groups `name` and `verdict`), `tap`, `junit`. Without
 one the exit code decides. The runner knows no tool: a test tool's output is read as a JUnit report (most tools write
-one, or have a reporter for it) or by a `regex:PATTERN` over its lines; the old `libtest` and `libtest-json` parsers are
-refused with this advice. To run only some rows (a requeue after a lost machine), the stage names `select = "args:TEMPLATE"`
+one, or have a reporter for it) or by a `regex:PATTERN` over its lines; the old `libtest`, `libtest-json` and `domr` parsers are
+refused with this advice. A project's own test runner is read the same way: one `regex:` pattern with the groups `name`
+and `verdict` over its row lines (a skipped row counts as a skip, not as a run), for example
+`regex:^(?P<verdict>PASS|FAIL|SKIP) (?P<name>\S+)`. To run only some rows (a requeue after a lost machine), the stage names `select = "args:TEMPLATE"`
 (one argv item per row: `{name}` is the row's whole name; with the `junit` parser a row is `classname::name`, and `{class}`
 is the `classname` the report gave it (nextest's binary id) and `{test}` the testcase name, never a split of the row's name;
 a row with no reported class (a test no earlier report listed, named as `STAGE=NAME`) has an empty `{class}` and the
@@ -352,8 +354,8 @@ run is limited to some units, and how a result row names its unit).
 - `key-paths` makes a unit's key narrower than its folder's closure. It maps a unit to the path prefixes it claims
   (`key-paths = { records = ["test/conformance/records"] }`): a unit's key then covers its own folder, what it claims and
   every file nobody claims, and not what another unit claims. An edit to a claimed file reruns only its unit; an edit to
-  an unclaimed file reruns every unit. drgnx's `conformance` stage is split this way, one unit per group folder of
-  `test/conformance`, so a scenario edit reruns one group. A stage with no `key-paths` keys as before. A stage with
+  an unclaimed file reruns every unit (a unit is one folder of scenarios, for example). A stage with no `key-paths` keys as
+  before. A stage with
   `key-paths` also keeps one whole-tree record (unit `.`, keyed on every input, claimed or not), written by a green run
   that recorded every unit; `jobs green` asks for that record and never for a unit's. A gate check that finds it
   missing runs every unit.

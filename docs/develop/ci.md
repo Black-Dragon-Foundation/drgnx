@@ -62,9 +62,12 @@ checkout holds the files. `clippy` writes metadata only and is of another share.
 folder only when no folder of the share is closer to its tree, else it copies that one; a copy is a shared read, so any
 number of stages copy the folder of `build` at the same time (docs/develop/sleipnir.md, "The output pool").
 
-The conformance rows run in three shards, `conformance-1` to `conformance-3`: a group folder of `test/conformance` belongs to
-the shard `cksum(name) mod 3` names, so each shard has its own groups and its own pass records. The pipeline `conformance`
-runs the three, and the gate needs each one. A row filter on the pipeline, `conformance=GLOB`, goes to every shard: a shard that owns no row of it ends 0 with the note `no row matches`, its parser `domr` counts the rows from the runner's summary line, and the check fails with `no row matches GLOB` when the sum over the shards is 0 (a run with no filter that finds no row at all still fails). `conformance-2=GLOB` names one shard; a group's shard is `cksum` of its folder name modulo 3 (0 is `conformance-1`), as the stage's `units` command computes it. A shard compiles nothing and runs
+The conformance rows run in three shards, `conformance-1` to `conformance-3`: each shard runs
+`domr --shard K/3 --timings test/conformance/timings.json` (K is the shard's `CONFORMANCE_SHARD`), so each row is in
+exactly one shard, balanced by the time of each row, and the three shards run the suite once between them (a shard with no
+`--shard`, or with units that no selection narrowed, ran every row: the gate of 2026-12-19 ran all 798 rows three times).
+The pipeline `conformance`
+runs the three, and the gate needs each one. A row filter on the pipeline, `conformance=GLOB`, goes to every shard: a shard that owns no row of it ends 0 with the note `no row matches`, its `regex:` parser counts the rows from the runner's row lines (`PASS group/name`, `FAIL group/name: why`, `SKIP group/name (why)`; a skipped row is not a run), and the check fails with `no row matches GLOB` when the sum over the shards is 0 (a run with no filter that finds no row at all still fails). `conformance-2=GLOB` names one shard (its share of the rows that match). A shard compiles nothing and runs
 no cargo (proof run ipf6: three shards compiled the hub at once): it runs `domr` from the artifact `conformance-bin`, one build
 for the tree that holds the workspace's binaries and the plugin fixtures, used read-only, so a shard asks for the memory of a
 hub and its cases (the pack test `the_conformance_shards_run_no_cargo_and_start_from_the_one_artifact`).

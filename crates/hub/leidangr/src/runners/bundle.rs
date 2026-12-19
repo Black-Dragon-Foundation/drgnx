@@ -96,11 +96,21 @@ pub(super) fn load_blocking(
     Ok(out)
 }
 
+/// What a message says to do about a missing bundle of ARCH (none: any): the command is the project's, so the text names
+/// no path of it.
+pub(super) fn build_hint(arch: Option<&str>) -> String {
+    match arch {
+        Some(arch) => format!("build the runner bundle for {arch}, then `ratatoskr update`"),
+        None => "build the runner bundle again, then `ratatoskr update`".into(),
+    }
+}
+
 /// Why the bundle in DIR is not copied: its file NAME of the list cannot be read.
 fn unreadable(dir: &std::path::Path, name: &str, e: &dyn std::fmt::Display) -> String {
     format!(
-        "the runner bundle in {} lacks `{name}` ({e}): build it again with `bash xtask/runner-bundle.sh`, then `ratatoskr update`",
-        dir.display()
+        "the runner bundle in {} lacks `{name}` ({e}): {}",
+        dir.display(),
+        build_hint(None)
     )
 }
 
@@ -166,6 +176,22 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(files("x86_64", false), words);
         assert_eq!(files("x86_64", true), ["sleipnir"]);
+    }
+
+    // [D] pure: a message about a missing bundle names the step (build the bundle, then `ratatoskr update`) and no path of
+    // a project's repository: the runner holds no project's layout
+    #[test]
+    fn a_missing_bundle_message_names_no_repository_path() {
+        let texts = [
+            build_hint(Some("x86_64")),
+            build_hint(None),
+            unreadable(std::path::Path::new("/b"), "sleipnir", &"gone"),
+        ];
+        for t in texts {
+            assert!(t.contains("`ratatoskr update`"), "{t}");
+            assert!(!t.contains("xtask/") && !t.contains(".sh"), "{t}");
+        }
+        assert!(build_hint(Some("aarch64")).contains("aarch64"));
     }
 
     // [D] pure: a bundle that differs only in one file other than `sleipnir` is another version, and the order of the list
