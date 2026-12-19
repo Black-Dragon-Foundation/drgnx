@@ -1,4 +1,4 @@
-//! An offer's admission and a running job's grow (serve frame loop design, item 2): the owner checks what it keeps (the
+//! An offer's admission (serve frame loop design, item 2): the owner checks what it keeps (the
 //! id, the slot holders, the ladder's stop), and the folder's and the machine's reads, the
 //! admission lock and the attempt's folder run on the `serve-admit` class, one at a time and in order. A full class
 //! refuses the offer at once, saying so: the hub offers it again.
@@ -8,7 +8,6 @@ use super::attempts::{self, Meta};
 use super::calls::{self, AttemptKey};
 use super::work::{self, Ctx};
 use super::{Live, Next, Serve, now_s, platform, slot};
-use crate::linux::resize;
 use crate::linux::result::RESULT;
 use crate::proto::{Frame, JobRef};
 use crate::sync::slot::SlotFamily;
@@ -260,7 +259,6 @@ impl Ctx {
             .as_ref()
             .map_or_else(Default::default, |b| b.settings.hold());
         let need_mib = o.spec.mem_mib.min;
-        let takes_part = o.spec.derived.jobserver;
         let meta = Meta {
             hub_id: self.cfg.hub_id.clone(),
             r: o.r.clone(),
@@ -282,7 +280,6 @@ impl Ctx {
             ),
             input_key: o.input_key,
             slot: None,
-            pool_base_mib: takes_part.then_some(admitted.grant.mem_cap_mib),
             no_trace: None,
         };
         // R1: the register entry first, then the folder; an entry that cannot be written refuses the offer
@@ -379,84 +376,6 @@ impl<W: Write + 'static> Serve<W> {
         self.admit_call(o)
     }
 
-    /// Grows each running job of CANDIDATES (the platform said it runs near its cap) while the machine has room
-    /// ([`admit::grow`], on the admission class, holding the attempt), OURS our running jobs at the sample. The grown
-    /// grant is recorded in the attempt's folder there, and here when the call ends.
-    pub(super) fn grow(
-        &mut self,
-        candidates: Vec<(AttemptKey, resize::Sized)>,
-        ours: &[RunningJob],
-    ) {
-        for (key, job) in candidates {
-            if self.busy(&key) {
-                continue;
-            }
-            let Some(l) = self.live.get(&key) else {
-                continue;
-            };
-            let id = l.meta.r.job.clone();
-            if l.ended() || self.paused.contains(&id) {
-                continue;
-            }
-            let g = admit::Grow {
-                job,
-                reservation: admit::reservation_job(&id, l.meta.r.attempt),
-                head: self.head,
-            };
-            let (ctx, ours) = (self.ctx(), ours.to_vec());
-            let (dir, mut meta) = (l.dir.clone(), l.meta.clone());
-            let k = key.clone();
-            let work = move |b: &saman::Blocking| {
-                let p = &ctx.platform;
-                let here = admit::Here {
-                    b,
-                    probe: &**p,
-                    limits: &ctx.limits,
-                    scheduler: &ctx.scheduler,
-                    ours: &ours,
-                    now: now_s(),
-                };
-                let grown = admit::grow(b, &here, &g, |r| p.resize(b, r));
-                match grown {
-                    Ok(Some(r)) => {
-                        annall::eline!(
-                            "sleipnir serve: {id} grows from {} to {} MiB",
-                            r.from_mib,
-                            r.to_mib
-                        );
-                        meta.grant.mem_cap_mib = r.to_mib;
-                        meta.grant.reserve_mib += r.delta_mib();
-                        if let Err(e) = attempts::write_meta(b, &dir, &meta) {
-                            annall::eline!("sleipnir serve: {id}'s grown grant: {e}");
-                        }
-                        Some((r.to_mib, r.delta_mib()))
-                    }
-                    Ok(None) => None,
-                    Err(e) => {
-                        annall::eline!("sleipnir serve: {id} can't grow: {}", e.why);
-                        None
-                    }
-                }
-            };
-            let then = move |s: &mut Serve<W>,
-                             _b: &saman::Blocking,
-                             done: villa::Result<Option<(u64, u64)>>| {
-                match done {
-                    Ok(Some((to, delta))) => {
-                        if let Some(l) = s.live.get_mut(&k) {
-                            l.meta.grant.mem_cap_mib = to;
-                            l.meta.grant.reserve_mib += delta;
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(e) => annall::eline!("sleipnir serve: {}'s grow: {e}", k.0),
-                }
-                Next::Go
-            };
-            self.call(&calls::ADMIT, "grow", Some(key), work, then);
-        }
-    }
-
     /// Offer O on the admission class. A guard pass that runs holds nothing: admission reads the measured free space only.
     fn admit_call(&mut self, o: OfferIn) -> Next {
         let r = o.r.clone();
@@ -470,7 +389,7 @@ impl<W: Write + 'static> Serve<W> {
             move |s, _b, done| {
                 let answered = match done {
                     Ok(out) => s.offered(out),
-                    // the class is full (a grow holds its places): the hub hears so, and offers it again when this runner
+                    // the class is full (an admission holds its places): the hub hears so, and offers it again when this runner
                     // answers another offer or finishes an attempt
                     Err(e) => s.send(&Frame::Refuse {
                         r,
@@ -609,10 +528,10 @@ impl<W: Write + 'static> Serve<W> {
                 self.waited.remove(&r.job);
                 self.health_owed = false;
                 if takes_part {
-                    // what the pool knows of the job from its admission to its end: its units, its first cap, its bound
+                    // what the pool knows of the job from its admission to its end: its units and its bound
                     self.pool_jobs.insert(
                         r.job.clone(),
-                        super::pool::Entry::admitted(unit_peaks, grant.mem_cap_mib, parallel),
+                        super::pool::Entry::admitted(unit_peaks, parallel),
                     );
                 }
                 self.mark(&r.job, "admitted", "");
@@ -660,7 +579,6 @@ mod tests {
                 record: forseti::attempt::Attempt::restored("j", 1, 0, 0, started.then_some(0)),
                 input_key: key.into(),
                 slot: started.then_some(slot),
-                pool_base_mib: None,
                 no_trace: None,
             },
         )

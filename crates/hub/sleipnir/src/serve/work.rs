@@ -30,6 +30,8 @@ pub(super) struct Ctx {
     pub cfg: Arc<Config>,
     pub platform: Arc<dyn Platform>,
     pub limits: Limits,
+    /// The machine's sizing settings at the call (the allocator's keys among them).
+    pub sizing: forseti::SizingSettings,
     pub scheduler: String,
     pub bundle: String,
 }
@@ -108,6 +110,8 @@ pub(super) struct Hello {
     pub found: Vec<attempts::Found>,
     pub boot_id: String,
     pub linger: bool,
+    /// The machine's one ceiling ([`Ctx::ceiling_mib`]), sent in `hello-ok`.
+    pub ceiling_mib: u64,
 }
 
 /// What a `ready` read of the machine (the values are this read's: the hub ages them by SAMPLED_MS).
@@ -119,23 +123,63 @@ pub(super) struct Sample {
     pub slots: Vec<String>,
     /// The kernel's own memory-pressure level, on a platform that has one.
     pub pressure: Option<forseti::safety::Level>,
-    /// The running jobs near their cap that may grow.
-    pub candidates: Vec<(AttemptKey, crate::linux::resize::Sized)>,
     /// What each running job's weights are set on, by job.
     pub units: BTreeMap<String, String>,
     /// What the work disk has for jobs: its free space and the stop floor of the policy (none: `statvfs` failed).
     pub disk: Option<forseti::attempt::DiskRoom>,
 }
 
+/// The machine's one ceiling, MiB, for a machine of MEM_TOTAL_MIB under LIMITS and PROFILE: the one place that builds the
+/// inputs of [`forseti::ceiling::machine`].
+pub(super) fn ceiling_of(
+    limits: &Limits,
+    sizing: &forseti::SizingSettings,
+    profile: forseti::Profile,
+    mem_total_mib: u64,
+) -> u64 {
+    let s = forseti::SizingSettings {
+        reserve_mib: Some(limits.reserve_user_mib),
+        reserve_threads: Some(limits.reserve_user_threads),
+        max_job_mib: limits.max_job_mib.or(sizing.max_job_mib),
+        ..sizing.clone()
+    };
+    forseti::ceiling::machine(
+        mem_total_mib,
+        limits.floor_mib,
+        forseti::ceiling::Role::from_profile(profile),
+        &s,
+    )
+}
+
 impl Ctx {
-    /// The machine as a `ready` reads it, with STARTED our started attempts' records and NEAR those that may grow
-    /// (attempt, job, cap and most, MiB).
-    pub(super) fn sample(
-        &self,
-        b: &saman::Blocking,
-        started: &[Meta],
-        near: Vec<(AttemptKey, String, u64, u64)>,
-    ) -> Sample {
+    /// The machine's one ceiling, MiB ([`forseti::ceiling::machine`]): what its memory, its floor, its role's largest
+    /// reserve and `max-job-mib` give. It is read from the machine and the settings, never from what is free now. 0: the
+    /// machine could not be read.
+    pub(super) fn ceiling_mib(&self, b: &saman::Blocking) -> u64 {
+        let Ok(m) = self.platform.machine(b, now_s(), &self.limits) else {
+            return 0;
+        };
+        ceiling_of(
+            &self.limits,
+            &self.sizing,
+            self.cfg.profile,
+            m.mem_total_mib,
+        )
+    }
+
+    /// A job's guard, MiB: the machine's ceiling less the runaway margin, the `MemoryMax` of its slice and the memory of its
+    /// container ([`super::pool::job_limits`]). A machine that cannot be read gives the job's own grant: no job runs unguarded.
+    pub(super) fn guard_mib(&self, b: &saman::Blocking, grant_mib: u64) -> u64 {
+        match self.ceiling_mib(b) {
+            0 => grant_mib,
+            c => c
+                .saturating_sub(self.sizing.runaway_margin_mib)
+                .max(grant_mib),
+        }
+    }
+
+    /// The machine as a `ready` reads it, with STARTED our started attempts' records.
+    pub(super) fn sample(&self, b: &saman::Blocking, started: &[Meta]) -> Sample {
         let sampled_ms = now_ms();
         let m = self
             .platform
@@ -146,12 +190,6 @@ impl Ctx {
             |id| self.platform.current_mib(b, id),
             |m| peak_told(b, &self.cfg.root, m),
         );
-        let candidates = near
-            .into_iter()
-            .filter_map(|(k, id, cap, max)| {
-                Some((k, self.platform.grow_candidate(b, &id, cap, max)?))
-            })
-            .collect();
         let units = running
             .iter()
             .filter_map(|r| Some((r.id.0.clone(), self.platform.weight_unit(b, &r.id.0)?)))
@@ -170,7 +208,6 @@ impl Ctx {
             sampled_ms,
             slots: slot::present(b, &self.cfg.root),
             pressure: self.platform.pressure(),
-            candidates,
             units,
             disk,
         }

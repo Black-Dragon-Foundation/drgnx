@@ -1,14 +1,12 @@
 //! Admission on the runner: an `offer` is judged by `forseti::admit` against the machine as it is now, under the
 //! machine's admission lock, and an admitted attempt's reservation is written before the lock is let go, so two
-//! schedulers (two hubs, a hub and jobq) never both fit into the same memory. A running job's grow ([`grow`]) is
-//! judged and held the same way.
+//! schedulers (two hubs, a hub and jobq) never both fit into the same memory.
 
 use super::platform::Platform;
 use crate::linux::reserve::Reservation;
-use crate::linux::resize::{self, Head, Resize, Sized};
 use forseti::{
-    Expected, Grant, Job, JobId, JobSpec, JobState, LastStart, Limits, MachineState, Priority,
-    RunningJob, WaitReason,
+    Expected, Grant, Job, JobId, JobSpec, JobState, LastStart, Limits, Priority, RunningJob,
+    WaitReason,
 };
 
 /// How long past its timeout an attempt's reservation counts, should nothing remove it.
@@ -19,8 +17,6 @@ pub const RESERVATION_SLACK_S: u64 = 600;
 pub struct Refused {
     pub why: String,
     pub reason: Option<WaitReason>,
-    /// A raise of a pool job's cap that the room could not give (what it needed, what the room had).
-    pub raise: Option<resize::RaiseRefused>,
 }
 
 impl Refused {
@@ -28,7 +24,6 @@ impl Refused {
         Refused {
             why: format!("{reason:?}"),
             reason: Some(reason),
-            raise: None,
         }
     }
 
@@ -36,15 +31,6 @@ impl Refused {
         Refused {
             why: why.into(),
             reason: None,
-            raise: None,
-        }
-    }
-
-    fn raise(r: resize::RaiseRefused) -> Refused {
-        Refused {
-            why: format!("the raise {r}"),
-            reason: None,
-            raise: Some(r),
         }
     }
 }
@@ -184,145 +170,11 @@ pub fn admit(
     .map_err(|e| Refused::because(format!("the admission lock: {e}")))?
 }
 
-/// A running job's grow, as [`grow`] takes it: the job, its reservation's name, and the hub's head reservation on
-/// this machine when its `head` frame told one.
-pub struct Grow {
-    pub job: Sized,
-    pub reservation: String,
-    pub head: Option<HeadHere>,
-}
-
-/// The hub's head reserved on this machine (its `head` frame): what the head needs, and when it is to start.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct HeadHere {
-    pub need: forseti::Need,
-    pub at: u64,
-}
-
-impl HeadHere {
-    /// The head as a grow on M must leave it: M's budget at the head's start, from BUDGET (M's now) and OURS' expected
-    /// ends ([`forseti::budget_at`]).
-    pub fn on(&self, m: &MachineState, budget: &forseti::Budget, ours: &[RunningJob]) -> Head {
-        let ends = ours
-            .iter()
-            .map(|rj| {
-                let end = forseti::expected_end(rj.started, rj.expected.minutes * 60.0);
-                (rj.id.clone(), end)
-            })
-            .collect();
-        Head {
-            machine: m.name.clone(),
-            need: self.need,
-            at: forseti::budget_at(m, budget, &ends, self.at),
-        }
-    }
-}
-
-/// Grows G's job when [`resize::grow`] says so, under the admission lock of the machine HERE: the budget is the
-/// machine's as it is now (the others' live reservations and HERE's running jobs counted), APPLY carries the grow out,
-/// and the job's reservation (held by HERE's scheduler) then holds the share it added, so no scheduler admits into it.
-/// None: no grow; a grow APPLY couldn't carry out leaves the reservation as it was.
-pub fn grow(
-    b2: &saman::Blocking,
-    here: &Here<'_>,
-    g: &Grow,
-    apply: impl FnOnce(&Resize) -> villa::Result<()>,
-) -> Result<Option<Resize>, Refused> {
-    resized(
-        b2,
-        here,
-        g,
-        |budget, head| Ok(resize::grow(&g.job, budget, head)),
-        apply,
-    )
-}
-
-/// Raises G's job to TO_MIB ([`resize::raise`]: the cap the pool's tokens need, ahead of their use) under the same lock,
-/// the same budget and the same reservation as a grow.
-pub fn raise(
-    b2: &saman::Blocking,
-    here: &Here<'_>,
-    g: &Grow,
-    to_mib: u64,
-    apply: impl FnOnce(&Resize) -> villa::Result<()>,
-) -> Result<Option<Resize>, Refused> {
-    resized(
-        b2,
-        here,
-        g,
-        // the room is [`forseti::alloc::room_mib`], the pool's own computation, read again under the lock
-        |budget, head| resize::raise(&g.job, to_mib, budget, head).map_err(Refused::raise),
-        apply,
-    )
-}
-
-/// Lowers G's job to TO_MIB ([`resize::shrink`]: the cap its tokens need now, after they were taken back), under the same
-/// lock; the job's reservation falls by what it gives back, so the room is the machine's again ([`forseti::alloc::room_mib`]).
-/// A cap under the job's use is refused.
-pub fn lower(
-    b2: &saman::Blocking,
-    here: &Here<'_>,
-    g: &Grow,
-    to_mib: u64,
-    apply: impl FnOnce(&Resize) -> villa::Result<()>,
-) -> Result<Option<Resize>, Refused> {
-    resized(
-        b2,
-        here,
-        g,
-        |_, _| {
-            resize::shrink(&g.job, to_mib)
-                .map(Some)
-                .map_err(|e| Refused::because(e.to_string()))
-        },
-        apply,
-    )
-}
-
-/// The one body of a grow, a raise and a lowering: DECIDE says the resize from the machine's budget and the head; APPLY carries it out.
-fn resized(
-    b2: &saman::Blocking,
-    here: &Here<'_>,
-    g: &Grow,
-    decide: impl FnOnce(&forseti::Budget, Option<&Head>) -> Result<Option<Resize>, Refused>,
-    apply: impl FnOnce(&Resize) -> villa::Result<()>,
-) -> Result<Option<Resize>, Refused> {
-    let Here {
-        b,
-        probe,
-        limits,
-        scheduler,
-        ours,
-        now,
-    } = *here;
-    let rs = probe.reservations(b2);
-    rs.with_admit_lock(b2, || {
-        let mut m = probe
-            .machine(b, now, limits)
-            .map_err(|e| Refused::because(format!("the machine can't be read: {e}")))?;
-        m.running = ours.to_vec();
-        let budget = forseti::budget(&m, limits);
-        let head = g.head.map(|h| h.on(&m, &budget, ours));
-        let Some(r) = decide(&budget, head.as_ref())? else {
-            return Ok(None);
-        };
-        let mut held = rs
-            .read(b2, scheduler, &g.reservation)
-            .map_err(|e| Refused::because(format!("the job's reservation: {e}")))?;
-        apply(&r).map_err(|e| Refused::because(e.to_string()))?;
-        held.reserve_mib = (held.reserve_mib + r.delta_mib()).saturating_sub(r.released_mib());
-        rs.put(b2, &held)
-            .map_err(|e| Refused::because(format!("the reservation can't be written: {e}")))?;
-        Ok(Some(r))
-    })
-    .map_err(|e| Refused::because(format!("the admission lock: {e}")))?
-}
-
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::linux::probe::Probe;
-    use crate::linux::reserve::{self, Reservations};
+    use crate::linux::reserve::Reservations;
     use crate::serve::platform::LinuxPlatform;
 
     /// The Linux platform on the fixture machine P.
@@ -585,95 +437,6 @@ mod tests {
         .unwrap();
     }
 
-    /// [D] A grow is judged under the admission lock against the machine as it is, then held: once applied, the job's
-    /// reservation carries what it added, so the next admission counts it. A grow its apply can't carry out leaves the
-    /// reservation as it was, and with another scheduler holding the room there is no grow.
-    #[test]
-    fn a_grow_holds_its_share_in_the_reservation() {
-        saman::entry(|b| {
-            let d = tempfile::tempdir().unwrap();
-            let p = probe(b, d.path());
-            let rs = Reservations::at(&p.runtime_dir);
-            let s = spec(2048);
-            let offer = Offer {
-                id: "a1",
-                attempt: 1,
-                spec: &s,
-                priority: Priority::P3,
-                expected: None,
-                island: None,
-                disk_unused_gib: 0,
-                basis: None,
-                probes_running: 0,
-            };
-            let grant = admit(
-                b,
-                &here(b, &lp(&p), &limits(), "drgnx-hubA", &[], 1000),
-                LastStart::default(),
-                &offer,
-            )
-            .unwrap()
-            .grant;
-            // no history: the probe rule reserves the whole cap
-            assert_eq!((grant.mem_cap_mib, grant.reserve_mib), (4096, 4096));
-            // long past its start, it uses 3,600 of its 4,096 cap
-            let now = 5000;
-            let ours = [RunningJob {
-                id: JobId("a1".into()),
-                priority: Priority::P3,
-                started: 1000,
-                reserve_mib: 4096,
-                current_mib: 3600,
-                cores: 1,
-                expected: unknown(&s),
-                restartable: true,
-                evicted_once: false,
-                long_build: false,
-            }];
-            let g = Grow {
-                job: Sized {
-                    job: JobId("a1".into()),
-                    container: "drgnx-run-a1".into(),
-                    machine: "runner".into(),
-                    cap_mib: 4096,
-                    current_mib: 3600,
-                    max_mib: 8192,
-                },
-                reservation: reservation_job("a1", 1),
-                head: None,
-            };
-            let held = || rs.read_others(b, "nobody")[0].reserve_mib;
-            let (platform, lim) = (lp(&p), limits());
-            let at = here(b, &platform, &lim, "drgnx-hubA", &ours, now);
-            let grown = grow(b, &at, &g, |_| Ok(())).unwrap();
-            assert_eq!(grown.as_ref().map(|r| r.to_mib), Some(5120));
-            assert_eq!(held(), 4096 + 1024);
-            // an apply that fails holds nothing more
-            let failed = grow(b, &at, &g, |_| {
-                Err(villa::Error::unavailable("podman update: no"))
-            });
-            assert!(failed.unwrap_err().why.contains("podman update"));
-            assert_eq!(held(), 4096 + 1024);
-            // another scheduler holds the room: no grow
-            rs.put(
-                b,
-                &Reservation {
-                    scheduler: "jobq".into(),
-                    pid: std::process::id(),
-                    boot_id: "b00t".into(),
-                    start_time: reserve::start_time(b, std::process::id()).unwrap(),
-                    job: "big".into(),
-                    reserve_mib: 7200,
-                    current_mib: 0,
-                    expires: now + 600,
-                },
-            )
-            .unwrap();
-            assert_eq!(grow(b, &at, &g, |_| Ok(())), Ok(None));
-        })
-        .unwrap();
-    }
-
     /// [D] (proof 10e: a probe held its whole 22528 MiB ceiling while it used a few GiB, and every other stage waited) A
     /// job that waits for room starts once a running probe's reservation has followed its peak down: at its ceiling the
     /// probe holds the room, at `peak × margin` it frees it.
@@ -741,87 +504,6 @@ mod tests {
                 )
                 .is_ok()
             );
-        })
-        .unwrap();
-    }
-
-    /// [D] The hub's head reserved here holds a grow to what the machine will have at the head's start less the head's
-    /// need: a head starting before the job's expected end, needing the room, leaves no grow; one starting after it
-    /// counts the job's memory back by then, and the job grows.
-    #[test]
-    fn a_grow_leaves_the_hubs_head_its_room() {
-        saman::entry(|b| {
-            let d = tempfile::tempdir().unwrap();
-            let p = probe(b, d.path());
-            let s = spec(2048);
-            let offer = Offer {
-                id: "a1",
-                attempt: 1,
-                spec: &s,
-                priority: Priority::P3,
-                expected: None,
-                island: None,
-                disk_unused_gib: 0,
-                basis: None,
-                probes_running: 0,
-            };
-            admit(
-                b,
-                &here(b, &lp(&p), &limits(), "drgnx-hubA", &[], 1000),
-                LastStart::default(),
-                &offer,
-            )
-            .unwrap();
-            // started at 1000, expected to take an hour: it ends at 4600
-            let now = 2000;
-            let ours = [RunningJob {
-                id: JobId("a1".into()),
-                priority: Priority::P3,
-                started: 1000,
-                reserve_mib: 2048,
-                current_mib: 3600,
-                cores: 1,
-                expected: Expected {
-                    minutes: 60.0,
-                    ..unknown(&s)
-                },
-                restartable: true,
-                evicted_once: false,
-                long_build: false,
-            }];
-            let grow_with = |head: Option<HeadHere>| {
-                let g = Grow {
-                    job: Sized {
-                        job: JobId("a1".into()),
-                        container: "drgnx-run-a1".into(),
-                        machine: "runner".into(),
-                        cap_mib: 4096,
-                        current_mib: 3600,
-                        max_mib: 8192,
-                    },
-                    reservation: reservation_job("a1", 1),
-                    head,
-                };
-                grow(
-                    b,
-                    &here(b, &lp(&p), &limits(), "drgnx-hubA", &ours, now),
-                    &g,
-                    |_| Ok(()),
-                )
-                .unwrap()
-                .map(|r| r.to_mib)
-            };
-            let head = |at: u64| {
-                Some(HeadHere {
-                    need: forseti::Need {
-                        mem_mib: 7500,
-                        cpu: 1.0,
-                    },
-                    at,
-                })
-            };
-            assert_eq!(grow_with(head(3000)), None);
-            assert_eq!(grow_with(head(5000)), Some(5120));
         })
         .unwrap();
     }

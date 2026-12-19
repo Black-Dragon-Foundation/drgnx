@@ -467,7 +467,6 @@ mod tests {
                 record,
                 input_key: String::new(),
                 slot: None,
-                pool_base_mib: None,
                 no_trace: None,
             },
             state,

@@ -205,9 +205,9 @@ pub fn setup_system(b: &saman::Blocking, root: &Path) -> villa::Result<String> {
     Ok(format!("{}: {}", dev.name, report(probe(b, &sys, &dev))))
 }
 
-/// A job's cgroup directory's `io.max` and `io.weight` files, the live cap's and the weight's places.
-pub fn files(cgroup_dir: &Path) -> (PathBuf, PathBuf) {
-    (cgroup_dir.join("io.max"), cgroup_dir.join("io.weight"))
+/// A job's cgroup directory's `io.max` file, the live cap's place (the weights are the pool's: `serve/pool.rs`).
+pub fn max_file(cgroup_dir: &Path) -> PathBuf {
+    cgroup_dir.join("io.max")
 }
 
 #[cfg(test)]

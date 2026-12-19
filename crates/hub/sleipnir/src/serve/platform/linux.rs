@@ -10,10 +10,11 @@ use crate::linux::parse::Parser;
 use crate::linux::podman::{self, Caps, ContainerImage, ContainerReq, RunnerArgs, RunnerMounts};
 use crate::linux::probe::{self, Probe};
 use crate::linux::reserve::{self, Reservations};
-use crate::linux::resize::{self, Resize, Sized};
+use crate::linux::resize;
 use crate::linux::{run, slices, unit};
 use crate::proto::{Facts, Missing};
-use forseti::{JobId, Limits, MachineState, Profile};
+use crate::serve::pool;
+use forseti::{Limits, MachineState, Profile};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -29,7 +30,6 @@ pub struct LinuxPlatform {
     probe: Probe,
     prefix: String,
     hub_id: String,
-    profile: Profile,
     root: PathBuf,
     name: String,
     /// The `sleipnir` that runs job-exec, and whose folder holds the bundle's other binaries.
@@ -81,7 +81,6 @@ impl LinuxPlatform {
             probe,
             prefix: cfg.prefix.clone(),
             hub_id: cfg.hub_id.clone(),
-            profile: cfg.profile,
             root: cfg.root.clone(),
             name: cfg.name.clone(),
             features: cfg
@@ -115,7 +114,6 @@ impl LinuxPlatform {
     pub(crate) fn from_probe(probe: Probe) -> LinuxPlatform {
         LinuxPlatform {
             name: probe.name.clone(),
-            profile: probe.profile,
             root: probe.folder.clone(),
             probe,
             prefix: "t".into(),
@@ -184,10 +182,39 @@ impl Platform for LinuxPlatform {
     fn pressure_trigger(&self) -> bool {
         self.psi_armed.load(std::sync::atomic::Ordering::Acquire)
     }
-    fn arm_pressure(&self, b: &saman::Blocking, wake: Box<dyn Fn() -> bool + Send>) -> bool {
+    fn arm_pressure(
+        &self,
+        b: &saman::Blocking,
+        kind: probe::Stall,
+        stall_us: u64,
+        wake: Box<dyn Fn() -> bool + Send>,
+    ) -> bool {
+        // the system file first; where the kernel refuses it, the runner's own cgroup (when it is delegated to us)
         let text = eitri::read_string(b, Path::new("/proc/self/cgroup"), eitri::SMALL_FILE)
             .unwrap_or_default();
-        let armed = super::psi_trigger::arm(&text, wake);
+        let own: Vec<PathBuf> = text
+            .lines()
+            .find_map(|l| l.strip_prefix("0::"))
+            .map(|rel| {
+                vec![
+                    Path::new("/sys/fs/cgroup")
+                        .join(rel.trim().trim_start_matches('/'))
+                        .join("memory.pressure"),
+                ]
+            })
+            .unwrap_or_default();
+        let triggers =
+            probe::arm_or_fallback(b, Path::new("/proc/pressure/memory"), &own, kind, stall_us);
+        let armed = !triggers.is_empty()
+            && saman::spawn_thread("sleipnir-psi", move |_b| {
+                // one thread waits on every trigger, with no timeout: the kernel's event is the only wake
+                while let Ok(fired) = probe::wait_any(&triggers, None) {
+                    if fired && !wake() {
+                        return;
+                    }
+                }
+            })
+            .is_ok();
         self.psi_armed
             .store(armed, std::sync::atomic::Ordering::Release);
         armed
@@ -287,7 +314,7 @@ impl Platform for LinuxPlatform {
 
     fn current_mib(&self, b: &saman::Blocking, id: &str) -> Option<u64> {
         let slice = self.slice_of(b, id).ok()?;
-        self.probe.cgroup(b, &slice).ok().map(|c| c.used_mib())
+        self.probe.cgroup(b, &slice).ok().map(|c| c.need_mib())
     }
 
     /// The attempt's job slice, its `job.json` (its container's `podman run`), `sleipnir job-exec` in a transient
@@ -428,19 +455,16 @@ impl Platform for LinuxPlatform {
         };
         let parser =
             Parser::from_name(&req.parser).map_err(|e| villa::Error::unavailable(e.message()))?;
-        slices::ensure_tree(b, SLICE_ROOT, self.profile)?;
+        slices::ensure_tree(b, SLICE_ROOT)?;
         // a timing job runs on the island: its slice is under the timing slice, out of the work slice's CPUs
         let slice = if matches!(meta.spec.lane, forseti::Lane::Timing { pinned: Some(_) }) {
             slices::timing_job_slice(SLICE_ROOT, id)?
         } else {
             slices::job_slice(SLICE_ROOT, id)?
         };
-        // the job's slice is killed at its cap, whatever runs in it, and never throttled below it (§3 #3)
-        slices::set(
-            b,
-            &slice,
-            &slices::job_props(meta.grant.mem_cap_mib, meta.grant.reserve_mib),
-        )?;
+        // the job's slice is guarded at its limits before it starts, from the pool's one list (the pool is the only place that
+        // names a property), and never throttled below them
+        slices::set(b, &slice, &crate::serve::pool::job_limits(req.guard_mib))?;
         // when the kernel's OOM acts in the slice it ends the whole job, host-exec or container (a failure is told, and
         // the job starts: its processes are then killed one by one, as before)
         if let Err(e) = slices::start_whole_kill(b, &self.probe.manager, &slice) {
@@ -473,7 +497,7 @@ impl Platform for LinuxPlatform {
         let proxy = relay.as_ref().map(|r| r.0.clone());
         let caps = Caps {
             proxy,
-            ..job_caps(&meta.grant, image, req.pins.clone())
+            ..job_caps(&meta.grant, req.guard_mib, image, req.pins.clone())
         };
         let keyed = keys.is_some();
         let subdir = if meta.spec.cwd == Path::new(".") {
@@ -773,7 +797,7 @@ impl Platform for LinuxPlatform {
                         "a runner job is a container job: it needs an image",
                     ));
                 };
-                let caps = job_caps(&m.grant, image, req.pins.clone());
+                let caps = job_caps(&m.grant, req.guard_mib, image, req.pins.clone());
                 // the listing writes its tree as the stage does (`cargo metadata` may make a lock): its own layer
                 let units_layer = crate::linux::overlay::make(b, dir, "units")?;
                 let creq = ContainerReq {
@@ -878,55 +902,22 @@ impl Platform for LinuxPlatform {
         resize::unpause(b, &self.container(id))
     }
 
-    /// The slice's `memory.current` (its container and job-exec) sorts out the jobs well under the cap; the
-    /// container's own reading is what a grow judges.
-    fn grow_candidate(
-        &self,
-        b: &saman::Blocking,
-        id: &str,
-        cap_mib: u64,
-        max_mib: u64,
-    ) -> Option<Sized> {
-        let near = self
-            .slice_of(b, id)
-            .ok()
-            .and_then(|s| self.probe.cgroup(b, &s).ok())
-            .is_some_and(|c| c.current / (1024 * 1024) * 100 > cap_mib * resize::GROW_AT_PCT);
-        if !near {
-            return None;
-        }
-        self.sized(b, id, cap_mib, max_mib)
-    }
-
-    fn sized(&self, b: &saman::Blocking, id: &str, cap_mib: u64, max_mib: u64) -> Option<Sized> {
-        let container = self.container(id);
-        let current_mib = resize::container_cgroup(b, &container)
-            .and_then(|cg| resize::current_mib(b, &cg))
-            .ok()?;
-        Some(Sized {
-            job: JobId(id.to_string()),
-            container,
-            machine: self.name.clone(),
-            cap_mib,
-            current_mib,
-            max_mib,
-        })
-    }
-
-    fn resize(&self, b: &saman::Blocking, r: &Resize) -> villa::Result<()> {
-        resize::apply(b, r)
-    }
-
     fn weight_unit(&self, b: &saman::Blocking, id: &str) -> Option<String> {
         self.slice_of(b, id).ok()
     }
 
-    fn set_weight(&self, b: &saman::Blocking, unit: &str, w: u32) -> villa::Result<()> {
-        resize::set_weight(b, unit, w)
-    }
-
-    fn set_io_weight(&self, b: &saman::Blocking, unit: &str, w: u32) -> villa::Result<()> {
-        crate::linux::slices::set(b, unit, &[("IOWeight", w.to_string())])
+    fn set_properties(
+        &self,
+        b: &saman::Blocking,
+        unit: &pool::Unit,
+        props: &[(&'static str, String)],
+    ) -> villa::Result<()> {
+        let name = match unit {
+            pool::Unit::Root => format!("{SLICE_ROOT}.slice"),
+            pool::Unit::Work => format!("{SLICE_ROOT}-work.slice"),
+            pool::Unit::Named(n) => n.clone(),
+        };
+        crate::linux::slices::set(b, &name, props)
     }
 
     fn io_cap(&self, b: &saman::Blocking, id: &str, mbps: Option<f64>) -> villa::Result<()> {
@@ -944,7 +935,7 @@ impl Platform for LinuxPlatform {
         let dev = crate::linux::io::device_of(b, &sys, &self.root).ok_or_else(|| {
             villa::Error::unavailable("the runner's folder is on no block device".to_string())
         })?;
-        let (max, _) = crate::linux::io::files(&resize::container_cgroup(b, &self.container(id))?);
+        let max = crate::linux::io::max_file(&resize::container_cgroup(b, &self.container(id))?);
         let line = match mbps {
             Some(m) => crate::linux::io::max_line(&dev, m),
             None => crate::linux::io::lift_line(&dev),
@@ -1283,16 +1274,21 @@ pub(in crate::serve) fn net_helper(
     ))
 }
 
-/// The caps of a container job in IMAGE under GRANT, its proxy pinning PINS.
-pub(in crate::serve) fn job_caps(grant: &forseti::Grant, image: String, pins: Pins) -> Caps {
+/// The caps of a container job in IMAGE under GRANT, its memory its guard GUARD_MIB, its proxy pinning PINS.
+pub(in crate::serve) fn job_caps(
+    grant: &forseti::Grant,
+    guard_mib: u64,
+    image: String,
+    pins: Pins,
+) -> Caps {
     Caps {
         images: vec![ContainerImage {
             name: "job".into(),
             image,
         }],
-        memory: format!("{}M", grant.mem_cap_mib.max(6)),
+        memory: format!("{}M", guard_mib.max(6)),
         cpus: grant.cores.max(1),
-        pids: podman::pids_for(grant.mem_cap_mib),
+        pids: podman::pids_for(guard_mib),
         proxy: None,
         net_hosts: vec![],
         pins,
@@ -1356,7 +1352,7 @@ mod tests {
                 mem_cap_mib,
                 reserve_mib: mem_cap_mib / 2,
             };
-            job_caps(&grant, "img".into(), vec![]).pids
+            job_caps(&grant, mem_cap_mib, "img".into(), vec![]).pids
         };
         assert_eq!(caps(256), podman::PIDS, "a small job keeps the floor");
         assert!(caps(22_528) >= 16 * 1024, "{}", caps(22_528));

@@ -45,6 +45,9 @@ impl PressureHolds {
     }
 }
 
+/// The stall that wakes the memory-pressure trigger, µs: `some` tasks stalled 150 ms in one window.
+pub(super) const PRESSURE_STALL_US: u64 = 150_000;
+
 /// How many times an attempt's end may fail before the runner gives it up (`Closed{Swept}`).
 pub(super) const END_TRIES: u32 = 5;
 
@@ -174,7 +177,13 @@ impl<W: std::io::Write + 'static> Serve<W> {
         b: &saman::Blocking,
         wake: impl Fn() -> bool + Send + 'static,
     ) {
-        self.platform.arm_pressure(b, Box::new(wake));
+        // `some` tasks stalled 150 ms in a window; the window is the probe's (2 s)
+        self.platform.arm_pressure(
+            b,
+            crate::linux::probe::Stall::Some,
+            PRESSURE_STALL_US,
+            Box::new(wake),
+        );
     }
 
     /// The platform's pressure trigger fired: the next tick reads `ready`.

@@ -1,10 +1,10 @@
-//! The slice tree under the user's systemd: `<root>.slice` holds all our work (one knob caps it), `<root>-work.slice`
+//! The slice tree under the user's systemd: `<root>.slice` holds all our work, `<root>-work.slice`
 //! the jobs, and each job its own `<root>-work-<id>.slice` with its job-exec service and its containers side by side.
 //!
 //! ```text
-//! <root>.slice                 MemoryHigh / MemoryMax (the cap); workstation: CPUWeight=20 IOWeight=20
-//!   <root>-work.slice          AllowedCPUs
-//!     <root>-work-<id>.slice   one job: accounting, stop, kill
+//! <root>.slice                 the runner's slice (the pool sets its weights)
+//!   <root>-work.slice          AllowedCPUs; the pool sets its limit (the machine's ceiling)
+//!     <root>-work-<id>.slice   one job: its guard limits (the pool's list), accounting, stop, kill
 //!       <unit>.service         job-exec (OOM score 900), with the podman client and conmon
 //!       libpod-<ctr>.scope     its containers (OOM score 1000, memory.oom.group=1), by --cgroup-parent
 //! ```
@@ -14,7 +14,6 @@
 //! ([`super::probe::Probe::cpuset_by_systemd`] false) [`set_cpus`] writes the delegated files itself.
 
 use super::run;
-use forseti::Profile;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -26,26 +25,15 @@ fn plain(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-/// Makes `<root>.slice` and `<root>-work.slice` (starting the child starts its parent), with the workstation's weights
-/// on the root so the person at the machine comes first on CPU and IO.
-pub fn ensure_tree(b: &saman::Blocking, root: &str, profile: Profile) -> villa::Result<()> {
+/// Makes `<root>.slice` and `<root>-work.slice` (starting the child starts its parent): slices only, no property. Every
+/// property is the pool's (`serve/pool.rs`).
+pub fn ensure_tree(b: &saman::Blocking, root: &str) -> villa::Result<()> {
     if !plain(root) {
         return Err(villa::Error::invalid(format!(
             "the slice root {root:?} is not a plain name"
         )));
     }
     run::systemctl_ok(b, &["start", &format!("{root}-work.slice")])?;
-    // the kernel counts a child's `memory.low` only up to its parent's: the parents protect whatever their jobs reserve
-    for parent in [format!("{root}.slice"), format!("{root}-work.slice")] {
-        set(b, &parent, &[("MemoryLow", "infinity".into())])?;
-    }
-    if profile == Profile::Workstation {
-        set(
-            b,
-            &format!("{root}.slice"),
-            &[("CPUWeight", "20".into()), ("IOWeight", "20".into())],
-        )?;
-    }
     Ok(())
 }
 
@@ -73,21 +61,6 @@ pub fn job_slice(root: &str, id: &str) -> villa::Result<String> {
 /// Stops SLICE and everything in it (its services and its containers' scopes), without waiting.
 pub fn stop(b: &saman::Blocking, slice: &str) -> villa::Result<()> {
     run::systemctl_ok(b, &["stop", "--no-block", slice]).map(|_| ())
-}
-
-/// A job slice's memory properties from its grant (design §3 #3): `MemoryMax` kills at CAP (MiB); `MemoryHigh` is off.
-/// A job never sits throttled below its cap (proof run 10j2: the slice stood at its `MemoryHigh`, a fifth over the
-/// reservation, with anon memory only and no swap, so the kernel throttled it for good: it never reached `memory.max`, never
-/// ended, and its pressure stopped the whole runner). A job that needs more than its cap gets the kernel's own end, which
-/// the job's verdict reads as `oom` (a larger requeue); one that uses more than it reserved is the ladder's to weigh.
-/// `MemoryLow` is the job's reservation (RESERVE_MIB): the kernel takes memory from other programs' cgroups, and from
-/// our jobs' above their reservations, before it takes any from a job within its reservation.
-pub fn job_props(cap_mib: u64, reserve_mib: u64) -> [(&'static str, String); 3] {
-    [
-        ("MemoryHigh", "infinity".to_string()),
-        ("MemoryMax", format!("{cap_mib}M")),
-        ("MemoryLow", format!("{reserve_mib}M")),
-    ]
 }
 
 /// Sets `memory.oom.group` to 1 on SLICE (under the user manager's cgroup MANAGER): when the kernel's OOM killer acts in
@@ -318,20 +291,6 @@ pub fn island_on(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// [D] pure (design §3 #3; proof run 10j2: a job stood throttled at `MemoryHigh` for good, with anon memory only) A
-    /// runner job's slice is killed at its cap and never throttled below it: `MemoryHigh` is off, whatever the job reserved.
-    #[test]
-    fn a_job_slice_has_max_at_cap_and_no_high_below_it() {
-        assert_eq!(
-            job_props(6144, 4096),
-            [
-                ("MemoryHigh", "infinity".to_string()),
-                ("MemoryMax", "6144M".to_string()),
-                ("MemoryLow", "4096M".to_string())
-            ]
-        );
-    }
 
     /// [D] The job slice's OOM group is written to its own cgroup file, on a fixture tree.
     #[test]

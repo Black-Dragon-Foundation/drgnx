@@ -10,7 +10,6 @@ use crate::darwin::{attempt, jobexec, memwatch, pressure, probe, proxy, sandbox,
 use crate::linux::jobexec::{HelperSpec, JobExec};
 use crate::linux::parse::Parser;
 use crate::linux::reserve::{self, Reservations};
-use crate::linux::resize::{Resize, Sized};
 use crate::proto::{Facts, Missing};
 use forseti::{Limits, MachineState, Profile};
 use std::fs;
@@ -433,38 +432,8 @@ impl Platform for DarwinPlatform {
         Err(villa::Error::unavailable("a Mac runner doesn't pause jobs"))
     }
 
-    fn grow_candidate(
-        &self,
-        _b: &saman::Blocking,
-        _id: &str,
-        _cap_mib: u64,
-        _max_mib: u64,
-    ) -> Option<Sized> {
-        None
-    }
-
-    fn sized(
-        &self,
-        _b: &saman::Blocking,
-        _id: &str,
-        _cap_mib: u64,
-        _max_mib: u64,
-    ) -> Option<Sized> {
-        None
-    }
-
-    fn resize(&self, _b: &saman::Blocking, _r: &Resize) -> villa::Result<()> {
-        Err(villa::Error::unavailable(
-            "a Mac runner doesn't resize jobs",
-        ))
-    }
-
     fn weight_unit(&self, _b: &saman::Blocking, _id: &str) -> Option<String> {
         None
-    }
-
-    fn set_weight(&self, _b: &saman::Blocking, _unit: &str, _w: u32) -> villa::Result<()> {
-        Err(villa::Error::unavailable("a Mac runner has no CPU weights"))
     }
 
     fn hand_key(

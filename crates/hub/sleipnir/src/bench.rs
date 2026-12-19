@@ -171,7 +171,7 @@ pub fn run(b: &saman::Blocking, root: &Path, image: &str) -> villa::Result<(Benc
         eitri::fs::create_dir_all(b, d)
             .map_err(|e| villa::Error::io(format!("{}: {e}", d.display())).with_source(e))?;
     }
-    slices::ensure_tree(b, crate::serve::SLICE_ROOT, forseti::Profile::Dedicated)?;
+    slices::ensure_tree(b, crate::serve::SLICE_ROOT)?;
     let args = argv(image, &src, &target)?;
     let name = format!("{PREFIX}{ID}");
     let out = run::limited(b, Path::new("podman"), &args, &[], LIMIT);

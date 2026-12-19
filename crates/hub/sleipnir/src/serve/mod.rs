@@ -421,6 +421,8 @@ struct Prepared {
     parser: String,
     git_ro: Option<slot::GitRo>,
     jobserver: Option<PathBuf>,
+    /// The job's guard, MiB ([`Ctx::guard_mib`]).
+    guard_mib: u64,
     pooled: Vec<crate::sync::outputs::Pooled>,
     lent: Option<PoolLent>,
     slot_held: Option<slot::Held>,
@@ -586,8 +588,6 @@ pub struct Serve<W: Write + 'static> {
     load_frozen: Vec<String>,
     /// The calm ticks counted toward the next resume.
     resume: forseti::Resume,
-    /// The hub's head reserved here (its last `head` frame), which a grow leaves its room.
-    head: Option<admit::HeadHere>,
     /// The CPU weights set on job slices (the others are at systemd's default).
     weights: BTreeMap<String, u32>,
     /// The `IOWeight` set on each unit (set once per change).
@@ -787,7 +787,6 @@ impl<W: Write + 'static> Serve<W> {
             paused: Vec::new(),
             load_frozen: Vec::new(),
             resume: forseti::Resume::default(),
-            head: None,
             weights: BTreeMap::new(),
             io_weights: BTreeMap::new(),
             p12_waiting: false,
@@ -848,6 +847,7 @@ impl<W: Write + 'static> Serve<W> {
             cfg: self.cfg.clone(),
             platform: self.platform.clone(),
             limits: self.limits,
+            sizing: self.sizing.clone(),
             scheduler: self.scheduler.clone(),
             bundle: self.bundle.clone(),
         }
@@ -1102,13 +1102,8 @@ impl<W: Write + 'static> Serve<W> {
                 }
                 Next::Go
             }
-            Frame::Head { at, mem_mib, cpu } => {
-                self.head = (at > 0).then_some(admit::HeadHere {
-                    need: forseti::Need { mem_mib, cpu },
-                    at,
-                });
-                Next::Go
-            }
+            // the hub's head reservation was a grow's room; no job grows, so the frame holds nothing
+            Frame::Head { .. } => Next::Go,
             Frame::Rules {
                 battery_ok,
                 heavy_until,
@@ -1156,6 +1151,7 @@ impl<W: Write + 'static> Serve<W> {
                 found: ctx.ours(b, &held),
                 boot_id: ctx.platform.boot_id(b),
                 linger: ctx.platform.survives_link(b),
+                ceiling_mib: ctx.ceiling_mib(b),
             },
             |s, b, done| match done {
                 Ok(h) => s.helloed(b, h),
@@ -1180,6 +1176,18 @@ impl<W: Write + 'static> Serve<W> {
             .map(attempts::Found::info)
             .collect();
         self.take_running(h.found);
+        // the pool writes the machine-wide limits at each hello: the jobs' slice holds at the ceiling, and the runner's own
+        // weights are the normal ones (a hello is the event; a runner that starts again writes them again)
+        if h.ceiling_mib > 0 {
+            self.pool_write(pool::Order::WorkMax { mib: h.ceiling_mib }, |_| {});
+        }
+        self.pool_write(
+            pool::Order::RunnerWeights {
+                cpu: pool::WEIGHT_START,
+                io: pool::WEIGHT_START,
+            },
+            |_| {},
+        );
         let ok = Frame::HelloOk {
             version: PROTO_VERSION,
             bundle: self.bundle.clone(),
@@ -1189,6 +1197,7 @@ impl<W: Write + 'static> Serve<W> {
             linger: h.linger,
             attempts,
             missing: h.missing,
+            ceiling_mib: h.ceiling_mib,
         };
         if self.send(&ok) == Next::Stop || self.ready(b) == Next::Stop {
             return Next::Stop;
@@ -1264,7 +1273,7 @@ impl<W: Write + 'static> Serve<W> {
             .collect()
     }
 
-    /// `ready`: the machine read on its class ([`work::Ctx::sample`]), then the ladder, the grows, the jobserver, the
+    /// `ready`: the machine read on its class ([`work::Ctx::sample`]), then the ladder, the jobserver, the
     /// weights and the IO steps of that read, and the frame. One read at a time.
     fn ready(&mut self, _b: &saman::Blocking) -> Next {
         if self.running("ready") {
@@ -1277,27 +1286,11 @@ impl<W: Write + 'static> Serve<W> {
         self.ready_due = false;
         let ctx = self.ctx();
         let started = self.started();
-        let near: Vec<(calls::AttemptKey, String, u64, u64)> = self
-            .live
-            .iter()
-            .filter(|(_, l)| {
-                l.meta.started().is_some() && !l.ended() && !self.paused.contains(&l.meta.r.job)
-            })
-            .map(|(k, l)| {
-                let m = &l.meta;
-                (
-                    k.clone(),
-                    m.r.job.clone(),
-                    m.grant.mem_cap_mib,
-                    forseti::ceiling::hard(m.spec.mem_mib.max, None),
-                )
-            })
-            .collect();
         self.call(
             &calls::SAMPLE,
             "ready",
             None,
-            move |b| ctx.sample(b, &started, near),
+            move |b| ctx.sample(b, &started),
             |s, b, done| match done {
                 Ok(sample) => s.readied(b, sample),
                 Err(e) => {
@@ -1361,7 +1354,6 @@ impl<W: Write + 'static> Serve<W> {
             .collect();
         self.ladder(b2, &m, s.pressure);
         let (ours_mib, others_mib) = forseti::ladder::split_load(&m);
-        self.grow(s.candidates, &m.running);
         self.pool_tick(&m, &b);
         self.weigh(&m.running, &s.units);
         self.io_tick(b2, &m, &s.units);
@@ -1606,21 +1598,10 @@ impl<W: Write + 'static> Serve<W> {
             }
             // set from now; a weight that could not be set is tried again at the next `ready`
             self.weights.insert(unit.clone(), w);
-            let platform = self.platform.clone();
-            let u = unit.clone();
-            self.call(
-                &calls::CONTROL,
-                "weight",
-                None,
-                move |b| platform.set_weight(b, &u, w),
-                move |s, _b, done| {
-                    if let Err(e) = done.and_then(|d| d) {
-                        annall::eline!("sleipnir serve: {e}");
-                        s.weights.remove(&unit);
-                    }
-                    Next::Go
-                },
-            );
+            let slice = unit.clone();
+            self.pool_write(pool::Order::JobWeight { slice, cpu: w }, move |s| {
+                s.weights.remove(&unit);
+            });
         }
     }
 
@@ -1682,12 +1663,7 @@ impl<W: Write + 'static> Serve<W> {
             }
             // tried: a platform without weights is said once, not at every `ready`
             self.io_weights.insert(unit.clone(), w);
-            let platform = self.platform.clone();
-            self.control("io-weight", move |b| {
-                if let Err(e) = platform.set_io_weight(b, &unit, w) {
-                    annall::eline!("sleipnir serve: {e}");
-                }
-            });
+            self.pool_write(pool::Order::JobIo { slice: unit, io: w }, |_| {});
         }
         let jobs: Vec<forseti::io::IoJob> = m
             .running
@@ -2415,7 +2391,7 @@ mod caps_tests {
             mem_cap_mib: 256,
             reserve_mib: 128,
         };
-        assert_eq!(job_caps(&grant, "img".into(), pins.clone()).pins, pins);
+        assert_eq!(job_caps(&grant, 256, "img".into(), pins.clone()).pins, pins);
         let start = Frame::Start {
             r: JobRef {
                 job: "a3f".into(),

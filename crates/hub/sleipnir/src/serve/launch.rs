@@ -125,6 +125,7 @@ impl Ctx {
                 })
             })
             .collect();
+        let guard_mib = self.guard_mib(b, meta.grant.mem_cap_mib);
         let prep = Prepared {
             dir,
             meta,
@@ -138,6 +139,7 @@ impl Ctx {
             git_ro,
             jobserver,
             pooled,
+            guard_mib,
             lent,
             slot_held,
         };
@@ -161,6 +163,7 @@ impl Ctx {
                         git_ro: prep.git_ro.clone(),
                         jobserver: prep.jobserver.clone(),
                         pooled: prep.pooled.clone(),
+                        guard_mib: prep.guard_mib,
                     },
                     &argv,
                 )
@@ -194,6 +197,7 @@ impl Ctx {
             parser,
             git_ro,
             jobserver,
+            guard_mib,
             pooled,
             lent,
             slot_held,
@@ -223,6 +227,7 @@ impl Ctx {
                     git_ro,
                     jobserver,
                     pooled,
+                    guard_mib,
                 },
             )
         });

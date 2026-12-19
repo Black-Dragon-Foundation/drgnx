@@ -217,6 +217,7 @@ mod disk_pass;
 mod idle;
 mod net_watch;
 mod offers;
+mod one_writer;
 mod parallel_record;
 mod pool_per_job;
 mod pool_sizing;
@@ -224,6 +225,7 @@ mod psi;
 mod ready;
 mod record;
 mod returned;
+mod trigger;
 mod wire;
 
 /// A link the hub does not read: each write waits until the test lets the link go (drops its end of GATE), and says
@@ -398,7 +400,6 @@ fn the_live_ids_name_the_caches_a_running_attempt_mounts() {
             record: forseti::attempt::Attempt::restored("j", 1, 0, 0, None),
             input_key: String::new(),
             slot: None,
-            pool_base_mib: None,
             no_trace: None,
         };
         let dir = attempts::dir(&d.path().join("root"), "j1", 1);
@@ -454,7 +455,6 @@ fn a_running_probes_reservation_follows_the_peak_its_job_exec_told() {
             record: forseti::attempt::Attempt::restored("j", 1, 0, 0, Some(5)),
             input_key: String::new(),
             slot: None,
-            pool_base_mib: None,
             no_trace: None,
         };
         let dir = attempts::dir(&root, "j1", 1);
@@ -2005,7 +2005,6 @@ fn a_pass_keeps_an_uncollected_job_folder_and_drops_a_collected_one() {
                 record: forseti::attempt::Attempt::restored("j", 1, 0, 0, Some(0)),
                 input_key: String::new(),
                 slot: None,
-                pool_base_mib: None,
                 no_trace: None,
             };
             // the record says whether the hub took the result: closed, or kept for it

@@ -911,3 +911,28 @@ fn a_pressure_event_makes_the_runner_send_a_ready() {
     })
     .unwrap();
 }
+
+/// [D] (allocator design 5.4) The pool's cgroup writes run off the event loop: while a property write is held at the gate,
+/// a `ping` gets its `pong` within 200 ms, and the `hello-ok` was told before the write ended.
+#[test]
+fn pool_writes_run_off_the_event_thread() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, open, said) = gated(b, d.path(), "set-properties");
+        let hub = start(d.path(), fake);
+        hub.hello();
+        heard(b, &said, "set-properties");
+        hub.next(b, "the hello-ok", |f| {
+            matches!(f, Frame::HelloOk { .. }).then_some(())
+        });
+        hub.send(&ping(9));
+        assert!(
+            hub.next_within(b, Duration::from_millis(200), pong(9))
+                .is_some(),
+            "no pong within 200 ms while a property write is held"
+        );
+        drop(open);
+        hub.close(b);
+    })
+    .unwrap();
+}

@@ -44,7 +44,11 @@ tests point it at fixture trees; `Probe::system(name, scheduler, slice_root, fol
   `oom_kill` and `oom_group_kill`, `cpu.stat`'s `usage_usec` and `memory.pressure`. A slice's cgroup is found the way
   systemd nests it: each `-` opens a level, so `drgnx-runner-work-a3f.slice` is
   `drgnx.slice/drgnx-runner.slice/drgnx-runner-work.slice/drgnx-runner-work-a3f.slice` under the user manager.
-- **`psi_trigger(path, "some 150000 1000000")`** arms a kernel PSI trigger; `wait(timeout)` wakes when it fires.
+- **`psi_trigger(b, path, kind, stall_us)`** arms a kernel PSI trigger; `wait(timeout)` wakes when it fires. Its text
+  is `trigger_spec`: `<some|full> <stall_us> 2000000`. The window is always `PSI_WINDOW_US` (2 s): the kernel accepts a
+  trigger from an unprivileged user only when its window is a multiple of 2 s (`psi.rst`). `arm_or_fallback(b, system,
+  fallbacks, kind, stall_us)` arms the system file (`/proc/pressure/memory`); where the kernel refuses it, one trigger
+  on each cgroup file of `fallbacks` in its place (none arms: an empty list). This is the one trigger code of the crate.
 
 ### The runner contract
 
@@ -335,7 +339,11 @@ containers sit beside it in the job slice at 1000.
   slice it ends the whole job, never one process of it, and never a program of the user's.
 - **An OOM takes the whole job.** job-exec watches the job slice's `memory.events`; when `oom_kill` (or
   `oom_group_kill`) grows, it writes the verdict `oom` and then stops the whole job slice, with the job's other
-  containers and itself in it. The timeout does the same with `timeout`. conmon goes with the slice, so podman's
+  containers and itself in it. The verdict follows `memory.events` only (the job slice's and the work slice's, read once
+  at the end): the job's own `oom` grew is `oom`, and its row's peak is the cap live then (`memory.max` read at the end);
+  an `oom_kill` with no `oom` of the job, while the work slice's `oom` grew, is `contention-oom` (a crowd's stop: no
+  censored row, the peak is the need); a SIGKILL with neither is no `oom` (it names its killer), and a `memory.peak`
+  over `memory.max` alone says nothing. The timeout does the same with `timeout`. conmon goes with the slice, so podman's
   `--rm` never runs for those containers: they stay exited, labelled, for the runner's cleanup at the job's end.
 - **Keyed jobs.** Before a keyed job's command starts (and so before its first key), job-exec reads its own service's
   `memory.swap.max`; anything but `0` refuses the job as `infra: setup`, and the command never runs.
@@ -401,36 +409,27 @@ quarter of the shortest limit when that is shorter (the host rows' test settings
   environment; the shared argv passes it into a job's container (`-e DRGNX_JOB_DEADLINE`, value from the podman
   client's environment).
 
-### Live resizing (`linux::resize`)
+### The pool: the one cgroup writer (`serve::pool`)
 
-The moves on a running job that never throttle it (the job scheduler's "grow and shrink while running"):
+A running job's memory cap never moves (the allocator design, 5.4). The cap is a fixed guard, the machine's ceiling less
+`runaway-margin-mib`, and nothing grows, shrinks or lowers it; the page cache that fills a job's cap is the kernel's to
+reclaim, and `memory.low` is set on no slice. What is left of live resizing:
 
-- **Grow.** When the container's `memory.current` passes 85 % of its cap and the machine has room, the cap grows by a
-  quarter (at least 256 MiB), never past the job's own maximum (an automatic job has none: `forseti::ceiling::hard`) and never past the room: the budget now, and, on
-  the machine where the backfill head has its reserved start, what the head still needs then (`Head::of` takes the
-  reservation and `forseti::budget_at` at its start; the grow is taken from that budget). `grow(job, budget, head)`
-  decides; `apply` carries it out.
-- **Through the unit, never behind systemd.** `apply` sets the job's slice and the container's systemd scope
-  (`set-property --runtime … MemoryMax=`) and the container (`podman update --memory M --memory-swap M`, so still no
-  swap), in the order that keeps each at or above the one inside it (`resize::caps`): slice, scope, container for a
-  grow; container, scope, slice for a shrink. The slice has `MemoryMax` at the grant's cap from the launch
-  (`slices::job_props`), so a grow that left it would hold the grown job at its old cap. No cgroup file is written by
-  sleipnir.
-- **A shrink below use is refused.** `shrink(job, to)` refuses a cap under the container's use, and `apply` reads the
-  use again just before a shrink and refuses it then too, never forcing the kernel to reclaim or kill.
+- **One writer.** The cgroup property names (`MemoryMax`, `MemoryHigh`, `MemoryLow`, `CPUWeight`, `IOWeight`, the files
+  `memory.max`, `cgroup.freeze` and the like) are written in `serve/pool.rs` and in no other file of the crate (the
+  source scan in `tests/one_writer.rs` holds that; reads in `linux/probe.rs` are allowed). A change is an `Order`;
+  `Serve::pool_write` sends it to the control class, off the event loop, so a blocked write never stalls the loop
+  (`pool_writes_run_off_the_event_thread`). `slices::ensure_tree` only creates the slices.
+- **The start limits** of a job slice (`pool::job_limits`: `MemoryMax`, `MemoryHigh` off, the weights) are applied by the
+  platform before the job starts, so a job never runs unguarded; the job slice is made with no memory property of its own.
 - **CPU weight.** `weights(running, waiting_p12)`: while P1–P2 jobs wait for CPU, the running P4–P5 job slices get
   `CPUWeight=20`; once they no longer wait, 100 again.
 - **Pause.** At the ladder's pressure level a dedicated machine pauses its lowest-priority long builds (`podman
   pause`, the cgroup freezer) and lets them go on once the pressure is gone; a workstation never pauses.
 
-In `serve`, a grow is judged under the admission lock (`admit::grow`) against the machine as it is, the others'
-reservations counted; once applied, the job's reservation holds what it added, so no scheduler admits into it, and the
-grown grant is written to the attempt's `attempt.json`. A grow that can't be applied leaves the reservation as it was.
 The hub's head reservation reaches the runner it is on as a `head` frame (the head's start and need; `at` 0 once it
 holds there no more; the queue sends it after a tick when it changed, and again after a hello,
-`runners::queue::tests::the_heads_runner_hears_its_reservation`): a grow there also leaves what the machine will have
-at the head's start (`forseti::budget_at`, from the running jobs' expected ends) minus the head's need
-(`admit::HeadHere`, `a_grow_leaves_the_hubs_head_its_room`). CPU weights
+`runners::queue::tests::the_heads_runner_hears_its_reservation`). CPU weights
 follow the offers: a P1–P2 offer refused for CPU since the last `ready` makes the P4–P5 jobs yield at the next one.
 Builds count as long builds for the ladder.
 
@@ -596,9 +595,9 @@ machine }], failing, machine, grant, wall_s, cpu_s, mem_peak_mib, peak_with_cach
 is the job slice's (`cpu.stat`).
 
 **The memory peak (`mem_peak_mib`)** is the job's non-reclaimable memory, one definition on every OS
-(`forseti::HistRow::mem_peak_mib`): never its page cache. On Linux it is `anon + kernel + shmem` of the job slice's
-`memory.stat` (`CgroupStat::used_bytes`; `shmem` is counted although `memory.stat` puts it in `file`, because nothing
-reclaims it without swap), and the most of it that any look at the slice found. The looks are job-exec's own, every
+(`forseti::HistRow::mem_peak_mib`): never its page cache. On Linux it is `anon + shmem + (kernel − slab_reclaimable)` of the job
+slice's `memory.stat` (`CgroupStat::need_bytes`, the job's `need`; `shmem` is counted although `memory.stat` puts it in
+`file`, because nothing reclaims it without swap, and the reclaimable slab is not, because the kernel takes it back), and the most of it that any look at the slice found. The looks are job-exec's own, every
 `TICK` (100 ms) while the command runs, the ones that also watch for an OOM: no timer of its own. cgroup v2 has no file
 for the peak of memory without the cache (`memory.peak` and `memory.current` both count file pages, and a cargo build
 writes GiB of target files), so the peak must come from readings. The biggest per-process peak (`peaks`) is a floor for it,
@@ -851,19 +850,10 @@ graph), then the time one more token saves; every job keeps its first process; t
 are left. A rise writes tokens; a fall reads back only the tokens in the fifo and leaves the rest owed until the jobs
 return them, so no work is killed.
 
-The cap and the tokens use one number. A job's cap is `forseti::alloc::pool_cap` of its tokens, and a rise of the tokens
-that needs a higher cap raises the CAP FIRST (`Serve::pool_raise`, on the admit class: `admit::raise` under the admission
-lock, as a grow), and the tokens follow only when the cap is there, so a burst of processes never passes the cap and a
-job given tokens in the middle of a build is not killed for memory while the machine has room. The cap comes back down
-the other way round: when the sharing gives a job fewer tokens, `serve` takes the free ones back from the fifo (a token
-a running `rustc` holds returns when it ends, and the next sizing counts it), and only when the tokens that EXIST have
-fallen does `Serve::pool_lower` lower the cap to what they need (`resize::shrink` under the admission lock,
-`admit::lower`), never under the job's use and a quarter more, never for less than a step, and never under the cap it was
-admitted with. The job's reservation falls by what it gives back, so that room is the machine's again, and the end of the
-lowering asks a `ready` (an event): a job that waits for a raise gets it from that room, in the order of the sharing. The room for a raise is `forseti::alloc::room_mib` (the budget's free memory plus the job's own held memory):
-the same function the sharing uses, read again under the lock. A raise that cannot happen is a typed refusal
-(`resize::RaiseRefused`: what it needed, what the room had): `serve` says it once for each change and the job's result
-records it (`parallel.raise_refused`). `tests/jobserver_cargo.rs` runs a real build against a pool that grows mid-build.
+The tokens do not move the cap. A job's memory cap is the fixed guard of its start (see "The pool: the one cgroup writer"):
+nothing raises or lowers it, so a burst of processes meets the job's own limit, never a cap that waits for a raise, and a
+fall of the tokens takes the free ones back from the fifo (a token a running `rustc` holds returns when it ends, and the
+next sizing counts it). `tests/jobserver_cargo.rs` runs a real build against a pool that grows mid-build.
 The pool's count lives in the `serve` that owns it; the fifo's content is what is free. There is no count file: the
 kernel drops a fifo's content when no process has it open, so a file could not say which tokens a job holds and which
 are lost. A `serve` started again (`Pool::open(dir)`) drains the fifo and counts none; at its hello, when a running job
@@ -874,8 +864,7 @@ hold tokens, never after they return them. A job that is killed, ends by its tim
 returns its tokens: when a size finds no job that takes part alive (`Pool::set_target_shared`, `jobs_hold` false), the
 count is what the fifo holds (`Pool::recount`) and the size writes the rest, so each kill makes the pool no smaller.
 A job that takes part returns its parallelism in its result, `parallel`: `tokens` (`[seconds, tokens that exist]` at each
-look where they changed, at most 64), `raise_refused` (`[seconds, MiB needed, MiB the room had]` at each change of the
-refusal of a cap raise), `peak_rustc` (the most `rustc` processes its cgroup ran at a look: the
+look where they changed, at most 64), `peak_rustc` (the most `rustc` processes its cgroup ran at a look: the
 `cgroup.procs` of its slice and the cgroups under it, read by `comm`), `samples` (the looks) and `jobs` (the `{jobs}` it was
 sized with). A look is the jobserver's size on a `ready`. With these a proof shows whether cargo followed the pool, or a
 `-j` or a `{jobs}` overrode it. The count is in memory (`serve/parallel.rs`): a `serve` that restarts counts again. The
@@ -1395,6 +1384,8 @@ hub copies its bundle before it sends work. Version 6: `pins` carries `user` (th
 keeps over the owner's quota; a queued job's need is `pinned` only) and the `probe-result`'s facts carry `net`.
 Version 9: the attempts a runner lists in `hello-ok` carry `frozen` (`FrozenInfo`: who paused it or the load numbers of the ladder's
 freeze, and the seconds of the time box left), read from the marks in the attempt's folder.
+Version 10: `hello-ok` carries `ceiling_mib`, the machine's one ceiling for a job (`forseti::ceiling::machine`, computed by
+`serve` from `MemTotal`, the floor, the role and the settings, and kept as it is by the hub).
 
 **The host's network facts** (`proto::net`, `linux::netfacts`; runner networking design §4.3). `probe-result`'s `Facts`
 has `net`: one `NetFact` per interface that is no loopback: its name, kind (`ethernet`, `wireguard`, `tun`, `bridge`,
@@ -1783,11 +1774,11 @@ cgroups and PSI); `DarwinPlatform` is a Mac's ("A Mac runner", above). What a pl
 | probe and contract | `machine`, `limits`, `boot_id`, `contract`, `survives_link`, `job_runner` | `linux::probe`, linger, podman's caps check (`podman` feature), `Probe::devices` (`gpu`: a DRM render node of a real driver, not `vgem`/`vkms`, or NVIDIA's `nvidiactl` with a `nvidiaN`; `kvm`: `/dev/kvm`; each only when this user may open it read-write, by permissions alone: nothing is opened). Jobs don't get these devices yet: no `--device` goes into a job's container |
 | reservations between schedulers | `reservations`, `start_time` | `linux::reserve` (`$XDG_RUNTIME_DIR`, `/proc` start times) |
 | attempts | `launch`, `active`, `kill` | `job.json`, `sleipnir job-exec` in a transient unit; `podman kill` |
-| caps | `current_mib`, `pause`, `unpause`, `grow_candidate`, `resize`, `weight_unit`, `set_weight` | the job slice's cgroup, `linux::resize` |
+| caps | `current_mib`, `pause`, `unpause`, `weight_unit`, `set_properties` | the job slice's cgroup (`set_properties` takes the pool's `Order`s, the one writer), `linux::resize` |
 | cleanup | `cleanup` | containers, units, attempt folders, bundles (`serve::cleanup`) |
 | disk | `df`, `btrfs_unallocated`, `disk_quota_gb` | `statvfs` of the root (with `test-hooks`, the facts file's disk); `/sys/fs/btrfs`; `runner.conf`'s `[disk] quota_gb` |
 
-A platform that has no pause, grow or CPU weights says so (`grow_candidate` and `weight_unit` answer none), and the
+A platform that has no pause or CPU weights says so (`weight_unit` answers none), and the
 loop skips them. The rows in `serve/platform_tests.rs` run the loop on a fake platform: hello and probe answer from
 it, and an attempt goes from offer to `finished` through its `launch`, `active` and `kill`.
 
@@ -1819,7 +1810,7 @@ of the hub's process, and the cross-path test runs one gate job through it and t
 with no unit yet (admitted, not yet started) is `running` while this `serve` holds it: serve's own memory of what it
 admitted is that state's one owner (`attempts::scan_held`), so a second `hello` in the gap between `admit` and `start`
 keeps it alive, and a restarted `serve`, which holds nothing, lists it `lost`. A `ready`
-follows, then one at each admission, refusal for room and job end, and at each memory-pressure event (a PSI trigger, `some 150000 1000000`, on the runner's own cgroup `memory.pressure`; `platform::psi_trigger`). Where the cgroup is not delegated or the platform has none (a Mac for now), one every 2 s while an attempt is started, and one log line says so; an idle runner has no periodic read (the decision of 2026-12-15): the hub gets fresh numbers by events, at the hello, at each admission, at each refusal for room (it carries fresh numbers), at each end and at each pressure event. The beats that remain (a retest, an unanswered attach, the telemetry push, the watchdog's files, the loop with no folder watch) are the DEBT rows of `serve/platform_tests/idle.rs`, each with a `// timer:` reason in `serve/wait.rs`, an owner plan and a test that it still beats. The read: free memory and CPU from `forseti::budget` over the live machine
+follows, then one at each admission, refusal for room and job end, and at each memory-pressure event (a PSI trigger, `some 150000 2000000`, on the runner's own cgroup `memory.pressure`; `probe::arm_or_fallback`). Where the cgroup is not delegated or the platform has none (a Mac for now), one every 2 s while an attempt is started, and one log line says so; an idle runner has no periodic read (the decision of 2026-12-15): the hub gets fresh numbers by events, at the hello, at each admission, at each refusal for room (it carries fresh numbers), at each end and at each pressure event. The beats that remain (a retest, an unanswered attach, the telemetry push, the watchdog's files, the loop with no folder watch) are the DEBT rows of `serve/platform_tests/idle.rs`, each with a `// timer:` reason in `serve/wait.rs`, an owner plan and a test that it still beats. The read: free memory and CPU from `forseti::budget` over the live machine
 (this hub's running attempts counted, the others' through their reservations), PSI, the running attempts, the slots
 present (the folders under `<root>/slots`, sorted: `sync::slot::present`) and the images the attempts this `serve`
 started ran in. The hub counts a start warm where both are there.
@@ -1903,8 +1894,7 @@ attempt (`frozen-for-load`, `jobexec::frozen_for_load`): its time box keeps runn
 frozen, `judge_run` ends it `infra: external-load`, never `timeout` (the mark goes when the job is let go on,
 `Serve::unfreeze_mark`). The runner freezes at once and tells the hub with a `froze` frame (`r`, `available_mib`,
 `floor_mib`, `ours_mib`, `others_mib`, `box_left_s`); it lets the job go only on the hub's `thaw {r}` frame (`Serve::load_frozen`:
-the calm-tick resume skips such a job). The job store decides the thaw (hub.md, "other programs' load"). Each job slice has `MemoryLow` equal to its reservation (`slices::job_props`; the root and work
-slices have `MemoryLow=infinity`, in `ensure_tree`). A fall of `MemAvailable` asks danger only when the memory is short
+the calm-tick resume skips such a job). The job store decides the thaw (hub.md, "other programs' load"). No slice has `MemoryLow` (the kernel reclaims a job's page cache first, and a cap is a fixed guard). A fall of `MemAvailable` asks danger only when the memory is short
 or the system's memory `some` is over its bar. Every `ready` carries `ours_mib`, `others_mib` (`forseti::ladder::split_load`); the hub shows them with the jobs its store holds frozen as `load`
 in `runners/list`, and moves a frozen job
 to another runner that has room when that runner's `ready` arrives (`queue::frozen::move_frozen`, one

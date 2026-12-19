@@ -6,11 +6,11 @@
 use super::{LaunchReq, Platform, Storage};
 use crate::linux::parse::RowVerdict;
 use crate::linux::reserve::Reservations;
-use crate::linux::resize;
 use crate::linux::result::{ResultJson, RowResult};
 use crate::proto::{Facts, Missing};
 use crate::serve::attempts::LOG;
 use crate::serve::cleanup;
+use crate::serve::pool;
 use crate::sync::guard::{Df, GB};
 use forseti::safety::Level;
 use forseti::{Grant, Limits, Profile, Verdict};
@@ -33,11 +33,11 @@ pub struct Calls {
     pub used_mib: Option<u64>,
     /// The processes named `rustc` the fake counts in every job's cgroup.
     pub rustc: u32,
-    /// The jobserver fifo of each job, as the test knows it: a resize reads how many tokens it holds at that moment.
-    pub fifos: std::collections::BTreeMap<String, PathBuf>,
-    /// The resizes asked, in order: the container, the cap it had and the cap it got, MiB, and the tokens that the job's
-    /// fifo held at that moment (none: the test named no fifo for it).
-    pub resizes: Vec<(String, u64, u64, Option<usize>)>,
+    /// The cgroup properties the pool set after a start, in order: the cgroup (`Root`, `Work` or `Named("slice")`) and each
+    /// property with its value.
+    pub props: Vec<(String, Vec<(String, String)>)>,
+    /// The limits each launched job started with, in order: the job and each property with its value.
+    pub start_limits: Vec<(String, Vec<(String, String)>)>,
     /// The jobs the ladder paused and let go on, in order.
     pub paused: Vec<String>,
     /// The jobs the ladder let go on.
@@ -70,6 +70,8 @@ pub struct Calls {
     pub mem_psi: f64,
     /// Whether the fake can arm a memory-pressure trigger for the runner's own cgroup (`ready` then wakes on the event).
     pub psi_trigger: bool,
+    /// The kernel text of each trigger `serve` armed (`some 150000 2000000`).
+    pub armed_specs: Vec<String>,
     /// The filesystems the fake's adapters read, the runner folder's first.
     pub fs: Vec<forseti::disk::FsReading>,
     /// The kind of storage it says it works on.
@@ -349,6 +351,13 @@ impl Platform for Fake {
                 .push((req.meta.r.job.clone(), req.src.to_path_buf()));
             c.envs.push(req.env.clone());
             c.dirs.push(req.dir.to_path_buf());
+            c.start_limits.push((
+                req.meta.r.job.clone(),
+                pool::job_limits(req.guard_mib)
+                    .into_iter()
+                    .map(|(k, v)| (k.to_string(), v))
+                    .collect(),
+            ));
         }
         // what job-exec would leave: its log and its result
         eitri::replace_file(
@@ -423,54 +432,23 @@ impl Platform for Fake {
         saman::lock(&self.calls).unpaused.push(id.to_string());
         Ok(())
     }
-    fn grow_candidate(
-        &self,
-        _b: &saman::Blocking,
-        _id: &str,
-        _cap_mib: u64,
-        _max_mib: u64,
-    ) -> Option<resize::Sized> {
-        None
-    }
-    fn sized(
-        &self,
-        _b: &saman::Blocking,
-        id: &str,
-        cap_mib: u64,
-        max_mib: u64,
-    ) -> Option<resize::Sized> {
-        Some(resize::Sized {
-            job: forseti::JobId(id.to_string()),
-            container: format!("drgnx-run-{id}"),
-            machine: "fake".into(),
-            cap_mib,
-            current_mib: saman::lock(&self.calls).used_mib.unwrap_or(10),
-            max_mib,
-        })
-    }
-    fn resize(&self, _b: &saman::Blocking, r: &resize::Resize) -> villa::Result<()> {
-        let mut calls = saman::lock(&self.calls);
-        // the tokens the job's fifo holds when its cap changes: the order of the cap and the tokens is read from it
-        let held = calls.fifos.get(&r.job.0).and_then(|p| {
-            let fd = rustix::fs::open(
-                p,
-                rustix::fs::OFlags::RDWR | rustix::fs::OFlags::NONBLOCK,
-                rustix::fs::Mode::empty(),
-            )
-            .ok()?;
-            rustix::io::ioctl_fionread(&fd)
-                .ok()
-                .and_then(|n| usize::try_from(n).ok())
-        });
-        calls
-            .resizes
-            .push((r.container.clone(), r.from_mib, r.to_mib, held));
-        Ok(())
-    }
     fn weight_unit(&self, _b: &saman::Blocking, _id: &str) -> Option<String> {
         None
     }
-    fn set_weight(&self, _b: &saman::Blocking, _unit: &str, _w: u32) -> villa::Result<()> {
+    fn set_properties(
+        &self,
+        b: &saman::Blocking,
+        unit: &pool::Unit,
+        props: &[(&'static str, String)],
+    ) -> villa::Result<()> {
+        self.at(b, "set-properties");
+        saman::lock(&self.calls).props.push((
+            format!("{unit:?}"),
+            props
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), v.clone()))
+                .collect(),
+        ));
         Ok(())
     }
     fn hand_key(
@@ -561,10 +539,19 @@ impl Platform for Fake {
     fn pressure_trigger(&self) -> bool {
         saman::lock(&self.calls).psi_trigger
     }
-    fn arm_pressure(&self, _b: &saman::Blocking, wake: Box<dyn Fn() -> bool + Send>) -> bool {
+    fn arm_pressure(
+        &self,
+        _b: &saman::Blocking,
+        kind: crate::linux::probe::Stall,
+        stall_us: u64,
+        wake: Box<dyn Fn() -> bool + Send>,
+    ) -> bool {
         if !saman::lock(&self.calls).psi_trigger {
             return false;
         }
+        saman::lock(&self.calls)
+            .armed_specs
+            .push(crate::linux::probe::trigger_spec(kind, stall_us));
         *saman::lock(&self.pressure_wake) = Some(wake);
         true
     }

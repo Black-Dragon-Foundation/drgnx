@@ -61,10 +61,6 @@ pub struct Meta {
     /// The checkout slot the attempt reads (its id), once it started on one.
     #[serde(default)]
     pub slot: Option<String>,
-    /// The cap a job in the jobserver was admitted with, MiB: the base of its pool's cap (`forseti::alloc::pool_cap`), kept
-    /// beside the cap the raises changed, so a `serve` that starts again knows what the tokens add to it.
-    #[serde(default)]
-    pub pool_base_mib: Option<u64>,
     /// Why the attempt is not recorded (recorded keys): its slot does not hold the tree the hub keyed. Set by the checkout.
     #[serde(default)]
     pub no_trace: Option<forseti::recorded::NoTraceReason>,

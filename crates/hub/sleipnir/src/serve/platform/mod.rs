@@ -8,8 +8,8 @@ use super::Pins;
 use super::attempts::Meta;
 use super::cleanup;
 use crate::linux::reserve::Reservations;
-use crate::linux::resize::{Resize, Sized};
 use crate::proto::{Facts, Missing};
+use crate::serve::pool;
 use forseti::{Limits, MachineState, Profile};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -25,8 +25,6 @@ mod darwin;
 pub mod fake;
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(target_os = "linux")]
-mod psi_trigger;
 
 #[cfg(target_os = "macos")]
 pub use darwin::DarwinPlatform;
@@ -197,6 +195,9 @@ pub struct LaunchReq {
     pub jobserver: Option<PathBuf>,
     /// The folders the output pool lent the attempt (`Lease::path`), by output name: mounted for those outputs.
     pub pooled: Vec<crate::sync::outputs::Pooled>,
+    /// The job's guard, MiB: its slice's `MemoryMax` and the container's memory ([`pool::job_limits`]). The machine's ceiling
+    /// less the runaway margin; a job that needs more meets this limit alone.
+    pub guard_mib: u64,
 }
 
 /// The kind of storage a runner works on.
@@ -276,26 +277,16 @@ pub trait Platform: Send + Sync {
     fn pause(&self, b: &saman::Blocking, id: &str) -> villa::Result<()>;
     /// Lets a paused job ID go on.
     fn unpause(&self, b: &saman::Blocking, id: &str) -> villa::Result<()>;
-    /// Job ID as a grow judges it, when it runs near its cap CAP_MIB (MAX_MIB its most); none: not near, or no grow
-    /// on this platform.
-    fn grow_candidate(
-        &self,
-        b: &saman::Blocking,
-        id: &str,
-        cap_mib: u64,
-        max_mib: u64,
-    ) -> Option<Sized>;
-    /// Job ID as a resize sees it, near its cap or not (a cap raised for the jobserver's tokens, ahead of use), with its
-    /// cap CAP_MIB and its most MAX_MIB; none: no resize on this platform, or the job's container is not there.
-    fn sized(&self, b: &saman::Blocking, id: &str, cap_mib: u64, max_mib: u64) -> Option<Sized>;
-    /// Carries a grow out.
-    fn resize(&self, b: &saman::Blocking, r: &Resize) -> villa::Result<()>;
     /// What job ID's CPU weight is set on; none: no weights on this platform.
     fn weight_unit(&self, b: &saman::Blocking, id: &str) -> Option<String>;
-    /// Sets the CPU weight of UNIT.
-    fn set_weight(&self, b: &saman::Blocking, unit: &str, w: u32) -> villa::Result<()>;
-    /// Sets the IO weight of UNIT (`IOWeight`); a platform with none says so once and does nothing.
-    fn set_io_weight(&self, _b: &saman::Blocking, _unit: &str, _w: u32) -> villa::Result<()> {
+    /// Sets PROPS on UNIT for this boot ([`pool::Order`] is the only caller: the pool writes every cgroup property); a
+    /// platform with no cgroups does nothing.
+    fn set_properties(
+        &self,
+        _b: &saman::Blocking,
+        _unit: &pool::Unit,
+        _props: &[(&'static str, String)],
+    ) -> villa::Result<()> {
         Ok(())
     }
     /// Caps job ID's IO at MBPS MiB/s (`io.max`), or lifts the cap (none).
@@ -327,8 +318,15 @@ pub trait Platform: Send + Sync {
     fn pressure_trigger(&self) -> bool {
         false
     }
-    /// Arms that trigger: WAKE is called at each event (false: the loop is gone, the watcher ends). False: no trigger.
-    fn arm_pressure(&self, _b: &saman::Blocking, _wake: Box<dyn Fn() -> bool + Send>) -> bool {
+    /// Arms that trigger, a stall of STALL_US of KIND in the 2 s window of `probe::PSI_WINDOW_US`: WAKE is called at
+    /// each event (false: the loop is gone, the watcher ends). False: no trigger.
+    fn arm_pressure(
+        &self,
+        _b: &saman::Blocking,
+        _kind: crate::linux::probe::Stall,
+        _stall_us: u64,
+        _wake: Box<dyn Fn() -> bool + Send>,
+    ) -> bool {
         false
     }
     /// Whether ISLAND (`--island`) may be this machine's timing island: whole L3 groups. A platform without a timing

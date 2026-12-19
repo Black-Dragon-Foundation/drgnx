@@ -42,7 +42,7 @@ fn the_peaks_of_an_admitted_job_stay_until_it_ends() {
         );
         s.pool_jobs.insert(
             "j2".into(),
-            super::super::pool::Entry::admitted(vec![4096], 2048, None),
+            super::super::pool::Entry::admitted(vec![4096], None),
         );
         assert!(s.ready(b) == Next::Go);
         assert!(
