@@ -54,6 +54,8 @@ pub enum Change {
     Image(String),
     /// An artifact's content digest, as its commit computed it.
     Digest(String),
+    /// A pool folder's record changes (`forseti::disk::folder::transition`).
+    Folder(forseti::disk::folder::Event),
 }
 
 /// What a read of an item's folder found.
@@ -136,6 +138,10 @@ struct Entry {
     /// The register's number of its last use (a higher number is newer; 0: never, or a file that had none).
     #[serde(default)]
     used_seq: u64,
+    /// A pool folder's record: what it holds and what is being done to it ([`forseti::disk::folder`]). None: not a pool
+    /// folder, or one with no record (it reads as unknown, `Unrecorded`). Only [`Change::Folder`] changes it.
+    #[serde(default)]
+    folder: Option<forseti::disk::folder::Folder>,
 }
 
 fn one_use() -> f64 {
@@ -496,6 +502,24 @@ impl Register {
         self.change(b, |r| r.apply(id, c, now))
     }
 
+    /// The record of pool folder ID: none for an item that is no pool folder or that has no record yet.
+    pub fn folder(&self, _id: &str) -> Option<forseti::disk::folder::Folder> {
+        None
+    }
+
+    /// EVENT to the record of pool folder ID, under the register's lock. SOURCE (the record of the tree a job built from)
+    /// is written whole and atomically before the transition that names it, in the same lock hold, and MAKE builds the
+    /// event from its digest (none when there is no source).
+    pub fn folder_event(
+        &mut self,
+        _b: &saman::Blocking,
+        _id: &str,
+        _source: Option<&super::sources::Source>,
+        _make: impl FnOnce(Option<String>) -> forseti::disk::folder::Event,
+    ) -> villa::Result<()> {
+        Err(villa::Error::refused("a folder record is not kept yet"))
+    }
+
     /// The register's one writer of an entry: C to item ID at NOW, on the register as read under its lock.
     fn apply(&mut self, id: &str, c: Change, now: u64) -> villa::Result<Option<ItemState>> {
         if let Change::Add { item, rel, making } = c {
@@ -531,6 +555,7 @@ impl Register {
                     image: None,
                     digest: None,
                     used_seq: 0,
+                    folder: None,
                     state: if making {
                         ItemState::Making
                     } else {
@@ -614,6 +639,10 @@ impl Register {
                     return Ok(None);
                 }
                 e.state = next;
+            }
+            // red stub: the folder record is not kept yet
+            Change::Folder(_) => {
+                return Err(villa::Error::refused("a folder record is not kept yet"));
             }
             Change::Add { .. } | Change::Forget => {}
         }

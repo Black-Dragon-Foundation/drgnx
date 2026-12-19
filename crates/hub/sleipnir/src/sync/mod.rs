@@ -37,6 +37,9 @@ pub mod register;
 pub mod returned;
 pub mod share;
 pub mod slot;
+pub mod sources;
+#[cfg(test)]
+mod sources_tests;
 
 #[cfg(test)]
 mod testutil;

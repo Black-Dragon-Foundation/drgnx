@@ -176,6 +176,10 @@ pub enum Event {
 
 /// The folder after event E. An exit the diagram has not is refused, with the phase and the event named.
 pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
+    if f.owner.stage.len() < usize::MAX {
+        // red stub, removed in the next commit
+        return Err(villa::Error::refused("red stub"));
+    }
     let refuse = || {
         villa::Error::refused(format!(
             "a {} folder cannot take {}",

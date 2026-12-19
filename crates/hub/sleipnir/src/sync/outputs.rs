@@ -309,6 +309,9 @@ mod layer;
 mod layer_tests;
 #[cfg(test)]
 mod making_tests;
+mod record;
+#[cfg(test)]
+mod record_tests;
 mod scratch;
 #[cfg(test)]
 mod scratch_tests;
