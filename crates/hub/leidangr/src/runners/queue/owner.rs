@@ -243,19 +243,37 @@ fn batches(
 pub const STORE_TOO_SLOW: &str =
     "the job store is too slow: the answer waits for its write to jobs.db";
 
-/// ASK's answer, or a `timeout` error with [`STORE_TOO_SLOW`] once [`jb::ASK_ACK_BOUND`] has passed on the clock `stund`
-/// has installed (the hub's, virtual in its tests; a unit test's `stund::Manual`), else the system's. The ask's transition
-/// stays in its batch: the same request asked again finds its first outcome.
+/// ASK's answer, or a `timeout` error once the owner made NO PROGRESS for [`jb::ASK_ACK_BOUND`] on the clock `stund` has
+/// installed (the hub's, virtual in its tests; a unit test's `stund::Manual`), else the system's. Progress is a message
+/// that the owner ended ([`kinds::Kinds::ended`]): an owner that works through its messages keeps the ask waiting, as the
+/// bound is on silence, not on the whole time. The error names what the owner is busy with ([`owner_busy`]), or is
+/// [`STORE_TOO_SLOW`] when the owner is idle and the answer waits for the writer's ack. The ask's transition stays in its
+/// batch: the same request asked again finds its first outcome.
 /// The wait is on the heap: every method of the hub awaits an ask, and a timer beside each would grow their futures past
 /// a small stack.
 fn acked_within<'a, R: 'a>(
+    kinds: &'a kinds::Kinds,
     ask: impl std::future::Future<Output = villa::Result<R>> + Send + 'a,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = villa::Result<R>> + Send + 'a>> {
     Box::pin(async move {
+        let _progress = kinds.ended();
         stund::timeout(jb::ASK_ACK_BOUND, ask)
             .await
             .map_err(|_| store_too_slow())?
     })
+}
+
+/// What an ask that the owner did not answer in its bound says: a `timeout` error that names the message the owner is in,
+/// and for how long, or [`STORE_TOO_SLOW`] when the owner waits for a message (the answer waits for the writer).
+fn owner_busy(kinds: &kinds::Kinds) -> villa::Error {
+    match kinds.in_hand() {
+        Some((kind, took)) => villa::Error::timeout(format!(
+            "the queue's owner made no progress for {} s: it is busy with a `{kind}` message for {} s",
+            jb::ASK_ACK_BOUND.as_secs(),
+            took.as_secs()
+        )),
+        None => store_too_slow(),
+    }
 }
 
 /// `StoreTooSlow`: a `timeout` error with [`STORE_TOO_SLOW`], whichever wait reached the bound.
@@ -675,10 +693,13 @@ impl Queue {
         self: &Arc<Self>,
         s: Submit,
     ) -> villa::Result<Result<Option<Slot>, String>> {
-        acked_within(self.mail.ask(|reply| Msg::Submit {
-            s: Box::new(s),
-            reply,
-        }))
+        acked_within(
+            &self.kinds,
+            self.mail.ask(|reply| Msg::Submit {
+                s: Box::new(s),
+                reply,
+            }),
+        )
         .await
     }
 
@@ -700,15 +721,18 @@ impl Queue {
         &self,
         f: impl FnOnce(&saman::Blocking, &Queue, &mut Core) -> R + Send + 'static,
     ) -> villa::Result<R> {
-        acked_within(self.mail.ask(|reply| {
-            Msg::Ask(Box::new(
-                move |b: &saman::Blocking, q: &Queue, st: &mut Core| {
-                    let touched = st.store.touched();
-                    let answer = f(b, q, st);
-                    st.answer(reply, answer, touched, "owner ask reply");
-                },
-            ))
-        }))
+        acked_within(
+            &self.kinds,
+            self.mail.ask(|reply| {
+                Msg::Ask(Box::new(
+                    move |b: &saman::Blocking, q: &Queue, st: &mut Core| {
+                        let touched = st.store.touched();
+                        let answer = f(b, q, st);
+                        st.answer(reply, answer, touched, "owner ask reply");
+                    },
+                ))
+            }),
+        )
         .await
     }
 
@@ -727,7 +751,11 @@ impl Queue {
         &self,
         f: impl FnOnce(&saman::Blocking, &Queue, &mut Core) -> R + Send + 'static,
     ) -> villa::Result<R> {
-        acked_within(self.mail.ask(|reply| Self::setup_msg(f, reply))).await
+        acked_within(
+            &self.kinds,
+            self.mail.ask(|reply| Self::setup_msg(f, reply)),
+        )
+        .await
     }
 
     /// [`Queue::setup_ask`] from a thread with no runtime, which blocks: the answer, or `StoreTooSlow` once

@@ -52,6 +52,19 @@ impl Kinds {
         e.longest = e.longest.max(took);
     }
 
+    /// How many messages the owner has ended since it began: it grows when the owner makes progress.
+    pub fn ended(&self) -> u64 {
+        saman::lock(&self.state).by.values().map(|e| e.count).sum()
+    }
+
+    /// The kind the owner has in hand now and for how long, none when it waits for a message.
+    pub fn in_hand(&self) -> Option<(String, Duration)> {
+        let s = saman::lock(&self.state);
+        s.now
+            .as_ref()
+            .map(|(k, since)| (k.clone(), since.elapsed()))
+    }
+
     /// The kind in hand now and for how long, and the TOP kinds by total time: the lines of the stall dump.
     pub fn text(&self, top: usize) -> String {
         let s = saman::lock(&self.state);
