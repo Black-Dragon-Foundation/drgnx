@@ -762,7 +762,7 @@ must stay within 103 bytes.
 
 ```
 domr --hub-bin PATH --scenarios DIR
-     [--only GLOB] [--only-tag TAG] [--require-all] [--perf OUT.json] [--shard K/N]
+     [--only GLOB] [--only-tag TAG] [--require-all] [--perf OUT.json] [--shard K/N] [--timings FILE.json]
 domr connect-as --socket PATH
 ```
 
@@ -773,6 +773,18 @@ domr connect-as --socket PATH
   not read such a run as a pass (a wrong group name in `conformance=GROUP/*`).
 - `--shard K/N` (1 <= K <= N): of the rows the other filters select, in path order, the Kth of every N, so N runs
   (macOS CI's conformance jobs) split the suite evenly and together run every row once.
+- `--timings FILE.json` (with `--shard`): the shards are balanced by the time of each row in FILE, a `--perf` file of an
+  earlier run (`cases`, one `name` and `ms` each): the rows go, the longest first, each to the shard with the least
+  time so far, and a row with no time weighs the median of the known ones. It is a balance hint and nothing else: a
+  missing, unreadable or stale file only changes which shard runs a row, and every row is in exactly one shard for any
+  file (no file, or no time for any selected row: the Kth of every N, as before). `test/conformance/timings.json` is
+  the repository's hint, and `tooling/drgnx-check.sh` gives it to every shard. Write it again with `domr --perf OUT.json`
+  over the whole suite (one file for each shard, or one run with no `--shard`): the `cases` of the files joined are the
+  file (`jq -s '{cases: ([.[].cases[]] | sort_by(.name) | map({name, ms: (.ms | round)}))}' domr-perf-*.json > test/conformance/timings.json`); `DOMR_PERF=1` makes the
+  script's shards write theirs into the evidence folder that comes back with the logs. The pack's three group shards
+  (`conformance-1` to `-3`) are by group name and do not read it.
+- After the summary line a run prints `domr: shard K/N: R rows, T s` and the 20 slowest rows it ran (`domr: slowest I:
+  S s name`), so a shard that is too long names its rows.
 - Output: one `PASS name`, `SKIP name (reason)` or `FAIL name: step N (VERB): what` line per scenario, then
   `N passed, N skipped, N failed`. A FAIL of a row that is not `pending` goes on with when each step ran and how long
   it took, and the last 60 lines of each hub's stderr and of its own log, kept before the root is removed: a red that
@@ -971,7 +983,9 @@ $BACKEND_SOCKET $CAP $LOCK`) exist once a `root` or `start` step made the root: 
 `$SOCKET_DIR/s/SID/hub.sock` (`paths::session_dir`).
 
 **Patterns** are JSON. An object matches when it has every key of the pattern (extra keys are fine). Arrays match element
-by element and in length, unless the pattern is `{"$contains": [...]}` (every listed pattern matches some element).
+by element and in length, unless the pattern is `{"$contains": [...]}` (every listed pattern matches some element) or `{"$each": PATTERN}` (every
+element matches PATTERN; an empty array does: `runners/disk-user-only` says every machine is the hub's own, whose row
+comes when its disk pass finds an item).
 Special strings: `"$any"`, `"$string"`, `"$number"`, `"$hex64"`, `"$absent"` (the key must be missing), `"$capture:NAME"`
 (matches anything, remembers it) and `"$NAME"` (equal to the value captured earlier); `"$NAME#1"` (a captured string
 followed by more text, such as a task id `JOB#1`) is the capture with that text appended. `{"$text": "needle"}` matches any value with a string inside it, at any depth, that holds the needle: a `view-patch`'s rows by what they say, whatever the ops around them. Numbers match by value, however they are spelled (`0` and `0.0`).
