@@ -860,7 +860,8 @@ impl Registry {
                     )
                 } else {
                     format!(
-                        "no runner bundle for {arch}: build it with `bash xtask/runner-bundle.sh --arch {arch}`, then `ratatoskr update`"
+                        "no runner bundle for {arch}: {}",
+                        bundle::build_hint(Some(arch))
                     )
                 })
             })

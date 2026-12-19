@@ -381,21 +381,10 @@ mod tests {
     }
 
     #[test]
-    fn domr_rows() {
-        let log = "PASS a/b\nFAIL launch/x: expected y within 50 ms\nSKIP c/d (no bwrap)\nFAIL k/z: bad\nPASS nothing\n";
-        let rows = parse(log);
-        assert_eq!(
-            rows.iter()
-                .map(|r| (r.name.as_str(), r.verdict))
-                .collect::<Vec<_>>(),
-            vec![
-                ("a/b", Verdict::Pass),
-                ("launch/x", Verdict::Fail),
-                ("c/d", Verdict::Skip),
-                ("k/z", Verdict::Fail)
-            ]
-        );
-        assert_eq!(failing(&rows).collect::<Vec<_>>(), vec!["launch/x", "k/z"]);
+    fn a_project_runners_row_lines_are_no_rows_here() {
+        // a project's own runner is read by a pack's `regex:` parser, never by a reader of this layer
+        let log = "PASS a/b\nFAIL launch/x: expected y within 50 ms\nSKIP c/d (no bwrap)\n";
+        assert!(parse(log).is_empty());
     }
 
     #[test]

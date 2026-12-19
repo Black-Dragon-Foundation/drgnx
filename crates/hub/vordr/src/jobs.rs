@@ -2263,6 +2263,18 @@ max-age = { everything = "24h" }
         );
     }
 
+    /// [D] pure: a project's own runner is no built-in parser; its old name is refused with the generic replacement
+    #[test]
+    fn the_removed_project_runner_parser_is_refused_naming_regex() {
+        let e = refused(&hello_c().replace("parser = \"tap\"", "parser = \"domr\""));
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(
+            e[0].msg.contains("`domr` is gone") && e[0].msg.contains("regex:PATTERN"),
+            "{e:?}"
+        );
+        assert!(!PARSERS.contains(&"domr"));
+    }
+
     /// [D] pure (D4): a stage's `progress` names one of the test-output readers; another name is refused by name, at the
     /// stage's line, and a known one is kept on the stage
     #[test]
