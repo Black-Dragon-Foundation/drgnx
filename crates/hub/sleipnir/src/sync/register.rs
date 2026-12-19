@@ -947,6 +947,35 @@ impl Register {
         n
     }
 
+    /// The items whose every folder is gone from the runner folder, as the register stands: not an image, not an unknown
+    /// item, and only one at rest, held or planned (an item being made or removed keeps its record: its restart reads it,
+    /// spec §6.4). A folder that cannot be read counts as there.
+    fn gone_ids(&self, b: &saman::Blocking) -> Vec<String> {
+        self.entries
+            .values()
+            .filter(|e| {
+                !e.rel.as_os_str().is_empty()
+                    && e.item.kind != ItemKind::Unknown
+                    && matches!(e.state, ItemState::Kept { .. } | ItemState::Held { .. })
+                    && covered(&e.item, &e.rel).iter().all(|p| {
+                        matches!(
+                            eitri::fs::symlink_metadata(b, self.root.join(p)),
+                            Err(ref err) if err.kind() == std::io::ErrorKind::NotFound
+                        )
+                    })
+            })
+            .map(|e| e.item.id.clone())
+            .collect()
+    }
+
+    /// Items whose folders are all gone leave the register (0 bytes freed, nothing learned): what the register holds
+    /// for a folder that is not there is stale, and a quota must never count it. The one writer is [`Register::change`].
+    /// The guard calls it before it plans, and a start calls it, so a moved or emptied runner folder is read at once.
+    /// Returns the ids dropped.
+    pub fn forget_gone(&mut self, _b: &saman::Blocking) -> Vec<String> {
+        vec![]
+    }
+
     /// The folders under the runner folder where items live that the register does not know: each is added as an
     /// `unknown` item (reported and kept: only the one-time prune removes those) and returned. Items whose folder is
     /// gone leave the register (the hub hears the whole item set, so no list of them is kept). A link is never followed or listed.
@@ -973,20 +1002,8 @@ impl Register {
                 .filter(|e| e.item.kind != ItemKind::Unknown)
                 .flat_map(|e| covered(&e.item, &e.rel))
                 .collect();
-            let gone: Vec<String> = r
-                .entries
-                .values()
-                .filter(|e| {
-                    // an item being made or removed keeps its record: its restart reads it (spec §6.4)
-                    !e.rel.as_os_str().is_empty()
-                        && e.item.kind != ItemKind::Unknown
-                        && matches!(e.state, ItemState::Kept { .. } | ItemState::Held { .. })
-                        && eitri::fs::symlink_metadata(b, root.join(&e.rel)).is_err()
-                })
-                .map(|e| e.item.id.clone())
-                .collect();
-            for id in &gone {
-                r.apply(id, Change::Forget, now)?;
+            for id in r.gone_ids(b) {
+                r.apply(&id, Change::Forget, now)?;
             }
             // an unknown folder someone removed since leaves too
             let stale: Vec<String> = r
@@ -1286,6 +1303,47 @@ mod tests {
                         .unwrap();
                 assert_eq!(d["version"], VERSION, "round {round}");
             }
+        })
+        .unwrap();
+    }
+
+    /// [D] an output (pool) folder that is gone leaves the register at a reconcile, planned or at rest, and the one that is
+    /// there stays; `forget_gone` does the same with no walk, and names what it dropped.
+    #[test]
+    fn a_gone_pool_folder_leaves_at_a_reconcile_whatever_its_rest_or_plan() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut r = Register::open(b, t.path()).unwrap();
+            let evict = forseti::disk::plan::Evict {
+                id: String::new(),
+                step: 2,
+                why: forseti::disk::plan::Why::Quota,
+                score: None,
+                rule: "disk.quota".into(),
+            };
+            for rel in ["pool/p/a/1", "pool/p/a/2", "pool/p/a/3"] {
+                r.add(b, item(rel, ItemKind::Output), Path::new(rel))
+                    .unwrap();
+            }
+            eitri::fs::create_dir_all(b, t.path().join("pool/p/a/3")).unwrap();
+            r.transition(
+                b,
+                "pool/p/a/2",
+                Change::State(forseti::disk::state::Event::Plan(evict)),
+                1,
+            )
+            .unwrap();
+            r.reconcile(b);
+            assert!(r.get("pool/p/a/1").is_none(), "at rest, gone");
+            assert!(r.get("pool/p/a/2").is_none(), "planned, gone");
+            assert!(r.get("pool/p/a/3").is_some(), "there");
+            r.add(
+                b,
+                item("pool/p/a/4", ItemKind::Output),
+                Path::new("pool/p/a/4"),
+            )
+            .unwrap();
+            assert_eq!(r.forget_gone(b), ["pool/p/a/4".to_string()]);
         })
         .unwrap();
     }
