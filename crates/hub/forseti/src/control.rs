@@ -6,12 +6,13 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ceiling::{Mode, Role};
+use crate::ceiling::{self, Mode, Role};
 use crate::model::{JobId, Priority};
 use crate::sizing::SizingSettings;
 
 mod freeze;
 mod rank;
+mod step;
 mod targets;
 mod tokens;
 
@@ -273,49 +274,105 @@ impl Knobs {
 }
 
 /// The room a cache needs on top of a job's estimate: `max(1024, ceil(mem_p95 / 10))`.
-pub fn cache_margin(_mem_p95_mib: u64) -> u64 {
-    0
+pub fn cache_margin(mem_p95_mib: u64) -> u64 {
+    mem_p95_mib.div_ceil(10).max(1024)
+}
+
+/// The mode the controller works in: a dedicated machine is always away.
+pub(crate) fn mode_of(f: &Facts) -> Mode {
+    if f.role == Role::Dedicated {
+        Mode::Away
+    } else {
+        f.mode
+    }
 }
 
 /// What a job with estimate EST takes on this machine: its `mem_p95`; with no rows, `cache_margin(0)` away and on a
 /// dedicated machine, `ceiling / 2` present.
-pub fn est_mib(_est: &KeyEstimate, _f: &Facts) -> u64 {
-    0
+pub fn est_mib(est: &KeyEstimate, f: &Facts) -> u64 {
+    match est.mem_p95_mib {
+        Some(m) => m,
+        None if mode_of(f) == Mode::Present => f.ceiling_mib / 2,
+        None => cache_margin(0),
+    }
 }
 
 /// The growth that young jobs still have: `owed-share × Σ (est − need)⁺` over running jobs younger than their `wall_p95`.
-pub fn owed(_f: &Facts, _s: &SizingSettings) -> u64 {
-    0
+pub fn owed(f: &Facts, s: &SizingSettings) -> u64 {
+    let k = Knobs::of(s);
+    let sum: u64 = f
+        .running
+        .iter()
+        .filter(|r| r.est.wall_p95_s.is_none_or(|w| r.elapsed_s < w))
+        .map(|r| est_mib(&r.est, f).saturating_sub(r.need_mib))
+        .sum();
+    (sum as f64 * k.owed_share) as u64
 }
 
 /// `avail − floor − reserve(role, mode) − owed`, with its terms.
-pub fn free_for_jobs(_f: &Facts, _s: &SizingSettings) -> (i64, FreeTerms) {
-    (0, FreeTerms::default())
+pub fn free_for_jobs(f: &Facts, s: &SizingSettings) -> (i64, FreeTerms) {
+    let reserve = ceiling::reserve(f.role, mode_of(f), f.user_need_mib, s).mib;
+    let terms = FreeTerms {
+        avail_mib: f.avail_mib,
+        floor_mib: f.floor_mib,
+        reserve_mib: reserve,
+        owed_mib: owed(f, s),
+    };
+    let free =
+        f.avail_mib as i64 - f.floor_mib as i64 - terms.reserve_mib as i64 - terms.owed_mib as i64;
+    (free, terms)
 }
 
 impl Ctl {
     /// The controller after a start of `serve`: it holds one window, and takes the slowed and frozen jobs from F.
     pub fn start(f: &Facts) -> Ctl {
+        let slowed: Vec<JobId> = f
+            .running
+            .iter()
+            .filter(|r| r.slowed)
+            .map(|r| r.job.clone())
+            .collect();
+        let frozen: Vec<&Running> = f
+            .running
+            .iter()
+            .filter(|r| r.frozen_since_ms.is_some())
+            .collect();
+        let reason = Reason::ModeChange;
+        let state = if let Some(j) = frozen.first() {
+            State::Freeze {
+                reason,
+                job: j.job.clone(),
+                windows: 0,
+            }
+        } else if !slowed.is_empty() {
+            State::Slow { reason, windows: 0 }
+        } else {
+            State::Hold(reason)
+        };
+        // a frozen job was frozen at least once; the cgroup does not keep the count, the job's `acted` does
+        let cooldown = frozen
+            .iter()
+            .map(|j| {
+                (
+                    j.job.clone(),
+                    Cooldown {
+                        freezes: j.acted.max(1),
+                        until_ms: 0,
+                    },
+                )
+            })
+            .collect();
         Ctl {
-            state: State::Fill,
+            state,
             settle_until_ms: None,
             under_windows: 0,
             reread_at_ms: None,
-            slowed: vec![],
-            cooldown: BTreeMap::new(),
+            slowed,
+            cooldown,
             tokens: f.cores,
             sent: None,
         }
     }
 }
 
-/// One step: the new state and what to do.
-pub fn step(
-    c: &Ctl,
-    _f: &Facts,
-    _e: &Event,
-    _t: &Targets,
-    _s: &SizingSettings,
-) -> (Ctl, Vec<Action>) {
-    (c.clone(), vec![])
-}
+pub use step::step;

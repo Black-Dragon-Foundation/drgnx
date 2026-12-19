@@ -7,8 +7,10 @@
 //! machine has the cores and the memory its expected figures say, still first come first served, so a job never starts
 //! before one that arrived earlier). Neither models eviction, drains or the memory ladder.
 
-use crate::ceiling::{Mode, Role};
-use crate::control::KeyEstimate;
+use crate::ceiling::{self, Mode, Role};
+use crate::control::{
+    Action, Ctl, Event, Facts, KeyEstimate, Next, Pressure, Running, Targets, WINDOW_MS, step,
+};
 use crate::history::history_key;
 use crate::model::{Expected, JobId, JobSpec, Lane, Priority};
 use crate::sizing::SizingSettings;
@@ -207,8 +209,90 @@ pub struct ControlRun {
 
 /// JOBS, in the order the hub would give them, run through the controller on MACHINE for HORIZON_S seconds: a pressure
 /// window every 2 s, and an event at each job end. No pressure: the run shows the start rule alone.
-pub fn control_run(_m: &ControlMachine, _jobs: &[ControlJob], _horizon_s: u64) -> ControlRun {
-    ControlRun::default()
+pub fn control_run(m: &ControlMachine, jobs: &[ControlJob], horizon_s: u64) -> ControlRun {
+    let targets = Targets::default();
+    let mut run = ControlRun::default();
+    // each running job: its index in JOBS and its start, ms
+    let mut live: Vec<(usize, u64)> = Vec::new();
+    let mut next = 0;
+    let facts = |now_ms: u64, live: &[(usize, u64)], next: usize| {
+        let running: Vec<Running> = live
+            .iter()
+            .map(|(i, start)| {
+                let j = &jobs[*i];
+                let elapsed_ms = now_ms - start;
+                let need = j.peak_mib * elapsed_ms.min(j.wall_s * 1000) / (j.wall_s * 1000);
+                Running {
+                    job: j.job.clone(),
+                    priority: j.priority,
+                    need_mib: need,
+                    current_mib: need,
+                    est: j.est.clone(),
+                    elapsed_s: elapsed_ms as f64 / 1000.0,
+                    acted: 0,
+                    slowed: false,
+                    frozen_since_ms: None,
+                    tokens: 1,
+                }
+            })
+            .collect();
+        let used: u64 = running.iter().map(|r| r.need_mib).sum();
+        Facts {
+            now_ms,
+            role: m.role,
+            mode: m.mode,
+            avail_mib: m.avail_mib.saturating_sub(used),
+            floor_mib: m.floor_mib,
+            ceiling_mib: ceiling::machine(m.mem_total_mib, m.floor_mib, m.role, &m.settings),
+            user_need_mib: m.user_need_mib,
+            swap: false,
+            cores: m.cores,
+            pressure: Pressure::default(),
+            running,
+            next: jobs.get(next).map(|j| Next {
+                job: j.job.clone(),
+                est: j.est.clone(),
+            }),
+            head: None,
+            waiting: next < jobs.len(),
+            psi: true,
+        }
+    };
+    let mut ctl = Ctl::start(&facts(0, &live, next));
+    let mut now_ms = 0;
+    while now_ms < horizon_s * 1000 {
+        now_ms += WINDOW_MS;
+        let mut events: Vec<Event> = Vec::new();
+        let ended: Vec<(usize, u64)> = live
+            .iter()
+            .copied()
+            .filter(|(i, start)| now_ms - start >= jobs[*i].wall_s * 1000)
+            .collect();
+        live.retain(|l| !ended.contains(l));
+        for (i, _) in &ended {
+            run.ends.push((jobs[*i].job.clone(), now_ms));
+            events.push(Event::JobEnded(jobs[*i].job.clone()));
+        }
+        events.push(Event::Window);
+        // each start puts its estimate into `owed` at once, so the next step of the same window sees it
+        for mut e in events {
+            for _ in 0..jobs.len() + 1 {
+                let f = facts(now_ms, &live, next);
+                let (c, acts) = step(&ctl, &f, &e, &targets, &m.settings);
+                ctl = c;
+                let pulled = acts.iter().any(|a| matches!(a, Action::Pull { .. }));
+                if pulled && next < jobs.len() {
+                    run.starts.push((jobs[next].job.clone(), now_ms));
+                    live.push((next, now_ms));
+                    next += 1;
+                    e = Event::JobWaiting;
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    run
 }
 
 #[cfg(test)]

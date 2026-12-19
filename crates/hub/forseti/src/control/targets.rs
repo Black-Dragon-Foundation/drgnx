@@ -67,8 +67,10 @@ pub struct StageTargets {
     pub runner_weight: u32,
 }
 
-/// The targets of the three stage sets of a machine (`[jobs.sizing.machine.NAME.control]`).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// The targets of the three stage sets of a machine (`[jobs.sizing.machine.NAME.control]`). The default is the table of
+/// the design, 5.3.2. The table has no target for [`Signal::MemSomeOtherJobs`]: the controller compares it with the
+/// slow target of memory some of the system.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Targets {
     pub dedicated: StageTargets,
@@ -76,9 +78,58 @@ pub struct Targets {
     pub present: StageTargets,
 }
 
+fn table(v: &[(Signal, f64)]) -> BTreeMap<Signal, f64> {
+    v.iter().copied().collect()
+}
+
+impl Default for Targets {
+    fn default() -> Targets {
+        Targets {
+            dedicated: StageTargets {
+                hold: table(&[
+                    (Signal::MemSomeSystem, 2.0),
+                    (Signal::CpuSomeWork, 60.0),
+                    (Signal::IoFullSystem, 10.0),
+                ]),
+                slow: table(&[(Signal::MemSomeSystem, 10.0)]),
+                shed: table(&[(Signal::MemFullWork, 20.0)]),
+                freeze: BTreeMap::new(),
+                runner_weight: 100,
+            },
+            away: StageTargets {
+                hold: table(&[
+                    (Signal::MemSomeSystem, 1.0),
+                    (Signal::CpuSomeWork, 50.0),
+                    (Signal::IoFullSystem, 10.0),
+                ]),
+                slow: table(&[(Signal::MemSomeSystem, 5.0)]),
+                shed: table(&[(Signal::MemFullWork, 10.0)]),
+                freeze: BTreeMap::new(),
+                runner_weight: 100,
+            },
+            present: StageTargets {
+                hold: table(&[
+                    (Signal::MemSomeUser, 0.1),
+                    (Signal::CpuSomeUser, 2.0),
+                    (Signal::CpuSomeWork, 30.0),
+                    (Signal::IoFullSystem, 2.0),
+                ]),
+                slow: table(&[(Signal::MemSomeUser, 0.5), (Signal::CpuSomeUser, 5.0)]),
+                shed: BTreeMap::new(),
+                freeze: table(&[(Signal::MemSomeUser, 2.0)]),
+                runner_weight: 1,
+            },
+        }
+    }
+}
+
 impl Targets {
     /// The targets for ROLE in MODE: a dedicated machine is always away and has its own set.
-    pub fn of(&self, _role: Role, _mode: Mode) -> &StageTargets {
-        &self.away
+    pub fn of(&self, role: Role, mode: Mode) -> &StageTargets {
+        match (role, mode) {
+            (Role::Dedicated, _) => &self.dedicated,
+            (Role::Shared, Mode::Away) => &self.away,
+            (Role::Shared, Mode::Present) => &self.present,
+        }
     }
 }

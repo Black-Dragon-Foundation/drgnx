@@ -241,14 +241,6 @@ impl World {
         }
     }
 
-    fn eff_mode(&self) -> Mode {
-        if self.role == Role::Dedicated {
-            Mode::Away
-        } else {
-            self.mode
-        }
-    }
-
     /// One step with its checks, then the actions applied to the model; returns the actions.
     fn feed(&mut self, e: &Event) -> Result<Vec<Action>, TestCaseError> {
         let f = self.facts();

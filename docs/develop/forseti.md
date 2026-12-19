@@ -447,6 +447,45 @@ each runner's room taken by the jobs sent to it. `thaw_due(since, now, settle_s,
 for letting a frozen job go on: the settle has passed and the memory available is at least the floor plus
 `TIGHT_HEADROOM_MIB`. `grant::size_for` makes the attempt after `evict-max` evictions a probe.
 
+## The controller (`control`)
+
+`control::step(ctl, facts, event, targets, settings) -> (ctl, actions)` is the machine controller of the allocator
+design (5.3): one pure function, no clock, no file, no cgroup. `sleipnir serve` builds the `Facts` from one look
+(memory, the pressure shares of the last 2 s window, the running jobs with their estimates, the next job and the
+head), calls `step` on each event and does the `Action`s through the pool. Times are `u64` ms from the caller.
+- **States** (`State`, each but `Fill` carries a `Reason`): `Fill` pulls; `Hold` starts nothing; `Slow` slows jobs;
+  `Shed` is the window after a kill; `Freeze` holds a frozen job. A restart builds the state with `Ctl::start(facts)`
+  (one window of `Hold(ModeChange)`, or `Slow` or `Freeze` for the jobs the cgroups show as slowed or frozen).
+- **Targets** (`Targets`, `Default` = the table of 5.3.2) are the only store of pressure limits: per stage set
+  (`dedicated`, `away`, `present`) a share in percent per signal for hold, slow, shed and freeze, and the weight of
+  `drgnx-runner.slice`. The table has no target for the memory some of the other jobs: the controller compares it
+  with the slow target of memory some of the system.
+- **The start rule** (`Fill` and an open `Hold`): `Pull` when every hold target is under, `free for jobs >
+  est_mib + cache_margin` and `Σ need + owed + est_mib <= ceiling`. `free_for_jobs = avail − floor − reserve − owed`;
+  `owed` is `owed-share × Σ (est − need)⁺` of the jobs younger than their `wall_p95`, in every mode. Each pulled job
+  counts its whole estimate in `owed` at once, so several starts in one window settle by effect. A job with no rows is
+  estimated at `cache_margin(0)` (away, dedicated) or `ceiling / 2` (present), starts alone and arms a one-shot 2 s
+  settle deadline (`SettleDone`). The head of the hub's queue that this runner drains blocks every other pull until it
+  fits (`Hold(Drain)`).
+- **Stages** (on a window event only, one job per window; the rank is `rank::order`: lowest priority, youngest, fewest
+  actions; a job near its end waits unless it is alone; a protected job is never shed, frozen or killed):
+  slow when a slow target is reached (`memory.high` = `memory.current` of that moment); away and dedicated shed one job
+  when a shed target is reached; present freezes one job (with swap, not in its cooldown) or, with no swap, kills one
+  when the freeze target is reached. `Slow` goes on to shed or freeze only after four windows and only on the others
+  (the user session's signals, the memory some of the jobs that are not slowed). A slow is undone in reverse order after
+  two windows under the hold targets. A frozen job thaws when the pressure is under the hold targets and `avail > need
+  + cache_margin`; its cooldown is `2 × 2^(freezes−1)` windows; one frozen longer than `freeze-max` is killed once.
+- **Tokens** (AIMD): once per window plus one while the work slice's CPU some is under its hold target and a job can
+  use one, halved while over, at most `cores − reserve-threads`.
+- **A change of mode or role** writes the runner slice weights and the token total and holds one window; it never
+  slows, sheds, freezes or kills. **The bounded re-read** is armed once per window only while the state is not `Fill`
+  and a job waits. A `StateFrame` goes out only when it differs from the last one sent (`Ctl.sent`).
+- **No pressure file** (`psi` false): only the platform's memory signal holds and slows; nothing is shed, frozen or
+  killed.
+Tests: `control/tests.rs` (rules), `tests/control_props.rs` (the invariants of 6.2 over random traces), `sim::control_run`
+(the desktop mix). Until the settings table carries `near-end`, `owed-share` and `freeze-max`, `Knobs::of` holds the
+pinned defaults.
+
 ## Memory safety (`safety`)
 
 The pure half of jobq §5.5's four layers; the shell writes the top slice's `MemoryHigh` and `MemoryMax` every 2 s
