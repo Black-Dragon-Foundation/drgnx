@@ -96,7 +96,10 @@ if [ -n "$install" ]; then
   # stamp comes before the manifest's sha256s (and before any signing step), so a signature covers it. The command refuses
   # unless the file holds its marker exactly once; that fails this script.
   commit=${DRGNX_BUILD_COMMIT:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}
-  "$target/release/ratatoskr" version --stamp "$target/release/ratatoskr" --out "$install/bin/ratatoskr" \
+  # absolute paths: the command takes no other
+  here=$PWD
+  case $install in /*) out_dir=$install ;; *) out_dir=$here/$install ;; esac
+  "$here/$target/release/ratatoskr" version --stamp "$here/$target/release/ratatoskr" --out "$out_dir/bin/ratatoskr" \
     --commit "$commit" --build-id "$(date +%s)" --checkout "${DRGNX_CHECKOUT:-}"
   for a in "${built[@]}"; do cp -R "$target/bundle/$a" "$install/bundle/$a"; done
   "$install/bin/ratatoskr" version --manifest "$install"
