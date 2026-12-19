@@ -1,7 +1,7 @@
 //! The runner's disk register (editing-model design §4.8): one entry per item drgnx made under the runner folder, so the
 //! guard reads what it may remove from here, never from path patterns (docs/develop/sleipnir.md, "Disk and caches").
 //!
-//! `<root>/register.json` holds `{"version": 3, "items": [{"item": DiskItem, "rel": PATH, "state": …, "uses": …, "image": …},
+//! `<root>/register.json` holds `{"version": 4, "items": [{"item": DiskItem, "rel": PATH, "state": …, "uses": …, "image": …},
 //! …]}` with the hub's last policy, each pool partition's borrow costs and the next trash number.
 //! Every change is made under `<root>/register.lock` (an `flock`, so `serve` and other processes of the runner take
 //! turns): the file is read again, changed, and written whole as a new file renamed over the old one, so a crash
@@ -1266,7 +1266,7 @@ mod tests {
                 let d: serde_json::Value =
                     serde_json::from_str(&eitri::read_string(b, &path, eitri::SMALL_FILE).unwrap())
                         .unwrap();
-                assert_eq!(d["version"], 3, "round {round}");
+                assert_eq!(d["version"], VERSION, "round {round}");
             }
         })
         .unwrap();
