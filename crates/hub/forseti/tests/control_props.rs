@@ -569,8 +569,8 @@ fn check(
             );
             if cand.mem_p95_mib.is_none() {
                 prop_assert!(
-                    c.settle_until_ms.is_none(),
-                    "invariant 3: one no-rows start per window"
+                    c.settle_until_ms.is_none() || matches!(e, Event::SettleDone),
+                    "invariant 3: one no-rows start per window (the settle deadline's own event ends the wait)"
                 );
                 prop_assert!(
                     acts.iter().any(|a| matches!(a, Action::ArmSettle { .. })),
@@ -747,11 +747,14 @@ fn check(
     for a in acts {
         if matches!(a, Action::Shed { .. } | Action::Freeze { .. }) {
             let direct = stage_over(&tg.shed, f, true) || stage_over(&tg.freeze, f, true);
+            // the others: the user session's signals at their slow targets, and the other jobs' memory some at the
+            // slow target of memory some (the table has no target of its own for them)
             let delayed = matches!(c.state, State::Slow { windows, .. } if windows + 1 >= 4)
-                && tg
-                    .slow
-                    .iter()
-                    .any(|(sg, tv)| sg.senses_others() && value(*sg, f) >= *tv);
+                && tg.slow.iter().any(|(sg, tv)| {
+                    (sg.senses_others() && value(*sg, f) >= *tv)
+                        || (*sg == Signal::MemSomeSystem
+                            && value(Signal::MemSomeOtherJobs, f) >= *tv)
+                });
             prop_assert!(
                 direct || delayed,
                 "invariant 11: a shed or freeze needs a shed target, or the others after four slow windows"
