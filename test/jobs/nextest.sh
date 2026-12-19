@@ -41,4 +41,13 @@ cargo nextest run --workspace "${cargo_flags[@]}" \
 # the trace tables; one that cannot be made is a warning, and the recorder reports the stage as incomplete (the stage's
 # own result is the run step's)
 bash test/jobs/trace-tables.sh "$trace" || echo "warning: the trace tables are not complete" >&2
+
+# the size of the test programs, in the job's log and in `$trace/sizes.txt`: what the pool folder holds of them
+if [ -s "$trace/exec-units.tsv" ]; then
+  cut -f1 "$trace/exec-units.tsv" | xargs -r stat -c '%s %n' | sort -rn > "$trace/sizes.txt" || true
+  total=0 n=0
+  while read -r size _; do total=$((total + size)); n=$((n + 1)); done < "$trace/sizes.txt"
+  echo "test programs: $n files, $((total / 1048576)) MiB; the largest:" >&2
+  head -n 10 "$trace/sizes.txt" >&2 || true
+fi
 exit "$rc"
