@@ -561,7 +561,6 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
                         .map_err(|e| villa::Error::invalid(e.to_string()))?
                 );
             }
-            more_reserves(&mut params)?;
             if let Some(n) = reserve().map_err(|e| villa::Error::invalid(e.to_string()))? {
                 params["reserve_mib"] = json!(n);
             }

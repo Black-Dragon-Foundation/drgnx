@@ -2248,7 +2248,7 @@ impl Queue {
         match st.runners.get_mut(name) {
             Some(r) => {
                 r.r.role = role;
-                r.session.send(frame);
+                drop(frame);
                 true
             }
             None => false,

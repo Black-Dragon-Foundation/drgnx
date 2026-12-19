@@ -374,7 +374,7 @@ fn forseti_accept(a: Accept) -> FAccept {
 /// machine (the user's ssh machine, another person's) may have a person at it.
 fn default_role(t: Trust) -> Role {
     match t {
-        Trust::MyCloud => Role::Dedicated,
+        Trust::MyCloud => Role::Shared,
         Trust::Mine | Trust::Shared => Role::Shared,
     }
 }
@@ -1690,7 +1690,7 @@ impl Registry {
             mib: Edit::set_or_keep(p.reserve_mib),
             threads: Edit::set_or_keep(p.reserve_threads),
             away_mib: Edit::set_or_keep(p.away_reserve_mib),
-            dedicated_mib: Edit::set_or_keep(p.dedicated_reserve_mib),
+            dedicated_mib: Edit::set_or_keep(None),
             dedicated_threads: Edit::set_or_keep(p.dedicated_reserve_threads),
         };
         check_reserve(edit.apply_to(self.reserve_of(&rec.name).await?))?;
