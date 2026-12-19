@@ -127,7 +127,10 @@ fn a_traced_stage_needs_a_preset_with_a_trace_table() {
 #[test]
 fn the_cargo_preset_has_a_trace_table() {
     let t = crate::preset::builtin("cargo").unwrap().trace.unwrap();
-    assert!(t.build_step.contains("nextest archive"));
+    // the build step is cargo's own build of the test programs (`cargo test --no-run`); the run step runs them from the
+    // target folder, so no archive is made (the nextest stage wrote one and extracted it, three copies of the programs)
+    assert!(t.build_step.contains("--no-run"), "{}", t.build_step);
+    assert!(!t.build_step.contains("archive"), "{}", t.build_step);
     assert!(!t.exec_units.is_empty() && !t.compile_units.is_empty() && !t.unit_edges.is_empty());
     // the hash of a unit's file names, and only a rustc is a compile (an sccache client has the same argv)
     assert!(t.compile_from_argv.contains("extra-filename"));
