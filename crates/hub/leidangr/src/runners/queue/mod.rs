@@ -2359,8 +2359,12 @@ impl Queue {
             }),
         );
         // the row and the prune of its key on its machine are one write: the table keeps what the list keeps
+        let mut steps = kinds::Steps::begin("run record");
         let settings = st.settings_of(&machine, None);
+        steps.step("settings read");
         let dropped = st.learn(row, &settings);
+        steps.step("history learned");
+        steps.end(&key);
         Self::persist(
             st,
             Box::new(move |c| {

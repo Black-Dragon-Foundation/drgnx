@@ -1155,6 +1155,7 @@ impl Queue {
             }
             Frame::Finished { r, result } => {
                 let job = r.job.clone();
+                let mut steps = super::kinds::Steps::begin("finished");
                 // a probe may have ended there: what it refused for full probe slots is offered again; so is what it
                 // refused while its disk guard freed space (the job's end is an event that guard passes run on)
                 Self::probe_may_end(st, runner);
@@ -1162,12 +1163,15 @@ impl Queue {
                 Self::busy_may_end(st, runner);
                 // and its memory is free: what it refused for room is offered again
                 Self::mem_may_end(st, runner);
+                steps.step("held offers ended");
                 self.end_redaction(st, runner, &r);
+                steps.step("redaction ended");
                 let late = st.attempts.frame_ok(runner, &r) == Some(true)
                     || st
                         .attempts
                         .attempt(&r.job, r.attempt)
                         .is_some_and(|a| !a.state.open());
+                steps.step("late looked up");
                 let effects = st.attempts.step(
                     now,
                     AEvent::Finished {
@@ -1176,6 +1180,7 @@ impl Queue {
                         result: result.clone(),
                     },
                 );
+                steps.step("attempt stepped");
                 if late && effects.iter().any(|e| matches!(e, Effect::KeepLate { .. })) {
                     let path = self
                         .exec_root
@@ -1205,8 +1210,12 @@ impl Queue {
                 if recorded && let Some(rr) = st.runners.get(runner) {
                     rr.session.send(Frame::Done { r });
                 }
+                steps.step("late result kept");
                 Self::put_attempts(st, &job);
+                steps.step("attempts kept");
                 self.apply(b, st, effects, now, out);
+                steps.step("effects applied");
+                steps.end(&job);
                 return;
             }
             Frame::Returned {
@@ -2550,6 +2559,7 @@ impl Queue {
                     attempt,
                     result,
                 } => {
+                    let mut steps = super::kinds::Steps::begin("verdict");
                     let runner = st.attempts.attempt(&job, attempt).map(|a| a.runner.clone());
                     let shared = runner.clone().filter(|r| {
                         st.runners
@@ -2577,6 +2587,7 @@ impl Queue {
                             Self::strike_of(st, r, &verdict, now);
                         }
                     }
+                    steps.step("strike or check due");
                     // the result counts every attempt's rows, a row's latest attempt winning, and says how they split
                     let mut result = result;
                     if let Some(j) = st.job(&job) {
@@ -2594,8 +2605,10 @@ impl Queue {
                                 );
                             }
                             self.record_run(st, &spec, r, &ran, now);
+                            steps.step("run recorded");
                         }
                         result = merged(&result, &rows, &spec, suite.as_ref());
+                        steps.step("rows merged");
                     }
                     // the units it ran that passed go with its end, in the store's one transaction
                     let mut evidence = Self::evidence_of(st, &job, &result, runner.as_deref());
@@ -2603,6 +2616,7 @@ impl Queue {
                         Self::reprobe(st, r);
                     }
                     // what its compiler cache did for it, as the runner read it after the job
+                    steps.step("evidence read");
                     evidence.cache = cache_of(&result);
                     // the phases its runner measured for the attempt
                     evidence.phases = jb::phase_rows::of_result(&result);
@@ -2620,8 +2634,11 @@ impl Queue {
                     if let Some(fact) = result.get("lend").cloned() {
                         drop(st.apply(&job, jb::Event::Lent { attempt, fact }, now));
                     }
+                    steps.step("failure and lend");
                     let back = self.back_of(st, &job, attempt, runner.as_deref());
+                    steps.step("back of");
                     let oom = Self::oom_run(st, &job, &verdict, &result, runner.as_deref());
+                    steps.step("oom run");
                     let ran = Ran {
                         attempt,
                         verdict,
@@ -2633,6 +2650,8 @@ impl Queue {
                         oom,
                     };
                     self.ended_there(b2, st, &job, ran, now, out);
+                    steps.step("ended there");
+                    steps.end(&job);
                 }
                 // a refused canary never ran: it ends cancelled (the check offers a new one), never back in the queue
                 Effect::Requeue { job, .. } if is_canary(&job) => {

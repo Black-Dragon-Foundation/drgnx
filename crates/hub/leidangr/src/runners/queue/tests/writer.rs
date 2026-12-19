@@ -492,6 +492,10 @@ fn an_ask_past_its_bound_gets_store_too_slow() {
             });
             assert!(polled(&mut ask).is_none(), "the answer waits for the ack");
             q.job_on_owner("xt");
+            // the owner ended messages in the first window (the read above): it made progress, so the bound is on the
+            // silence of the window after it, with the owner idle and the writer held
+            clock.advance(jb::ASK_ACK_BOUND + std::time::Duration::from_secs(1));
+            assert!(polled(&mut ask).is_none(), "the first window had progress");
             clock.advance(jb::ASK_ACK_BOUND + std::time::Duration::from_secs(1));
             let answer = bounded("the ask's end", ask).await;
             let err = answer.expect_err("past its bound");
@@ -502,6 +506,87 @@ fn an_ask_past_its_bound_gets_store_too_slow() {
                 err.message()
             );
             assert!(q.job_on_owner("xt").is_some(), "its transition stays");
+            hold.release();
+            q.settle(b2);
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: the ask's bound is on the owner's SILENCE, not on the whole wait: an owner that ends a message in each window
+// (busy, but working through its messages) keeps the ask waiting past many bounds, and the ask is answered once the
+// writer acks
+#[test]
+fn an_ask_waits_on_an_owner_that_makes_progress() {
+    saman::entry(|b2| {
+        saman::block_on_current(async move {
+            let (clock, _on) = clock();
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b2, dir.path(), None, false);
+            let hold = q.pause_writer(b2);
+            let q2 = q.clone();
+            let mut ask = Box::pin(async move {
+                q2.ask_owner(|b, q, st| q.submit_in(b, st, job("xp", Priority::P4, T0), T0))
+                    .await
+            });
+            assert!(polled(&mut ask).is_none(), "the answer waits for the ack");
+            q.job_on_owner("xp");
+            for _ in 0..5 {
+                // the owner ends a message, then a window of 20 s passes: the bound is 30 s of silence
+                q.kinds.end("tick", std::time::Duration::from_millis(1));
+                clock.advance(std::time::Duration::from_secs(20));
+                assert!(
+                    polled(&mut ask).is_none(),
+                    "a working owner keeps the ask waiting"
+                );
+            }
+            hold.release();
+            q.settle(b2);
+            let answer = bounded("the ask's end", ask).await;
+            assert!(
+                answer.is_ok(),
+                "{:?}",
+                answer.err().map(|e| e.message().to_string())
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: an owner that stays in ONE message for the whole bound made no progress: the ask fails, and its error names
+// the message the owner is in (not the store)
+#[test]
+fn an_ask_past_its_bound_names_the_message_the_owner_is_in() {
+    saman::entry(|b2| {
+        saman::block_on_current(async move {
+            let (clock, _on) = clock();
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b2, dir.path(), None, false);
+            let hold = q.pause_writer(b2);
+            let q2 = q.clone();
+            let mut ask = Box::pin(async move {
+                q2.ask_owner(|b, q, st| q.submit_in(b, st, job("xb", Priority::P4, T0), T0))
+                    .await
+            });
+            assert!(polled(&mut ask).is_none(), "the answer waits for the ack");
+            q.job_on_owner("xb");
+            // the owner is in a `finished` message and stays there
+            q.kinds.begin("finished");
+            // the messages the owner ended before this (the reads above) count as progress of the first window
+            clock.advance(jb::ASK_ACK_BOUND + std::time::Duration::from_secs(1));
+            assert!(polled(&mut ask).is_none(), "the first window had progress");
+            clock.advance(jb::ASK_ACK_BOUND + std::time::Duration::from_secs(1));
+            let err = bounded("the ask's end", ask)
+                .await
+                .expect_err("no progress");
+            assert_eq!(err.kind(), villa::Kind::Timeout);
+            assert!(err.message().contains("finished"), "{}", err.message());
+            assert!(
+                !err.message().contains(super::super::owner::STORE_TOO_SLOW),
+                "{}",
+                err.message()
+            );
+            q.kinds.end("finished", std::time::Duration::from_secs(31));
             hold.release();
             q.settle(b2);
         })

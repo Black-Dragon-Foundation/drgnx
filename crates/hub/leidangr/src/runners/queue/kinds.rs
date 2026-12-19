@@ -52,6 +52,19 @@ impl Kinds {
         e.longest = e.longest.max(took);
     }
 
+    /// How many messages the owner has ended since it began: it grows when the owner makes progress.
+    pub fn ended(&self) -> u64 {
+        saman::lock(&self.state).by.values().map(|e| e.count).sum()
+    }
+
+    /// The kind the owner has in hand now and for how long, none when it waits for a message.
+    pub fn in_hand(&self) -> Option<(String, Duration)> {
+        let s = saman::lock(&self.state);
+        s.now
+            .as_ref()
+            .map(|(k, since)| (k.clone(), since.elapsed()))
+    }
+
     /// The kind in hand now and for how long, and the TOP kinds by total time: the lines of the stall dump.
     pub fn text(&self, top: usize) -> String {
         let s = saman::lock(&self.state);
@@ -72,6 +85,57 @@ impl Kinds {
             ));
         }
         lines.join("\n")
+    }
+}
+
+/// The named steps of one message the owner handles, timed on the real clock: a message that takes [`SLOW_MESSAGE`] or
+/// more writes one row that says which step took the time (the stall dump names the kind, this names the step).
+pub struct Steps {
+    what: &'static str,
+    began: stund::real::Instant,
+    last: stund::real::Instant,
+    rows: Vec<(&'static str, Duration)>,
+}
+
+/// A message that takes this long or more has the row of its steps in the log.
+pub const SLOW_MESSAGE: Duration = Duration::from_millis(200);
+
+impl Steps {
+    /// The steps of a message of kind WHAT, from now.
+    pub fn begin(what: &'static str) -> Steps {
+        let now = crate::clock::real_now();
+        Steps {
+            what,
+            began: now,
+            last: now,
+            rows: Vec::new(),
+        }
+    }
+
+    /// The step NAME ended now: it took the time since the last step ended.
+    pub fn step(&mut self, name: &'static str) {
+        let now = crate::clock::real_now();
+        self.rows
+            .push((name, now.saturating_duration_since(self.last)));
+        self.last = now;
+    }
+
+    /// The message ended: when it was slow, one row names every step and its time, for JOB.
+    pub fn end(self, job: &str) {
+        let total = self.last.saturating_duration_since(self.began);
+        if total >= SLOW_MESSAGE {
+            let steps: Vec<String> = self
+                .rows
+                .iter()
+                .map(|(n, d)| format!("{n} {} ms", d.as_millis()))
+                .collect();
+            tracing::warn!(
+                "runners: a slow {} message of {job}: {} ms in all; {}",
+                self.what,
+                total.as_millis(),
+                steps.join(", ")
+            );
+        }
     }
 }
 

@@ -334,9 +334,15 @@ pub fn systemd_start(
     wake: &mut dyn Wake,
     mut answers: impl FnMut() -> bool,
 ) -> villa::Result<()> {
+    // armed before the first look and kept: the hub's socket made between a look and the next wake is kept
+    wake.arm(None);
+    tracing::info!("ensure wait: systemd start of {unit} begins");
     loop {
         let said = match sd.run(b, args)? {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                tracing::info!("ensure wait: systemd-run started {unit}");
+                return Ok(());
+            }
             Err(said) => said,
         };
         if !(said.contains("already exists") || said.contains("already loaded")) {
@@ -346,6 +352,7 @@ pub fn systemd_start(
             )));
         }
         if answers() {
+            tracing::info!("ensure wait: the hub answers while {unit} still exists");
             return Ok(());
         }
         let state = sd.state(b, unit);
@@ -373,6 +380,10 @@ pub trait Wake {
     /// most: true for an event, false for the bound. WITHIN is the time left to the caller's deadline, which the user or
     /// the command sets: no event says that it came.
     fn wake(&mut self, pid: Option<u32>, within: Duration) -> bool;
+
+    /// Arms the wake for PID before the caller's first look, and keeps it armed for the whole wait: an event that comes
+    /// between a look and the next `wake` is then kept, not lost.
+    fn arm(&mut self, _pid: Option<u32>) {}
 }
 
 /// The OS's wake: a pidfd for the process and an inotify watch of the socket's folder (Linux), or a kqueue's
@@ -385,6 +396,15 @@ pub struct OsWake<'a> {
     /// The hub's log folder, for a wait on the start's progress: a file made in it (a day roll) and a write to its
     /// newest file wake the wait too.
     log: Option<PathBuf>,
+    /// The armed wait: its watches stay for the whole wait, so an event between two looks stays in it.
+    armed: Option<Armed>,
+}
+
+/// The watches of one wait: the process they watch (none: our own), the wait, and the log file that is watched.
+struct Armed {
+    pid: Option<u32>,
+    wait: sleipnir::linux::jobwait::Wait,
+    file: Option<PathBuf>,
 }
 
 impl<'a> OsWake<'a> {
@@ -394,7 +414,28 @@ impl<'a> OsWake<'a> {
             b,
             dir: dir.to_path_buf(),
             log: None,
+            armed: None,
         }
+    }
+
+    /// The watches of a wait on PID (none: our own pid, so only the folders wake it).  Err is the OS's: no such
+    /// process, or no pidfd or inotify here.
+    fn build(&self, pid: Option<u32>) -> io::Result<Armed> {
+        use sleipnir::linux::jobwait::Wait;
+        // none: this process's own pidfd, readable only when we end, so only the folder wakes the wait
+        let wait = Wait::new(pid.unwrap_or_else(std::process::id))?;
+        annall::done(wait.watch_made(&self.dir), "watch the socket's folder");
+        let mut file = None;
+        if let Some(log) = &self.log
+            && eitri::fs::present(self.b, log)
+        {
+            annall::done(wait.watch_made(log), "watch the hub's log folder");
+            file = crate::start_wait::newest_log(self.b, log);
+            if let Some(f) = &file {
+                annall::done(wait.watch_written(f), "watch the hub's log file");
+            }
+        }
+        Ok(Armed { pid, wait, file })
     }
 
     /// The same wake, which also wakes on the hub's log in LOG (the start's progress lines).
@@ -405,31 +446,53 @@ impl<'a> OsWake<'a> {
 }
 
 impl Wake for OsWake<'_> {
+    fn arm(&mut self, pid: Option<u32>) {
+        self.armed = self.build(pid).ok();
+    }
+
     fn wake(&mut self, pid: Option<u32>, within: Duration) -> bool {
-        use sleipnir::linux::jobwait::{NO_PIDFD_EVERY, Wait};
-        // none: this process's own pidfd, readable only when we end, so only the folder wakes the wait
-        let watched = pid.unwrap_or_else(std::process::id);
-        let wait = match Wait::new(watched) {
-            Ok(w) => w,
-            // no such process: it ended, which is the word
-            Err(e) if pid.is_some() && e.raw_os_error() == Some(libc::ESRCH) => return true,
-            // no pidfd, inotify or kqueue here (an OS other than Linux and macOS, or a kernel before 5.3): the bound alone, at
-            // the pace the job-exec wait has where it has none
-            Err(_) => {
-                stund::real::sleep_blocking(within.min(NO_PIDFD_EVERY));
-                return false;
-            }
-        };
-        annall::done(wait.watch_made(&self.dir), "watch the socket's folder");
-        if let Some(log) = &self.log
-            && eitri::fs::present(self.b, log)
-        {
-            annall::done(wait.watch_made(log), "watch the hub's log folder");
-            if let Some(file) = crate::start_wait::newest_log(self.b, log) {
-                annall::done(wait.watch_written(&file), "watch the hub's log file");
+        use sleipnir::linux::jobwait::NO_PIDFD_EVERY;
+        if self.armed.as_ref().is_none_or(|a| a.pid != pid) {
+            match self.build(pid) {
+                Ok(a) => self.armed = Some(a),
+                // no such process: it ended, which is the word
+                Err(e) if pid.is_some() && e.raw_os_error() == Some(libc::ESRCH) => {
+                    tracing::info!("ensure wait: wake: the process {pid:?} had ended");
+                    return true;
+                }
+                // no pidfd, inotify or kqueue here (an OS other than Linux and macOS, or a kernel before 5.3): the bound
+                // alone, at the pace the job-exec wait has where it has none
+                Err(_) => {
+                    stund::real::sleep_blocking(within.min(NO_PIDFD_EVERY));
+                    return false;
+                }
             }
         }
-        let woke = wait.until(self.b, within);
+        // a day roll made a newer log file: it is watched from now on (its making woke the wait, and is kept)
+        if let (Some(log), Some(armed)) = (&self.log, &mut self.armed)
+            && let Some(newest) = crate::start_wait::newest_log(self.b, log)
+            && armed.file.as_ref() != Some(&newest)
+        {
+            annall::done(
+                armed.wait.watch_written(&newest),
+                "watch the hub's log file",
+            );
+            armed.file = Some(newest);
+        }
+        let Some(armed) = &self.armed else {
+            return false;
+        };
+        let woke = armed.wait.until(self.b, within);
+        if woke.exit {
+            // the process ended: its pidfd stays readable, so the next wait builds its own
+            self.armed = None;
+        }
+        let why = match (woke.exit, woke.changed) {
+            (true, _) => "the process ended",
+            (false, true) => "a watched file changed",
+            (false, false) => "the bound",
+        };
+        tracing::info!("ensure wait: wake: {why} (watching {pid:?}, bound {within:?})");
         woke.exit || woke.changed
     }
 }
@@ -569,7 +632,8 @@ fn start(
                 &unit,
                 &args,
                 deadline,
-                &mut OsWake::new(b, socket.parent().unwrap_or(Path::new("/"))),
+                &mut OsWake::new(b, socket.parent().unwrap_or(Path::new("/")))
+                    .with_log(crate::start_wait::log_dir(env)),
                 || {
                     client::ping(b, socket, Duration::from_secs(1))
                         .pid()
@@ -1923,6 +1987,39 @@ mod tests {
             maker.kill().unwrap();
             maker.wait().unwrap();
             assert!(woke, "a file was made in the folder");
+        })
+        .unwrap();
+    }
+
+    // [D] a file made in the folder AFTER the wake is armed and BEFORE the wait looks again (the gap of a look: a hub's
+    // socket made while the wait pings) is kept: the next wake returns for it at once, not at its bound
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_event_in_the_gap_between_a_look_and_the_wait_is_kept() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let log = tempfile::tempdir().unwrap();
+            let mut wake = OsWake::new(b, dir.path()).with_log(log.path().to_path_buf());
+            wake.arm(None);
+            // the gap: the look (a failed ping) is over, the hub's socket is made, the wait has not begun
+            eitri::fs::write(b, dir.path().join("hub.sock"), "").unwrap();
+            let t = stund::real::instant();
+            let woke = wake.wake(None, Duration::from_secs(2));
+            assert!(
+                woke,
+                "the event of the gap was lost: the wait ran to its bound"
+            );
+            assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+            // a write to the hub's log file in the gap is kept the same way
+            let file = log.path().join("hub-2026-12-19.jsonl");
+            eitri::fs::write(b, &file, "").unwrap();
+            let mut wake = OsWake::new(b, dir.path()).with_log(log.path().to_path_buf());
+            wake.arm(None);
+            eitri::fs::write(b, &file, "start: x\n").unwrap();
+            assert!(
+                wake.wake(None, Duration::from_secs(2)),
+                "a log line in the gap was lost"
+            );
         })
         .unwrap();
     }
