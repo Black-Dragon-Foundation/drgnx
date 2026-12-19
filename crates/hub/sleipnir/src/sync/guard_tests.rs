@@ -1,5 +1,6 @@
 //! Tests of the guard ([`super::guard`]).
 
+use super::*;
 use crate::sync::register::Change;
 use forseti::JobTrust;
 use std::cell::Cell;
