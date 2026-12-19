@@ -101,8 +101,14 @@ fn text(field: &[u8]) -> Option<String> {
 }
 
 /// The fields of the block in IMAGE (a whole binary, or the block alone).
-pub fn read(_image: &[u8]) -> Result<Fields, StampError> {
-    Ok(Fields::default())
+pub fn read(image: &[u8]) -> Result<Fields, StampError> {
+    let at = only_place(image)?;
+    let block = &image[at + MARKER_LEN..at + TOTAL];
+    Ok(Fields {
+        commit: text(&block[..COMMIT_LEN]),
+        build_id: text(&block[COMMIT_LEN..COMMIT_LEN + BUILD_ID_LEN]),
+        checkout: text(&block[COMMIT_LEN + BUILD_ID_LEN..]).unwrap_or_default(),
+    })
 }
 
 /// The one place of the marker, when the block there is whole.
@@ -119,11 +125,31 @@ fn only_place(image: &[u8]) -> Result<usize, StampError> {
 /// Writes COMMIT, BUILD_ID and CHECKOUT into the block of IMAGE. The values are checked first: on an error nothing is
 /// written.
 pub fn patch(
-    _image: &mut [u8],
-    _commit: &str,
-    _build_id: &str,
-    _checkout: &str,
+    image: &mut [u8],
+    commit: &str,
+    build_id: &str,
+    checkout: &str,
 ) -> Result<(), StampError> {
+    let at = only_place(image)?;
+    for (field, value, max) in [
+        ("commit", commit, COMMIT_LEN),
+        ("build id", build_id, BUILD_ID_LEN),
+        ("checkout", checkout, CHECKOUT_LEN),
+    ] {
+        if value.len() > max {
+            return Err(StampError::TooLong {
+                field,
+                len: value.len(),
+                max,
+            });
+        }
+    }
+    let block = &mut image[at + MARKER_LEN..at + TOTAL];
+    block.fill(0);
+    block[..commit.len()].copy_from_slice(commit.as_bytes());
+    block[COMMIT_LEN..COMMIT_LEN + build_id.len()].copy_from_slice(build_id.as_bytes());
+    let from = COMMIT_LEN + BUILD_ID_LEN;
+    block[from..from + checkout.len()].copy_from_slice(checkout.as_bytes());
     Ok(())
 }
 
