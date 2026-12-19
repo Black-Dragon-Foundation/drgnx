@@ -57,6 +57,9 @@ pub struct PlanPins {
     /// The role of each pool folder (by id) whose id names one: the runner reads it from the folder's partition. It orders
     /// step 2 (the role that is most over its budget gives first, [`super::roles`]) and names the role of a [`Holder`].
     pub roles: BTreeMap<String, Role>,
+    /// The role of each cache (by id) whose id names one (`cache:cache/<project>/<trust>/<role>/<name>`): step 2 never takes
+    /// a cache with a declared budget while a running or queued job of its role holds a pool folder.
+    pub cache_roles: BTreeMap<String, Role>,
 }
 
 /// Why an item stays when the quota can't be met: what holds it.

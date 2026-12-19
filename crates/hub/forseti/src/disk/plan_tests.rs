@@ -1092,3 +1092,31 @@ fn versions_keep_the_running_every_newer_and_every_held() {
     assert!(versions_to_drop(&list, "d", 2).is_empty());
     assert!(versions_to_drop(&list, "gone", 0).is_empty());
 }
+
+/// [D] pure (the log of 2026-12-18: the disk guard removed the compiler cache five times, 19 GB of it once, while the gate and
+/// the author ran jobs) Over the quota, the cache with a declared budget of a role that a running job holds a pool folder
+/// for is never taken; the cache of a role with no job goes, and the shortfall is told.
+#[test]
+fn over_the_quota_the_budgeted_cache_of_a_role_in_use_stays() {
+    use crate::model::Role;
+    let folder = "output:pool/p/private/gate/tc/target/o1";
+    let gate_cache = "cache:cache/p/private/gate/sccache";
+    let author_cache = "cache:cache/p/private/author/sccache";
+    let mut p = pol();
+    p.quota = Some(10 * GB);
+    let items = [
+        e(folder, ItemKind::Output, 6_000, OLD, 600.0),
+        budgeted(e(gate_cache, ItemKind::Cache, 5_000, OLD, 900.0)),
+        budgeted(e(author_cache, ItemKind::Cache, 5_000, OLD, 900.0)),
+        e("jobs/x.1", ItemKind::JobFolder, 4_000, OLD, 1.0),
+    ];
+    let mut pn = pins(&[folder], &[], &[]);
+    pn.roles.insert(folder.into(), Role::Gate);
+    pn.cache_roles.extend([
+        (gate_cache.to_string(), Role::Gate),
+        (author_cache.to_string(), Role::Author),
+    ]);
+    let (got, short) = plan_noted(&pass(90, true), &items, &pn, &p);
+    assert_eq!(ids(&got), ["jobs/x.1", author_cache], "{got:?}");
+    assert_eq!(short.expect("a 1 GB shortfall").over, GB);
+}

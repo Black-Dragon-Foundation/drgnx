@@ -309,6 +309,8 @@ mod scratch_tests;
 mod seed;
 #[cfg(test)]
 mod share_tests;
+#[cfg(test)]
+mod writers_tests;
 
 pub use folders::*;
 pub use layer::{End, Layer, Pooled, Why, trash_merging};
@@ -1281,7 +1283,7 @@ mod tests {
         }
     }
 
-    fn decl(name: &str, mtime: bool, trim: TrimDecl) -> OutputDecl {
+    pub(super) fn decl(name: &str, mtime: bool, trim: TrimDecl) -> OutputDecl {
         OutputDecl {
             name: name.into(),
             path: name.into(),
@@ -1296,7 +1298,7 @@ mod tests {
         decl("target", true, TrimDecl::default())
     }
 
-    fn write(b: &saman::Blocking, root: &Path, rel: &str, body: &str) {
+    pub(super) fn write(b: &saman::Blocking, root: &Path, rel: &str, body: &str) {
         let p = root.join(rel);
         eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
         eitri::replace_file(b, std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&body)).unwrap();
@@ -2652,7 +2654,7 @@ mod tests {
     }
 
     /// A rule that removes the units under `debug/deps` and `debug/.fingerprint` that the list `used-units` does not name.
-    fn pruning() -> TrimDecl {
+    pub(super) fn pruning() -> TrimDecl {
         TrimDecl {
             prune: Some(forseti::PruneDecl {
                 used: "used-units".into(),
