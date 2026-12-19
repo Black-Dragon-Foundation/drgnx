@@ -71,7 +71,72 @@ pub(super) fn sync_mtimes(
             seen.insert(path.clone(), s);
         }
     }
+    let gone: Vec<&String> = manifest
+        .map(|m| {
+            let held: std::collections::BTreeSet<&String> = tree.iter().map(|(p, _)| p).collect();
+            m.keys().filter(|p| !held.contains(p)).collect()
+        })
+        .unwrap_or_default();
+    sync_dirs(b, src, &seen, &gone, &touch_now);
     (touched, seen)
+}
+
+/// The folders of the tree: a directory's mtime is the newest mtime of the files below it (the time its files have after
+/// [`sync_mtimes`]), never the time of the checkout. A tool that watches a directory (a `rerun-if-changed` of a build script)
+/// takes the newest mtime of everything in it, the directory itself included: a checkout time there would make every borrow
+/// look like a change. A directory that held a file of the folder's manifest which the tree no longer has gets mtime now
+/// (GONE), with each parent up to the tree root. A directory that holds no file of the tree is not touched.
+fn sync_dirs(
+    b: &saman::Blocking,
+    src: &Path,
+    seen: &BTreeMap<String, Stamp>,
+    gone: &[&String],
+    touch_now: &Timestamps,
+) {
+    let parents = |p: &str| -> Vec<String> {
+        Path::new(p)
+            .ancestors()
+            .skip(1)
+            .map(|d| d.to_string_lossy().into_owned())
+            .collect()
+    };
+    let mut newest: BTreeMap<String, Stamp> = BTreeMap::new();
+    for (path, stamp) in seen {
+        for d in parents(path) {
+            let e = newest.entry(d).or_insert(*stamp);
+            *e = (*e).max(*stamp);
+        }
+    }
+    let mut removed = std::collections::BTreeSet::new();
+    for path in gone {
+        removed.extend(parents(path));
+    }
+    for (dir, stamp) in &newest {
+        let full = if dir.is_empty() {
+            src.to_path_buf()
+        } else {
+            src.join(dir)
+        };
+        if removed.contains(dir) {
+            annall::done(
+                utimensat(CWD, &full, touch_now, AtFlags::SYMLINK_NOFOLLOW),
+                "give a directory of the source the time a file of it was removed",
+            );
+        } else if stamp_of(b, &full) != Some(*stamp) {
+            let t = Timespec {
+                tv_sec: stamp.0,
+                tv_nsec: stamp.1,
+            };
+            let at = Timestamps {
+                last_access: t,
+                last_modification: t,
+            };
+            annall::done(
+                utimensat(CWD, &full, &at, AtFlags::SYMLINK_NOFOLLOW),
+                "give a directory of the source the newest time of its files",
+            );
+        }
+    }
 }
 
 #[cfg(test)]

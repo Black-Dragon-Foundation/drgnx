@@ -1237,6 +1237,13 @@ attempt ends. A running job's `mem-peak` file (written by job-exec) sets what it
   sync ran first got the other's (F15: a check compiled one tree against another's output). A job whose pooled output has
   `mtime = true` therefore reads its own clone of the slot (`outputs::needs_own_source`; a reflink where the file system has
   them), and its sync sets the times there.
+  The directories get the same care (`sync_dirs`, 2026-12-19): a tool that watches a directory (a build script with
+  `rerun-if-changed=src`) takes the newest mtime of everything in it, the directory itself included, and a fresh checkout
+  writes every directory at checkout time. Without the rule, each borrow of an unchanged tree ran such a script again
+  (the ratatoskr and sattr build scripts) and compiled their crates and dependents a second time. After the file pass each
+  directory that holds a file of the tree gets the newest mtime of the files below it, so a new or changed file (mtime now)
+  moves its directory and every parent to the tree root. A directory that held a file of the manifest which the tree no
+  longer has gets mtime now, with its parents. A directory with no tree file is left as it is.
 - **Writable at borrow.** A folder that has files is made writable by its owner at borrow (`make_writable`: files and
   folders, no link followed). A tool that copies a read-only input (a vendored crate's file) keeps its mode, and the job's
   container has no right to write over such a file, so the next build in the folder would end `Permission denied`.
