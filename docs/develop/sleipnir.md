@@ -231,7 +231,7 @@ exactly this set (`RunnerMounts`), nothing else:
 | Mount | Inside | Mode |
 |---|---|---|
 | the source: the slot, through the attempt's own layer (`linux::overlay`), or a writer's private copy | `/work` | `O,upperdir=U,workdir=W` (`rw,Z` for a `writes_tree` copy; `ro,z` with no layer) |
-| each output the stage's preset declares | `/work/DIR/PATH` inside the layer, where the tool writes it whatever its point (`overlay::output_inside`); for a private copy `/outputs/NAME` (an env or flag point) or `/work/PATH` (a mount point); none for a stage with no outputs | `rw,Z` |
+| each output the stage's preset declares | `/work/DIR/PATH` where the tool writes it whatever its point, for a layer and for a private copy alike (`forseti::outputs::contract`; an `Env` point's variable is set to that path); none for a stage with no outputs | `rw,Z` |
 
 **A stage's own layer** (`linux::overlay`; hub.md, "Runners: the tree a stage writes"). A container attempt that does
 not write its private copy mounts the slot as the read-only lower layer of podman's overlay volume, with the upper and
@@ -1088,8 +1088,10 @@ job:
 - a `private+keys` job gets fresh ones in its own job folder. A keyed release job never runs what an unkeyed job's
   build script left.
 
-How the tool finds an output is the stage's own `env` and argv, from its preset (`{out:NAME}` is the inside path); the
-argv builder sets no tool variable. An artifact build also gets its build folder (`{build}`, `/outputs/build`).
+How the tool finds an output: it is mounted at its default path, and the runner sets the variable of an `Env` point to
+that path (`forseti::outputs::contract`); `{out:NAME}` is the same path. A pack never has to name it, and a stage that
+declares `outputs` (files that come back) still gets its pooled folder where its tool writes (the install-bundle fault of
+2026-12-19: the folder stayed empty). An artifact build also gets its build folder (`{build}`, `/outputs/build`).
 
 Then comes one mount per declared cache, by its `Sharing`. `shared` (cargo home, ccache) is one folder for the project's
 jobs of that trust and role. `locked` is the same folder, and the hub lets one job hold it at a time (it waits as

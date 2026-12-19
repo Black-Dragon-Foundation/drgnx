@@ -359,13 +359,10 @@ pub(super) fn prepare(
             .outputs
             .iter()
             .map(|o| {
-                // where `in_layer` mounts it for a stage that writes its tree in its own layer
-                let inside = if spec.writes_tree {
-                    forseti::outputs::inside_of(o)
-                } else {
-                    crate::linux::overlay::output_inside(&spec.cwd, o)
-                };
-                (o.name.clone(), inside)
+                (
+                    o.name.clone(),
+                    forseti::outputs::contract(&spec.cwd, o).inside,
+                )
             })
             .collect(),
         jobs: at.jobs.max(1),
@@ -398,10 +395,9 @@ pub(super) fn prepare(
     let mounts = cache::mounts_for(&job, &spec.derived.outputs, &specs);
     let pooled: &[crate::sync::outputs::Pooled] = if networked { &[] } else { pooled };
     let mut outputs = output_mounts(&mounts, &spec.derived.outputs, pooled);
-    // a stage that does not write its tree writes it in its own layer, its outputs mounted inside that at their paths
-    if !spec.writes_tree {
-        outputs = in_layer(outputs, &spec.derived.outputs, &spec.cwd);
-    }
+    // every pooled output is mounted by the one contract, whatever the stage writes: at the tool's default path
+    // (`/work/<cwd>/<path>`), and named by the point's variable (below)
+    outputs = in_layer(outputs, &spec.derived.outputs, &spec.cwd);
     for o in &outputs {
         eitri::fs::create_dir_all(b2, &o.host)
             .map_err(|e| villa::Error::io(format!("{}: {e}", o.host.display())))?;
@@ -478,6 +474,10 @@ pub(super) fn prepare(
     }
     // each cache whose tool keeps its own size gets its share (`size-env`): the tool trims at write time
     pairs.extend(cache::size_vars(&specs));
+    // a tool that reads its output folder from a variable gets the contract's path, before the stage's own variables
+    for o in &spec.derived.outputs {
+        pairs.extend(forseti::outputs::contract(&spec.cwd, o).env);
+    }
     pairs.extend(spec.derived.env.iter().cloned());
     let (env, key_vars) = if spec.derived.expand || !pairs.is_empty() {
         let e = expand::expand_env(&pairs, &ctx)?;
@@ -2011,6 +2011,62 @@ mod tests {
             assert_eq!(argv(&spec), ["cargo", "build", "-j", "3"]);
             spec.derived.jobserver = true;
             assert_eq!(argv(&spec), ["cargo", "build"]);
+        })
+        .unwrap();
+    }
+
+    /// [D] (the install-bundle runs p34-ib1 and p34-ib2, 2026-12-19: the pooled `target` folder stayed empty, every run
+    /// compiled cold) a pooled output folder is always where the tool writes: a stage that writes its tree (it declares
+    /// `outputs`) gets the folder at `/outputs/NAME`, so the tool must be told (the point's variable), as a stage in its
+    /// own layer finds it at its path under `/work`.
+    #[test]
+    fn a_pooled_folder_of_a_tree_writing_stage_is_one_the_tool_writes_into() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, dir) = (d.path().join("r"), d.path().join("r/jobs/t.1"));
+            let src = d.path().join("src");
+            let folder = d.path().join("r/pool/p/o1/data");
+            let pooled = [crate::sync::outputs::Pooled {
+                name: "target".to_string(),
+                path: folder.clone(),
+                layer: None,
+            }];
+            let at = Attempt {
+                id: "t.1",
+                pooled: &pooled,
+                jobs: 1,
+            };
+            for writes_tree in [false, true] {
+                let mut spec = crate::serve::tests_spec();
+                spec.writes_tree = writes_tree;
+                let mut target = decl("target");
+                target.point = Point::Env("CARGO_TARGET_DIR".into());
+                spec.derived.outputs = vec![target];
+                let Plan::Run(r) = prepare(
+                    b,
+                    &root,
+                    &dir,
+                    &src,
+                    &spec,
+                    &at,
+                    &RunnerArgs::local("0000aaaa"),
+                )
+                .unwrap() else {
+                    panic!("a container job")
+                };
+                let m = r.outputs.iter().find(|o| o.host == folder).unwrap();
+                let at_default = m.inside == "/work/target";
+                let named = r
+                    .env
+                    .iter()
+                    .any(|(k, v)| k == "CARGO_TARGET_DIR" && *v == m.inside);
+                assert!(
+                    at_default || named,
+                    "writes_tree {writes_tree}: the folder is at {} and the tool is not told: {:?}",
+                    m.inside,
+                    r.env
+                );
+            }
         })
         .unwrap();
     }

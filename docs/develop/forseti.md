@@ -703,8 +703,11 @@ A stage's build-output folders, as its preset declares them (`vordr::preset` rea
 `OutputDecl` is `{name, path, point, mtime, reuse, trim}`: `point` says how the tool finds the folder (`Env(NAME)`, a
 `Flag` list with `{dir}`, or a `Mount` at `path` under the source), `reuse` when a folder may be reused (`Always` or
 `Lock(files)`), `trim` how the guard trims it. The hub puts the stage's declarations in `Derived::outputs`; the runner
-mounts one folder per output at `inside_of`: `/outputs/NAME`, or `/work/PATH` for a mount, the same for every job so
-package ids and compiler-cache keys agree across worktrees. A stage that declares none gets no build folder.
+mounts one folder per output by the one `contract(cwd, decl)` (2026-12-19): at the tool's default path `/work/CWD/PATH`
+whatever the stage writes (a stage that declares `outputs` or `writes` gets the same mount as any other), plus the
+variable of an `Env` point set to that path, so a script that ignores the variable and a tool that reads it both write in
+the folder. The path is the same for every job, so package ids and compiler-cache keys agree across worktrees. A stage
+that declares none gets no build folder. `inside_of` (`/outputs/NAME`) remains for the artifact builds only.
 
 ## Rows (`row`)
 
