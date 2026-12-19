@@ -871,7 +871,7 @@ impl<W: Write + 'static> Serve<W> {
 
     /// The walks the released pool folders owe (the write bits of their files): one call on the guard class, never in a
     /// job's release time. A walk that ended makes folders lendable, so the offers are read again (an event, no timer).
-    pub(super) fn settle_folders(&mut self, b: &saman::Blocking) -> Next {
+    pub(super) fn settle_folders(&mut self, _b: &saman::Blocking) -> Next {
         if self.running("settle") {
             return Next::Go;
         }

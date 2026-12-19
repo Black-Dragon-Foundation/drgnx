@@ -2084,7 +2084,8 @@ mod tests {
 
     // [D] pure (the switch proof run of 2026-12-12: a build script copied a vendored file, read-only, into `target`; the
     // container has no right to write over what it does not own the write bit of, so the run that built `target` again in
-    // the same folder ended "Permission denied"). A folder lent again is writable by its owner, down to its files.
+    // the same folder ended "Permission denied"). A folder lent again is writable by its owner, down to its files: the walk a released folder owes
+    // (`Pool::settle_writable`) does it, and the lend itself walks nothing.
     #[test]
     fn a_folder_lent_again_is_writable_by_its_owner_down_to_its_files() {
         use std::os::unix::fs::PermissionsExt;
@@ -2100,7 +2101,10 @@ mod tests {
             eitri::fs::write(b, &file, "x").unwrap();
             eitri::fs::set_permissions(b, &file, std::fs::Permissions::from_mode(0o444)).unwrap();
             eitri::fs::set_permissions(b, &dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let id = l.id.clone();
             p.release(b, l, "w1", &tree).unwrap();
+            p.owe_writable(b, &id).unwrap();
+            p.settle_writable(b);
             let again = p.borrow(b, &k, &target(), src.path(), "w2", &tree).unwrap();
             let mode = |p: &Path| eitri::fs::metadata(b, p).unwrap().permissions().mode();
             assert_eq!(mode(&file) & 0o200, 0o200, "the file is read-only");
