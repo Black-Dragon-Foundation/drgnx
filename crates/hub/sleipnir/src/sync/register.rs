@@ -966,6 +966,9 @@ impl Register {
                             Err(ref err) if err.kind() == std::io::ErrorKind::NotFound
                         )
                     })
+                    // R1: the entry comes before the folder; a live maker holds its lock from before the entry until the
+                    // folder's own claim, so an entry being made is not gone (the kernel drops the lock with its holder)
+                    && !super::guard::claim_live(b, self, &e.item.id)
             })
             .map(|e| e.item.id.clone())
             .collect()

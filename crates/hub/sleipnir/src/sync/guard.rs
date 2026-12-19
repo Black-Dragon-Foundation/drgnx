@@ -570,7 +570,7 @@ pub(crate) fn wait_free(
 
 /// Whether a process holds ITEM's claim, or its maker's lock ([`lock_rel`]). An item with no claim, or a claim path that
 /// is not there, has no live holder; a probe that fails is taken as live (nothing is done to an item that may be read).
-fn claim_live(b: &saman::Blocking, reg: &Register, id: &str) -> bool {
+pub(crate) fn claim_live(b: &saman::Blocking, reg: &Register, id: &str) -> bool {
     let Some((item, rel)) = reg.get(id) else {
         return false;
     };
