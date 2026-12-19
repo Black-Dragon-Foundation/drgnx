@@ -1244,6 +1244,13 @@ attempt ends. A running job's `mem-peak` file (written by job-exec) sets what it
   directory that holds a file of the tree gets the newest mtime of the files below it, so a new or changed file (mtime now)
   moves its directory and every parent to the tree root. A directory that held a file of the manifest which the tree no
   longer has gets mtime now, with its parents. A directory with no tree file is left as it is.
+- **Writers of a folder (2026-12-19).** A prune, a trim and a layer merge change a folder only under `hold`, then `seed`
+  exclusive: a folder that a layer or a copy reads is left as it is (`trim_released` and `prune_unused` take `seed` too).
+  A folder whose output has a prune rule (a working set: it holds what the next job reads) is never trimmed at release;
+  the disk guard drops whole idle folders instead and the quota's shortfall says what stays. A trim, a prune or a merge
+  that cannot finish, or a merge that replaced a folder of the prune rule, marks the folder cold (`Meta::cold`): its
+  release records no source and its next borrow is cold, so a half-removed folder is never warm. The plan never takes a
+  cache that has a declared budget while a running or queued job of its role holds a pool folder (`PlanPins::cache_roles`).
 - **Writable at borrow.** A folder that has files is made writable by its owner at borrow (`make_writable`: files and
   folders, no link followed). A tool that copies a read-only input (a vendored crate's file) keeps its mode, and the job's
   container has no right to write over such a file, so the next build in the folder would end `Permission denied`.

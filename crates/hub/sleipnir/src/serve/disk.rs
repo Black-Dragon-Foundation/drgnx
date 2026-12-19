@@ -1037,6 +1037,7 @@ impl Ctx {
         pins.newest.extend(pool.kept);
         pins.dead.extend(pool.dead);
         pins.roles.extend(pool.roles);
+        pins.cache_roles.extend(pool.cache_roles);
         // a bundle that does not go by `versions_to_drop` (the one serve runs from, a newer one, a held one, the
         // newest older one) is never taken, not even at the stop floor
         pins.active.extend(

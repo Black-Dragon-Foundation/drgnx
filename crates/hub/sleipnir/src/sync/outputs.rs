@@ -170,6 +170,10 @@ struct Meta {
     trimmed_at: u64,
     #[serde(default)]
     trim: TrimDecl,
+    /// A trim, a prune or a merge lost part of the folder ([`Pool::mark_cold`]): its release records no source and the next
+    /// borrow is cold. Never a folder left half and warm.
+    #[serde(default)]
+    cold: bool,
 }
 
 fn read_meta(b: &saman::Blocking, dir: &Path) -> Meta {
@@ -309,6 +313,7 @@ mod scratch_tests;
 mod seed;
 #[cfg(test)]
 mod share_tests;
+mod writers;
 #[cfg(test)]
 mod writers_tests;
 
@@ -679,13 +684,15 @@ impl Pool {
             };
             // warm: files, the record of the source they came from, and a folder of this share (a job that did not end, or a
             // folder of another share, left files that this job's cost record must not call warm)
-            let warm = has_files && p.meta.manifest.is_some() && p.meta.share == share;
+            let warm =
+                has_files && p.meta.manifest.is_some() && !p.meta.cold && p.meta.share == share;
             // a folder under a layer stays as it is until the merge, and a scratch folder is nobody's: the record, the stage
             // and the manifest are not the job's
             if !layered && kind == LeaseKind::Keep {
                 let mut meta = p.meta;
                 // unknown until the job ends well: a crash leaves a folder the next borrow touches whole
                 meta.manifest = None;
+                meta.cold = false;
                 meta.times = BTreeMap::new();
                 meta.stage = stage.to_string();
                 meta.share = share.to_string();
@@ -766,6 +773,10 @@ impl Pool {
         {
             return Ok(0);
         }
+        // a layer or a copy that reads the folder keeps it as it is (the writers' rule: `hold`, then `seed` exclusive)
+        let Some(_unread) = lock_unread(b, &l.dir)? else {
+            return Ok(0);
+        };
         drop(gate);
         let list = l.path.join(&rule.used);
         let Ok(text) = eitri::fs::read_to_string(b, &list) else {
@@ -782,13 +793,8 @@ impl Pool {
         }
         let key = regex::Regex::new(&rule.key)
             .map_err(|e| villa::Error::invalid(format!("a prune key: {e}")))?;
-        let (mut freed, mut seen) = (0, 0);
-        for d in &rule.dirs {
-            for path in folders::unused_units(b, &l.path.join(d), (&key, &used), 2, &mut seen) {
-                freed += blocks_bytes(b, &path);
-                self.remove_rel(b, &path)?;
-            }
-        }
+        let mut seen = 0;
+        let freed = self.remove_units(b, l, (&rule.dirs, &key, &used), &mut seen)?;
         // a list that names units, and not one entry of the rule's folders that carries a unit key: the rule does not fit
         // the tool's layout, and prune has never removed anything (cache audit A2)
         if seen == 0 && blocks_bytes(b, &l.path) > 0 {
@@ -844,8 +850,11 @@ impl Pool {
         let mut meta = read_meta(b, &l.dir);
         meta.worktree = worktree.to_string();
         meta.stage = l.stage.clone();
-        meta.manifest = Some(tree.iter().cloned().collect());
-        meta.times = l.times.clone();
+        // a folder a trim or a prune lost part of (`cold`) records no source
+        (meta.manifest, meta.times) = match meta.cold {
+            true => (None, BTreeMap::new()),
+            false => (Some(tree.iter().cloned().collect()), l.times.clone()),
+        };
         write_meta(b, &l.dir, &meta)?;
         let mut reg = Register::open(b, &self.root)?;
         reg.touch(b, &l.id, now)?;
@@ -854,7 +863,8 @@ impl Pool {
         {
             reg.record_borrow(b, &rel.display().to_string(), l.borrow, cost)?;
         }
-        if blocks_bytes(b, &l.dir.join("data")) > self.cap {
+        // a working set (its output has a prune rule) is never trimmed at release: the guard drops whole idle folders
+        if meta.trim.prune.is_none() && blocks_bytes(b, &l.dir.join("data")) > self.cap {
             self.trim_released(b, &part, &l, &meta.trim, now)?;
         }
         Ok(())
@@ -878,6 +888,10 @@ impl Pool {
         {
             return Ok(());
         }
+        // a layer or a copy that reads the folder keeps it as it is
+        let Some(_unread) = lock_unread(b, &l.dir)? else {
+            return Ok(());
+        };
         drop(gate);
         let how = TrimPass {
             b,
@@ -943,33 +957,7 @@ impl Pool {
         } = *how;
         let data = dir.join("data");
         let before = blocks_bytes(b2, &data);
-        let mut size = blocks_bytes(b2, &data);
-        if size > cap {
-            if *t == TrimDecl::default() {
-                for c in subdirs(b2, &data) {
-                    if let Ok(rel) = c.strip_prefix(&self.root) {
-                        remove_beneath(b, &self.root, rel)
-                            .map_err(|e| io_err("a folder to empty", e))?;
-                    }
-                }
-            }
-            for entry in &t.drop_order {
-                if size <= cap {
-                    break;
-                }
-                let rel = data.join(entry);
-                let Ok(rel) = rel.strip_prefix(&self.root) else {
-                    continue;
-                };
-                match remove_beneath(b, &self.root, rel) {
-                    Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                        return Err(io_err("an entry to drop", e));
-                    }
-                    _ => {}
-                }
-                size = blocks_bytes(b2, &data);
-            }
-        }
+        self.drop_entries(b2, (b, t, cap), dir)?;
         let mut meta = read_meta(b2, dir);
         meta.trimmed_at = now;
         write_meta(b2, dir, &meta)?;

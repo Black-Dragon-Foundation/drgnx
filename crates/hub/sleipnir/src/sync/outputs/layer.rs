@@ -339,16 +339,30 @@ impl Pool {
         } else {
             None
         };
+        // the prune rule's folders the folder has now: a job that replaced or removed one in its layer leaves no warm build
+        let data = l.dir.join("data");
+        let is_dir = |d: &String| eitri::fs::metadata(b, data.join(d)).is_ok_and(|m| m.is_dir());
+        let rule = read_meta(b, &l.dir).trim.prune;
+        let had: Vec<&String> = rule
+            .iter()
+            .flat_map(|r| &r.dirs)
+            .filter(|d| is_dir(d))
+            .collect();
         let end = self.end_layer(b, &l.id, &layer, finished, alone.is_some());
         drop(alone);
+        let hollow = matches!(end, End::Merged { .. }) && had.iter().any(|d| !is_dir(d));
         let now = epoch_s();
         let mut reg = Register::open(b, &self.root)?;
         match end {
             End::Merged { .. } => {
                 let mut meta = read_meta(b, &l.dir);
                 meta.worktree = worktree.to_string();
-                meta.manifest = Some(tree.iter().cloned().collect());
-                meta.times = l.times.clone();
+                meta.cold = hollow;
+                (meta.manifest, meta.times) = if hollow {
+                    (None, Default::default())
+                } else {
+                    (Some(tree.iter().cloned().collect()), l.times.clone())
+                };
                 write_meta(b, &l.dir, &meta)?;
                 reg.touch(b, &l.id, now)?;
                 if let Some(cost) = cost_s
