@@ -198,8 +198,12 @@ async task has none:
   beats, takes no lock and waits for nothing. The `Mailbox` owner has one (`OwnerReport::beat`), so a stuck tick shows.
   A store thread of `urdr` (and its graph writer) has one too (`Store::beat`, `Writer::beat`): busy with the label
   `request` while a request or a batch runs, with a 5 s budget. A thread does not know its place in the hub; the code
-  that opened the store says so with `beat.set_critical(true)` (for `runtime.db` and the work graph), and the control
-  thread counts only a critical beat as a stall of the hub. A call that takes as long as the disk takes (a `COMMIT`, a
+  that opened the store says so with `beat.set_health(Health::Service)` (for `runtime.db`, `work.db` and `jobs.db`).
+  Every beat has one `Health` (`Beat::new` takes it): `Process` (the control thread, the accept loop, the canaries: a
+  stall means the hub is stuck, so the ping is held and the hang is counted), `Service` (a store, the runners queue's
+  owner, a supervised child or link: a stall gives one dump, one warning, one notice and `degraded` in `status`, then
+  `Recovered` when it moves, and never holds the ping, counts a hang or forces an end) or `Shown` (only shown in
+  `status`). One owner has one `Beat`. A call that takes as long as the disk takes (a `COMMIT`, a
   `VACUUM`, the checkpoint: the labels `commit` and `maintain`) is `beat.slow(label)`: a `Slow` beat is never a stall,
   however old; `status` shows it with its label and age. A request that does its own work stays busy, and its budget is
   the rule. Nothing waits inside the work.db writer's transaction for another thread, a file or git: the close rule
@@ -234,7 +238,7 @@ worker, a pack's parse worker) has one state, `ChildState` (`Starting`, `Running
 - The restart intensity is 3 restarts in 60 s (`INTENSITY`, `WINDOW`). The next crash puts the child `Down { Intensity }`:
   it stays down until the hub restarts, with one WARN and one notice (`set_notice_sink`; the hub sends it as a `notice`
   event). A restart waits 1 s, 2 s, then 4 s (at most 8 s).
-- `Supervised` owns one child's state, its restart times and its non-critical `Beat` (label `starting`, `running`,
+- `Supervised` owns one child's state, its restart times and its `Service` `Beat` (label `starting`, `running`,
   `backoff` or `down`). It starts no process: the caller starts and ends it (through `draugr`). A child that runs all the
   time uses `Supervised::run(start)`, which starts it again after a crash. A child that starts on demand (the engine, the
   embed worker, the parse workers) tells its `Supervised` with `started()` and `ended(normal)`, ignores the backoff (it
