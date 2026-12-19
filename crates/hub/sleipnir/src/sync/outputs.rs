@@ -288,6 +288,8 @@ mod scratch_tests;
 mod seed;
 #[cfg(test)]
 mod share_tests;
+#[cfg(test)]
+mod writable_tests;
 mod writers;
 #[cfg(test)]
 mod writers_tests;
@@ -799,6 +801,11 @@ impl Pool {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(io_err("an entry to remove", e)),
             _ => Ok(()),
         }
+    }
+
+    /// Stub: the walks owed by released folders (the folders in `Settling`): the folder id and the seconds the walk took.
+    pub fn settle_writable(&mut self, _b: &saman::Blocking) -> Vec<(String, f64)> {
+        vec![]
     }
 
     /// [`Pool::release_with`] with no cost measured.

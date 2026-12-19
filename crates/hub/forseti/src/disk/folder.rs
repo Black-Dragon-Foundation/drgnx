@@ -7,6 +7,7 @@
 //!   |             +----release(none)-------> Free{Unknown(NoEvidence)}
 //!   |             +----unfinished----------> Free{Unknown(NotFinished)}
 //!   +--prune-begin--> Changing(Prune) --end--> Free{Built}  |  --failed--> Free{Unknown(Interrupted(Prune))}
+//!   +--settle-begin--> Settling --end--> Free{content as it was}   (a restart leaves it Settling: the walk is owed)
 //!   +--merge-begin--> Changing(Merge) --end--> Free{Built or Unknown(NoEvidence)}
 //!                                       --failed--> Free{Unknown(Interrupted(Merge))}   (the host trashes the folder)
 //! ```
@@ -93,6 +94,9 @@ pub enum Phase {
     Lent,
     /// Files change under the runner's hand.
     Changing(Op),
+    /// A job ended in it and its files are owed their write bits (a tool may copy a read-only input): the walk runs after
+    /// the job's result is sent, and the folder is lent to no job until it ends.
+    Settling,
 }
 
 /// The stage that last borrowed the folder, and what it keeps of it: the claim that makes the folder that stage's own.
@@ -174,6 +178,10 @@ pub enum Event {
         source: Option<String>,
     },
     MergeFailed,
+    /// The folder is free and its files are owed their write bits.
+    SettleBegin,
+    /// The walk ended: the content is as it was, and a job may take the folder.
+    SettleEnd,
     /// A pass names the folder for removal: refused unless it is free.
     Plan,
     /// The source record the entry names is gone or unreadable.
@@ -237,6 +245,8 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
             n.phase = Phase::Free;
             n.content = unknown(Why::Interrupted(Op::Merge));
         }
+        (Phase::Free, Event::SettleBegin) => n.phase = Phase::Settling,
+        (Phase::Settling, Event::SettleEnd) => n.phase = Phase::Free,
         (Phase::Free, Event::Plan) => {}
         (_, Event::SourceLost) => {
             if matches!(f.content, Content::Built { .. }) {
@@ -253,6 +263,8 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
             n.phase = Phase::Free;
             n.content = unknown(Why::Interrupted(op));
         }
+        // a walk that did not end is owed still: it changes modes only, so the content is as it was
+        (Phase::Settling, Event::Restart { .. }) => {}
         (Phase::Free, Event::Restart { .. }) => {}
         _ => return Err(refuse()),
     }
@@ -265,6 +277,7 @@ fn phase_word(p: Phase) -> &'static str {
         Phase::Lent => "lent",
         Phase::Changing(Op::Prune) => "pruning",
         Phase::Changing(Op::Merge) => "merging",
+        Phase::Settling => "settling",
     }
 }
 
@@ -279,6 +292,8 @@ fn event_word(e: &Event) -> &'static str {
         Event::MergeBegin => "merge-begin",
         Event::MergeEnd { .. } => "merge-end",
         Event::MergeFailed => "merge-failed",
+        Event::SettleBegin => "settle-begin",
+        Event::SettleEnd => "settle-end",
         Event::Plan => "plan",
         Event::SourceLost => "source-lost",
         Event::Restart { .. } => "restart",
