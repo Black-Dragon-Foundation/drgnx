@@ -492,6 +492,10 @@ fn an_ask_past_its_bound_gets_store_too_slow() {
             });
             assert!(polled(&mut ask).is_none(), "the answer waits for the ack");
             q.job_on_owner("xt");
+            // the owner ended messages in the first window (the read above): it made progress, so the bound is on the
+            // silence of the window after it, with the owner idle and the writer held
+            clock.advance(jb::ASK_ACK_BOUND + std::time::Duration::from_secs(1));
+            assert!(polled(&mut ask).is_none(), "the first window had progress");
             clock.advance(jb::ASK_ACK_BOUND + std::time::Duration::from_secs(1));
             let answer = bounded("the ask's end", ask).await;
             let err = answer.expect_err("past its bound");
