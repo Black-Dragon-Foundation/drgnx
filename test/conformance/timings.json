@@ -1,0 +1,3044 @@
+{
+  "cases": [
+    {
+      "name": "adapters/agy-rebase",
+      "ms": 266
+    },
+    {
+      "name": "adapters/claude-rebase",
+      "ms": 384
+    },
+    {
+      "name": "adapters/dsh-rebase",
+      "ms": 303
+    },
+    {
+      "name": "adapters/kimi-rebase",
+      "ms": 303
+    },
+    {
+      "name": "agents/a-failed-start-leaves-no-session-dir",
+      "ms": 854
+    },
+    {
+      "name": "agents/a-hub-run-own-edit-of-a-mirror-is-refused",
+      "ms": 343
+    },
+    {
+      "name": "agents/a-never-is-refused-where-the-user-sees-it",
+      "ms": 299
+    },
+    {
+      "name": "agents/agy-asks-and-shows-the-diff",
+      "ms": 854
+    },
+    {
+      "name": "agents/agy-loads-a-session-with-its-replay",
+      "ms": 580
+    },
+    {
+      "name": "agents/agy-resumes-after-a-hub-restart",
+      "ms": 779
+    },
+    {
+      "name": "agents/agy-shows-every-update",
+      "ms": 398
+    },
+    {
+      "name": "agents/agy-starts-and-shows-what-it-reported",
+      "ms": 200
+    },
+    {
+      "name": "agents/agy-steers-and-cancels",
+      "ms": 3564
+    },
+    {
+      "name": "agents/attention-is-derived-by-the-hub",
+      "ms": 350
+    },
+    {
+      "name": "agents/codex-gateway-sign-in",
+      "ms": 255
+    },
+    {
+      "name": "agents/codex-gateway-token-dies-with-the-session",
+      "ms": 251
+    },
+    {
+      "name": "agents/list-is-shaped-per-class",
+      "ms": 246
+    },
+    {
+      "name": "agents/mirror-shapes-unchanged",
+      "ms": 247
+    },
+    {
+      "name": "agents/parity-context-and-slash-commands",
+      "ms": 401
+    },
+    {
+      "name": "agents/permission-answered-by-the-user",
+      "ms": 347
+    },
+    {
+      "name": "agents/permission-answered-through-its-card",
+      "ms": 346
+    },
+    {
+      "name": "agents/permission-rechecked-after-the-answer",
+      "ms": 348
+    },
+    {
+      "name": "agents/probe-answers",
+      "ms": 180
+    },
+    {
+      "name": "agents/probe-bad-command",
+      "ms": 181
+    },
+    {
+      "name": "agents/probe-times-out",
+      "ms": 1183
+    },
+    {
+      "name": "agents/resume-after-restart",
+      "ms": 2580
+    },
+    {
+      "name": "agents/resume-falls-back-to-load",
+      "ms": 574
+    },
+    {
+      "name": "agents/send-during-turn-queues",
+      "ms": 3311
+    },
+    {
+      "name": "agents/send-if-free-never-interrupts",
+      "ms": 3315
+    },
+    {
+      "name": "agents/start-claude",
+      "ms": 194
+    },
+    {
+      "name": "agents/start-codex",
+      "ms": 197
+    },
+    {
+      "name": "agents/start-env-reaches-the-agent",
+      "ms": 246
+    },
+    {
+      "name": "agents/start-env-refuses-other-names",
+      "ms": 4467
+    },
+    {
+      "name": "agents/steps-are-streamed",
+      "ms": 246
+    },
+    {
+      "name": "agents/stop-before-the-prompts-line-cancels-after-it",
+      "ms": 3363
+    },
+    {
+      "name": "agents/stop-is-the-only-cancel",
+      "ms": 1458
+    },
+    {
+      "name": "agents/stop-with-no-turn-ends-the-session",
+      "ms": 296
+    },
+    {
+      "name": "agents/transcript-redacts-a-key",
+      "ms": 296
+    },
+    {
+      "name": "agents/update-waits-only-for-a-running-turn",
+      "ms": 2237
+    },
+    {
+      "name": "agents/v2-agent-exit-restarts-as-v1",
+      "ms": 2155
+    },
+    {
+      "name": "agents/v2-agent-that-always-exits-is-restarted-once",
+      "ms": 6393
+    },
+    {
+      "name": "agents/v2-background-cancel",
+      "ms": 1402
+    },
+    {
+      "name": "agents/v2-background-shell-exit",
+      "ms": 295
+    },
+    {
+      "name": "agents/v2-background-subagent",
+      "ms": 299
+    },
+    {
+      "name": "agents/v2-falls-back-to-v1",
+      "ms": 295
+    },
+    {
+      "name": "agents/v2-initialize-error-falls-back-to-v1",
+      "ms": 2156
+    },
+    {
+      "name": "agents/v2-monitor-settles",
+      "ms": 345
+    },
+    {
+      "name": "agents/v2-resume-sends-the-snapshot",
+      "ms": 2431
+    },
+    {
+      "name": "always/a-once-answer-leaves-no-grant",
+      "ms": 350
+    },
+    {
+      "name": "always/an-always-answer-is-recorded",
+      "ms": 346
+    },
+    {
+      "name": "always/revoking-marks-the-grant-and-says-what-is-kept",
+      "ms": 295
+    },
+    {
+      "name": "basics/a-second-hub-exits-3",
+      "ms": 2800
+    },
+    {
+      "name": "basics/agents-list-empty",
+      "ms": 177
+    },
+    {
+      "name": "basics/events-since-from-the-store",
+      "ms": 194
+    },
+    {
+      "name": "basics/events-since-resync-after-retention",
+      "ms": 194
+    },
+    {
+      "name": "basics/events-since-without-a-work-db",
+      "ms": 178
+    },
+    {
+      "name": "basics/ping",
+      "ms": 176
+    },
+    {
+      "name": "basics/shutdown-ends-the-hub",
+      "ms": 4951
+    },
+    {
+      "name": "basics/status-disk-pressure-omitted",
+      "ms": 177
+    },
+    {
+      "name": "basics/status-embedder-is-none-without-a-gpu",
+      "ms": 184
+    },
+    {
+      "name": "basics/status-embedder-waits-for-the-engine",
+      "ms": 181
+    },
+    {
+      "name": "basics/status-held-readers-omitted",
+      "ms": 181
+    },
+    {
+      "name": "basics/status-shape-v1",
+      "ms": 176
+    },
+    {
+      "name": "basics/two-hundred-connections-each-get-an-answer",
+      "ms": 2963
+    },
+    {
+      "name": "bridge/a-call-while-away-waits-then-errors",
+      "ms": 18049
+    },
+    {
+      "name": "bridge/an-in-flight-call-is-an-error-never-a-retry",
+      "ms": 21380
+    },
+    {
+      "name": "bridge/drgnx-agent-in-the-environment-is-ignored",
+      "ms": 2252
+    },
+    {
+      "name": "bridge/gives-up",
+      "ms": 4617
+    },
+    {
+      "name": "bridge/outside-is-service-class-and-ext",
+      "ms": 8729
+    },
+    {
+      "name": "bridge/outside-refuses-an-untrusted-directory",
+      "ms": 1937
+    },
+    {
+      "name": "bridge/stdin-eof-ends-it",
+      "ms": 3860
+    },
+    {
+      "name": "bridge/survives-a-hub-restart",
+      "ms": 4642
+    },
+    {
+      "name": "bridge/survives-a-hub-restart-modern",
+      "ms": 8758
+    },
+    {
+      "name": "bridge/tools-list-from-the-cache-while-away",
+      "ms": 4617
+    },
+    {
+      "name": "browser/private-grant-by-name-only-that-name",
+      "ms": 2367
+    },
+    {
+      "name": "browser/the-endpoint-refuses-a-wrong-secret",
+      "ms": 179
+    },
+    {
+      "name": "browser/web-first-denied-makes-one-card",
+      "ms": 244
+    },
+    {
+      "name": "browser/web-session-grant-lets-the-retry-through",
+      "ms": 697
+    },
+    {
+      "name": "budget/a-dollar-budget-fires-on-a-subscription-plan",
+      "ms": 14218
+    },
+    {
+      "name": "budget/a-plan-limit-covers-its-runs",
+      "ms": 1113
+    },
+    {
+      "name": "budget/a-spec-limit-pauses-every-plan",
+      "ms": 2822
+    },
+    {
+      "name": "budget/budget-event-coalesces",
+      "ms": 9564
+    },
+    {
+      "name": "budget/gateway-refuses-over-plan",
+      "ms": 246
+    },
+    {
+      "name": "budget/pace-by-window",
+      "ms": 295
+    },
+    {
+      "name": "budget/raise-a-direct-session",
+      "ms": 299
+    },
+    {
+      "name": "budget/raise-resumes-the-scope-that-hit",
+      "ms": 3823
+    },
+    {
+      "name": "budget/raise-under-a-still-reached-ancestor",
+      "ms": 2366
+    },
+    {
+      "name": "budget/start-with-a-share-of-the-week",
+      "ms": 251
+    },
+    {
+      "name": "budget/tree",
+      "ms": 557
+    },
+    {
+      "name": "budget/worker-paused-at-its-managers-limit",
+      "ms": 248
+    },
+    {
+      "name": "bus/a-job-moves-reach-a-subscriber-that-resumes-across-a-hub-restart",
+      "ms": 405
+    },
+    {
+      "name": "bus/a-new-subscriber-gets-one-resync-to-the-head",
+      "ms": 481
+    },
+    {
+      "name": "bus/a-write-to-work-db-is-one-change-and-a-cursor-resumes",
+      "ms": 179
+    },
+    {
+      "name": "bus/heads-name-every-store-with-instance-and-version",
+      "ms": 180
+    },
+    {
+      "name": "bus/index-pause-publishes",
+      "ms": 330
+    },
+    {
+      "name": "clash/sessions-outside-a-run-get-clashes",
+      "ms": 366
+    },
+    {
+      "name": "class/matrix",
+      "ms": 1493
+    },
+    {
+      "name": "cli/browser-asks-the-hub",
+      "ms": 534
+    },
+    {
+      "name": "cli/browser-install-bad-digest",
+      "ms": 51
+    },
+    {
+      "name": "cli/browser-install-from-a-fixture",
+      "ms": 84
+    },
+    {
+      "name": "cli/graph-backup-checks",
+      "ms": 241
+    },
+    {
+      "name": "cli/graph-export-sorted",
+      "ms": 304
+    },
+    {
+      "name": "cli/graph-revert",
+      "ms": 304
+    },
+    {
+      "name": "cli/job-approve",
+      "ms": 1717
+    },
+    {
+      "name": "cli/job-propose",
+      "ms": 401
+    },
+    {
+      "name": "cli/job-resume",
+      "ms": 613
+    },
+    {
+      "name": "cli/job-status",
+      "ms": 402
+    },
+    {
+      "name": "cli/job-stop",
+      "ms": 305
+    },
+    {
+      "name": "cli/machines-report",
+      "ms": 227
+    },
+    {
+      "name": "cli/rk-probe-result-key-facts",
+      "ms": 230
+    },
+    {
+      "name": "cli/runner-disk-why",
+      "ms": 5290
+    },
+    {
+      "name": "cli/runner-net",
+      "ms": 330
+    },
+    {
+      "name": "comments/add-steer-reply",
+      "ms": 863
+    },
+    {
+      "name": "comments/list-pages",
+      "ms": 255
+    },
+    {
+      "name": "container-net/fetch-net-allow-list",
+      "ms": 188
+    },
+    {
+      "name": "control/ping-status-and-stacks-answer",
+      "ms": 182
+    },
+    {
+      "name": "coord/a-write-before-work-db-is-ready-says-so",
+      "ms": 180
+    },
+    {
+      "name": "coord/cards-settle-once",
+      "ms": 190
+    },
+    {
+      "name": "coord/events-add-is-broadcast-once",
+      "ms": 1197
+    },
+    {
+      "name": "coord/messages-send-held-by-version",
+      "ms": 195
+    },
+    {
+      "name": "coord/review-mark-and-its-event-commit-together",
+      "ms": 192
+    },
+    {
+      "name": "debug/agent-tools-follow-debugging",
+      "ms": 700
+    },
+    {
+      "name": "debug/background-task",
+      "ms": 1184
+    },
+    {
+      "name": "debug/bisect-runs-sealed",
+      "ms": 7689
+    },
+    {
+      "name": "debug/compound-stop-all",
+      "ms": 4765
+    },
+    {
+      "name": "debug/configs-name-missing-adapters",
+      "ms": 178
+    },
+    {
+      "name": "debug/console-completions",
+      "ms": 179
+    },
+    {
+      "name": "debug/disassembly",
+      "ms": 5596
+    },
+    {
+      "name": "debug/hot-reload",
+      "ms": 229
+    },
+    {
+      "name": "debug/inline-breakpoints",
+      "ms": 179
+    },
+    {
+      "name": "debug/install-refusals",
+      "ms": 177
+    },
+    {
+      "name": "debug/memory-view",
+      "ms": 178
+    },
+    {
+      "name": "debug/partner-agent-investigates",
+      "ms": 7781
+    },
+    {
+      "name": "debug/partner-agent-reads-heap",
+      "ms": 352
+    },
+    {
+      "name": "debug/partner-agent-under-balanced",
+      "ms": 649
+    },
+    {
+      "name": "debug/partner-agent-under-cautious",
+      "ms": 549
+    },
+    {
+      "name": "debug/run-without-debugging",
+      "ms": 177
+    },
+    {
+      "name": "debug/start-select-stop",
+      "ms": 230
+    },
+    {
+      "name": "debug/task-runs-in-a-tab",
+      "ms": 181
+    },
+    {
+      "name": "debug/triggered-breakpoints",
+      "ms": 178
+    },
+    {
+      "name": "delivery/gate-holds-a-stale-agent",
+      "ms": 197
+    },
+    {
+      "name": "delivery/peer-text-quoted",
+      "ms": 252
+    },
+    {
+      "name": "edit-history/agent-edit-reverted-user-text-stays",
+      "ms": 514
+    },
+    {
+      "name": "edit-history/agent-edits-never-list-your-changes",
+      "ms": 359
+    },
+    {
+      "name": "edit-history/consumer-blame-names-the-agent",
+      "ms": 304
+    },
+    {
+      "name": "edit-history/consumer-hunks-for-a-branch",
+      "ms": 515
+    },
+    {
+      "name": "edit-history/edit-step-checkpoint-is-before-the-next-write",
+      "ms": 465
+    },
+    {
+      "name": "edit-history/redo-of-a-revert",
+      "ms": 513
+    },
+    {
+      "name": "edit-history/second-revert-reads-the-history",
+      "ms": 5079
+    },
+    {
+      "name": "edit-history/user-edit-between-steps-stays",
+      "ms": 515
+    },
+    {
+      "name": "editor/a-disconnect-drops-its-views",
+      "ms": 203
+    },
+    {
+      "name": "editor/cursor-follows-tool-calls",
+      "ms": 5272
+    },
+    {
+      "name": "editor/cursor-latency",
+      "ms": 720
+    },
+    {
+      "name": "editor/frames-are-coalesced-to-50-ms",
+      "ms": 2649
+    },
+    {
+      "name": "editor/identity-in-the-snapshot",
+      "ms": 303
+    },
+    {
+      "name": "editor/pending-from-permission",
+      "ms": 447
+    },
+    {
+      "name": "editor/presence-moves-before-the-step-closes",
+      "ms": 3223
+    },
+    {
+      "name": "editor/projected-is-three-way",
+      "ms": 365
+    },
+    {
+      "name": "editor/unwatched-files-cost-nothing",
+      "ms": 1993
+    },
+    {
+      "name": "editor/user-typing-reprojects-after-300-ms-idle",
+      "ms": 625
+    },
+    {
+      "name": "errors/an-answer-over-the-limit-is-too-large",
+      "ms": 429
+    },
+    {
+      "name": "errors/empty-lists-are-arrays",
+      "ms": 181
+    },
+    {
+      "name": "errors/every-error-has-a-code",
+      "ms": 179
+    },
+    {
+      "name": "errors/results-match-schemas",
+      "ms": 339
+    },
+    {
+      "name": "events/since-more",
+      "ms": 228
+    },
+    {
+      "name": "events/since-shape",
+      "ms": 232
+    },
+    {
+      "name": "events/subscribe-relays-events",
+      "ms": 433
+    },
+    {
+      "name": "excise/the-canary-is-gone",
+      "ms": 310
+    },
+    {
+      "name": "exec/a-user-job-gets-the-shells-environment",
+      "ms": 230
+    },
+    {
+      "name": "exec/an-agent-cannot-ask-for-no-time-box",
+      "ms": 472
+    },
+    {
+      "name": "exec/an-agent-cannot-read-another-callers-job",
+      "ms": 245
+    },
+    {
+      "name": "exec/an-agent-job-cannot-write-package-state",
+      "ms": 475
+    },
+    {
+      "name": "exec/an-agent-job-never-changes-packages",
+      "ms": 406
+    },
+    {
+      "name": "exec/an-agent-job-never-pushes",
+      "ms": 417
+    },
+    {
+      "name": "exec/list-pages",
+      "ms": 289
+    },
+    {
+      "name": "exec/log-subscribe-follows-then-ends",
+      "ms": 235
+    },
+    {
+      "name": "exec/log-subscribe-unknown-job",
+      "ms": 179
+    },
+    {
+      "name": "exec/remote-machine-refused",
+      "ms": 180
+    },
+    {
+      "name": "exec/user-job-env",
+      "ms": 236
+    },
+    {
+      "name": "exec/user-job-memory-max",
+      "ms": 233
+    },
+    {
+      "name": "exec/user-job-named",
+      "ms": 230
+    },
+    {
+      "name": "exec/user-server-has-no-time-box",
+      "ms": 283
+    },
+    {
+      "name": "extensions/a-fourth-suggestion-is-refused",
+      "ms": 285
+    },
+    {
+      "name": "extensions/a-new-catalog-is-read-on-the-next-call",
+      "ms": 183
+    },
+    {
+      "name": "extensions/a-suggestion-makes-a-card-and-installs-nothing",
+      "ms": 231
+    },
+    {
+      "name": "extensions/an-available-gnu-row-is-not-unsigned",
+      "ms": 180
+    },
+    {
+      "name": "extensions/details-of-an-installed-package",
+      "ms": 183
+    },
+    {
+      "name": "extensions/language-packs-are-asked-for",
+      "ms": 184
+    },
+    {
+      "name": "extensions/search-ranks-the-fixture",
+      "ms": 179
+    },
+    {
+      "name": "follow/moves-and-dwell",
+      "ms": 1175
+    },
+    {
+      "name": "forecast/a-new-hub-forecasts-from-the-prior",
+      "ms": 247
+    },
+    {
+      "name": "forecast/an-unpriced-profile-shows-tokens",
+      "ms": 202
+    },
+    {
+      "name": "forecast/baseline-is-kept-at-approval",
+      "ms": 459
+    },
+    {
+      "name": "forecast/plan-without-a-job",
+      "ms": 303
+    },
+    {
+      "name": "forecast/remaining-after-two-tasks",
+      "ms": 308
+    },
+    {
+      "name": "forecast/the-card-shows-the-range",
+      "ms": 250
+    },
+    {
+      "name": "forecast/the-pace-survives-a-restart",
+      "ms": 424
+    },
+    {
+      "name": "fork/agy-summary",
+      "ms": 1818
+    },
+    {
+      "name": "fork/claude-second-agent",
+      "ms": 668
+    },
+    {
+      "name": "fork/codex-second-agent",
+      "ms": 415
+    },
+    {
+      "name": "fork/has-no-job-or-card",
+      "ms": 565
+    },
+    {
+      "name": "fork/survives-restart",
+      "ms": 696
+    },
+    {
+      "name": "framing/a-partial-line-then-eof-closes-only-that-connection",
+      "ms": 177
+    },
+    {
+      "name": "framing/line-over-1-mib-closes",
+      "ms": 178
+    },
+    {
+      "name": "framing/malformed-line-with-id-gets-an-error",
+      "ms": 178
+    },
+    {
+      "name": "framing/malformed-line-without-id-is-dropped",
+      "ms": 177
+    },
+    {
+      "name": "framing/one-object-per-line",
+      "ms": 177
+    },
+    {
+      "name": "gateway/a-bad-token-is-refused-before-the-body",
+      "ms": 196
+    },
+    {
+      "name": "gateway/a-body-over-32-mib-is-413",
+      "ms": 196
+    },
+    {
+      "name": "gateway/a-gone-owners-registrations-are-pruned",
+      "ms": 178
+    },
+    {
+      "name": "gateway/a-hang-up-stops-the-upstream",
+      "ms": 195
+    },
+    {
+      "name": "gateway/a-head-over-64-kib-is-431",
+      "ms": 199
+    },
+    {
+      "name": "gateway/a-lan-http-provider-is-allowed-with-a-warning",
+      "ms": 533
+    },
+    {
+      "name": "gateway/a-lisp-agent-registers-through-the-front",
+      "ms": 245
+    },
+    {
+      "name": "gateway/a-messages-only-chain-refuses-responses",
+      "ms": 201
+    },
+    {
+      "name": "gateway/a-session-token-is-refused-on-tcp",
+      "ms": 194
+    },
+    {
+      "name": "gateway/a-spend-over-the-budget-is-recorded",
+      "ms": 251
+    },
+    {
+      "name": "gateway/an-agent-token-is-refused-on-the-editor-paths",
+      "ms": 193
+    },
+    {
+      "name": "gateway/an-editor-token-is-loopback-only",
+      "ms": 249
+    },
+    {
+      "name": "gateway/an-editor-token-is-refused-on-the-messages-path",
+      "ms": 198
+    },
+    {
+      "name": "gateway/an-editor-token-survives-a-restart",
+      "ms": 382
+    },
+    {
+      "name": "gateway/an-openrouter-base-keeps-its-v1",
+      "ms": 193
+    },
+    {
+      "name": "gateway/budget-pauses-a-lisp-job",
+      "ms": 2009
+    },
+    {
+      "name": "gateway/budget-refuses-at-equal",
+      "ms": 197
+    },
+    {
+      "name": "gateway/count-tokens-and-models-paths-pass",
+      "ms": 202
+    },
+    {
+      "name": "gateway/editor-chat-through-the-gateway",
+      "ms": 194
+    },
+    {
+      "name": "gateway/editor-embed-through-the-gateway",
+      "ms": 198
+    },
+    {
+      "name": "gateway/editor-fim-through-the-gateway",
+      "ms": 202
+    },
+    {
+      "name": "gateway/editor-requests-carry-no-restrictions",
+      "ms": 200
+    },
+    {
+      "name": "gateway/editor-stream-through-the-gateway",
+      "ms": 1700
+    },
+    {
+      "name": "gateway/every-step-failing-says-why",
+      "ms": 192
+    },
+    {
+      "name": "gateway/fallback-on-429-before-the-head",
+      "ms": 209
+    },
+    {
+      "name": "gateway/host-check-on-loopback",
+      "ms": 196
+    },
+    {
+      "name": "gateway/keys-are-never-on-disk",
+      "ms": 194
+    },
+    {
+      "name": "gateway/keys-held-lists-ids-only",
+      "ms": 480
+    },
+    {
+      "name": "gateway/keys-only-on-a-user-connection",
+      "ms": 233
+    },
+    {
+      "name": "gateway/need-keys-after-a-restart",
+      "ms": 358
+    },
+    {
+      "name": "gateway/no-fallback-once-started",
+      "ms": 548
+    },
+    {
+      "name": "gateway/no-proxy-is-respected",
+      "ms": 195
+    },
+    {
+      "name": "gateway/no-usable-step-is-refused",
+      "ms": 182
+    },
+    {
+      "name": "gateway/openrouter-restrictions-reach-the-body",
+      "ms": 199
+    },
+    {
+      "name": "gateway/proxy-from-the-environment",
+      "ms": 147
+    },
+    {
+      "name": "gateway/register-keeps-only-the-hash",
+      "ms": 178
+    },
+    {
+      "name": "gateway/request-events-and-spend-rows",
+      "ms": 199
+    },
+    {
+      "name": "gateway/responses-stream-through-the-gateway",
+      "ms": 1706
+    },
+    {
+      "name": "gateway/spend-is-own-job-for-an-agent",
+      "ms": 194
+    },
+    {
+      "name": "gateway/streaming-first-chunk-first",
+      "ms": 1702
+    },
+    {
+      "name": "gateway/the-agent-never-sees-the-key",
+      "ms": 200
+    },
+    {
+      "name": "gateway/the-last-step-passes-its-refusal-through",
+      "ms": 201
+    },
+    {
+      "name": "gateway/the-session-socket-serves-its-token",
+      "ms": 195
+    },
+    {
+      "name": "gateway/tls-with-the-system-store",
+      "ms": 320
+    },
+    {
+      "name": "grants/a-task-write-grant-closes-a-task",
+      "ms": 359
+    },
+    {
+      "name": "grants/access-request-to-grant-to-read",
+      "ms": 323
+    },
+    {
+      "name": "grants/an-agent-cannot-grant-itself",
+      "ms": 254
+    },
+    {
+      "name": "grants/an-expired-grant-is-retired-at-start-and-on-the-tick",
+      "ms": 368
+    },
+    {
+      "name": "graph/history-has-no-migration-flags",
+      "ms": 205
+    },
+    {
+      "name": "graph/lists-page",
+      "ms": 271
+    },
+    {
+      "name": "graph/put-parsed-refuses-a-denied-source",
+      "ms": 181
+    },
+    {
+      "name": "graph/put-parsed-refuses-a-task-or-plan",
+      "ms": 181
+    },
+    {
+      "name": "graph/put-parsed-round-trip",
+      "ms": 231
+    },
+    {
+      "name": "graph/record-twice-is-one",
+      "ms": 238
+    },
+    {
+      "name": "graph/revert-a-tx",
+      "ms": 254
+    },
+    {
+      "name": "graph/revert-blocked-by-a-later-change",
+      "ms": 251
+    },
+    {
+      "name": "graph/sql-is-read-only-and-user-only",
+      "ms": 195
+    },
+    {
+      "name": "hello/a-second-hello-is-refused",
+      "ms": 180
+    },
+    {
+      "name": "hello/an-agent-socket-is-agent-class",
+      "ms": 181
+    },
+    {
+      "name": "hello/challenge-on-accept",
+      "ms": 178
+    },
+    {
+      "name": "hello/newer-proto-refused",
+      "ms": 179
+    },
+    {
+      "name": "hello/no-hello-is-service",
+      "ms": 179
+    },
+    {
+      "name": "hello/replayed-hello-is-refused",
+      "ms": 177
+    },
+    {
+      "name": "hello/valid-proof-makes-user-and-hub-proves",
+      "ms": 179
+    },
+    {
+      "name": "hello/wrong-proof-refused-and-logged",
+      "ms": 177
+    },
+    {
+      "name": "history/a-hand-edit-is-file-tool",
+      "ms": 184
+    },
+    {
+      "name": "history/a-repository-change-is-parsed",
+      "ms": 239
+    },
+    {
+      "name": "history/a-ui-change-is-one-tx",
+      "ms": 230
+    },
+    {
+      "name": "history/an-agent-cannot-record",
+      "ms": 193
+    },
+    {
+      "name": "history/lists-take-a-cursor",
+      "ms": 180
+    },
+    {
+      "name": "history/provenance-of-a-mock-agent-edit",
+      "ms": 406
+    },
+    {
+      "name": "history/provenance-when-the-asks-shell-starts-late",
+      "ms": 3424
+    },
+    {
+      "name": "history/revert-preview-is-a-paged-card",
+      "ms": 611
+    },
+    {
+      "name": "hooks/a-git-that-hangs-refuses-the-step",
+      "ms": 3364
+    },
+    {
+      "name": "hooks/a-hook-card-is-withdrawn-when-its-job-stops",
+      "ms": 4327
+    },
+    {
+      "name": "hooks/a-hub-tool-is-hooked-at-its-server",
+      "ms": 300
+    },
+    {
+      "name": "hooks/a-managers-hook-card-can-be-answered",
+      "ms": 2119
+    },
+    {
+      "name": "hooks/a-slow-before-tool-hook-denies-in-2s",
+      "ms": 2810
+    },
+    {
+      "name": "hooks/allow-verdict-on-an-ask-cell-still-asks",
+      "ms": 1004
+    },
+    {
+      "name": "hooks/an-agent-kind-drgnx-is-other-at-the-seam",
+      "ms": 247
+    },
+    {
+      "name": "hooks/annotate-shows-under-the-step",
+      "ms": 296
+    },
+    {
+      "name": "hooks/at-review-an-error-makes-a-card-not-a-bounce",
+      "ms": 2270
+    },
+    {
+      "name": "hooks/at-review-annotates",
+      "ms": 4330
+    },
+    {
+      "name": "hooks/at-review-deny-fails-the-review",
+      "ms": 2376
+    },
+    {
+      "name": "hooks/at-review-dismiss-lasts-one-round",
+      "ms": 6238
+    },
+    {
+      "name": "hooks/before-commit-denies-a-managers-merge",
+      "ms": 516
+    },
+    {
+      "name": "hooks/before-commit-deny-blocks-with-a-card",
+      "ms": 4336
+    },
+    {
+      "name": "hooks/before-commit-dismiss-merges-only-for-the-user",
+      "ms": 4533
+    },
+    {
+      "name": "hooks/before-tool-deny-rm-refuses-and-tells-the-agent",
+      "ms": 1003
+    },
+    {
+      "name": "hooks/before-tool-rule-denies-a-path",
+      "ms": 298
+    },
+    {
+      "name": "hooks/kind-from-the-folded-tool-call",
+      "ms": 299
+    },
+    {
+      "name": "hooks/lock-turns-subscribed-kinds-into-asks",
+      "ms": 195
+    },
+    {
+      "name": "hub/env-set-applies-path",
+      "ms": 231
+    },
+    {
+      "name": "hub/env-set-refuses-key-names",
+      "ms": 229
+    },
+    {
+      "name": "hub/env-set-refuses-path-rule-names",
+      "ms": 231
+    },
+    {
+      "name": "hub/env-set-served-by-the-front",
+      "ms": 176
+    },
+    {
+      "name": "huddle/a-reply-never-answers-a-card",
+      "ms": 498
+    },
+    {
+      "name": "huddle/against-decision-opens-none",
+      "ms": 244
+    },
+    {
+      "name": "huddle/agreement-is-a-card",
+      "ms": 502
+    },
+    {
+      "name": "huddle/ask-under-cautious-is-a-card",
+      "ms": 422
+    },
+    {
+      "name": "huddle/clean-merge-opens-none",
+      "ms": 507
+    },
+    {
+      "name": "huddle/conflict-opens-one",
+      "ms": 448
+    },
+    {
+      "name": "huddle/reply-to-a-huddle-you-are-not-in-is-refused",
+      "ms": 404
+    },
+    {
+      "name": "jobs/artifacts-empty",
+      "ms": 178
+    },
+    {
+      "name": "jobs/check-needs-a-tree",
+      "ms": 179
+    },
+    {
+      "name": "jobs/check-refuses-an-unknown-priority",
+      "ms": 177
+    },
+    {
+      "name": "jobs/check-state-names-what-waits-for-the-user",
+      "ms": 393
+    },
+    {
+      "name": "jobs/check-state-unknown-check",
+      "ms": 176
+    },
+    {
+      "name": "jobs/checks-empty",
+      "ms": 177
+    },
+    {
+      "name": "jobs/checks-limit-is-bounded",
+      "ms": 179
+    },
+    {
+      "name": "jobs/green-needs-a-tree",
+      "ms": 177
+    },
+    {
+      "name": "jobs/green-refuses-an-unknown-role",
+      "ms": 178
+    },
+    {
+      "name": "jobs/history-unknown-job",
+      "ms": 177
+    },
+    {
+      "name": "jobs/output-needs-a-stage",
+      "ms": 179
+    },
+    {
+      "name": "jobs/peaks-cursor-refused",
+      "ms": 177
+    },
+    {
+      "name": "jobs/peaks-none-recorded",
+      "ms": 178
+    },
+    {
+      "name": "jobs/pin-list-and-unknown-id",
+      "ms": 177
+    },
+    {
+      "name": "jobs/records-forget-unknown-stage",
+      "ms": 177
+    },
+    {
+      "name": "jobs/records-prune-nothing-kept",
+      "ms": 178
+    },
+    {
+      "name": "jobs/retire-nothing-held",
+      "ms": 182
+    },
+    {
+      "name": "jobs/rk-check-state-has-warnings",
+      "ms": 293
+    },
+    {
+      "name": "jobs/rk-reads-unknown-job",
+      "ms": 179
+    },
+    {
+      "name": "jobs/status-carries-its-cursor",
+      "ms": 177
+    },
+    {
+      "name": "jobs/status-empty",
+      "ms": 482
+    },
+    {
+      "name": "jobs/status-pages",
+      "ms": 280
+    },
+    {
+      "name": "jobs/tests-subscribe-and-unsubscribe",
+      "ms": 178
+    },
+    {
+      "name": "jobs/tests-unknown-job",
+      "ms": 177
+    },
+    {
+      "name": "jobs/why-an-ended-job-gives-its-reason",
+      "ms": 2395
+    },
+    {
+      "name": "jobs/why-unknown-job",
+      "ms": 178
+    },
+    {
+      "name": "launch/a-session-gets-a-bridge",
+      "ms": 246
+    },
+    {
+      "name": "lifecycle/a-file-with-free-space-gives-it-back-at-start",
+      "ms": 1560
+    },
+    {
+      "name": "lifecycle/a-lisp-lock-naming-another-program-is-taken-over",
+      "ms": 180
+    },
+    {
+      "name": "lifecycle/a-newer-work-db-is-refused",
+      "ms": 194
+    },
+    {
+      "name": "lifecycle/a-runtime-db-migrates",
+      "ms": 358
+    },
+    {
+      "name": "lifecycle/a-stale-backend-lock-is-removed",
+      "ms": 180
+    },
+    {
+      "name": "lifecycle/a-stale-lisp-lock-directory-is-taken-over",
+      "ms": 182
+    },
+    {
+      "name": "lifecycle/a-store-step-fails-and-rebuilds",
+      "ms": 360
+    },
+    {
+      "name": "lifecycle/an-old-backend-is-reaped-at-start",
+      "ms": 372
+    },
+    {
+      "name": "lifecycle/ensure-starts-once",
+      "ms": 5129
+    },
+    {
+      "name": "lifecycle/kill-9-then-ensure-restarts",
+      "ms": 315
+    },
+    {
+      "name": "lifecycle/parent-pid-gone-ends-the-hub",
+      "ms": 179
+    },
+    {
+      "name": "lifecycle/sigterm-removes-socket-and-cap",
+      "ms": 178
+    },
+    {
+      "name": "lifecycle/socket-dir-0700-cap-0600",
+      "ms": 178
+    },
+    {
+      "name": "lifecycle/stop-ends-a-non-dumpable-hub",
+      "ms": 2144
+    },
+    {
+      "name": "lifecycle/stop-ends-it",
+      "ms": 196
+    },
+    {
+      "name": "lifecycle/stop-never-signals-a-forged-argv0",
+      "ms": 1685
+    },
+    {
+      "name": "lifecycle/stop-with-a-stale-lock-signals-nothing",
+      "ms": 1029
+    },
+    {
+      "name": "locks/a-job-refuses-a-user-login-codex-profile",
+      "ms": 246
+    },
+    {
+      "name": "locks/a-lock-that-does-not-hold-kills-the-session",
+      "ms": 198
+    },
+    {
+      "name": "locks/codex-before-tool-does-not-hook-itself",
+      "ms": 300
+    },
+    {
+      "name": "locks/codex-gateway-profile-hides-the-users-home",
+      "ms": 250
+    },
+    {
+      "name": "locks/codex-managed-hook-reaches-before-tool",
+      "ms": 298
+    },
+    {
+      "name": "locks/codex-unconfirmed-mode-refuses-the-session",
+      "ms": 245
+    },
+    {
+      "name": "locks/codex-worker-starts-under-balanced-once-enforced",
+      "ms": 247
+    },
+    {
+      "name": "locks/dsh-read-asks",
+      "ms": 249
+    },
+    {
+      "name": "locks/kimi-plan-mode-is-refused",
+      "ms": 450
+    },
+    {
+      "name": "locks/kimi-read-asks",
+      "ms": 250
+    },
+    {
+      "name": "locks/kimi-user-login-hides-the-users-home",
+      "ms": 245
+    },
+    {
+      "name": "manager/a-moved-worker-is-refused-outside-its-delegation",
+      "ms": 766
+    },
+    {
+      "name": "manager/a-moved-worker-keeps-its-delegated-grants",
+      "ms": 476
+    },
+    {
+      "name": "manager/delegated-grants-survive-a-restart",
+      "ms": 1134
+    },
+    {
+      "name": "manager/digest-wakes-batched",
+      "ms": 4223
+    },
+    {
+      "name": "manager/laundering::grant-wider-refused",
+      "ms": 309
+    },
+    {
+      "name": "manager/laundering::manager-cannot-settle-a-card",
+      "ms": 455
+    },
+    {
+      "name": "manager/laundering::manager-cannot-start-a-manager",
+      "ms": 357
+    },
+    {
+      "name": "manager/laundering::message-says-user-approved-is-text",
+      "ms": 408
+    },
+    {
+      "name": "manager/merge-counts-the-users-acceptance",
+      "ms": 564
+    },
+    {
+      "name": "manager/rotates-past-context",
+      "ms": 1259
+    },
+    {
+      "name": "manager/worker-budget-comes-out-of-its-own",
+      "ms": 360
+    },
+    {
+      "name": "matrix/an-unknown-choice-is-refused",
+      "ms": 245
+    },
+    {
+      "name": "matrix/away-turns-on-the-time-preset",
+      "ms": 193
+    },
+    {
+      "name": "matrix/browser-card-offers-scopes",
+      "ms": 192
+    },
+    {
+      "name": "matrix/private-card-offers-one-target-for-a-name-or-loopback",
+      "ms": 191
+    },
+    {
+      "name": "matrix/private-card-offers-widths-for-a-lan-literal",
+      "ms": 192
+    },
+    {
+      "name": "matrix/settle-writes-the-grant",
+      "ms": 245
+    },
+    {
+      "name": "mcp/a-closed-session-is-gone",
+      "ms": 178
+    },
+    {
+      "name": "mcp/a-fifth-connection-is-closed",
+      "ms": 177
+    },
+    {
+      "name": "mcp/a-gone-owners-sessions-are-closed",
+      "ms": 142
+    },
+    {
+      "name": "mcp/a-rare-tool-loads-on-request",
+      "ms": 1553
+    },
+    {
+      "name": "mcp/a-session-socket-is-its-identity",
+      "ms": 192
+    },
+    {
+      "name": "mcp/a-session-without-tracker-tools-lists-59",
+      "ms": 192
+    },
+    {
+      "name": "mcp/a-task-override-beats-the-profile",
+      "ms": 253
+    },
+    {
+      "name": "mcp/an-outside-bridge-is-ext-and-unverified",
+      "ms": 194
+    },
+    {
+      "name": "mcp/an-unknown-tool-is-32602",
+      "ms": 177
+    },
+    {
+      "name": "mcp/attach-needs-service-or-gets-not-allowed",
+      "ms": 177
+    },
+    {
+      "name": "mcp/bad-argument-is-a-tool-error-with-its-path",
+      "ms": 195
+    },
+    {
+      "name": "mcp/code-serves-a-nested-project",
+      "ms": 3417
+    },
+    {
+      "name": "mcp/drgnx-agent-in-the-environment-is-ignored",
+      "ms": 192
+    },
+    {
+      "name": "mcp/modern-and-legacy-handshakes",
+      "ms": 191
+    },
+    {
+      "name": "mcp/one-server-code-ops",
+      "ms": 1711
+    },
+    {
+      "name": "mcp/search-files-answers-rows",
+      "ms": 196
+    },
+    {
+      "name": "mcp/search-tools-read-the-index-only",
+      "ms": 261
+    },
+    {
+      "name": "mcp/sessions-come-back-after-a-restart",
+      "ms": 367
+    },
+    {
+      "name": "mcp/the-session-directory-is-private",
+      "ms": 178
+    },
+    {
+      "name": "mcp/the-start-list",
+      "ms": 1597
+    },
+    {
+      "name": "mcp/the-surface-is-computed-from-the-caller",
+      "ms": 177
+    },
+    {
+      "name": "mcp/tool-writes-are-broadcast-as-events",
+      "ms": 1450
+    },
+    {
+      "name": "mcp/tracker-tools-on-by-default",
+      "ms": 193
+    },
+    {
+      "name": "messages/a-sender-is-refused",
+      "ms": 193
+    },
+    {
+      "name": "messages/retract-until-read",
+      "ms": 4264
+    },
+    {
+      "name": "move/a-plan-run-worker-moves-without-a-duplicate",
+      "ms": 892
+    },
+    {
+      "name": "move/claude-to-agy-continues",
+      "ms": 299
+    },
+    {
+      "name": "pair/a-before-tool-edit-rule-sees-edit-file-in-a-chat",
+      "ms": 711
+    },
+    {
+      "name": "pair/a-before-tool-edit-rule-sees-the-pair-tools",
+      "ms": 458
+    },
+    {
+      "name": "pair/a-call-on-the-socket-is-the-owning-session",
+      "ms": 2609
+    },
+    {
+      "name": "pair/a-refused-chat-edit-offers-pairing",
+      "ms": 347
+    },
+    {
+      "name": "pair/after-edit-rules-see-a-pair-write",
+      "ms": 464
+    },
+    {
+      "name": "pair/conflict-refused-whole",
+      "ms": 447
+    },
+    {
+      "name": "pair/disk-write-is-the-agents-op",
+      "ms": 460
+    },
+    {
+      "name": "pair/editor-away-refuses",
+      "ms": 456
+    },
+    {
+      "name": "pair/expired-write-is-dropped-by-emacs",
+      "ms": 476
+    },
+    {
+      "name": "pair/kimi-plan-mode-refused-while-paired",
+      "ms": 451
+    },
+    {
+      "name": "pair/off-cancels-nothing",
+      "ms": 500
+    },
+    {
+      "name": "pair/proof-claude",
+      "ms": 551
+    },
+    {
+      "name": "pair/proof-codex",
+      "ms": 701
+    },
+    {
+      "name": "pair/proof-kimi",
+      "ms": 699
+    },
+    {
+      "name": "pair/read-sees-unsaved-text",
+      "ms": 756
+    },
+    {
+      "name": "pair/reader-loop-never-waits-on-the-editor",
+      "ms": 246
+    },
+    {
+      "name": "pair/reject-a-hunk-keeps-later-typing",
+      "ms": 414
+    },
+    {
+      "name": "pair/retry-after-expiry-never-double-applies",
+      "ms": 470
+    },
+    {
+      "name": "pair/stale-native-read-cannot-revert-saved-edits",
+      "ms": 501
+    },
+    {
+      "name": "pair/toggle-is-user-only",
+      "ms": 246
+    },
+    {
+      "name": "pair/undo-is-shown-as-undone-by-you",
+      "ms": 429
+    },
+    {
+      "name": "pair/write-carries-the-agents-step",
+      "ms": 351
+    },
+    {
+      "name": "pair/write-goes-through-the-buffer",
+      "ms": 3164
+    },
+    {
+      "name": "pair/write-is-the-agents-op-in-history",
+      "ms": 358
+    },
+    {
+      "name": "pair/write-latency",
+      "ms": 445
+    },
+    {
+      "name": "pair/write-shows-in-presence",
+      "ms": 247
+    },
+    {
+      "name": "panel/absent-feature-is-refused",
+      "ms": 196
+    },
+    {
+      "name": "panel/an-agent-cannot-answer-its-own-ask",
+      "ms": 253
+    },
+    {
+      "name": "panel/before-tool-request-runs-the-hooks",
+      "ms": 248
+    },
+    {
+      "name": "panel/config-uses-set-config-option-with-fallback",
+      "ms": 245
+    },
+    {
+      "name": "panel/context-relayed-and-coalesced",
+      "ms": 1957
+    },
+    {
+      "name": "panel/drop-forwards",
+      "ms": 300
+    },
+    {
+      "name": "panel/explain-context-from-the-adapter",
+      "ms": 297
+    },
+    {
+      "name": "panel/features-from-capabilities",
+      "ms": 247
+    },
+    {
+      "name": "panel/mode-outside-the-lock-is-refused",
+      "ms": 248
+    },
+    {
+      "name": "panel/tool-output-pages",
+      "ms": 397
+    },
+    {
+      "name": "params/bad-params-are-refused-with-a-path",
+      "ms": 932
+    },
+    {
+      "name": "params/duplicate-key-refused",
+      "ms": 178
+    },
+    {
+      "name": "params/named-types-refuse",
+      "ms": 179
+    },
+    {
+      "name": "params/unknown-keys-dropped-and-listed",
+      "ms": 178
+    },
+    {
+      "name": "perf/a-1-mib-request-line",
+      "ms": 1083
+    },
+    {
+      "name": "perf/ability-20-sessions",
+      "ms": 1255
+    },
+    {
+      "name": "perf/agents-idle-20",
+      "ms": 10707
+    },
+    {
+      "name": "perf/agents-streaming-20",
+      "ms": 6439
+    },
+    {
+      "name": "perf/as-of-churn",
+      "ms": 4603
+    },
+    {
+      "name": "perf/coord-write",
+      "ms": 1301
+    },
+    {
+      "name": "perf/find",
+      "ms": 1237
+    },
+    {
+      "name": "perf/gateway-added-latency",
+      "ms": 246
+    },
+    {
+      "name": "perf/gateway-editor-fim-latency",
+      "ms": 294
+    },
+    {
+      "name": "perf/group-commit",
+      "ms": 27057
+    },
+    {
+      "name": "perf/hello-round-trip",
+      "ms": 279
+    },
+    {
+      "name": "perf/hook-overhead",
+      "ms": 17092
+    },
+    {
+      "name": "perf/hook-overhead-parallel",
+      "ms": 10199
+    },
+    {
+      "name": "perf/mcp-tool-call",
+      "ms": 5970
+    },
+    {
+      "name": "perf/start",
+      "ms": 178
+    },
+    {
+      "name": "perf/walk-4-hops",
+      "ms": 49172
+    },
+    {
+      "name": "plugins/a-changed-plugin-lists-its-approved-reach",
+      "ms": 243
+    },
+    {
+      "name": "plugins/a-changed-wasm-is-disabled-until-approved",
+      "ms": 248
+    },
+    {
+      "name": "plugins/approve-enables",
+      "ms": 244
+    },
+    {
+      "name": "plugins/approve-with-a-stale-hash-is-refused",
+      "ms": 192
+    },
+    {
+      "name": "plugins/install-then-list-unapproved",
+      "ms": 245
+    },
+    {
+      "name": "plugins/methods-are-user-only",
+      "ms": 198
+    },
+    {
+      "name": "privacy/opt-in-then-revoke-leaves-no-trace",
+      "ms": 331
+    },
+    {
+      "name": "privacy/personal-notes-canary",
+      "ms": 6810
+    },
+    {
+      "name": "reaper/a-recorded-orphan-is-killed-at-start",
+      "ms": 368
+    },
+    {
+      "name": "reaper/a-row-without-a-pid-is-dropped-and-kills-nothing",
+      "ms": 356
+    },
+    {
+      "name": "recording/a-recording-hub-stops-after-its-minutes",
+      "ms": 174
+    },
+    {
+      "name": "recording/a-run-replays-strict",
+      "ms": 9148
+    },
+    {
+      "name": "recording/a-second-start-on-a-live-root-is-refused",
+      "ms": 191
+    },
+    {
+      "name": "recording/acp-fork-in-a-second-process",
+      "ms": 11
+    },
+    {
+      "name": "recording/acp-gateway-resend",
+      "ms": 549
+    },
+    {
+      "name": "recording/acp-miss-fails-loudly",
+      "ms": 489
+    },
+    {
+      "name": "recording/acp-round-trip",
+      "ms": 718
+    },
+    {
+      "name": "recording/agents-run-key-never-on-disk",
+      "ms": 750
+    },
+    {
+      "name": "recording/agents-run-plays-the-standard-script",
+      "ms": 4568
+    },
+    {
+      "name": "recording/effects-land-before-the-tool-call-completes",
+      "ms": 647
+    },
+    {
+      "name": "recording/export-neutralizes-hook-paths",
+      "ms": 18
+    },
+    {
+      "name": "recording/llm-miss-fails-loudly",
+      "ms": 373
+    },
+    {
+      "name": "recording/llm-round-trip",
+      "ms": 426
+    },
+    {
+      "name": "recording/no-key-on-disk",
+      "ms": 203
+    },
+    {
+      "name": "recording/record-and-replay-refused-together",
+      "ms": 144
+    },
+    {
+      "name": "recording/start-stop-makes-a-complete-run",
+      "ms": 144
+    },
+    {
+      "name": "recording/stop-after-a-killed-hub",
+      "ms": 126
+    },
+    {
+      "name": "recording/the-usd-cap-stops-the-gateway",
+      "ms": 195
+    },
+    {
+      "name": "records/a-confirm-card-answer-is-broadcast",
+      "ms": 834
+    },
+    {
+      "name": "records/a-hand-edit-made-while-the-hub-was-down-is-kept",
+      "ms": 663
+    },
+    {
+      "name": "records/a-ledger-is-adopted-only-when-asked",
+      "ms": 180
+    },
+    {
+      "name": "records/a-mirror-edit-is-watched",
+      "ms": 783
+    },
+    {
+      "name": "records/a-saved-mirror-is-the-users",
+      "ms": 230
+    },
+    {
+      "name": "records/adopt-a-plan-as-a-mirror",
+      "ms": 232
+    },
+    {
+      "name": "records/an-agent-write-to-a-mirror-is-refused",
+      "ms": 437
+    },
+    {
+      "name": "records/forget-root-user-only",
+      "ms": 232
+    },
+    {
+      "name": "records/status-pages",
+      "ms": 260
+    },
+    {
+      "name": "reports/submit-updates-the-view",
+      "ms": 255
+    },
+    {
+      "name": "restart/a-busy-session-delays-it",
+      "ms": 6436
+    },
+    {
+      "name": "restart/a-card-of-the-earlier-hub-is-withdrawn",
+      "ms": 420
+    },
+    {
+      "name": "restart/a-changed-binary-sends-the-notice",
+      "ms": 1788
+    },
+    {
+      "name": "restart/a-killed-hub-brings-a-closed-waiting-session-back-once",
+      "ms": 6945
+    },
+    {
+      "name": "restart/a-missing-or-broken-new-binary-never-restarts",
+      "ms": 2613
+    },
+    {
+      "name": "restart/a-resumed-session-keeps-its-start-env",
+      "ms": 372
+    },
+    {
+      "name": "restart/a-self-detached-hub-re-execs",
+      "ms": 5292
+    },
+    {
+      "name": "restart/a-session-turn-end-wakes-the-update-wait",
+      "ms": 3313
+    },
+    {
+      "name": "restart/message-delivered-once-across-a-crash",
+      "ms": 349
+    },
+    {
+      "name": "restart/queued-message-survives",
+      "ms": 476
+    },
+    {
+      "name": "restart/restart-after-result-before-wake-wakes-once",
+      "ms": 423
+    },
+    {
+      "name": "restart/restart-mid-job-wakes-once",
+      "ms": 681
+    },
+    {
+      "name": "restart/restart-mid-wake-wakes-once",
+      "ms": 2344
+    },
+    {
+      "name": "restart/restart-wake-after-the-landing-before-the-insert",
+      "ms": 3594
+    },
+    {
+      "name": "restart/restart-wake-before-the-landing",
+      "ms": 8097
+    },
+    {
+      "name": "restart/restart-wake-lands-before-the-process-is-installed",
+      "ms": 3544
+    },
+    {
+      "name": "restart/resumed-session-gets-the-options",
+      "ms": 1385
+    },
+    {
+      "name": "restart/run-continues",
+      "ms": 4299
+    },
+    {
+      "name": "restart/sessions-resume-or-load",
+      "ms": 3099
+    },
+    {
+      "name": "restart/the-restart-method-exits-75",
+      "ms": 177
+    },
+    {
+      "name": "rewind/agy-summary-level",
+      "ms": 460
+    },
+    {
+      "name": "rewind/claude-message-level",
+      "ms": 2268
+    },
+    {
+      "name": "rewind/claude-subagent-step-rounds-down",
+      "ms": 508
+    },
+    {
+      "name": "rewind/codex-mid-turn-rounds-down",
+      "ms": 406
+    },
+    {
+      "name": "rewind/codex-turn-level",
+      "ms": 408
+    },
+    {
+      "name": "rewind/decision-shows-what-goes",
+      "ms": 526
+    },
+    {
+      "name": "rewind/finished-worker-reverts-code-not-the-conversation",
+      "ms": 1725
+    },
+    {
+      "name": "rewind/keeps-lock",
+      "ms": 456
+    },
+    {
+      "name": "rewind/survives-restart",
+      "ms": 3098
+    },
+    {
+      "name": "rewind/transcript-gone-is-summary",
+      "ms": 544
+    },
+    {
+      "name": "runner/a-gate-run-keeps-the-agents-sandbox",
+      "ms": 6853
+    },
+    {
+      "name": "runner/a-gate-run-that-moves-its-tree-holds-and-names-the-files",
+      "ms": 4836
+    },
+    {
+      "name": "runner/a-gate-waits-for-a-run-still-starting",
+      "ms": 8912
+    },
+    {
+      "name": "runner/a-stopped-approved-job-resumes",
+      "ms": 294
+    },
+    {
+      "name": "runner/a-worker-works-on-its-task",
+      "ms": 459
+    },
+    {
+      "name": "runner/budget-pauses",
+      "ms": 460
+    },
+    {
+      "name": "runner/ci-card-yes-merges-the-checked-tip",
+      "ms": 10366
+    },
+    {
+      "name": "runner/fallback-at-limit",
+      "ms": 2268
+    },
+    {
+      "name": "runner/fallback-when-the-worker-exits-at-a-limit",
+      "ms": 2322
+    },
+    {
+      "name": "runner/no-git-on-the-tick",
+      "ms": 1816
+    },
+    {
+      "name": "runner/order-and-block",
+      "ms": 244
+    },
+    {
+      "name": "runner/propose-from-a-graph-plan",
+      "ms": 446
+    },
+    {
+      "name": "runner/resume-of-a-rejected-proposal-is-refused",
+      "ms": 248
+    },
+    {
+      "name": "runner/review-on-another-provider",
+      "ms": 4781
+    },
+    {
+      "name": "runner/task-gets-a-sandboxed-worker",
+      "ms": 456
+    },
+    {
+      "name": "runner/verdict-parsed",
+      "ms": 4407
+    },
+    {
+      "name": "runners-disk/a-report-with-an-old-round-is-dropped",
+      "ms": 232
+    },
+    {
+      "name": "runners-disk/disk-names-the-quota-it-could-not-meet",
+      "ms": 230
+    },
+    {
+      "name": "runners-disk/disk-shows-the-floors-the-budgets-and-each-items-value",
+      "ms": 181
+    },
+    {
+      "name": "runners-disk/disk-why-names-the-state-and-the-rule",
+      "ms": 179
+    },
+    {
+      "name": "runners-disk/reclaim-is-planned-by-the-runner",
+      "ms": 233
+    },
+    {
+      "name": "runners-disk/the-policy-is-sent-to-a-runner-that-keeps-none",
+      "ms": 232
+    },
+    {
+      "name": "runners/a-waiting-job-says-why",
+      "ms": 232
+    },
+    {
+      "name": "runners/allow-lists-are-user-only",
+      "ms": 192
+    },
+    {
+      "name": "runners/audit-pages",
+      "ms": 177
+    },
+    {
+      "name": "runners/bump-is-user-only",
+      "ms": 234
+    },
+    {
+      "name": "runners/disk-user-only",
+      "ms": 181
+    },
+    {
+      "name": "runners/exec-start-mem-mib-is-a-range",
+      "ms": 179
+    },
+    {
+      "name": "runners/exec-start-priority-refused-from-a-session",
+      "ms": 313
+    },
+    {
+      "name": "runners/graph-why-names-the-blocker",
+      "ms": 433
+    },
+    {
+      "name": "runners/health-ended-names-the-runner-the-verdict-and-the-reason",
+      "ms": 235
+    },
+    {
+      "name": "runners/job-start-has-no-priority-and-background-lowers",
+      "ms": 510
+    },
+    {
+      "name": "runners/jobs-force-follows-the-matrix",
+      "ms": 179
+    },
+    {
+      "name": "runners/jobs-move-follows-the-matrix",
+      "ms": 230
+    },
+    {
+      "name": "runners/jobs-pause-resume-priority-answer-for-an-unknown-job",
+      "ms": 186
+    },
+    {
+      "name": "runners/jobs-project-send-follows-the-matrix",
+      "ms": 180
+    },
+    {
+      "name": "runners/keys-never-in-the-log-or-any-reply",
+      "ms": 832
+    },
+    {
+      "name": "runners/list-carries-link-health",
+      "ms": 181
+    },
+    {
+      "name": "runners/list-carries-the-memory-load-and-the-frozen-jobs",
+      "ms": 234
+    },
+    {
+      "name": "runners/macos-fixed-slots",
+      "ms": 233
+    },
+    {
+      "name": "runners/methods-are-user-only",
+      "ms": 179
+    },
+    {
+      "name": "runners/net-is-user-only",
+      "ms": 179
+    },
+    {
+      "name": "runners/projects-are-user-only",
+      "ms": 181
+    },
+    {
+      "name": "runners/runner-io-pct-is-a-percent",
+      "ms": 178
+    },
+    {
+      "name": "runners/runner-pin-is-a-sha256-fingerprint",
+      "ms": 180
+    },
+    {
+      "name": "runners/runner-reserve-is-a-range",
+      "ms": 179
+    },
+    {
+      "name": "runners/switch-is-user-only",
+      "ms": 182
+    },
+    {
+      "name": "runners/telemetry-is-user-only",
+      "ms": 179
+    },
+    {
+      "name": "runners/telemetry-range-pages",
+      "ms": 178
+    },
+    {
+      "name": "runners/the-hello-ok-is-answered-by-named-and-an-unknown-attempt-is-left-alone",
+      "ms": 179
+    },
+    {
+      "name": "runners/the-laptop-switches-survive-a-hub-restart",
+      "ms": 481
+    },
+    {
+      "name": "runners/the-queue-survives-a-hub-restart",
+      "ms": 358
+    },
+    {
+      "name": "runners/user-servers-never-queue",
+      "ms": 231
+    },
+    {
+      "name": "sandbox-net/provider-proxy-denial-is-an-event",
+      "ms": 696
+    },
+    {
+      "name": "sandbox-net/provider-proxy-serves-a-started-session",
+      "ms": 196
+    },
+    {
+      "name": "say/a-bad-block-is-answered-twice-then-fails",
+      "ms": 217
+    },
+    {
+      "name": "say/a-prompt-becomes-a-proposal",
+      "ms": 315
+    },
+    {
+      "name": "say/a-question-comes-back",
+      "ms": 1503
+    },
+    {
+      "name": "say/a-revision-after-the-start-makes-no-second-job",
+      "ms": 318
+    },
+    {
+      "name": "say/an-agents-words-are-not-an-ok",
+      "ms": 294
+    },
+    {
+      "name": "say/autonomous-starts-within-its-cells",
+      "ms": 568
+    },
+    {
+      "name": "say/nothing-starts-before-the-ok",
+      "ms": 2343
+    },
+    {
+      "name": "scope/a-session-reads-its-project-only",
+      "ms": 263
+    },
+    {
+      "name": "scope/an-agent-cannot-write-another-projects-records",
+      "ms": 666
+    },
+    {
+      "name": "scope/an-outside-agent-without-a-project-reads-nothing",
+      "ms": 206
+    },
+    {
+      "name": "search/an-agent-cannot-change-an-index",
+      "ms": 292
+    },
+    {
+      "name": "search/answer-names-the-part-that-did-not-answer",
+      "ms": 330
+    },
+    {
+      "name": "search/extra-gpus-answer-is-the-users-and-needs-gpus",
+      "ms": 178
+    },
+    {
+      "name": "search/history-commit",
+      "ms": 1003
+    },
+    {
+      "name": "search/history-commits",
+      "ms": 466
+    },
+    {
+      "name": "search/history-refuses-another-project",
+      "ms": 313
+    },
+    {
+      "name": "search/managing-an-index",
+      "ms": 330
+    },
+    {
+      "name": "search/mcp-worktree-view",
+      "ms": 358
+    },
+    {
+      "name": "search/model-import-is-one-install-through-the-row",
+      "ms": 179
+    },
+    {
+      "name": "search/packs-reload",
+      "ms": 280
+    },
+    {
+      "name": "search/query-filters",
+      "ms": 343
+    },
+    {
+      "name": "search/query-modes",
+      "ms": 392
+    },
+    {
+      "name": "search/saved",
+      "ms": 181
+    },
+    {
+      "name": "search/status-state-typed",
+      "ms": 380
+    },
+    {
+      "name": "search/store-pressure-in-status",
+      "ms": 330
+    },
+    {
+      "name": "search/symbol-at",
+      "ms": 3596
+    },
+    {
+      "name": "security/a-socket-dir-of-another-user-is-refused",
+      "ms": 679
+    },
+    {
+      "name": "security/a-socket-dir-open-to-others-is-refused",
+      "ms": 681
+    },
+    {
+      "name": "security/an-agent-socket-is-a-dir-of-its-own",
+      "ms": 178
+    },
+    {
+      "name": "security/another-uid-is-refused",
+      "ms": 230
+    },
+    {
+      "name": "self/captures",
+      "ms": 221
+    },
+    {
+      "name": "self/http",
+      "ms": 307
+    },
+    {
+      "name": "self/mock-llm",
+      "ms": 5
+    },
+    {
+      "name": "self/mock-proxy",
+      "ms": 6
+    },
+    {
+      "name": "self/ping",
+      "ms": 177
+    },
+    {
+      "name": "self/raw-socket",
+      "ms": 178
+    },
+    {
+      "name": "self/spawn-conn",
+      "ms": 2
+    },
+    {
+      "name": "self/sql-expect",
+      "ms": 2
+    },
+    {
+      "name": "settings-agents/a-deny-listed-setting-under-a-star-grant-is-refused",
+      "ms": 554
+    },
+    {
+      "name": "settings-agents/a-grant-and-an-editor-commit",
+      "ms": 252
+    },
+    {
+      "name": "settings-agents/get-without-an-editor-says-so",
+      "ms": 201
+    },
+    {
+      "name": "settings-agents/no-editor-stays-proposed",
+      "ms": 254
+    },
+    {
+      "name": "settings-agents/the-card-allows-for-the-session",
+      "ms": 303
+    },
+    {
+      "name": "settings/a-broken-file-gives-strict-agents-and-last-good-providers",
+      "ms": 376
+    },
+    {
+      "name": "settings/a-file-edit-applies-without-a-restart",
+      "ms": 444
+    },
+    {
+      "name": "settings/a-package-entry-never-stops-the-hub",
+      "ms": 191
+    },
+    {
+      "name": "settings/a-project-override-beats-global",
+      "ms": 193
+    },
+    {
+      "name": "settings/a-workspace-file-cannot-set-hook-rules",
+      "ms": 198
+    },
+    {
+      "name": "settings/an-agent-cannot-send-overrides",
+      "ms": 194
+    },
+    {
+      "name": "settings/an-agent-cannot-set-hook-rules",
+      "ms": 192
+    },
+    {
+      "name": "settings/config-providers-is-gone",
+      "ms": 192
+    },
+    {
+      "name": "settings/no-editor-still-has-presets-and-profiles",
+      "ms": 200
+    },
+    {
+      "name": "settings/override-trust-key-asks",
+      "ms": 191
+    },
+    {
+      "name": "settings/overrides-win-and-persist-without-an-editor",
+      "ms": 367
+    },
+    {
+      "name": "settings/the-hub-reads-settings-el",
+      "ms": 194
+    },
+    {
+      "name": "settings/the-store-backup-keys-drive-the-graph-backup-rotation",
+      "ms": 180
+    },
+    {
+      "name": "settings/the-store-backup-keys-drive-the-records-import-rotation",
+      "ms": 178
+    },
+    {
+      "name": "store/a-fresh-hub-makes-the-schema",
+      "ms": 177
+    },
+    {
+      "name": "store/a-work-db-of-another-schema-is-made-again",
+      "ms": 193
+    },
+    {
+      "name": "streams/a-real-session-write-lands-in-its-stream-with-its-cause",
+      "ms": 355
+    },
+    {
+      "name": "streams/lists-page",
+      "ms": 178
+    },
+    {
+      "name": "streams/merge-user-only",
+      "ms": 177
+    },
+    {
+      "name": "streams/open-twice-is-one-trunk",
+      "ms": 179
+    },
+    {
+      "name": "streams/settings-set-user-only",
+      "ms": 178
+    },
+    {
+      "name": "streams/the-journal-answer-gives-the-editor-its-writer-and-documents",
+      "ms": 178
+    },
+    {
+      "name": "style/an-unknown-style-is-refused",
+      "ms": 194
+    },
+    {
+      "name": "style/claude-gets-the-system-prompt",
+      "ms": 194
+    },
+    {
+      "name": "style/claude-without-the-field-gets-meta",
+      "ms": 194
+    },
+    {
+      "name": "style/codex-gets-the-first-prompt",
+      "ms": 196
+    },
+    {
+      "name": "style/config-style-answers-the-name-and-text",
+      "ms": 180
+    },
+    {
+      "name": "style/config-style-is-empty-with-no-style",
+      "ms": 179
+    },
+    {
+      "name": "style/kimi-gets-an-agents-file",
+      "ms": 194
+    },
+    {
+      "name": "style/no-style-adds-nothing",
+      "ms": 195
+    },
+    {
+      "name": "supervisor/brainstorm-not-judged-by-lines",
+      "ms": 4264
+    },
+    {
+      "name": "supervisor/paused-within-threshold",
+      "ms": 2205
+    },
+    {
+      "name": "system/a-forecast-before-dispatch",
+      "ms": 4937
+    },
+    {
+      "name": "system/a-manager-runs-the-plan",
+      "ms": 873
+    },
+    {
+      "name": "system/abilities-every-profile",
+      "ms": 450
+    },
+    {
+      "name": "system/cost-matches-records",
+      "ms": 350
+    },
+    {
+      "name": "system/hooks-every-profile",
+      "ms": 850
+    },
+    {
+      "name": "system/mixed-providers-lease-clash-review-spend",
+      "ms": 8368
+    },
+    {
+      "name": "system/say-it-survives-a-restart",
+      "ms": 467
+    },
+    {
+      "name": "system/stall-paused",
+      "ms": 6147
+    },
+    {
+      "name": "system/ten-minute-build-zero-requests",
+      "ms": 381
+    },
+    {
+      "name": "system/three-providers-one-plan-under-balanced",
+      "ms": 4356
+    },
+    {
+      "name": "term/close-ends-shell",
+      "ms": 181
+    },
+    {
+      "name": "term/config-scrollback-live",
+      "ms": 479
+    },
+    {
+      "name": "term/exit-event",
+      "ms": 177
+    },
+    {
+      "name": "term/fetch-backfills",
+      "ms": 176
+    },
+    {
+      "name": "term/list-running",
+      "ms": 179
+    },
+    {
+      "name": "term/open-echo",
+      "ms": 179
+    },
+    {
+      "name": "term/resize-resets",
+      "ms": 177
+    },
+    {
+      "name": "term/search-finds-in-scrollback",
+      "ms": 179
+    },
+    {
+      "name": "term/search-sends-a-list-model",
+      "ms": 178
+    },
+    {
+      "name": "term/text-range-beyond-window",
+      "ms": 178
+    },
+    {
+      "name": "timeline/cap-prunes-finished-first",
+      "ms": 8310
+    },
+    {
+      "name": "timeline/cap-with-nothing-finished-stops-with-a-notice",
+      "ms": 245
+    },
+    {
+      "name": "timeline/every-step-has-its-anchors",
+      "ms": 297
+    },
+    {
+      "name": "timeline/job-wait-step",
+      "ms": 401
+    },
+    {
+      "name": "timeline/machine-queue-step",
+      "ms": 355
+    },
+    {
+      "name": "timeline/paging-reaches-the-first-step",
+      "ms": 177
+    },
+    {
+      "name": "timeline/permission-wait-is-user-wait",
+      "ms": 295
+    },
+    {
+      "name": "timeline/rollup-matches-steps",
+      "ms": 297
+    },
+    {
+      "name": "timeline/snapshot-after-an-edit",
+      "ms": 1784
+    },
+    {
+      "name": "timeline/snapshot-skips-secret-files",
+      "ms": 302
+    },
+    {
+      "name": "timeline/stalled-step",
+      "ms": 3259
+    },
+    {
+      "name": "trace/claude-bash-reads-are-seen-open",
+      "ms": 298
+    },
+    {
+      "name": "trace/macos-says-not-traced",
+      "ms": 2005
+    },
+    {
+      "name": "tracker/a-notice-reaches-the-assignee",
+      "ms": 252
+    },
+    {
+      "name": "tracker/done-with-a-grant",
+      "ms": 302
+    },
+    {
+      "name": "tracker/find-pages",
+      "ms": 178
+    },
+    {
+      "name": "tracker/only-i-close-makes-a-proposal-then-accept",
+      "ms": 303
+    },
+    {
+      "name": "tracker/only-i-close-makes-a-proposal-then-reject",
+      "ms": 305
+    },
+    {
+      "name": "tracker/two-sessions-reassign-and-the-old-holder-is-fenced",
+      "ms": 300
+    },
+    {
+      "name": "wake/a-busy-agent-is-cancelled-after-three-refusals",
+      "ms": 352
+    },
+    {
+      "name": "wake/agy-reloads",
+      "ms": 1355
+    },
+    {
+      "name": "wake/idle-session-closed-and-resumed",
+      "ms": 1307
+    },
+    {
+      "name": "wake/no-model-request-while-waiting",
+      "ms": 355
+    },
+    {
+      "name": "wake/sleep-loop-refused-by-the-gate",
+      "ms": 351
+    },
+    {
+      "name": "wake/wake-reads-from-cache",
+      "ms": 352
+    },
+    {
+      "name": "wheel/an-untracked-file-falls-back-to-the-snapshot",
+      "ms": 510
+    },
+    {
+      "name": "wheel/give-sends-only-the-users-diff",
+      "ms": 710
+    },
+    {
+      "name": "wheel/give-with-and-without-edits",
+      "ms": 502
+    },
+    {
+      "name": "wheel/no-agent-write-while-held",
+      "ms": 348
+    },
+    {
+      "name": "wheel/no-pair-write-while-held",
+      "ms": 650
+    },
+    {
+      "name": "wheel/pause-refused-from-an-agent-connection",
+      "ms": 179
+    },
+    {
+      "name": "work/a-hub-watching-only-a-linked-worktree-sees-a-merge-land",
+      "ms": 1322
+    },
+    {
+      "name": "work/a-managers-later-turns-link-to-the-ask",
+      "ms": 4981
+    },
+    {
+      "name": "work/a-merge-in-an-unwatched-worktree-lands-its-queued-merge",
+      "ms": 1310
+    },
+    {
+      "name": "work/a-merged-branch-lands-its-queued-merge",
+      "ms": 1310
+    },
+    {
+      "name": "work/a-session-with-no-recorded-ask-gets-one-line-after-a-restart",
+      "ms": 4281
+    },
+    {
+      "name": "work/a-workers-ask-survives-a-hub-restart",
+      "ms": 840
+    },
+    {
+      "name": "work/a-write-while-a-fresh-started-session-resumes-waits-for-its-ask",
+      "ms": 2131
+    },
+    {
+      "name": "work/a-write-while-a-send-resumes-an-exited-session-waits-for-its-ask",
+      "ms": 1861
+    },
+    {
+      "name": "work/a-write-while-its-session-resumes-waits-for-its-ask",
+      "ms": 2291
+    },
+    {
+      "name": "work/an-agent-cannot-write-hub-records",
+      "ms": 201
+    },
+    {
+      "name": "work/an-ask-survives-a-hub-restart",
+      "ms": 3829
+    },
+    {
+      "name": "work/any-binding-owns-per-binding",
+      "ms": 1494
+    },
+    {
+      "name": "work/bases-survive-a-hub-restart",
+      "ms": 2796
+    },
+    {
+      "name": "work/claude-subagent-is-a-child",
+      "ms": 245
+    },
+    {
+      "name": "work/debug-tier",
+      "ms": 1347
+    },
+    {
+      "name": "work/effects-of-a-plan-edit",
+      "ms": 3023
+    },
+    {
+      "name": "work/entries-only-to-subscribers",
+      "ms": 1251
+    },
+    {
+      "name": "work/files-and-hunks-against-the-base",
+      "ms": 306
+    },
+    {
+      "name": "work/fix-loop",
+      "ms": 2151
+    },
+    {
+      "name": "work/lane-write-list-brief",
+      "ms": 2806
+    },
+    {
+      "name": "work/machines-changed-only-on-a-change",
+      "ms": 434
+    },
+    {
+      "name": "work/machines-expire-after-ttl",
+      "ms": 151
+    },
+    {
+      "name": "work/machines-move-from-an-agent-is-refused",
+      "ms": 181
+    },
+    {
+      "name": "work/machines-report-from-a-user",
+      "ms": 176
+    },
+    {
+      "name": "work/machines-report-from-an-agent-is-refused",
+      "ms": 178
+    },
+    {
+      "name": "work/machines-report-grants-a-lease",
+      "ms": 180
+    },
+    {
+      "name": "work/memory-write-list-forget",
+      "ms": 2052
+    },
+    {
+      "name": "work/mirror-traffic-at-30-agents",
+      "ms": 3644
+    },
+    {
+      "name": "work/no-raw-input-to-editors",
+      "ms": 653
+    },
+    {
+      "name": "work/outside-roles",
+      "ms": 2350
+    },
+    {
+      "name": "work/overlap",
+      "ms": 211
+    },
+    {
+      "name": "work/pause-cancels-after-the-tool",
+      "ms": 1302
+    },
+    {
+      "name": "work/presence-coalesces-per-file",
+      "ms": 1194
+    },
+    {
+      "name": "work/presence-goes-only-to-subscribers",
+      "ms": 571
+    },
+    {
+      "name": "work/provider-facts-claude",
+      "ms": 298
+    },
+    {
+      "name": "work/provider-facts-codex",
+      "ms": 297
+    },
+    {
+      "name": "work/queue-add-order-refuse",
+      "ms": 238
+    },
+    {
+      "name": "work/run-rows",
+      "ms": 2097
+    },
+    {
+      "name": "work/settings-card",
+      "ms": 2120
+    },
+    {
+      "name": "work/snapshot-counts-turns",
+      "ms": 272
+    },
+    {
+      "name": "work/target-set",
+      "ms": 180
+    },
+    {
+      "name": "work/task-approve",
+      "ms": 239
+    },
+    {
+      "name": "work/tiers",
+      "ms": 1447
+    },
+    {
+      "name": "work/work-next",
+      "ms": 1797
+    },
+    {
+      "name": "workbench/hook-session-needs-a-live-bridge",
+      "ms": 180
+    },
+    {
+      "name": "workbench/read-unchanged-and-changed",
+      "ms": 3370
+    }
+  ]
+}

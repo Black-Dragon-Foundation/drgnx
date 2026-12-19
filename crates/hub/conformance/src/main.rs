@@ -11,6 +11,7 @@ mod hub;
 mod matcher;
 mod report;
 mod scenario;
+mod shard;
 mod wait;
 
 use annall::{err_line, out_line};
@@ -22,7 +23,7 @@ use std::process::ExitCode;
 use stofn::proc::Command;
 
 const USAGE: &str = "usage: domr --hub-bin PATH --scenarios DIR [--only GLOB] [--only-tag TAG] [--require-all]\n\
-    \x20      [--perf OUT.json] [--shard K/N]\n\
+    \x20      [--perf OUT.json] [--shard K/N] [--timings FILE.json]\n\
     \x20      domr connect-as --socket PATH";
 
 struct Args {
@@ -35,6 +36,8 @@ struct Args {
     perf: Option<PathBuf>,
     /// `--shard K/N`: of the rows the other filters select, in path order, the Kth of every N (1-based K).
     shard: Option<(usize, usize)>,
+    /// `--timings FILE`: a `--perf` file of an earlier run; with `--shard` the shards are balanced by its row times.
+    timings: Option<PathBuf>,
 }
 
 /// `K/N` with 1 <= K <= N.
@@ -53,6 +56,7 @@ fn parse_args(b: &saman::Blocking, argv: &[String]) -> Result<Args, String> {
     let mut only: Vec<String> = Vec::new();
     let mut require_all = false;
     let mut shard = None;
+    let mut timings = None;
     let mut it = argv.iter();
     while let Some(a) = it.next() {
         let mut value = |name: &str| {
@@ -68,6 +72,7 @@ fn parse_args(b: &saman::Blocking, argv: &[String]) -> Result<Args, String> {
             "--perf" => perf = Some(PathBuf::from(value("--perf")?)),
             "--require-all" => require_all = true,
             "--shard" => shard = Some(parse_shard(&value("--shard")?)?),
+            "--timings" => timings = Some(PathBuf::from(value("--timings")?)),
             other => match other.strip_prefix("--only=") {
                 Some(glob) => only.push(glob.to_owned()),
                 None => return Err(format!("unknown argument {other}")),
@@ -84,6 +89,7 @@ fn parse_args(b: &saman::Blocking, argv: &[String]) -> Result<Args, String> {
         require_all,
         perf,
         shard,
+        timings,
     })
 }
 
@@ -338,26 +344,40 @@ fn run(b: &saman::Blocking) -> ExitCode {
         ),
     };
     let mut report = Report::default();
-    let mut selected = 0usize;
-    for s in &scenarios {
-        if !selected_by(&args.only, &s.name)
-            || args
-                .only_tag
-                .as_deref()
-                .is_some_and(|t| !s.requires.iter().any(|r| r == t))
-        {
-            continue;
-        }
-        selected += 1;
-        if let Some((k, n)) = args.shard
-            && (selected - 1) % n != k - 1
-        {
+    let chosen: Vec<&scenario::Scenario> = scenarios
+        .iter()
+        .filter(|s| {
+            selected_by(&args.only, &s.name)
+                && !args
+                    .only_tag
+                    .as_deref()
+                    .is_some_and(|t| !s.requires.iter().any(|r| r == t))
+        })
+        .collect();
+    let selected = chosen.len();
+    // a timings file is a balance hint: one that cannot be read gives no times, and the shards are the old ones
+    let times = args
+        .timings
+        .as_ref()
+        .and_then(|p| eitri::fs::read_to_string(b, p).ok())
+        .map(|t| shard::parse_times(&t))
+        .unwrap_or_default();
+    let mine: Option<std::collections::BTreeSet<usize>> = args.shard.map(|(k, n)| {
+        let names: Vec<&str> = chosen.iter().map(|s| s.name.as_str()).collect();
+        shard::rows_of(&names, &times, k, n)
+    });
+    for (i, s) in chosen.iter().enumerate() {
+        if mine.as_ref().is_some_and(|m| !m.contains(&i)) {
             continue;
         }
         let outcome = match scenario::gate(s, &host) {
             Gate::Skip { reason, excused } => Outcome::Skip { reason, excused },
             Gate::Run => {
+                let began = stund::Instant::now();
                 let ran = exec::run_scenario(b, &cfg, s, &mut report.perf);
+                report
+                    .timed
+                    .push((s.name.clone(), began.elapsed().as_secs_f64() * 1000.0));
                 report::judge(ran, s.pending.as_deref())
             }
         };
@@ -365,6 +385,13 @@ fn run(b: &saman::Blocking) -> ExitCode {
         // out_line flushes each line already
     }
     out_line(&report.summary());
+    let label = args
+        .shard
+        .map_or_else(|| "all".to_string(), |(k, n)| format!("{k}/{n}"));
+    out_line(&report.shard_line(&label));
+    for line in report.slowest_lines(20) {
+        out_line(&line);
+    }
     match empty_selection(&args.only, args.only_tag.as_deref(), selected) {
         Some(Empty::Refused(why)) => {
             err_line(&format!("domr: {why}"));
