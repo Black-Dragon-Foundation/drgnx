@@ -1098,6 +1098,7 @@ impl Queue {
                 sampled_ms,
                 ours_mib,
                 others_mib,
+                mode,
                 ..
             } => {
                 Self::pressure_may_end(st, runner, &psi);
@@ -1127,6 +1128,7 @@ impl Queue {
                         on_battery,
                         ours_mib,
                         others_mib,
+                        mode,
                     });
                 }
                 // the memory this runner reports may let a job frozen on it go on (the thaw is the store's decision), and

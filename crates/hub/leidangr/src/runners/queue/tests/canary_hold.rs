@@ -18,6 +18,7 @@ pub(super) fn ready_battery(q: &Queue, name: &str, on_battery: bool, now: u64) {
         sampled_ms: 0,
         ours_mib: 0,
         others_mib: 0,
+        mode: forseti::ceiling::Mode::Away,
     };
     settle_room(q, name, 8000, now);
     frame(q, name, f, now);

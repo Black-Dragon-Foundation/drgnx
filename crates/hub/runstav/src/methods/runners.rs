@@ -31,6 +31,15 @@ pub enum Role {
     Shared,
 }
 
+/// Whether a person works at a machine now: a session of a person's (a seat or a terminal) that is active, not locked
+/// and not idle. The runner says it in its `ready`; the hub never decides it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Presence {
+    Present,
+    Away,
+}
+
 /// Which jobs a runner takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -417,6 +426,9 @@ pub struct Runner {
     /// uses, and the jobs it froze for other programs' load. Absent until the runner has reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load: Option<MemLoad>,
+    /// Whether a person works at the machine, from its last `ready`. Absent until the runner has reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence: Option<Presence>,
 }
 
 /// A runner's memory load as its ladder reads it (MiB), and the jobs it froze because other programs use the memory.

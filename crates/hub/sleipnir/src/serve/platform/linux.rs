@@ -58,6 +58,8 @@ pub struct LinuxPlatform {
     partition_said: AtomicBool,
     /// A PSI trigger on the runner's own cgroup is armed ([`Platform::arm_pressure`]).
     psi_armed: AtomicBool,
+    /// The source of presence ([`Platform::arm_presence`]); its child ends when the platform is dropped.
+    logind: std::sync::Mutex<Option<crate::linux::logind::Logind>>,
 }
 
 impl LinuxPlatform {
@@ -99,6 +101,7 @@ impl LinuxPlatform {
             exe: exe.to_path_buf(),
             partition_said: AtomicBool::new(false),
             psi_armed: AtomicBool::new(false),
+            logind: Default::default(),
         })
     }
 
@@ -124,6 +127,7 @@ impl LinuxPlatform {
             features: vec![],
             partition_said: AtomicBool::new(false),
             psi_armed: AtomicBool::new(false),
+            logind: Default::default(),
         }
     }
 
@@ -210,6 +214,16 @@ impl Platform for LinuxPlatform {
             .is_ok();
         self.psi_armed
             .store(armed, std::sync::atomic::Ordering::Release);
+        armed
+    }
+    fn arm_presence(
+        &self,
+        b: &saman::Blocking,
+        wake: Box<dyn Fn(super::super::presence::Seen) -> bool + Send>,
+    ) -> bool {
+        let source = crate::linux::logind::Logind::start(b, "sleipnir-logind", wake);
+        let armed = source.is_some();
+        *saman::lock(&self.logind) = source;
         armed
     }
     fn machine(&self, b: &saman::Blocking, now: u64, limits: &Limits) -> io::Result<MachineState> {

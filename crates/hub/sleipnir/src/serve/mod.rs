@@ -43,6 +43,7 @@ pub mod platform;
 #[cfg(test)]
 mod platform_tests;
 mod pool;
+pub mod presence;
 mod pump;
 mod room;
 mod sync_in;
@@ -508,6 +509,8 @@ enum Event {
     Drained,
     /// The platform's memory-pressure trigger fired: `ready` is read ([`Serve::pressure_event`]).
     Pressure,
+    /// The platform's source of presence says the machine's sessions ([`Serve::presence_event`]).
+    Presence(presence::Seen),
 }
 
 /// What the loop does after a frame.
@@ -643,6 +646,8 @@ pub struct Serve<W: Write + 'static> {
     /// The pressures (each figure with its limit) that offers were refused for, each until a read finds that figure under
     /// its limit: while any is set, `ready` is read on the beat, because no event says that a pressure fell.
     pressure_over: wait::PressureHolds,
+    /// Whether a person works at this machine: the one owner of the mode, told by the platform's source as an event.
+    presence: presence::Presence,
     /// The items a copy was told busy on and whose one waiter thread has not sent `item-free` yet ([`copies`]).
     item_waits: BTreeSet<String>,
     /// The lock of the runner folder for this hub, held for this `serve`'s life ([`take_root`]).
@@ -801,6 +806,7 @@ impl<W: Write + 'static> Serve<W> {
             telemetry_rates: telemetry::Rates::default(),
             waited: BTreeSet::new(),
             pressure_over: Default::default(),
+            presence: Default::default(),
             item_waits: BTreeSet::new(),
         };
         if let Some(i) = &s.cfg.island {
@@ -1304,6 +1310,7 @@ impl<W: Write + 'static> Serve<W> {
                     sampled_ms,
                     ours_mib: 0,
                     others_mib: 0,
+                    mode: self.presence.mode(),
                 });
             }
         };
@@ -1365,6 +1372,7 @@ impl<W: Write + 'static> Serve<W> {
             sampled_ms,
             ours_mib,
             others_mib,
+            mode: self.presence.mode(),
         })
     }
 

@@ -914,6 +914,62 @@ fn a_pressure_event_makes_the_runner_send_a_ready() {
     .unwrap();
 }
 
+/// [D] (allocator design 5.5) A change of the machine's sessions is a `ready` with the new mode, at once and with no
+/// timer: the hello's `ready` says away; a person's active session makes the next one say present; a lock makes the one
+/// after it say away; an event that changes nothing sends none.
+#[test]
+fn a_presence_change_reaches_the_ready_frame() {
+    use super::presence::{Seen, Session};
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let runtime = d.path().join("run");
+        eitri::fs::create_dir_all(b, &runtime).unwrap();
+        let fake = Fake::new(runtime);
+        // a trigger is armed, so `ready` has no timer: only an event sends it
+        saman::lock(&fake.calls).psi_trigger = true;
+        let wake = fake.presence_wake.clone();
+        let hub = start(d.path(), fake);
+        hub.hello();
+        let mode = |f: &Frame| match f {
+            Frame::Ready { mode, .. } => Some(*mode),
+            _ => None,
+        };
+        assert_eq!(
+            hub.next(b, "the ready of the hello", mode),
+            forseti::ceiling::Mode::Away
+        );
+        let session = |locked: bool| Seen {
+            sessions: vec![Session {
+                id: "2".into(),
+                seat: Some("seat0".into()),
+                tty: Some("tty2".into()),
+                active: true,
+                idle: false,
+                locked,
+            }],
+        };
+        let tell = |seen: Seen| saman::lock(&wake).as_ref().map(|w| w(seen));
+        assert_eq!(tell(session(false)), Some(true), "serve armed the source");
+        assert_eq!(
+            hub.next(b, "the ready of a person's session", mode),
+            forseti::ceiling::Mode::Present
+        );
+        // the same mode again: no ready, no timer
+        tell(session(false));
+        assert!(
+            hub.next_within(b, Duration::from_secs(3), mode).is_none(),
+            "a session event that changes no mode sends no ready"
+        );
+        tell(session(true));
+        assert_eq!(
+            hub.next(b, "the ready of the lock", mode),
+            forseti::ceiling::Mode::Away
+        );
+        hub.close(b);
+    })
+    .unwrap();
+}
+
 /// [D] (allocator design 5.4) The pool's cgroup writes run off the event loop: while a property write is held at the gate,
 /// a `ping` gets its `pong` within 200 ms, and the `hello-ok` was told before the write ended.
 #[test]

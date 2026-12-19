@@ -50,6 +50,7 @@ fn ready_with(
         sampled_ms,
         ours_mib: 0,
         others_mib: 0,
+        mode: forseti::ceiling::Mode::Away,
     };
     frame(q, "r1", f, now);
 }

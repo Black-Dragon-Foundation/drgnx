@@ -33,6 +33,9 @@ pub mod jobexec;
 pub mod jobserver;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod jobwait;
+/// logind's sessions as events (the source of presence)
+#[cfg(target_os = "linux")]
+pub mod logind;
 /// the host's interfaces as facts (`getifaddrs`, the kernel's `/sys/class/net`)
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod netfacts;

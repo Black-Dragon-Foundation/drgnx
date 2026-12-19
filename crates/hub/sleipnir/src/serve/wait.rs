@@ -186,6 +186,22 @@ impl<W: std::io::Write + 'static> Serve<W> {
         );
     }
 
+    /// Arms the platform's source of presence: each change of the machine's sessions is an [`super::Event::Presence`].
+    pub(super) fn arm_presence(
+        &self,
+        b: &saman::Blocking,
+        wake: impl Fn(super::presence::Seen) -> bool + Send + 'static,
+    ) {
+        self.platform.arm_presence(b, Box::new(wake));
+    }
+
+    /// The machine's sessions changed: the mode follows, and a change of it is sent as a `ready` at once.
+    pub(super) fn presence_event(&mut self, seen: &super::presence::Seen) {
+        if self.presence.apply(seen) {
+            self.ready_due = true;
+        }
+    }
+
     /// The platform's pressure trigger fired: the next tick reads `ready`.
     pub(super) fn pressure_event(&mut self) {
         self.ready_due = true;

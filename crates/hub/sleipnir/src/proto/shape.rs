@@ -180,7 +180,7 @@ const SHAPES: &[(u32, &[(&str, u64)])] = &[
             ("probe", 0x0f7761de7459e746),
             ("probe-result", 0x0ceee4998c2ef3db),
             ("net-changed", 0xd78ac56270d23968),
-            ("ready", 0xa918ca972bdb2dea),
+            ("ready", 0xc19a8f9a65284304),
             ("froze", 0x32a5cad6511d0cb1),
             ("froze#1", 0xbdbaf46458cb0963),
             ("freeze", 0x5cd38b2359a36e67),

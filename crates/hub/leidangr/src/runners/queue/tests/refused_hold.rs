@@ -81,6 +81,7 @@ fn a_refused_offer_is_not_sent_again_until_the_runner_reads_a_core_more_free() {
                         sampled_ms: 0,
                         ours_mib: 0,
                         others_mib: 0,
+                        mode: forseti::ceiling::Mode::Away,
                     },
                     107,
                 );

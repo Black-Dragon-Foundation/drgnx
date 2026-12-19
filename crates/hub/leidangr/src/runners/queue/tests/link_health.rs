@@ -101,6 +101,7 @@ fn a_ready_carries_its_sample_time_to_the_list() {
                 sampled_ms: 1_700_000_000_000,
                 ours_mib: 0,
                 others_mib: 0,
+                mode: forseti::ceiling::Mode::Away,
             };
             settle_room(&q, "r1", 8000, 250);
             frame(&q, "r1", f, 250);

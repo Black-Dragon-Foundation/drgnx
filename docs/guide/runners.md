@@ -131,6 +131,13 @@ use: a running job's folder, its checkout and build folder, what a queued job wi
   `dedicated-reserve-threads`; `[jobs.sizing.machine.NAME]`, see `docs/guide/jobs.md`), and that setting is the one
   place the value lives. The hub sends the role and the keys to the runner in a `machine` frame at each link and at
   each change.
+- **Presence.** On a shared machine, drgnx knows whether you are there. You are there when you have a session at the
+  machine that is active, not locked and not idle: a graphical or text-console login, or an SSH login with a terminal.
+  The hub's own SSH login has no terminal, so it never counts. `ratatoskr runner list` shows `present` or `away` on the
+  machine's line, from the runner's last report; a machine that cannot tell (no `gdbus` or `busctl`, no system bus, a
+  Mac) is always `away`. While you are away the runner keeps the away reserve (`--away-reserve-mib`) or, if larger,
+  what your own session uses (`app.slice` and `session.slice`). A change shows at once: nothing asks on a timer. The
+  mode does not yet change which jobs start.
 - **Retries.** The counts of tries (a bundle copy, an attempt that could not start, the strikes that bench a runner,
   the health checks that cannot tell) are `jobs.sizing` keys, listed in `docs/guide/jobs.md`. The one count only the
   runner decides, how often the end of an attempt may fail, is `[retry] end_tries = N` in `runner.conf` (5 by default).

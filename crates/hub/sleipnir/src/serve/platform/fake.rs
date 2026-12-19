@@ -22,6 +22,9 @@ use std::sync::{Arc, Mutex, mpsc};
 /// State the fake shares with the test, behind a lock: the fake is `Send + Sync` as every platform is.
 pub type Shared<T> = Arc<Mutex<T>>;
 
+/// The wake `serve` arms for presence ([`Platform::arm_presence`]).
+pub type PresenceWake = Box<dyn Fn(crate::serve::presence::Seen) -> bool + Send>;
+
 /// What the fake platform was asked, in order.
 #[derive(Default)]
 pub struct Calls {
@@ -155,6 +158,8 @@ pub struct Fake {
     pub look_fails: Shared<bool>,
     /// The wake `serve` armed for the pressure trigger (`calls.psi_trigger` set): a test calls it as the kernel would.
     pub pressure_wake: Shared<Option<Box<dyn Fn() -> bool + Send>>>,
+    /// The wake `serve` armed for presence: a test calls it with the sessions, as logind's source would.
+    pub presence_wake: Shared<Option<PresenceWake>>,
 }
 
 impl Fake {
@@ -194,6 +199,7 @@ impl Fake {
             avail_mib: Arc::new(Mutex::new(16_384)),
             look_fails: Shared::default(),
             pressure_wake: Shared::default(),
+            presence_wake: Shared::default(),
         }
     }
 
@@ -553,6 +559,14 @@ impl Platform for Fake {
             .armed_specs
             .push(crate::linux::probe::trigger_spec(kind, stall_us));
         *saman::lock(&self.pressure_wake) = Some(wake);
+        true
+    }
+    fn arm_presence(
+        &self,
+        _b: &saman::Blocking,
+        wake: Box<dyn Fn(crate::serve::presence::Seen) -> bool + Send>,
+    ) -> bool {
+        *saman::lock(&self.presence_wake) = Some(wake);
         true
     }
     fn io_pressure_missing(&self, _b: &saman::Blocking) -> bool {

@@ -92,6 +92,23 @@ impl Probe {
         })
     }
 
+    /// What the user's own session needs now, MiB: `app.slice` and `session.slice` under the user manager, summed
+    /// (memory adds; pressure does not). A slice that is not there needs nothing.
+    pub fn user_session_need_mib(&self, b: &saman::Blocking) -> u64 {
+        ["app.slice", "session.slice"]
+            .iter()
+            .filter_map(|s| CgroupStat::read(b, &self.manager.join(s)).ok())
+            .map(|s| s.need_mib())
+            .sum()
+    }
+
+    /// The machine's swap now (zram and swap files too).
+    pub fn swap(&self, b: &saman::Blocking) -> Swap {
+        eitri::read_string(b, &self.proc_root.join("meminfo"), eitri::SMALL_FILE)
+            .map(|t| parse_swap(&t))
+            .unwrap_or_default()
+    }
+
     /// The reservation files of this machine.
     pub fn reservations(&self) -> Reservations {
         Reservations::at(&self.runtime_dir)
@@ -529,6 +546,33 @@ pub fn parse_meminfo(text: &str) -> Mem {
     Mem {
         total_mib: kib("MemTotal") / 1024,
         available_mib: kib("MemAvailable") / 1024,
+    }
+}
+
+/// `/proc/meminfo`'s swap lines, in MiB: zram and swap files count like a partition.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Swap {
+    pub total_mib: u64,
+    pub free_mib: u64,
+}
+
+impl Swap {
+    /// Whether the machine has swap with room: a controller may then rely on a freeze-and-swap-out.
+    pub fn usable(&self) -> bool {
+        self.total_mib > 0 && self.free_mib > 0
+    }
+}
+
+pub fn parse_swap(text: &str) -> Swap {
+    let kib = |key: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))
+            .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    Swap {
+        total_mib: kib("SwapTotal") / 1024,
+        free_mib: kib("SwapFree") / 1024,
     }
 }
 

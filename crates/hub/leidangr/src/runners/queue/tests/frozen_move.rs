@@ -6,6 +6,16 @@ use super::disk_pins::frames_heard;
 use super::*;
 use crate::runners::job::phase::FrozenWhy;
 
+/// What a runner's load says when its last `ready` named no person at the machine (the tests' `ready` frames do not).
+fn loaded(ours_mib: u64, others_mib: u64, frozen: Vec<String>) -> RunnerLoad {
+    RunnerLoad {
+        ours_mib,
+        others_mib,
+        frozen,
+        mode: forseti::ceiling::Mode::Away,
+    }
+}
+
 /// Runner RUNNER's `ready` with AVAIL MiB available: our jobs use 3000 MiB there, the rest of the machine 20000.
 fn ready_avail(q: &Queue, runner: &str, free_mib: i64, avail: u64, now: u64) {
     // as a runner's read: the room first, then the `ready` that carries the same facts
@@ -28,6 +38,7 @@ fn ready_alone(q: &Queue, runner: &str, avail: u64, now: u64) {
         sampled_ms: 0,
         ours_mib: 3000,
         others_mib: 20_000,
+        mode: forseti::ceiling::Mode::Away,
     };
     frame(q, runner, f, now);
 }
@@ -77,9 +88,12 @@ fn a_ready_carries_the_load_to_the_queue() {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, true);
             let _r = x1_on_r1(&q);
-            assert_eq!(q.load("r1").await.unwrap(), Some((0, 0, vec![])));
+            assert_eq!(q.load("r1").await.unwrap(), Some(loaded(0, 0, vec![])));
             ready_avail(&q, "r1", 100, 7000, 105);
-            assert_eq!(q.load("r1").await.unwrap(), Some((3000, 20_000, vec![])));
+            assert_eq!(
+                q.load("r1").await.unwrap(),
+                Some(loaded(3000, 20_000, vec![]))
+            );
         })
     })
     .unwrap();
@@ -113,7 +127,7 @@ fn a_froze_frame_makes_the_job_frozen_in_the_store() {
             );
             assert_eq!(
                 q.load("r1").await.unwrap(),
-                Some((3000, 20_000, vec!["x1".to_string()]))
+                Some(loaded(3000, 20_000, vec!["x1".to_string()]))
             );
         })
     })

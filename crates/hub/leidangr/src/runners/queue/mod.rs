@@ -778,6 +778,17 @@ struct ReadyNow {
     /// What our jobs use there and what the rest of the machine uses, MiB (its ladder's reading).
     ours_mib: u64,
     others_mib: u64,
+    /// Whether a person works at the machine (the runner's word).
+    mode: forseti::ceiling::Mode,
+}
+
+/// What a runner's last `ready` said of its load, with the jobs the store holds frozen there ([`Core::load_in`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunnerLoad {
+    pub ours_mib: u64,
+    pub others_mib: u64,
+    pub frozen: Vec<String>,
+    pub mode: forseti::ceiling::Mode,
 }
 
 /// A job offered to, or running on, a runner, as backfill counts it: since when (its offer, then its start), how long
@@ -2267,9 +2278,9 @@ impl Queue {
 
     /// What runner NAME's ladder read at its last ready: what our jobs use there and what the rest of the machine uses
     /// (MiB), and the jobs the store holds frozen there (the job store's `Frozen` phase, the one truth).
-    pub(super) fn load_in(&self, st: &mut Core, name: &str) -> Option<(u64, u64, Vec<String>)> {
+    pub(super) fn load_in(&self, st: &mut Core, name: &str) -> Option<RunnerLoad> {
         let r = st.runners.get(name)?.ready.as_ref()?;
-        let (ours, others) = (r.ours_mib, r.others_mib);
+        let (ours, others, mode) = (r.ours_mib, r.others_mib, r.mode);
         let frozen = st
             .store
             .live_arcs()
@@ -2279,7 +2290,12 @@ impl Queue {
             )
             .map(|j| j.id.clone())
             .collect();
-        Some((ours, others, frozen))
+        Some(RunnerLoad {
+            ours_mib: ours,
+            others_mib: others,
+            frozen,
+            mode,
+        })
     }
 
     /// Runner NAME forgotten (its session ends). Refused, with the reason, while a job is on it.

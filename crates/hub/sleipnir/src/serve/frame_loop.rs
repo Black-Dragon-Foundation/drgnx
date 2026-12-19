@@ -126,6 +126,9 @@ fn run_with<R: Read + Send + 'static>(
     // the platform's memory-pressure trigger says when `ready` is read (no timer where it arms)
     let pressed = ended.clone();
     s.arm_pressure(b2, move || pressed.send(Event::Pressure).is_ok());
+    // the platform's source of presence says the machine's sessions as events (no timer asks)
+    let seen = ended.clone();
+    s.arm_presence(b2, move |now| seen.send(Event::Presence(now)).is_ok());
     s.events = Some(ended);
     // the owner's beat: a watchdog thread says when the loop stands still at its start or in one frame, event or tick
     let beat = calls::owner_beat();
@@ -175,6 +178,7 @@ fn run_with<R: Read + Send + 'static>(
             // no state to take: the tick that follows every event runs the pump, and the attempts it left stay in `dirty`
             Ok(Event::Drained) => {}
             Ok(Event::Pressure) => s.pressure_event(),
+            Ok(Event::Presence(seen)) => s.presence_event(&seen),
             Ok(Event::Cleaned) => s.cleaned(b2),
             Ok(Event::Freeing { step, bytes }) => s.freeing(step, bytes),
             // an end without `bye` is the hub's link-lost; the attempts run on in their units

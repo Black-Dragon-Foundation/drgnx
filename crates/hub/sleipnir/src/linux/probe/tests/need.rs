@@ -38,3 +38,66 @@ fn slab_reclaimable_is_not_need() {
     })
     .unwrap();
 }
+
+fn fixture_slice(b: &saman::Blocking, dir: &std::path::Path, anon_mib: u64) {
+    eitri::fs::create_dir_all(b, dir).unwrap();
+    for (f, text) in [
+        ("memory.current", format!("{}\n", anon_mib * MIB)),
+        (
+            "memory.stat",
+            format!(
+                "anon {}\nfile 0\nshmem 0\nkernel 0\nslab_reclaimable 0\n",
+                anon_mib * MIB
+            ),
+        ),
+        (
+            "memory.events",
+            "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\n".into(),
+        ),
+    ] {
+        eitri::fs::write(b, dir.join(f), text).unwrap();
+    }
+}
+
+/// [D] The user's session needs what `app.slice` and `session.slice` need, added: a browser in one and a shell in the other.
+#[test]
+fn user_session_need_sums_app_and_session() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        fixture_slice(b, &d.path().join("app.slice"), 3000);
+        fixture_slice(b, &d.path().join("session.slice"), 500);
+        let p = super::super::Probe {
+            name: "t".into(),
+            proc_root: d.path().join("proc"),
+            sys_root: d.path().join("sys"),
+            manager: d.path().to_path_buf(),
+            runtime_dir: d.path().join("run"),
+            folder: d.path().join("folder"),
+            slice_root: "drgnx-runner".into(),
+            scheduler: "s".into(),
+        };
+        assert_eq!(p.user_session_need_mib(b), 3500);
+        // a slice that is not there needs nothing
+        eitri::fs::remove_dir_all(b, d.path().join("session.slice")).unwrap();
+        assert_eq!(p.user_session_need_mib(b), 3000);
+    })
+    .unwrap();
+}
+
+/// [D] zram and swap files show in `SwapTotal` like a partition: swap is usable while it has room, not when it is full or absent.
+#[test]
+fn zram_counts_as_swap() {
+    use super::super::parse_swap;
+    let zram = parse_swap("MemTotal: 1 kB\nSwapTotal:    8388608 kB\nSwapFree:     8000000 kB\n");
+    assert_eq!((zram.total_mib, zram.free_mib), (8192, 7812));
+    assert!(zram.usable());
+    assert!(
+        !parse_swap("SwapTotal: 4194304 kB\nSwapFree: 0 kB\n").usable(),
+        "full"
+    );
+    assert!(
+        !parse_swap("SwapTotal: 0 kB\nSwapFree: 0 kB\n").usable(),
+        "none"
+    );
+    assert!(!parse_swap("MemTotal: 1 kB\n").usable(), "no lines");
+}

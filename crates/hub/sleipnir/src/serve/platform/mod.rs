@@ -331,6 +331,16 @@ pub trait Platform: Send + Sync {
     ) -> bool {
         false
     }
+    /// Starts the platform's source of presence: WAKE is called with every session of the machine, once at the start and
+    /// at each change (false: the loop is gone, the source ends). False: no source, so the machine is always away (a
+    /// Mac, or a host with no logind).
+    fn arm_presence(
+        &self,
+        _b: &saman::Blocking,
+        _wake: Box<dyn Fn(super::presence::Seen) -> bool + Send>,
+    ) -> bool {
+        false
+    }
     /// Whether ISLAND (`--island`) may be this machine's timing island: whole L3 groups. A platform without a timing
     /// lane refuses any.
     fn island_check(&self, _b: &saman::Blocking, island: &str) -> villa::Result<()> {

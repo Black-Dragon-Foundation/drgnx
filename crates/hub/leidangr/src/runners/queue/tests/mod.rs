@@ -356,6 +356,7 @@ fn ready_listing(
         sampled_ms: 0,
         ours_mib: 0,
         others_mib: 0,
+        mode: forseti::ceiling::Mode::Away,
     };
     // as a runner's read: the room first, then the `ready` that carries the same facts
     settle_room(q, runner, free_mib, now);
@@ -854,6 +855,7 @@ fn mac_goes_quiet(b: &saman::Blocking, on_battery: bool) -> (tempfile::TempDir, 
         sampled_ms: 0,
         ours_mib: 0,
         others_mib: 0,
+        mode: forseti::ceiling::Mode::Away,
     };
     frame(&q, "m1", f, 100);
     settle_room(&q, "m1", 8192, 100);

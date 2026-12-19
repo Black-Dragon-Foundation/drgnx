@@ -920,6 +920,10 @@ pub fn format_list_at(list: &Value, now: u64) -> String {
             n("jobs"),
             n("disk_free_gb")
         );
+        // whether a person works at the machine now (the runner's `ready`); absent until it has reported
+        if let Some(p) = r["presence"].as_str() {
+            line.push_str(&format!(" · {p}"));
+        }
         if let Some(t) = r["checked"].as_f64() {
             line.push_str(&format!(" · {}", clock(t)));
         }
@@ -2095,6 +2099,23 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], "● mac            mine      shared 2048M · all");
         assert_eq!(lines[2], "  mac has no room for jobs: 5376 MiB available");
+    }
+
+    /// Pattern D: the machine line says whether a person works there, from the runner's last `ready`.
+    #[test]
+    fn the_list_shows_whether_a_person_works_at_the_machine() {
+        let mut r = runner("mac", "ready");
+        r["presence"] = json!("present");
+        let text = format_list(&json!({"runners": [r]}));
+        assert!(
+            text.lines().nth(1).unwrap().contains(" · present"),
+            "{text}"
+        );
+        let none = format_list(&json!({"runners": [runner("mac", "ready")]}));
+        assert!(
+            !none.contains("present") && !none.contains("away"),
+            "{none}"
+        );
     }
 
     // [D] pure: `runner add` says a probed Linux runner builds cold when its pool file system neither clones nor overlays,

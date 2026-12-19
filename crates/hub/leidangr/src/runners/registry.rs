@@ -1580,10 +1580,14 @@ impl Registry {
             stale_bundle: self.stale_bundle(&r.name),
             // the queue knows the link, not the registry: the `runners/list` handler fills it in
             link: None,
-            load: load.map(|(ours_mib, others_mib, frozen)| wire::MemLoad {
-                ours_mib,
-                others_mib,
-                frozen,
+            presence: load.as_ref().map(|l| match l.mode {
+                forseti::ceiling::Mode::Present => wire::Presence::Present,
+                forseti::ceiling::Mode::Away => wire::Presence::Away,
+            }),
+            load: load.map(|l| wire::MemLoad {
+                ours_mib: l.ours_mib,
+                others_mib: l.others_mib,
+                frozen: l.frozen,
             }),
         })
     }

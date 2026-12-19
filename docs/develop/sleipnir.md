@@ -30,6 +30,9 @@ jobs under, so it gets none of them, and a runner there refuses every job rather
 `Probe` holds where it reads (`/proc`, `/sys`, the user manager's cgroup, `$XDG_RUNTIME_DIR`, the runner folder), so
 tests point it at fixture trees; `Probe::system(name, scheduler, slice_root, folder)` is the real machine.
 
+- **`user_session_need_mib(b)` and `swap(b)`**: the user's session need is the `need` of `app.slice` and `session.slice`
+  under the user manager, added (memory adds, pressure does not); `swap` reads `SwapTotal` and `SwapFree` from
+  `/proc/meminfo` (zram and swap files count; `Swap::usable` is total and free above zero).
 - **`machine(now, limits) -> MachineState`**: `MemTotal` and `MemAvailable`; PSI `avg10` of system memory and CPU
   `some` and IO `full`, and the user's apps' memory `some` (`app.slice/memory.pressure`) when the limits read it
   (the workstation profile); disk free and size of the runner folder's filesystem (`statvfs`); mains power; the boot
@@ -1499,6 +1502,18 @@ run on a worker thread. `serve` keeps its own log, `<root>/log/serve-<day>.jsonl
 says; its stderr (the hub's ssh session) gets only warnings, through the log's own worker. Each `ready` says when the
 machine was read for it (`sampled_ms`, the runner's clock); the hub keeps it on its own clock (less the skew), and
 `runner list` shows the age of a `ready` older than 2 s.
+
+### Presence (`serve::presence`, `linux::logind`)
+
+`serve::presence::Presence` is the one owner of the machine's mode (`forseti::ceiling::Mode`, away until told). Its one
+input is `Seen`, every session of the machine; `mode_of` says present when at least one session of a person (a seat
+or a terminal) is active, not locked and not idle. The platform's source calls `Platform::arm_presence` with a wake;
+each call is an `Event::Presence`, and a change of the mode sets `ready_due` so a `ready` with `mode` goes out at
+once. No timer runs. On Linux `linux::logind::Logind` starts `gdbus monitor --system --dest org.freedesktop.login1`
+through `draugr`; a session signal makes one re-read of every session with `busctl --json` (`ListSessions`, then
+`GetAll` per session; a class other than `user` is skipped), and the wake is called when the result differs from
+the last. `busctl monitor` is not used: the bus allows it only to root. A host with neither tool has no source and stays
+away, as does a Mac. The mode does not change admission yet (the controller combines it with the role).
 
 ### Blocking calls (`serve::calls`, `serve::work`)
 

@@ -116,6 +116,7 @@ impl Side {
             sampled_ms: u64::from(figure),
             ours_mib: 0,
             others_mib: 0,
+            mode: forseti::ceiling::Mode::Away,
         };
         frame(&self.q, "r1", f, now);
     }

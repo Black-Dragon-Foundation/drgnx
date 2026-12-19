@@ -415,6 +415,10 @@ pub enum Frame {
         /// What the rest of the machine uses now: the machine's total less what is available less `ours_mib`, MiB.
         #[serde(default)]
         others_mib: u64,
+        /// Whether a person works at the machine (logind's sessions, see `serve::presence`). A `ready` follows each
+        /// change at once; `away` where the runner has no source of presence.
+        #[serde(default)]
+        mode: forseti::ceiling::Mode,
     },
 
     /// runner → hub, on every change of what a job may take here or of what the runner holds (an admission, an end, a
