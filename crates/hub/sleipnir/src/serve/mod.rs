@@ -1196,6 +1196,10 @@ impl<W: Write + 'static> Serve<W> {
         if self.inventory() == Next::Stop {
             return Next::Stop;
         }
+        // a walk a stopped runner left owed (a folder settling) runs now
+        if self.settle_folders(b) == Next::Stop {
+            return Next::Stop;
+        }
         // the pool its running jobs hold tokens of is this `serve`'s again
         if self.pool_adopt() == Next::Stop {
             return Next::Stop;

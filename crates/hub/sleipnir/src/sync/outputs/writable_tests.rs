@@ -38,6 +38,8 @@ fn released_read_only(
     set_mode(b, &data.join("sub/f.rs"), 0o400);
     set_mode(b, &data.join("sub"), 0o500);
     done(b, p, l, "w1");
+    // what the serve does after the release
+    p.owe_writable(b, &id).unwrap();
     (id, data)
 }
 

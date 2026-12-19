@@ -31,6 +31,9 @@ pub mod name {
     pub const OUTPUTS_RELEASE: &str = "outputs-release";
     /// The layer merges inside the release (a part of `outputs-release`).
     pub const OUTPUTS_MERGE: &str = "outputs-merge";
+    /// The walk that gives a released pool folder's files their write bits: after the job's result is sent, never in the
+    /// release (the serve's log names it; the hub's history has no row for it, as the result is gone).
+    pub const OUTPUTS_WRITABLE: &str = "outputs-writable";
     /// The unit launched (the container's start is part of the command until the container reports ready).
     pub const LAUNCH: &str = "launch";
     /// Before the command: the swap check and the helper's start.

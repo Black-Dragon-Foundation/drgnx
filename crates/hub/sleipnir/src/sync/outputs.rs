@@ -403,9 +403,11 @@ impl Pool {
         used.extend(subdirs(b, &part).iter().filter_map(|d| number(d)));
         for dir in scratch::lendable(b, &part) {
             let Some(n) = number(&dir) else { continue };
-            // a merge that is not ended: the folder is trashed at the restart, never lent
+            // a merge that is not ended: the folder is trashed at the restart, never lent; a folder owed its walk (the write
+            // bits of its files) waits for it, so no job meets a read-only folder
             if reg.folder(&self.id_of(&dir)).is_some_and(|f| {
                 f.phase == forseti::disk::folder::Phase::Changing(forseti::disk::folder::Op::Merge)
+                    || f.phase == forseti::disk::folder::Phase::Settling
             }) {
                 continue;
             }
@@ -553,6 +555,13 @@ impl Pool {
             if mine {
                 own += 1;
             }
+            // a folder owed its walk is lent when the walk ends: it is busy until then
+            if reg
+                .folder(&self.id_of(&dir))
+                .is_some_and(|f| f.phase == forseti::disk::folder::Phase::Settling)
+            {
+                continue;
+            }
             let free = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
                 .ok()
                 .is_some_and(|h| {
@@ -636,9 +645,6 @@ impl Pool {
             let has_files = eitri::fs::read_dir(b2, &data).is_ok_and(|mut r| r.next().is_some());
             // a folder under a layer is only read: it is written at the merge
             let layered = p.layer.is_some();
-            if has_files && !layered {
-                make_writable(b2, &data);
-            }
             if let Some(rule) = d.trim.prune.as_ref().filter(|_| !layered) {
                 // a list an earlier job left is no word of this one: only a list this job writes may remove a unit
                 self.remove_rel(b2, &data.join(&rule.used))?;
@@ -803,9 +809,55 @@ impl Pool {
         }
     }
 
-    /// Stub: the walks owed by released folders (the folders in `Settling`): the folder id and the seconds the walk took.
-    pub fn settle_writable(&mut self, _b: &saman::Blocking) -> Vec<(String, f64)> {
-        vec![]
+    /// The released folder ID (no layer) is owed the walk that gives its files their write bits (a tool may copy a
+    /// read-only input, and a job that meets one ends "Permission denied"): one record event, so the release stays short.
+    /// The walk runs after the job's result is sent ([`Pool::settle_writable`]); no job takes the folder before it ends.
+    /// The serve calls this for each folder it released, after the release and the prune.
+    pub fn owe_writable(&self, b: &saman::Blocking, id: &str) -> villa::Result<()> {
+        Register::open(b, &self.root)?.folder_event(b, id, None, |_| Event::SettleBegin)
+    }
+
+    /// The walks owed by released folders (the folders in `Settling`), one after the other: each makes its files writable
+    /// by their owner and ends as free, its content as it was. A folder some job holds is left. Returns the folder ids and
+    /// the seconds each walk took (the phase row `outputs-writable`).
+    pub fn settle_writable(&mut self, b: &saman::Blocking) -> Vec<(String, f64)> {
+        let Ok(mut reg) = Register::open(b, &self.root) else {
+            return vec![];
+        };
+        let owed: Vec<String> = reg
+            .states()
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| id.starts_with(ID_PREFIX))
+            .filter(|id| {
+                reg.folder(id)
+                    .is_some_and(|f| f.phase == forseti::disk::folder::Phase::Settling)
+            })
+            .collect();
+        let mut done = vec![];
+        for id in owed {
+            let dir = self
+                .root
+                .join(POOL)
+                .join(id.strip_prefix(ID_PREFIX).unwrap_or(&id));
+            // the folder's lock keeps a job off it while its files change
+            let Ok(hold) = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
+            else {
+                continue;
+            };
+            if !try_lock(b, &hold, FlockOperation::NonBlockingLockExclusive).unwrap_or(false) {
+                continue;
+            }
+            let lap = stund::Lap::start();
+            make_writable(b, &dir.join("data"));
+            match reg.folder_event(b, &id, None, |_| Event::SettleEnd) {
+                Ok(()) => done.push((id, lap.secs())),
+                Err(e) => {
+                    tracing::warn!(id, error = %e, "the output pool: a folder's walk could not end")
+                }
+            }
+        }
+        done
     }
 
     /// [`Pool::release_with`] with no cost measured.

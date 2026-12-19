@@ -869,6 +869,35 @@ impl<W: Write + 'static> Serve<W> {
         Next::Go
     }
 
+    /// The walks the released pool folders owe (the write bits of their files): one call on the guard class, never in a
+    /// job's release time. A walk that ended makes folders lendable, so the offers are read again (an event, no timer).
+    pub(super) fn settle_folders(&mut self, b: &saman::Blocking) -> Next {
+        if self.running("settle") {
+            return Next::Go;
+        }
+        let ctx = self.ctx();
+        self.call(
+            &calls::GUARD,
+            "settle",
+            None,
+            move |b| ctx.settle_folders(b),
+            |s, b, done| {
+                let walks = done.unwrap_or_default();
+                for (id, secs) in &walks {
+                    annall::eline!(
+                        "sleipnir serve: {}: {id} took {secs:.1} s",
+                        forseti::phase_row::name::OUTPUTS_WRITABLE
+                    );
+                }
+                if walks.is_empty() {
+                    Next::Go
+                } else {
+                    s.ready(b)
+                }
+            },
+        )
+    }
+
     /// Attempt KEY's end F: the hub hears what it gives back, its rows and `finished`. The rows go as the writer takes
     /// them ([`Serve::ending_step`]); `finished` follows the last.
     fn finished(&mut self, b: &saman::Blocking, key: &AttemptKey, f: Finished) -> Next {
@@ -933,6 +962,10 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Stop;
         }
         self.cleanup(b);
+        // the folders it released are owed their walk: it runs now, after the result went and the slot is free
+        if self.settle_folders(b) == Next::Stop {
+            return Next::Stop;
+        }
         // a job's end is a disk event: a pass when a budget is over or the disk is low
         if self.disk_event() == Next::Stop {
             return Next::Stop;
