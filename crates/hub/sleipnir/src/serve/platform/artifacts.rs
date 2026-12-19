@@ -2025,9 +2025,10 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let (root, dir) = (d.path().join("r"), d.path().join("r/jobs/t.1"));
             let src = d.path().join("src");
+            let folder = d.path().join("r/pool/p/o1/data");
             let pooled = [crate::sync::outputs::Pooled {
                 name: "target".to_string(),
-                path: PathBuf::from("/r/pool/p/o1/data"),
+                path: folder.clone(),
                 layer: None,
             }];
             let at = Attempt {
@@ -2053,11 +2054,7 @@ mod tests {
                 .unwrap() else {
                     panic!("a container job")
                 };
-                let m = r
-                    .outputs
-                    .iter()
-                    .find(|o| o.host == Path::new("/r/pool/p/o1/data"))
-                    .unwrap();
+                let m = r.outputs.iter().find(|o| o.host == folder).unwrap();
                 let at_default = m.inside == "/work/target";
                 let named = r
                     .env
