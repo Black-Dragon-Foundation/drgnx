@@ -297,13 +297,13 @@ mod tests {
     fn the_configuration_names_the_editors_cache_folder_before_the_systems() {
         let xml = config_xml(
             Path::new("/c/drgnx/fontconfig"),
-            Some("/etc/fonts/fonts.conf"),
+            Some("/sys-conf/fonts.conf"),
         );
         let ours = xml
             .find("<cachedir>/c/drgnx/fontconfig</cachedir>")
             .unwrap();
         let system = xml
-            .find("<include ignore_missing=\"yes\">/etc/fonts/fonts.conf")
+            .find("<include ignore_missing=\"yes\">/sys-conf/fonts.conf")
             .unwrap();
         assert!(ours < system, "{xml}");
         assert_eq!(xml.matches("<cachedir>").count(), 1, "{xml}");
