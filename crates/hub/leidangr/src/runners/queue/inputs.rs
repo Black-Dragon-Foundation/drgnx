@@ -434,41 +434,99 @@ impl Queue {
         })
     }
 
-    /// Job ID is placed on M: the artifacts that the jobs waiting for it need get their way on M now (a build there, or a copy), so
-    /// they are made while ID runs and not when those jobs are placed after it (F13: the conformance shards waited for
-    /// `conformance-bin` after `build`, which `build` filled the compiler cache for). The waiting jobs stay held for ID; each
-    /// wants its copy (so it is let go when the last of them ends), and a copy no machine can make is none of ID's concern.
-    fn prefetch_for_dependents(
-        &self,
-        b: &saman::Blocking,
-        st: &mut Core,
-        id: &str,
-        m: &str,
-        now: u64,
-    ) {
+    /// The one look-ahead (F13, and the speed step 1): every queued job that waits (a stage ready but not placed, or held
+    /// for the jobs it needs) asks for the artifacts it uses on the machine it is going to, now, and so does each artifact's
+    /// build for its own inputs: all the builds of a check are queued at once, each held only for what it uses itself,
+    /// instead of one level after the other as each build is placed. The machine is the job's own pin, else that of the
+    /// job it waits for ([`Self::machine_ahead`]). A build that the machine can't start now ([`Unreach::CantStart`]: its
+    /// memory or CPU is in use, as it is while a heavy `build` runs) is queued there too and waits for its room; any other
+    /// refusal is the pick's to name. Each job wants its copies (so a copy is let go when the last job that wants it ends:
+    /// a stopped check leaves a build another check wants).
+    pub(super) fn look_ahead(&self, b: &saman::Blocking, st: &mut Core, now: u64) {
         let waiting: Vec<QJob> = st
             .store
             .live_arcs()
             .into_iter()
             .filter(|j| {
-                matches!(&j.phase, Phase::Held(Held::Needs(ids)) if ids.iter().any(|n| n == id))
+                matches!(&j.phase, Phase::Ready { .. } | Phase::Held(Held::Needs(_)))
                     && !j.spec.artifacts.is_empty()
             })
             .filter_map(|j| st.job(&j.id))
             .collect();
         for q in waiting {
-            let inputs = Self::inputs_on(st, &q.spec, m);
-            let (each, _) = self.cost_on(st, &q.spec, &inputs, m, Some(now));
-            for (i, c) in inputs.iter().zip(each) {
-                if let Cost::Way(w, _) = c {
-                    let k = CopyId {
-                        project: q.spec.project.0.clone(),
-                        key: i.u.key.0.clone(),
-                        variant: i.variant,
-                        machine: m.into(),
-                    };
-                    self.start_way(b, st, &q, i, Making { k: &k, w }, now);
+            if let Some(m) = Self::machine_ahead(st, &q, 0)
+                && Self::is_up(st, &m)
+            {
+                self.ask_inputs(b, st, &q, &m, now, 0);
+            }
+        }
+    }
+
+    /// The machine a waiting job Q is going to: its pin, else the machine of the first job it needs that has one (a placed
+    /// job's, or, for a job that waits itself, the one it is going to). DEPTH bounds the walk of a chain of needs.
+    fn machine_ahead(st: &Core, q: &QJob, depth: u8) -> Option<String> {
+        match &q.place.machine {
+            Machine::Runner(n) => return Some(n.clone()),
+            Machine::Local => return Some(LOCAL.to_string()),
+            Machine::Auto => {}
+        }
+        if depth >= 8 {
+            return None;
+        }
+        q.spec.needs.iter().find_map(|n| {
+            let p = st.job(&n.0)?;
+            match &p.phase {
+                Phase::Held(Held::Inputs { machine, .. }) => Some(machine.clone()),
+                Phase::Starting { site, .. } | Phase::Running { site, .. } => {
+                    Some(site.name().to_string())
                 }
+                Phase::Offered { runner, .. } => Some(runner.clone()),
+                Phase::Ready { .. } | Phase::Held(Held::Needs(_)) => {
+                    Self::machine_ahead(st, &p, depth + 1)
+                }
+                _ => None,
+            }
+        })
+    }
+
+    /// Job Q (or the build of one of its inputs) asks for each input not on M: its way starts, and the inputs of each
+    /// build that starts are asked the same way (DEPTH bounds the chain).
+    fn ask_inputs(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        q: &QJob,
+        m: &str,
+        now: u64,
+        depth: u8,
+    ) {
+        let inputs = Self::inputs_on(st, &q.spec, m);
+        let (each, _) = self.cost_on(st, &q.spec, &inputs, m, Some(now));
+        for (i, c) in inputs.iter().zip(each) {
+            let w = match c {
+                Cost::Way(w, _) => w,
+                Cost::Never(Unreach::CantStart { .. }) => Way::Building {
+                    job: String::new(),
+                    eta_s: Self::build_s(st, &i.u, m),
+                },
+                _ => continue,
+            };
+            let at = match &w {
+                Way::Waiting { on, .. } => on.clone(),
+                _ => m.to_string(),
+            };
+            let k = CopyId {
+                project: q.spec.project.0.clone(),
+                key: i.u.key.0.clone(),
+                variant: i.variant,
+                machine: m.into(),
+            };
+            self.start_way(b, st, q, i, Making { k: &k, w }, now);
+            if depth < 8
+                && let Some(made) = st.job(&build_id(&k.project, &k.key, k.variant, &at))
+                && !made.spec.artifacts.is_empty()
+            {
+                self.ask_inputs(b, st, &made, &at, now, depth + 1);
             }
         }
     }
@@ -484,7 +542,6 @@ impl Queue {
         now: u64,
         out: &mut Vec<Outcome>,
     ) -> bool {
-        self.prefetch_for_dependents(b, st, id, m, now);
         let Some(q) = st.job(id) else { return false };
         if q.spec.artifacts.is_empty() {
             return false;

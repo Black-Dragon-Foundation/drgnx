@@ -194,6 +194,8 @@ impl Queue {
         Self::drains(st, &eff, now);
         t.evict = self.drain_evict(b, st, &eff, now, &mut t.outcomes);
         if queued.is_empty() {
+            // jobs that all wait for others still ask for their artifacts now
+            self.look_ahead(b, st, now);
             Self::tell_head(st, None);
             return t;
         }
@@ -255,6 +257,8 @@ impl Queue {
         for job in &late {
             self.place(b, st, job, (job.own, &eff), now, &mut t);
         }
+        // the machines are known now: every waiting job asks for its artifacts, and each build for its own
+        self.look_ahead(b, st, now);
         let need = st.reservation.as_ref().map(|r| need_of(by_id[&r.job]));
         Self::tell_head(st, need);
         st.reservation = None;
