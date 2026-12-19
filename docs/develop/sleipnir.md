@@ -1288,6 +1288,9 @@ attempt ends. A running job's `mem-peak` file (written by job-exec) sets what it
   unfinished, prune and merge are events; a release first frees the folder, and a pass then prunes it (a change of a free
   folder: `PruneBegin`, then `PruneEnd` or `PruneFailed`). A folder with no record (the pool before this change was wiped,
   no import) reads as `Unknown(Unrecorded)`. There is no `meta.json` and no `mark_cold`.
+  A lent folder is `Held` in the item state too (step 4): the same `Register::folder_event` transition that enters or
+  leaves the phase `Lent` holds or releases the item (the holder is the stage), so the plan never names a lent folder
+  and `best_per_stage` reads the owner from the entry.
 - **The old layout.** `slots-target/<id>` left from before is registered at a guard pass as an idle build dir (last used
   at the epoch) and removed at that pass unless a job holds it. A slot no longer has a build folder.
 

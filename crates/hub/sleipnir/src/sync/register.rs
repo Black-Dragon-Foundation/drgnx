@@ -690,7 +690,25 @@ impl Register {
                     .folder
                     .clone()
                     .unwrap_or_else(forseti::disk::folder::Folder::unrecorded);
-                e.folder = Some(forseti::disk::folder::transition(&now, &ev)?);
+                let next = forseti::disk::folder::transition(&now, &ev)?;
+                // a lent folder is held in the item's state too, in this same transition (review 6.3, step 4): the plan
+                // never names it. A state that is not `Kept` (or `Held`) is the host's own to settle (a planned folder is
+                // refused by its lock).
+                use forseti::disk::folder::Phase;
+                match (now.phase == Phase::Lent, next.phase == Phase::Lent) {
+                    (false, true) if matches!(e.state, ItemState::Kept { .. }) => {
+                        let by = match next.owner.stage.as_str() {
+                            "" => "job".to_string(),
+                            s => s.to_string(),
+                        };
+                        e.state = state::transition(&e.state, &Event::Hold(by))?;
+                    }
+                    (true, false) if matches!(e.state, ItemState::Held { .. }) => {
+                        e.state = state::transition(&e.state, &Event::Release)?;
+                    }
+                    _ => {}
+                }
+                e.folder = Some(next);
             }
             Change::Add { .. } | Change::Forget => {}
         }
