@@ -281,6 +281,8 @@ mod making_tests;
 mod record;
 #[cfg(test)]
 mod record_tests;
+#[cfg(test)]
+mod release_tests;
 mod scratch;
 #[cfg(test)]
 mod scratch_tests;
@@ -1028,6 +1030,14 @@ pub struct Released {
     pub ends: Vec<(String, End)>,
     /// The outputs whose folder the job left with nothing it built in it (no evidence, so no record of a build).
     pub unbuilt: Vec<String>,
+    /// The seconds the layer merges of this release took (the walk of the folder, the renames, the layer's removal).
+    pub merge_secs: f64,
+}
+
+/// The phase rows of the release of a job's folders: the whole release from LAP's start (`outputs-release`), and its layer
+/// merges (`outputs-merge`) when there were some, so a long release shows what it was made of.
+pub fn release_rows(_lap: &stund::Lap, _released: &Released) -> Vec<forseti::phase_row::PhaseRow> {
+    vec![]
 }
 
 pub use writers::note_unbuilt;

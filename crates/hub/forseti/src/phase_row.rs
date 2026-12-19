@@ -26,6 +26,11 @@ pub mod name {
     pub const CHECKOUT: &str = "checkout";
     /// The output folders borrowed for the job.
     pub const OUTPUTS_BORROW: &str = "outputs-borrow";
+    /// The output folders released after the job: the whole release, from the end of the command (the folders' records, the
+    /// layer merges, the prune).
+    pub const OUTPUTS_RELEASE: &str = "outputs-release";
+    /// The layer merges inside the release (a part of `outputs-release`).
+    pub const OUTPUTS_MERGE: &str = "outputs-merge";
     /// The unit launched (the container's start is part of the command until the container reports ready).
     pub const LAUNCH: &str = "launch";
     /// Before the command: the swap check and the helper's start.

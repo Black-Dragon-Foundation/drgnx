@@ -325,3 +325,47 @@ fn the_merge_follows_whiteouts_and_opaque_directories_of_a_real_overlay() {
     })
     .unwrap();
 }
+
+// [D] (the release of 474 to 562 s of 2026-12-19: the merge made the whole folder writable first, a walk of every file
+// of a 50 GB folder) A merge changes the mode of what it touches and nothing else: a directory it does not touch keeps its
+// mode, and a directory it adds to, or replaces in, is made writable when the merge needs it.
+#[test]
+fn a_merge_changes_the_modes_only_of_what_it_touches() {
+    use std::os::unix::fs::PermissionsExt;
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _build) = layered(b, root.path());
+        let (l, tree_y) = at(b, &mut p, &[("a.rs", "2")]);
+        let f = folder_of(&p, &l);
+        put(b, &f, "data/keep/f", "1");
+        put(b, &f, "data/ro/old", "1");
+        let mode = |rel: &str| {
+            eitri::fs::metadata(b, f.join(rel))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        for d in ["data/keep", "data/ro"] {
+            eitri::fs::set_permissions(b, f.join(d), std::fs::Permissions::from_mode(0o500))
+                .unwrap();
+        }
+        let up = l.layer.clone().unwrap().upper;
+        put(b, &up, "ro/new", "2");
+        put(b, &up, "top", "t");
+        let end = p.release_layer(b, l, ("w", &tree_y), (true, None)).unwrap();
+        assert!(matches!(end, End::Merged { .. }), "{end:?}");
+        assert_eq!(
+            text(b, &f.join("data/ro/new")),
+            "2",
+            "a read-only directory is added to"
+        );
+        assert_eq!(text(b, &f.join("data/top")), "t");
+        assert_eq!(
+            mode("data/keep"),
+            0o500,
+            "a directory the merge does not touch keeps its mode"
+        );
+    })
+    .unwrap();
+}
