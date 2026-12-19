@@ -352,9 +352,7 @@ fn machine_cause_in(late: Duration, e: &Evidence, disk: bool) -> Option<String> 
 /// long (`io_stalled`, the growth of the counter). The ten-second mean cannot show one short stall (a stall of 334 ms adds
 /// 3.3 to it); the counter does.
 fn stalled_by_disk(late: Duration, p: &Pressure) -> bool {
-    // STUB for the red run
-    let _stub = (late, p);
-    false
+    !p.io_stalled.is_zero() && p.io_stalled * 2 >= late
 }
 
 /// Whether the disk is loaded: the mean pressure over its bound, or the counter's growth over half of the lateness.
@@ -429,11 +427,15 @@ fn busy_worker<'e>(
     let Evidence::Read { workers, .. } = e else {
         return None;
     };
-    // STUB for the red run
-    let _stub = maps;
     workers
         .iter()
-        .filter(|w| w.on_cpu * 2 >= late || w.in_fs_wait())
+        .filter(|w| {
+            w.on_cpu * 2 >= late
+                || matches!(
+                    w.disk_wait(maps),
+                    Some(DiskWait::FileCall(_) | DiskWait::HubPage(_) | DiskWait::Unknown)
+                )
+        })
         .max_by_key(|w| w.on_cpu)
 }
 
