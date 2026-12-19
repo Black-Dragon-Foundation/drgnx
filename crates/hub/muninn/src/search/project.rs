@@ -818,9 +818,10 @@ impl Project {
         cause: Option<Cause>,
         listed: Option<Vec<Listed>>,
     ) -> Result<Refresh, ProjectError> {
+        let held = self.inner.user() == UserState::Stopped;
         let r = self.inner.refresh_locked(cause, listed).await?;
         // a stop holds until the next change
-        if r.files_changed > 0 && self.inner.user() == UserState::Stopped {
+        if user::a_pass_ends_the_stop(held, r.files_changed, self.inner.user()) {
             self.resume().await?;
         }
         Ok(r)

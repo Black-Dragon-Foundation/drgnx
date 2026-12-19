@@ -51,3 +51,44 @@ impl Inner {
         Ok(())
     }
 }
+
+/// Whether a tier 1 pass that found FILES_CHANGED changed files ends the user's stop (a stop holds until the next
+/// change). HELD_AT_START: the stop was in effect when the pass began. A stop that came while the pass ran is the user's
+/// latest word: the pass began before it, so what it found is not "the next change". USER_NOW is the user's state when
+/// the pass ends.
+pub(super) fn a_pass_ends_the_stop(
+    _held_at_start: bool,
+    files_changed: usize,
+    user_now: UserState,
+) -> bool {
+    files_changed > 0 && user_now == UserState::Stopped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pass_that_began_before_the_stop_does_not_end_it() {
+        // the first build of a root runs while the user pauses, resumes and stops it (conformance
+        // search/managing-an-index, step 15): its end said "files changed" and resumed the root the user had just stopped
+        assert!(!a_pass_ends_the_stop(false, 1, UserState::Stopped));
+        assert!(!a_pass_ends_the_stop(false, 20, UserState::Stopped));
+    }
+
+    #[test]
+    fn a_pass_that_began_after_the_stop_ends_it_when_it_found_a_change() {
+        assert!(a_pass_ends_the_stop(true, 1, UserState::Stopped));
+        assert!(
+            !a_pass_ends_the_stop(true, 0, UserState::Stopped),
+            "no change"
+        );
+    }
+
+    #[test]
+    fn a_pass_ends_only_a_stop() {
+        for state in [UserState::On, UserState::Paused] {
+            assert!(!a_pass_ends_the_stop(true, 1, state), "{state:?}");
+        }
+    }
+}
