@@ -1,7 +1,7 @@
 //! drgnx's own job pack (`.drgnx/jobs.toml`) through the runner: the pack is planned as the hub plans a check, and each
 //! attempt and artifact build goes to the runner's own placeholder expansion and container argument list. The runner
-//! crates hold no project's rules, so what is true of this pack alone is checked here, with the runner's public planner;
-//! `vordr/tests/drgnx_pack.rs` holds the checks that need the pack's text only.
+//! crates hold no project's rules, so what is true of this pack alone is checked here (xtask is drgnx's own tooling), with the
+//! runner's public planner; `drgnx_pack.rs` holds the checks that need the pack's text only.
 //!
 //! test-pattern: pure (D), no hub, no clock: the planner and the argument builders are pure; the pack text is read at
 //! build time.
@@ -45,7 +45,7 @@ impl Registry for NoRegistry {
 /// The repository's pack, with the toolchain's image (an artifact the runner builds) replaced by a digest: the planner
 /// needs no registry.
 fn found(b: &saman::Blocking) -> Found {
-    let text = include_str!("../../../../.drgnx/jobs.toml").replace(
+    let text = include_str!("../../.drgnx/jobs.toml").replace(
         "image = { artifact = \"ci-rust-image\" }",
         &format!("image = \"registry.example/ci@sha256:{D}\""),
     );
@@ -315,13 +315,13 @@ fn every_attempt_of_the_pack_starts_in_the_runner() {
         let mut bins: BTreeMap<String, Vec<ArtifactKey>> = Default::default();
         // the plugin tests of brokkr and stjorn build WASM fixtures: the stages have no network, so the image has the
         // target, and the offline crates (`deps-cargo`) hold the dependencies of every workspace of its own below the tree
-        if !include_str!("../../../../test/container/mise.toml").contains("wasm32-wasip2") {
+        if !include_str!("../../test/container/mise.toml").contains("wasm32-wasip2") {
             faults.push(
                 "the toolchain image (test/container/mise.toml) lacks the wasm32-wasip2 target the plugin tests build for"
                     .into(),
             );
         }
-        let cargo_preset = include_str!("../../vordr/presets/cargo.toml");
+        let cargo_preset = include_str!("../../crates/hub/vordr/presets/cargo.toml");
         if !(cargo_preset.contains("**/Cargo.lock") && cargo_preset.contains("--sync")) {
             faults.push(
                 "the cargo preset's `deps-cargo` vendors the root lockfile alone: the plugin fixtures' own workspaces \

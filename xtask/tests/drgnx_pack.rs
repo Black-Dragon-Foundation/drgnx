@@ -3,7 +3,7 @@
 
 use vordr::jobs::{FILE, JobPack, load};
 
-const TEXT: &str = include_str!("../../../../.drgnx/jobs.toml");
+const TEXT: &str = include_str!("../../.drgnx/jobs.toml");
 
 fn pack() -> JobPack {
     load(TEXT, FILE).unwrap_or_else(|errs| {
@@ -69,7 +69,7 @@ fn the_pack_traces_no_stage_that_writes_no_tables() {
             );
         }
     }
-    let script = include_str!("../../../../test/jobs/nextest.sh");
+    let script = include_str!("../../test/jobs/nextest.sh");
     assert!(script.contains("test/jobs/trace-tables.sh"), "{script}");
 }
 
@@ -85,7 +85,7 @@ fn drgnx_heavy_stages_take_the_desktops_limits() {
     // the stage's program is the script, which holds the run step's flags
     let words = format!("{:?}", p.resolve("nextest").unwrap().get("run"));
     assert!(words.contains("test/jobs/nextest.sh"), "{words}");
-    let run = include_str!("../../../../test/jobs/nextest.sh");
+    let run = include_str!("../../test/jobs/nextest.sh");
     let at = run
         .find("--test-threads")
         .unwrap_or_else(|| panic!("nextest: no --test-threads in {run}"));
@@ -404,7 +404,7 @@ fn the_deny_data_step_names_its_own_manifest_and_removes_it() {
     );
 }
 
-const RUST_IMAGE: &str = include_str!("../../../../test/container/Containerfile.rust");
+const RUST_IMAGE: &str = include_str!("../../test/container/Containerfile.rust");
 
 /// [D] pure: the Rust image recipe names no Nidhogg (retired): no `nidhogg.sh` COPY or RUN, no `DRGNX_EMACS`.
 #[test]
@@ -418,8 +418,8 @@ fn the_rust_image_recipe_downloads_no_nidhogg() {
     );
 }
 
-const RUST_PACKAGES: &str = include_str!("../../../../test/container/rust-packages.sh");
-const MISE_TOOLS: &str = include_str!("../../../../test/container/mise-tools.sh");
+const RUST_PACKAGES: &str = include_str!("../../test/container/rust-packages.sh");
+const MISE_TOOLS: &str = include_str!("../../test/container/mise-tools.sh");
 
 /// [D] pure: the image's package step uses the runner's package cache (the folder the build mounts at
 /// `/var/cache/drgnx-build`, kept between builds) for dnf, keeps the downloaded packages there, downloads many at once (each
@@ -484,13 +484,10 @@ fn the_rust_image_keeps_mise_downloads_in_the_cache_and_locks_it() {
 #[test]
 fn every_curl_of_the_packs_scripts_has_time_limits() {
     let scripts = [
-        (
-            "mise.sh",
-            include_str!("../../../../test/container/mise.sh"),
-        ),
+        ("mise.sh", include_str!("../../test/container/mise.sh")),
         (
             "fetch.sh",
-            include_str!("../../../../crates/hub/ghostty-vt-sys/fetch.sh"),
+            include_str!("../../crates/hub/ghostty-vt-sys/fetch.sh"),
         ),
     ];
     for (name, text) in scripts {
@@ -634,18 +631,18 @@ fn the_conformance_shards_run_no_cargo_and_start_from_the_one_artifact() {
 #[test]
 fn gitlinks_equal_the_packs_grammar_pins() {
     let packs = [
-        include_str!("../../../../packs/c/pack.eld"),
-        include_str!("../../../../packs/cpp/pack.eld"),
-        include_str!("../../../../packs/csharp/pack.eld"),
-        include_str!("../../../../packs/go/pack.eld"),
-        include_str!("../../../../packs/java/pack.eld"),
-        include_str!("../../../../packs/javascript/pack.eld"),
-        include_str!("../../../../packs/json/pack.eld"),
-        include_str!("../../../../packs/python/pack.eld"),
-        include_str!("../../../../packs/rust/pack.eld"),
-        include_str!("../../../../packs/shell/pack.eld"),
-        include_str!("../../../../packs/tsx/pack.eld"),
-        include_str!("../../../../packs/typescript/pack.eld"),
+        include_str!("../../packs/c/pack.eld"),
+        include_str!("../../packs/cpp/pack.eld"),
+        include_str!("../../packs/csharp/pack.eld"),
+        include_str!("../../packs/go/pack.eld"),
+        include_str!("../../packs/java/pack.eld"),
+        include_str!("../../packs/javascript/pack.eld"),
+        include_str!("../../packs/json/pack.eld"),
+        include_str!("../../packs/python/pack.eld"),
+        include_str!("../../packs/rust/pack.eld"),
+        include_str!("../../packs/shell/pack.eld"),
+        include_str!("../../packs/tsx/pack.eld"),
+        include_str!("../../packs/typescript/pack.eld"),
     ];
     let quoted = |s: &str, key: &str| -> String {
         let at = s.find(key).unwrap_or_else(|| panic!("no {key} in {s}")) + key.len();
@@ -665,7 +662,7 @@ fn gitlinks_equal_the_packs_grammar_pins() {
         }
     }
     want.sort();
-    let mut have: Vec<String> = include_str!("../../../../.gitlinks")
+    let mut have: Vec<String> = include_str!("../../.gitlinks")
         .lines()
         .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
         .map(str::to_string)
@@ -809,7 +806,7 @@ fn path_closure(
 fn drgnx_xtask_bin_is_keyed_by_its_whole_dependency_closure() {
     let p = pack();
     let e = p.entry("xtask-bin").expect("xtask-bin");
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     saman::entry(|b| {
         let closure = path_closure(b, &root, "xtask");
         assert!(closure.len() > 3, "the closure is read: {closure:?}");
@@ -893,7 +890,7 @@ fn drgnx_dev_stages_build_one_variant_of_each_crate() {
 /// need no setting.
 #[test]
 fn drgnx_dev_profile_has_no_debug_for_dependencies() {
-    let root = include_str!("../../../../Cargo.toml");
+    let root = include_str!("../../Cargo.toml");
     let at = root
         .find("[profile.dev.package.\"*\"]")
         .expect("the dependencies' profile table");
@@ -938,7 +935,7 @@ fn drgnx_build_and_clippy_write_the_list_of_units_they_used() {
         }
     }
     // the script is the preset's: the pack's own text names none of it
-    let raw = include_str!("../../../../.drgnx/jobs.toml");
+    let raw = include_str!("../../.drgnx/jobs.toml");
     assert!(
         !raw.contains("json-render-diagnostics") && !raw.contains("pipefail"),
         "the pack carries the report script"
@@ -1055,7 +1052,7 @@ fn required_features(
 #[test]
 fn every_cargo_command_that_names_a_target_enables_its_required_features() {
     let p = pack();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut required = vec![];
     saman::entry(|b| {
         required_features(b, &root.join("crates"), &mut required);
@@ -1263,7 +1260,7 @@ fn pack_readers(
 #[test]
 fn every_unit_whose_tests_read_the_pack_file_is_keyed_by_the_whole_tree() {
     let p = pack();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut readers = std::collections::BTreeSet::new();
     saman::entry(|b| {
         for top in ["crates", "app", "xtask"] {
@@ -1271,12 +1268,8 @@ fn every_unit_whose_tests_read_the_pack_file_is_keyed_by_the_whole_tree() {
         }
     })
     .unwrap();
-    // the scan reads the sources: this crate and the hub's pack-through-the-runner tests are readers (the runner crates
-    // read no project's pack)
-    assert!(
-        readers.contains("vordr") && readers.contains("ratatoskr"),
-        "the scan found {readers:?}"
-    );
+    // the scan reads the sources: this crate's pack tests are readers (the runner crates read no project's pack)
+    assert!(readers.contains("xtask"), "the scan found {readers:?}");
     let key = format!("{:?}", p.resolve("nextest").unwrap().get("key-whole-tree"));
     for r in &readers {
         assert!(
@@ -1342,7 +1335,7 @@ fn every_stage_has_the_inputs_and_arguments_its_command_needs() {
             assert!(uses.contains(&a), "stage {n} does not use `{a}`: {uses:?}");
         }
         let run = runs(n);
-        let script = include_str!("../../../../test/jobs/nextest.sh");
+        let script = include_str!("../../test/jobs/nextest.sh");
         let reads = run.iter().any(|a| a.contains("test/packs/hub-grammars.sh"))
             || (run.iter().any(|a| a == "test/jobs/nextest.sh")
                 && script.contains("test/packs/hub-grammars.sh"));
@@ -1393,7 +1386,7 @@ fn every_stage_has_the_inputs_and_arguments_its_command_needs() {
 #[test]
 fn the_pack_reads_files_that_exist_and_never_copies_an_input_with_its_modes() {
     let p = pack();
-    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     saman::entry(|b| {
         for a in &p.artifacts {
             for f in a.inputs.iter().chain(a.pins.iter()) {

@@ -1,14 +1,12 @@
 //! test-pattern: pure (D): pack texts are values the test gives. The pack keys `outputs-mode` and `after` (the output pool's
 //! scratch lease and the artifact's order; docs/guide/job-packs.md) parse, are refused when they are wrong, expand into the
-//! stages that use the artifact, and are scheduling-only. The last tests are the pack's own rule for a scratch follower, on a
-//! small pack and on drgnx's own pack as it will be with the keys (`.claude/tmp/cache-b-pack.patch`).
+//! stages that use the artifact, and are scheduling-only. The last test is the pack's own rule for a scratch follower, on a
+//! small pack. (drgnx's own pack is checked against it in `xtask/tests/drgnx_scratch.rs`.)
 
 use forseti::Canon;
-use toml_edit::{Array, DocumentMut, value};
 use vordr::jobs::{FILE, JobPack, lint, load};
 
 const D: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-const REAL: &str = include_str!("../../../../.drgnx/jobs.toml");
 
 /// A small pack: the stage `build` (share `compiled`), the stage `suite` (the same share, EXTRA lines), the artifact `bin`
 /// (EXTRA_ARTIFACT lines) and the stage `shard`, which uses `bin` and names no `needs`.
@@ -279,47 +277,4 @@ fn a_scratch_follower_has_the_features_and_flags_of_the_producer_of_its_share() 
         1,
     );
     assert!(!scratch_mismatches(&loaded(&orphan)).is_empty());
-}
-
-/// Drgnx's own pack with the keys of the patch `.claude/tmp/cache-b-pack.patch` (the installed hub refuses keys it does not
-/// know, so they wait for the install): the test stage and the doc-test stage view the build stage's folder, and the
-/// conformance artifact builds in it after the build stage.
-fn real_pack_with_scratch() -> String {
-    let mut doc: DocumentMut = REAL.parse().unwrap();
-    for t in doc["stage"].as_array_of_tables_mut().unwrap().iter_mut() {
-        if matches!(t["name"].as_str(), Some("nextest" | "doctest")) {
-            t["outputs-share"] = value("compiled");
-            t["outputs-mode"] = value("scratch");
-        }
-    }
-    for t in doc["artifact"].as_array_of_tables_mut().unwrap().iter_mut() {
-        if t["name"].as_str() == Some("conformance-bin") {
-            t["outputs-share"] = value("compiled");
-            t["outputs-mode"] = value("scratch");
-            t["after"] = value(Array::from_iter(["build"]));
-        }
-    }
-    doc.to_string()
-}
-
-// [D] drgnx's pack with the scratch keys passes its own rule, and the conformance artifact is built after the build stage
-// for each shard that uses it.
-#[test]
-fn drgnxs_pack_with_the_scratch_keys_has_followers_that_match_their_producer() {
-    let text = real_pack_with_scratch();
-    assert_eq!(errs(&text), "", "the pack with the keys lints clean");
-    let p = loaded(&text);
-    assert_eq!(scratch_mismatches(&p), Vec::<String>::new());
-    for s in p
-        .stages
-        .iter()
-        .filter(|s| s.uses.iter().any(|u| u.artifact == "conformance-bin"))
-    {
-        assert!(
-            s.needs.iter().any(|n| n == "build"),
-            "{} needs {:?}",
-            s.name,
-            s.needs
-        );
-    }
 }

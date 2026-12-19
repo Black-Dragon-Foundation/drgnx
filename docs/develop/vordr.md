@@ -52,7 +52,7 @@ Tests: `the_hello_c_pack_parses`, `each_reserved_field_says_not_built_yet`, `a_l
 - **Caches** (`[caches.NAME]`): `kind`, `env`, `sharing` (`shared` or `locked`) and `budget-gib` are parsed into
   `CacheDef` and written in the entry's canonical form, so `runners::check` resolves a stage's caches
   (`forseti::caches::CacheSpec`) from the pack alone. drgnx's own pack is `.drgnx/jobs.toml`; the test
-  `crates/hub/vordr/tests/drgnx_pack.rs` lints it and keeps its machine names out.
+  `xtask/tests/drgnx_pack.rs` (drgnx's own tooling; vordr holds no project's pack) lints it and keeps its machine names out.
 
 ## Networked entries and fetch artifacts
 
