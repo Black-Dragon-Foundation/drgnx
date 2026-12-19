@@ -33,7 +33,7 @@ pub use forseti::artifact::FIELDS;
 
 /// The row parsers a stage may name (`sleipnir::linux::parse::PARSERS`; a hub row keeps the two equal). `regex` takes
 /// its pattern after a `:`.
-pub const PARSERS: [&str; 5] = ["exit", "regex", "tap", "junit", "domr"];
+pub const PARSERS: [&str; 4] = ["exit", "regex", "tap", "junit"];
 
 /// The test-output readers a stage's `progress` may name (`sleipnir::linux::testrun::READERS`; a hub row keeps the two
 /// equal).
@@ -45,10 +45,13 @@ pub const STATS_READERS: [&str; 1] = ["cache-json"];
 
 /// Why the parser P is refused: the removed tool-named parsers say what replaces them.
 pub fn parser_refusal(p: &str) -> String {
-    if matches!(p.split(':').next(), Some("libtest" | "libtest-json")) {
+    if matches!(
+        p.split(':').next(),
+        Some("libtest" | "libtest-json" | "domr")
+    ) {
         format!(
-            "the row parser `{p}` is gone: read a test tool's output as a JUnit report (`junit`) or by a `regex:PATTERN` \
-             over its lines"
+            "the row parser `{p}` is gone: read a test tool's or a project runner's output as a JUnit report (`junit`) or \
+             by a `regex:PATTERN` over its lines"
         )
     } else {
         format!(

@@ -9,12 +9,12 @@ The pure parts live in the `vordr` crate (no I/O, `serde` only); the hub's side 
 
 ## Rows and failure classes
 
-Every job the hub runs keeps its rows in `result.json` (`docs/develop/hub.md`, "Jobs"): `vordr::rows` reads cargo test,
-ERT and domr lines from the whole log, whatever the job's kind, as `{name, verdict, class?, symbols?}`:
+Every job the hub runs keeps its rows in `result.json` (`docs/develop/hub.md`, "Jobs"): `vordr::rows` reads cargo test
+and ERT lines from the whole log, whatever the job's kind, as `{name, verdict, class?, symbols?}`:
 
 | Class | Means | Read from |
 |---|---|---|
-| `assert` | an assertion or a panic in the test | `test X ... FAILED`; an ERT `(ert-test-failed …)` condition; domr `FAIL` |
+| `assert` | an assertion or a panic in the test | `test X ... FAILED`; an ERT `(ert-test-failed …)` condition |
 | `build` | the test didn't build; `symbols` names what the errors say is missing | rustc's `error[E0425]`-style errors and `could not compile`; ERT `(void-function S)` / `(void-variable S)`; `FAILED  load FILE` |
 | `error` | any other error | another ERT condition; a job that failed with no failing row |
 | `timeout` | the job ran out of time | the job's end |

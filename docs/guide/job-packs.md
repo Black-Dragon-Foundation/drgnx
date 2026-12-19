@@ -55,8 +55,10 @@ that needs one exports it itself (`sh -c 'export DRGNX_X="$0"; exec "$@"' {art:N
 
 A stage's `parser` is one of `exit`, `regex:PATTERN` (named groups `name` and `verdict`), `tap`, `junit`. Without
 one the exit code decides. The runner knows no tool: a test tool's output is read as a JUnit report (most tools write
-one, or have a reporter for it) or by a `regex:PATTERN` over its lines; the old `libtest` and `libtest-json` parsers are
-refused with this advice. To run only some rows (a requeue after a lost machine), the stage names `select = "args:TEMPLATE"`
+one, or have a reporter for it) or by a `regex:PATTERN` over its lines; the old `libtest`, `libtest-json` and `domr` parsers are
+refused with this advice. A project's own test runner is read the same way: one `regex:` pattern with the groups `name`
+and `verdict` over its row lines (a skipped row counts as a skip, not as a run), for example
+`regex:^(?P<verdict>PASS|FAIL|SKIP) (?P<name>\S+)`. To run only some rows (a requeue after a lost machine), the stage names `select = "args:TEMPLATE"`
 (one argv item per row: `{name}` is the row's whole name; with the `junit` parser a row is `classname::name`, and `{class}`
 is the `classname` the report gave it (nextest's binary id) and `{test}` the testcase name, never a split of the row's name;
 a row with no reported class (a test no earlier report listed, named as `STAGE=NAME`) has an empty `{class}` and the
