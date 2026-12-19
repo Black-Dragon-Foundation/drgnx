@@ -4,12 +4,12 @@
 
 use std::collections::BTreeMap;
 
-use forseti::ceiling::{self, Mode, Role};
+use forseti::ceiling::{self, Mode};
 use forseti::control::{
     Action, Ctl, Event, Facts, Head, KeyEstimate, Next, Pressure, Reason, Running, Signal, State,
     Targets, cache_margin, est_mib, free_for_jobs, owed, step,
 };
-use forseti::model::{JobId, Priority};
+use forseti::model::{JobId, MachineRole, Priority};
 use forseti::sizing::SizingSettings;
 use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
@@ -129,7 +129,7 @@ fn est_of(p: &Plan) -> KeyEstimate {
 
 struct World {
     now: u64,
-    role: Role,
+    role: MachineRole,
     mode: Mode,
     swap: bool,
     psi: bool,
@@ -154,9 +154,9 @@ impl World {
         let mut w = World {
             now: 1_000_000,
             role: if dedicated {
-                Role::Dedicated
+                MachineRole::Dedicated
             } else {
-                Role::Shared
+                MachineRole::Shared
             },
             mode: if present { Mode::Present } else { Mode::Away },
             swap,
@@ -172,7 +172,7 @@ impl World {
             next_id: 0,
             ctl: Ctl::start(&Facts {
                 now_ms: 0,
-                role: Role::Shared,
+                role: MachineRole::Shared,
                 mode: Mode::Away,
                 avail_mib: 0,
                 floor_mib: 0,
@@ -408,10 +408,10 @@ impl World {
                 self.deliver(Event::Presence(self.mode))
             }
             Op::RoleFlip => {
-                self.role = if self.role == Role::Shared {
-                    Role::Dedicated
+                self.role = if self.role == MachineRole::Shared {
+                    MachineRole::Dedicated
                 } else {
-                    Role::Shared
+                    MachineRole::Shared
                 };
                 self.deliver(Event::Role(self.role))
             }
@@ -520,7 +520,7 @@ fn check(
     t: &Targets,
     s: &SizingSettings,
 ) -> Result<(), TestCaseError> {
-    let mode = if f.role == Role::Dedicated {
+    let mode = if f.role == MachineRole::Dedicated {
         Mode::Away
     } else {
         f.mode

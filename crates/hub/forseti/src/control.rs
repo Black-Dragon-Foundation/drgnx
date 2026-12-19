@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ceiling::{self, Mode, Role};
-use crate::model::{JobId, Priority};
+use crate::ceiling::{self, Mode};
+use crate::model::{JobId, MachineRole, Priority};
 use crate::sizing::SizingSettings;
 
 mod freeze;
@@ -24,19 +24,7 @@ pub use targets::{Pressure, Signal, StageTargets, Targets};
 /// The pressure window, ms: every trigger window and every settle deadline is this long.
 pub const WINDOW_MS: u64 = 2000;
 
-/// What the controller needs of a key's rows. A placeholder of the shape of `estimate::KeyEstimate`: the merge of the
-/// estimate module replaces this block with `pub use crate::estimate::KeyEstimate;`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct KeyEstimate {
-    /// `None`: the key has no rows at all.
-    pub mem_p95_mib: Option<u64>,
-    pub wall_p50_s: Option<f64>,
-    pub wall_p95_s: Option<f64>,
-    pub cpu_p50: Option<f64>,
-    pub par_peak: Option<u32>,
-    /// A job shed `evict-max` times: the runner never sheds, freezes or kills it.
-    pub protected: bool,
-}
+pub use crate::estimate::KeyEstimate;
 
 /// Why a state holds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -149,7 +137,7 @@ pub struct Head {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Facts {
     pub now_ms: u64,
-    pub role: Role,
+    pub role: MachineRole,
     pub mode: Mode,
     pub avail_mib: u64,
     pub floor_mib: u64,
@@ -183,7 +171,7 @@ pub enum Event {
     ReRead,
     JobWaiting,
     Presence(Mode),
-    Role(Role),
+    Role(MachineRole),
     Settings,
 }
 
@@ -248,7 +236,7 @@ pub struct StateFrame {
     pub state: State,
     pub free_for_jobs_mib: i64,
     pub mode: Mode,
-    pub role: Role,
+    pub role: MachineRole,
     pub ceiling_mib: u64,
     pub need_mib: u64,
     pub terms: FreeTerms,
@@ -280,7 +268,7 @@ pub fn cache_margin(mem_p95_mib: u64) -> u64 {
 
 /// The mode the controller works in: a dedicated machine is always away.
 pub(crate) fn mode_of(f: &Facts) -> Mode {
-    if f.role == Role::Dedicated {
+    if f.role == MachineRole::Dedicated {
         Mode::Away
     } else {
         f.mode

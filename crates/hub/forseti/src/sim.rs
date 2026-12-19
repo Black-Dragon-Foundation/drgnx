@@ -7,12 +7,12 @@
 //! machine has the cores and the memory its expected figures say, still first come first served, so a job never starts
 //! before one that arrived earlier). Neither models eviction, drains or the memory ladder.
 
-use crate::ceiling::{self, Mode, Role};
+use crate::ceiling::{self, Mode};
 use crate::control::{
     Action, Ctl, Event, Facts, KeyEstimate, Next, Pressure, Running, Targets, WINDOW_MS, step,
 };
 use crate::history::history_key;
-use crate::model::{Expected, JobId, JobSpec, Lane, Priority};
+use crate::model::{Expected, JobId, JobSpec, Lane, MachineRole, Priority};
 use crate::sizing::SizingSettings;
 
 /// How long a cached pass may be reused (§9.2).
@@ -177,7 +177,7 @@ fn cache_saved(arrivals: &[(u64, JobSpec, Expected)], order: &[usize]) -> u64 {
 /// The machine of a controller run: it is the same machine at every second; only the jobs change what is free.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ControlMachine {
-    pub role: Role,
+    pub role: MachineRole,
     pub mode: Mode,
     pub mem_total_mib: u64,
     /// What the machine has free with no job running, MiB; each job's `need` comes off it.
@@ -227,7 +227,7 @@ pub fn control_run(m: &ControlMachine, jobs: &[ControlJob], horizon_s: u64) -> C
                     priority: j.priority,
                     need_mib: need,
                     current_mib: need,
-                    est: j.est.clone(),
+                    est: j.est,
                     elapsed_s: elapsed_ms as f64 / 1000.0,
                     acted: 0,
                     slowed: false,
@@ -251,7 +251,7 @@ pub fn control_run(m: &ControlMachine, jobs: &[ControlJob], horizon_s: u64) -> C
             running,
             next: jobs.get(next).map(|j| Next {
                 job: j.job.clone(),
-                est: j.est.clone(),
+                est: j.est,
             }),
             head: None,
             waiting: next < jobs.len(),
@@ -386,10 +386,12 @@ mod tests {
             mem_p95_mib: Some(p95),
             wall_p50_s: Some(wall),
             wall_p95_s: Some(wall),
-            ..KeyEstimate::default()
+            cpu_p50: None,
+            par_peak: None,
+            protected: false,
         };
         let m = ControlMachine {
-            role: Role::Shared,
+            role: MachineRole::Shared,
             mode,
             mem_total_mib: 31_744,
             avail_mib: 19_456,

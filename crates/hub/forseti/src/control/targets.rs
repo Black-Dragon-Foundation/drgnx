@@ -7,8 +7,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ceiling::{Mode, Role};
+use crate::ceiling::Mode;
 use crate::model::JobId;
+use crate::model::MachineRole;
 
 /// One pressure the controller reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -125,11 +126,11 @@ impl Default for Targets {
 
 impl Targets {
     /// The targets for ROLE in MODE: a dedicated machine is always away and has its own set.
-    pub fn of(&self, role: Role, mode: Mode) -> &StageTargets {
+    pub fn of(&self, role: MachineRole, mode: Mode) -> &StageTargets {
         match (role, mode) {
-            (Role::Dedicated, _) => &self.dedicated,
-            (Role::Shared, Mode::Away) => &self.away,
-            (Role::Shared, Mode::Present) => &self.present,
+            (MachineRole::Dedicated, _) => &self.dedicated,
+            (MachineRole::Shared, Mode::Away) => &self.away,
+            (MachineRole::Shared, Mode::Present) => &self.present,
         }
     }
 }
