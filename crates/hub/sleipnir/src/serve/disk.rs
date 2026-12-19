@@ -993,7 +993,6 @@ impl Ctx {
         let mut reg = Register::open(b2, root).ok()?;
         // the quota counts what the register holds: an entry whose folders are gone holds nothing, and no item that is
         // there may go for its bytes
-        reg.forget_gone(b2);
         let df = self.platform.df(b2, root).ok()?;
         let mut policy = self.disk_policy_for(b2, df.total);
         if clock {
