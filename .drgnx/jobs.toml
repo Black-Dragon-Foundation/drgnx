@@ -290,8 +290,8 @@ key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 # the xtask tests walk the sources of the hub crates (`hub_line_limit`, `hub_cap_walker`, `product_names`), which are outside
 # the unit's closure: its key covers the whole tree, else a pass record hides a red in a crate it never listed
 # and no key holds this file (an edit of another stage must not move every key), so the units whose tests read it by path
-# (`vordr`, `ratatoskr`: an `include_str!` of it; a test of vordr finds every such unit) are keyed by the whole tree too
-key-whole-tree = ["xtask", "vordr", "ratatoskr"]
+# (`xtask`: an `include_str!` of it in its pack tests; a test of xtask finds every such unit) are keyed by the whole tree
+key-whole-tree = ["xtask"]
 needs = ["build"]
 uses = [
   { artifact = "hub-grammars", use = "ro" },
