@@ -98,6 +98,82 @@ fn listen_until_end(_b: &saman::Blocking, fd: OwnedFd) -> Seen {
     }
 }
 
+/// A listener whose events a test lets through one by one. The sink holds no event (a rendezvous channel) and the
+/// listener has one answering thread, so while the collector waits for a permit, the listener waits to hand over the
+/// event of the call it has just answered, and answers no other call: a task that makes a call is blocked until the
+/// test gives a permit. The collector takes a permit before each event; `permits` starts open (setup calls pass), and
+/// the collector closes it when it sees a call at `freeze`.
+struct Gate {
+    permits: AtomicUsize,
+    freeze: &'static str,
+}
+
+/// Lets every event through when it drops, so a test that fails (a panic) does not leave the listener held.
+struct OpenOnDrop(Arc<Gate>);
+
+impl Drop for OpenOnDrop {
+    fn drop(&mut self) {
+        self.0.permits.store(usize::MAX / 2, Ordering::Release);
+    }
+}
+
+/// Like `run`, with the listener held by `gate`.
+fn run_gated<R: Send + 'static>(
+    calls: CallSet,
+    gate: Arc<Gate>,
+    work: impl FnOnce(&saman::Blocking) -> R + Send + 'static,
+) -> (Seen, R) {
+    saman::entry(|b| {
+        let (fd_tx, fd_rx) = mpsc::channel();
+        let (res_tx, res_rx) = mpsc::channel();
+        drop(
+            saman::spawn_thread("njosn-test-work", move |b| {
+                let fd = njosn::install(&install_opts(calls)).expect("install");
+                fd_tx.send(fd).expect("the fd");
+                res_tx.send(work(b)).expect("the result");
+            })
+            .unwrap(),
+        );
+        let fd = saman::recv(b, &fd_rx).expect("the work thread installed the filter");
+        let (tx, rx) = mpsc::sync_channel(0);
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let into = out.clone();
+        let mut collector = saman::owner::ThreadEnd::start(
+            "njosn-test-collect",
+            || (),
+            move |b| {
+                loop {
+                    // the permits end the wait: no clock
+                    while gate.permits.load(Ordering::Acquire) == 0 {
+                        std::thread::yield_now();
+                    }
+                    gate.permits.fetch_sub(1, Ordering::AcqRel);
+                    let Ok(e) = saman::recv(b, &rx) else { break };
+                    if matches!(&e, Event::Call(c) if c.path.as_deref() == Some(Path::new(gate.freeze))) {
+                        gate.permits.store(0, Ordering::Release);
+                    }
+                    saman::lock(&into).push(e);
+                }
+            },
+        )
+        .unwrap();
+        let options = Options {
+            threads: 1,
+            ..Options::default()
+        };
+        let listener = Listener::start(fd, options, tx).expect("start");
+        let ended = listener.join();
+        assert_ne!(collector.wait_blocking(), saman::tree::End::Panicked);
+        let seen = Seen {
+            events: std::mem::take(&mut *saman::lock(&out)),
+            ended,
+        };
+        let r = saman::recv(b, &res_rx).expect("the work thread ended with a result");
+        (seen, r)
+    })
+    .unwrap()
+}
+
 /// Install the filter on a thread, run `work` on it, and listen until every task it made is gone.
 fn run<R: Send + 'static>(
     calls: CallSet,
@@ -475,7 +551,13 @@ fn r13_an_orphan_gets_the_nearest_known_ancestor() {
 #[test]
 fn r14_a_signal_storm_with_sa_restart_loses_no_read() {
     extern "C" fn handler(_: i32) {}
-    let (seen, ()) = run(CallSet::Opens, |b| {
+    let gate = Arc::new(Gate {
+        permits: AtomicUsize::new(usize::MAX / 2),
+        freeze: "/tmp/njosn-hold-ready-1",
+    });
+    let permits = gate.clone();
+    let (seen, ()) = run_gated(CallSet::Opens, gate, move |b| {
+        let _open = OpenOnDrop(permits.clone());
         let mut act: libc::sigaction = unsafe_zeroed();
         act.sa_sigaction = handler as extern "C" fn(i32) as usize;
         act.sa_flags = libc::SA_RESTART;
@@ -488,61 +570,71 @@ fn r14_a_signal_storm_with_sa_restart_loses_no_read() {
         let tid = unsafe { libc::gettid() };
         let tgid = std::process::id() as i32;
         // One signal for each open, sent while the task waits for the listener's answer: the notification is cancelled
-        // and the call restarts (`SA_RESTART`), so each open takes exactly one restart. A signal storm that never rests
-        // makes the time of an open follow the load (an open ends only in a gap longer than the listener's answer), so
-        // the test would not end in seconds. The task never sleeps between the start flag and its open except inside
-        // the notified call, so a sleeping task is a task that waits for the answer: the sender signals it once, then
-        // waits for the open to end (a flag that the task sets). The loops are bounded by the open that the listener
-        // answers, never by a clock.
+        // and the call restarts (`SA_RESTART`), so each open takes exactly one restart. The listener is held (see
+        // `Gate`): once the setup calls are through, it waits to hand over the event of the last answered call, so
+        // the task's next open is not answered before the sender signals, whatever the load. The sender gives a permit
+        // after each signal: the held event passes, the listener answers the restarted open and then waits again at the
+        // event of that open. The loops end by the open that the listener answers, never by a clock.
+        let stat_file = format!("/proc/{tgid}/task/{tid}/stat");
+        // read again and again, so that the sender makes no notified call of its own (it would wait for the listener)
+        let stat = open_ro(&stat_file);
+        assert!(stat >= 0, "open of {stat_file}: errno {}", -stat);
+        let up = Arc::new(AtomicUsize::new(0));
+        let sender_up = up.clone();
         let started = Arc::new(AtomicUsize::new(0));
         let done = Arc::new(AtomicUsize::new(0));
         let sent = Arc::new(AtomicUsize::new(0));
-        let last = Arc::new(Mutex::new(String::new()));
-        let (seen_started, seen_done, count, note) =
-            (started.clone(), done.clone(), sent.clone(), last.clone());
-        let stat_file = format!("/proc/{tgid}/task/{tid}/stat");
-        let sender = saman::spawn_thread("njosn-test-signals", move |b| {
+        let (seen_started, seen_done, count, held) =
+            (started.clone(), done.clone(), sent.clone(), permits.clone());
+        let sender = saman::spawn_thread("njosn-test-signals", move |_b| {
+            // one call of the sender's own, before the hold: the listener learns the new task (an event before the
+            // answer of the next call) while every event still passes, and the sender makes no call after it
+            open_ro("/tmp/njosn-hold-sender");
+            sender_up.store(1, Ordering::Release);
             for i in 0..1000 {
                 while seen_started.load(Ordering::Acquire) <= i {
                     std::thread::yield_now();
                 }
-                while seen_done.load(Ordering::Acquire) <= i {
-                    let state = eitri::read_string(b, Path::new(&stat_file), 4096);
-                    let asleep = match &state {
-                        Ok(s) => s
-                            .rfind(')')
-                            .and_then(|p| s[p + 1..].split_whitespace().next())
-                            .is_some_and(|c| c == "S" || c == "D"),
-                        Err(_) => false,
-                    };
-                    *saman::lock(&note) = format!("{state:?}");
-                    if asleep {
+                loop {
+                    let mut text = [0u8; 256];
+                    // SAFETY: a read at offset 0 of an open file into a buffer of the length given.
+                    let n = unsafe { libc::pread(stat, text.as_mut_ptr().cast(), text.len(), 0) };
+                    let state = usize::try_from(n)
+                        .ok()
+                        .and_then(|n| std::str::from_utf8(&text[..n]).ok())
+                        .and_then(|s| s.rfind(')').map(|p| s[p + 1..].trim_start().chars().next()))
+                        .flatten();
+                    if matches!(state, Some('S' | 'D')) {
                         // SAFETY: a signal to the work thread.
                         unsafe { libc::syscall(libc::SYS_tgkill, tgid, tid, libc::SIGUSR1) };
                         count.fetch_add(1, Ordering::Release);
-                        while seen_done.load(Ordering::Acquire) <= i {
-                            std::thread::yield_now();
-                        }
+                        held.permits.fetch_add(1, Ordering::AcqRel);
                         break;
                     }
+                    std::thread::yield_now();
+                }
+                while seen_done.load(Ordering::Acquire) <= i {
                     std::thread::yield_now();
                 }
             }
         })
         .unwrap();
+        while up.load(Ordering::Acquire) == 0 {
+            std::thread::yield_now();
+        }
+        // the collector closes the permits at the first of these; the listener then waits at the event of the second,
+        // so the first storm open is held too
+        open_ro("/tmp/njosn-hold-ready-1");
+        open_ro("/tmp/njosn-hold-ready-2");
         for i in 0..1000 {
             started.store(i + 1, Ordering::Release);
             open_ro(&format!("/tmp/njosn-storm-{i}"));
             done.store(i + 1, Ordering::Release);
         }
         assert!(saman::join(b, sender).is_ok());
-        // the stimulus happened: a task that waited for the answer was signalled, in most of the opens
+        // every open was signalled while its task waited for the answer (a task is asleep only in the notified call)
         let n = sent.load(Ordering::Acquire);
-        assert!(
-            n >= 100,
-            "{n} signals; the last read of the task's state: {:?}",
-            saman::lock(&last)
-        );
+        assert_eq!(n, 1000, "{n} signals");
     });
     let distinct: std::collections::BTreeSet<_> = seen
         .calls()
