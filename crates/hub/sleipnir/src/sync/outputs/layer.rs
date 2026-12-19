@@ -172,10 +172,31 @@ fn kind(b: &saman::Blocking, p: &Path) -> Option<fs::FileType> {
         .map(|m| m.file_type())
 }
 
+/// DIR made writable and searchable by its owner: one stat, and one change when its mode lacks the bits. The merge needs
+/// this of each folder it adds to or removes from, and of no other (a walk of the whole pool folder made a release take
+/// minutes, 2026-12-19).
+fn ensure_writable(b: &saman::Blocking, dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = eitri::fs::metadata(b, dir)?.permissions().mode();
+    if mode & 0o700 != 0o700 {
+        eitri::fs::set_permissions(b, dir, fs::Permissions::from_mode(mode | 0o700))?;
+    }
+    Ok(())
+}
+
+/// P removed, whatever it is. A folder a tool left read-only inside is made writable (that folder's own files and folders
+/// only) when the first removal is refused.
 fn remove_any(b: &saman::Blocking, p: &Path) -> io::Result<()> {
     match kind(b, p) {
         None => Ok(()),
-        Some(t) if t.is_dir() => eitri::fs::remove_dir_all(b, p),
+        Some(t) if t.is_dir() => match eitri::fs::remove_dir_all(b, p) {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                ensure_writable(b, p)?;
+                make_writable(b, p);
+                eitri::fs::remove_dir_all(b, p)
+            }
+            r => r,
+        },
         Some(_) => eitri::fs::remove_file(b, p),
     }
 }
@@ -185,6 +206,8 @@ fn remove_any(b: &saman::Blocking, p: &Path) -> io::Result<()> {
 /// only, so each entry is on the file system of LOWER. Returns the entries it moved or removed.
 pub(super) fn merge_into(b: &saman::Blocking, lower: &Path, upper: &Path) -> io::Result<u64> {
     let mut moved = 0;
+    // an entry is added to LOWER or removed from it: it needs this mode, and only the folders the merge visits are changed
+    ensure_writable(b, lower)?;
     for e in eitri::fs::read_dir(b, upper)? {
         let e = e?;
         let (from, to) = (e.path(), lower.join(e.file_name()));
@@ -265,7 +288,6 @@ impl Pool {
                 why: Why::MergeFailed,
             };
         }
-        make_writable(b, &data);
         // the mark first: a crash from here on is finished at start by trashing the folder whole
         if let Err(e) = eitri::fs::write_atomic(b, &f.join(MERGING), &layer.name()) {
             annall::eline!("the output pool: {id}: the merge mark: {e}");

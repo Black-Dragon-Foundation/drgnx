@@ -346,9 +346,19 @@ impl Ctx {
                 ),
             );
         }
+        let (had_pool, lap) = (pool.is_some(), stund::Lap::start());
         let pruned = timed(&who, "release pool", || {
             pool.map_or_else(Default::default, |p| self.release_pool(b2, p, &result))
         });
+        // the release has its own phase rows, so a slow end of an attempt says what it was made of
+        if had_pool && let Some(o) = result.as_object_mut() {
+            let rows = o.entry("phases").or_insert_with(|| serde_json::json!([]));
+            if let Some(list) = rows.as_array_mut() {
+                for row in crate::sync::outputs::release_rows(&lap, &pruned) {
+                    list.push(serde_json::json!(row));
+                }
+            }
+        }
         let mut committed = None;
         if meta.spec.derived.build.is_some() {
             // an artifact build's output is committed only when the job passed (a failure leaves nothing); a key the

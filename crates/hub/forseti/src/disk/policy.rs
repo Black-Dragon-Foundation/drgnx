@@ -213,7 +213,6 @@ pub struct RawPolicy {
     pub total: Option<Size>,
     /// None: `auto`.
     pub reserve: Option<Size>,
-    pub folder_cap: Option<Size>,
     /// The most bytes a plain copy of a pool folder may take where the file system neither clones nor overlays.
     pub share_copy_cap: Option<Size>,
     pub max_removals: Option<u32>,
@@ -344,8 +343,6 @@ pub struct DiskPolicy {
     pub total: u64,
     /// Steps 3 and 5 never take drgnx below this.
     pub reserve: u64,
-    /// One pool folder over this is trimmed before any folder goes.
-    pub folder_cap: u64,
     /// A plain copy of a pool folder is made only up to this many bytes, where the file system neither clones nor
     /// overlays ([`crate::share`]). A policy of an older hub has none: the default (audit C8).
     #[serde(default = "default_share_copy_cap")]
@@ -507,11 +504,6 @@ pub fn resolve(
         Some(Size::PlusPct(_)) | None => pct(5.0).min(total / 4),
     }
     .min(total);
-    let folder_cap = match parent.folder_cap {
-        Some(Size::Pct(p)) => (total as f64 * p / 100.0) as u64,
-        Some(Size::Bytes(b)) => b,
-        Some(Size::PlusPct(_)) | None => total / 4,
-    };
     let share_copy_cap = match parent.share_copy_cap {
         Some(Size::Pct(p)) => (total as f64 * p / 100.0) as u64,
         Some(Size::Bytes(b)) => b,
@@ -578,7 +570,6 @@ pub fn resolve(
         clean_to: high,
         total,
         reserve,
-        folder_cap,
         share_copy_cap,
         quota: caps.quota,
         max_removals: parent.max_removals.unwrap_or(64),

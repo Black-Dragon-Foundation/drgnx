@@ -328,10 +328,10 @@ impl Ctx {
         })
     }
 
-    /// The output pool of this runner, with the disk policy's numbers (`max-folders`, `folder-cap`).
+    /// The output pool of this runner, with the disk policy's numbers (`max-folders`, `share-copy-cap`).
     pub(super) fn pool(&self, b: &saman::Blocking) -> Option<outputs::Pool> {
-        let (max, cap, copy_cap) = platform::pool_limits(&self.disk_policy(b));
-        match outputs::Pool::open(b, &self.cfg.root, max, cap) {
+        let (max, copy_cap) = platform::pool_limits(&self.disk_policy(b));
+        match outputs::Pool::open(b, &self.cfg.root, max) {
             Ok(p) => Some(p.with_copy_cap(copy_cap)),
             Err(e) => {
                 annall::eline!("sleipnir serve: the output pool: {e}");
@@ -478,7 +478,10 @@ impl Ctx {
             // a job that ran in a layer over a folder: merged into it or dropped, and the attempt's fact says which
             if l.layer.is_some() {
                 let output = l.output.clone();
-                match pool.release_layer(b, l, (&p.worktree, &p.tree), (true, cost)) {
+                let lap = stund::Lap::start();
+                let merged = pool.release_layer(b, l, (&p.worktree, &p.tree), (true, cost));
+                out.merge_secs += lap.secs();
+                match merged {
                     Ok(end) => out.ends.push((output, end)),
                     Err(e) => note("the output pool's layer", Err::<(), _>(&e)),
                 }

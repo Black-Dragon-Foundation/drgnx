@@ -944,7 +944,7 @@ fn a_busy_pool_at_the_start_is_a_private_outputs_fact_in_the_result() {
         hello(b, &mut s);
         out.take();
         // admitted: the folder is free at the offer ...
-        let mut pool = Pool::open(b, &root, 1, 80 * GB).unwrap();
+        let mut pool = Pool::open(b, &root, 1).unwrap();
         let first = pool
             .borrow(b, &key_of(&spec, &decl, &[]), &decl, d.path(), "w", &[])
             .unwrap();
@@ -1007,7 +1007,7 @@ fn a_planned_pool_folder_names_its_rule_and_each_stages_newest_is_pinned() {
         let spec = spec_with_target();
         let decl = spec.derived.outputs[0].clone();
         let k = key_of(&spec, &decl, &[]);
-        let mut pool = Pool::open(b, &root, 4, 80 * GB).unwrap();
+        let mut pool = Pool::open(b, &root, 4).unwrap();
         let tree: Vec<(String, String)> = vec![];
         let mut lend = |stage: &str| {
             let l = pool
@@ -2540,7 +2540,7 @@ fn btrfs_unallocated_is_read_from_sysfs() {
 }
 
 /// [D] pure (runner disk spec §7): the disk policy sets the output pool, not `runner.conf`: `max-folders` folders a
-/// partition (6 by default) and `folder-cap` a folder (a share of `total` by default).
+/// partition (6 by default) and `share-copy-cap` a plain copy.
 #[test]
 fn the_runner_conf_sets_the_output_pool() {
     use super::platform::pool_limits;
@@ -2548,7 +2548,6 @@ fn the_runner_conf_sets_the_output_pool() {
     const GB: u64 = 1_000_000_000;
     let raw = RawPolicy {
         max_folders: Some(3),
-        folder_cap: Some(Size::Bytes(40 * GB)),
         ..RawPolicy::default()
     };
     let set = resolve(
@@ -2558,7 +2557,7 @@ fn the_runner_conf_sets_the_output_pool() {
         Default::default(),
     )
     .0;
-    assert_eq!(pool_limits(&set), (3, 40 * GB, 2 << 30));
+    assert_eq!(pool_limits(&set), (3, 2 << 30));
     let builtin = resolve(
         1000 * GB,
         forseti::Profile::Dedicated,
@@ -2566,11 +2565,7 @@ fn the_runner_conf_sets_the_output_pool() {
         Default::default(),
     )
     .0;
-    assert_eq!(
-        pool_limits(&builtin),
-        (6, builtin.folder_cap, builtin.share_copy_cap)
-    );
-    assert!(builtin.folder_cap > 0);
+    assert_eq!(pool_limits(&builtin), (6, builtin.share_copy_cap));
     assert_eq!(
         builtin.share_copy_cap,
         2 << 30,
@@ -2615,7 +2610,7 @@ fn an_offer_waits_with_output_busy_while_every_pool_folder_is_held() {
             trim: forseti::TrimDecl::default(),
         }];
         let decl = spec.derived.outputs[0].clone();
-        let mut pool = Pool::open(b, &root, 1, 80 * GB).unwrap();
+        let mut pool = Pool::open(b, &root, 1).unwrap();
         // (a job of the same stage: a stage holds at most `max-folders` folders, and takes no other stage's)
         let held = pool
             .borrow_all(

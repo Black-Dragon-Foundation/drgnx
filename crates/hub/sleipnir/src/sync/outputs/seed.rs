@@ -69,7 +69,7 @@ impl Pool {
             last_used: now,
             created: now,
             name: Some(k.output.clone()),
-            budget_bytes: Some(self.cap),
+            budget_bytes: None,
             shared: 0,
             family: None,
             sizing: Default::default(),

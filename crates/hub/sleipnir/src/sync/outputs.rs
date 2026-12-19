@@ -243,11 +243,10 @@ fn make_writable(b: &saman::Blocking, dir: &Path) {
 }
 
 /// The pool of runner folder ROOT: at most `max` folders a stage in a partition (`max-folders`; a job with no stage:
-/// the partition), each trimmed above `cap` bytes (`folder-cap`).
+/// the partition).
 pub struct Pool {
     root: PathBuf,
     max: u32,
-    cap: u64,
     /// A new folder is started as a copy of a free one by cloning files only (`false`, the product); a test on a file
     /// system that cannot clone sets it, so the copy of a few small files is made by bytes.
     #[cfg(test)]
@@ -313,12 +312,11 @@ struct Picked {
 }
 
 impl Pool {
-    pub fn open(b: &saman::Blocking, root: &Path, max: u32, cap_bytes: u64) -> villa::Result<Pool> {
+    pub fn open(b: &saman::Blocking, root: &Path, max: u32) -> villa::Result<Pool> {
         eitri::fs::create_dir_all(b, root.join(POOL)).map_err(|e| io_err("its folder", e))?;
         Ok(Pool {
             root: root.to_path_buf(),
             max,
-            cap: cap_bytes,
             #[cfg(test)]
             plain_seed: false,
             copy_cap: forseti::share::COPY_CAP_BYTES,
@@ -1036,8 +1034,21 @@ pub struct Released {
 
 /// The phase rows of the release of a job's folders: the whole release from LAP's start (`outputs-release`), and its layer
 /// merges (`outputs-merge`) when there were some, so a long release shows what it was made of.
-pub fn release_rows(_lap: &stund::Lap, _released: &Released) -> Vec<forseti::phase_row::PhaseRow> {
-    vec![]
+pub fn release_rows(lap: &stund::Lap, released: &Released) -> Vec<forseti::phase_row::PhaseRow> {
+    use forseti::phase_row::{PhaseRow, name};
+    let mut rows = vec![PhaseRow {
+        phase: name::OUTPUTS_RELEASE.into(),
+        start: lap.start_s(),
+        secs: lap.secs(),
+    }];
+    if released.merge_secs > 0.0 {
+        rows.push(PhaseRow {
+            phase: name::OUTPUTS_MERGE.into(),
+            start: lap.start_s(),
+            secs: released.merge_secs,
+        });
+    }
+    rows
 }
 
 pub use writers::note_unbuilt;
@@ -1259,7 +1270,7 @@ mod tests {
     }
 
     pub(super) fn pool(b: &saman::Blocking, root: &Path, max: u32) -> Pool {
-        Pool::open(b, root, max, 80 * GB).unwrap()
+        Pool::open(b, root, max).unwrap()
     }
 
     fn lease(b: &saman::Blocking, p: &mut Pool, k: &PoolSlot, wt: &str) -> Lease {

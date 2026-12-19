@@ -146,7 +146,6 @@ fn policy(quota: u64, max_removals: u32) -> DiskPolicy {
         clean_to: 12 * GB,
         total: 5_000 * GB,
         reserve: 0,
-        folder_cap: 12 * GB,
         share_copy_cap: crate::share::COPY_CAP_BYTES,
         max_removals,
         max_pass_s: 60,

@@ -104,12 +104,6 @@ const TOP: &[(&str, Role, Shape, &str)] = &[
         "Cleanup that keeps a share never takes drgnx below this; `auto`: the lower of 5 % of the disk and a quarter of `total`.",
     ),
     (
-        "folder-cap",
-        Role::Parent,
-        Shape::Size { auto: false },
-        "One output folder over this (a share of `total`, or a size) is trimmed.",
-    ),
-    (
         "share-copy-cap",
         Role::Parent,
         Shape::Size { auto: false },
@@ -366,7 +360,6 @@ pub fn apply(raw: &mut RawPolicy, name: &str, v: &Value) -> villa::Result<()> {
         ["clean-to"] => raw.clean_to = Some(size(v)?),
         ["total"] => raw.total = auto(v)?,
         ["reserve"] => raw.reserve = auto(v)?,
-        ["folder-cap"] => raw.folder_cap = Some(size(v)?),
         ["share-copy-cap"] => raw.share_copy_cap = Some(size(v)?),
         ["max-removals"] => raw.max_removals = v.as_u64().and_then(|n| u32::try_from(n).ok()),
         ["max-pass"] => raw.max_pass_s = Some(secs(v)?),

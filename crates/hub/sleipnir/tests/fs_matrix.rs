@@ -69,7 +69,7 @@ fn life(kind: &str, reflinks: bool) {
             facts.overlay,
             "{kind}: an overlay mounts in a user namespace"
         );
-        let mut pool = Pool::open(b, root.path(), 6, 80 << 30).unwrap();
+        let mut pool = Pool::open(b, root.path(), 6).unwrap();
         let tree = vec![("a.rs".to_string(), "blob-1".to_string())];
         let src = tempfile::tempdir().unwrap();
         put(b, src.path(), "a.rs", "1");

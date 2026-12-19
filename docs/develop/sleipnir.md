@@ -1251,11 +1251,11 @@ attempt ends. A running job's `mem-peak` file (written by job-exec) sets what it
   directory that holds a file of the tree gets the newest mtime of the files below it, so a new or changed file (mtime now)
   moves its directory and every parent to the tree root. A directory that held a file of the manifest which the tree no
   longer has gets mtime now, with its parents. A directory with no tree file is left as it is.
-- **Writers of a folder (2026-12-19).** A prune, a trim and a layer merge change a folder only under `hold`, then `seed`
-  exclusive: a folder that a layer or a copy reads is left as it is (`trim_released` and `prune_unused` take `seed` too).
-  A folder whose output has a prune rule (a working set: it holds what the next job reads) is never trimmed at release;
-  the disk guard drops whole idle folders instead and the quota's shortfall says what stays. A trim, a prune or a merge
-  that cannot finish, or a merge that replaced a folder of the prune rule, records the folder as unknown
+- **Writers of a folder (2026-12-19).** A prune and a layer merge change a folder only under `hold`, then `seed`
+  exclusive: a folder that a layer or a copy reads is left as it is (`prune_unused` takes `seed` too). Nothing trims part
+  of a folder (no `folder-cap`, no `drop-order`): the disk guard drops whole idle folders and the quota's shortfall says
+  what stays. A prune or a merge that cannot finish, or a merge that replaced a folder of the prune rule, records the
+  folder as unknown
   (`Unknown(Interrupted(op))` in its register record): it names no source and its next borrow is cold, so a half-removed
   folder is never warm. The plan never takes a
   cache that has a declared budget while a running or queued job of its role holds a pool folder (`PlanPins::cache_roles`).
@@ -1275,9 +1275,12 @@ attempt ends. A running job's `mem-peak` file (written by job-exec) sets what it
   reason is `Why::Folder`: the kind of reason (the quota) and the rule of the folder order that chose it
   (`forseti::disk::FolderRule`: `empty`, `no-stage`, `not-newest`, from `removal_class`). It is a typed field of the
   `evicted` record and the plan, and the guard logs it.
-- **Trimming (to be removed in step 5).** The release no longer trims a folder (the trim functions went with
-  `meta.json`). No age or access time of a file decides; units that a passing job did not use go by the preset's
-  `prune` list.
+- **No trim.** The release does not trim a folder (`Pool::trim`, `drop-order` and `folder-cap` are gone, 2026-12-19).
+  No age or access time of a file decides; units that a passing job did not use go by the preset's `prune` list.
+- **The release is timed (2026-12-19).** The end of an attempt writes the phase row `outputs-release` (the whole release of
+  its folders) and, when a layer merged, `outputs-merge` (the merges inside it) into the result's `phases`. A layer merge
+  changes the mode of the folders it adds to or removes from and nothing else (`ensure_writable`); before, it walked the
+  whole pool folder (`make_writable`), which took minutes in a folder of 50 GB.
 - **One record per folder (2026-12-19, output-folder review 6.1 to 6.4).** A folder's record is the `folder` field of
   its register entry (`forseti::disk::folder`: phase `Free`, `Lent` or `Changing(op)`, content `Empty`, `Built {source}`
   or `Unknown {why}`, the owner and the trim rule). `Register::folder_event` is the one writer: it applies

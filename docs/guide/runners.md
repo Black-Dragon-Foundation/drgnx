@@ -105,9 +105,9 @@ use: a running job's folder, its checkout and build folder, what a queued job wi
 - **Build output.** The folders a toolchain writes (cargo's `target`, a `node_modules`, a CMake build folder) are a
   small pool of reused folders per project, so a second worktree rebuilds only what differs. A job borrows one folder at
   a time and waits when all are in use. The disk policy sets how many folders one output may have (`max-folders`, 6)
-  and how big each may grow (`folder-cap`): a folder over the cap is trimmed when its job ends (old files first, then
-  the parts its toolchain can rebuild most cheaply). Like everything drgnx keeps, a folder that saves little build time
-  goes first when the disk needs room; one a job uses never goes. `runner.conf` `[outputs]` is no longer read.
+  and nothing else limits a folder's size: no part of a folder is trimmed. The units a passing job did not use are removed
+  (the preset's `prune` rule), and the disk plan removes a whole folder when the disk needs room: a folder that saves little
+  build time goes first, and one a job uses never goes. `runner.conf` `[outputs]` is no longer read.
   `ratatoskr runner disk` lists them.
 - **Compiler caches.** sccache and ccache keep themselves at their cache's share of the disk: the runner sets
   `SCCACHE_CACHE_SIZE` or `CCACHE_MAXSIZE` for the job, and the tool removes its own oldest entries. A cache that is
