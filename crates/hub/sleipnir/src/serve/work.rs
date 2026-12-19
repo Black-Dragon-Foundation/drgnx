@@ -481,11 +481,19 @@ impl Ctx {
             // a job that ran in a layer over a folder: merged into it or dropped, and the attempt's fact says which
             if l.layer.is_some() {
                 let output = l.output.clone();
+                let id = l.id.clone();
                 let lap = stund::Lap::start();
                 let merged = pool.release_layer(b, l, (&p.worktree, &p.tree), (true, cost));
                 out.merge_secs += lap.secs();
                 match merged {
-                    Ok(end) => out.ends.push((output, end)),
+                    Ok(end) => {
+                        // a merge brings files with the modes the job's tool gave them: the walk is owed
+                        note(
+                            "the output pool's walk",
+                            pool.owe_writable_after(b, &id, &end),
+                        );
+                        out.ends.push((output, end));
+                    }
                     Err(e) => note("the output pool's layer", Err::<(), _>(&e)),
                 }
                 continue;

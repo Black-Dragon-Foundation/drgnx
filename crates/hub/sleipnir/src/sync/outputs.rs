@@ -822,10 +822,13 @@ impl Pool {
     /// The folder is free after the merge ended, so the walk can be owed at once.
     pub fn owe_writable_after(
         &self,
-        _b: &saman::Blocking,
-        _id: &str,
-        _end: &End,
+        b: &saman::Blocking,
+        id: &str,
+        end: &End,
     ) -> villa::Result<()> {
+        if matches!(end, End::Merged { .. }) {
+            self.owe_writable(b, id)?;
+        }
         Ok(())
     }
 

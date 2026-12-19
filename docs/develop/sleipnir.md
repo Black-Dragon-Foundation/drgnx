@@ -1267,7 +1267,7 @@ attempt ends. A running job's `mem-peak` file (written by job-exec) sets what it
   (`Pool::settle_writable`) takes the folder's `hold`, makes its files and folders writable by their owner
   (`make_writable`, no link followed) and records `settle-end`; its content is as it was. The serve's log names the time
   as `outputs-writable`. A restart leaves a settling folder as it is (the hello runs the walk again), because a walk
-  changes modes only. A layered folder needs no walk: its merge changes the modes it needs.
+  changes modes only. A layer that merged brings its files with the modes the job's tool gave them, so the merged folder owes the walk too (`Pool::owe_writable_after`, called by the serve after a merged `release_layer`); a dropped layer changed nothing and owes none.
 - **Where results are read.** `LaunchReq::pooled` carries the leased `data/` paths; `prepare` mounts them
   (`output_mounts`). The runner reads the build output from the lease, never from the slot. A `mount` output also gets an
   empty mountpoint in the source.
