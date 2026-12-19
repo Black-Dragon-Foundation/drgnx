@@ -60,7 +60,7 @@ fn stuck(b: &saman::Blocking, path: &Path) {
     write(b, path, "stuck/f", "x");
     eitri::fs::set_permissions(
         b,
-        &path.join("stuck"),
+        path.join("stuck"),
         std::fs::Permissions::from_mode(0o500),
     )
     .unwrap();
@@ -69,7 +69,7 @@ fn stuck(b: &saman::Blocking, path: &Path) {
 fn unstick(b: &saman::Blocking, path: &Path) {
     eitri::fs::set_permissions(
         b,
-        &path.join("stuck"),
+        path.join("stuck"),
         std::fs::Permissions::from_mode(0o700),
     )
     .unwrap();
@@ -180,7 +180,7 @@ fn a_prune_that_fails_half_way_marks_the_folder_cold_for_good() {
         write(b, &l.path, "debug/deps/old-aaaaaaaaaaaaaaaa/f", "x");
         eitri::fs::set_permissions(
             b,
-            &l.path.join("debug/deps/old-aaaaaaaaaaaaaaaa"),
+            l.path.join("debug/deps/old-aaaaaaaaaaaaaaaa"),
             std::fs::Permissions::from_mode(0o500),
         )
         .unwrap();
@@ -190,7 +190,7 @@ fn a_prune_that_fails_half_way_marks_the_folder_cold_for_good() {
         p.release(b, l, "w1", &tree).unwrap();
         eitri::fs::set_permissions(
             b,
-            &path.join("debug/deps/old-aaaaaaaaaaaaaaaa"),
+            path.join("debug/deps/old-aaaaaaaaaaaaaaaa"),
             std::fs::Permissions::from_mode(0o700),
         )
         .unwrap();
@@ -228,7 +228,7 @@ fn a_merge_that_removed_a_prune_folder_is_cold() {
             .unwrap()
             .remove(0);
         let up = l.layer.clone().expect("a layer").upper;
-        eitri::fs::create_dir_all(b, &up.join("debug")).unwrap();
+        eitri::fs::create_dir_all(b, up.join("debug")).unwrap();
         mknodat(
             CWD,
             up.join("debug/deps"),
