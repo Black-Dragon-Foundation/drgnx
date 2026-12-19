@@ -18,7 +18,17 @@ fn rustc_dep_info_lists_an_include_str_file() {
             b"pub static D: &str = include_str!(\"data.txt\");\n",
         )
         .unwrap();
-        let mut spec = sleipnir::tool::spec(b, Path::new("rustc"), &[] as &[&str], &[]);
+        // a tool's environment holds only PATH, HOME and the like: the image's rustup keeps its toolchains under
+        // RUSTUP_HOME (the image sets it), so a rustc that finds no home has no default toolchain
+        let rustup: Vec<(String, String)> = ["RUSTUP_HOME", "RUSTUP_TOOLCHAIN"]
+            .iter()
+            .filter_map(|k| stig::var(k).map(|v| (k.to_string(), v)))
+            .collect();
+        let rustup: Vec<(&str, &str)> = rustup
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let mut spec = sleipnir::tool::spec(b, Path::new("rustc"), &[] as &[&str], &rustup);
         spec.args.extend(
             [
                 "--crate-type=lib",
