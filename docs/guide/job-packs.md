@@ -354,8 +354,8 @@ run is limited to some units, and how a result row names its unit).
 - `key-paths` makes a unit's key narrower than its folder's closure. It maps a unit to the path prefixes it claims
   (`key-paths = { records = ["test/conformance/records"] }`): a unit's key then covers its own folder, what it claims and
   every file nobody claims, and not what another unit claims. An edit to a claimed file reruns only its unit; an edit to
-  an unclaimed file reruns every unit. drgnx's `conformance` stage is split this way, one unit per group folder of
-  `test/conformance`, so a scenario edit reruns one group. A stage with no `key-paths` keys as before. A stage with
+  an unclaimed file reruns every unit (a unit is one folder of scenarios, for example). A stage with no `key-paths` keys as
+  before. A stage with
   `key-paths` also keeps one whole-tree record (unit `.`, keyed on every input, claimed or not), written by a green run
   that recorded every unit; `jobs green` asks for that record and never for a unit's. A gate check that finds it
   missing runs every unit.

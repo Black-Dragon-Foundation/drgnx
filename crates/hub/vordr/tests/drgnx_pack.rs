@@ -529,27 +529,42 @@ fn the_conformance_shards_read_the_runners_row_lines_with_a_regex_parser() {
     }
 }
 
-/// The conformance shards, in the order of the remainder of `cksum(group) mod 3` each one takes.
+/// The conformance shards, in the order of the share `K/3` each one takes.
 const SHARDS: [&str; 3] = ["conformance-1", "conformance-2", "conformance-3"];
 
 /// [D] pure (the manager, 2026-12-15: the warm conformance stage was the critical path, nine minutes of rows one after
 /// another): the conformance rows run in three shards. The three entries are one entry: they differ in their name and in the
-/// remainder their `units` command takes (0, 1, 2), so no shard can drift from another. The pipeline `conformance` runs
-/// all three, the gate needs each, and each shard starts from build's folder (`outputs-share`), as nextest does.
+/// share (`CONFORMANCE_SHARD`, `K/3`) their command takes to `domr --shard K/3 --timings test/conformance/timings.json`, so
+/// no shard can drift from another, and each row is in exactly one shard (a run of the whole suite gives no selection, and
+/// a shard with no `--shard` ran every row: the gate of 2026-12-19 ran 798 rows three times). The pipeline `conformance`
+/// runs all three, the gate needs each, and each shard starts from build's folder (`outputs-share`), as nextest does.
 #[test]
 fn the_conformance_rows_run_in_three_shards_that_are_one_entry() {
     let p = pack();
-    let text = |name: &str, remainder: usize| {
+    let text = |name: &str, k: usize| {
         let mut canon = format!("{:?}", p.resolve(name).unwrap());
         canon = canon.replace(name, "SHARD");
-        canon.replace(&format!(") % 3 )) = {remainder} "), ") % 3 )) = N ")
+        canon.replace(&format!("\"{k}/3\""), "\"N/3\"")
     };
-    let first = text(SHARDS[0], 0);
-    assert!(first.contains("% 3 )) = N"), "no remainder in {first}");
+    let first = text(SHARDS[0], 1);
+    assert!(first.contains("\"N/3\""), "no shard share in {first}");
+    for flag in ["--shard", "--timings", "test/conformance/timings.json"] {
+        assert!(first.contains(flag), "no {flag} in {first}");
+    }
+    assert!(
+        !first.contains("units") && !first.contains("split"),
+        "a shard split into units runs every row when no unit is selected: {first}"
+    );
     for (i, shard) in SHARDS.iter().enumerate() {
-        assert_eq!(text(shard, i), first, "{shard} differs from {}", SHARDS[0]);
+        assert_eq!(
+            text(shard, i + 1),
+            first,
+            "{shard} differs from {}",
+            SHARDS[0]
+        );
         let e = p.entry(shard).unwrap();
         assert_eq!(e.needs, ["build"], "{shard}");
+        assert!(e.split.is_none(), "{shard} is split into units");
     }
     assert!(p.entry("conformance").is_none(), "the word is a pipeline");
     let word = p
