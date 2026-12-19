@@ -722,7 +722,7 @@ impl Core {
                     (bucket, rows)
                 })
                 .collect();
-        let estimate = forseti::estimate::of(
+        let estimate = forseti::estimate::window_of(
             &forseti::Rows {
                 here: &here,
                 neighbour: &neighbour,

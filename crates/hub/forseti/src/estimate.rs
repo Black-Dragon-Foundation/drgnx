@@ -9,6 +9,51 @@ use crate::history::{HistRow, Reuse};
 use crate::model::Verdict;
 use crate::sizing::SizingSettings;
 
+/// How many of the newest rows of a mode every figure of [`of`] reads.
+pub const WINDOW: usize = 20;
+
+/// The run mode a job is predicted to have: a reused folder at the same epoch (warm) or not (cold).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RunMode {
+    Warm,
+    Cold,
+}
+
+/// What the runner shed of a key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShedHistory {
+    /// How many times the runner shed the job (the same attempt chain).
+    pub sheds: u32,
+    /// The job's `need` at the last shed.
+    pub last_need_mib: Option<u64>,
+}
+
+/// The figures of one key in one run mode. They are inputs of the controller, never grants.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KeyEstimate {
+    /// The `need` p95; none: the key has no rows at all, of any basis.
+    pub mem_p95_mib: Option<u64>,
+    pub wall_p50_s: Option<f64>,
+    pub wall_p95_s: Option<f64>,
+    /// The median of `cpu_s / wall_s`.
+    pub cpu_p50: Option<f64>,
+    pub par_peak: Option<u32>,
+    /// Shed `evict-max` times: the runner never sheds, freezes or kills it.
+    pub protected: bool,
+}
+
+/// The estimate of a key from its ROWS (one key, any order) for MODE (design 5.2).
+pub fn of(_rows: &[HistRow], _mode: RunMode, _shed: &ShedHistory, _evict_max: u32) -> KeyEstimate {
+    KeyEstimate {
+        mem_p95_mib: Some(0),
+        wall_p50_s: None,
+        wall_p95_s: None,
+        cpu_p50: None,
+        par_peak: None,
+        protected: false,
+    }
+}
+
 /// Why a key has no estimate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UnknownWhy {
@@ -266,7 +311,7 @@ fn warm_only(rows: &[HistRow], s: &SizingSettings) -> Option<u64> {
 
 /// The estimate from ROWS under S: this machine's cold window; else the nearest bucket's; else another machine's;
 /// else the warm rows alone (`Partial`); else why there is none.
-pub fn of(rows: &Rows, s: &SizingSettings) -> Estimate {
+pub fn window_of(rows: &Rows, s: &SizingSettings) -> Estimate {
     if let Some(e) = known(rows.here, s, Source::Here) {
         return e;
     }

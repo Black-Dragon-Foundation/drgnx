@@ -2,7 +2,9 @@
 //! trigger sets; every time is a number the test gives, nothing sleeps. `job_sizing_replays_the_switch_proof_run` replays
 //! the five faults of the switch's proof run (2026-12-06): a dedicated machine of 30 GiB and 24 cores.
 
-use forseti::estimate::{Class, Estimate, PartialWhy, Rows, UnknownWhy, classify, keep, of};
+use forseti::estimate::{
+    Class, Estimate, PartialWhy, Rows, UnknownWhy, classify, keep, window_of as of,
+};
 use forseti::grant::{SizeCtx, SizeWhy, size};
 use forseti::history::{HistRow, Predicted, Reuse, RowSizing};
 use forseti::ladder::{Ladder, LadderIn, LadderJob, Psi3, Signals, step};

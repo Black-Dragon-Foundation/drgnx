@@ -2,7 +2,7 @@
 //! its page cache) and what the estimate does with a row of an older definition (2026-12-13: a build's written files made
 //! the learned peak 22 GiB, which held room the machine had).
 
-use forseti::estimate::{Estimate, Rows, of};
+use forseti::estimate::{Estimate, Rows, RunMode, ShedHistory, of, window_of};
 use forseti::grant::{SizeCtx, size};
 use forseti::history::{HistRow, MEM_BASIS, Predicted, Reuse, RowSizing};
 use forseti::sizing::SizingSettings;
@@ -45,7 +45,7 @@ fn cold(at: u64, peak: u64, mem_basis: u32) -> HistRow {
 }
 
 fn est(rows: &[HistRow]) -> Estimate {
-    of(
+    window_of(
         &Rows {
             here: rows,
             neighbour: &[],
@@ -127,6 +127,22 @@ fn a_stored_row_without_a_basis_is_old_and_a_new_row_is_current() {
 #[test]
 fn the_basis_counts_the_new_need() {
     assert_eq!(MEM_BASIS, 2);
+}
+
+/// [D] pure (allocator, 5.2): rows of an older basis give `1.5 × max` as a lower bound until a row of the new basis in
+/// the same mode replaces them.
+#[test]
+fn older_basis_rows_are_a_lower_bound() {
+    let shed = ShedHistory::default();
+    let old: Vec<HistRow> = [1000, 2000, 1500]
+        .iter()
+        .enumerate()
+        .map(|(i, p)| cold(100 + i as u64, *p, 1))
+        .collect();
+    assert_eq!(of(&old, RunMode::Cold, &shed, 2).mem_p95_mib, Some(3000));
+    let mut rows = old;
+    rows.push(cold(200, 500, MEM_BASIS));
+    assert_eq!(of(&rows, RunMode::Cold, &shed, 2).mem_p95_mib, Some(500));
 }
 
 /// [D] pure (proof ipf9, conformance-2): one old row of the key ended `oom` at a cap of 12288 MiB, and the pack now

@@ -6,7 +6,7 @@
 
 use forseti::alloc::after_waiting;
 use forseti::ceiling::AUTO;
-use forseti::estimate::{Estimate, Rows, of};
+use forseti::estimate::{Estimate, Rows, window_of as of};
 use forseti::grant::{SizeCtx, size};
 use forseti::history::{HistRow, Predicted, Reuse, RowSizing};
 use forseti::sizing::SizingSettings;

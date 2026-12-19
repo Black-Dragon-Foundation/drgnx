@@ -4,7 +4,7 @@
 //! grow and no re-run could pass it.
 
 use forseti::ceiling::{AUTO, hard};
-use forseti::estimate::{Estimate, Rows, of};
+use forseti::estimate::{Estimate, Rows, window_of as of};
 use forseti::grant::{SizeCtx, SizeWhy, size};
 use forseti::history::{HistRow, Predicted, Reuse, RowSizing};
 use forseti::rerun::{OomGrant, Rerun, next};
