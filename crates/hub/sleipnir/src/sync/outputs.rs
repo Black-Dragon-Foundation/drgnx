@@ -293,7 +293,7 @@ mod writers;
 mod writers_tests;
 
 pub use folders::*;
-pub use layer::{End, Layer, Pooled, Why, trash_merging};
+pub use layer::{End, Layer, Pooled, Why, trash_whole};
 pub use scratch::{LeaseKind, trash_unfinished};
 
 /// A folder `select` chose and holds.
@@ -401,8 +401,10 @@ impl Pool {
         used.extend(subdirs(b, &part).iter().filter_map(|d| number(d)));
         for dir in scratch::lendable(b, &part) {
             let Some(n) = number(&dir) else { continue };
-            // a merge that did not end: the folder is trashed, never lent
-            if layer::merging(b, &dir) {
+            // a merge that is not ended: the folder is trashed at the restart, never lent
+            if reg.folder(&self.id_of(&dir)).is_some_and(|f| {
+                f.phase == forseti::disk::folder::Phase::Changing(forseti::disk::folder::Op::Merge)
+            }) {
                 continue;
             }
             let hold = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
