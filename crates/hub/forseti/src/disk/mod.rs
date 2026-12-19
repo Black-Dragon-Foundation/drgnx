@@ -19,6 +19,7 @@
 //! - [`plan`]: the plan of one pass in six steps, and the version rule;
 //! - [`state`]: the item's lifecycle state, its one transition and its restart table.
 
+pub mod folder;
 pub mod freed;
 pub mod hold;
 pub mod pass;
@@ -28,6 +29,8 @@ pub mod roles;
 pub mod state;
 pub mod value;
 
+#[cfg(test)]
+mod folder_tests;
 #[cfg(test)]
 mod freed_tests;
 #[cfg(test)]
