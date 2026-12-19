@@ -589,6 +589,15 @@ for it first), over the slower of its two hops (`relay_bps`: source to hub, hub 
 copy that does not fit the machine's room is never chosen. `make_all` adds the inputs that share a link and takes the
 largest of the independent ones; any input no way can make refuses the machine with its `Unreach`.
 
+**The look-ahead** (`leidangr` `Queue::look_ahead`, at the end of each placement pass): every queued job that waits (ready
+but not placed, or held for the jobs it needs) asks for its artifacts on the machine it is going to now: its own pin, else
+the machine of the job it waits for (a chain of needs is followed). Each build that starts asks for its own inputs the same
+way, so all the builds of a check are queued at once and each is held only for what it uses itself (the image, then what
+runs in it), not one level per placement. A build that the machine cannot start now (`Unreach::CantStart`: memory or CPU in
+use by a heavy stage) is queued there too and waits for its room. Each job wants its copies, so a copy is let go when the
+last job that wants it ends: a stopped check leaves a build that another check also wants. It replaces the older ask when a
+stage it waits for was placed.
+
 With nothing learned and no warmth known, `pick_with` is `pick`; with no history every estimate is 10 minutes.
 `rules_still_hold_under_learning` (a property) checks that, that a picked runner passes the filters and the cloud's
 terms whatever was learned, and that the same inputs give the same pick whatever order they were learned in.

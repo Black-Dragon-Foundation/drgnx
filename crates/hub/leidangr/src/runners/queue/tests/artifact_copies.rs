@@ -1464,3 +1464,164 @@ fn a_held_consumer_that_is_moved_lets_go_of_its_inputs_on_the_old_machine() {
     })
     .unwrap();
 }
+
+// ---- The look-ahead: every input a check needs is asked at once (speed step 1)
+
+/// Runner NAME linked and ready with only FREE_MIB of memory free.
+fn up_small(q: &Arc<Queue>, name: &str, free_mib: i64) {
+    add(q, name, 600);
+    hello(q, name, true, 100);
+    ready(q, name, free_mib, &[], &[], 100);
+}
+
+/// The first stage X1 pinned to RUNNER (it uses no artifact).
+fn first_stage(runner: &str) -> Submit {
+    let mut first = stage_job("x1", Priority::P3, 64);
+    first.place.machine = Machine::Runner(runner.into());
+    first.spec.project = ProjectId::from(P);
+    first
+}
+
+/// Stage ID that waits for job NEEDS and uses the artifact of key C (its build needs MIB of memory to start).
+fn later_stage(id: &str, needs: &str, c: char, mib: u64) -> Submit {
+    let mut s = build_needs(consumer(id, c, "command", Machine::Auto), mib);
+    s.spec.needs = vec![forseti::JobId(needs.into())];
+    s
+}
+
+// [D] pure: the machine of the stage a later stage waits for cannot start the artifact's build now (its memory is short:
+// a heavy `build` holds it). The build is queued there at once, not only when it fits: the later stage is held, the build
+// job exists and waits for its room
+#[test]
+fn an_artifact_that_cannot_start_now_is_queued_at_once() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up_small(&q, "r1", 300);
+            let later = later_stage("x2", "x1", 'm', 512);
+            let v = variant_of(&later, "command");
+            q.submit_on_owner(first_stage("r1"), 100);
+            q.submit_on_owner(later, 100);
+            q.tick(100);
+            let copy = copy_on(&q, 'm', v, "r1");
+            assert!(matches!(copy, Some(CopyState::Building { .. })), "{copy:?}");
+            assert!(matches!(phase(&q, "x2"), Phase::Held(Held::Needs(_))));
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: a stage two steps behind the placed one (x3 needs x2, x2 needs x1) has its artifact asked at once too, from
+// the machine of the placed stage at the end of the chain
+#[test]
+fn a_stage_two_steps_behind_has_its_artifact_asked_at_once() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            let mut mid = stage_job("x2", Priority::P3, 64);
+            mid.spec.project = ProjectId::from(P);
+            mid.spec.needs = vec![forseti::JobId("x1".into())];
+            let last = later_stage("x3", "x2", 'c', 64);
+            let v = variant_of(&last, "command");
+            q.submit_on_owner(first_stage("r1"), 100);
+            q.submit_on_owner(mid, 100);
+            q.submit_on_owner(last, 100);
+            q.tick(100);
+            let copy = copy_on(&q, 'c', v, "r1");
+            assert!(matches!(copy, Some(CopyState::Building { .. })), "{copy:?}");
+        })
+    })
+    .unwrap();
+}
+
+/// A stage X2 that waits for X1 and uses artifact G (key `g`), whose build in turn uses artifact D (key `d`, with its
+/// own build). G's build needs more memory than r1 has free, so its job can't be placed now.
+fn nested(g_mib: u64) -> Submit {
+    let mut s = later_stage("x2", "x1", 'g', g_mib);
+    let kd = forseti::ArtifactKey(key('d'));
+    let dep = forseti::ArtifactUse {
+        name: "dep".into(),
+        kind: "command".into(),
+        use_: "ro".into(),
+        at: None,
+        key: kd.clone(),
+        route: None,
+        build: Some(Box::new(build_spec(&kd, "command"))),
+    };
+    if let Some(g) = std::sync::Arc::make_mut(&mut s.spec.artifacts)[0]
+        .build
+        .as_mut()
+    {
+        g.artifacts = vec![dep].into();
+    }
+    s
+}
+
+// [D] pure: the inputs of an artifact's own build are asked with it, in the same pass (the chain image, deps, grammars is
+// asked at once, each build held only for its own inputs), also when the first build cannot be placed now
+#[test]
+fn the_inputs_of_an_artifacts_build_are_asked_with_it() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up_small(&q, "r1", 300);
+            let s = nested(512);
+            let v = variant_of(&s, "command");
+            q.submit_on_owner(first_stage("r1"), 100);
+            q.submit_on_owner(s, 100);
+            q.tick(100);
+            let g = copy_on(&q, 'g', v, "r1");
+            assert!(matches!(g, Some(CopyState::Building { .. })), "{g:?}");
+            let d = copy_on(&q, 'd', v, "r1");
+            assert!(matches!(d, Some(CopyState::Building { .. })), "{d:?}");
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: two checks want one artifact (x2 and x3 wait for x1). The one build is shared; the check that is stopped
+// leaves it to the other; when the last one is stopped the build is unwanted (the existing rule: its copy ends)
+#[test]
+fn a_stopped_check_leaves_a_shared_look_ahead_build_to_the_other() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up_small(&q, "r1", 300);
+            let a = later_stage("x2", "x1", 'm', 512);
+            let v = variant_of(&a, "command");
+            q.submit_on_owner(first_stage("r1"), 100);
+            q.submit_on_owner(a, 100);
+            q.submit_on_owner(later_stage("x3", "x1", 'm', 512), 100);
+            q.tick(100);
+            match copy_on(&q, 'm', v, "r1") {
+                Some(CopyState::Building { by, .. }) => {
+                    assert_eq!(by, ["x2", "x3"].map(String::from).into_iter().collect())
+                }
+                other => panic!("{other:?}"),
+            }
+            q.stop_on_owner("x2", "test", 101).unwrap();
+            match copy_on(&q, 'm', v, "r1") {
+                Some(CopyState::Building { by, .. }) => {
+                    assert_eq!(by, ["x3"].map(String::from).into_iter().collect())
+                }
+                other => panic!("the build of the other check went: {other:?}"),
+            }
+            q.stop_on_owner("x3", "test", 102).unwrap();
+            q.tick(103);
+            let left = copy_on(&q, 'm', v, "r1");
+            assert!(
+                !matches!(
+                    left,
+                    Some(CopyState::Building { .. } | CopyState::Wanted { .. })
+                ),
+                "{left:?}"
+            );
+        })
+    })
+    .unwrap();
+}
