@@ -288,6 +288,7 @@ fn a_newer_room_moves_a_frozen_job_to_the_runner_it_covers() {
                 linger: true,
                 attempts: vec![],
                 missing: vec![],
+                ceiling_mib: 0,
             };
             frame(&q, "r2", f, 110);
             ready_alone(&q, "r2", 20_000, 110);

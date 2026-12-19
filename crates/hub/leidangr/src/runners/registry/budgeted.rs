@@ -121,6 +121,7 @@ async fn fake_serve(rx: tokio::io::DuplexStream, mut tx: tokio::io::DuplexStream
                 linger: true,
                 attempts: vec![],
                 missing: vec![],
+                ceiling_mib: 0,
             }],
             // its clock is the hub's
             Frame::Ping { at, ms } => vec![Frame::Pong {

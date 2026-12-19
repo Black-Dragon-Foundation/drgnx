@@ -13,6 +13,7 @@ mod frozen_move;
 mod head_room;
 mod health_relink;
 mod health_unknown;
+mod hist_rows;
 mod infra_requeue;
 mod job_controls;
 mod jobs_end;
@@ -226,6 +227,7 @@ fn hello(q: &Queue, runner: &str, linger: bool, now: u64) {
         linger,
         attempts: vec![],
         missing: vec![],
+        ceiling_mib: 0,
     };
     frame(q, runner, f, now);
     // the runner says its room with its first read, at the hello
@@ -2853,7 +2855,8 @@ fn a_job_that_dies_part_way_records_no_unit() {
                 json!("Timeout"),
                 json!("Oom"),
                 json!("Crash"),
-                json!("Evicted"),
+                json!("Shed"),
+                json!("ContentionOom"),
                 json!({"Infra": "runner lost"}),
             ]
             .into_iter()

@@ -192,6 +192,7 @@ fn a_restart_reattaches_a_running_stage_through_hello() {
                         frozen: None,
                     }],
                     missing: vec![],
+                    ceiling_mib: 0,
                 },
                 120,
             );

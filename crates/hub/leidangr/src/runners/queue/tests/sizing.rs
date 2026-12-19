@@ -1,33 +1,47 @@
 use super::*;
 
-/// [D] pure (job-sizing design §5.6): the ceiling of an `oom` re-run is the job's own `mem.max`, and no more than what
-/// the machine gives jobs when its runner has reported it (the room of its last `ready` and what the hub's jobs hold
-/// there); with no figure it is `mem.max`
+/// [D] pure (allocator design 5.3.7): the ceiling of an `oom` re-run is the job's own `mem.max`, and no more than the ceiling
+/// the runner said in its `hello-ok`; free memory never moves it. With no figure it is `mem.max`.
 #[test]
 fn the_oom_ceiling_follows_what_the_machine_gives() {
+    fn said(q: &Queue, runner: &str) -> Option<u64> {
+        let runner = runner.to_string();
+        q.core(move |st| st.runners.get(&runner).and_then(|r| r.ceiling_mib))
+    }
     saman::entry(|b| {
-        use super::super::frames::ceiling_mib;
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, false);
-            assert_eq!(q.core(|st| st.machine_mib("r1")), None, "no such runner");
-            assert_eq!(
-                ceiling_mib(22_528, q.core(|st| st.machine_mib("r1"))),
-                22_528
-            );
+            assert_eq!(said(&q, "r1"), None, "no such runner");
             add(&q, "r1", 30);
+            hello(&q, "r1", true, 100);
+            assert_eq!(said(&q, "r1"), None, "a hello with no ceiling says none");
             ready(&q, "r1", 16_000, &[], &[], 100);
-            let figure = q.core(|st| st.machine_mib("r1"));
-            assert_eq!(figure, Some(16_000));
+            assert_eq!(said(&q, "r1"), None, "free memory is no ceiling");
+            let f = Frame::HelloOk {
+                version: PROTO_VERSION,
+                bundle: String::new(),
+                hub_id: "h".into(),
+                runner_id: String::new(),
+                boot_id: String::new(),
+                linger: true,
+                attempts: vec![],
+                missing: vec![],
+                ceiling_mib: 26_112,
+            };
+            frame(&q, "r1", f, 101);
+            let figure = said(&q, "r1");
+            assert_eq!(figure, Some(26_112));
+            ready(&q, "r1", 1_000, &[], &[], 102);
             assert_eq!(
-                ceiling_mib(22_528, figure),
-                16_000,
-                "the machine is the bound"
+                said(&q, "r1"),
+                figure,
+                "the ceiling does not move with free memory"
             );
+            assert_eq!(forseti::ceiling::hard(22_528, figure), 22_528);
             assert_eq!(
-                ceiling_mib(8_000, figure),
-                8_000,
-                "the job's own bound is lower"
+                forseti::ceiling::hard(forseti::ceiling::AUTO, figure),
+                26_112
             );
         });
     })
@@ -38,10 +52,9 @@ fn the_oom_ceiling_follows_what_the_machine_gives() {
 /// machine gives jobs, never to a written number: after one `oom` at 4,198 MiB the re-run is granted past 5,120.
 #[test]
 fn an_automatic_jobs_oom_rerun_reaches_the_machines_room() {
-    use super::super::frames::ceiling_mib;
     let auto = forseti::ceiling::AUTO;
-    assert_eq!(ceiling_mib(auto, Some(16_000)), 16_000);
-    assert_eq!(ceiling_mib(auto, None), u64::MAX);
+    assert_eq!(forseti::ceiling::hard(auto, Some(16_000)), 16_000);
+    assert_eq!(forseti::ceiling::hard(auto, None), u64::MAX);
     let s = forseti::SizingSettings::default();
     let prior = [forseti::OomGrant {
         cap_mib: 4198,
@@ -52,7 +65,7 @@ fn an_automatic_jobs_oom_rerun_reaches_the_machines_room() {
         s.oom_rerun_max,
         &prior,
         8_300,
-        ceiling_mib(auto, Some(16_000)),
+        forseti::ceiling::hard(auto, Some(16_000)),
     ) {
         forseti::rerun::Rerun::Again { cap_mib, .. } => assert!(cap_mib > 5120, "{cap_mib}"),
         other => panic!("{other:?}"),

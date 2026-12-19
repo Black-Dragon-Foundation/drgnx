@@ -353,6 +353,10 @@ pub enum Frame {
         attempts: Vec<AttemptInfo>,
         #[serde(default)]
         missing: Vec<Missing>,
+        /// The most memory one job may hold here, MiB: the machine's one ceiling ([`forseti::ceiling::machine`]). The
+        /// hub reads it as it is and computes no other.
+        #[serde(default)]
+        ceiling_mib: u64,
     },
     /// hub → runner, after its `hello-ok`: the attempts the hub holds on this runner (whole references, the nonce
     /// included). A running attempt this list does not name is held for its grace and then ended, never at once: the

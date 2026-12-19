@@ -24,6 +24,7 @@ fn run_with(
             linger: true,
             attempts: vec![],
             missing: vec![],
+            ceiling_mib: 0,
         },
         100,
     );

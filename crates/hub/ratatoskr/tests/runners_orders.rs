@@ -211,9 +211,9 @@ impl Shell {
             }
         }
         if kind == "Preempting"
-            && effects.iter().any(
-                |e| matches!(e, Effect::Verdict { result, .. } if result["verdict"] == "Evicted"),
-            )
+            && effects
+                .iter()
+                .any(|e| matches!(e, Effect::Verdict { result, .. } if result["verdict"] == "Shed"))
         {
             self.note("a preemption gave an eviction".into());
         }

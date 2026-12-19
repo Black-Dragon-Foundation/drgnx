@@ -639,6 +639,7 @@ fn hello_before_restore_waits() {
             linger: true,
             attempts: vec![],
             missing: vec![],
+            ceiling_mib: 0,
         };
         rt.block_on(q.send_link(event("r1", hello_ok)));
         assert!(

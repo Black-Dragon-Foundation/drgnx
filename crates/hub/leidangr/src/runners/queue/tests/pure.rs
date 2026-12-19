@@ -223,6 +223,7 @@ async fn a_rows_job_on_r1(
         linger: false,
         attempts: vec![],
         missing: vec![],
+        ceiling_mib: 0,
     };
     q.on_link(
         LinkEvent::Frame {

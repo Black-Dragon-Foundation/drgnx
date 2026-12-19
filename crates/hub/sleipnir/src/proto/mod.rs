@@ -26,7 +26,8 @@ pub use testprogress::{RunningTest, TestProgress};
 /// and `foreign` (runner disk spec §6.2). 6: `pins` carries `user`, the user's pins apart from a queued job's (an old runner
 /// would take them as queued pins, which a quota takes); `probe-result`'s facts carry `net`, the host's interfaces
 /// (runner networking design §4.3). 7: the `room` frame (runners repair batch 3). 8: the `room` carries the disk (`disk`, `disk_waits`), and the `disk` report is the whole item set (`items`, no `gone`), each item with its exclusive and shared bytes, family and sizing (batch 4). 10: the `disk-policy` frame has no `folder_cap` (the folder cap and the trim at release are gone, output-folder review step 5).
-pub const PROTO_VERSION: u32 = 10;
+/// 11: `hello-ok` carries `ceiling_mib`, the machine's one ceiling for a job (allocator design 5.3.7).
+pub const PROTO_VERSION: u32 = 11;
 
 #[cfg(test)]
 mod shape;
@@ -237,6 +238,7 @@ mod tests {
                     fix: "loginctl enable-linger".into(),
                     late: false,
                 }],
+                ceiling_mib: 26_112,
             },
             Frame::Probe,
             Frame::ProbeResult {
@@ -774,6 +776,7 @@ mod tests {
                     linger: false,
                     attempts: vec![],
                     missing: vec![],
+                    ceiling_mib: 0,
                 },
                 Frame::Refuse {
                     r: JobRef {

@@ -67,6 +67,7 @@ fn side(b: &saman::Blocking) -> Side {
         linger: true,
         attempts: vec![],
         missing: vec![],
+        ceiling_mib: 0,
     };
     frame(&q, "r1", f, 100);
     let mut s = Side {

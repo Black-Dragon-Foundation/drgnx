@@ -634,23 +634,6 @@ impl Core {
             .unwrap_or(o.need_mib)
     }
 
-    /// What MACHINE gives jobs in all, MiB, as its runner reported at its last `ready`: the room it has for a job now
-    /// and what the jobs the hub placed there hold. None: no runner of that name, or none has reported.
-    pub(super) fn machine_mib(&self, machine: &str) -> Option<u64> {
-        let ready = self.runners.get(machine)?.ready.as_ref()?;
-        let held: u64 = self
-            .on
-            .iter()
-            .filter(|(_, o)| o.machine == machine)
-            .map(|(id, o)| self.held_mib(id, o))
-            .sum();
-        Some(
-            u64::try_from(ready.budget.mem_mib)
-                .unwrap_or(0)
-                .saturating_add(held),
-        )
-    }
-
     /// The sizing settings of MACHINE as the settings say now: the user's table, then the machine's own keys over it,
     /// then PROJECT's table (the job's project, when it sets one) for what makes the rules safer. A user table that does
     /// not decode is said in the log and the defaults hold: sizing never stops for a typo. A project table that does not

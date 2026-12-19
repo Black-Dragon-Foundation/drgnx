@@ -18,6 +18,7 @@ fn hello_listing(q: &Queue, name: &str, attempts: Vec<AttemptInfo>, now: u64) {
         linger: true,
         attempts,
         missing: vec![],
+        ceiling_mib: 0,
     };
     frame(q, name, f, now);
 }

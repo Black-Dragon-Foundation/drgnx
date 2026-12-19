@@ -239,6 +239,7 @@ fn quiet_needs_no_repair_after_a_restart() {
                     frozen: None,
                 }],
                 missing: vec![],
+                ceiling_mib: 0,
             };
             assert!(q.set_session_on_owner(
                 "r1",

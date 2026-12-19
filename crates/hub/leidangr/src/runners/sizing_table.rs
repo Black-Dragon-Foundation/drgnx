@@ -143,6 +143,11 @@ fn from_value(base: &SizingSettings, v: &Value) -> Result<SizingSettings, String
             "bundle-tries" => s.bundle_tries = count(v).map_err(at)?.max(1),
             "reserve-mib" => s.reserve_mib = Some(whole(v).map_err(at)?),
             "reserve-threads" => s.reserve_threads = Some(count(v).map_err(at)?),
+            "away-reserve-mib" => s.away_reserve_mib = whole(v).map_err(at)?,
+            "dedicated-reserve-mib" => s.dedicated_reserve_mib = whole(v).map_err(at)?,
+            "dedicated-reserve-threads" => s.dedicated_reserve_threads = count(v).map_err(at)?,
+            "max-job-mib" => s.max_job_mib = Some(whole(v).map_err(at)?.max(1)),
+            "runaway-margin-mib" => s.runaway_margin_mib = whole(v).map_err(at)?,
             "triggers" => {
                 let table = v.as_object().ok_or_else(|| at("a table".into()))?;
                 for (name, t) in table {
@@ -161,6 +166,17 @@ fn from_value(base: &SizingSettings, v: &Value) -> Result<SizingSettings, String
     Ok(s)
 }
 
+/// The keys that are a machine's own: the whole table never sets them, only `machine.<NAME>`.
+const MACHINE_KEYS: [&str; 7] = [
+    "reserve-mib",
+    "reserve-threads",
+    "away-reserve-mib",
+    "dedicated-reserve-mib",
+    "dedicated-reserve-threads",
+    "max-job-mib",
+    "runaway-margin-mib",
+];
+
 /// The settings of MACHINE from V, the `jobs.sizing` table: its own keys over the defaults, then `machine.<MACHINE>`'s
 /// over those. A null table (nothing set) is the defaults.
 pub fn for_machine(v: &Value, machine: &str) -> villa::Result<SizingSettings> {
@@ -168,7 +184,7 @@ pub fn for_machine(v: &Value, machine: &str) -> villa::Result<SizingSettings> {
         return Ok(SizingSettings::default());
     }
     // the reserve for the user is a machine's own: the whole table never sets it
-    for key in ["reserve-mib", "reserve-threads"] {
+    for key in MACHINE_KEYS {
         if v.get(key).is_some() {
             return Err(villa::Error::invalid(format!(
                 "jobs.sizing.{key}: a machine's own key (jobs.sizing.machine.NAME.{key})"

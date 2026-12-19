@@ -112,6 +112,19 @@ pub struct SizingSettings {
     pub reserve_mib: Option<u64>,
     /// What the user keeps free on the machine, threads (`reserve-threads`, a machine's own key). None: the profile's own.
     pub reserve_threads: Option<u32>,
+    /// What a `shared` machine keeps for its user's working set while the user is away, MiB (`away-reserve-mib`, a
+    /// machine's own key). The reserve of that mode is the larger of it and the user session's need.
+    pub away_reserve_mib: u64,
+    /// What a `dedicated` machine keeps for the operating system beyond its floor, MiB (`dedicated-reserve-mib`, a
+    /// machine's own key).
+    pub dedicated_reserve_mib: u64,
+    /// What a `dedicated` machine keeps free of jobs, in threads (`dedicated-reserve-threads`, a machine's own key).
+    pub dedicated_reserve_threads: u32,
+    /// The most memory one job may be given on the machine, MiB (`max-job-mib`, a machine's own key). None: no bound.
+    pub max_job_mib: Option<u64>,
+    /// How far a job's own memory limit stays under the work slice's, MiB (`runaway-margin-mib`, a machine's own key): a
+    /// runaway job hits its own limit first, and the kernel ends it alone.
+    pub runaway_margin_mib: u64,
     pub triggers: Triggers,
 }
 
@@ -147,6 +160,11 @@ impl Default for SizingSettings {
             bundle_tries: 3,
             reserve_mib: None,
             reserve_threads: None,
+            away_reserve_mib: 1024,
+            dedicated_reserve_mib: 0,
+            dedicated_reserve_threads: 0,
+            max_job_mib: None,
+            runaway_margin_mib: 256,
             triggers: Triggers::default(),
         }
     }
@@ -241,6 +259,32 @@ impl SizingSettings {
         take(
             "reserve-threads",
             repo.reserve_threads == self.reserve_threads,
+            &mut |_| {},
+        );
+        // the other machine keys are the machine's own too
+        take(
+            "away-reserve-mib",
+            repo.away_reserve_mib == self.away_reserve_mib,
+            &mut |_| {},
+        );
+        take(
+            "dedicated-reserve-mib",
+            repo.dedicated_reserve_mib == self.dedicated_reserve_mib,
+            &mut |_| {},
+        );
+        take(
+            "dedicated-reserve-threads",
+            repo.dedicated_reserve_threads == self.dedicated_reserve_threads,
+            &mut |_| {},
+        );
+        take(
+            "max-job-mib",
+            repo.max_job_mib == self.max_job_mib,
+            &mut |_| {},
+        );
+        take(
+            "runaway-margin-mib",
+            repo.runaway_margin_mib == self.runaway_margin_mib,
             &mut |_| {},
         );
         (out, refused)

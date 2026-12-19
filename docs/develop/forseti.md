@@ -308,10 +308,15 @@ a timer or a count of runs.
 - **Paused jobs resume at once when a `serve` starts**: an attempt whose `disturbed` mark says `paused` (an earlier
   `serve` left it frozen) is unpaused at the start, not one per calm tick: a frozen job never waits for a ladder that
   is gone. The one-per-tick resume is for jobs this `serve` paused.
-- **The `oom` ceiling** is `ceiling::hard(mem.max, machine_mib)`: what the machine gives jobs when its runner has
-  reported (`St::machine_mib`: the room of its last `ready` and what the hub's jobs hold there), and a job's own
-  explicit maximum (a user's `mem_mib`) when that is lower; with no figure, an automatic job has no ceiling and the
-  re-run asks what the estimate wants.
+- **The ceiling** is one function, `ceiling::machine(mem_total, floor, role, s)` =
+  `min(max_job_mib, mem_total − floor − largest_reserve_mib(role, s))`. The largest reserve of the role is the one that
+  enters it (shared: the larger of `reserve-mib` and `away-reserve-mib`; dedicated: `dedicated-reserve-mib`), so a
+  change of mode, free memory or the user's working set never moves it; `ceiling::reserve(role, mode, user_need, s)`
+  is the reserve of the moment (shared present: `reserve-mib` and `reserve-threads`; shared away: the larger of
+  `away-reserve-mib` and the user's need, no threads; dedicated: its own keys in both modes). The runner computes the
+  ceiling and sends it in `hello-ok` (`ceiling_mib`); the hub keeps it as it is and computes none. The `oom` ceiling of
+  a re-run is `ceiling::hard(mem.max, that figure)`: a job's own explicit maximum (a user's `mem_mib`) when that is
+  lower; with no figure, an automatic job has no ceiling and the re-run asks what the estimate wants.
 - **`why`** (`forseti::why`) words the sizing for `jobs why`: the estimate's state and source, the need at one job and
   at the run's `{jobs}`, the grant and why, the probe slot, the warm mode with its record (each prediction a hit or a
   miss), the ladder's trigger and last step (in the machine block), and each `oom` attempt with its end.

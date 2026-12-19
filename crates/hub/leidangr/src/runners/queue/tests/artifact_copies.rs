@@ -350,6 +350,7 @@ fn a_hub_restart_keeps_held_consumers_and_their_builds() {
                         frozen: None,
                     }],
                     missing: vec![],
+                    ceiling_mib: 0,
                 },
                 120,
             );

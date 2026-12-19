@@ -32,6 +32,7 @@ fn hello_listing(
             frozen,
         }],
         missing: vec![],
+        ceiling_mib: 0,
     };
     frame(q, runner, f, now);
     settle_room(q, runner, 8000, now);

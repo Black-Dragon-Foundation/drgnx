@@ -724,6 +724,7 @@ impl Queue {
                 version,
                 attempts,
                 linger,
+                ceiling_mib,
                 ..
             } => {
                 let health = st.store.health(runner);
@@ -750,6 +751,8 @@ impl Queue {
                     // linger is read again at every hello: without it the jobs there end with the login, so their
                     // attempts have no grace, from now on and for those placed before
                     r.linger = linger;
+                    // the machine's ceiling is the runner's word, read again at every hello
+                    r.ceiling_mib = (ceiling_mib > 0).then_some(ceiling_mib);
                     // what it holds is known from this link's inventory on: its copies are sources again
                     r.hello_link = r.session.id();
                     let grace = r.grace();
@@ -2306,7 +2309,10 @@ impl Queue {
         verdict: &forseti::Verdict,
         runner: Option<&str>,
     ) -> Option<jb::EvictRun> {
-        if !matches!(verdict, forseti::Verdict::Evicted) {
+        if !matches!(
+            verdict,
+            forseti::Verdict::Shed | forseti::Verdict::ContentionOom
+        ) {
             return None;
         }
         let j = st.job(id)?;
@@ -2350,7 +2356,10 @@ impl Queue {
         Some(jb::OomRun {
             grant: forseti::OomGrant { cap_mib, jobs },
             want_mib: (want as f64 * basis.settings.cap_margin).ceil() as u64,
-            ceiling_mib: ceiling_mib(j.spec.mem_mib.max, st.machine_mib(machine)),
+            ceiling_mib: forseti::ceiling::hard(
+                j.spec.mem_mib.max,
+                st.runners.get(machine).and_then(|r| r.ceiling_mib),
+            ),
             mode: basis.settings.oom_rerun,
             max: basis.settings.oom_rerun_max,
         })
@@ -2829,12 +2838,6 @@ struct Ran {
     evidence: jb::Evidence,
     /// For an `oom` attempt: what the re-run rule needs ([`Queue::oom_run`]).
     oom: Option<jb::OomRun>,
-}
-
-/// The most memory an `oom` re-run may ask (design §5.6): the job's own `mem.max`, and no more than the machine gives
-/// jobs when the hub knows that figure (MACHINE_MIB, [`Core::machine_mib`]).
-pub(super) fn ceiling_mib(job_max_mib: u64, machine_mib: Option<u64>) -> u64 {
-    forseti::ceiling::hard(job_max_mib, machine_mib)
 }
 
 /// What a runner's list says of a frozen attempt, as the job store's event takes it ([`jb::Event::Reattached`]).

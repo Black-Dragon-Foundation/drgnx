@@ -711,6 +711,9 @@ struct Remote {
     /// The link ([`Session::id`]) its last `hello-ok` came on (0: none yet): before it, the runner is no candidate,
     /// no copy there is a source, and it hears no pins (artifact placement spec §12).
     hello_link: u64,
+    /// The machine's one ceiling, MiB, as its last `hello-ok` said it ([`forseti::ceiling::machine`], computed by the
+    /// runner's `serve`): the hub computes no other. None: it has said none yet (or 0: its machine could not be read).
+    ceiling_mib: Option<u64>,
 }
 
 impl Remote {
@@ -878,7 +881,10 @@ pub fn selects_rows(spec: &JobSpec, suite: Option<&Suite>) -> bool {
 fn hist_row(spec: &JobSpec, machine: &str, result: &Value, now: u64) -> Option<HistRow> {
     use forseti::Verdict;
     let verdict = verdict_of(result)?;
-    let ended_short = matches!(verdict, Verdict::Oom | Verdict::Timeout | Verdict::Evicted);
+    let ended_short = matches!(
+        verdict,
+        Verdict::Oom | Verdict::Timeout | Verdict::Shed | Verdict::ContentionOom
+    );
     let full_run = matches!(verdict, Verdict::Pass | Verdict::Red);
     if !(ended_short || (full_run && result["disturbed"].as_bool() != Some(true))) {
         return None;
@@ -926,7 +932,7 @@ fn hist_row(spec: &JobSpec, machine: &str, result: &Value, now: u64) -> Option<H
             mem_basis: forseti::history::MEM_BASIS,
             // an `oom` ended at its cap; an eviction while the job used more than it reserved ended at its use then
             censored_mem: matches!(verdict, Verdict::Oom)
-                || (matches!(verdict, Verdict::Evicted) && peak > grant.reserve_mib),
+                || (matches!(verdict, Verdict::Shed) && peak > grant.reserve_mib),
             jobs: result["jobs"].as_u64().unwrap_or(0) as u32,
             // a start that found its slot and images in place reused a folder; the epoch is the slot's key
             reuse: if warm {
@@ -1967,6 +1973,7 @@ impl Queue {
                 room: None,
                 never_held: BTreeMap::new(),
                 hello_link: 0,
+                ceiling_mib: None,
             },
         );
     }
