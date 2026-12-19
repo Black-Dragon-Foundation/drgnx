@@ -439,7 +439,7 @@ units = { command = ["bash", "-c", 'for d in test/conformance/*/; do g=$(basenam
 split = "units"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 key-paths = { records = ["test/conformance/records"] }
-parser = "exit"
+parser = '''regex:^(?P<verdict>PASS|FAIL|SKIP) (?P<name>[^\s:/]+/[^\s:]+)'''
 needs = ["build"]
 run = [
   "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; bin="$2"; shift 2; mkdir -p target && ln -sfn "$bin/plugin-fixtures" target/plugin-fixtures && exec "$bin/bin/domr" --hub-bin "$bin/bin/ratatoskr" --scenarios test/conformance --require-all "$@"',
@@ -472,7 +472,7 @@ units = { command = ["bash", "-c", 'for d in test/conformance/*/; do g=$(basenam
 split = "units"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 key-paths = { records = ["test/conformance/records"] }
-parser = "exit"
+parser = '''regex:^(?P<verdict>PASS|FAIL|SKIP) (?P<name>[^\s:/]+/[^\s:]+)'''
 needs = ["build"]
 run = [
   "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; bin="$2"; shift 2; mkdir -p target && ln -sfn "$bin/plugin-fixtures" target/plugin-fixtures && exec "$bin/bin/domr" --hub-bin "$bin/bin/ratatoskr" --scenarios test/conformance --require-all "$@"',
@@ -500,7 +500,7 @@ units = { command = ["bash", "-c", 'for d in test/conformance/*/; do g=$(basenam
 split = "units"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 key-paths = { records = ["test/conformance/records"] }
-parser = "exit"
+parser = '''regex:^(?P<verdict>PASS|FAIL|SKIP) (?P<name>[^\s:/]+/[^\s:]+)'''
 needs = ["build"]
 run = [
   "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; bin="$2"; shift 2; mkdir -p target && ln -sfn "$bin/plugin-fixtures" target/plugin-fixtures && exec "$bin/bin/domr" --hub-bin "$bin/bin/ratatoskr" --scenarios test/conformance --require-all "$@"',
@@ -708,7 +708,7 @@ max-age = { deny = "24h" }
 
 # `conformance` is the three shards together (a word for `jobs check`; `conformance=GLOB` gives the glob to every shard, the
 # ones that own no row of it end 0 with "no row matches", and the check fails when no shard had one; `conformance-2=GLOB`
-# names one shard). The shards' parser `domr` reads the runner's summary line as their row count.
+# names one shard). The shards' `regex:` parser reads the conformance runner's row lines (`PASS`, `FAIL`, `SKIP`) as their rows.
 [pipelines]
 quick = ["fmt", "clippy", "build"]
 conformance = ["conformance-1", "conformance-2", "conformance-3"]

@@ -100,10 +100,8 @@ pub(super) fn load_blocking(
 /// no path of it.
 pub(super) fn build_hint(arch: Option<&str>) -> String {
     match arch {
-        Some(arch) => format!(
-            "build it with `bash xtask/runner-bundle.sh --arch {arch}`, then `ratatoskr update`"
-        ),
-        None => "build it again with `bash xtask/runner-bundle.sh`, then `ratatoskr update`".into(),
+        Some(arch) => format!("build the runner bundle for {arch}, then `ratatoskr update`"),
+        None => "build the runner bundle again, then `ratatoskr update`".into(),
     }
 }
 
