@@ -2014,4 +2014,63 @@ mod tests {
         })
         .unwrap();
     }
+
+    /// [D] (the install-bundle runs p34-ib1 and p34-ib2, 2026-12-19: the pooled `target` folder stayed empty, every run
+    /// compiled cold) a pooled output folder is always where the tool writes: a stage that writes its tree (it declares
+    /// `outputs`) gets the folder at `/outputs/NAME`, so the tool must be told (the point's variable), as a stage in its
+    /// own layer finds it at its path under `/work`.
+    #[test]
+    fn a_pooled_folder_of_a_tree_writing_stage_is_one_the_tool_writes_into() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, dir) = (d.path().join("r"), d.path().join("r/jobs/t.1"));
+            let src = d.path().join("src");
+            let pooled = [crate::sync::outputs::Pooled {
+                name: "target".to_string(),
+                path: PathBuf::from("/r/pool/p/o1/data"),
+                layer: None,
+            }];
+            let at = Attempt {
+                id: "t.1",
+                pooled: &pooled,
+                jobs: 1,
+            };
+            for writes_tree in [false, true] {
+                let mut spec = crate::serve::tests_spec();
+                spec.writes_tree = writes_tree;
+                let mut target = decl("target");
+                target.point = Point::Env("CARGO_TARGET_DIR".into());
+                spec.derived.outputs = vec![target];
+                let Plan::Run(r) = prepare(
+                    b,
+                    &root,
+                    &dir,
+                    &src,
+                    &spec,
+                    &at,
+                    &RunnerArgs::local("0000aaaa"),
+                )
+                .unwrap() else {
+                    panic!("a container job")
+                };
+                let m = r
+                    .outputs
+                    .iter()
+                    .find(|o| o.host == Path::new("/r/pool/p/o1/data"))
+                    .unwrap();
+                let at_default = m.inside == "/work/target";
+                let named = r
+                    .env
+                    .iter()
+                    .any(|(k, v)| k == "CARGO_TARGET_DIR" && *v == m.inside);
+                assert!(
+                    at_default || named,
+                    "writes_tree {writes_tree}: the folder is at {} and the tool is not told: {:?}",
+                    m.inside,
+                    r.env
+                );
+            }
+        })
+        .unwrap();
+    }
 }
