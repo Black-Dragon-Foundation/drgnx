@@ -109,6 +109,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     }
     let env = Env::process();
     let mut phases = Phases::begin();
+    phases.starting("the stores");
     let socket = {
         let at = env.clone();
         match crate::clock::blocking(move |b| paths::socket_path(b, &at)).await {
@@ -710,9 +711,11 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     let config_dir = paths::config_dir(&env);
     front.settings.open(config_dir, runtime.clone());
     phases.done("the stores opened");
+    phases.starting("the settings");
     front.settings.keep_overrides(decisions.clone());
     front.refresh_settings().await;
     phases.done("the settings read");
+    phases.starting("the jobs, the disk sources and the streams");
     crate::settings::watch(&front, &tree);
     // the matrix cards an earlier hub's sessions waited on: nobody waits any more (before any session resumes, so a
     // card a resumed session raises is never taken for one of them)
@@ -793,6 +796,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         );
     }
     phases.done("the jobs, the disk sources and the streams opened");
+    phases.starting("the plugins");
     // the terminals a hub before this one left running are connected to again (in the background)
     crate::term::start(&front);
     crate::work::machines::seed(&front).await;
@@ -807,6 +811,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     );
     crate::plugins::start(&front).await;
     phases.done("the plugins read");
+    phases.starting("the gateway");
     front.core.runs.set_recovering(true);
     {
         let f = front.clone();
@@ -1256,6 +1261,16 @@ impl Phases {
             begun: now,
             last: now,
         }
+    }
+
+    /// The phase WHAT begins now: one log line (`start: begin WHAT`), so a client that waits for the hub sees its progress
+    /// before the phase ends (`kvedja::start_wait` counts the `start:` lines).
+    fn starting(&self, what: &str) {
+        let since = crate::clock::real_now().saturating_duration_since(self.begun);
+        tracing::info!(
+            total_ms = u64::try_from(since.as_millis()).unwrap_or(u64::MAX),
+            "start: begin {what}"
+        );
     }
 
     /// The phase WHAT ended now.

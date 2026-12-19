@@ -81,8 +81,13 @@ pub(super) fn finish_manifest(
     Ok(m)
 }
 
-/// `start` waits this long for the hub's answer (the socket, the cap file or the hub's end wake it sooner).
-const START_WITHIN: Duration = Duration::from_secs(60);
+/// `start` fails when the hub's start log is silent this long (60 s, the old fixed bound, now a bound on the silence:
+/// the wait goes on while the hub writes its start progress). The socket, the cap file, the log or the hub's end wake it.
+const START_SILENCE: Duration = Duration::from_secs(60);
+
+/// How long the watch on the hub's process lasts: the hub's end is a word for as long as the start can take (an hour is
+/// no bound on the start, which the silence bound decides; it ends the watch thread of a command that never ends).
+const START_CEILING: Duration = Duration::from_secs(3600);
 
 /// The folder a run's hub is rooted at when `--root` names none: short, so its socket fits, and apart from the run
 /// (the lint reads every file under the run).
@@ -185,7 +190,9 @@ pub(super) fn start(b: &saman::Blocking, env: &Env, cmd: &RecordingCommand) -> i
         stderr: draugr::Redirect::Null,
         ..draugr::Opts::default()
     };
-    let mut child = match draugr::spawn_direct(b, &spec, &opts) {
+    let log_dir = crate::start_wait::log_dir(&hub_env);
+    let start_log = crate::start_wait::StartLog::mark(b, log_dir.clone());
+    let child = match draugr::spawn_direct(b, &spec, &opts) {
         Ok(c) => c,
         Err(e) => return fail("start", format!("the hub did not start: {e}")),
     };
@@ -195,36 +202,64 @@ pub(super) fn start(b: &saman::Blocking, env: &Env, cmd: &RecordingCommand) -> i
     let socket = runstav::paths::socket_path(b, &hub_env);
     // the hub's socket (or its cap file) coming is the OS's word; so is the hub's end. Made before the first look.
     let cap = socket.with_extension("cap");
-    let watch = match Folder::toward(
+    // the hub's log (its start's progress lines) wakes the wait too
+    let watch = match Folder::toward_under(
         &nearest_existing(b, &socket),
         &[&socket, &cap],
-        Some((i32::try_from(child.id()).unwrap_or(0), START_WITHIN)),
+        Some(&log_dir),
+        Some((i32::try_from(child.id()).unwrap_or(0), START_CEILING)),
     ) {
         Ok(w) => w,
         Err(e) => return fail("start", e),
     };
-    let began = stund::real::instant();
-    loop {
-        if client::ping(b, &socket, Duration::from_millis(500))
-            .pid()
-            .is_some()
-        {
+    let mut child = Some(child);
+    let silent = crate::start_wait::await_progress(
+        &mut || {
+            client::ping(b, &socket, Duration::from_millis(500))
+                .pid()
+                .is_some()
+        },
+        &mut child,
+        START_SILENCE,
+        true,
+        &stund::real::instant,
+        &mut || start_log.seen(b),
+        &mut FolderWake { b, watch: &watch },
+    );
+    match silent {
+        Ok(()) => {
             annall::out_line(&format!(
                 "recording {name}: run {}, hub root {}",
                 run.display(),
                 root.display()
             ));
-            return 0;
+            0
         }
-        if let Ok(Some(status)) = child.try_wait() {
-            return fail("start", format!("the hub ended at once ({status})"));
-        }
-        let left = START_WITHIN.saturating_sub(began.elapsed());
-        if left.is_zero() || watch.word(b, left) == Heard::Bound {
-            break;
-        }
+        Err(s) => match s.ended {
+            Some(status) => fail("start", format!("the hub ended at once ({status})")),
+            None => fail(
+                "start",
+                format!(
+                    "the hub did not answer and was silent for {} s{}",
+                    START_SILENCE.as_secs(),
+                    s.last
+                        .map_or_else(String::new, |l| format!(" (its last line: {l})"))
+                ),
+            ),
+        },
     }
-    fail("start", "the hub did not answer within 60 s")
+}
+
+/// The wait's wake: a word from the watched folder (the socket, the cap file, the hub's log) or the end of the hub.
+struct FolderWake<'a> {
+    b: &'a saman::Blocking,
+    watch: &'a Folder,
+}
+
+impl crate::supervise::Wake for FolderWake<'_> {
+    fn wake(&mut self, _pid: Option<u32>, within: Duration) -> bool {
+        self.watch.word(self.b, within) != Heard::Bound
+    }
 }
 
 /// `recording stop NAME`: the exit code.

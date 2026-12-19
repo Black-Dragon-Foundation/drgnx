@@ -382,6 +382,9 @@ pub struct OsWake<'a> {
     b: &'a saman::Blocking,
     /// The folder of the hub's socket.
     dir: PathBuf,
+    /// The hub's log folder, for a wait on the start's progress: a file made in it (a day roll) and a write to its
+    /// newest file wake the wait too.
+    log: Option<PathBuf>,
 }
 
 impl<'a> OsWake<'a> {
@@ -390,7 +393,14 @@ impl<'a> OsWake<'a> {
         OsWake {
             b,
             dir: dir.to_path_buf(),
+            log: None,
         }
+    }
+
+    /// The same wake, which also wakes on the hub's log in LOG (the start's progress lines).
+    pub fn with_log(mut self, log: PathBuf) -> OsWake<'a> {
+        self.log = Some(log);
+        self
     }
 }
 
@@ -411,6 +421,14 @@ impl Wake for OsWake<'_> {
             }
         };
         annall::done(wait.watch_made(&self.dir), "watch the socket's folder");
+        if let Some(log) = &self.log
+            && eitri::fs::present(self.b, log)
+        {
+            annall::done(wait.watch_made(log), "watch the hub's log folder");
+            if let Some(file) = crate::start_wait::newest_log(self.b, log) {
+                annall::done(wait.watch_written(&file), "watch the hub's log file");
+            }
+        }
         let woke = wait.until(self.b, within);
         woke.exit || woke.changed
     }
@@ -608,15 +626,7 @@ fn start(
 
 /// The newest error the hub logged, for a wait that timed out: the last ERROR line of the newest log file.
 fn log_reason(b: &saman::Blocking, env: &Env) -> Option<(String, PathBuf)> {
-    let dir = paths::state_dir(env).join("hub").join("log");
-    let mut files: Vec<PathBuf> = eitri::fs::read_dir(b, &dir)
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
-        .collect();
-    files.sort();
-    let file = files.pop()?;
+    let file = crate::start_wait::newest_log(b, &crate::start_wait::log_dir(env))?;
     let text = eitri::fs::read(b, &file).ok()?;
     let tail = &text[text.len().saturating_sub(1 << 16)..];
     let reason = String::from_utf8_lossy(tail)
@@ -687,7 +697,8 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
         .vars
         .get(UPDATE_PID_VAR)
         .and_then(|p| p.parse::<u32>().ok());
-    let mut wake = OsWake::new(b, socket.parent().unwrap_or(Path::new("/")));
+    let mut wake = OsWake::new(b, socket.parent().unwrap_or(Path::new("/")))
+        .with_log(crate::start_wait::log_dir(env));
     if let Err(pid) = wait_update(
         &mut || lock::holder(b, &update_lock, &lock::System),
         own,
@@ -762,6 +773,8 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
         }
     };
     let exe = unit_exe(b, env, exe);
+    // the hub's log as it is now: the start's progress is what the hub writes after this
+    let start_log = crate::start_wait::StartLog::mark(b, crate::start_wait::log_dir(env));
     let mut child = match start(b, env, &socket, &exe, deadline) {
         Ok(c) => c,
         Err(e) => {
@@ -769,14 +782,18 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
             return 1;
         }
     };
-    let ended = match await_hub(
+    // TIMEOUT is the bound of the hub's SILENCE: the wait goes on while the hub's start log shows progress
+    let silent = match crate::start_wait::await_progress(
         &mut || {
             client::ping(b, &socket, Duration::from_secs(1))
                 .pid()
                 .is_some()
         },
         &mut child,
-        deadline,
+        timeout,
+        false,
+        &clock::real_now,
+        &mut || start_log.seen(b),
         &mut wake,
     ) {
         Ok(()) => {
@@ -785,8 +802,12 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
             }
             return 0;
         }
-        Err(ended) => ended,
+        Err(silent) => silent,
     };
+    let ended = silent.ended;
+    let last = silent
+        .last
+        .map_or_else(String::new, |l| format!(" (its last line: {l})"));
     let why = match (log_reason(b, env), ended) {
         (Some((r, file)), _) => format!("{r} (log: {})", file.display()),
         (None, Some(s)) => format!(
@@ -800,40 +821,10 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
         ),
     };
     annall::err_line(&format!(
-        "ratatoskr ensure: the hub did not answer within {} s: {why}",
+        "ratatoskr ensure: the hub did not answer and was silent for {} s{last}: {why}",
         timeout.as_secs()
     ));
     1
-}
-
-/// Wait until DEADLINE for a hub to answer (ANSWERS), looking again at each wake: the end of the child that was started or
-/// a file made in the socket's folder. `Ok` once one answers; `Err` at the deadline, with the child's exit status when it
-/// ended early (it cannot start, or it lost a race to another `ensure`, whose hub then answers: the loop goes on to the
-/// deadline).
-fn await_hub(
-    answers: &mut dyn FnMut() -> bool,
-    child: &mut Option<draugr::StdChild>,
-    deadline: stund::real::Instant,
-    wake: &mut dyn Wake,
-) -> Result<(), Option<std::process::ExitStatus>> {
-    let mut ended = None;
-    loop {
-        if answers() {
-            return Ok(());
-        }
-        if ended.is_none()
-            && let Some(c) = child.as_mut()
-            && let Ok(Some(status)) = c.try_wait()
-        {
-            ended = Some(status);
-        }
-        if clock::real_now() >= deadline {
-            return Err(ended);
-        }
-        // the child is watched until it ended; then only the socket's folder wakes the wait
-        let watched = child.as_ref().filter(|_| ended.is_none()).map(|c| c.id());
-        wake.wake(watched, left(deadline));
-    }
 }
 
 /// Wait up to WITHIN for the hub holding the lock at PATH to have stopped: the lock released, or marked stopping (it
@@ -1877,27 +1868,6 @@ mod tests {
         assert_eq!(r, Ok(()));
         assert_eq!(rec.0, [Some(5), None]);
         assert!(wait_gone(&mut || Some(None), Duration::ZERO, &mut Rec::default()).is_err());
-    }
-
-    // [D] pure (the idle-minute rule): the wait for a started hub looks at each wake, and the deadline ends it: the child that
-    // was started is the process the wake watches, and none once it ended
-    #[test]
-    fn the_wait_for_a_started_hub_wakes_and_looks_until_it_answers() {
-        let mut rec = Rec::default();
-        let mut looks_left = 2;
-        let r = await_hub(
-            &mut || {
-                looks_left -= 1;
-                looks_left == 0
-            },
-            &mut None,
-            later(),
-            &mut rec,
-        );
-        assert_eq!(r, Ok(()));
-        assert_eq!(rec.0, [None], "one wake between two looks");
-        let r = await_hub(&mut || false, &mut None, stund::real::instant(), &mut rec);
-        assert_eq!(r, Err(None), "the deadline ends it with no child to blame");
     }
 
     /// A `/bin/sh -c SCRIPT ARG` of ours, its output on `/dev/null`: the process a wake watches.

@@ -37,6 +37,7 @@ pub mod search_cli;
 pub mod settings_cli;
 pub mod setups_cli;
 pub mod stacks_cli;
+pub mod start_wait;
 pub mod store_cli;
 pub mod supervise;
 pub mod update;

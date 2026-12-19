@@ -249,7 +249,9 @@ never reads or writes the user's own hub.
   `<TMPDIR>/drgnx-rec-UID-NAME`: short, because a socket path must fit in 103 bytes, and outside the run, because the
   lint reads every file under the run. `--root DIR` names another (an absolute path that is empty or does not exist).
   The root is in the run's `root.txt` and the hub's pid in `hub.pid`. A second start with the same NAME, or on a root
-  that is not empty, is refused at once and leaves the first hub as it is. The command ends when the hub answers.
+  that is not empty, is refused at once and leaves the first hub as it is. The command ends when the hub answers. It fails when the hub's
+  start log (`start: …` lines, see `docs/develop/hub.md`, "Starting, stopping and restarting Ratatoskr") is silent for
+  60 s, or when the hub ends at once; a slow start that keeps logging is waited for.
   The profiles of the run are the root's `config/settings.toml` (the hub reads it again at each session start).
 - `recording stop NAME` asks the hub for its spend, stops it, and ends the record: `status`, `ended` and `lint` in the
   manifest, and `report.md` (counts of exchanges, connections and lines, the caps, the spend, the worst reader-thread
