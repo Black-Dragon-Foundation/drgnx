@@ -2286,7 +2286,7 @@ mod tests {
             use crate::sync::outputs::{Pool, PoolSlot};
             let t = tempfile::tempdir().unwrap();
             let root = t.path();
-            let mut pool = Pool::open(b, root, 2, 80 * GB).unwrap();
+            let mut pool = Pool::open(b, root, 2).unwrap();
             let k = PoolSlot {
                 project: "p".into(),
                 trust: JobTrust::Private,
@@ -2337,7 +2337,7 @@ mod tests {
             use crate::sync::outputs::{Pool, PoolSlot};
             let t = tempfile::tempdir().unwrap();
             let root = t.path();
-            let mut pool = Pool::open(b, root, 2, 80 * GB).unwrap();
+            let mut pool = Pool::open(b, root, 2).unwrap();
             let k = PoolSlot {
                 project: "p".into(),
                 trust: JobTrust::Private,

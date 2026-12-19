@@ -63,7 +63,6 @@ type UseOrder = (u64, u64);
 /// image has a new key, and the folders of the old one (109 GB in the proof run 10g) are dead from then on; held as "the
 /// newest of their stage" they sat over the quota for good.
 pub fn best_per_stage<'a>(
-    b: &saman::Blocking,
     root: &Path,
     reg: &Register,
     ids: impl IntoIterator<Item = &'a str>,
@@ -78,13 +77,13 @@ pub fn best_per_stage<'a>(
             continue;
         }
         let dir = root.join(POOL).join(rel);
-        let meta = read_meta(b, &dir);
-        if meta.stage.is_empty() {
+        let stage = Pool::stage_of(reg, id);
+        if stage.is_empty() {
             continue;
         }
         let key = (
             dir.parent().map(Path::to_path_buf).unwrap_or_default(),
-            meta.stage,
+            stage,
         );
         let used = reg.use_order(id);
         let slot = best.entry(key).or_insert((used, id));
@@ -147,7 +146,6 @@ pub struct PoolFolders {
 /// output's pool used it last ([`newest_toolchains`]); a folder of any other is dead: a superseded image has a new key
 /// and its folders are never borrowed again.
 pub fn pool_folders<'a, I>(
-    b: &saman::Blocking,
     root: &Path,
     reg: &Register,
     ids: I,
@@ -176,7 +174,7 @@ where
         .filter_map(|id| role_of_cache_id(id).map(|r| (id.to_string(), r)))
         .collect();
     PoolFolders {
-        kept: best_per_stage(b, root, reg, ids, &live),
+        kept: best_per_stage(root, reg, ids, &live),
         dead,
         roles,
         cache_roles,
@@ -187,14 +185,14 @@ where
 /// a stage's older folder. None: ID is no pool folder. The plan's `Why::Folder` carries it.
 pub fn removal_class(
     b: &saman::Blocking,
-    root: &Path,
+    reg: &Register,
     id: &str,
 ) -> Option<forseti::disk::FolderRule> {
     use forseti::disk::FolderRule;
-    let dir = root.join(POOL).join(id.strip_prefix(ID_PREFIX)?);
+    let dir = reg.root().join(POOL).join(id.strip_prefix(ID_PREFIX)?);
     Some(if blocks_bytes(b, &dir.join("data")) == 0 {
         FolderRule::Empty
-    } else if read_meta(b, &dir).stage.is_empty() {
+    } else if Pool::stage_of(reg, id).is_empty() {
         FolderRule::NoStage
     } else {
         FolderRule::NotNewest

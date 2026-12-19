@@ -37,7 +37,7 @@ fn copy(b: &saman::Blocking, p: &mut Pool) -> Result<super::Lease, BorrowError> 
 }
 
 // [D] (audit F8: a new folder was cloned before its register entry existed, so a reconcile in that window recorded it as
-// `unknown`) The register holds the new folder as `Making` while its clone runs, and `Kept` when it is done.
+// `unknown`) The register holds the new folder as `Making` while its clone runs, and `Held` when it is done (lent).
 #[test]
 fn a_folder_is_making_in_the_register_while_it_copies_its_seed_and_kept_after() {
     saman::entry(|b| {
@@ -62,8 +62,8 @@ fn a_folder_is_making_in_the_register_while_it_copies_its_seed_and_kept_after() 
         assert!(
             after
                 .iter()
-                .any(|(id, s)| *id == lease.id && matches!(s, ItemState::Kept { .. })),
-            "and Kept when it is done: {after:?}"
+                .any(|(id, s)| *id == lease.id && matches!(s, ItemState::Held { .. })),
+            "and no longer Making when done (Held: it is lent): {after:?}"
         );
     })
     .unwrap();

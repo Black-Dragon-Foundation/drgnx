@@ -4,7 +4,7 @@
 
 use super::layer::{self, End, Why};
 use super::tests::{done, key, pool, source, staged, target};
-use super::{Lease, Pool, Role, read_meta};
+use super::{Lease, Pool, Role};
 use crate::sync::register::Register;
 use forseti::share::Method;
 use std::path::Path;
@@ -69,7 +69,7 @@ fn a_new_folder_is_a_layer_over_an_idle_one_and_the_idle_one_stays_as_it_was() {
         assert!(eitri::fs::present(b, &up.upper) && eitri::fs::present(b, &up.work));
         assert_eq!(l.seeded_from, None, "nothing was copied");
         let f = folder_of(&p, &l);
-        let meta = read_meta(b, &f);
+        let meta = p.meta_at(b, &f);
         assert_eq!(meta.stage, "compile");
         assert_eq!(
             meta.manifest.unwrap().get("a.rs").map(String::as_str),
@@ -104,7 +104,7 @@ fn a_merge_makes_the_folder_the_jobs_view_and_its_tree_the_jobs_tree() {
         assert_eq!(text(b, &f.join("data/deps/test-bin")), "test binary");
         assert!(!layer::merging(b, &f), "the mark goes with the merge");
         assert!(!eitri::fs::present(b, &up.upper), "the layer is gone");
-        let meta = read_meta(b, &f);
+        let meta = p.meta_at(b, &f);
         assert_eq!(meta.stage, "compile", "the folder keeps its stage");
         assert_eq!(
             meta.manifest.unwrap().get("a.rs").map(String::as_str),
@@ -194,7 +194,7 @@ fn a_layer_of_a_job_that_did_not_end_well_is_dropped() {
         );
         assert!(!eitri::fs::present(b, f.join("data/half")));
         assert_eq!(
-            read_meta(b, &f)
+            p.meta_at(b, &f)
                 .manifest
                 .unwrap()
                 .get("a.rs")
@@ -322,6 +322,50 @@ fn the_merge_follows_whiteouts_and_opaque_directories_of_a_real_overlay() {
         assert_eq!(text(b, &lower.join("keep/c")), "c\n");
         assert_eq!(text(b, &lower.join("kept")), "k");
         assert_eq!(text(b, &lower.join("fresh")), "f\n");
+    })
+    .unwrap();
+}
+
+// [D] (the release of 474 to 562 s of 2026-12-19: the merge made the whole folder writable first, a walk of every file
+// of a 50 GB folder) A merge changes the mode of what it touches and nothing else: a directory it does not touch keeps its
+// mode, and a directory it adds to, or replaces in, is made writable when the merge needs it.
+#[test]
+fn a_merge_changes_the_modes_only_of_what_it_touches() {
+    use std::os::unix::fs::PermissionsExt;
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _build) = layered(b, root.path());
+        let (l, tree_y) = at(b, &mut p, &[("a.rs", "2")]);
+        let f = folder_of(&p, &l);
+        put(b, &f, "data/keep/f", "1");
+        put(b, &f, "data/ro/old", "1");
+        let mode = |rel: &str| {
+            eitri::fs::metadata(b, f.join(rel))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        for d in ["data/keep", "data/ro"] {
+            eitri::fs::set_permissions(b, f.join(d), std::fs::Permissions::from_mode(0o500))
+                .unwrap();
+        }
+        let up = l.layer.clone().unwrap().upper;
+        put(b, &up, "ro/new", "2");
+        put(b, &up, "top", "t");
+        let end = p.release_layer(b, l, ("w", &tree_y), (true, None)).unwrap();
+        assert!(matches!(end, End::Merged { .. }), "{end:?}");
+        assert_eq!(
+            text(b, &f.join("data/ro/new")),
+            "2",
+            "a read-only directory is added to"
+        );
+        assert_eq!(text(b, &f.join("data/top")), "t");
+        assert_eq!(
+            mode("data/keep"),
+            0o500,
+            "a directory the merge does not touch keeps its mode"
+        );
     })
     .unwrap();
 }

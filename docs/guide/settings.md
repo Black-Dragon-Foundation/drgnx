@@ -228,7 +228,7 @@ user file alone.
 - **Floors.** `disk.stop-floor` (default 2 % of the disk, between 2 GB and 20 GB), `disk.clean-below` (8 %) and
   `disk.clean-to` (`"+4%"`: `clean-below` plus 4 %). Floors out of order fall back to the built-in three, with a notice.
 - **Budget.** `disk.total` (`"auto"`: half of a dedicated runner's disk, a quarter of a workstation's), `disk.reserve`,
-  `disk.folder-cap`, `disk.share-copy-cap` (default 2 GB: where the file system neither clones nor overlays, a new
+  `disk.share-copy-cap` (default 2 GB: where the file system neither clones nor overlays, a new
   output folder is a plain copy only up to this size, else it starts empty), `disk.unset-floor` (default `"20%"`: the part of a kind's budget kept for projects that set no
   share), `disk.report-paths` (paths to size and show, never to remove).
 - **Pace.** `disk.max-removals`, `disk.max-pass`, `disk.pace-io`, `disk.pace-max`, `disk.idle-delay`,

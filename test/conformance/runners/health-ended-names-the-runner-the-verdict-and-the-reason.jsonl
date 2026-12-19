@@ -7,7 +7,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": true}}
 {"do": "runner_accept", "runner": "r1", "within_ms": 15000}
 {"do": "expect", "conn": "r1", "json": {"t": "hello", "hub_id": "hub"}, "within_ms": 10000}
-{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": 9, "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
+{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": 10, "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
 {"do": "expect", "conn": "r1", "json": {"t": "probe"}, "within_ms": 10000}
 {"do": "send", "conn": "r1", "json": {"t": "probe-result", "facts": {"arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100}, "missing": [], "features": [], "mem_available_mib": 4096}}
 {"do": "expect", "conn": "r1", "json": {"t": "ping", "at": "$capture:at", "ms": "$capture:ms"}, "within_ms": 10000}

@@ -114,7 +114,7 @@ thread: every size is bytes, every time epoch seconds, and a test gives both.
   `Notice`s of what it changed.
   - The defaults are a share of `T` between a lower and an upper clamp: stop floor `S` 2 % (2 to 20 GB), `F_low` 8 %
     (8 to 80 GB), `F_high` = `F_low` + 4 % (4 to 40 GB), `total` 50 % (dedicated) or 25 % (workstation), `reserve` the
-    lower of 5 % of `T` and a quarter of `total`, `folder-cap` a quarter of `total`.
+    lower of 5 % of `T` and a quarter of `total`.
   - The lower clamps shrink on a disk under 56 GB (to a seventh of the disk for `S` and the gap, two sevenths for
     `F_low`), so a 14 GB hosted disk keeps its floors of 2 and 4 GB.
   - Kind shares: pool (`output`) 45 %, `artifact` 20 %, `cache` 15 %, `image` 15 %, work 5 %. A job folder, a slot and

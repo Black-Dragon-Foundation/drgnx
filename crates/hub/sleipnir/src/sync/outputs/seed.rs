@@ -69,7 +69,7 @@ impl Pool {
             last_used: now,
             created: now,
             name: Some(k.output.clone()),
-            budget_bytes: Some(self.cap),
+            budget_bytes: None,
             shared: 0,
             family: None,
             sizing: Default::default(),
@@ -158,7 +158,6 @@ impl Pool {
         }
         p.meta.manifest = from.meta.manifest.clone();
         p.meta.times = from.meta.times.clone();
-        p.meta.trim = from.meta.trim.clone();
         p.meta.share = from.meta.share.clone();
         p.meta.worktree = from.meta.worktree.clone();
         Ok(Some(format!("o{}", from.n)))

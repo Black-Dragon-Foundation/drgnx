@@ -1,7 +1,7 @@
 //! The runner's disk register (editing-model design §4.8): one entry per item drgnx made under the runner folder, so the
 //! guard reads what it may remove from here, never from path patterns (docs/develop/sleipnir.md, "Disk and caches").
 //!
-//! `<root>/register.json` holds `{"version": 3, "items": [{"item": DiskItem, "rel": PATH, "state": …, "uses": …, "image": …},
+//! `<root>/register.json` holds `{"version": 4, "items": [{"item": DiskItem, "rel": PATH, "state": …, "uses": …, "image": …},
 //! …]}` with the hub's last policy, each pool partition's borrow costs and the next trash number.
 //! Every change is made under `<root>/register.lock` (an `flock`, so `serve` and other processes of the runner take
 //! turns): the file is read again, changed, and written whole as a new file renamed over the old one, so a crash
@@ -54,6 +54,8 @@ pub enum Change {
     Image(String),
     /// An artifact's content digest, as its commit computed it.
     Digest(String),
+    /// A pool folder's record changes (`forseti::disk::folder::transition`).
+    Folder(forseti::disk::folder::Event),
 }
 
 /// What a read of an item's folder found.
@@ -84,7 +86,7 @@ pub const FILE: &str = "register.json";
 const LOCK: &str = "register.lock";
 /// The folder under the runner folder that removals rename into (`trash/<n>`) before they empty it.
 pub const TRASH: &str = "trash";
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 
 /// The folders under the runner folder whose children are items, with the depth of the items below each: a cache is
 /// `cache/<project>/<trust>/<role>/<name>`, a pool folder `pool/<project>/<trust>/<role>/<toolchain>/<path>/<n>`. A
@@ -136,6 +138,10 @@ struct Entry {
     /// The register's number of its last use (a higher number is newer; 0: never, or a file that had none).
     #[serde(default)]
     used_seq: u64,
+    /// A pool folder's record: what it holds and what is being done to it ([`forseti::disk::folder`]). None: not a pool
+    /// folder, or one with no record (it reads as unknown, `Unrecorded`). Only [`Change::Folder`] changes it.
+    #[serde(default)]
+    folder: Option<forseti::disk::folder::Folder>,
 }
 
 fn one_use() -> f64 {
@@ -248,6 +254,7 @@ impl Register {
         if r.load(b)? {
             r.change(b, |_| Ok(()))?;
         }
+        r.sweep_sources(b)?;
         Ok(r)
     }
 
@@ -496,6 +503,67 @@ impl Register {
         self.change(b, |r| r.apply(id, c, now))
     }
 
+    /// The record of pool folder ID: none for an item that is no pool folder or that has no record yet.
+    pub fn folder(&self, id: &str) -> Option<forseti::disk::folder::Folder> {
+        self.entries.get(id).and_then(|e| e.folder.clone())
+    }
+
+    /// EVENT to the record of pool folder ID, under the register's lock. SOURCE (the record of the tree a job built from)
+    /// is written whole and atomically before the transition that names it, in the same lock hold, and MAKE builds the
+    /// event from its digest (none when there is no source).
+    pub fn folder_event(
+        &mut self,
+        b: &saman::Blocking,
+        id: &str,
+        source: Option<&super::sources::Source>,
+        make: impl FnOnce(Option<String>) -> forseti::disk::folder::Event,
+    ) -> villa::Result<()> {
+        let root = self.root.clone();
+        self.change(b, |r| {
+            let digest = source
+                .map(|s| super::sources::put(b, &root, s))
+                .transpose()?;
+            r.apply(id, Change::Folder(make(digest)), epoch_s())
+                .map(|_| ())
+        })
+    }
+
+    /// Removes the source records no entry names, as the register stands under its lock: what a crash between a record's
+    /// file and the transition that names it left. A record is looked for as unnamed in the register as read; only when
+    /// one is, the lock is taken and the register read again, so a record its writer is about to name is never taken.
+    fn sweep_sources(&mut self, b: &saman::Blocking) -> villa::Result<()> {
+        let named = |r: &Register| -> std::collections::BTreeSet<String> {
+            r.entries
+                .values()
+                .filter_map(|e| match &e.folder {
+                    Some(f) => f.content.source().map(str::to_string),
+                    None => None,
+                })
+                .collect()
+        };
+        let present = |b: &saman::Blocking, r: &Register| -> std::collections::BTreeSet<String> {
+            eitri::fs::read_dir(b, r.root.join(super::sources::DIR))
+                .map(|rd| {
+                    rd.flatten()
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                        .map(|n| n.strip_suffix(".json").map_or(n.clone(), str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        if present(b, self).is_subset(&named(self)) {
+            return Ok(());
+        }
+        eitri::fs::create_dir_all(b, &self.root).map_err(|e| io_err("the runner folder", e))?;
+        let lock = eitri::open_lock(b, std::path::Path::new(&self.root.join(LOCK)), 0o600)
+            .map_err(|e| io_err("its lock", e))?;
+        rustix::fs::flock(&lock, FlockOperation::LockExclusive)
+            .map_err(|e| io_err("its lock", e))?;
+        self.load(b)?;
+        super::sources::sweep(b, &self.root, &named(self));
+        Ok(())
+    }
+
     /// The register's one writer of an entry: C to item ID at NOW, on the register as read under its lock.
     fn apply(&mut self, id: &str, c: Change, now: u64) -> villa::Result<Option<ItemState>> {
         if let Change::Add { item, rel, making } = c {
@@ -531,6 +599,7 @@ impl Register {
                     image: None,
                     digest: None,
                     used_seq: 0,
+                    folder: None,
                     state: if making {
                         ItemState::Making
                     } else {
@@ -614,6 +683,32 @@ impl Register {
                     return Ok(None);
                 }
                 e.state = next;
+            }
+            // the one writer of a folder's record; a folder with no record yet is unrecorded, never empty
+            Change::Folder(ev) => {
+                let now = e
+                    .folder
+                    .clone()
+                    .unwrap_or_else(forseti::disk::folder::Folder::unrecorded);
+                let next = forseti::disk::folder::transition(&now, &ev)?;
+                // a lent folder is held in the item's state too, in this same transition (review 6.3, step 4): the plan
+                // never names it. A state that is not `Kept` (or `Held`) is the host's own to settle (a planned folder is
+                // refused by its lock).
+                use forseti::disk::folder::Phase;
+                match (now.phase == Phase::Lent, next.phase == Phase::Lent) {
+                    (false, true) if matches!(e.state, ItemState::Kept { .. }) => {
+                        let by = match next.owner.stage.as_str() {
+                            "" => "job".to_string(),
+                            s => s.to_string(),
+                        };
+                        e.state = state::transition(&e.state, &Event::Hold(by))?;
+                    }
+                    (true, false) if matches!(e.state, ItemState::Held { .. }) => {
+                        e.state = state::transition(&e.state, &Event::Release)?;
+                    }
+                    _ => {}
+                }
+                e.folder = Some(next);
             }
             Change::Add { .. } | Change::Forget => {}
         }
@@ -1189,7 +1284,7 @@ mod tests {
                 let d: serde_json::Value =
                     serde_json::from_str(&eitri::read_string(b, &path, eitri::SMALL_FILE).unwrap())
                         .unwrap();
-                assert_eq!(d["version"], 3, "round {round}");
+                assert_eq!(d["version"], VERSION, "round {round}");
             }
         })
         .unwrap();
@@ -1566,66 +1661,129 @@ mod tests {
     /// The fields of `register.json` and of its parts, for each version of the file. A field added to a part without a new
     /// version fails [`the_fields_of_the_register_file_are_the_ones_its_version_names`]: the change is a new version
     /// (add its row, never change an old one), so an older runner can tell what it reads.
-    const SHAPES: &[(u32, &[&str])] = &[(
-        3,
-        &[
-            "file.items",
-            "file.partitions",
-            "file.policy",
-            "file.round",
-            "file.trash_next",
-            "file.use_seq",
-            "file.version",
-            "entry.cost_s",
-            "entry.decayed_at",
-            "entry.digest",
-            "entry.image",
-            "entry.item",
-            "entry.measured",
-            "entry.rel",
-            "entry.state",
-            "entry.used_seq",
-            "entry.uses",
-            "item.budget_bytes",
-            "item.bytes",
-            "item.created",
-            "item.family",
-            "item.id",
-            "item.kind",
-            "item.last_used",
-            "item.machine",
-            "item.name",
-            "item.owner",
-            "item.shared",
-            "item.sizing",
-            "item.trust",
-            "policy.check",
-            "policy.clean_below",
-            "policy.clean_to",
-            "policy.folder_cap",
-            "policy.hash",
-            "policy.idle_delay_s",
-            "policy.keep_uncollected_s",
-            "policy.kinds",
-            "policy.max_folders",
-            "policy.max_pass_s",
-            "policy.max_removals",
-            "policy.notices",
-            "policy.pace_io_pct",
-            "policy.pace_max_s",
-            "policy.projects",
-            "policy.quota",
-            "policy.report_paths",
-            "policy.reserve",
-            "policy.share_copy_cap",
-            "policy.slice_bytes",
-            "policy.stop_floor",
-            "policy.total",
-            "policy.unset_floor",
-            "cost.cold",
-            "cost.warm",
-        ],
-    )];
+    const SHAPES: &[(u32, &[&str])] = &[
+        (
+            3,
+            &[
+                "file.items",
+                "file.partitions",
+                "file.policy",
+                "file.round",
+                "file.trash_next",
+                "file.use_seq",
+                "file.version",
+                "entry.cost_s",
+                "entry.decayed_at",
+                "entry.digest",
+                "entry.image",
+                "entry.item",
+                "entry.measured",
+                "entry.rel",
+                "entry.state",
+                "entry.used_seq",
+                "entry.uses",
+                "item.budget_bytes",
+                "item.bytes",
+                "item.created",
+                "item.family",
+                "item.id",
+                "item.kind",
+                "item.last_used",
+                "item.machine",
+                "item.name",
+                "item.owner",
+                "item.shared",
+                "item.sizing",
+                "item.trust",
+                "policy.check",
+                "policy.clean_below",
+                "policy.clean_to",
+                "policy.folder_cap",
+                "policy.hash",
+                "policy.idle_delay_s",
+                "policy.keep_uncollected_s",
+                "policy.kinds",
+                "policy.max_folders",
+                "policy.max_pass_s",
+                "policy.max_removals",
+                "policy.notices",
+                "policy.pace_io_pct",
+                "policy.pace_max_s",
+                "policy.projects",
+                "policy.quota",
+                "policy.report_paths",
+                "policy.reserve",
+                "policy.share_copy_cap",
+                "policy.slice_bytes",
+                "policy.stop_floor",
+                "policy.total",
+                "policy.unset_floor",
+                "cost.cold",
+                "cost.warm",
+            ],
+        ),
+        // 4 (output-folder review, 6.1): an entry of a pool folder carries its record (`folder`, optional)
+        (
+            4,
+            &[
+                "file.items",
+                "file.partitions",
+                "file.policy",
+                "file.round",
+                "file.trash_next",
+                "file.use_seq",
+                "file.version",
+                "entry.cost_s",
+                "entry.decayed_at",
+                "entry.digest",
+                "entry.folder",
+                "entry.image",
+                "entry.item",
+                "entry.measured",
+                "entry.rel",
+                "entry.state",
+                "entry.used_seq",
+                "entry.uses",
+                "item.budget_bytes",
+                "item.bytes",
+                "item.created",
+                "item.family",
+                "item.id",
+                "item.kind",
+                "item.last_used",
+                "item.machine",
+                "item.name",
+                "item.owner",
+                "item.shared",
+                "item.sizing",
+                "item.trust",
+                "policy.check",
+                "policy.clean_below",
+                "policy.clean_to",
+                "policy.hash",
+                "policy.idle_delay_s",
+                "policy.keep_uncollected_s",
+                "policy.kinds",
+                "policy.max_folders",
+                "policy.max_pass_s",
+                "policy.max_removals",
+                "policy.notices",
+                "policy.pace_io_pct",
+                "policy.pace_max_s",
+                "policy.projects",
+                "policy.quota",
+                "policy.report_paths",
+                "policy.reserve",
+                "policy.share_copy_cap",
+                "policy.slice_bytes",
+                "policy.stop_floor",
+                "policy.total",
+                "policy.unset_floor",
+                "cost.cold",
+                "cost.warm",
+            ],
+        ),
+    ];
 
     /// The fields of the file's parts that they cannot be read without (the audit's baseline, 2026-12-18): a new field
     /// has a default and never joins this list.
@@ -1645,7 +1803,6 @@ mod tests {
         "policy.check",
         "policy.clean_below",
         "policy.clean_to",
-        "policy.folder_cap",
         "policy.hash",
         "policy.idle_delay_s",
         "policy.keep_uncollected_s",

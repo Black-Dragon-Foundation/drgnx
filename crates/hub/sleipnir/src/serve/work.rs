@@ -328,10 +328,10 @@ impl Ctx {
         })
     }
 
-    /// The output pool of this runner, with the disk policy's numbers (`max-folders`, `folder-cap`).
+    /// The output pool of this runner, with the disk policy's numbers (`max-folders`, `share-copy-cap`).
     pub(super) fn pool(&self, b: &saman::Blocking) -> Option<outputs::Pool> {
-        let (max, cap, copy_cap) = platform::pool_limits(&self.disk_policy(b));
-        match outputs::Pool::open(b, &self.cfg.root, max, cap) {
+        let (max, copy_cap) = platform::pool_limits(&self.disk_policy(b));
+        match outputs::Pool::open(b, &self.cfg.root, max) {
             Ok(p) => Some(p.with_copy_cap(copy_cap)),
             Err(e) => {
                 annall::eline!("sleipnir serve: the output pool: {e}");
@@ -475,33 +475,43 @@ impl Ctx {
         let passed = result["verdict"].as_str() == Some("Pass");
         let mut out = outputs::Released::default();
         for l in leases {
-            if passed {
-                match pool.prune_unused(b, &l) {
-                    Ok(0) => {}
-                    Ok(bytes) => {
-                        annall::eline!(
-                            "sleipnir serve: {}: freed {bytes} bytes of units the job did not use",
-                            l.id
-                        );
-                        out.pruned.push((l.output.clone(), bytes));
-                    }
-                    Err(e) => note("the output pool's unused units", Err::<(), _>(&e)),
-                }
-            }
             // a job that ran in a layer over a folder: merged into it or dropped, and the attempt's fact says which
             if l.layer.is_some() {
                 let output = l.output.clone();
-                match pool.release_layer(b, l, (&p.worktree, &p.tree), (true, cost)) {
+                let lap = stund::Lap::start();
+                let merged = pool.release_layer(b, l, (&p.worktree, &p.tree), (true, cost));
+                out.merge_secs += lap.secs();
+                match merged {
                     Ok(end) => out.ends.push((output, end)),
                     Err(e) => note("the output pool's layer", Err::<(), _>(&e)),
                 }
                 continue;
             }
-            let output = l.output.clone();
-            match pool.release_with(b, l, &p.worktree, &p.tree, cost) {
-                Ok(true) => {}
-                // the job wrote nothing in the folder: the fact says so, the next borrow is cold
-                Ok(false) => out.unbuilt.push(output),
+            let (output, id) = (l.output.clone(), l.id.clone());
+            // the folder is free in the register first; a pass then prunes it (a change of a free folder)
+            let released = if passed {
+                pool.release_pruned(b, l, &p.worktree, &p.tree, cost)
+            } else {
+                pool.release_with(b, l, &p.worktree, &p.tree, cost)
+                    .map(|built| (built, Ok(0)))
+            };
+            match released {
+                Ok((built, pruned)) => {
+                    match pruned {
+                        Ok(0) => {}
+                        Ok(bytes) => {
+                            annall::eline!(
+                                "sleipnir serve: {id}: freed {bytes} bytes of units the job did not use"
+                            );
+                            out.pruned.push((output.clone(), bytes));
+                        }
+                        Err(e) => note("the output pool's unused units", Err::<(), _>(&e)),
+                    }
+                    // the job wrote nothing in the folder: the fact says so, the next borrow is cold
+                    if !built {
+                        out.unbuilt.push(output);
+                    }
+                }
                 Err(e) => note("the output pool", Err::<(), _>(&e)),
             }
         }

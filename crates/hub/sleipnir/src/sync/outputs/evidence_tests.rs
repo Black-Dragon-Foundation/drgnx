@@ -3,7 +3,7 @@
 //! when the job wrote in it, so a job that wrote its output elsewhere leaves a folder that is never close and never warm.
 
 use super::tests::{decl, key, pool, pruning, source, target, write};
-use super::{Lease, Pick, Pool, Role, TrimDecl, read_meta};
+use super::{Lease, Pick, Pool, Role, TrimDecl};
 
 /// A borrow of the folder of STAGE (share `objects`) on worktree `w`, with nothing written in it.
 fn lent(b: &saman::Blocking, p: &mut Pool, stage: &str, rule: Option<TrimDecl>) -> Lease {
@@ -38,7 +38,7 @@ fn a_job_that_wrote_nothing_leaves_no_record_of_a_build() {
         let dir = l.dir.clone();
         assert!(!p.release(b, l, "w", &tree()).unwrap(), "nothing built");
         assert!(
-            read_meta(b, &dir).manifest.is_none(),
+            p.meta_at(b, &dir).manifest.is_none(),
             "a folder with nothing the job wrote records no source"
         );
         // the control: a job that wrote a file records its tree
@@ -46,7 +46,7 @@ fn a_job_that_wrote_nothing_leaves_no_record_of_a_build() {
         write(b, &l.path, "built", "object file");
         let dir = l.dir.clone();
         assert!(p.release(b, l, "w", &tree()).unwrap(), "a file is evidence");
-        assert!(read_meta(b, &dir).manifest.is_some());
+        assert!(p.meta_at(b, &dir).manifest.is_some());
     })
     .unwrap();
 }
@@ -62,13 +62,13 @@ fn the_used_list_alone_is_no_evidence_of_a_build() {
         write(b, &l.path, "used-units", "");
         let dir = l.dir.clone();
         assert!(!p.release(b, l, "w", &tree()).unwrap());
-        assert!(read_meta(b, &dir).manifest.is_none());
+        assert!(p.meta_at(b, &dir).manifest.is_none());
         let l = lent(b, &mut p, "compile", Some(pruning()));
         write(b, &l.path, "used-units", "");
         write(b, &l.path, "debug/deps/libx-0123456789abcdef.rlib", "o");
         let dir = l.dir.clone();
         assert!(p.release(b, l, "w", &tree()).unwrap());
-        assert!(read_meta(b, &dir).manifest.is_some());
+        assert!(p.meta_at(b, &dir).manifest.is_some());
     })
     .unwrap();
 }

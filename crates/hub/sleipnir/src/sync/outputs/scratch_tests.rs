@@ -48,7 +48,13 @@ fn snap(b: &saman::Blocking, root: &Path, lower: &Path) -> Snap {
             .into_iter()
             .map(|i| (i.id, i.bytes, i.shared))
             .collect(),
-        meta: text(lower.join("meta.json")),
+        meta: format!(
+            "{:?}",
+            reg.folder(&format!(
+                "output:{}",
+                lower.strip_prefix(root.join("pool")).unwrap().display()
+            ))
+        ),
         built: text(lower.join("data").join("built")),
         layers: names(b, &lower.join("layers")),
     }

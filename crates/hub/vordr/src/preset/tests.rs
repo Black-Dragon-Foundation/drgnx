@@ -40,7 +40,7 @@ path = "out"
 point = { env = "OUT_DIR" }
 mtime = true
 reuse = "always"
-trim = { drop-order = ["b"] }
+trim = { prune = { used = "used", key = "-[0-9a-f]{16}", dirs = ["b"] } }
 
 [outputs.flagged]
 path = "flagged"
@@ -236,7 +236,10 @@ fn point_env_flag_and_mount_render_against_a_fake_lease() {
         )
     );
     assert_eq!(out("mounted").reuse, Reuse::Lock(vec!["tool.lock".into()]));
-    assert_eq!(out("out").trim.drop_order, ["b"]);
+    assert_eq!(
+        out("out").trim.prune.as_ref().map(|p| p.dirs.clone()),
+        Some(vec!["b".to_string()])
+    );
 }
 
 #[test]

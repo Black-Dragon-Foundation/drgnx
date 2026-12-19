@@ -47,7 +47,6 @@ fn the_defaults_scale_for_256_475_and_4000_gb() {
         near(p.reserve, 23.75),
         "5 % of the disk is under 25 % of total"
     );
-    assert!(near(p.folder_cap, 59.4), "a quarter of total");
 }
 
 /// [D] pure (Review Focus 2): a 14 GB hosted disk keeps the floors it has today (stop 2 GB, evict 4 GB), the chain
