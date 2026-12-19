@@ -374,6 +374,8 @@ run = ["bash", "xtask/runner-bundle.sh", "--arch", "x86_64"]
 parser = "exit"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 caches = ["sccache"]
+# the musl release build of the runner bundle is the one `install-bundle` makes too: its folder starts from this one
+outputs-share = "release"
 cores = [4, 8]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
@@ -396,6 +398,9 @@ select = "args:--arch={name}"
 outputs = ["install-build/"]
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 caches = ["sccache"]
+# the release folder is reused: a new commit compiles what changed and nothing else, because the commit and the build id are
+# written into the binary after the build (`ratatoskr version --stamp`, in the script), not compiled in
+outputs-share = "release"
 cores = [4, 8]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }

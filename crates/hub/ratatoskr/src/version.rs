@@ -9,15 +9,20 @@ pub use kvedja::version::*;
 /// tells two builds of one commit apart (`unknown`, the same `HEAD-dirty` while developing).
 pub const BUILD_ID: &str = env!("DRGNX_BUILD_ID");
 
+/// The build id this binary says: its stamp's (written after the build, by the install), else [`BUILD_ID`].
+pub fn build_id() -> &'static str {
+    kvedja::stamp::build_id().unwrap_or(BUILD_ID)
+}
+
 /// `version --json`.
 pub fn json() -> Value {
-    kvedja::version::json(BUILD_ID)
+    kvedja::version::json(build_id())
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn the_json_names_this_crates_build_id() {
-        assert_eq!(super::json()["build_id"], super::BUILD_ID);
+        assert_eq!(super::json()["build_id"], super::build_id());
     }
 }

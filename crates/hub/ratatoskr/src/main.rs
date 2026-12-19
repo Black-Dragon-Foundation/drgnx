@@ -51,7 +51,7 @@ fn main() -> ExitCode {
 
 /// COMMAND on the main thread, B its token: `kvedja`'s commands, then the ones that need the hub's crates.
 fn run(b: &saman::Blocking, command: Command) -> ExitCode {
-    let command = match kvedja::run_client(b, command, version::BUILD_ID) {
+    let command = match kvedja::run_client(b, command, version::build_id()) {
         Ok(done) => return done,
         Err(command) => *command,
     };

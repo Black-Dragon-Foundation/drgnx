@@ -19,7 +19,7 @@ use crate::hello::{self, Session};
 use crate::pair::open_set::OpenEv;
 use crate::sessions::{self, Sessions};
 use crate::store::WorkDb;
-use crate::version::COMMIT;
+use crate::version::commit;
 use runstav::line::MAX_HUB_LINE;
 use runstav::methods::Params;
 use runstav::methods::gateway::KeysHeld;
@@ -501,13 +501,13 @@ impl Front {
             proto: Some(u64::from(registry::PROTO)),
             proto_min: Some(u64::from(registry::PROTO_MIN)),
             records: Some(u64::from(registry::RECORDS)),
-            drgnx_version: Some(COMMIT.into()),
+            drgnx_version: Some(commit().into()),
             schema: Some(u64::from(schema)),
             store: Some(store),
             mcp: Some(self.mcp.status()),
             runtime: Some(Runtime {
                 version: env!("CARGO_PKG_VERSION").into(),
-                commit: COMMIT.into(),
+                commit: commit().into(),
             }),
             refusals: Some(saman::lock(&self.refusals).status()),
             job_agents: Some(JOB_AGENTS.into()),
@@ -1827,8 +1827,8 @@ mod tests {
                 (json!(1), json!(1), json!(2))
             );
             assert_eq!(v["schema"], 0);
-            assert_eq!(v["drgnx_version"], COMMIT);
-            assert_eq!(v["runtime"]["commit"], COMMIT);
+            assert_eq!(v["drgnx_version"], commit());
+            assert_eq!(v["runtime"]["commit"], commit());
             assert_eq!(v["refusals"], json!({"count": 0, "last": []}));
             assert_eq!(v["job_agents"], JOB_AGENTS);
             // the store's writer made the file (the schema's tables) when it opened: its WAL is there

@@ -93,7 +93,7 @@ impl Manifest {
             .map(|s| (s.file.to_string(), s.target()))
             .collect();
         Ok(Manifest {
-            commit: crate::version::COMMIT.to_string(),
+            commit: crate::version::commit().to_string(),
             build_id: build_id.to_string(),
             hub_proto: crate::version::PROTO,
             runner_proto: sleipnir::proto::PROTO_VERSION,
@@ -188,7 +188,7 @@ pub fn own_bundle_set(b: &saman::Blocking, exe: &Path) -> BundleSet {
     bundle_set(
         b,
         exe,
-        crate::version::COMMIT,
+        crate::version::commit(),
         sleipnir::proto::PROTO_VERSION,
     )
 }

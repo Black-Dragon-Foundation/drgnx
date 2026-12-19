@@ -2366,8 +2366,9 @@ Users get the binary from install.sh and `drgnx update`; both call `drgnx runtim
   Cargo.toml -p ratatoskr`, with **no** `test-hooks` feature. The cargo is the one in `<data>/cargo`
   (install.sh records it, with `RUSTUP_HOME`/`CARGO_HOME` lines for a private rustup), else `cargo` on `PATH`; neither:
   exit 1, "no Rust toolchain: run install.sh again". `CARGO_TARGET_DIR` is `<cache>/ratatoskr-target`, `CARGO_HOME`
-  `<cache>/cargo` unless the record sets it, `DRGNX_BUILD_COMMIT` is the checkout's HEAD (plus `-dirty`) and
-  `DRGNX_CHECKOUT` the checkout, so `ratatoskr version --json` says what it was built from. On Linux with a user systemd
+  `<cache>/cargo` unless the record sets it, the binary's commit and checkout are no longer compiled in: they are
+  the stamp that `ratatoskr version --stamp` writes after the build (the install stage does it), and a binary nobody
+  stamped says `unknown` (`hub.md`, "The stamp"). On Linux with a user systemd
   the build runs in `systemd-run --user --scope` with `MemoryMax` min(jobs x 1536 MiB + 1 GiB, available - 1 GiB) and
   `MemorySwapMax=0`; without one, `-j` alone and a note. macOS has no cap. It then builds `drgnx-key` the same way
   (`-p sleipnir --no-default-features --features std-owners --bin drgnx-key`; a failure fails the build), and the relay sidecar and a static

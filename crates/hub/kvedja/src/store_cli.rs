@@ -186,7 +186,7 @@ pub fn run_with(b: &saman::Blocking, env: &Env, command: &StoreCommand, terminal
         Err(why) => return failed(&why),
     };
     let install = urdr::schema::Install {
-        commit: crate::version::COMMIT,
+        commit: crate::version::commit(),
         backup_root: paths::data_dir(env).join("backup"),
         by: urdr::schema::By::StoreReset,
         log: urdr::schema::Log::default(),

@@ -228,7 +228,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // the control plane: its own thread and socket, started right after the lock so a hub that stalls while it starts is
     // watched too (docs/develop/hub.md, "The control plane")
     let stop = Arc::new(crate::control::Stop::new());
-    let published = crate::control::Published::new(crate::version::COMMIT);
+    let published = crate::control::Published::new(crate::version::commit());
     let launchd = args.supervisor == Supervisor::Launchd;
     let control = {
         let (at, dir, st, p) = (
@@ -255,7 +255,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         }
     }
     // a recorded or replayed run: the recorder, or the replayer the providers are pointed at, before any setting is read
-    if let Err(e) = crate::recording::start(&env, crate::version::COMMIT).await {
+    if let Err(e) = crate::recording::start(&env, crate::version::commit()).await {
         tracing::error!("cannot start: {e}");
         return Exit::CannotStart;
     }
@@ -319,7 +319,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // every store file is opened through the schema manager (`urdr::schema`): this install's commit names the snapshots it
     // makes (`<data>/backup/pre-<commit>/`), and the hub's own start never empties a source store
     urdr::schema::set_install(urdr::schema::Install {
-        commit: crate::version::COMMIT,
+        commit: crate::version::commit(),
         backup_root: paths::data_dir(&env).join("backup"),
         log: urdr::schema::Log::default(),
         by: urdr::schema::By::HubStart,
@@ -929,7 +929,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     }
     tracing::info!(
         pid = front.pid,
-        commit = crate::version::COMMIT,
+        commit = crate::version::commit(),
         "serving on {}",
         socket.display()
     );

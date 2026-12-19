@@ -34,6 +34,15 @@ pub fn run_client(
             ExitCode::SUCCESS
         }
         Command::VersionManifest { dir } => code(update::run_manifest(b2, &dir, build_id)),
+        Command::VersionStamp {
+            src,
+            out,
+            commit,
+            build_id,
+            checkout,
+        } => code(crate::stamp::run(
+            b2, &src, &out, &commit, &build_id, &checkout,
+        )),
         // No runtime: the update drives the hub and the runners through the commands the user would type.
         Command::Update(args) => code(update::host::run(b2, &env(), &args)),
         Command::Methods { markdown: false } => {
