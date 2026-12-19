@@ -41,9 +41,20 @@ fn a_pass_does_not_remove_real_items_for_the_bytes_of_folders_that_are_gone() {
         put(b, d.path(), "artifacts/b", ItemKind::Artifact, 1);
         let (mut s, _out, calls, _) = serve(b, d.path());
         // after the start: the pass itself must drop them
-        let ghosts = ghost_pool(b, d.path(), 3, 100 * GB);
+        // 4 GB that the plan may not take (pinned, as the newest folder of a stage is) over two 1 GB artifacts, quota 5 GB:
+        // a plan that counts the ghost takes the older artifact
+        let ghosts = ghost_pool(b, d.path(), 1, 4 * GB);
         saman::lock(&calls).quota_gb = Some(5);
         hello(b, &mut s);
+        s.handle(
+            b,
+            Frame::Pins {
+                pins: forseti::disk::Pins {
+                    pinned: ghosts.iter().cloned().collect(),
+                    ..Default::default()
+                },
+            },
+        );
         assert!(s.guard_pass_now() == Next::Go);
         let root = d.path().join("root");
         assert!(eitri::fs::present(b, root.join("artifacts/a")));

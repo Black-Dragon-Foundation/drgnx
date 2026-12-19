@@ -165,6 +165,15 @@ impl DiskState {
         match Register::open(b, root) {
             Ok(mut reg) => {
                 let n = sg::restart(b, &mut reg);
+                // an idle runner has no free-space timer: what the register holds for a folder that is not there (a moved
+                // or emptied runner folder) is read now, so the first pass never counts it
+                let gone = reg.forget_gone(b);
+                if !gone.is_empty() {
+                    annall::eline!(
+                        "sleipnir serve: {} register item(s) whose folders are gone dropped",
+                        gone.len()
+                    );
+                }
                 // an image of an artifact build that no entry names (a crash between its build and its owner) goes
                 let dropped = sg::sweep_unowned_images(b, &reg);
                 if dropped > 0 {
@@ -982,6 +991,9 @@ impl Ctx {
     ) -> Option<(Vec<fplan::Evict>, DiskPolicy, Option<fplan::Shortfall>)> {
         let root = &self.cfg.root;
         let mut reg = Register::open(b2, root).ok()?;
+        // the quota counts what the register holds: an entry whose folders are gone holds nothing, and no item that is
+        // there may go for its bytes
+        reg.forget_gone(b2);
         let df = self.platform.df(b2, root).ok()?;
         let mut policy = self.disk_policy_for(b2, df.total);
         if clock {

@@ -956,7 +956,10 @@ impl Register {
             .filter(|e| {
                 !e.rel.as_os_str().is_empty()
                     && e.item.kind != ItemKind::Unknown
-                    && matches!(e.state, ItemState::Kept { .. } | ItemState::Held { .. })
+                    && matches!(
+                        e.state,
+                        ItemState::Kept { .. } | ItemState::Held { .. } | ItemState::Doomed { .. }
+                    )
                     && covered(&e.item, &e.rel).iter().all(|p| {
                         matches!(
                             eitri::fs::symlink_metadata(b, self.root.join(p)),
@@ -972,8 +975,19 @@ impl Register {
     /// for a folder that is not there is stale, and a quota must never count it. The one writer is [`Register::change`].
     /// The guard calls it before it plans, and a start calls it, so a moved or emptied runner folder is read at once.
     /// Returns the ids dropped.
-    pub fn forget_gone(&mut self, _b: &saman::Blocking) -> Vec<String> {
-        vec![]
+    pub fn forget_gone(&mut self, b: &saman::Blocking) -> Vec<String> {
+        let now = epoch_s();
+        let r = self.change(b, |r| {
+            let gone = r.gone_ids(b);
+            for id in &gone {
+                r.apply(id, Change::Forget, now)?;
+            }
+            Ok(gone)
+        });
+        r.unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "the disk register: gone items not dropped");
+            vec![]
+        })
     }
 
     /// The folders under the runner folder where items live that the register does not know: each is added as an

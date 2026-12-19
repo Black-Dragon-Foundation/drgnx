@@ -1687,8 +1687,12 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
 - **An item whose folder is gone leaves the register.** A planned item at rest whose every path is missing (a folder
   removed by hand) is forgotten in the same pass (`forget_if_gone`): removed, 0 bytes freed, no ratio learns from it.
   The register (`register.json` under the runner folder, one writer: `Register::change`) is the only record of what
-  drgnx keeps; a runner restart reads it, it does not scan the disk (only `reconcile`, at a timer pass, drops items whose
-  folder is gone and adds unknown folders).
+  drgnx keeps; a runner restart does not scan the disk for unknown folders (only `reconcile`, at a timer pass, adds
+  those). `Register::forget_gone` drops every item (a pool folder too) at rest, held or planned whose every folder is
+  gone, with 0 bytes freed. It runs at the start of `serve` (after the restart steps) and before each pass that plans,
+  so a runner folder that moved to a disk with no pool never has its recorded bytes counted for the quota, and no real
+  item goes for them. `reconcile` uses the same rule. The free-space timer runs only while a job or an offer waits for
+  disk, so an idle runner depends on these two events.
 - **Warm pool folders follow the toolchain.** The hub's pins carry `toolchain:sha256:<hex>` for each running or queued
   job (the key its pool folders are partitioned by: an image artifact's key, or a pulled image's platform digest). The
   plan keeps the newest folder of a stage only for such a toolchain, and for the toolchain each output's pool used last
