@@ -358,7 +358,9 @@ impl Pool {
                 let mut meta = read_meta(b, &l.dir);
                 meta.worktree = worktree.to_string();
                 meta.cold = hollow;
-                (meta.manifest, meta.times) = if hollow {
+                // no evidence in the merged folder: a job that wrote nothing at the contract path built nothing
+                let built = super::writers::built_here(b, &data, meta.trim.prune.as_ref());
+                (meta.manifest, meta.times) = if hollow || !built {
                     (None, Default::default())
                 } else {
                     (Some(tree.iter().cloned().collect()), l.times.clone())
