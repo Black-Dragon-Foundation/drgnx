@@ -67,6 +67,12 @@ fn a_reserve_can_be_set_on_both_roles() {
         saman::block_on_current(async move {
             let table = Arc::new(Mutex::new(json!({})));
             let r = rig_gated(b, None, None, None, Some(into(&table))).await;
+            // the registry's rows read the keys back from the queue's `jobs.sizing`
+            let read = table.clone();
+            r.reg
+                .cfg
+                .queue
+                .read_sizing(Arc::new(move || saman::lock(&read).clone()));
             let row = r
                 .reg
                 .set(set(

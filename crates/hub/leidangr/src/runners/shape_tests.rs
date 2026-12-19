@@ -44,7 +44,7 @@ fn a_runner_record_needs_only_its_host_and_what_it_measured() {
             "os",
             "podman",
             "prefix",
-            "profile",
+            "role",
             "root",
             "trust",
         ],

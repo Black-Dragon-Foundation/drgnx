@@ -57,8 +57,10 @@ async fn heard_now(q: &Queue, runner: &str, lines: &mut Heard, mark: u64) -> Vec
         if f["t"] == "ping" && f["at"] == mark {
             return heard;
         }
-        // the link's own `hello`, `pins` and `named` are not gated: they are no effect of a job
-        if !["ping", "hello", "pins", "named"].contains(&f["t"].as_str().unwrap_or_default()) {
+        // the link's own `machine`, `hello`, `pins` and `named` are not gated: they are no effect of a job
+        if !["ping", "machine", "hello", "pins", "named"]
+            .contains(&f["t"].as_str().unwrap_or_default())
+        {
             heard.push(f);
         }
     }

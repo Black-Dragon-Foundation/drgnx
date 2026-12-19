@@ -119,7 +119,6 @@ fn the_local_runner_is_a_child_process() {
                 ("--prefix", "local"),
                 ("--name", "local"),
                 ("--scheduler", here::SCHEDULER),
-                ("--profile", "workstation"),
             ] {
                 let at = args.iter().position(|a| *a == flag);
                 assert!(
@@ -128,6 +127,8 @@ fn the_local_runner_is_a_child_process() {
                 );
             }
             assert!(args.contains(&"--light"), "{args:?}");
+            // the role is the hub's `machine` frame, no flag
+            assert!(!args.contains(&"--profile"), "{args:?}");
             let ours = threads(b);
             for gone in ["local-runner", "serve-link", "serve-telemetry"] {
                 assert!(
