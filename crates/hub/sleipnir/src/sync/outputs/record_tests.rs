@@ -93,3 +93,47 @@ fn a_built_folder_whose_source_is_missing_is_unknown_and_cold() {
     })
     .unwrap();
 }
+
+// [D] (output-folder review, test 4) A lent folder is `Held` in the register, so the plan never names it; its release,
+// its unfinished end and a restart that finds no job give it back as `Kept`. The one writer of the record changes both.
+#[test]
+fn a_lent_folder_is_held_in_the_register() {
+    saman::entry(|b| {
+        use forseti::disk::state::ItemState;
+        let root = tempfile::tempdir().unwrap();
+        let mut p = pool(b, root.path(), 2);
+        let state_of = |id: &str| {
+            Register::open(b, root.path())
+                .unwrap()
+                .states()
+                .into_iter()
+                .find(|(i, _)| i == id)
+                .map(|(_, s)| s)
+                .unwrap()
+        };
+        let (l, _src, tree) = lent(b, &mut p);
+        let id = l.id.clone();
+        assert!(
+            matches!(state_of(&id), ItemState::Held { .. }),
+            "lent: {:?}",
+            state_of(&id)
+        );
+        write(b, &l.path, "built", "object file");
+        p.release(b, l, "w", &tree).unwrap();
+        assert!(
+            matches!(state_of(&id), ItemState::Kept { .. }),
+            "released: {:?}",
+            state_of(&id)
+        );
+        let (l, _src, _tree) = lent(b, &mut p);
+        assert!(matches!(state_of(&l.id), ItemState::Held { .. }));
+        let id = l.id.clone();
+        p.release_unfinished(b, l, "w").unwrap();
+        assert!(
+            matches!(state_of(&id), ItemState::Kept { .. }),
+            "unfinished: {:?}",
+            state_of(&id)
+        );
+    })
+    .unwrap();
+}
