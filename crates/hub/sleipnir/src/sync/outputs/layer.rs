@@ -27,8 +27,9 @@ use rustix::fs::{FlockOperation, flock};
 
 use super::{
     Borrow, Lease, Pick, Picked, Pool, Register, epoch_s, io_err, lock_unread, make_writable,
-    read_meta, write_meta,
 };
+use crate::sync::sources::Source;
+use forseti::disk::folder::Event;
 
 /// The file in a folder that says a merge into it began and did not end.
 pub const MERGING: &str = "merging";
@@ -237,6 +238,7 @@ impl Pool {
     pub(super) fn end_layer(
         &self,
         b: &saman::Blocking,
+        reg: &mut Register,
         id: &str,
         layer: &Layer,
         finished: bool,
@@ -255,6 +257,14 @@ impl Pool {
         }
         let f = layer.folder();
         let data = f.join("data");
+        // the intent is in the register first: a crash from here on leaves a folder recorded as interrupted
+        if let Err(e) = reg.folder_event(b, id, None, |_| Event::MergeBegin) {
+            annall::eline!("the output pool: {id}: the merge is not recorded: {e}");
+            self.remove_layer(b, layer);
+            return End::Discarded {
+                why: Why::MergeFailed,
+            };
+        }
         make_writable(b, &data);
         // the mark first: a crash from here on is finished at start by trashing the folder whole
         if let Err(e) = eitri::fs::write_atomic(b, &f.join(MERGING), &layer.name()) {
@@ -342,30 +352,31 @@ impl Pool {
         // the prune rule's folders the folder has now: a job that replaced or removed one in its layer leaves no warm build
         let data = l.dir.join("data");
         let is_dir = |d: &String| eitri::fs::metadata(b, data.join(d)).is_ok_and(|m| m.is_dir());
-        let rule = read_meta(b, &l.dir).trim.prune;
+        let mut reg = Register::open(b, &self.root)?;
+        let rule = Pool::prune_of(&reg, &l.id);
         let had: Vec<&String> = rule
             .iter()
             .flat_map(|r| &r.dirs)
             .filter(|d| is_dir(d))
             .collect();
-        let end = self.end_layer(b, &l.id, &layer, finished, alone.is_some());
+        let end = self.end_layer(b, &mut reg, &l.id, &layer, finished, alone.is_some());
         drop(alone);
         let hollow = matches!(end, End::Merged { .. }) && had.iter().any(|d| !is_dir(d));
         let now = epoch_s();
-        let mut reg = Register::open(b, &self.root)?;
         match end {
             End::Merged { .. } => {
-                let mut meta = read_meta(b, &l.dir);
-                meta.worktree = worktree.to_string();
-                meta.cold = hollow;
-                // no evidence in the merged folder: a job that wrote nothing at the contract path built nothing
-                let built = super::writers::built_here(b, &data, meta.trim.prune.as_ref());
-                (meta.manifest, meta.times) = if hollow || !built {
-                    (None, Default::default())
-                } else {
-                    (Some(tree.iter().cloned().collect()), l.times.clone())
-                };
-                write_meta(b, &l.dir, &meta)?;
+                // no evidence in the merged folder (a job that wrote nothing at the contract path built nothing), or a
+                // prune folder the job removed: no source is recorded
+                let built = super::writers::built_here(b, &data, rule.as_ref());
+                let source = (built && !hollow).then(|| Source {
+                    manifest: tree.iter().cloned().collect(),
+                    times: l.times.clone(),
+                });
+                let worktree = worktree.to_string();
+                reg.folder_event(b, &l.id, source.as_ref(), |source| Event::MergeEnd {
+                    worktree,
+                    source,
+                })?;
                 reg.touch(b, &l.id, now)?;
                 if let Some(cost) = cost_s
                     && let Ok(rel) = part.strip_prefix(&self.root)
@@ -377,6 +388,10 @@ impl Pool {
                 why: Why::MergeFailed,
             } => {
                 drop(gate);
+                // a folder that is not changing (the merge was never recorded) takes no end
+                if let Err(e) = reg.folder_event(b, &l.id, None, |_| Event::MergeFailed) {
+                    annall::eline!("the output pool: {}: the failed merge: {e}", l.id);
+                }
                 mark_failed(b, &mut reg, &l.id);
             }
             End::Discarded { .. } => {

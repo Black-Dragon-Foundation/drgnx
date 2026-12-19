@@ -124,6 +124,16 @@ impl Folder {
         }
     }
 
+    /// A folder with no record: something may be in it, and nothing says what.
+    pub fn unrecorded() -> Folder {
+        Folder {
+            content: Content::Unknown {
+                why: Why::Unrecorded,
+            },
+            ..Folder::new()
+        }
+    }
+
     /// A pass may plan the folder for removal: no job and no change holds it.
     pub fn plannable(&self) -> bool {
         self.phase == Phase::Free
@@ -176,10 +186,6 @@ pub enum Event {
 
 /// The folder after event E. An exit the diagram has not is refused, with the phase and the event named.
 pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
-    if f.owner.stage.len() < usize::MAX {
-        // red stub, removed in the next commit
-        return Err(villa::Error::refused("red stub"));
-    }
     let refuse = || {
         villa::Error::refused(format!(
             "a {} folder cannot take {}",

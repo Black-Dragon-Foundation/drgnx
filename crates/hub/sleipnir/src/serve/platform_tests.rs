@@ -1057,7 +1057,6 @@ fn a_planned_pool_folder_names_its_rule_and_each_stages_newest_is_pinned() {
         let items = reg.items();
         // a job of no toolchain (a host stage) has none to be dead
         let kept = crate::sync::outputs::best_per_stage(
-            b,
             &root,
             &reg,
             items.iter().map(|i| i.id.as_str()),

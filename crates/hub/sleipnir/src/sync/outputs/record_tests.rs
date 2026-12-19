@@ -51,7 +51,7 @@ fn a_lend_and_a_release_are_events_of_the_register_record() {
         };
         assert_eq!(sources::get(b, root.path(), &digest), Some(want));
         assert!(
-            !dir.join("meta.json").exists(),
+            !eitri::fs::present(b, dir.join("meta.json")),
             "the register is the record"
         );
     })

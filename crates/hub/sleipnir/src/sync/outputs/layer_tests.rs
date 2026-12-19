@@ -4,7 +4,7 @@
 
 use super::layer::{self, End, Why};
 use super::tests::{done, key, pool, source, staged, target};
-use super::{Lease, Pool, Role, read_meta};
+use super::{Lease, Pool, Role};
 use crate::sync::register::Register;
 use forseti::share::Method;
 use std::path::Path;
@@ -69,7 +69,7 @@ fn a_new_folder_is_a_layer_over_an_idle_one_and_the_idle_one_stays_as_it_was() {
         assert!(eitri::fs::present(b, &up.upper) && eitri::fs::present(b, &up.work));
         assert_eq!(l.seeded_from, None, "nothing was copied");
         let f = folder_of(&p, &l);
-        let meta = read_meta(b, &f);
+        let meta = p.meta_at(b, &f);
         assert_eq!(meta.stage, "compile");
         assert_eq!(
             meta.manifest.unwrap().get("a.rs").map(String::as_str),
@@ -104,7 +104,7 @@ fn a_merge_makes_the_folder_the_jobs_view_and_its_tree_the_jobs_tree() {
         assert_eq!(text(b, &f.join("data/deps/test-bin")), "test binary");
         assert!(!layer::merging(b, &f), "the mark goes with the merge");
         assert!(!eitri::fs::present(b, &up.upper), "the layer is gone");
-        let meta = read_meta(b, &f);
+        let meta = p.meta_at(b, &f);
         assert_eq!(meta.stage, "compile", "the folder keeps its stage");
         assert_eq!(
             meta.manifest.unwrap().get("a.rs").map(String::as_str),
@@ -194,7 +194,7 @@ fn a_layer_of_a_job_that_did_not_end_well_is_dropped() {
         );
         assert!(!eitri::fs::present(b, f.join("data/half")));
         assert_eq!(
-            read_meta(b, &f)
+            p.meta_at(b, &f)
                 .manifest
                 .unwrap()
                 .get("a.rs")

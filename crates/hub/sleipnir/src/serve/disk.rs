@@ -1032,8 +1032,7 @@ impl Ctx {
         // folders of an image that was superseded are dead, no job borrows them again, and every step takes them before
         // any other item)
         let items = reg.items();
-        let pool =
-            outputs::pool_folders(b2, root, &reg, items.iter().map(|i| i.id.as_str()), &pins);
+        let pool = outputs::pool_folders(root, &reg, items.iter().map(|i| i.id.as_str()), &pins);
         pins.newest.extend(pool.kept);
         pins.dead.extend(pool.dead);
         pins.roles.extend(pool.roles);
@@ -1552,8 +1551,11 @@ impl<W: Write + 'static> Serve<W> {
 /// Each pool folder of PLAN (in ROOT) goes for its reason and the rule of the folder order that chose it
 /// ([`fplan::Why::Folder`]): the record and the log say which rule took it, never only the kind of reason.
 pub(super) fn name_folder_rules(b: &saman::Blocking, root: &Path, plan: &mut [fplan::Evict]) {
+    let Ok(reg) = crate::sync::register::Register::open(b, root) else {
+        return;
+    };
     for e in plan.iter_mut() {
-        let Some(rule) = outputs::removal_class(b, root, &e.id) else {
+        let Some(rule) = outputs::removal_class(b, &reg, &e.id) else {
             continue;
         };
         e.why = fplan::Why::Folder(rule, Box::new(e.why.clone()));

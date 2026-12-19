@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::mtimes::Stamp;
 
@@ -31,17 +32,59 @@ pub fn path_of(root: &Path, digest: &str) -> PathBuf {
     root.join(DIR).join(format!("{digest}.json"))
 }
 
-/// Writes S whole and atomically, and returns its digest.
-pub fn put(_b: &saman::Blocking, _root: &Path, _s: &Source) -> villa::Result<String> {
-    Ok(String::new())
+/// Writes S whole and atomically (a new file renamed into place), and returns its digest. A record that is there already
+/// is the same value: it is not written again.
+pub fn put(b: &saman::Blocking, root: &Path, s: &Source) -> villa::Result<String> {
+    let bytes = serde_json::to_vec(s)
+        .map_err(|e| villa::Error::internal(format!("a source record: {e}")))?;
+    let digest = digest_of(&bytes);
+    let at = path_of(root, &digest);
+    // a record there is the same value; one that does not read whole is written again
+    if get(b, root, &digest).is_some() {
+        return Ok(digest);
+    }
+    eitri::fs::create_dir_all(b, root.join(DIR))
+        .map_err(|e| villa::Error::io(format!("the source records: {e}")))?;
+    eitri::replace_file(b, &at, &bytes)
+        .map_err(|e| villa::Error::io(format!("a source record: {e}")))?;
+    Ok(digest)
 }
 
-/// The record DIGEST names: none when the file is missing or does not parse.
-pub fn get(_b: &saman::Blocking, _root: &Path, _digest: &str) -> Option<Source> {
-    None
+/// The record DIGEST names: none when the file is missing, does not parse or is not the value its name says.
+pub fn get(b: &saman::Blocking, root: &Path, digest: &str) -> Option<Source> {
+    let bytes = eitri::fs::read(b, path_of(root, digest)).ok()?;
+    if digest_of(&bytes) != digest {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
 }
 
-/// Removes the records under ROOT that NAMED does not hold (the caller holds the register's lock). Returns how many went.
-pub fn sweep(_b: &saman::Blocking, _root: &Path, _named: &BTreeSet<String>) -> usize {
-    0
+/// Removes the records under ROOT that NAMED does not hold (the caller holds the register's lock): what a crash between
+/// the file and the transition that names it left, and what no entry names any more. Returns how many went.
+pub fn sweep(b: &saman::Blocking, root: &Path, named: &BTreeSet<String>) -> usize {
+    let Ok(rd) = eitri::fs::read_dir(b, root.join(DIR)) else {
+        return 0;
+    };
+    let mut gone = 0;
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        let held = name
+            .strip_suffix(".json")
+            .is_some_and(|d| named.contains(d));
+        if !held && eitri::fs::remove_file(b, e.path()).is_ok() {
+            gone += 1;
+        }
+    }
+    gone
+}
+
+/// The digest of BYTES: sha256, in lower-case hex.
+fn digest_of(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::new(), |mut s, x| {
+            s.push_str(&format!("{x:02x}"));
+            s
+        })
 }

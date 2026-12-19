@@ -1116,7 +1116,7 @@ that an earlier job built in, so the tool rebuilds only what differs. A stage op
 
 The folders are `<root>/pool/<project>/<trust>/<role>/<toolchain>[~<lock hash>]/<output>/oK`, K up to the disk policy's
 `max-folders` (6 by default; `runner.conf` no longer sets it) a stage in a partition. Each holds `data/` (what the tool sees), `hold` (its lock), `seed` (the lock of the copies that read it) and
-`meta.json`. Partitions keep a gate away from an author's folders, a toolchain from another's, and a lock-keyed output
+and no record file: its record is in the register entry (see "One record per folder"). Partitions keep a gate away from an author's folders, a toolchain from another's, and a lock-keyed output
 (`reuse = lock`, a `node_modules`) to the same lock files (the hash of their blob ids, `lock_hash`).
 
 `select` takes, in order: the stage's own closest free folder (`Pick::Stage`), a free folder no stage claimed
@@ -1157,7 +1157,7 @@ attempt ends. A running job's `mem-peak` file (written by job-exec) sets what it
   another shape is dropped (the hub sends the policy again). A register that cannot be read at all is named in the
   `hello-ok` and every `probe-result` (`missing`), and each offer is refused with the error. The newest folder of a stage
   and the toolchain used last are read from it, and
-  a folder's own record (`meta.json`) holds no clock.
+  a folder's record (in the register entry) holds no clock.
 - **A new folder copies only a folder of its own share** (a stage with no `outputs-share` is its own share; a job of no
   stage copies the folder of its worktree): a folder of another share holds output the job never reads. A borrow is **warm**
   only when the folder has files, the record of the source they came from, and the share of the job.
@@ -1255,8 +1255,9 @@ attempt ends. A running job's `mem-peak` file (written by job-exec) sets what it
   exclusive: a folder that a layer or a copy reads is left as it is (`trim_released` and `prune_unused` take `seed` too).
   A folder whose output has a prune rule (a working set: it holds what the next job reads) is never trimmed at release;
   the disk guard drops whole idle folders instead and the quota's shortfall says what stays. A trim, a prune or a merge
-  that cannot finish, or a merge that replaced a folder of the prune rule, marks the folder cold (`Meta::cold`): its
-  release records no source and its next borrow is cold, so a half-removed folder is never warm. The plan never takes a
+  that cannot finish, or a merge that replaced a folder of the prune rule, records the folder as unknown
+  (`Unknown(Interrupted(op))` in its register record): it names no source and its next borrow is cold, so a half-removed
+  folder is never warm. The plan never takes a
   cache that has a declared budget while a running or queued job of its role holds a pool folder (`PlanPins::cache_roles`).
 - **Writable at borrow.** A folder that has files is made writable by its owner at borrow (`make_writable`: files and
   folders, no link followed). A tool that copies a read-only input (a vendored crate's file) keeps its mode, and the job's
@@ -1274,10 +1275,19 @@ attempt ends. A running job's `mem-peak` file (written by job-exec) sets what it
   reason is `Why::Folder`: the kind of reason (the quota) and the rule of the folder order that chose it
   (`forseti::disk::FolderRule`: `empty`, `no-stage`, `not-newest`, from `removal_class`). It is a typed field of the
   `evicted` record and the plan, and the guard logs it.
-- **Trimming.** No timer. When a job releases a folder over the policy's `folder-cap`, the folder is trimmed at once,
-  under the partition's lock and only once no job-exec still holds it: the `drop_order` entries go in order until it
-  is under the cap (an output with no rule is emptied). No age or access time of a file decides; units that a passing
-  job did not use go by the preset's `prune` list.
+- **Trimming (to be removed in step 5).** The release no longer trims a folder (the trim functions went with
+  `meta.json`). No age or access time of a file decides; units that a passing job did not use go by the preset's
+  `prune` list.
+- **One record per folder (2026-12-19, output-folder review 6.1 to 6.4).** A folder's record is the `folder` field of
+  its register entry (`forseti::disk::folder`: phase `Free`, `Lent` or `Changing(op)`, content `Empty`, `Built {source}`
+  or `Unknown {why}`, the owner and the trim rule). `Register::folder_event` is the one writer: it applies
+  `forseti::disk::folder::transition` under the register's lock. The source of a built folder (the manifest and the
+  mtimes) is an immutable file `<runner root>/sources/<sha256>.json`; it is written whole and atomically before the
+  transition that names it, in the same lock hold, and `Register::open` removes the files no entry names. The pool reads
+  it only through the entry's digest; a missing or unreadable file records `Unknown(SourceLost)`. Lend, release,
+  unfinished, prune and merge are events; a release first frees the folder, and a pass then prunes it (a change of a free
+  folder: `PruneBegin`, then `PruneEnd` or `PruneFailed`). A folder with no record (the pool before this change was wiped,
+  no import) reads as `Unknown(Unrecorded)`. There is no `meta.json` and no `mark_cold`.
 - **The old layout.** `slots-target/<id>` left from before is registered at a guard pass as an idle build dir (last used
   at the epoch) and removed at that pass unless a job holds it. A slot no longer has a build folder.
 

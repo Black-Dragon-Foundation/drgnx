@@ -35,7 +35,7 @@ fn the_newest_folder_and_the_newest_toolchain_follow_the_registers_use_number() 
         let ids = [first_id.as_str(), second_id.as_str()];
         let reg = Register::open(b, root.path()).unwrap();
         assert_eq!(
-            best_per_stage(b, root.path(), &reg, ids, &live),
+            best_per_stage(root.path(), &reg, ids, &live),
             BTreeSet::from([second_id.clone()]),
             "the folder released last"
         );
@@ -43,7 +43,7 @@ fn the_newest_folder_and_the_newest_toolchain_follow_the_registers_use_number() 
         let mut reg = Register::open(b, root.path()).unwrap();
         reg.touch(b, &first_id, 1).unwrap();
         assert_eq!(
-            best_per_stage(b, root.path(), &reg, ids, &live),
+            best_per_stage(root.path(), &reg, ids, &live),
             BTreeSet::from([first_id.clone()]),
             "the register's number says the first folder was used last"
         );
@@ -106,7 +106,6 @@ fn a_register_without_use_numbers_keeps_the_folder_used_last() {
         let live: BTreeSet<String> = ["tc1".to_string()].into();
         assert_eq!(
             best_per_stage(
-                b,
                 root.path(),
                 &reg,
                 [first_id.as_str(), second_id.as_str()],
@@ -127,15 +126,20 @@ fn a_released_folders_record_has_no_use_time_and_no_use_number() {
         let root = tempfile::tempdir().unwrap();
         let mut p = pool(b, root.path(), 2);
         let l = staged(b, &mut p, &key(Role::Author, None), "w", "compile");
-        let meta = l.dir.join("meta.json");
+        let (meta, id) = (l.dir.join("meta.json"), l.id.clone());
         done(b, &mut p, l, "w");
-        let text = eitri::read_string(b, &meta, eitri::SMALL_FILE).unwrap();
+        assert!(
+            !eitri::fs::present(b, &meta),
+            "no record file in the folder"
+        );
+        let reg = Register::open(b, root.path()).unwrap();
+        let text = serde_json::to_string(&reg.folder(&id).unwrap()).unwrap();
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
         for gone in ["seq", "last_used"] {
-            assert!(v.get(gone).is_none(), "`{gone}` is in meta.json: {text}");
+            assert!(v.get(gone).is_none(), "`{gone}` is in the record: {text}");
         }
         assert!(
-            v.get("manifest").is_some(),
+            v["content"].get("built").is_some(),
             "the content facts stay: {text}"
         );
     })

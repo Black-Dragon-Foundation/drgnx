@@ -254,6 +254,7 @@ impl Register {
         if r.load(b)? {
             r.change(b, |_| Ok(()))?;
         }
+        r.sweep_sources(b)?;
         Ok(r)
     }
 
@@ -503,8 +504,8 @@ impl Register {
     }
 
     /// The record of pool folder ID: none for an item that is no pool folder or that has no record yet.
-    pub fn folder(&self, _id: &str) -> Option<forseti::disk::folder::Folder> {
-        None
+    pub fn folder(&self, id: &str) -> Option<forseti::disk::folder::Folder> {
+        self.entries.get(id).and_then(|e| e.folder.clone())
     }
 
     /// EVENT to the record of pool folder ID, under the register's lock. SOURCE (the record of the tree a job built from)
@@ -512,12 +513,55 @@ impl Register {
     /// event from its digest (none when there is no source).
     pub fn folder_event(
         &mut self,
-        _b: &saman::Blocking,
-        _id: &str,
-        _source: Option<&super::sources::Source>,
-        _make: impl FnOnce(Option<String>) -> forseti::disk::folder::Event,
+        b: &saman::Blocking,
+        id: &str,
+        source: Option<&super::sources::Source>,
+        make: impl FnOnce(Option<String>) -> forseti::disk::folder::Event,
     ) -> villa::Result<()> {
-        Err(villa::Error::refused("a folder record is not kept yet"))
+        let root = self.root.clone();
+        self.change(b, |r| {
+            let digest = source
+                .map(|s| super::sources::put(b, &root, s))
+                .transpose()?;
+            r.apply(id, Change::Folder(make(digest)), epoch_s())
+                .map(|_| ())
+        })
+    }
+
+    /// Removes the source records no entry names, as the register stands under its lock: what a crash between a record's
+    /// file and the transition that names it left. A record is looked for as unnamed in the register as read; only when
+    /// one is, the lock is taken and the register read again, so a record its writer is about to name is never taken.
+    fn sweep_sources(&mut self, b: &saman::Blocking) -> villa::Result<()> {
+        let named = |r: &Register| -> std::collections::BTreeSet<String> {
+            r.entries
+                .values()
+                .filter_map(|e| match &e.folder {
+                    Some(f) => f.content.source().map(str::to_string),
+                    None => None,
+                })
+                .collect()
+        };
+        let present = |b: &saman::Blocking, r: &Register| -> std::collections::BTreeSet<String> {
+            eitri::fs::read_dir(b, r.root.join(super::sources::DIR))
+                .map(|rd| {
+                    rd.flatten()
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                        .map(|n| n.strip_suffix(".json").map_or(n.clone(), str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        if present(b, self).is_subset(&named(self)) {
+            return Ok(());
+        }
+        eitri::fs::create_dir_all(b, &self.root).map_err(|e| io_err("the runner folder", e))?;
+        let lock = eitri::open_lock(b, std::path::Path::new(&self.root.join(LOCK)), 0o600)
+            .map_err(|e| io_err("its lock", e))?;
+        rustix::fs::flock(&lock, FlockOperation::LockExclusive)
+            .map_err(|e| io_err("its lock", e))?;
+        self.load(b)?;
+        super::sources::sweep(b, &self.root, &named(self));
+        Ok(())
     }
 
     /// The register's one writer of an entry: C to item ID at NOW, on the register as read under its lock.
@@ -640,9 +684,13 @@ impl Register {
                 }
                 e.state = next;
             }
-            // red stub: the folder record is not kept yet
-            Change::Folder(_) => {
-                return Err(villa::Error::refused("a folder record is not kept yet"));
+            // the one writer of a folder's record; a folder with no record yet is unrecorded, never empty
+            Change::Folder(ev) => {
+                let now = e
+                    .folder
+                    .clone()
+                    .unwrap_or_else(forseti::disk::folder::Folder::unrecorded);
+                e.folder = Some(forseti::disk::folder::transition(&now, &ev)?);
             }
             Change::Add { .. } | Change::Forget => {}
         }

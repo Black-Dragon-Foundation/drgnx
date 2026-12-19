@@ -60,16 +60,16 @@ fn an_unnamed_source_is_removed_when_the_register_opens() {
     saman::entry(|b| {
         let root = tempfile::tempdir().unwrap();
         let stray = sources::put(b, root.path(), &source("1")).unwrap();
-        assert!(sources::path_of(root.path(), &stray).exists());
+        assert!(eitri::fs::present(b, sources::path_of(root.path(), &stray)));
         let _reg = Register::open(b, root.path()).unwrap();
         assert!(
-            !sources::path_of(root.path(), &stray).exists(),
+            !eitri::fs::present(b, sources::path_of(root.path(), &stray)),
             "no entry names it"
         );
         let kept = sources::put(b, root.path(), &source("2")).unwrap();
         let removed = sources::sweep(b, root.path(), &[kept.clone()].into());
         assert_eq!(removed, 0);
-        assert!(sources::path_of(root.path(), &kept).exists());
+        assert!(eitri::fs::present(b, sources::path_of(root.path(), &kept)));
     })
     .unwrap();
 }
