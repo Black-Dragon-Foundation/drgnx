@@ -271,8 +271,8 @@ impl Source for Real {
     async fn build(&self) -> Build {
         build_at(
             &self.watch.path,
-            crate::version::COMMIT,
-            crate::version::BUILD_ID,
+            crate::version::commit(),
+            crate::version::build_id(),
         )
         .await
     }

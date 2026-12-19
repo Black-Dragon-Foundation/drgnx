@@ -385,7 +385,7 @@ pub fn apply_with(
 /// `store apply [--accept-loss] [--json]`: the update's step between the backup and the swap.
 pub fn run_apply(b: &saman::Blocking, env: &Env, accept_loss: bool, json: bool) -> i32 {
     let all: Vec<&Schema> = urdr::schema::all().collect();
-    match apply_with(b, env, &all, crate::version::COMMIT, accept_loss) {
+    match apply_with(b, env, &all, crate::version::commit(), accept_loss) {
         Ok(done) => {
             if json {
                 annall::out_line(&serde_json::to_string(&done).unwrap_or_default());

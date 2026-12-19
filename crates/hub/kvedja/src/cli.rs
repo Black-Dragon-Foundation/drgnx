@@ -96,6 +96,15 @@ pub enum Command {
     VersionManifest {
         dir: PathBuf,
     },
+    /// `version --stamp SRC --out DST --commit C --build-id N [--checkout P]`: DST is SRC with the stamp written
+    /// (`crate::stamp`): what the install stage does to the binary it ships.
+    VersionStamp {
+        src: PathBuf,
+        out: PathBuf,
+        commit: String,
+        build_id: String,
+        checkout: String,
+    },
     /// `update …`: the install of a new build (`crate::update`).
     Update(crate::update::Args),
     /// The registry in code: its JSON, or its Markdown table.
@@ -434,19 +443,42 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
         "version" => {
             let mut json = false;
             let mut manifest = None;
+            let (mut stamp, mut out, mut commit, mut build_id) = (None, None, None, None);
+            let mut checkout = String::new();
             while let Some(arg) = p.next().map_err(e)? {
                 match arg {
                     Long("json") => json = true,
                     Long("manifest") => manifest = Some(PathBuf::from(p.value().map_err(e)?)),
+                    Long("stamp") => stamp = Some(PathBuf::from(p.value().map_err(e)?)),
+                    Long("out") => out = Some(PathBuf::from(p.value().map_err(e)?)),
+                    Long("commit") => commit = Some(p.value().map_err(e)?.string().map_err(e)?),
+                    Long("build-id") => build_id = Some(p.value().map_err(e)?.string().map_err(e)?),
+                    Long("checkout") => checkout = p.value().map_err(e)?.string().map_err(e)?,
                     other => return Err(villa::Error::invalid(other.unexpected().to_string())),
                 }
             }
-            match manifest {
-                Some(dir) if !json => Ok(Command::VersionManifest { dir }),
-                Some(_) => Err(villa::Error::invalid(
+            match (manifest, stamp) {
+                (Some(dir), None) if !json => Ok(Command::VersionManifest { dir }),
+                (Some(_), None) => Err(villa::Error::invalid(
                     "version --manifest DIR takes no --json",
                 )),
-                None => Ok(Command::Version { json }),
+                (None, Some(src)) if !json => match (out, commit, build_id) {
+                    (Some(out), Some(commit), Some(build_id)) => Ok(Command::VersionStamp {
+                        src,
+                        out,
+                        commit,
+                        build_id,
+                        checkout,
+                    }),
+                    _ => Err(villa::Error::invalid(
+                        "version --stamp SRC needs --out DST, --commit C and --build-id N",
+                    )),
+                },
+                (None, Some(_)) => Err(villa::Error::invalid("version --stamp takes no --json")),
+                (Some(_), Some(_)) => Err(villa::Error::invalid(
+                    "version takes --manifest DIR or --stamp SRC, not both",
+                )),
+                (None, None) => Ok(Command::Version { json }),
             }
         }
         "update" => {
@@ -938,6 +970,28 @@ mod tests {
         assert!(p(&["debug"]).is_err());
         assert!(p(&["debug", "stacks", "now"]).is_err());
         assert_eq!(p(&["version"]), Ok(Command::Version { json: false }));
+        assert_eq!(
+            p(&[
+                "version",
+                "--stamp",
+                "a",
+                "--out",
+                "b",
+                "--commit",
+                "c0ffee",
+                "--build-id",
+                "7"
+            ]),
+            Ok(Command::VersionStamp {
+                src: "a".into(),
+                out: "b".into(),
+                commit: "c0ffee".into(),
+                build_id: "7".into(),
+                checkout: String::new(),
+            })
+        );
+        assert!(p(&["version", "--stamp", "a", "--out", "b", "--commit", "c"]).is_err());
+        assert!(p(&["version", "--stamp", "a", "--manifest", "d"]).is_err());
         assert_eq!(
             p(&["version", "--json"]),
             Ok(Command::Version { json: true })

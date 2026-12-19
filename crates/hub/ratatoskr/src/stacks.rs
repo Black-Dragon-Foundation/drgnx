@@ -452,7 +452,7 @@ fn dump_at(
     let header = format!(
         "ratatoskr stacks dump: pid {}, build {}, unix ms {now}",
         std::process::id(),
-        crate::version::COMMIT
+        crate::version::commit()
     );
     let text = render(b, &header, parts, wait);
     let path = dump_path(dir, now);

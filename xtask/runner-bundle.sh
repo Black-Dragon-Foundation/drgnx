@@ -91,7 +91,16 @@ if [ -n "$install" ]; then
   cargo build --release --locked --manifest-path "$manifest" -p ratatoskr --bin ratatoskr
   rm -rf "${install:?}"
   mkdir -p "$install/bin" "$install/bundle"
-  cp "$target/release/ratatoskr" "$install/bin/ratatoskr" && chmod 755 "$install/bin/ratatoskr"
+  # the commit and the build id are written into the copy, never compiled in (`ratatoskr version --stamp`): a new commit
+  # then recompiles nothing, and a release folder from an older commit stays valid. The file in $target is not changed. The
+  # stamp comes before the manifest's sha256s (and before any signing step), so a signature covers it. The command refuses
+  # unless the file holds its marker exactly once; that fails this script.
+  commit=${DRGNX_BUILD_COMMIT:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}
+  # absolute paths: the command takes no other
+  here=$PWD
+  case $install in /*) out_dir=$install ;; *) out_dir=$here/$install ;; esac
+  "$here/$target/release/ratatoskr" version --stamp "$here/$target/release/ratatoskr" --out "$out_dir/bin/ratatoskr" \
+    --commit "$commit" --build-id "$(date +%s)" --checkout "${DRGNX_CHECKOUT:-}"
   for a in "${built[@]}"; do cp -R "$target/bundle/$a" "$install/bundle/$a"; done
   "$install/bin/ratatoskr" version --manifest "$install"
   echo "runner-bundle: the build to install is in $install"

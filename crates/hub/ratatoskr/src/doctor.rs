@@ -230,7 +230,7 @@ pub fn report(
     let mut v = json!({
         "binary": {
             "path": binary,
-            "commit": crate::version::COMMIT,
+            "commit": crate::version::commit(),
             "test_hooks": cfg!(feature = "test-hooks"),
         },
         "socket_dir": socket_dir(b, &socket, env.uid),
@@ -1282,7 +1282,7 @@ mod tests {
         eitri::fs::set_permissions(b, &sock_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         let v = report(b, &env, Path::new("/opt/ratatoskr"), None, &working());
         assert_eq!(v["binary"]["path"], "/opt/ratatoskr");
-        assert_eq!(v["binary"]["commit"], crate::version::COMMIT);
+        assert_eq!(v["binary"]["commit"], crate::version::commit());
         assert_eq!(v["binary"]["test_hooks"], cfg!(feature = "test-hooks"));
         assert_eq!(v["socket_dir"]["mode"], "0700");
         assert_eq!(v["socket_dir"]["ok"], true);

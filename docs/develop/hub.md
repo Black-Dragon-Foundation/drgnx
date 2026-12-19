@@ -74,8 +74,8 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
   `ratatoskr serve [--foreground] [--parent-pid PID] [--supervisor none|self|launchd]`,
   `ensure`, `stop`, `status`, `doctor --json`, `restart` ([below](#starting-stopping-and-restarting-ratatoskr)) and
   `ratatoskr version [--json]`
-  (`{version, commit, proto: 1, records: 2, sqlite, test_hooks}`; the commit is `DRGNX_BUILD_COMMIT` at build time,
-  else `unknown`). The binary answers to any name (`rtsk` is a symlink to it): argv[0] is never consulted. Exit codes:
+  (`{version, commit, proto: 1, records: 2, sqlite, test_hooks}`; the commit is the binary's stamp, `kvedja::stamp`:
+  a fixed block of bytes that the install writes after the build with `version --stamp`, else `unknown`). The binary answers to any name (`rtsk` is a symlink to it): argv[0] is never consulted. Exit codes:
   **0** asked to stop, **1** cannot start, **2** usage, **3** another hub serves, **75** restart requested.
   `main` builds the tokio runtime by hand (multi-thread, 2 workers), after the command line is
   read and before anything else (the commands that only talk to a hub never build one). Start order:
@@ -281,9 +281,9 @@ close-on-exec, so the new image takes the lock at the exec).
 at start names the file on disk; macOS `_NSGetExecutablePath` and `realpath`) and records that path's device, inode
 and mtime. Every 2 s it `stat`s **that path**, never `/proc/self/exe`: the link follows the running inode, which a
 rename-replace (an update) leaves alone, so it would never change. A changed stamp runs `<path> version --json` with a
-5 s deadline; only an answer with another `commit` or another `build_id` counts (`build_id` is the unix second build.rs
-ran, which it does again whenever a source file of the crate changes, so a rebuild that says the same commit —
-`unknown`, a build without `DRGNX_BUILD_COMMIT`, the same `HEAD-dirty` while developing — is another build; a file with
+5 s deadline; only an answer with another `commit` or another `build_id` counts (`build_id` is the stamp's, written by
+the install, else the unix second build.rs ran, which it does again whenever a source file of the crate changes, so a
+rebuild that says the same commit — `unknown`, a binary nobody stamped — is another build; a file with
 no `build_id` is from before it and counts as another build too), and a missing, half-written or failing file is logged
 and looked at again at the next tick (the same commit and build id under a new stamp, a touch or a re-install of the same
 build, becomes the baseline). Once another build is confirmed, the `notice` event
@@ -6787,6 +6787,14 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
   disk guard; an agent may only list), `jobs/retire` (a worktree's pins go). `jobs/check`, `check-state`, `status`,
   `why`, `history`, `artifacts` and `pin` are for the user's and an agent's connections (an agent sees only its own jobs
   in `status`); `jobs/retire` is the user's.
+- **The stamp** (`kvedja::stamp`): the commit, the build id and the checkout of a binary are not compiled in (a compiled-in
+  commit recompiled `kvedja` and `ratatoskr` at every commit, so no release folder or compiler cache could be reused).
+  `static STAMP` is a marker and three fixed fields; `version --stamp SRC --out DST …` writes a copy of SRC with them.
+  - The patch refuses (exit 1, nothing written) unless the marker occurs exactly once, the block is whole and each value
+    fits its field. The marker is two halves that are compared one after the other, so only `STAMP` holds it.
+  - The install stage stamps before the manifest's sha256s and before any signing step (a macOS signature then covers
+    the stamp). The file in the build folder is never changed.
+  - Unstamped: commit `unknown`, no stamped build id (the compile-time one stands).
 - **`summary.txt`** (`jobs check --wait`): one `STAGE rc=N` line per stage, `rc=no-result` for a stage that never
   reported (infra or stopped), never a red code; exit 0 passed, 1 a red, 75 no result. After them come the **phase
   rows** (`phase WHO NAME start=EPOCH secs=S.S`, `kvedja::jobs_cli::phase_lines`).

@@ -1,13 +1,17 @@
-//! What the binary is: `version` and `version --json`.  `DRGNX_BUILD_COMMIT` and `DRGNX_CHECKOUT` are embedded at
-//! build time (build.rs; the commit is "unknown" when the builder does not say).  The build id is `ratatoskr`'s.
+//! What the binary is: `version` and `version --json`.  The commit and the checkout are the binary's stamp ([`crate::stamp`]:
+//! written after the build, `unknown` when nobody stamped it).  The build id is the stamp's, else `ratatoskr`'s own.
 
 use serde_json::{Value, json};
 
-/// The drgnx commit this binary was built from.
-pub const COMMIT: &str = env!("DRGNX_BUILD_COMMIT");
+/// The drgnx commit this binary was built from (its stamp); `unknown` when nobody stamped it.
+pub fn commit() -> &'static str {
+    crate::stamp::commit()
+}
 
-/// The checkout it was built in (empty when the builder did not say).
-pub const CHECKOUT: &str = env!("DRGNX_CHECKOUT");
+/// The checkout it was built in (empty when the stamp says none).
+pub fn checkout() -> &'static str {
+    crate::stamp::checkout()
+}
 
 /// The hub protocol version served.
 pub const PROTO: u32 = 1;
@@ -34,8 +38,8 @@ pub fn schemas() -> std::collections::BTreeMap<String, u32> {
 pub fn json(build_id: &str) -> Value {
     json!({
         "version": env!("CARGO_PKG_VERSION"),
-        "commit": COMMIT,
-        "build_id": build_id,
+        "commit": commit(),
+        "build_id": crate::stamp::build_id().unwrap_or(build_id),
         "proto": PROTO,
         "records": RECORDS,
         "runner_proto": sleipnir::proto::PROTO_VERSION,
@@ -47,7 +51,7 @@ pub fn json(build_id: &str) -> Value {
 
 /// `version`.
 pub fn text() -> String {
-    format!("ratatoskr {} ({COMMIT})", env!("CARGO_PKG_VERSION"))
+    format!("ratatoskr {} ({})", env!("CARGO_PKG_VERSION"), commit())
 }
 
 #[cfg(test)]

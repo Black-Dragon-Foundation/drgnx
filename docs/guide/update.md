@@ -65,6 +65,14 @@ The steps, in order:
    `STATE/build/C/install-bundle/`. A build that did not pass stops the update before anything changes (exit 2).
    The files are checked against the manifest. A relative `DIR` is read from the folder you run the command in.
 
+   The stage reuses its release folder (`outputs-share = "release"`) and the compiler cache, so a build of a commit near
+   one that was built before compiles only what changed. This works because the commit and the build id are not compiled
+   into the binary: the build writes them into the copy it ships (`ratatoskr version --stamp SRC --out DST --commit C
+   --build-id N`), before the manifest's sha256s and before any signing step, so a signature covers them. The command
+   refuses (exit 1, nothing written) unless the file holds the stamp's marker exactly once and every value fits its
+   field. A binary that nobody stamped (a development build) says commit `unknown` and keeps its own compile-time build
+   id. A cold or cleaned release folder is only slower: cargo builds what the folder lacks.
+
    Before a build from `--commit`, the update reads the commit's `.drgnx/jobs.toml` with the installed hub's own pack
    rules, in the clean worktree that holds the commit. A pack that the installed hub refuses (keys of another version,
    a newer one or an older one) stops the update at once (exit 2), with the refusals, and nothing is built.

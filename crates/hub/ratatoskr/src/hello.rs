@@ -128,7 +128,7 @@ pub fn hello(
     Ok(HelloReply {
         proto: u64::from(registry::PROTO),
         proto_min: u64::from(registry::PROTO_MIN),
-        drgnx_version: Some(crate::version::COMMIT.into()),
+        drgnx_version: Some(crate::version::commit().into()),
         schema: Some(u64::from(schema)),
         records: Some(u64::from(registry::RECORDS)),
         class: Some(s.class),
@@ -138,7 +138,7 @@ pub fn hello(
             .collect(),
         runtime: Some(Runtime {
             version: env!("CARGO_PKG_VERSION").into(),
-            commit: crate::version::COMMIT.into(),
+            commit: crate::version::commit().into(),
         }),
         proof: hub_proof,
     })
@@ -192,12 +192,12 @@ mod tests {
         assert_eq!(r.proof, Some(proof::hub_proof(&cap, &nonce, &s.hub_nonce)));
         assert_eq!((r.proto, r.proto_min), (1, 1));
         assert_eq!((r.schema, r.records), (Some(6), Some(2)));
-        assert_eq!(r.drgnx_version.as_deref(), Some(crate::version::COMMIT));
+        assert_eq!(r.drgnx_version.as_deref(), Some(crate::version::commit()));
         assert_eq!(
             r.runtime,
             Some(Runtime {
                 version: env!("CARGO_PKG_VERSION").into(),
-                commit: crate::version::COMMIT.into()
+                commit: crate::version::commit().into()
             })
         );
         assert_eq!(r.methods.len(), registry::registry().len());
