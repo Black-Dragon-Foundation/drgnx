@@ -175,6 +175,102 @@ pub enum Event {
 }
 
 /// The folder after event E. An exit the diagram has not is refused, with the phase and the event named.
-pub fn transition(_f: &Folder, _e: &Event) -> villa::Result<Folder> {
-    Err(villa::Error::refused("not written yet"))
+pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
+    let refuse = || {
+        villa::Error::refused(format!(
+            "a {} folder cannot take {}",
+            phase_word(f.phase),
+            event_word(e)
+        ))
+    };
+    let mut n = f.clone();
+    let unknown = |why| Content::Unknown { why };
+    match (f.phase, e) {
+        (Phase::Free, Event::Lend { owner, trim }) => {
+            n.phase = Phase::Lent;
+            n.owner = owner.clone();
+            n.trim = trim.clone();
+        }
+        (Phase::Lent, Event::Release { worktree, source }) => {
+            n.phase = Phase::Free;
+            n.owner.worktree = worktree.clone();
+            n.content = match source {
+                Some(source) => Content::Built {
+                    source: source.clone(),
+                },
+                None => unknown(Why::NoEvidence),
+            };
+        }
+        (Phase::Lent, Event::Unfinished { worktree }) => {
+            n.phase = Phase::Free;
+            n.owner.worktree = worktree.clone();
+            n.content = unknown(Why::NotFinished);
+        }
+        (Phase::Free, Event::PruneBegin) => n.phase = Phase::Changing(Op::Prune),
+        (Phase::Changing(Op::Prune), Event::PruneEnd) => n.phase = Phase::Free,
+        (Phase::Changing(Op::Prune), Event::PruneFailed) => {
+            n.phase = Phase::Free;
+            n.content = unknown(Why::Interrupted(Op::Prune));
+        }
+        (Phase::Free, Event::MergeBegin) => n.phase = Phase::Changing(Op::Merge),
+        (Phase::Changing(Op::Merge), Event::MergeEnd { worktree, source }) => {
+            n.phase = Phase::Free;
+            n.owner.worktree = worktree.clone();
+            n.content = match source {
+                Some(source) => Content::Built {
+                    source: source.clone(),
+                },
+                None => unknown(Why::NoEvidence),
+            };
+        }
+        (Phase::Changing(Op::Merge), Event::MergeFailed) => {
+            n.phase = Phase::Free;
+            n.content = unknown(Why::Interrupted(Op::Merge));
+        }
+        (Phase::Free, Event::Plan) => {}
+        (_, Event::SourceLost) => {
+            if matches!(f.content, Content::Built { .. }) {
+                n.content = unknown(Why::SourceLost);
+            }
+        }
+        // 6.6: a lent folder no job holds crashed; one a job-exec holds stays lent; a change that did not end is interrupted
+        (Phase::Lent, Event::Restart { hold_live: true }) => {}
+        (Phase::Lent, Event::Restart { hold_live: false }) => {
+            n.phase = Phase::Free;
+            n.content = unknown(Why::Crashed);
+        }
+        (Phase::Changing(op), Event::Restart { .. }) => {
+            n.phase = Phase::Free;
+            n.content = unknown(Why::Interrupted(op));
+        }
+        (Phase::Free, Event::Restart { .. }) => {}
+        _ => return Err(refuse()),
+    }
+    Ok(n)
+}
+
+fn phase_word(p: Phase) -> &'static str {
+    match p {
+        Phase::Free => "free",
+        Phase::Lent => "lent",
+        Phase::Changing(Op::Prune) => "pruning",
+        Phase::Changing(Op::Merge) => "merging",
+    }
+}
+
+fn event_word(e: &Event) -> &'static str {
+    match e {
+        Event::Lend { .. } => "lend",
+        Event::Release { .. } => "release",
+        Event::Unfinished { .. } => "unfinished",
+        Event::PruneBegin => "prune-begin",
+        Event::PruneEnd => "prune-end",
+        Event::PruneFailed => "prune-failed",
+        Event::MergeBegin => "merge-begin",
+        Event::MergeEnd { .. } => "merge-end",
+        Event::MergeFailed => "merge-failed",
+        Event::Plan => "plan",
+        Event::SourceLost => "source-lost",
+        Event::Restart { .. } => "restart",
+    }
 }
