@@ -299,6 +299,8 @@ pub struct Pool {
 #[cfg(test)]
 type CopyProbe = std::sync::Arc<dyn Fn(&saman::Blocking, &Path) -> villa::Result<()> + Send + Sync>;
 
+#[cfg(test)]
+mod evidence_tests;
 mod folders;
 #[cfg(test)]
 mod folders_tests;
@@ -825,7 +827,7 @@ impl Pool {
         l: Lease,
         worktree: &str,
         tree: &[(String, String)],
-    ) -> villa::Result<()> {
+    ) -> villa::Result<bool> {
         self.release_with(b, l, worktree, tree, None)
     }
 
@@ -839,19 +841,22 @@ impl Pool {
         worktree: &str,
         tree: &[(String, String)],
         cost_s: Option<f64>,
-    ) -> villa::Result<()> {
+    ) -> villa::Result<bool> {
         if l.layer.is_some() {
             return self
                 .release_layer(b, l, (worktree, tree), (true, cost_s))
-                .map(|_| ());
+                .map(|_| true);
         }
         let part = l.dir.parent().unwrap_or(&l.dir).to_path_buf();
         let now = epoch_s();
         let mut meta = read_meta(b, &l.dir);
         meta.worktree = worktree.to_string();
         meta.stage = l.stage.clone();
+        // the evidence that the job built here (6.4 of the output-folder review): a folder with nothing the job wrote in it
+        // records no source, whatever the verdict, so the next borrow never counts it as built or as close
+        let built = writers::built_here(b, &l.dir.join("data"), meta.trim.prune.as_ref());
         // a folder a trim or a prune lost part of (`cold`) records no source
-        (meta.manifest, meta.times) = match meta.cold {
+        (meta.manifest, meta.times) = match meta.cold || !built {
             true => (None, BTreeMap::new()),
             false => (Some(tree.iter().cloned().collect()), l.times.clone()),
         };
@@ -867,7 +872,7 @@ impl Pool {
         if meta.trim.prune.is_none() && blocks_bytes(b, &l.dir.join("data")) > self.cap {
             self.trim_released(b, &part, &l, &meta.trim, now)?;
         }
-        Ok(())
+        Ok(built)
     }
 
     /// L's folder, over the cap at its release, trimmed by T: under PART's lock, and only once no job holds the folder
@@ -1106,7 +1111,11 @@ pub fn note_pruned(lend: &mut serde_json::Value, pruned: &[(String, u64)]) {
 pub struct Released {
     pub pruned: Vec<(String, u64)>,
     pub ends: Vec<(String, End)>,
+    /// The outputs whose folder the job left with nothing it built in it (no evidence, so no record of a build).
+    pub unbuilt: Vec<String>,
 }
+
+pub use writers::note_unbuilt;
 
 /// Adds to LEND how each layer ended (`layer_end` on the output's entry of `folders`: `merged`, or `discarded` with
 /// its reason named in `layer_why`), for the outputs in ENDS.
@@ -1455,6 +1464,9 @@ mod tests {
             let l_mid = borrow(&mut p, "w", s2.path(), &mid);
             let l_far = borrow(&mut p, "w", s1.path(), &far);
             let near_n = l_near.n;
+            for l in [&l_near, &l_mid, &l_far] {
+                write(b, &l.path, "built", "object file");
+            }
             // released: the near one first, the far one last (the newest, and the same worktree's)
             p.release(b, l_near, "w2", &near).unwrap();
             p.release(b, l_mid, "w3", &mid).unwrap();
@@ -2218,6 +2230,7 @@ mod tests {
             let k = key(Role::Author, None);
             let (src, tree) = source(b, &[("a.rs", "1"), ("b.rs", "1")]);
             let l = p.borrow(b, &k, &target(), src.path(), "w1", &tree).unwrap();
+            write(b, &l.path, "built", "object file");
             p.release(b, l, "w1", &tree).unwrap();
             // the next worktree: a.rs differs, c.rs is new, b.rs is as it was
             let (src2, tree2) = source(b, &[("a.rs", "2"), ("b.rs", "1"), ("c.rs", "1")]);

@@ -497,10 +497,13 @@ impl Ctx {
                 }
                 continue;
             }
-            note(
-                "the output pool",
-                pool.release_with(b, l, &p.worktree, &p.tree, cost),
-            );
+            let output = l.output.clone();
+            match pool.release_with(b, l, &p.worktree, &p.tree, cost) {
+                Ok(true) => {}
+                // the job wrote nothing in the folder: the fact says so, the next borrow is cold
+                Ok(false) => out.unbuilt.push(output),
+                Err(e) => note("the output pool", Err::<(), _>(&e)),
+            }
         }
         out
     }

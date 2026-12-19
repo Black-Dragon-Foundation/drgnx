@@ -297,6 +297,7 @@ impl Ctx {
                     // what the removal of unused units freed at this end, so the job's record has its number
                     crate::sync::outputs::note_pruned(&mut l, &pruned.pruned);
                     crate::sync::outputs::note_layer(&mut l, &pruned.ends);
+                    crate::sync::outputs::note_unbuilt(&mut l, &pruned.unbuilt);
                     l
                 });
         if let Some(o) = result.as_object_mut() {

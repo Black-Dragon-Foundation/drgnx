@@ -9,6 +9,37 @@ use super::{
 use std::collections::BTreeSet;
 use std::path::Path;
 
+/// Whether the job built in DATA (a folder's `data/`): the evidence that lets a release record the folder as built from a
+/// tree (docs/specs/drgnx/2026-12-19-output-folder-life-review.md, 6.4). It needs one entry besides the used list the
+/// preset's prune rule names (`used`), which the tool's shim writes at the start of a job, so a job that wrote its output
+/// somewhere else leaves a folder with no evidence. Names no tool.
+pub(super) fn built_here(
+    b: &saman::Blocking,
+    data: &Path,
+    rule: Option<&forseti::PruneDecl>,
+) -> bool {
+    let list = rule.and_then(|r| Path::new(&r.used).components().next());
+    let Ok(rd) = eitri::fs::read_dir(b, data) else {
+        return false;
+    };
+    rd.flatten()
+        .any(|e| list.is_none_or(|l| Path::new(&e.file_name()).components().next() != Some(l)))
+}
+
+/// Adds to LEND (the attempt's fact as JSON) `built: false` on the entry of each output in UNBUILT: the job ended and its
+/// folder holds nothing it wrote, so the next job of the stage builds cold, and `jobs why` has the reason.
+pub fn note_unbuilt(lend: &mut serde_json::Value, unbuilt: &[String]) {
+    let Some(folders) = lend.get_mut("folders").and_then(|f| f.as_array_mut()) else {
+        return;
+    };
+    for f in folders {
+        let hit = unbuilt.iter().any(|o| f["output"].as_str() == Some(o));
+        if let (true, Some(o)) = (hit, f.as_object_mut()) {
+            o.insert("built".into(), false.into());
+        }
+    }
+}
+
 impl Pool {
     /// Folder DIR lost part of what it held: it records no source (`manifest` none, `cold`), and stays so until a job ends
     /// well in it. A failed write of the record is told, never hidden.
