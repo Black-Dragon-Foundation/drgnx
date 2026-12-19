@@ -14,7 +14,7 @@ use crate::linux::resize;
 use crate::linux::{run, slices, unit};
 use crate::proto::{Facts, Missing};
 use crate::serve::pool;
-use forseti::{Limits, MachineState, Profile};
+use forseti::{Limits, MachineRole, MachineState};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -62,15 +62,8 @@ pub struct LinuxPlatform {
 
 impl LinuxPlatform {
     pub fn new(b: &saman::Blocking, cfg: &Config, exe: &Path) -> villa::Result<LinuxPlatform> {
-        let probe = Probe::system(
-            b,
-            &cfg.name,
-            &cfg.scheduler(),
-            SLICE_ROOT,
-            &cfg.root,
-            cfg.profile,
-        )
-        .map_err(|e| villa::Error::unavailable(format!("the probe: {e}")))?;
+        let probe = Probe::system(b, &cfg.name, &cfg.scheduler(), SLICE_ROOT, &cfg.root)
+            .map_err(|e| villa::Error::unavailable(format!("the probe: {e}")))?;
         let conf = eitri::read_string(
             b,
             std::path::Path::new(&cfg.root.join("runner.conf")),
@@ -229,14 +222,14 @@ impl Platform for LinuxPlatform {
         Ok(state)
     }
 
-    fn limits(&self, b: &saman::Blocking, profile: Profile) -> Limits {
+    fn limits(&self, b: &saman::Blocking, role: MachineRole) -> Limits {
         let mem = self.probe.memory(b).map(|m| m.total_mib).unwrap_or(0);
         let cores = self
             .probe
             .cpus_usable(b)
             .map(|c| c.len() as u32)
             .unwrap_or(1);
-        Limits::for_profile(profile, mem, cores)
+        Limits::for_role(role, mem, cores)
     }
 
     fn boot_id(&self, b: &saman::Blocking) -> String {

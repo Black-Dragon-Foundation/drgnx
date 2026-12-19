@@ -156,8 +156,8 @@ mod tests {
     /// [D] pure (Task 10b): admission counts the running jobs' expected IO against what the device moves.
     #[test]
     fn expected_io_must_fit_the_device() {
-        let mut lim = Limits::for_profile(crate::model::Profile::Dedicated, 32768, 8);
-        let m = machine(crate::model::Profile::Dedicated);
+        let mut lim = Limits::for_role(crate::model::MachineRole::Dedicated, 32768, 8);
+        let m = machine(crate::model::MachineRole::Dedicated);
         let mut r = running("r1", Priority::P3, m.now - 60, 512, 512);
         r.expected = Expected {
             io_p95_mbps: Some(80.0),

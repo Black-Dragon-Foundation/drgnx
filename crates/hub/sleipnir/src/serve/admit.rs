@@ -181,7 +181,7 @@ mod tests {
     fn lp(p: &Probe) -> LinuxPlatform {
         LinuxPlatform::from_probe(p.clone())
     }
-    use forseti::{Expect, JobTrust, Kind, Lane, Profile, PsiLimits, Range, Weight};
+    use forseti::{Expect, JobTrust, Kind, Lane, MachineRole, PsiLimits, Range, Weight};
     use std::path::{Path, PathBuf};
     use std::sync::mpsc;
     use std::time::Duration;
@@ -280,12 +280,12 @@ mod tests {
             folder: d.to_path_buf(),
             slice_root: "t".into(),
             scheduler: "drgnx-hubA".into(),
-            profile: Profile::Dedicated,
         }
     }
 
     fn limits() -> Limits {
         Limits {
+            role: MachineRole::Dedicated,
             floor_mib: 1024,
             reserve_user_mib: 0,
             reserve_user_threads: 0,
@@ -520,7 +520,7 @@ mod tests {
         // the host as the desktop was: IO stalled, 44 GB free of 475
         eitri::replace_file(b, std::path::Path::new(&p.proc_root.join("pressure/io")), "some avg10=30.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=28.13 avg60=0.00 avg300=0.00 total=0\n".as_bytes())
         .unwrap();
-        let real = Limits::for_profile(Profile::Dedicated, 16384, 8);
+        let real = Limits::for_role(MachineRole::Dedicated, 16384, 8);
         let small = spec(64);
         let offer = |id| Offer {
             id,
@@ -579,14 +579,13 @@ mod tests {
         assert!(e.why.contains("test-machine.json"), "{e:?}");
         // and mains power is in them too (the host's `power_supply` may show a battery): a workstation on battery
         // admits nothing
-        let ws = Limits::for_profile(Profile::Workstation, 16384, 8);
+        let ws = Limits::for_role(MachineRole::Shared, 16384, 8);
         // (a workstation reads its user's apps' pressure too)
         let apps = d.path().join("manager/app.slice");
         eitri::fs::create_dir_all(b, &apps).unwrap();
         eitri::replace_file(b, std::path::Path::new(&apps.join("memory.pressure")), "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n".as_bytes())
         .unwrap();
-        let mut wp = p;
-        wp.profile = Profile::Workstation;
+        let wp = p;
         facts(&quiet.replace(
             "\"mem_available_mib\": 8192",
             "\"mem_available_mib\": 8192, \"on_ac\": false",

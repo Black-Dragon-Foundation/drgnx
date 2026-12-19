@@ -295,9 +295,9 @@ fn watch(
     let every = (memwatch::TICK.as_millis() / TICK.as_millis()).max(1) as u32;
     // the runner folder is the attempt folder's grandparent (`<root>/jobs/<id>.<attempt>`)
     let root = dir.parent().and_then(Path::parent).map(Path::to_path_buf);
-    let probe = root.as_ref().and_then(|r| {
-        Probe::system(b, "", "", "drgnx-runner", r, forseti::Profile::Dedicated).ok()
-    });
+    let probe = root
+        .as_ref()
+        .and_then(|r| Probe::system(b, "", "", "drgnx-runner", r).ok());
     let disk_every = (disk::EVERY.as_millis() / TICK.as_millis()).max(1) as u32;
     // idle sleep held off while job-exec lives (a Mac on battery still sleeps at lid close)
     let awake = cfg!(target_os = "macos").then(|| Awake::start(b)).flatten();

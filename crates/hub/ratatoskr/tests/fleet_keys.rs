@@ -101,12 +101,12 @@ fn serve(
     hub: &str,
 ) -> (Channels, ratatoskr::proc::Piped) {
     let mut child = ratatoskr::proc::Command::new("ssh")
-            .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
-            .arg(format!(
-                "{root}/bin/test/sleipnir serve --root {root} --prefix {prefix} --hub-id {hub} --profile dedicated"
-            ))
-            .spawn_piped(b)
-            .expect("ssh");
+        .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
+        .arg(format!(
+            "{root}/bin/test/sleipnir serve --root {root} --prefix {prefix} --hub-id {hub}"
+        ))
+        .spawn_piped(b)
+        .expect("ssh");
     let control = Channel::new(
         Box::new(child.stdin.take().unwrap()),
         Box::new(child.stdout.take().unwrap()),
@@ -304,6 +304,7 @@ fn queue_r1_with(
             accept: forseti::Accept::All,
             grace_s: 600,
             image: Some(img.into()),
+            role: forseti::MachineRole::Dedicated,
         },
         session,
     );

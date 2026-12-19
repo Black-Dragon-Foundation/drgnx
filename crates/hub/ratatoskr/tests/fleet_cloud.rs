@@ -337,7 +337,7 @@ impl Machine {
             .arg(self.ssh_config(b))
             .arg(&self.cfg.host)
             .arg(format!(
-                "{root}/bin/test/sleipnir serve --root {root} --prefix fl{hub} --hub-id {hub} --profile dedicated \
+                "{root}/bin/test/sleipnir serve --root {root} --prefix fl{hub} --hub-id {hub} \
                  --watchdog {wd}"
             ))
             .spawn_piped(b)
@@ -547,6 +547,7 @@ mod cloud {
                 accept: forseti::Accept::All,
                 grace_s: 120,
                 image: Some(img.into()),
+                role: forseti::MachineRole::Dedicated,
             },
             session,
         );

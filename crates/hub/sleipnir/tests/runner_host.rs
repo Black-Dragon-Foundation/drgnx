@@ -405,15 +405,7 @@ fn podman_run_layer(
 }
 
 fn probe(b: &saman::Blocking) -> Probe {
-    Probe::system(
-        b,
-        "runner",
-        "sltest",
-        ROOT,
-        Path::new("/tmp"),
-        forseti::Profile::Dedicated,
-    )
-    .unwrap()
+    Probe::system(b, "runner", "sltest", ROOT, Path::new("/tmp")).unwrap()
 }
 
 /// A job's folder, its source and target, under the runner's /tmp.

@@ -73,12 +73,9 @@ fn a_second_offer_before_the_first_launches_sees_the_firsts_memory_taken() {
             root: d.path().join("root"),
             prefix: "t".into(),
             hub_id: "hubA".into(),
-            profile: forseti::Profile::Dedicated,
             name: "fake".into(),
             watchdog: None,
             allow: Default::default(),
-            reserve_mib: None,
-            reserve_threads: None,
             io_pct: None,
             island: None,
             features: vec![],
@@ -92,6 +89,7 @@ fn a_second_offer_before_the_first_launches_sees_the_firsts_memory_taken() {
         *saman::lock(&fake.avail_mib) = 4200;
         let out = Out::default();
         let mut s = Serve::with_platform(b, cfg, out.clone(), Box::new(fake)).unwrap();
+        s.machine(b, forseti::MachineRole::Dedicated, Default::default());
         s.handle(
             b,
             Frame::Hello {
@@ -277,12 +275,9 @@ fn a_forced_offer_is_admitted_on_battery_and_an_ordinary_one_is_not() {
             root: d.path().join("root"),
             prefix: "t".into(),
             hub_id: "hubA".into(),
-            profile: forseti::Profile::Workstation,
             name: "fake".into(),
             watchdog: None,
             allow: Default::default(),
-            reserve_mib: None,
-            reserve_threads: None,
             io_pct: None,
             island: None,
             features: vec![],
@@ -295,6 +290,7 @@ fn a_forced_offer_is_admitted_on_battery_and_an_ordinary_one_is_not() {
         saman::lock(&fake.calls).on_battery = true;
         let out = Out::default();
         let mut s = Serve::with_platform(b, cfg, out.clone(), Box::new(fake)).unwrap();
+        s.machine(b, forseti::MachineRole::Shared, Default::default());
         s.handle(
             b,
             Frame::Hello {
@@ -374,12 +370,9 @@ fn a_canary_is_refused_naming_a_bundle_helper_that_is_missing() {
             root: d.path().join("root"),
             prefix: "t".into(),
             hub_id: "hubA".into(),
-            profile: forseti::Profile::Dedicated,
             name: "fake".into(),
             watchdog: None,
             allow: Default::default(),
-            reserve_mib: None,
-            reserve_threads: None,
             io_pct: None,
             island: None,
             features: vec![],
@@ -391,6 +384,7 @@ fn a_canary_is_refused_naming_a_bundle_helper_that_is_missing() {
         *saman::lock(&fake.avail_mib) = 20_000;
         let out = Out::default();
         let mut s = Serve::with_platform(b, cfg, out.clone(), Box::new(fake)).unwrap();
+        s.machine(b, forseti::MachineRole::Dedicated, Default::default());
         s.handle(
             b,
             Frame::Hello {

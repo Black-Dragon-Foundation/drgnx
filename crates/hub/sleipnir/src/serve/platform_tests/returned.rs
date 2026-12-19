@@ -29,7 +29,7 @@ fn an_ends_returned_chunks_wait_for_the_writer_at_the_mark_and_finished_follows_
         let (mut s, _calls) = start_on(
             b,
             d.path(),
-            Profile::Dedicated,
+            MachineRole::Dedicated,
             Shared::default(),
             Up::default(),
             |_| {},

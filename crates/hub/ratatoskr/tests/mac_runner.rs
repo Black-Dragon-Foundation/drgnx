@@ -204,7 +204,7 @@ impl Hub {
     async fn add(&mut self, name: &str, root: &str) -> serde_json::Value {
         self.root = Some(root.to_string());
         let p: AddParams = serde_json::from_value(json!({
-            "host": host(), "trust": "mine", "name": name, "profile": "dedicated", "root": root,
+            "host": host(), "trust": "mine", "name": name, "role": "dedicated", "root": root,
         }))
         .unwrap();
         let view = self.reg.add(p).await.expect("the Mac is added");

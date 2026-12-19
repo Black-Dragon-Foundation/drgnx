@@ -10,7 +10,7 @@ use super::cleanup;
 use crate::linux::reserve::Reservations;
 use crate::proto::{Facts, Missing};
 use crate::serve::pool;
-use forseti::{Limits, MachineState, Profile};
+use forseti::{Limits, MachineRole, MachineState};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -198,6 +198,8 @@ pub struct LaunchReq {
     /// The job's guard, MiB: its slice's `MemoryMax` and the container's memory ([`pool::job_limits`]). The machine's ceiling
     /// less the runaway margin; a job that needs more meets this limit alone.
     pub guard_mib: u64,
+    /// The machine's role at the launch: a shared machine's jobs yield to its user.
+    pub role: forseti::MachineRole,
 }
 
 /// The kind of storage a runner works on.
@@ -231,7 +233,7 @@ pub trait Platform: Send + Sync {
     /// The machine as `forseti` reads it at NOW (the other schedulers' live reservations included).
     fn machine(&self, b: &saman::Blocking, now: u64, limits: &Limits) -> io::Result<MachineState>;
     /// The admission limits of PROFILE on this machine.
-    fn limits(&self, b: &saman::Blocking, profile: Profile) -> Limits;
+    fn limits(&self, b: &saman::Blocking, role: MachineRole) -> Limits;
     /// This boot (empty when it can't be read).
     fn boot_id(&self, b: &saman::Blocking) -> String;
     /// The runner contract: the facts, or every item missing with its fix.

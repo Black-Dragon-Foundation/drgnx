@@ -107,8 +107,8 @@ pub struct SizingSettings {
     pub unknown_checks: u32,
     /// How many times the hub tries to copy the runner bundle to a machine before it says so (`bundle-tries`).
     pub bundle_tries: u32,
-    /// What the user keeps free on the machine, MiB (`reserve-mib`, a machine's own key). None: the profile's own
-    /// ([`crate::Limits::for_profile`]).
+    /// What the user keeps free on the machine, MiB (`reserve-mib`, a machine's own key). None: the role's own
+    /// ([`crate::Limits::for_role`]).
     pub reserve_mib: Option<u64>,
     /// What the user keeps free on the machine, threads (`reserve-threads`, a machine's own key). None: the profile's own.
     pub reserve_threads: Option<u32>,

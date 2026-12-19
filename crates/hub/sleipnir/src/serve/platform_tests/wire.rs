@@ -38,12 +38,9 @@ fn the_runner_says_room_on_a_change_with_a_version_that_only_grows() {
             root: d.path().join("root"),
             prefix: "t".into(),
             hub_id: "hubA".into(),
-            profile: Profile::Dedicated,
             name: "fake".into(),
             watchdog: None,
             allow: Default::default(),
-            reserve_mib: None,
-            reserve_threads: None,
             io_pct: None,
             island: None,
             features: vec![],
@@ -52,6 +49,7 @@ fn the_runner_says_room_on_a_change_with_a_version_that_only_grows() {
             light: false,
         };
         let mut s = Serve::with_platform(b, cfg, out.clone(), Box::new(fake)).unwrap();
+        s.machine(b, MachineRole::Dedicated, Default::default());
         s.handle(
             b,
             Frame::Hello {
@@ -178,12 +176,9 @@ fn a_runner_that_refused_a_job_for_room_reads_the_machine_again_with_nothing_sta
             root: d.path().join("root"),
             prefix: "t".into(),
             hub_id: "hubA".into(),
-            profile: Profile::Dedicated,
             name: "fake".into(),
             watchdog: None,
             allow: Default::default(),
-            reserve_mib: None,
-            reserve_threads: None,
             io_pct: None,
             island: None,
             features: vec![],
@@ -192,6 +187,7 @@ fn a_runner_that_refused_a_job_for_room_reads_the_machine_again_with_nothing_sta
             light: false,
         };
         let mut s = Serve::with_platform(b, cfg, out.clone(), Box::new(fake)).unwrap();
+        s.machine(b, MachineRole::Dedicated, Default::default());
         s.handle(
             b,
             Frame::Hello {
@@ -276,12 +272,9 @@ fn the_hubs_cancel_of_a_refused_job_ends_its_wait_and_the_timer() {
             root: d.path().join("root"),
             prefix: "t".into(),
             hub_id: "hubA".into(),
-            profile: Profile::Dedicated,
             name: "fake".into(),
             watchdog: None,
             allow: Default::default(),
-            reserve_mib: None,
-            reserve_threads: None,
             io_pct: None,
             island: None,
             features: vec![],
@@ -290,6 +283,7 @@ fn the_hubs_cancel_of_a_refused_job_ends_its_wait_and_the_timer() {
             light: false,
         };
         let mut s = Serve::with_platform(b, cfg, out.clone(), Box::new(fake)).unwrap();
+        s.machine(b, MachineRole::Dedicated, Default::default());
         s.handle(
             b,
             Frame::Hello {
@@ -483,12 +477,9 @@ fn a_hello_removes_the_reservation_files_that_no_attempt_names() {
             root: d.path().join("root"),
             prefix: "t".into(),
             hub_id: "hubA".into(),
-            profile: Profile::Dedicated,
             name: "fake".into(),
             watchdog: None,
             allow: Default::default(),
-            reserve_mib: None,
-            reserve_threads: None,
             io_pct: None,
             island: None,
             features: vec![],
@@ -497,6 +488,7 @@ fn a_hello_removes_the_reservation_files_that_no_attempt_names() {
             light: false,
         };
         let mut s = Serve::with_platform(b, cfg, out, Box::new(fake)).unwrap();
+        s.machine(b, MachineRole::Dedicated, Default::default());
         s.handle(
             b,
             Frame::Hello {

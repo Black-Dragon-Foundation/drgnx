@@ -10,7 +10,7 @@ fn started_j1(
     d: &Path,
 ) -> (Serve<Out>, Out, Shared<Calls>, Shared<Option<Level>>) {
     let pressure = Arc::new(Mutex::new(Some(Level::Normal)));
-    let (mut s, out, calls, _) = serve_with(b, d, Profile::Workstation, pressure.clone());
+    let (mut s, out, calls, _) = serve_with(b, d, MachineRole::Shared, pressure.clone());
     s.handle(
         b,
         Frame::Hello {
@@ -186,7 +186,7 @@ fn a_restarted_serve_lists_a_job_the_user_froze_as_frozen_in_its_hello() {
         let d = tempfile::tempdir().unwrap();
         let pressure = Arc::new(Mutex::new(Some(Level::Normal)));
         let (mut s, out, calls, up) =
-            serve_with(b, d.path(), Profile::Workstation, pressure.clone());
+            serve_with(b, d.path(), MachineRole::Shared, pressure.clone());
         s.handle(b, Frame::Hello { version: PROTO_VERSION, hub_id: "hubA".into() });
         s.ready(b);
         out.take();
@@ -213,7 +213,7 @@ fn a_restarted_serve_lists_a_job_the_user_froze_as_frozen_in_its_hello() {
         let (mut s, out, calls2, _) = serve_up(
             b,
             d.path(),
-            Profile::Workstation,
+            MachineRole::Shared,
             pressure,
             None,
             None,

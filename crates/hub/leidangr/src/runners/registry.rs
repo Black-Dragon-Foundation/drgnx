@@ -21,7 +21,7 @@ use super::transport::{Channels, LinkError, Transport};
 use super::{NAME_MAX, Remote, RunnerCfg};
 use forseti::{Accept as FAccept, ProjectId, RunnerTrust};
 use runstav::methods::runners::{
-    self as wire, Accept, AddParams, Effective, HostFacts, Missing, Probed, Profile, Trust,
+    self as wire, Accept, AddParams, Effective, HostFacts, Missing, Probed, Role, Trust,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -139,7 +139,9 @@ pub struct Record {
     pub name: String,
     pub host: String,
     pub trust: Trust,
-    pub profile: Profile,
+    /// What the machine is for. The hub sends it to `serve` in the `machine` frame (with the machine's `jobs.sizing`
+    /// keys): a change of it needs no restart. An SSH machine is `shared` unless the user says otherwise.
+    pub role: Role,
     pub accept: Accept,
     pub root: String,
     pub prefix: String,
@@ -166,12 +168,6 @@ pub struct Record {
     pub allow_own_account: bool,
     #[serde(default)]
     pub allow_admin: bool,
-    /// What an older hub kept here of the reserve for the user, MiB (`--reserve-mib`). The reserve is the machine's
-    /// `jobs.sizing` keys now (`reserve-mib`, `reserve-threads`): the first start of the registry copies this value
-    /// into the setting, when the setting has none, and takes it out of the record ([`Registry::connect_all`]). A new
-    /// record never holds one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reserve_mib: Option<u64>,
     /// The IO gate's limit, percent, when the user set one (`--io-pct`); `serve` gets it at every start.
     #[serde(default)]
     pub io_pct: Option<u64>,
@@ -374,10 +370,19 @@ fn forseti_accept(a: Accept) -> FAccept {
     }
 }
 
-fn profile_word(p: Profile) -> &'static str {
-    match p {
-        Profile::Dedicated => "dedicated",
-        Profile::Workstation => "workstation",
+/// The role of a machine added with no role: a machine that drgnx starts in the user's cloud runs only jobs; any other
+/// machine (the user's ssh machine, another person's) may have a person at it.
+fn default_role(t: Trust) -> Role {
+    match t {
+        Trust::MyCloud => Role::Dedicated,
+        Trust::Mine | Trust::Shared => Role::Shared,
+    }
+}
+
+fn forseti_role(r: Role) -> forseti::MachineRole {
+    match r {
+        Role::Dedicated => forseti::MachineRole::Dedicated,
+        Role::Shared => forseti::MachineRole::Shared,
     }
 }
 
@@ -392,8 +397,6 @@ fn serve_command(r: &Record, hub_id: &str) -> Vec<String> {
         r.prefix.clone(),
         "--hub-id".into(),
         hub_id.to_string(),
-        "--profile".into(),
-        profile_word(r.profile).into(),
         // the runner's name in its result rows is the record's, the one name the hub knows it by (without this, `serve`
         // names itself by its host name, and the hub takes its own runner's rows for a stranger's)
         "--name".into(),
@@ -401,9 +404,9 @@ fn serve_command(r: &Record, hub_id: &str) -> Vec<String> {
     ]
 }
 
-/// `serve`'s flags for what the user allowed of RECORD's account, the reserve for the user as the machine's `jobs.sizing`
-/// keys S say now, and the timing island.
-fn serve_flags(r: &Record, s: &forseti::SizingSettings) -> Vec<String> {
+/// `serve`'s flags for what the user allowed of RECORD's account, the IO limit and the timing island. The role and the
+/// machine's `jobs.sizing` keys are no flags: the queue sends them in the `machine` frame ([`Queue::set_runner`]).
+fn serve_flags(r: &Record) -> Vec<String> {
     let mut f: Vec<String> = [
         (r.allow_own_account, "--allow-own-account"),
         (r.allow_admin, "--allow-admin"),
@@ -412,12 +415,6 @@ fn serve_flags(r: &Record, s: &forseti::SizingSettings) -> Vec<String> {
     .filter(|(on, _)| *on)
     .map(|(_, flag)| flag.to_string())
     .collect();
-    if let Some(n) = s.reserve_mib {
-        f.extend(["--reserve-mib".to_string(), n.to_string()]);
-    }
-    if let Some(n) = s.reserve_threads {
-        f.extend(["--reserve-threads".to_string(), n.to_string()]);
-    }
     if let Some(n) = r.io_pct {
         f.extend(["--io-pct".to_string(), n.to_string()]);
     }
@@ -567,16 +564,10 @@ impl Registry {
 
     /// The config that runs `serve` for RECORD on the runner.
     async fn serve_cfg(&self, r: &Record) -> Result<RunnerCfg, RegError> {
-        let s = self
-            .cfg
-            .queue
-            .machine_settings(&r.name)
-            .await
-            .map_err(owner)?;
         let mut c = self.record_cfg(r);
         c.linger = r.linger;
         c.remote.control = serve_command(r, &self.cfg.hub_id);
-        c.remote.control.extend(serve_flags(r, &s));
+        c.remote.control.extend(serve_flags(r));
         // the sync channels are Task 20's; until then they hold the sessions open and carry nothing
         c.remote.bulk_in = vec!["cat".into()];
         c.remote.bulk_out = vec!["cat".into()];
@@ -1165,7 +1156,7 @@ impl Registry {
             name: name.into(),
             host: host.into(),
             trust: Trust::Mine,
-            profile: Profile::Dedicated,
+            role: Role::Shared,
             accept: Accept::All,
             root,
             prefix,
@@ -1183,7 +1174,6 @@ impl Registry {
             image: None,
             allow_own_account: own_account,
             allow_admin: admin,
-            reserve_mib: None,
             io_pct: None,
             island: None,
             enabled: BTreeSet::new(),
@@ -1254,13 +1244,13 @@ impl Registry {
         self.base_cfg(&name, &host)
             .check()
             .map_err(|e| refused(e.message()))?;
-        check_reserve(
-            p.profile.unwrap_or(Profile::Dedicated),
-            Reserve {
-                mib: p.reserve_mib,
-                threads: p.reserve_threads,
-            },
-        )?;
+        check_reserve(Reserve {
+            mib: p.reserve_mib,
+            threads: p.reserve_threads,
+            away_mib: p.away_reserve_mib,
+            dedicated_mib: p.dedicated_reserve_mib,
+            dedicated_threads: p.dedicated_reserve_threads,
+        })?;
         let known = self.cfg.store.list().await.map_err(failed)?;
         if known.iter().any(|r| r.name == name) {
             return Err(refused(format!("{name} is a runner already")));
@@ -1315,7 +1305,7 @@ impl Registry {
             return Err(refused(refusal_text(&all_missing(probe))));
         }
         rec.trust = p.trust;
-        rec.profile = p.profile.unwrap_or(Profile::Dedicated);
+        rec.role = p.role.unwrap_or_else(|| default_role(p.trust));
         rec.io_pct = p.io_pct;
         rec.accept = p.accept.unwrap_or(Accept::All);
         let cfg = self.record_cfg(rec);
@@ -1350,8 +1340,11 @@ impl Registry {
         // the reserve is the machine's setting: the flags write it once the record is kept, before the first start reads
         // it; what a later refusal drops with the record, it takes back
         let reserve = ReserveEdit {
-            mib: p.reserve_mib.map_or(Edit::Keep, Edit::Set),
-            threads: p.reserve_threads.map_or(Edit::Keep, Edit::Set),
+            mib: Edit::set_or_keep(p.reserve_mib),
+            threads: Edit::set_or_keep(p.reserve_threads),
+            away_mib: Edit::set_or_keep(p.away_reserve_mib),
+            dedicated_mib: Edit::set_or_keep(p.dedicated_reserve_mib),
+            dedicated_threads: Edit::set_or_keep(p.dedicated_reserve_threads),
         };
         if let Err(e) = self.write_reserve(&rec.name, reserve).await {
             annall::done(self.cfg.store.remove(&rec.name).await, "registry");
@@ -1473,6 +1466,7 @@ impl Registry {
             arch: rec.arch.clone(),
             grace_s: cfg.grace().as_secs(),
             image: rec.image.clone(),
+            role: forseti_role(rec.role),
         }
     }
 
@@ -1502,7 +1496,7 @@ impl Registry {
             name: super::queue::LOCAL.into(),
             host: super::queue::LOCAL.into(),
             trust: Trust::Mine,
-            profile: Profile::Workstation,
+            role: Role::Shared,
             accept: Accept::All,
             root: String::new(),
             prefix: String::new(),
@@ -1523,7 +1517,6 @@ impl Registry {
             image: None,
             allow_own_account: false,
             allow_admin: false,
-            reserve_mib: None,
             io_pct: None,
             island: None,
             enabled: BTreeSet::new(),
@@ -1554,7 +1547,7 @@ impl Registry {
             name: r.name.clone(),
             host: r.host.clone(),
             trust: r.trust,
-            profile: r.profile,
+            role: r.role,
             accept: r.accept,
             root: r.root.clone(),
             prefix: r.prefix.clone(),
@@ -1575,10 +1568,13 @@ impl Registry {
             checked,
             reserve_mib: reserve.mib,
             reserve_threads: reserve.threads,
+            away_reserve_mib: reserve.away_mib,
+            dedicated_reserve_mib: reserve.dedicated_mib,
+            dedicated_reserve_threads: reserve.dedicated_threads,
             no_room: (jobs == 0)
                 .then(|| {
                     let available = available.or(r.mem_available_mib)?;
-                    no_room(&r.name, r.profile, reserve, available)
+                    no_room(&r.name, r.role, reserve, available)
                 })
                 .flatten(),
             stale_bundle: self.stale_bundle(&r.name),
@@ -1678,7 +1674,8 @@ impl Registry {
         self.view(&rec).await
     }
 
-    /// NAME's trust, profile or accept changed; a new profile starts `serve` again.
+    /// NAME's trust, role, accept or reserves changed. A new role or reserve goes to the linked runner in a `machine`
+    /// frame: no restart. A new island or IO limit starts `serve` again (they are its flags).
     pub async fn set(self: &Arc<Self>, p: wire::SetParams) -> Result<wire::Runner, RegError> {
         self.turn(move |me| async move { me.changed(p).await })
             .await
@@ -1686,36 +1683,17 @@ impl Registry {
 
     async fn changed(&self, p: wire::SetParams) -> Result<wire::Runner, RegError> {
         let mut rec = self.record(p.name.as_str()).await?;
-        let profile = p.profile.unwrap_or(rec.profile);
-        // the reserve is the machine's setting: a flag writes it; a new profile without one takes the profile's own (both
-        // keys are taken out)
-        let before = self.reserve_of(&rec.name).await?;
-        let same = profile == rec.profile;
+        let role = p.role.unwrap_or(rec.role);
+        // the reserves are the machine's setting: a flag writes it; each key belongs to a role and stays over a change
+        // of role (a machine of either role may have its own reserve)
         let edit = ReserveEdit {
-            mib: match (p.reserve_mib, same) {
-                (Some(n), _) => Edit::Set(n),
-                (None, true) => Edit::Keep,
-                (None, false) => Edit::Clear,
-            },
-            threads: match (p.reserve_threads, same) {
-                (Some(n), _) => Edit::Set(n),
-                (None, true) => Edit::Keep,
-                (None, false) => Edit::Clear,
-            },
+            mib: Edit::set_or_keep(p.reserve_mib),
+            threads: Edit::set_or_keep(p.reserve_threads),
+            away_mib: Edit::set_or_keep(p.away_reserve_mib),
+            dedicated_mib: Edit::set_or_keep(p.dedicated_reserve_mib),
+            dedicated_threads: Edit::set_or_keep(p.dedicated_reserve_threads),
         };
-        let reserve = Reserve {
-            mib: match edit.mib {
-                Edit::Keep => before.mib,
-                Edit::Set(n) => Some(n),
-                Edit::Clear => None,
-            },
-            threads: match edit.threads {
-                Edit::Keep => before.threads,
-                Edit::Set(n) => Some(n),
-                Edit::Clear => None,
-            },
-        };
-        check_reserve(profile, reserve)?;
+        check_reserve(edit.apply_to(self.reserve_of(&rec.name).await?))?;
         // the island stays until it is set again; empty removes it (`serve` checks it at its start)
         let island = match &p.island {
             Some(cpus) if cpus.is_empty() => None,
@@ -1723,13 +1701,10 @@ impl Registry {
             None => rec.island.clone(),
         };
         let io_pct = io_pct_after(rec.io_pct, p.io_pct);
-        let new_profile = profile != rec.profile
-            || reserve != before
-            || island != rec.island
-            || io_pct != rec.io_pct;
+        let relink = island != rec.island || io_pct != rec.io_pct;
         let old = rec.clone();
         rec.trust = p.trust.unwrap_or(rec.trust);
-        rec.profile = profile;
+        rec.role = role;
         rec.io_pct = io_pct;
         rec.island = island;
         rec.accept = p.accept.unwrap_or(rec.accept);
@@ -1749,7 +1724,13 @@ impl Registry {
             )
             .await
             .map_err(owner)?;
-        if new_profile {
+        // the role and the reserve keys go to the linked runner as one `machine` frame, in the same session
+        self.cfg
+            .queue
+            .set_machine(&rec.name, forseti_role(rec.role))
+            .await
+            .map_err(owner)?;
+        if relink {
             self.connect(&rec).await?;
         }
         self.view(&rec).await
@@ -1847,6 +1828,9 @@ impl Registry {
         let both = ReserveEdit {
             mib: Edit::Clear,
             threads: Edit::Clear,
+            away_mib: Edit::Clear,
+            dedicated_mib: Edit::Clear,
+            dedicated_threads: Edit::Clear,
         };
         annall::done(self.write_reserve(name, both).await, "registry");
         Ok(())
@@ -1989,7 +1973,7 @@ mod tests {
     #[test]
     fn serve_is_given_the_name_of_its_record() {
         let r: Record = serde_json::from_value(serde_json::json!({
-            "name": "desktop", "host": "h", "trust": "mine", "profile": "dedicated", "accept": "all", "root": "/r",
+            "name": "desktop", "host": "h", "trust": "mine", "role": "dedicated", "accept": "all", "root": "/r",
             "prefix": "drgnx-", "bundle": "b", "arch": "x86_64", "os": "fedora 45", "cores": 10, "mem_mib": 1,
             "disk_free_gb": 1, "podman": "", "linger": true, "landlock_abi": 0
         }))
@@ -2003,70 +1987,44 @@ mod tests {
     #[test]
     fn the_accounts_allowances_reach_serve() {
         let mut r: Record = serde_json::from_value(serde_json::json!({
-            "name": "m", "host": "h", "trust": "mine", "profile": "dedicated", "accept": "all", "root": "/r",
+            "name": "m", "host": "h", "trust": "mine", "role": "dedicated", "accept": "all", "root": "/r",
             "prefix": "drgnx-", "bundle": "b", "arch": "aarch64", "os": "macos 15.6", "cores": 10, "mem_mib": 1,
             "disk_free_gb": 1, "podman": "", "linger": true, "landlock_abi": 0
         }))
         .unwrap();
-        let mut s = forseti::SizingSettings::default();
-        assert!(serve_flags(&r, &s).is_empty());
+        assert!(serve_flags(&r).is_empty());
         r.allow_admin = true;
-        assert_eq!(serve_flags(&r, &s), ["--allow-admin"]);
+        assert_eq!(serve_flags(&r), ["--allow-admin"]);
         r.allow_own_account = true;
-        assert_eq!(
-            serve_flags(&r, &s),
-            ["--allow-own-account", "--allow-admin"]
-        );
-        s.reserve_mib = Some(2048);
-        assert_eq!(
-            serve_flags(&r, &s),
-            [
-                "--allow-own-account",
-                "--allow-admin",
-                "--reserve-mib",
-                "2048"
-            ]
-        );
-        // the reserve's threads reach `serve` with its memory: both are the machine's setting
-        s.reserve_threads = Some(2);
-        assert_eq!(
-            serve_flags(&r, &s)[2..],
-            [
-                "--reserve-mib".to_string(),
-                "2048".to_string(),
-                "--reserve-threads".to_string(),
-                "2".to_string()
-            ]
-        );
-        s.reserve_threads = None;
+        assert_eq!(serve_flags(&r), ["--allow-own-account", "--allow-admin"]);
         // the IO limit reaches `serve` too (Task 23: the desktop's 35)
         r.io_pct = Some(35);
         assert_eq!(
-            serve_flags(&r, &s)[4..],
+            serve_flags(&r)[2..],
             ["--io-pct".to_string(), "35".to_string()]
         );
         r.io_pct = None;
         // the timing island reaches `serve` at every start
         r.island = Some("0-5,12-17".into());
         assert_eq!(
-            serve_flags(&r, &s)[4..],
+            serve_flags(&r)[2..],
             ["--island".to_string(), "0-5,12-17".to_string()]
         );
         // the opt-ins reach `serve` too, one flag per project and feature
         r.enabled = [(Feature::Render, ProjectId::from("drgnx"))].into();
         assert_eq!(
-            serve_flags(&r, &s)[6..],
+            serve_flags(&r)[4..],
             ["--feature".to_string(), "drgnx:render".to_string()]
         );
         // a `mine` Linux runner's kvm is a fact for every project; a Mac or another trust sends none
-        assert!(!serve_flags(&r, &s).contains(&"*:kvm".to_string()));
+        assert!(!serve_flags(&r).contains(&"*:kvm".to_string()));
         r.os = "fedora 45".into();
-        assert!(serve_flags(&r, &s).contains(&"*:kvm".to_string()));
+        assert!(serve_flags(&r).contains(&"*:kvm".to_string()));
         // so is build-net, whose consent the hub checks (placement spec decision 2)
-        assert!(serve_flags(&r, &s).contains(&"*:build-net".to_string()));
+        assert!(serve_flags(&r).contains(&"*:build-net".to_string()));
         r.trust = Trust::MyCloud;
-        assert!(!serve_flags(&r, &s).contains(&"*:kvm".to_string()));
-        assert!(!serve_flags(&r, &s).contains(&"*:build-net".to_string()));
+        assert!(!serve_flags(&r).contains(&"*:kvm".to_string()));
+        assert!(!serve_flags(&r).contains(&"*:build-net".to_string()));
     }
 
     // [D] pure (Task 23): `runners/set` with an IO limit changes it; without one the kept limit stays
@@ -2296,7 +2254,7 @@ mod tests {
             }
         });
         let rec: Record = serde_json::from_value(serde_json::json!({
-            "name": "r1", "host": "h", "trust": "mine", "profile": "dedicated", "accept": "all", "root": "/r",
+            "name": "r1", "host": "h", "trust": "mine", "role": "dedicated", "accept": "all", "root": "/r",
             "prefix": "drgnx-", "bundle": "b", "arch": "x86_64", "os": "fedora 45", "cores": 8, "mem_mib": 16384,
             "disk_free_gb": 100, "podman": "5", "linger": true, "landlock_abi": 0
         }))
@@ -2398,8 +2356,8 @@ mod tests {
                 let after = stored(&r).await;
                 assert_eq!(after.bundle, v, "recorded");
                 assert_eq!(
-                    (after.profile, after.io_pct, after.enabled.clone()),
-                    (rec.profile, rec.io_pct, rec.enabled.clone()),
+                    (after.role, after.io_pct, after.enabled.clone()),
+                    (rec.role, rec.io_pct, rec.enabled.clone()),
                     "the user's choices kept"
                 );
                 assert_eq!(serves(&r), vec![format!("/r/bin/{v}/sleipnir")]);
@@ -2980,4 +2938,5 @@ mod tests {
     mod finish_add;
     mod hostkey;
     mod reserve_moves;
+    mod role;
 }

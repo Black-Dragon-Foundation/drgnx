@@ -13,7 +13,7 @@ use crate::serve::cleanup;
 use crate::serve::pool;
 use crate::sync::guard::{Df, GB};
 use forseti::safety::Level;
-use forseti::{Grant, Limits, Profile, Verdict};
+use forseti::{Grant, Limits, MachineRole, Verdict};
 use std::collections::{BTreeSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -245,7 +245,7 @@ impl Platform for Fake {
         &self,
         _b: &saman::Blocking,
         now: u64,
-        _limits: &Limits,
+        limits: &Limits,
     ) -> io::Result<forseti::MachineState> {
         // the free space is what `df` reads next: admission and the disk guard see one disk
         // read before the literal below: a lock taken inside it lives to its end, where `on_ac` takes it again
@@ -262,7 +262,7 @@ impl Platform for Fake {
             .map_or(500, |avail| avail / GB);
         Ok(forseti::MachineState {
             name: "fake".into(),
-            profile: Profile::Dedicated,
+            role: limits.role,
             now,
             boot_id: self.boot_id.clone(),
             mem_total_mib: 32_768,
@@ -285,12 +285,12 @@ impl Platform for Fake {
             island: None,
         })
     }
-    fn limits(&self, _b: &saman::Blocking, profile: Profile) -> Limits {
+    fn limits(&self, _b: &saman::Blocking, role: MachineRole) -> Limits {
         // the start gap lets a real machine's memory show after a start; the fake's shows none, so it has no gap, and a
         // test with several jobs in a row never waits for one in real time
         Limits {
             start_gap_s: 0,
-            ..Limits::for_profile(profile, 32_768, 8)
+            ..Limits::for_role(role, 32_768, 8)
         }
     }
     fn boot_id(&self, _b: &saman::Blocking) -> String {

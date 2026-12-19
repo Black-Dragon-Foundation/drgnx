@@ -20,9 +20,9 @@ fn lj(id: &str, reserve: u64, current: u64) -> LadderJob {
 /// The ladder's second look, 20 s after the first (every bar that evicts is held by then), on a dedicated machine of
 /// 32 GiB (floor 2048) with AVAIL MiB available, a fall of FALL MiB/s and memory `some` at SOME %.
 fn look(avail: u64, fall: f64, some: f64, jobs: &[LadderJob]) -> StepOut {
-    let lim = Limits::for_profile(Profile::Dedicated, 32768, 16);
+    let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
     let s = SizingSettings::default();
-    let mut m = machine(Profile::Dedicated);
+    let mut m = machine(MachineRole::Dedicated);
     m.mem_available_mib = avail;
     m.psi.mem_some10 = some;
     m.running = jobs.iter().map(|j| j.job.clone()).collect();
@@ -107,10 +107,10 @@ fn a_job_above_its_reserve_is_still_the_victim() {
 /// one within its reservation. A job above its reservation is still killed.
 #[test]
 fn a_workstation_freezes_a_job_within_its_reserve_and_never_kills_it() {
-    let lim = Limits::for_profile(Profile::Workstation, 32768, 16);
+    let lim = Limits::for_role(MachineRole::Shared, 32768, 16);
     let s = SizingSettings::default();
     let go = |jobs: &[LadderJob]| {
-        let mut m = machine(Profile::Workstation);
+        let mut m = machine(MachineRole::Shared);
         m.mem_available_mib = 500;
         m.running = jobs.iter().map(|j| j.job.clone()).collect();
         let at = |now: u64, st: &Ladder| {
@@ -183,7 +183,7 @@ fn every_step_names_the_signal_with_its_numbers() {
 /// memory, never their page cache).
 #[test]
 fn the_load_of_others_is_the_machine_less_ours() {
-    let mut m = machine(Profile::Dedicated);
+    let mut m = machine(MachineRole::Dedicated);
     m.mem_total_mib = 32768;
     m.mem_available_mib = 20_000;
     m.running = vec![
@@ -217,9 +217,9 @@ fn a_frozen_job_moves_to_a_runner_with_room() {
 
 /// [`look`] with the platform's own memory-pressure level (a Mac's event) as the signal, and plenty of memory available.
 fn look_platform(level: Level, jobs: &[LadderJob]) -> StepOut {
-    let lim = Limits::for_profile(Profile::Dedicated, 32768, 16);
+    let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
     let s = SizingSettings::default();
-    let mut m = machine(Profile::Dedicated);
+    let mut m = machine(MachineRole::Dedicated);
     m.mem_available_mib = 8000;
     m.running = jobs.iter().map(|j| j.job.clone()).collect();
     let signals = Signals {

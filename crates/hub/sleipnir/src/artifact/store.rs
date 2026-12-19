@@ -1289,7 +1289,7 @@ mod tests {
             }
             let policy = forseti::disk::policy::resolve(
                 500 * GB,
-                forseti::Profile::Dedicated,
+                forseti::MachineRole::Dedicated,
                 &Default::default(),
                 Default::default(),
             )

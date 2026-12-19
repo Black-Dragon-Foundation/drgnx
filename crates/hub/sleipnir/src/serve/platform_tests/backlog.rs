@@ -29,7 +29,7 @@ fn a_held_link_stops_the_log_pump_at_the_mark_and_the_next_pass_sends_the_rest_i
         let (mut s, _calls) = start_on(
             b,
             d.path(),
-            Profile::Dedicated,
+            MachineRole::Dedicated,
             Shared::default(),
             Up::default(),
             |_| {},
@@ -160,7 +160,7 @@ fn an_ends_rows_wait_for_the_writer_at_the_mark_and_finished_follows_the_last_ro
         let (mut s, _calls) = start_on(
             b,
             d.path(),
-            Profile::Dedicated,
+            MachineRole::Dedicated,
             Shared::default(),
             Up::default(),
             |_| {},

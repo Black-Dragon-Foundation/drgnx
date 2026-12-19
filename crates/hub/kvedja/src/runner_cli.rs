@@ -3,14 +3,17 @@
 //!
 //! ```text
 //! runner list [--json]
-//! runner add HOST --trust mine|my-cloud|shared [--name N] [--profile dedicated|workstation]
+//! runner add HOST --trust mine|my-cloud|shared [--name N] [--role dedicated|shared]
 //!                 [--accept all|heavy] [--root DIR] [--prefix P] [--allow-own-account] [--allow-admin]
-//!                 [--reserve-mib N] [--reserve-threads N] [--io-pct N]
+//!                 [--reserve-mib N] [--reserve-threads N] [--away-reserve-mib N]
+//!                 [--dedicated-reserve-mib N] [--dedicated-reserve-threads N] [--io-pct N]
 //! runner check NAME | bench NAME | unbench NAME
 //! runner upgrade NAME   (the hub's own bundle copied and `serve` started from it; every link does this too)
 //! runner trust NAME mine|my-cloud|shared
-//! runner profile NAME dedicated|workstation [--reserve-mib N] [--reserve-threads N] [--island CPUS] [--io-pct N]   (applied at once;
-//!                 the reserve is the machine's `jobs.sizing` keys: these flags write them)
+//! runner profile NAME [--role dedicated|shared] [--reserve-mib N] [--reserve-threads N] [--away-reserve-mib N]
+//!                 [--dedicated-reserve-mib N] [--dedicated-reserve-threads N] [--island CPUS] [--io-pct N]
+//!                 (a role or reserve change is applied at once, with no restart; the reserves are the machine's
+//!                 `jobs.sizing` keys: these flags write them, for either role)
 //! runner switch [--battery-ok on|off] [--heavy-for SPAN] [--max-job-mib N] [--jobs on|off]
 //!                                           (this machine's switches; `--jobs off`: no job runs here, every one goes to a runner)
 //! runner feature NAME sandbox|udmabuf|render|build-net|kvm|ptrace on|off --project P   (a container feature for one project's jobs there)
@@ -50,7 +53,14 @@ const ADD: Duration = Duration::from_secs(3600);
 pub const WIDTH: usize = 60;
 
 const TRUSTS: [&str; 3] = ["mine", "my-cloud", "shared"];
-const PROFILES: [&str; 2] = ["dedicated", "workstation"];
+const ROLES: [&str; 2] = ["dedicated", "shared"];
+
+/// The reserve flags that take a number, and the wire field each fills.
+const RESERVE_FLAGS: [(&str, &str); 3] = [
+    ("away-reserve-mib", "away_reserve_mib"),
+    ("dedicated-reserve-mib", "dedicated_reserve_mib"),
+    ("dedicated-reserve-threads", "dedicated_reserve_threads"),
+];
 const ACCEPTS: [&str; 2] = ["all", "heavy"];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -272,7 +282,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         "add" => &[
             "trust",
             "name",
-            "profile",
+            "role",
             "accept",
             "root",
             "prefix",
@@ -280,12 +290,19 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             "allow-admin",
             "reserve-mib",
             "reserve-threads",
+            "away-reserve-mib",
+            "dedicated-reserve-mib",
+            "dedicated-reserve-threads",
             "io-pct",
             "pin",
         ],
         "profile" => &[
+            "role",
             "reserve-mib",
             "reserve-threads",
+            "away-reserve-mib",
+            "dedicated-reserve-mib",
+            "dedicated-reserve-threads",
             "island",
             "io-pct",
             "heavy-until",
@@ -377,6 +394,18 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             })
             .transpose()
     };
+    // the three more reserve flags (the away reserve of a shared machine, the two of a dedicated one), each a number
+    let more_reserves = |params: &mut Value| -> villa::Result<()> {
+        for (flag, field) in RESERVE_FLAGS {
+            if let Some(v) = opt(flag) {
+                let n = v.parse::<u64>().map_err(|_| {
+                    villa::Error::invalid(format!("--{flag} is a number, not {v:?}"))
+                })?;
+                params[field] = json!(n);
+            }
+        }
+        Ok(())
+    };
     let by_name = |method: &'static str, words: &[String]| RunnerCommand::Call {
         method,
         params: json!({"name": words[0]}),
@@ -389,8 +418,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         "add" => {
             want(
                 1,
-                "add HOST --trust mine|my-cloud|shared [--name N] [--profile P] [--accept A] [--root DIR] [--prefix P] \
-                 [--allow-own-account] [--allow-admin] [--reserve-mib N] [--reserve-threads N] [--io-pct N]",
+                "add HOST --trust mine|my-cloud|shared [--name N] [--role R] [--accept A] [--root DIR] [--prefix P] \
+                 [--allow-own-account] [--allow-admin] [--reserve-mib N] [--reserve-threads N] \
+                 [--away-reserve-mib N] [--dedicated-reserve-mib N] [--dedicated-reserve-threads N] [--io-pct N]",
             )?;
             let trust = opt("trust").ok_or_else(|| {
                 villa::Error::invalid("runner add needs --trust mine|my-cloud|shared")
@@ -399,12 +429,13 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             if let Some(v) = opt("name") {
                 params["name"] = json!(v);
             }
-            if let Some(v) = opt("profile") {
-                params["profile"] = json!(
-                    one_of("--profile", v, &PROFILES)
+            if let Some(v) = opt("role") {
+                params["role"] = json!(
+                    one_of("--role", v, &ROLES)
                         .map_err(|e| villa::Error::invalid(e.to_string()))?
                 );
             }
+            more_reserves(&mut params)?;
             if let Some(v) = opt("accept") {
                 params["accept"] = json!(
                     one_of("--accept", v, &ACCEPTS)
@@ -519,12 +550,18 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         }
         "profile" => {
             want(
-                2,
-                "profile NAME dedicated|workstation [--reserve-mib N] [--reserve-threads N] [--island CPUS] [--io-pct N]",
+                1,
+                "profile NAME [--role dedicated|shared] [--reserve-mib N] [--reserve-threads N] [--away-reserve-mib N] \
+                 [--dedicated-reserve-mib N] [--dedicated-reserve-threads N] [--island CPUS] [--io-pct N]",
             )?;
-            let profile = one_of("profile", words[1].clone(), &PROFILES)
-                .map_err(|e| villa::Error::invalid(e.to_string()))?;
-            let mut params = json!({"name": words[0], "profile": profile});
+            let mut params = json!({"name": words[0]});
+            if let Some(v) = opt("role") {
+                params["role"] = json!(
+                    one_of("--role", v, &ROLES)
+                        .map_err(|e| villa::Error::invalid(e.to_string()))?
+                );
+            }
+            more_reserves(&mut params)?;
             if let Some(n) = reserve().map_err(|e| villa::Error::invalid(e.to_string()))? {
                 params["reserve_mib"] = json!(n);
             }
@@ -853,11 +890,20 @@ pub fn format_list_at(list: &Value, now: u64) -> String {
         let state = s("state");
         let ready = state == "ready";
         let dot = if ready { "●" } else { "○" };
-        let profile = match (r["reserve_mib"].as_u64(), r["reserve_threads"].as_u64()) {
-            (Some(n), Some(t)) => format!("{} {n}M {t}T", s("profile")),
-            (Some(n), None) => format!("{} {n}M", s("profile")),
-            (None, Some(t)) => format!("{} {t}T", s("profile")),
-            (None, None) => s("profile"),
+        // the reserve of the machine's own role, as the role's keys say
+        let (mib, threads) = if s("role") == "dedicated" {
+            (
+                r["dedicated_reserve_mib"].as_u64(),
+                r["dedicated_reserve_threads"].as_u64(),
+            )
+        } else {
+            (r["reserve_mib"].as_u64(), r["reserve_threads"].as_u64())
+        };
+        let profile = match (mib, threads) {
+            (Some(n), Some(t)) => format!("{} {n}M {t}T", s("role")),
+            (Some(n), None) => format!("{} {n}M", s("role")),
+            (None, Some(t)) => format!("{} {t}T", s("role")),
+            (None, None) => s("role"),
         };
         let head = format!(
             "{dot} {:<14} {:<9} {profile} · {}",
@@ -1390,7 +1436,7 @@ fn confirm_host_key(b: &saman::Blocking, env: &Env, params: &mut Value) -> Optio
     );
     for (k, flag) in [
         ("name", "--name"),
-        ("profile", "--profile"),
+        ("role", "--role"),
         ("accept", "--accept"),
         ("root", "--root"),
         ("prefix", "--prefix"),
@@ -1410,6 +1456,9 @@ fn confirm_host_key(b: &saman::Blocking, env: &Env, params: &mut Value) -> Optio
     for (k, flag) in [
         ("reserve_mib", "--reserve-mib"),
         ("reserve_threads", "--reserve-threads"),
+        ("away_reserve_mib", "--away-reserve-mib"),
+        ("dedicated_reserve_mib", "--dedicated-reserve-mib"),
+        ("dedicated_reserve_threads", "--dedicated-reserve-threads"),
         ("io_pct", "--io-pct"),
     ] {
         if let Some(n) = params[k].as_u64() {
@@ -1712,7 +1761,7 @@ mod tests {
     }
 
     fn runner(name: &str, state: &str) -> Value {
-        json!({"name": name, "host": "h", "trust": "mine", "profile": "dedicated", "accept": "all",
+        json!({"name": name, "host": "h", "trust": "mine", "role": "dedicated", "accept": "all",
             "root": "/r", "prefix": "drgnx", "arch": "x86_64", "os": "Fedora", "cores": 16, "mem_mib": 31744,
             "disk_free_gb": 81, "podman": "5.4", "linger": true, "landlock_abi": 8, "features": [],
             "state": state, "strikes": 0, "jobs": 4, "checked": 50_520.0})
@@ -1739,7 +1788,7 @@ mod tests {
         // a runner not heard for long says it in minutes
         let text = format_list_at(
             &json!({"runners": [{
-            "name": "x", "trust": "mine", "profile": "dedicated", "accept": "all", "state": "ready",
+            "name": "x", "trust": "mine", "role": "dedicated", "accept": "all", "state": "ready",
             "link": {"ping_ms": 2, "skew_ms": 4, "skew_within_ms": 1, "heard_at": 50_000}}]}),
             50_000 + 600,
         );
@@ -2039,15 +2088,12 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
     #[test]
     fn the_list_shows_the_reserve_and_no_room() {
         let mut r = runner("mac", "ready");
-        r["profile"] = json!("workstation");
+        r["role"] = json!("shared");
         r["reserve_mib"] = json!(2048);
         r["no_room"] = json!("mac has no room for jobs: 5376 MiB available");
         let text = format_list(&json!({"runners": [r]}));
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(
-            lines[0],
-            "● mac            mine      workstation 2048M · all"
-        );
+        assert_eq!(lines[0], "● mac            mine      shared 2048M · all");
         assert_eq!(lines[2], "  mac has no room for jobs: 5376 MiB available");
     }
 
@@ -2097,18 +2143,11 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
         );
         assert_eq!(
             p(&[
-                "add",
-                "desk",
-                "--trust",
-                "mine",
-                "--profile",
-                "workstation",
-                "--root",
-                "/srv/r"
+                "add", "desk", "--trust", "mine", "--role", "shared", "--root", "/srv/r"
             ]),
             Ok(RunnerCommand::Call {
                 method: "runners/add",
-                params: json!({"host": "desk", "trust": "mine", "profile": "workstation", "root": "/srv/r"}),
+                params: json!({"host": "desk", "trust": "mine", "role": "shared", "root": "/srv/r"}),
             })
         );
         // a Mac in another account, or an administrator's: each allowance is its own flag
@@ -2126,43 +2165,71 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
                 params: json!({"host": "me@mac", "trust": "mine", "allow_own_account": true, "allow_admin": true}),
             })
         );
-        // a workstation's reserve for its user, at add and after; a profile change is applied at once
+        // a shared machine's reserve for its user, at add and after; a role change is applied at once
         assert_eq!(
             p(&[
                 "add",
                 "mac",
                 "--trust",
                 "mine",
-                "--profile",
-                "workstation",
+                "--role",
+                "shared",
                 "--reserve-mib",
                 "2048"
             ]),
             Ok(RunnerCommand::Call {
                 method: "runners/add",
-                params: json!({"host": "mac", "trust": "mine", "profile": "workstation", "reserve_mib": 2048}),
+                params: json!({"host": "mac", "trust": "mine", "role": "shared", "reserve_mib": 2048}),
             })
         );
         assert_eq!(
-            p(&["profile", "mac", "workstation", "--reserve-mib", "1024"]),
+            p(&[
+                "profile",
+                "mac",
+                "--role",
+                "shared",
+                "--reserve-mib",
+                "1024"
+            ]),
             Ok(RunnerCommand::Call {
                 method: "runners/set",
-                params: json!({"name": "mac", "profile": "workstation", "reserve_mib": 1024}),
+                params: json!({"name": "mac", "role": "shared", "reserve_mib": 1024}),
             })
         );
         assert_eq!(
-            p(&["profile", "mac", "dedicated"]),
+            p(&["profile", "mac", "--role", "dedicated"]),
             Ok(RunnerCommand::Call {
                 method: "runners/set",
-                params: json!({"name": "mac", "profile": "dedicated"}),
+                params: json!({"name": "mac", "role": "dedicated"}),
             })
         );
+        // the user sets a reserve on both kinds of machine
+        assert_eq!(
+            p(&[
+                "profile",
+                "mac",
+                "--away-reserve-mib",
+                "8192",
+                "--dedicated-reserve-mib",
+                "2048",
+                "--dedicated-reserve-threads",
+                "2"
+            ]),
+            Ok(RunnerCommand::Call {
+                method: "runners/set",
+                params: json!({"name": "mac", "away_reserve_mib": 8192,
+                    "dedicated_reserve_mib": 2048, "dedicated_reserve_threads": 2}),
+            })
+        );
+        assert!(p(&["profile", "mac", "--dedicated-reserve-mib", "lots"]).is_err());
+        assert!(p(&["profile", "mac", "dedicated"]).is_err());
         assert!(p(&["add", "mac", "--trust", "mine", "--reserve-mib", "lots"]).is_err());
         // the desktop's reserve: 2048 MiB and 2 threads on a dedicated machine, written into its `jobs.sizing` by the hub
         assert_eq!(
             p(&[
                 "profile",
                 "desktop",
+                "--role",
                 "dedicated",
                 "--reserve-mib",
                 "2048",
@@ -2171,26 +2238,17 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
             ]),
             Ok(RunnerCommand::Call {
                 method: "runners/set",
-                params: json!({"name": "desktop", "profile": "dedicated", "reserve_mib": 2048, "reserve_threads": 2}),
+                params: json!({"name": "desktop", "role": "dedicated", "reserve_mib": 2048, "reserve_threads": 2}),
             })
         );
-        assert!(
-            p(&[
-                "profile",
-                "desktop",
-                "dedicated",
-                "--reserve-threads",
-                "two"
-            ])
-            .is_err()
-        );
-        assert!(p(&["profile", "mac", "big"]).is_err());
+        assert!(p(&["profile", "desktop", "--reserve-threads", "two"]).is_err());
+        assert!(p(&["profile", "mac", "--role", "big"]).is_err());
         // the timing island, as the user names it (the runner checks it against its caches)
         assert_eq!(
-            p(&["profile", "desk", "dedicated", "--island", "0-5,12-17"]),
+            p(&["profile", "desk", "--island", "0-5,12-17"]),
             Ok(RunnerCommand::Call {
                 method: "runners/set",
-                params: json!({"name": "desk", "profile": "dedicated", "island": "0-5,12-17"}),
+                params: json!({"name": "desk", "island": "0-5,12-17"}),
             })
         );
         // the IO gate's limit (Task 23: the desktop's is 35), at add and after
@@ -2200,7 +2258,7 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
                 "desktop",
                 "--trust",
                 "mine",
-                "--profile",
+                "--role",
                 "dedicated",
                 "--root",
                 "/srv/builder/runner",
@@ -2211,19 +2269,19 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
             ]),
             Ok(RunnerCommand::Call {
                 method: "runners/add",
-                params: json!({"host": "desktop", "trust": "mine", "profile": "dedicated",
+                params: json!({"host": "desktop", "trust": "mine", "role": "dedicated",
                     "root": "/srv/builder/runner", "prefix": "bld-run", "io_pct": 35}),
             })
         );
         assert_eq!(
-            p(&["profile", "desktop", "dedicated", "--io-pct", "35"]),
+            p(&["profile", "desktop", "--io-pct", "35"]),
             Ok(RunnerCommand::Call {
                 method: "runners/set",
-                params: json!({"name": "desktop", "profile": "dedicated", "io_pct": 35}),
+                params: json!({"name": "desktop", "io_pct": 35}),
             })
         );
         assert!(p(&["add", "desktop", "--trust", "mine", "--io-pct", "lots"]).is_err());
-        assert!(p(&["profile", "desktop", "dedicated", "--io-pct", "-1"]).is_err());
+        assert!(p(&["profile", "desktop", "--io-pct", "-1"]).is_err());
         // a container feature, per runner and per project
         assert_eq!(
             p(&["feature", "desk", "render", "on", "--project", "drgnx"]),

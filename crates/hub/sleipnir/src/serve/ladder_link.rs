@@ -4,7 +4,7 @@
 use super::{Next, Serve, jobexec, note, now_s};
 use forseti::classify::infra;
 use forseti::safety::Level;
-use forseti::{Action, Profile};
+use forseti::{Action, MachineRole};
 use std::io::Write;
 use stund::Instant;
 
@@ -31,6 +31,34 @@ impl<W: Write + 'static> Serve<W> {
             Err(e) => annall::eline!("sleipnir serve: rules refused: {e}"),
         }
         Next::Go
+    }
+
+    /// The hub's `machine` frame: the machine's ROLE and its resolved SIZING table (the hub sends it before its `hello` and
+    /// at each change). The limits for the role, the reserves and the ceiling are read here (a few `/proc` reads, once
+    /// per change) and are the new state in one step (limits, sizing). After the hello, the pool writes the jobs' slice
+    /// `memory.max` once and the hub is told the ceiling when it changed; before it, `hello-ok` carries the ceiling.
+    /// `serve` is the one reader of the keys.
+    pub(super) fn machine(
+        &mut self,
+        b: &saman::Blocking,
+        role: forseti::MachineRole,
+        sizing: forseti::SizingSettings,
+    ) -> Next {
+        let (limits, ceiling) = match self.ctx().limits_for(b, role, &sizing) {
+            Ok(l) => l,
+            Err(e) => {
+                annall::eline!("sleipnir serve: the machine frame is refused: {e}");
+                return Next::Go;
+            }
+        };
+        self.limits = limits;
+        self.sizing = sizing;
+        if !self.hello || ceiling == 0 || ceiling == self.ceiling_told {
+            return Next::Go;
+        }
+        self.ceiling_told = ceiling;
+        self.pool_write(super::pool::Order::WorkMax { mib: ceiling }, |_| {});
+        self.send(&crate::proto::Frame::Ceiling { mib: ceiling })
     }
 
     /// The runner-wide ladder on our slice tree: tight stops admissions; at pressure and danger the scheduler
@@ -143,7 +171,7 @@ impl<W: Write + 'static> Serve<W> {
                 // program's load (on a workstation too: our jobs give way) keeps its time box running: the mark tells
                 // job-exec to end it `external-load` there.
                 Action::Pause(id)
-                    if self.cfg.profile == Profile::Dedicated
+                    if self.limits.role == MachineRole::Dedicated
                         || matches!(why, forseti::LadderWhy::ExternalLoad { .. }) =>
                 {
                     let mut load = None;

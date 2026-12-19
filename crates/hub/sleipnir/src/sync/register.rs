@@ -807,12 +807,11 @@ impl Register {
         self.policy.clone()
     }
 
-    /// The policy the passes keep on a disk of TOTAL bytes under PROFILE: the hub's last one, else the built-in one
+    /// The policy the passes keep on a disk of TOTAL bytes under ROLE: the hub's last one, else the built-in one
     /// resolved here, so a runner that never heard from a hub keeps its disk (runner disk spec §9, Review Focus 1).
-    pub fn policy_or_builtin(&self, total: u64, profile: forseti::Profile) -> DiskPolicy {
+    pub fn policy_or_builtin(&self, total: u64, role: forseti::MachineRole) -> DiskPolicy {
         self.policy.clone().unwrap_or_else(|| {
-            forseti::disk::policy::resolve(total, profile, &Default::default(), Default::default())
-                .0
+            forseti::disk::policy::resolve(total, role, &Default::default(), Default::default()).0
         })
     }
 
@@ -1578,7 +1577,7 @@ mod tests {
             let t = tempfile::tempdir().unwrap();
             let (policy, _) = forseti::disk::policy::resolve(
                 500 * 1_000_000_000,
-                forseti::Profile::Dedicated,
+                forseti::MachineRole::Dedicated,
                 &Default::default(),
                 Default::default(),
             );
@@ -1824,7 +1823,7 @@ mod tests {
     fn written_register(b: &saman::Blocking, root: &Path) -> serde_json::Value {
         let (policy, _) = forseti::disk::policy::resolve(
             500 * 1_000_000_000,
-            forseti::Profile::Dedicated,
+            forseti::MachineRole::Dedicated,
             &Default::default(),
             Default::default(),
         );
@@ -1927,7 +1926,7 @@ mod tests {
             let t = tempfile::tempdir().unwrap();
             let (policy, _) = forseti::disk::policy::resolve(
                 500 * 1_000_000_000,
-                forseti::Profile::Dedicated,
+                forseti::MachineRole::Dedicated,
                 &Default::default(),
                 Default::default(),
             );

@@ -64,10 +64,10 @@ pub(crate) fn job(name: &str, own: Priority, submitted: u64) -> Job {
 }
 
 /// A quiet machine at `now = 1_000_000`: 32 GiB with 24,000 MiB available, no pressure, on AC, 500 of 1,000 GB free.
-pub(crate) fn machine(profile: Profile) -> MachineState {
+pub(crate) fn machine(role: MachineRole) -> MachineState {
     MachineState {
         name: "m".into(),
-        profile,
+        role,
         now: 1_000_000,
         boot_id: "boot-a".into(),
         mem_total_mib: 32768,

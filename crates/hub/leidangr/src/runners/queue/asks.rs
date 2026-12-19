@@ -681,6 +681,14 @@ impl Queue {
             .await
     }
 
+    /// Runner NAME's role is ROLE: one `machine` frame, with the machine's `jobs.sizing` keys as the settings say now, on
+    /// its session (no restart); false when it is unknown.
+    pub async fn set_machine(&self, name: &str, role: forseti::MachineRole) -> villa::Result<bool> {
+        let name = name.to_string();
+        self.ask_owner(move |_, q, st| q.set_machine_in(st, &name, role))
+            .await
+    }
+
     /// How many jobs are offered to, or running on, runner NAME.
     pub async fn runner_jobs(&self, name: &str) -> villa::Result<u32> {
         let name = name.to_string();

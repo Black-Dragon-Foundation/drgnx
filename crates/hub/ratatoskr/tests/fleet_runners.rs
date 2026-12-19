@@ -194,12 +194,12 @@ fn serve_with(
     extra: &str,
 ) -> (Channels, ratatoskr::proc::Piped) {
     let mut child = ratatoskr::proc::Command::new("ssh")
-            .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
-            .arg(format!(
-                "{root}/bin/test/sleipnir serve --root {root} --prefix {prefix} --hub-id {hub} --profile dedicated {extra}"
-            ))
-            .spawn_piped(b)
-            .expect("ssh");
+        .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
+        .arg(format!(
+            "{root}/bin/test/sleipnir serve --root {root} --prefix {prefix} --hub-id {hub} {extra}"
+        ))
+        .spawn_piped(b)
+        .expect("ssh");
     let control = Channel::new(
         Box::new(child.stdin.take().unwrap()),
         Box::new(child.stdout.take().unwrap()),
@@ -245,6 +245,10 @@ impl Link {
     }
 
     async fn hello(&mut self, hub: &str) -> Vec<sleipnir::proto::AttemptInfo> {
+        self.send(Frame::Machine {
+            role: forseti::MachineRole::Dedicated,
+            sizing: Box::default(),
+        });
         self.send(Frame::Hello {
             version: PROTO_VERSION,
             hub_id: hub.into(),
@@ -349,6 +353,7 @@ fn queue_with_r1(
             accept: forseti::Accept::All,
             grace_s: 600,
             image: Some(img.into()),
+            role: forseti::MachineRole::Dedicated,
         },
         session,
     );
@@ -562,6 +567,7 @@ mod queue {
                         accept: forseti::Accept::All,
                         grace_s: 600,
                         image: Some(img.clone()),
+                        role: forseti::MachineRole::Dedicated,
                     },
                     session,
                 );
@@ -697,6 +703,7 @@ mod drill {
                     accept: forseti::Accept::All,
                     grace_s,
                     image: Some(img.clone()),
+                    role: forseti::MachineRole::Dedicated,
                 };
                 let (channels, mut child1) = serve(b, "r1", &root1, prefix, hub);
                 q.add_runner_on_owner(
@@ -1018,6 +1025,7 @@ mod watchdog {
                     accept: forseti::Accept::All,
                     grace_s: 600,
                     image: Some(img.clone()),
+                    role: forseti::MachineRole::Dedicated,
                 },
                 session,
             );

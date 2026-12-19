@@ -172,7 +172,7 @@ mod tests {
             }],
             round: 9,
             policy_hash: "abc123".into(),
-            profile: Some(forseti::Profile::Dedicated),
+            role: Some(forseti::MachineRole::Dedicated),
             states: std::collections::BTreeMap::from([(
                 "build:s1".to_string(),
                 forseti::disk::state::ItemState::Making,
@@ -662,6 +662,16 @@ mod tests {
                 heavy_until: None,
                 max_job_mib: None,
             },
+            Frame::Machine {
+                role: forseti::MachineRole::Shared,
+                sizing: Box::new(forseti::SizingSettings {
+                    reserve_mib: Some(4096),
+                    reserve_threads: Some(4),
+                    max_job_mib: Some(12_288),
+                    ..forseti::SizingSettings::default()
+                }),
+            },
+            Frame::Ceiling { mib: 26_112 },
             Frame::Room {
                 version: forseti::attempt::Version {
                     epoch: 9,

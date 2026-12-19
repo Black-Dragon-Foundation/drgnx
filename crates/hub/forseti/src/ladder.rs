@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{JobId, Limits, MachineState, Profile, RunningJob};
+use crate::model::{JobId, Limits, MachineRole, MachineState, RunningJob};
 use crate::safety::{Action, Level};
 use crate::sizing::SizingSettings;
 use crate::trigger::{Bar, Signal, Window};
@@ -323,7 +323,7 @@ pub fn thaw_due(since: u64, now: u64, settle_s: u64, available_mib: u64, floor_m
 
 /// One tick of the ladder: the new state and what to do.
 pub fn step(state: &Ladder, i: &LadderIn) -> (Ladder, StepOut) {
-    let workstation = i.m.profile == Profile::Workstation;
+    let workstation = i.m.role == MachineRole::Shared;
     let base = if workstation {
         i.limits.reserve_user_mib + i.limits.floor_mib
     } else {
@@ -528,9 +528,9 @@ mod tests {
     use crate::model::Priority;
     use crate::testkit::{machine, running};
 
-    fn level_at(profile: Profile, avail: u64, some: f64, app: Option<f64>) -> Level {
-        let lim = Limits::for_profile(profile, 32768, 16);
-        let mut m = machine(profile);
+    fn level_at(role: MachineRole, avail: u64, some: f64, app: Option<f64>) -> Level {
+        let lim = Limits::for_role(role, 32768, 16);
+        let mut m = machine(role);
         m.mem_available_mib = avail;
         m.psi.mem_some10 = some;
         m.psi.app_mem_some10 = app;
@@ -550,7 +550,7 @@ mod tests {
     /// first reading of pressure shows as tight.
     #[test]
     fn the_levels_follow_the_memory_facts() {
-        let d = Profile::Dedicated;
+        let d = MachineRole::Dedicated;
         assert_eq!(level_at(d, 2048 + 2048, 0.0, None), Level::Normal);
         assert_eq!(level_at(d, 2048 + 2047, 0.0, None), Level::Tight);
         assert_eq!(level_at(d, 2048 + 1024, 0.0, None), Level::Tight);
@@ -566,7 +566,7 @@ mod tests {
             Level::Tight,
             "PSI some stops at tight"
         );
-        let w = Profile::Workstation;
+        let w = MachineRole::Shared;
         let base = 4096 + 1536;
         assert_eq!(level_at(w, base + 2048, 0.0, Some(0.0)), Level::Normal);
         assert_eq!(level_at(w, base + 2047, 0.0, Some(0.0)), Level::Tight);
@@ -581,10 +581,10 @@ mod tests {
     /// does, and so does a short memory alone. At pressure and above, the ladder still acts on the pressure.
     #[test]
     fn pressure_alone_never_stops_admissions_but_pressure_with_short_memory_does() {
-        let lim = Limits::for_profile(Profile::Dedicated, 32768, 16);
+        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
         let s = SizingSettings::default();
         let stop = |avail: u64, some: f64| {
-            let mut m = machine(Profile::Dedicated);
+            let mut m = machine(MachineRole::Dedicated);
             m.mem_available_mib = avail;
             m.psi.mem_some10 = some;
             let i = LadderIn {
@@ -609,7 +609,7 @@ mod tests {
         assert_eq!(stop(4095, 0.0), (Level::Tight, true), "short alone");
         assert_eq!(stop(20_000, 0.0), (Level::Normal, false));
         // the pressure bar that may evict (`psi-full`) with plenty of memory: it acts, it does not stop
-        let mut m = machine(Profile::Dedicated);
+        let mut m = machine(MachineRole::Dedicated);
         m.mem_available_mib = 20_000;
         let calm = Signals {
             full: Psi3 {
@@ -644,7 +644,7 @@ mod tests {
     /// [D] pure: the second reading, a second later, is the held level.
     #[test]
     fn a_held_fact_reaches_its_level_and_a_restart_waits_a_pressure_psi() {
-        let lim = Limits::for_profile(Profile::Dedicated, 32768, 16);
+        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
         let s = SizingSettings::default();
         let jobs = [LadderJob {
             job: running("a", Priority::P4, 10, 512, 4000),
@@ -653,7 +653,7 @@ mod tests {
             paused: false,
             user_paused: false,
         }];
-        let mut m = machine(Profile::Dedicated);
+        let mut m = machine(MachineRole::Dedicated);
         m.mem_available_mib = 1000;
         let at = |now: u64, state: &Ladder, m: &MachineState| {
             step(

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{DAY_S, GB, ItemKind};
-use crate::model::Profile;
+use crate::model::MachineRole;
 
 /// A size as a setting writes it. Percent values are the number the user wrote (`2%` is `Pct(2.0)`).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -420,7 +420,7 @@ pub struct Notice {
 /// - The owner's quota only lowers `total`; the owner's floor only raises `S` (and the two floors above it with it).
 pub fn resolve(
     t: u64,
-    profile: Profile,
+    role: MachineRole,
     parent: &RawPolicy,
     caps: OwnerCaps,
 ) -> (DiskPolicy, Vec<Notice>) {
@@ -485,9 +485,9 @@ pub fn resolve(
         (stop, low, high) = (stop + up, low + up, high + up);
     }
 
-    let auto_total = match profile {
-        Profile::Dedicated => pct(50.0),
-        Profile::Workstation => pct(25.0),
+    let auto_total = match role {
+        MachineRole::Dedicated => pct(50.0),
+        MachineRole::Shared => pct(25.0),
     };
     let mut total = match parent.total {
         Some(Size::Pct(p)) => pct(p),

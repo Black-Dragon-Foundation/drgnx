@@ -531,7 +531,7 @@ pub(super) struct DiskRead {
     round: u64,
     /// The hash of the policy the register keeps (none sent yet: empty).
     policy_hash: String,
-    profile: forseti::Profile,
+    role: forseti::MachineRole,
     /// Every item's state, as the register has it.
     states: BTreeMap<String, forseti::disk::state::ItemState>,
     /// Every item's value under the policy now.
@@ -553,11 +553,11 @@ impl Ctx {
     pub(super) fn disk_policy_for(&self, b: &saman::Blocking, total: u64) -> DiskPolicy {
         let root = &self.cfg.root;
         let mut p = match Register::open(b, root) {
-            Ok(reg) => reg.policy_or_builtin(total, self.cfg.profile),
+            Ok(reg) => reg.policy_or_builtin(total, self.limits.role),
             Err(_) => {
                 forseti::disk::policy::resolve(
                     total,
-                    self.cfg.profile,
+                    self.limits.role,
                     &Default::default(),
                     Default::default(),
                 )
@@ -646,7 +646,7 @@ impl Ctx {
             rules: self.report_rules(),
             round,
             policy_hash: reg.policy().map(|p| p.hash).unwrap_or_default(),
-            profile: self.cfg.profile,
+            role: self.limits.role,
             foreign: with_the_rest(foreign, df.total, df.avail, ours),
         })
     }
@@ -1513,7 +1513,7 @@ impl<W: Write + 'static> Serve<W> {
             rules,
             round,
             policy_hash,
-            profile,
+            role,
             states,
             values,
             foreign,
@@ -1533,7 +1533,7 @@ impl<W: Write + 'static> Serve<W> {
             hosted: storage.hosted,
             round,
             policy_hash,
-            profile: Some(profile),
+            role: Some(role),
             states,
             values,
             foreign,
@@ -1950,12 +1950,9 @@ mod tests {
                 root: root.clone(),
                 prefix: "t".into(),
                 hub_id: "hubA".into(),
-                profile: forseti::Profile::Dedicated,
                 name: "fake".into(),
                 watchdog: None,
                 allow: Default::default(),
-                reserve_mib: None,
-                reserve_threads: None,
                 io_pct: None,
                 island: None,
                 features: vec![],
@@ -2052,12 +2049,9 @@ mod tests {
                 root: d.path().join("root"),
                 prefix: "t".into(),
                 hub_id: "hubA".into(),
-                profile: forseti::Profile::Dedicated,
                 name: "fake".into(),
                 watchdog: None,
                 allow: Default::default(),
-                reserve_mib: None,
-                reserve_threads: None,
                 io_pct: None,
                 island: None,
                 features: vec![],
@@ -2156,7 +2150,7 @@ mod tests {
     fn builtin(total: u64) -> DiskPolicy {
         forseti::disk::policy::resolve(
             total,
-            forseti::Profile::Dedicated,
+            forseti::MachineRole::Dedicated,
             &Default::default(),
             Default::default(),
         )
@@ -2256,7 +2250,7 @@ mod tests {
                 Path::new("jobs/old.1"),
             )
             .unwrap();
-            let p = reg.policy_or_builtin(500 * GB, forseti::Profile::Dedicated);
+            let p = reg.policy_or_builtin(500 * GB, forseti::MachineRole::Dedicated);
             assert_eq!(p, builtin(500 * GB));
             let pass = forseti::disk::plan::Pass {
                 df: df(p.stop_floor - 1),
@@ -2275,7 +2269,7 @@ mod tests {
             };
             reg.set_policy(b, &hubs).unwrap();
             assert_eq!(
-                reg.policy_or_builtin(500 * GB, forseti::Profile::Dedicated),
+                reg.policy_or_builtin(500 * GB, forseti::MachineRole::Dedicated),
                 hubs
             );
         })

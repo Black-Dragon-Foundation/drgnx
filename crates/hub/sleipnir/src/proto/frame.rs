@@ -501,6 +501,21 @@ pub enum Frame {
         max_job_mib: Option<u64>,
     },
 
+    /// hub → runner, before `hello` and at every change of the runner's role or of its machine keys of `jobs.sizing`:
+    /// what the machine is for and the resolved sizing table. `serve` is the one reader of these keys (the ceiling, the
+    /// reserves, the guard margin); the hub only resolves the layers and sends them. A runner that has none yet works
+    /// with the defaults of a `shared` machine; the `hello-ok` carries the ceiling they give.
+    Machine {
+        role: forseti::MachineRole,
+        sizing: Box<forseti::SizingSettings>,
+    },
+
+    /// runner → hub: the machine's ceiling changed (a new `machine` frame): MIB is the one figure of
+    /// [`forseti::ceiling::machine`]; the `hello-ok`'s `ceiling_mib` is the first one.
+    Ceiling {
+        mib: u64,
+    },
+
     // ---- sync
     /// hub → runner: what the attempt's inputs are: the commit of repository REPO (its mirror's id) and the overlay
     /// the runner's trust may get. The runner answers with a `sync-need`.

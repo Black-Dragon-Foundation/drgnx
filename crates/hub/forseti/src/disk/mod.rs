@@ -509,9 +509,9 @@ pub struct DiskReport {
     /// The hash of the policy the runner keeps (empty: none from a hub yet): the hub sends its policy when it differs.
     #[serde(default)]
     pub policy_hash: String,
-    /// The runner's profile: the policy the hub resolves for its disk depends on it.
+    /// The runner's role: the policy the hub resolves for its disk depends on it.
     #[serde(default)]
-    pub profile: Option<crate::model::Profile>,
+    pub role: Option<crate::model::MachineRole>,
     /// The state of each item, with its reason (`kept: in budget`, `doomed`, `held by a job`).
     #[serde(default)]
     pub states: BTreeMap<String, state::ItemState>,

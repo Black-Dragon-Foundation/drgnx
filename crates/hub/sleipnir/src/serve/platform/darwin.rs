@@ -11,7 +11,7 @@ use crate::linux::jobexec::{HelperSpec, JobExec};
 use crate::linux::parse::Parser;
 use crate::linux::reserve::{self, Reservations};
 use crate::proto::{Facts, Missing};
-use forseti::{Limits, MachineState, Profile};
+use forseti::{Limits, MachineRole, MachineState};
 use std::fs;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd};
@@ -22,7 +22,6 @@ pub struct DarwinPlatform {
     root: PathBuf,
     hub_id: String,
     name: String,
-    profile: Profile,
     /// What `runner add` allowed beyond the dedicated standard account.
     allow: probe::Allow,
     /// The `sleipnir` that runs job-exec.
@@ -38,7 +37,6 @@ impl DarwinPlatform {
             root: cfg.root.clone(),
             hub_id: cfg.hub_id.clone(),
             name: cfg.name.clone(),
-            profile: cfg.profile,
             allow: cfg.allow,
             exe: exe.to_path_buf(),
             raw: std::sync::Mutex::new(probe::read(&cfg.root)),
@@ -106,12 +104,7 @@ impl cleanup::Host for NoUnits<'_> {
 }
 
 impl Platform for DarwinPlatform {
-    fn machine(
-        &self,
-        _b: &saman::Blocking,
-        now: u64,
-        _limits: &Limits,
-    ) -> io::Result<MachineState> {
+    fn machine(&self, _b: &saman::Blocking, now: u64, limits: &Limits) -> io::Result<MachineState> {
         let (total, boot_id) = {
             let raw = saman::lock(&self.raw);
             (
@@ -137,7 +130,7 @@ impl Platform for DarwinPlatform {
             .collect();
         Ok(MachineState {
             name: self.name.clone(),
-            profile: self.profile,
+            role: limits.role,
             now,
             boot_id,
             mem_total_mib: total,
@@ -169,11 +162,11 @@ impl Platform for DarwinPlatform {
         crate::sync::fs::machine_readings(roots)
     }
 
-    fn limits(&self, _b: &saman::Blocking, profile: Profile) -> Limits {
+    fn limits(&self, _b: &saman::Blocking, role: MachineRole) -> Limits {
         let raw = saman::lock(&self.raw);
         let mem = raw.memsize.trim().parse::<u64>().unwrap_or(0) / (1024 * 1024);
         let cores = raw.ncpu.trim().parse::<u32>().unwrap_or(1);
-        Limits::for_profile(profile, mem, cores)
+        Limits::for_role(role, mem, cores)
     }
 
     fn boot_id(&self, _b: &saman::Blocking) -> String {
@@ -366,7 +359,7 @@ impl Platform for DarwinPlatform {
             &self.exe,
             &[std::ffi::OsStr::new("job-exec"), dir.as_os_str()],
             // a workstation's jobs yield to its user, as Linux's CPU and IO weights of 20 do
-            if self.profile == Profile::Workstation {
+            if req.role == MachineRole::Shared {
                 10
             } else {
                 0

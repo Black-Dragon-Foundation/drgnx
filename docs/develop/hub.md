@@ -309,7 +309,7 @@ restarts, with one WARN in the log and one `notice` event
 | a pack's parse worker (beat `hrafn-parse`) | transient | by the next file | `stop` |
 
 - **The local runner is a process.** `runners::here` starts the installed `sleipnir serve` with the flags of
-  `Config::to_args` (`--root`, `--prefix local`, `--hub-id`, `--profile workstation`, `--name local`, `--scheduler
+  `Config::to_args` (`--root`, `--prefix local`, `--hub-id`, `--name local`, `--scheduler
   drgnx-hub-runner`, `--light`) in a process group of its own, with an environment of the allow-list only. Its stdin and
   stdout are the control channel of the runner's session; the hub holds no runner thread, no `serve-link` or
   `serve-telemetry` thread, and no GPU-probe library. After an end the supervisor starts it on a new session of the

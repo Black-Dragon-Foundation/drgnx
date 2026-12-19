@@ -161,7 +161,7 @@ type PendingReclaim = (
 
 /// The policy the hub resolves for MACHINE: its disk's total bytes and its profile in, the resolved policy out.
 pub type PolicyFn =
-    Arc<dyn Fn(&str, u64, forseti::Profile) -> forseti::disk::policy::DiskPolicy + Send + Sync>;
+    Arc<dyn Fn(&str, u64, forseti::MachineRole) -> forseti::disk::policy::DiskPolicy + Send + Sync>;
 
 impl Default for DiskRegister {
     fn default() -> DiskRegister {
@@ -210,7 +210,7 @@ impl DiskRegister {
         let policy = f(
             machine,
             rep.total,
-            rep.profile.unwrap_or(forseti::Profile::Dedicated),
+            rep.role.unwrap_or(forseti::MachineRole::Dedicated),
         );
         (policy.hash != rep.policy_hash).then_some(policy)
     }
@@ -272,7 +272,7 @@ impl DiskRegister {
             let policy = f(
                 machine,
                 r.total,
-                r.profile.unwrap_or(forseti::Profile::Dedicated),
+                r.role.unwrap_or(forseti::MachineRole::Dedicated),
             );
             let kind_key = format!("disk.kinds.{}.", item.kind.name());
             let class_key = format!(
@@ -666,11 +666,11 @@ impl DiskRegister {
         quota_gb: Option<u64>,
     ) -> forseti::disk::policy::DiskPolicy {
         let mut policy = match &self.policy {
-            Some(f) => f(HUB_MACHINE, total, forseti::Profile::Workstation),
+            Some(f) => f(HUB_MACHINE, total, forseti::MachineRole::Shared),
             None => {
                 forseti::disk::policy::resolve(
                     total,
-                    forseti::Profile::Workstation,
+                    forseti::MachineRole::Shared,
                     &forseti::disk::policy::hub_defaults(),
                     Default::default(),
                 )
@@ -810,10 +810,10 @@ impl DiskRegister {
                         f(
                             name,
                             rep.total,
-                            rep.profile.unwrap_or(if name == HUB_MACHINE {
-                                forseti::Profile::Workstation
+                            rep.role.unwrap_or(if name == HUB_MACHINE {
+                                forseti::MachineRole::Shared
                             } else {
-                                forseti::Profile::Dedicated
+                                forseti::MachineRole::Dedicated
                             }),
                         )
                     }),
@@ -948,7 +948,7 @@ mod tests {
     fn with_state(id: &str, kind: ItemKind, state: forseti::disk::state::ItemState) -> DiskReport {
         DiskReport {
             states: [(id.to_string(), state)].into(),
-            profile: Some(forseti::Profile::Dedicated),
+            role: Some(forseti::MachineRole::Dedicated),
             ..report(500, vec![item(id, kind, 20 * DAY)])
         }
     }
@@ -985,14 +985,9 @@ mod tests {
         use forseti::disk::value::ItemValue;
         let mut reg = DiskRegister::new();
         reg.set_policy_source(Arc::new(
-            |_machine: &str, total: u64, profile: forseti::Profile| {
-                forseti::disk::policy::resolve(
-                    total,
-                    profile,
-                    &Default::default(),
-                    Default::default(),
-                )
-                .0
+            |_machine: &str, total: u64, role: forseti::MachineRole| {
+                forseti::disk::policy::resolve(total, role, &Default::default(), Default::default())
+                    .0
             },
         ));
         let kept = forseti::disk::state::ItemState::Kept {
@@ -1026,7 +1021,7 @@ mod tests {
         use forseti::disk::policy::{DiskPolicy, Notice};
         let mut reg = DiskRegister::new();
         reg.set_policy_source(Arc::new(
-            |_machine: &str, _total: u64, _profile: forseti::Profile| {
+            |_machine: &str, _total: u64, _role: forseti::MachineRole| {
                 let mut p = DiskPolicy {
                     notices: vec![
                         Notice {

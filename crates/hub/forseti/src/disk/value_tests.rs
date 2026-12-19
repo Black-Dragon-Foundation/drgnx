@@ -146,7 +146,7 @@ fn a_report_carries_each_items_value_cost_and_uses() {
     use super::policy::{OwnerCaps, RawPolicy, resolve};
     let (policy, _) = resolve(
         1000 * GB,
-        crate::model::Profile::Dedicated,
+        crate::model::MachineRole::Dedicated,
         &RawPolicy::default(),
         OwnerCaps::default(),
     );

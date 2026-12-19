@@ -49,7 +49,7 @@ pub fn preempt_victims(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Profile;
+    use crate::model::MachineRole;
     use crate::testkit::{machine, running};
 
     #[test]
@@ -75,7 +75,7 @@ mod tests {
     #[test]
     fn preempt_takes_the_newest_until_enough() {
         // [D] pure. A job, young or old, frees what it uses plus its unused reserve: the larger of the two (§0.3 R1).
-        let mut m = machine(Profile::Dedicated);
+        let mut m = machine(MachineRole::Dedicated);
         let now = m.now;
         m.running = vec![
             running("oldest", Priority::P5, now - 280, 1000, 1000),

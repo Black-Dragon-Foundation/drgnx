@@ -6,7 +6,7 @@
 //!
 //! Pure: it reads one settings snapshot and returns the policy and what it changed, as notices.
 
-use forseti::Profile;
+use forseti::MachineRole;
 use forseti::disk::ItemKind;
 use forseti::disk::policy::{
     ChildPolicy, DiskPolicy, Notice, OwnerCaps, RawPolicy, Size, clamp_child, class_of,
@@ -23,13 +23,13 @@ pub fn policy_for(
     snap: &SettingsSnapshot,
     machine: &str,
     t: u64,
-    profile: Profile,
+    role: MachineRole,
     caps: OwnerCaps,
     projects: &[String],
 ) -> (DiskPolicy, Vec<Notice>) {
     let mut notices = Vec::new();
     let raw = parent_raw(snap, machine, &mut notices);
-    let (mut policy, resolved) = resolve(t, profile, &raw, caps);
+    let (mut policy, resolved) = resolve(t, role, &raw, caps);
     notices.extend(resolved);
     for project in projects {
         if let Some(child) = child_of(snap, project, &policy, &mut notices) {
@@ -315,7 +315,7 @@ mod tests {
             &s.snapshot(),
             machine,
             T,
-            Profile::Dedicated,
+            MachineRole::Dedicated,
             OwnerCaps::default(),
             &ids,
         )

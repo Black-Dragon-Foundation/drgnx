@@ -441,13 +441,13 @@ pub use on::{Hub, start};
 /// What the Work map shows of runner R: its icon (a cloud machine, a dedicated host, a machine somebody sits at), its
 /// state as the list says it and its jobs.
 fn map_fact(r: &runstav::methods::runners::Runner) -> vegvisir::RunnerFact {
-    use runstav::methods::runners::{Profile, Trust};
-    let (trust, icon) = match (r.trust, r.profile) {
+    use runstav::methods::runners::{Role, Trust};
+    let (trust, icon) = match (r.trust, r.role) {
         (Trust::MyCloud, _) => ("my-cloud", "cloud"),
-        (Trust::Mine, Profile::Workstation) => ("mine", "monitor"),
-        (Trust::Shared, Profile::Workstation) => ("shared", "monitor"),
-        (Trust::Mine, Profile::Dedicated) => ("mine", "server"),
-        (Trust::Shared, Profile::Dedicated) => ("shared", "server"),
+        (Trust::Mine, Role::Shared) => ("mine", "monitor"),
+        (Trust::Shared, Role::Shared) => ("shared", "monitor"),
+        (Trust::Mine, Role::Dedicated) => ("mine", "server"),
+        (Trust::Shared, Role::Dedicated) => ("shared", "server"),
     };
     use runstav::methods::runners::RunnerStatus as S;
     use vegvisir::RunnerLook as L;

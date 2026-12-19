@@ -1,0 +1,13 @@
+{"scenario": "runners/runner-profile-sets-the-role", "requires": ["v1", "test-hooks"], "doc": "[B] A runner's role (`dedicated` or `shared`) is the record's, and the hub sends it to the runner in a `machine` frame before each `hello`. `runners/set` with a new role changes it at once: the linked runner hears one more `machine` frame with the new role, on the same link (no second `hello`), and `runners/list` shows the role. The user may also set a reserve of either role in the same call."}
+{"do": "root"}
+{"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "role": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 32768, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
+{"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
+{"do": "runner_accept", "runner": "r1", "within_ms": 15000}
+{"do": "expect", "conn": "r1", "json": {"t": "machine", "role": "dedicated"}, "within_ms": 10000}
+{"do": "expect", "conn": "r1", "json": {"t": "hello", "hub_id": "hub"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": 11, "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": [], "ceiling_mib": 26112}}
+{"do": "expect", "conn": "r1", "json": {"t": "named", "attempts": []}, "within_ms": 10000}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "poll", "conn": "c", "json": {"id": 1, "method": "runners/set", "params": {"name": "r1", "role": "shared", "dedicated_reserve_mib": 2048}}, "expect": {"id": 1, "result": {"name": "r1", "role": "shared", "dedicated_reserve_mib": 2048}}, "within_ms": 10000}
+{"do": "expect", "conn": "r1", "json": {"t": "machine", "role": "shared"}, "within_ms": 10000}
+{"do": "poll", "conn": "c", "json": {"id": 2, "method": "runners/list", "params": {}}, "expect": {"id": 2, "result": {"runners": {"$contains": [{"name": "r1", "role": "shared"}]}}}, "within_ms": 10000}

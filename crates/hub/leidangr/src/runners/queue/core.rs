@@ -634,6 +634,15 @@ impl Core {
             .unwrap_or(o.need_mib)
     }
 
+    /// The `machine` frame of machine NAME in ROLE: the role and the machine's own `jobs.sizing` settings as they stand
+    /// now. `serve` is the one reader of the keys; the hub only resolves the layers and sends them.
+    pub(super) fn machine_frame(&self, name: &str, role: forseti::MachineRole) -> Frame {
+        Frame::Machine {
+            role,
+            sizing: Box::new(self.settings_of(name, None)),
+        }
+    }
+
     /// The sizing settings of MACHINE as the settings say now: the user's table, then the machine's own keys over it,
     /// then PROJECT's table (the job's project, when it sets one) for what makes the rules safer. A user table that does
     /// not decode is said in the log and the defaults hold: sizing never stops for a typo. A project table that does not

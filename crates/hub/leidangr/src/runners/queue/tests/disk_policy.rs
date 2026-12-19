@@ -32,7 +32,7 @@ fn report(round: u64, hash: &str) -> DiskReport {
         total: 1000 * GB,
         round,
         policy_hash: hash.into(),
-        profile: Some(forseti::Profile::Dedicated),
+        role: Some(forseti::MachineRole::Dedicated),
         ..Default::default()
     }
 }

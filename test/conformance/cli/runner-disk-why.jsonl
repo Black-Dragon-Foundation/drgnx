@@ -1,6 +1,6 @@
 {"scenario": "cli/runner-disk-why", "requires": ["v1", "test-hooks"], "doc": "Pattern C (the CLI as a real child against a real hub, its exit read). `runner disk-why NAME ID` prints the lines of `runners/disk/why`: the state with its reason, and the step and rule that planned the item (exit 0); an item the runner never reported is exit 1; a missing argument is a usage error (exit 2)."}
 {"do": "root"}
-{"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "profile": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
+{"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "role": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
 {"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "runner_accept", "runner": "r1", "within_ms": 15000}

@@ -505,6 +505,8 @@ pub struct RemoteRunner {
     pub grace_s: u64,
     /// The image its health check's canary runs `true` in, by digest.
     pub image: Option<String>,
+    /// What the machine is for: sent to its `serve` in the `machine` frame before each `hello` and at each change.
+    pub role: forseti::MachineRole,
 }
 
 /// A runner as the queue sees it: its state with its data (a bench's reason and strike times), its strikes and the last
@@ -1937,6 +1939,8 @@ impl Queue {
     /// A runner the queue may place on, over SESSION: it says `hello` now and is ready at its `hello-ok`.
     pub(super) fn add_runner_in(&self, st: &mut Core, r: RemoteRunner, session: Session) {
         session.set_gate(st.gate.clone());
+        // the machine's role and keys first: the runner's `hello-ok` then carries the ceiling they give
+        session.send(st.machine_frame(&r.name, r.role));
         session.send(Frame::Hello {
             version: PROTO_VERSION,
             hub_id: self.hub_id.clone(),
@@ -2186,10 +2190,15 @@ impl Queue {
         session: Session,
     ) -> bool {
         let gate = st.gate.clone();
+        let Some(role) = st.runners.get(name).map(|r| r.r.role) else {
+            return false;
+        };
+        let machine = st.machine_frame(name, role);
         let Some(r) = st.runners.get_mut(name) else {
             return false;
         };
         session.set_gate(gate);
+        session.send(machine);
         session.send(Frame::Hello {
             version: PROTO_VERSION,
             hub_id: self.hub_id.clone(),
@@ -2221,6 +2230,25 @@ impl Queue {
             Some(r) => {
                 r.r.trust = trust;
                 r.r.accept = accept;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Runner NAME's role is ROLE, and its keys are as the settings say now: one `machine` frame on its session, with no
+    /// new link (`serve` is the one reader of the keys). False when it is unknown.
+    pub(super) fn set_machine_in(
+        &self,
+        st: &mut Core,
+        name: &str,
+        role: forseti::MachineRole,
+    ) -> bool {
+        let frame = st.machine_frame(name, role);
+        match st.runners.get_mut(name) {
+            Some(r) => {
+                r.r.role = role;
+                r.session.send(frame);
                 true
             }
             None => false,

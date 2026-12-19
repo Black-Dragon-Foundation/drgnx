@@ -63,7 +63,7 @@ fn a_job_started_on_battery_says_so_in_why() {
             let (q, _rx) = test_queue(b, dir.path(), None, false);
             let m = forseti::MachineState {
                 name: "local".into(),
-                profile: forseti::Profile::Workstation,
+                role: forseti::MachineRole::Shared,
                 now: 100,
                 boot_id: "b".into(),
                 mem_total_mib: 32768,

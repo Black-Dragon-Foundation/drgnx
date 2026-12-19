@@ -22,12 +22,13 @@ pub enum Trust {
     Shared,
 }
 
-/// Whether somebody sits at the machine.
+/// What the machine is for: a `dedicated` machine only runs jobs; a `shared` one also has a person at it, whose session
+/// the jobs give way to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
-pub enum Profile {
+pub enum Role {
     Dedicated,
-    Workstation,
+    Shared,
 }
 
 /// Which jobs a runner takes.
@@ -48,9 +49,9 @@ pub struct AddParams {
     /// The runner's name (default: the host's first label).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<Id>,
-    /// Default `dedicated`.
+    /// Default `shared` for an SSH machine (a person may work at it); `dedicated` for a machine drgnx starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile: Option<Profile>,
+    pub role: Option<Role>,
     /// Default `all`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accept: Option<Accept>,
@@ -68,17 +69,28 @@ pub struct AddParams {
     /// sudo with its password, and on a Mac through admin authorisation prompts; the sandbox still applies to every job.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_admin: bool,
-    /// The reserve for the user, MiB (`--reserve-mib`, at least 1024, or 0; default the profile's: a workstation's 4096,
-    /// a dedicated machine's none, any profile may be given one). The hub writes it into the machine's `jobs.sizing` key
-    /// `reserve-mib`, the one place the value lives.
+    /// What a shared machine keeps for its user while the user is present, MiB (`--reserve-mib`, at least 1024, or 0;
+    /// default 4096). The hub writes it into the machine's `jobs.sizing` key `reserve-mib`, the one place the value lives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserve_mib: Option<u64>,
-    /// The reserve for the user, threads (`--reserve-threads`; default the profile's: a workstation's 4, a dedicated
-    /// machine's none). Written into the machine's `jobs.sizing` key `reserve-threads`.
+    /// What a shared machine keeps for its user, threads (`--reserve-threads`; default 4). Written into the machine's
+    /// `jobs.sizing` key `reserve-threads`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserve_threads: Option<u32>,
+    /// What a shared machine keeps for its user's working set while the user is away, MiB (`--away-reserve-mib`).
+    /// Written into the key `away-reserve-mib`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub away_reserve_mib: Option<u64>,
+    /// What a dedicated machine keeps for its operating system beyond its floor, MiB (`--dedicated-reserve-mib`).
+    /// Written into the key `dedicated-reserve-mib`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dedicated_reserve_mib: Option<u64>,
+    /// What a dedicated machine keeps free of jobs, threads (`--dedicated-reserve-threads`). Written into the key
+    /// `dedicated-reserve-threads`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dedicated_reserve_threads: Option<u32>,
     /// The IO gate's limit, percent (`--io-pct`, 1 to 100): no job starts while the runner's IO `full avg10` is above it
-    /// (default the profile's).
+    /// (default the role's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub io_pct: Option<u64>,
     /// The host key fingerprints the user confirmed (`--pin SHA256:...`, from `runners/probe-host`'s `host_keys`): the
@@ -113,18 +125,27 @@ pub struct SetParams {
     pub name: Id,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust: Option<Trust>,
+    /// A new role goes to the linked runner in a `machine` frame: it applies at once, with no restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile: Option<Profile>,
+    pub role: Option<Role>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accept: Option<Accept>,
-    /// The reserve for the user, MiB (at least 1024, or 0): written into the machine's `jobs.sizing` key `reserve-mib`. A
-    /// new profile without a reserve takes the profile's (both keys are taken out); a profile or reserve change
-    /// reconnects the runner, so it applies at once.
+    /// The reserve of a shared machine for its user, MiB (at least 1024, or 0): written into the machine's `jobs.sizing`
+    /// key `reserve-mib`. A reserve change goes to the linked runner in a `machine` frame, so it applies at once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserve_mib: Option<u64>,
-    /// The reserve for the user, threads: written into the machine's `jobs.sizing` key `reserve-threads`.
+    /// The reserve of a shared machine for its user, threads: written into the key `reserve-threads`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserve_threads: Option<u32>,
+    /// What a shared machine keeps while its user is away, MiB: written into the key `away-reserve-mib`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub away_reserve_mib: Option<u64>,
+    /// What a dedicated machine keeps for its operating system, MiB: written into the key `dedicated-reserve-mib`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dedicated_reserve_mib: Option<u64>,
+    /// What a dedicated machine keeps free of jobs, threads: written into the key `dedicated-reserve-threads`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dedicated_reserve_threads: Option<u32>,
     /// The timing island (`--island`): a CPU list of whole L3 groups (`0-5,12-17`) timing jobs run on; empty removes
     /// it. A change reconnects the runner, whose `serve` checks it against the machine's caches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -337,7 +358,7 @@ pub struct Runner {
     pub name: String,
     pub host: String,
     pub trust: Trust,
-    pub profile: Profile,
+    pub role: Role,
     pub accept: Accept,
     pub root: String,
     pub prefix: String,
@@ -372,6 +393,15 @@ pub struct Runner {
     /// The reserve for the user, threads, when the machine's `jobs.sizing` key `reserve-threads` sets one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserve_threads: Option<u32>,
+    /// What a shared machine keeps while its user is away, MiB, when the key `away-reserve-mib` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub away_reserve_mib: Option<u64>,
+    /// What a dedicated machine keeps for its operating system, MiB, when the key `dedicated-reserve-mib` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dedicated_reserve_mib: Option<u64>,
+    /// What a dedicated machine keeps free of jobs, threads, when the key `dedicated-reserve-threads` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dedicated_reserve_threads: Option<u32>,
     /// Why the runner gets no job: its floor and reserve leave no room in the memory it has, with the numbers and the
     /// ways out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2275,7 +2305,7 @@ pub(crate) fn methods() -> Vec<Method> {
             "runners/list", RunnersList(Empty) -> Runners,
             size: Small,
             classes: [User], writes: false,
-            doc: "the runners: each with its trust, profile, load, jobs and, when it is out of rotation, why",
+            doc: "the runners: each with its trust, role, load, jobs and, when it is out of rotation, why",
         ),
         method!(
             "runners/probe-host", RunnersProbeHost(ProbeParams) -> Probed,
@@ -2307,13 +2337,13 @@ pub(crate) fn methods() -> Vec<Method> {
             "runners/upgrade", RunnersUpgrade(ByName) -> Runner,
             size: Small,
             classes: [User], writes: true,
-            doc: "a runner given the hub's own bundle now (every link does this when the bundle differs): copied, recorded, and serve started again from it, its features and profile kept; a failed copy leaves the old one running and says why",
+            doc: "a runner given the hub's own bundle now (every link does this when the bundle differs): copied, recorded, and serve started again from it, its features and role kept; a failed copy leaves the old one running and says why",
         ),
         method!(
             "runners/set", RunnersSet(SetParams) -> Runner,
             size: Small,
             classes: [User], writes: true,
-            doc: "a runner's trust, profile or accept changed",
+            doc: "a runner's trust, role, accept or reserve changed; the linked runner gets a machine frame, with no restart",
             check: check_set,
         ),
         method!(

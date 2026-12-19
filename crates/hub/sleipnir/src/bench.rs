@@ -201,15 +201,8 @@ pub fn run(b: &saman::Blocking, root: &Path, image: &str) -> villa::Result<(Benc
     }
     let t = parse(&stdout)
         .ok_or_else(|| villa::Error::invalid(format!("the bench printed no readings: {stdout}")))?;
-    let probe = Probe::system(
-        b,
-        "runner",
-        "drgnx-bench",
-        crate::serve::SLICE_ROOT,
-        root,
-        forseti::Profile::Dedicated,
-    )
-    .map_err(|e| villa::Error::io(format!("the probe: {e}")).with_source(e))?;
+    let probe = Probe::system(b, "runner", "drgnx-bench", crate::serve::SLICE_ROOT, root)
+        .map_err(|e| villa::Error::io(format!("the probe: {e}")).with_source(e))?;
     let cores = probe.cpus_usable(b).map(|c| c.len() as u32).unwrap_or(0);
     let mem = probe.memory(b).map(|m| m.total_mib).unwrap_or(0);
     Ok((result(&t, cores, mem, link_hint(b)), t))

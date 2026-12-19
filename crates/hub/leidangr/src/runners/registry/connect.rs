@@ -25,7 +25,6 @@ impl Registry {
                 return;
             }
         };
-        let recs = self.move_reserves(recs).await;
         for rec in recs {
             // one change at a time, as every other link is: a `check` or `upgrade` that comes meanwhile waits for this
             // one (bounded by the copy's own limit, [`LONG`], and the dial's bound), never refused for the sessions it holds

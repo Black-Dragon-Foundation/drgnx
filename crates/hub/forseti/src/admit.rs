@@ -250,7 +250,7 @@ pub fn head_protection(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Profile;
+    use crate::model::MachineRole;
 
     use crate::model::{Island, Range};
     use crate::testkit::{job, machine, running};
@@ -274,8 +274,8 @@ mod tests {
     #[test]
     fn a_second_timing_job_waits_island_busy() {
         // [D] pure (design §5.6): one timing job holds the island; a second waits for it
-        let lim = Limits::for_profile(Profile::Dedicated, 32768, 24);
-        let mut m = machine(Profile::Dedicated);
+        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 24);
+        let mut m = machine(MachineRole::Dedicated);
         m.island = Some(Island {
             cpus: 12,
             busy: Some(JobId("t1".into())),
@@ -306,8 +306,8 @@ mod tests {
     fn work_cpu_budget_shrinks_while_timing_runs() {
         // [D] pure (design §5.6): while a timing job holds the island, work has the other cores only; the timing
         // job's own CPU is the island's, not counted twice
-        let lim = Limits::for_profile(Profile::Dedicated, 32768, 24);
-        let mut m = machine(Profile::Dedicated);
+        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 24);
+        let mut m = machine(MachineRole::Dedicated);
         m.running = vec![
             running("t1", Priority::P3, m.now - 60, 512, 512),
             running("w1", Priority::P3, m.now - 60, 512, 512),
@@ -350,8 +350,8 @@ mod tests {
         // [D] pure (design §5.6, memory desktop-perf-island): a timing run asked for the island never silently takes
         // a machine that has none; only a whole-machine run (asked with `whole_machine`) may, once the machine is
         // empty
-        let lim = Limits::for_profile(Profile::Dedicated, 32768, 24);
-        let mut m = machine(Profile::Dedicated);
+        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 24);
+        let mut m = machine(MachineRole::Dedicated);
         let b = budget(&m, &lim);
         let island_run = timing("t", Some(4));
         assert_eq!(
@@ -375,8 +375,8 @@ mod tests {
     fn a_job_holds_its_unused_reservation_at_every_age() {
         // [D] pure (design §0.3 R1): `MemAvailable` has already lost what a job uses, so it holds only the rest of its
         // reservation, young or old; past its reservation it holds nothing more.
-        let lim = Limits::for_profile(Profile::Dedicated, 32768, 16);
-        let mut m = machine(Profile::Dedicated);
+        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
+        let mut m = machine(MachineRole::Dedicated);
         m.mem_available_mib = 20_000;
         m.running = vec![running("r", Priority::P4, m.now - 100, 4000, 500)];
         assert_eq!(budget(&m, &lim).mem_mib, 20_000 - 2048 - 3500);
@@ -390,8 +390,8 @@ mod tests {
     fn a_young_job_holds_only_what_it_has_not_used() {
         // [D] pure: the slots-v2 double count (failure #3). A job 10 s old using 3 GiB of a 4 GiB reservation holds
         // 1 GiB, not 4.
-        let lim = Limits::for_profile(Profile::Dedicated, 32768, 16);
-        let mut m = machine(Profile::Dedicated);
+        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
+        let mut m = machine(MachineRole::Dedicated);
         m.mem_available_mib = 20_480;
         m.running = vec![running("r", Priority::P4, m.now - 10, 4096, 3072)];
         assert_eq!(held_beyond_use(&m.running[0], m.now), 1024);
@@ -402,15 +402,15 @@ mod tests {
     fn workstation_refuses_on_battery() {
         // [D] pure
         let j = job("j", Priority::P3, 0);
-        let mut m = machine(Profile::Workstation);
+        let mut m = machine(MachineRole::Shared);
         m.on_ac = false;
-        let ws = Limits::for_profile(Profile::Workstation, 32768, 16);
+        let ws = Limits::for_role(MachineRole::Shared, 32768, 16);
         let b = budget(&m, &ws);
         assert_eq!(
             admit(&j, Priority::P3, &known(1.0, 512), &m, &b, &ws),
             Err(WaitReason::OnBattery)
         );
-        let ded = Limits::for_profile(Profile::Dedicated, 32768, 16);
+        let ded = Limits::for_role(MachineRole::Dedicated, 32768, 16);
         let b = budget(&m, &ded);
         assert_eq!(
             admit(&j, Priority::P3, &known(1.0, 512), &m, &b, &ded),
@@ -422,10 +422,10 @@ mod tests {
     fn a_forced_job_passes_the_battery_and_the_pressure_but_not_the_memory() {
         // [D] pure (`jobs start --force`): the soft holds are passed, the hard limits stay
         let j = job("j", Priority::P3, 0);
-        let mut m = machine(Profile::Workstation);
+        let mut m = machine(MachineRole::Shared);
         m.on_ac = false;
         m.psi.mem_some10 = 50.0;
-        let ws = Limits::for_profile(Profile::Workstation, 32768, 16);
+        let ws = Limits::for_role(MachineRole::Shared, 32768, 16);
         let b = budget(&m, &ws);
         assert!(admit(&j, Priority::P3, &known(1.0, 512), &m, &b, &ws).is_err());
         let forced = ws.forced();
@@ -451,18 +451,18 @@ mod tests {
     fn workstation_never_overcommits() {
         // [D] pure. Three running jobs granted 4 cores each use 1 on average: mostly idle.
         let j = job("j", Priority::P3, 0);
-        let mut m = machine(Profile::Workstation);
+        let mut m = machine(MachineRole::Shared);
         m.running = (0..3)
             .map(|i| running(&format!("r{i}"), Priority::P4, m.now - 1000, 512, 512))
             .collect();
-        let ws = Limits::for_profile(Profile::Workstation, 32768, 16);
+        let ws = Limits::for_role(MachineRole::Shared, 32768, 16);
         let b = budget(&m, &ws);
         assert_eq!(b.cpu, 12.0 - 3.0);
         assert_eq!(
             admit(&j, Priority::P3, &known(10.0, 512), &m, &b, &ws),
             Err(WaitReason::Threads)
         );
-        let ded = Limits::for_profile(Profile::Dedicated, 32768, 12);
+        let ded = Limits::for_role(MachineRole::Dedicated, 32768, 12);
         let b = budget(&m, &ded);
         assert_eq!(
             admit(&j, Priority::P3, &known(10.0, 512), &m, &b, &ded),
@@ -485,9 +485,9 @@ mod tests {
         let mut j = job("j", Priority::P3, 0);
         j.spec.derived.io_heavy = true;
         let exp = known(1.0, 512);
-        let check = |profile: Profile, set: &dyn Fn(&mut MachineState)| {
-            let lim = Limits::for_profile(profile, 32768, 16);
-            let mut m = machine(profile);
+        let check = |role: MachineRole, set: &dyn Fn(&mut MachineState)| {
+            let lim = Limits::for_role(role, 32768, 16);
+            let mut m = machine(role);
             set(&mut m);
             let b = budget(&m, &lim);
             admit(&j, Priority::P3, &exp, &m, &b, &lim)
@@ -497,35 +497,36 @@ mod tests {
             _ => None,
         };
         assert_eq!(
-            check(Profile::Dedicated, &|m| m.psi.mem_some10 = 9.9),
+            check(MachineRole::Dedicated, &|m| m.psi.mem_some10 = 9.9),
             Ok(())
         );
         assert_eq!(
-            what(check(Profile::Dedicated, &|m| m.psi.mem_some10 = 10.0)),
+            what(check(MachineRole::Dedicated, &|m| m.psi.mem_some10 = 10.0)),
             Some("memory")
         );
         assert_eq!(
-            what(check(Profile::Dedicated, &|m| m.psi.cpu_some10 = 40.0)),
+            what(check(MachineRole::Dedicated, &|m| m.psi.cpu_some10 = 40.0)),
             Some("cpu")
         );
         assert_eq!(
-            what(check(Profile::Dedicated, &|m| m.psi.io_full10 = 10.0)),
+            what(check(MachineRole::Dedicated, &|m| m.psi.io_full10 = 10.0)),
             Some("io")
         );
         assert_eq!(
-            check(Profile::Dedicated, &|m| m.psi.app_mem_some10 = Some(50.0)),
+            check(MachineRole::Dedicated, &|m| m.psi.app_mem_some10 =
+                Some(50.0)),
             Ok(())
         );
         assert_eq!(
-            what(check(Profile::Workstation, &|m| m.psi.mem_some10 = 2.0)),
+            what(check(MachineRole::Shared, &|m| m.psi.mem_some10 = 2.0)),
             Some("memory")
         );
         assert_eq!(
-            what(check(Profile::Workstation, &|m| m.psi.app_mem_some10 = Some(2.0))),
+            what(check(MachineRole::Shared, &|m| m.psi.app_mem_some10 = Some(2.0))),
             Some("app memory")
         );
         assert_eq!(
-            check(Profile::Workstation, &|m| m.psi.app_mem_some10 = Some(0.5)),
+            check(MachineRole::Shared, &|m| m.psi.app_mem_some10 = Some(0.5)),
             Ok(())
         );
     }
@@ -534,10 +535,10 @@ mod tests {
     fn admission_reads_the_stop_floor_and_the_running_jobs_unused_need() {
         // [D] pure (§4.8): the stop floor (20 GB) stays free after the job's need and the running jobs' unused need,
         // on a disk of any size (the old 10 % rule is gone)
-        let lim = Limits::for_profile(Profile::Dedicated, 32768, 16);
+        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
         let exp = known(1.0, 512);
         let mut j = job("j", Priority::P3, 0);
-        let mut m = machine(Profile::Dedicated);
+        let mut m = machine(MachineRole::Dedicated);
         let mut at = |total: u64, free: u64, unused: u64, need: u32| {
             m.disk_total_gb = total;
             m.disk_free_gb = free;
@@ -571,8 +572,8 @@ mod tests {
     #[test]
     fn unallocated_under_4_gib_holds_io_heavy_jobs() {
         // [D] pure (Task 28): btrfs with under 4 GiB unallocated holds a job that writes the disk hard, not others
-        let lim = Limits::for_profile(Profile::Dedicated, 32768, 16);
-        let mut m = machine(Profile::Dedicated);
+        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
+        let mut m = machine(MachineRole::Dedicated);
         let b = budget(&m, &lim);
         let mut heavy = job("h", Priority::P3, 0);
         heavy.spec.derived.io_heavy = true;
@@ -591,8 +592,8 @@ mod tests {
     #[test]
     fn io_heavy_never_places_on_a_network_fs() {
         // [D] pure (Task 28): NFS, SMB, 9p and virtiofs: a heavy job waits (`DiskNetwork`); a light one runs
-        let lim = Limits::for_profile(Profile::Dedicated, 32768, 16);
-        let mut m = machine(Profile::Dedicated);
+        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
+        let mut m = machine(MachineRole::Dedicated);
         m.disk_health.network = true;
         let b = budget(&m, &lim);
         let mut heavy = job("h", Priority::P3, 0);
@@ -611,8 +612,8 @@ mod tests {
     #[test]
     fn a_read_only_work_disk_holds_every_job() {
         // [D] pure (Task 28): an `errors=remount-ro` flip holds every job that writes there, light ones too
-        let lim = Limits::for_profile(Profile::Dedicated, 32768, 16);
-        let mut m = machine(Profile::Dedicated);
+        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
+        let mut m = machine(MachineRole::Dedicated);
         m.disk_health.read_only = true;
         let b = budget(&m, &lim);
         assert_eq!(
@@ -631,8 +632,8 @@ mod tests {
     #[test]
     fn the_io_gate_holds_only_io_heavy_jobs() {
         // [D] pure: IO pressure past the limit holds a job marked io_heavy and no other
-        let lim = Limits::for_profile(Profile::Dedicated, 32768, 16);
-        let mut m = machine(Profile::Dedicated);
+        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
+        let mut m = machine(MachineRole::Dedicated);
         m.psi.io_full10 = 50.0;
         let b = budget(&m, &lim);
         let light = job("l", Priority::P3, 0);
@@ -651,13 +652,13 @@ mod tests {
     #[test]
     fn an_io_threshold_setting_reaches_admission() {
         // [D] pure: the runner's `--io-pct 35` (the desktop's) is the limit admission reads
-        let lim = Limits::for_profile(Profile::Dedicated, 32768, 16)
+        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16)
             .with_io_pct(Some(35.0))
             .unwrap();
         assert_eq!(lim.psi.io_full10, 35.0);
         let mut j = job("h", Priority::P3, 0);
         j.spec.derived.io_heavy = true;
-        let mut m = machine(Profile::Dedicated);
+        let mut m = machine(MachineRole::Dedicated);
         m.psi.io_full10 = 30.0;
         let b = budget(&m, &lim);
         assert_eq!(
@@ -669,7 +670,7 @@ mod tests {
             admit(&j, Priority::P3, &known(1.0, 512), &m, &b, &lim),
             Err(WaitReason::Pressure { what: "io", limit, .. }) if limit == 35.0
         ));
-        let base = Limits::for_profile(Profile::Dedicated, 32768, 16);
+        let base = Limits::for_role(MachineRole::Dedicated, 32768, 16);
         assert_eq!(base.with_io_pct(None).unwrap(), base);
         for bad in [0.0, -1.0, 100.5, f64::NAN] {
             assert!(base.with_io_pct(Some(bad)).is_err(), "{bad}");
@@ -679,9 +680,9 @@ mod tests {
     #[test]
     fn a_light_only_machine_refuses_a_heavy_job() {
         // [D] pure: the laptop as a runner takes light jobs only
-        let mut lim = Limits::for_profile(Profile::Workstation, 32768, 16);
+        let mut lim = Limits::for_role(MachineRole::Shared, 32768, 16);
         lim.light_only = true;
-        let m = machine(Profile::Workstation);
+        let m = machine(MachineRole::Shared);
         let b = budget(&m, &lim);
         let light = job("l", Priority::P3, 0);
         assert_eq!(
@@ -704,12 +705,12 @@ mod tests {
     #[test]
     fn a_light_runners_limits_hold_a_heavy_job_and_keep_the_users_reserve() {
         // [D] pure: `light_runner` is light-only with 2 GiB for the user; the heavy-mode switch lifts only the light rule
-        let lim = Limits::for_profile(Profile::Workstation, 32768, 16).light_runner();
+        let lim = Limits::for_role(MachineRole::Shared, 32768, 16).light_runner();
         assert_eq!(
             (lim.light_only, lim.reserve_user_mib),
             (true, crate::model::LIGHT_RESERVE_MIB)
         );
-        let m = machine(Profile::Workstation);
+        let m = machine(MachineRole::Shared);
         let mut heavy = job("h", Priority::P3, 0);
         heavy.spec.weight = crate::model::Weight::Heavy;
         let b = budget(&m, &lim);
@@ -728,8 +729,8 @@ mod tests {
     #[test]
     fn app_pressure_holds_every_job_on_a_workstation() {
         // [D] pure: the user's apps' memory pressure at the workstation's 2 % holds light and heavy jobs alike
-        let lim = Limits::for_profile(Profile::Workstation, 32768, 16);
-        let mut m = machine(Profile::Workstation);
+        let lim = Limits::for_role(MachineRole::Shared, 32768, 16);
+        let mut m = machine(MachineRole::Shared);
         let mut heavy = job("h", Priority::P1, 0);
         heavy.spec.weight = crate::model::Weight::Heavy;
         let light = job("l", Priority::P1, 0);
@@ -759,10 +760,10 @@ mod tests {
     #[test]
     fn memory_and_the_gap_between_starts() {
         // [D] pure
-        let lim = Limits::for_profile(Profile::Dedicated, 32768, 16);
+        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
         let exp = known(1.0, 512);
         let j = job("j", Priority::P3, 0);
-        let mut m = machine(Profile::Dedicated);
+        let mut m = machine(MachineRole::Dedicated);
         m.last_start = Some(m.now - 4);
         let b = budget(&m, &lim);
         assert_eq!(
@@ -784,9 +785,9 @@ mod tests {
     #[test]
     fn small_jobs_start_back_to_back() {
         // [D] pure (design §5.3 item 3): no gap between two jobs whose history peaks under 1 GiB.
-        let lim = Limits::for_profile(Profile::Dedicated, 32768, 16);
+        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
         let j = job("j", Priority::P3, 0);
-        let mut m = machine(Profile::Dedicated);
+        let mut m = machine(MachineRole::Dedicated);
         m.last_start = Some(m.now - 1);
         m.last_start_small = true;
         let b = budget(&m, &lim);
@@ -799,10 +800,10 @@ mod tests {
     #[test]
     fn a_job_without_history_keeps_the_gap() {
         // [D] pure
-        let lim = Limits::for_profile(Profile::Dedicated, 32768, 16);
+        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
         assert_eq!(lim.start_gap_s, 10);
         let j = job("j", Priority::P3, 0);
-        let mut m = machine(Profile::Dedicated);
+        let mut m = machine(MachineRole::Dedicated);
         m.last_start = Some(m.now - 1);
         m.last_start_small = true;
         let b = budget(&m, &lim);
@@ -821,9 +822,9 @@ mod tests {
     #[test]
     fn a_small_job_after_a_big_one_waits() {
         // [D] pure: the gap lets the last start's memory show before the next is judged; only two small ones skip it.
-        let lim = Limits::for_profile(Profile::Dedicated, 32768, 16);
+        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
         let j = job("j", Priority::P3, 0);
-        let mut m = machine(Profile::Dedicated);
+        let mut m = machine(MachineRole::Dedicated);
         m.last_start = Some(m.now - 1);
         m.last_start_small = false;
         let b = budget(&m, &lim);
@@ -842,7 +843,7 @@ mod tests {
     /// [D] pure (Task 31): the machine's per-job ceiling is a setting that must be above 0 MiB.
     #[test]
     fn the_per_job_ceiling_setting_is_validated() {
-        let lim = Limits::for_profile(Profile::Dedicated, 65_536, 8);
+        let lim = Limits::for_role(MachineRole::Dedicated, 65_536, 8);
         assert_eq!(lim.max_job_mib, None);
         assert_eq!(
             lim.with_max_job_mib(Some(12_288)).unwrap().max_job_mib,
@@ -855,9 +856,9 @@ mod tests {
     #[test]
     fn battery_ok_lets_a_job_run_on_battery_and_flags_it() {
         let j = job("j", Priority::P3, 0);
-        let mut m = machine(Profile::Workstation);
+        let mut m = machine(MachineRole::Shared);
         m.on_ac = false;
-        let lim = Limits::for_profile(Profile::Workstation, 32768, 16);
+        let lim = Limits::for_role(MachineRole::Shared, 32768, 16);
         let b = budget(&m, &lim);
         assert_eq!(
             admit(&j, Priority::P3, &known(1.0, 100), &m, &b, &lim),
@@ -883,8 +884,8 @@ mod tests {
             max: 8192,
         };
         j.spec.weight = crate::Weight::Heavy;
-        let mut m = machine(Profile::Workstation);
-        let mut lim = Limits::for_profile(Profile::Workstation, 65_536, 16);
+        let mut m = machine(MachineRole::Shared);
+        let mut lim = Limits::for_role(MachineRole::Shared, 65_536, 16);
         lim.light_only = true;
         let until = m.now + 600;
         let lim = lim.with_heavy_until(Some(until));
@@ -908,7 +909,7 @@ mod tests {
         // [D] pure: no memory, power, PSI or disk reading counts.
         let lim = Limits::fixed_slots(2);
         let j = job("j", Priority::P3, 0);
-        let mut m = machine(Profile::Workstation);
+        let mut m = machine(MachineRole::Shared);
         m.mem_available_mib = 0;
         m.on_ac = false;
         m.disk_free_gb = 0;
@@ -930,8 +931,8 @@ mod tests {
     fn admission_counts_expected_io() {
         // [D] pure (Task 10b): the running jobs' expected IO and this one's must fit what the device moves; a machine
         // whose device is unknown counts nothing, and a job with no history counts nothing
-        let mut lim = Limits::for_profile(Profile::Dedicated, 32768, 24);
-        let mut m = machine(Profile::Dedicated);
+        let mut lim = Limits::for_role(MachineRole::Dedicated, 32768, 24);
+        let mut m = machine(MachineRole::Dedicated);
         let mut busy = running("r1", Priority::P3, m.now - 60, 512, 512);
         busy.expected.io_p95_mbps = Some(80.0);
         m.running = vec![busy];

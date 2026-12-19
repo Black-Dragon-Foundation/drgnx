@@ -287,7 +287,6 @@ mod tests {
                 folder: d.path().to_path_buf(),
                 slice_root: "t".into(),
                 scheduler: "drgnx-hub".into(),
-                profile: forseti::Profile::Dedicated,
             };
             let rs = probe.reservations();
             assert!(probe.others_present(b).is_empty());

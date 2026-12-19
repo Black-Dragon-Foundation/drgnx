@@ -38,7 +38,15 @@ fn no_old_state_file(b: &saman::Blocking, d: &Path, when: &str) {
 
 /// A serve that starts again beside the runner folder of D.
 fn again(b: &saman::Blocking, d: &Path, up: Up) -> Started {
-    serve_up(b, d, Profile::Dedicated, Shared::default(), None, None, up)
+    serve_up(
+        b,
+        d,
+        MachineRole::Dedicated,
+        Shared::default(),
+        None,
+        None,
+        up,
+    )
 }
 
 /// [D] (the restart story of a hold: the record is the memory) A running attempt the hub's list does not name is held,

@@ -98,7 +98,7 @@ pub fn below_floor(b: &saman::Blocking, probe: &Probe) -> io::Result<bool> {
 /// The stop floor `S` of the runner folder ROOT on a disk of TOTAL bytes: the register's policy (the hub's), else the
 /// built-in one for that disk.
 pub fn stop_floor(b: &saman::Blocking, root: &Path, total: u64) -> u64 {
-    let profile = forseti::Profile::Dedicated;
+    let profile = forseti::MachineRole::Dedicated;
     match crate::sync::register::Register::open(b, root) {
         Ok(reg) => reg.policy_or_builtin(total, profile).stop_floor,
         Err(_) => {
@@ -166,14 +166,7 @@ pub fn watch(b2: &saman::Blocking, root: PathBuf, dir: PathBuf, container: Optio
         tracing::warn!(error = %e, "the disk watch could not record its start size");
     }
     let watch = saman::spawn_thread("sleipnir-disk-watch", move |b| {
-        let Ok(probe) = Probe::system(
-            b,
-            "",
-            "",
-            "drgnx-runner",
-            &root,
-            forseti::Profile::Dedicated,
-        ) else {
+        let Ok(probe) = Probe::system(b, "", "", "drgnx-runner", &root) else {
             return;
         };
         loop {
@@ -298,7 +291,7 @@ mod tests {
             let builtin = |total| {
                 forseti::disk::policy::resolve(
                     total,
-                    forseti::Profile::Dedicated,
+                    forseti::MachineRole::Dedicated,
                     &Default::default(),
                     Default::default(),
                 )
@@ -337,7 +330,6 @@ mod tests {
                 folder: root.to_path_buf(),
                 slice_root: "t".into(),
                 scheduler: "drgnx-hubA".into(),
-                profile: forseti::Profile::Dedicated,
             };
             let mk = |n: &str, add: usize| {
                 let d = root.join("jobs").join(n);

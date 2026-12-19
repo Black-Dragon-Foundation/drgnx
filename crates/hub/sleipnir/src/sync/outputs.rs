@@ -2395,7 +2395,7 @@ mod tests {
     fn policy() -> forseti::disk::policy::DiskPolicy {
         forseti::disk::policy::resolve(
             1000 * GB,
-            forseti::Profile::Dedicated,
+            forseti::MachineRole::Dedicated,
             &Default::default(),
             Default::default(),
         )

@@ -5,7 +5,7 @@ use crate::admit::budget;
 use crate::estimate::{Estimate, UnknownWhy};
 use crate::grant::{Basis, SizeWhy, size_for};
 use crate::history::Predicted;
-use crate::model::{Limits, Profile, Range};
+use crate::model::{Limits, MachineRole, Range};
 use crate::sizing::SizingSettings;
 use crate::testkit::{machine, spec};
 use crate::warm::WarmMode;
@@ -31,8 +31,8 @@ fn basis(evictions: u32) -> Basis {
 #[test]
 fn the_evict_max_th_eviction_makes_the_next_attempt_a_probe() {
     let max = SizingSettings::default().evict_max;
-    let m = machine(Profile::Workstation);
-    let limits = Limits::for_profile(Profile::Workstation, m.mem_total_mib, 8);
+    let m = machine(MachineRole::Shared);
+    let limits = Limits::for_role(MachineRole::Shared, m.mem_total_mib, 8);
     let b = budget(&m, &limits);
     let mut s = spec("small");
     s.mem_mib = Range { min: 256, max: 512 };
@@ -52,8 +52,8 @@ fn the_evict_max_th_eviction_makes_the_next_attempt_a_probe() {
 #[test]
 fn a_probe_after_evictions_waits_for_room_for_its_whole_cap() {
     let max = SizingSettings::default().evict_max;
-    let mut m = machine(Profile::Workstation);
-    let limits = Limits::for_profile(Profile::Workstation, m.mem_total_mib, 8);
+    let mut m = machine(MachineRole::Shared);
+    let limits = Limits::for_role(MachineRole::Shared, m.mem_total_mib, 8);
     m.mem_available_mib = 100;
     let b = budget(&m, &limits);
     let mut s = spec("small");

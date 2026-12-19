@@ -60,7 +60,7 @@ fn cache(id: &str, trust: JobTrust, bytes: u64, age_s: u64) -> DiskItem {
 fn pol() -> DiskPolicy {
     forseti::disk::policy::resolve(
         500 * GB,
-        forseti::Profile::Dedicated,
+        forseti::MachineRole::Dedicated,
         &Default::default(),
         Default::default(),
     )

@@ -165,7 +165,7 @@ fn install_over_the_state_of_the_previous_release() {
         );
 
         // serve, from the installed copy, over the previous release's files
-        let cfg = local_cfg(root.clone(), "hub", Some(exe), (None, None));
+        let cfg = local_cfg(root.clone(), "hub", Some(exe));
         let mut child = draugr::spawn_direct(
             b,
             &child_spec(&cfg).unwrap(),

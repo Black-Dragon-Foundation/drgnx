@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{JobId, Limits, MachineState, Profile};
+use crate::model::{JobId, Limits, MachineRole, MachineState};
 
 /// How far `MemoryMax` comes down per 2 s tick (the oomd spike: 1 GiB stands).
 pub const STEP_MIB: u64 = 1024;
@@ -24,10 +24,10 @@ pub const KILL_EVERY_S: u64 = 5;
 
 /// The cap's bound while no scheduler runs: dedicated `MemTotal − 3 GiB`, workstation `MemTotal − 8 GiB` (the user's
 /// usual apps and their reserve).
-pub fn static_ceiling(profile: Profile, mem_total_mib: u64) -> u64 {
-    let keep = match profile {
-        Profile::Dedicated => 3072,
-        Profile::Workstation => 8192,
+pub fn static_ceiling(role: MachineRole, mem_total_mib: u64) -> u64 {
+    let keep = match role {
+        MachineRole::Dedicated => 3072,
+        MachineRole::Shared => 8192,
     };
     mem_total_mib.saturating_sub(keep)
 }
@@ -134,9 +134,9 @@ mod tests {
     #[test]
     fn static_ceilings_per_profile() {
         // [D] pure
-        assert_eq!(static_ceiling(Profile::Dedicated, 65536), 65536 - 3072);
-        assert_eq!(static_ceiling(Profile::Workstation, 32768), 32768 - 8192);
-        assert_eq!(static_ceiling(Profile::Workstation, 4096), 0);
+        assert_eq!(static_ceiling(MachineRole::Dedicated, 65536), 65536 - 3072);
+        assert_eq!(static_ceiling(MachineRole::Shared, 32768), 32768 - 8192);
+        assert_eq!(static_ceiling(MachineRole::Shared, 4096), 0);
     }
 
     #[test]
@@ -211,8 +211,8 @@ mod tests {
     #[test]
     fn calm_needs_the_ladder_at_normal_and_pressure_under_half_its_limit() {
         // [D] pure
-        let lim = Limits::for_profile(Profile::Dedicated, 32768, 16);
-        let mut m = machine(Profile::Dedicated);
+        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
+        let mut m = machine(MachineRole::Dedicated);
         m.mem_available_mib = 20_000;
         m.psi.mem_some10 = 0.0;
         assert!(calm(Level::Normal, &m, &lim));

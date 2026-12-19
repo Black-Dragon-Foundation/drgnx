@@ -6,7 +6,7 @@
 
 use super::reserve::{self, Reservations};
 use super::run;
-use forseti::{Limits, MachineState, Profile, Psi};
+use forseti::{Limits, MachineRole, MachineState, Psi};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -59,7 +59,6 @@ pub struct Probe {
     pub slice_root: String,
     /// The scheduler this probe reads for; its own reservations are not "others".
     pub scheduler: String,
-    pub profile: Profile,
 }
 
 impl Probe {
@@ -70,7 +69,6 @@ impl Probe {
         scheduler: &str,
         slice_root: &str,
         folder: &Path,
-        profile: Profile,
     ) -> io::Result<Probe> {
         let uid = rustix::process::getuid().as_raw();
         let own = eitri::read_string(
@@ -91,7 +89,6 @@ impl Probe {
             folder: folder.to_path_buf(),
             slice_root: slice_root.to_string(),
             scheduler: scheduler.to_string(),
-            profile,
         })
     }
 
@@ -132,7 +129,7 @@ impl Probe {
             .collect();
         let m = MachineState {
             name: self.name.clone(),
-            profile: self.profile,
+            role: limits.role,
             now,
             boot_id,
             mem_total_mib: mem.total_mib,
@@ -165,7 +162,7 @@ impl Probe {
         if eitri::fs::present(b, self.folder.join(TEST_MACHINE)) {
             let mut m = MachineState {
                 name: String::new(),
-                profile: self.profile,
+                role: MachineRole::Dedicated,
                 now: 0,
                 boot_id: String::new(),
                 mem_total_mib: 0,
@@ -1491,7 +1488,6 @@ mod tests {
             folder: d.path().to_path_buf(),
             slice_root: "t".into(),
             scheduler: "me".into(),
-            profile: Profile::Dedicated,
         };
         let supply = |sys: &Path, name: &str, kind: &str, online: Option<&str>| {
             let p = sys.join("class/power_supply").join(name);
@@ -1567,7 +1563,7 @@ mod tests {
         .unwrap();
         let p = probe(&laptop);
         let m = p
-            .machine(b, 1000, &Limits::for_profile(Profile::Dedicated, 8192, 4))
+            .machine(b, 1000, &Limits::for_role(MachineRole::Dedicated, 8192, 4))
             .unwrap();
         assert_eq!(
             (
@@ -1589,7 +1585,7 @@ mod tests {
             (3.0, 12.5, 0.5, None)
         );
         let m = p
-            .machine(b, 1000, &Limits::for_profile(Profile::Workstation, 8192, 4))
+            .machine(b, 1000, &Limits::for_role(MachineRole::Shared, 8192, 4))
             .unwrap();
         assert_eq!(m.psi.app_mem_some10, Some(7.0));
         assert!(m.others.is_empty() && m.running.is_empty());
@@ -1615,7 +1611,6 @@ mod tests {
                 folder: d.path().to_path_buf(),
                 slice_root: "t".into(),
                 scheduler: "me".into(),
-                profile: Profile::Dedicated,
             };
             eitri::replace_file(
                 b,
@@ -1657,7 +1652,6 @@ mod tests {
                 folder: d.path().to_path_buf(),
                 slice_root: "t".into(),
                 scheduler: "me".into(),
-                profile: Profile::Dedicated,
             };
             let node =
                 |path: &Path| eitri::replace_file(b, std::path::Path::new(&path), b"").unwrap();

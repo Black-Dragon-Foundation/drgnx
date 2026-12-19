@@ -1504,7 +1504,7 @@ mod tests {
     fn the_headroom_line_matches_admission() {
         let m = forseti::MachineState {
             name: "t".into(),
-            profile: forseti::Profile::Dedicated,
+            role: forseti::MachineRole::Dedicated,
             now: 0,
             boot_id: "b".into(),
             mem_total_mib: 32_768,
@@ -1523,7 +1523,7 @@ mod tests {
             others: vec![],
             island: None,
         };
-        let l = forseti::Limits::for_profile(forseti::Profile::Dedicated, 32_768, 8);
+        let l = forseti::Limits::for_role(forseti::MachineRole::Dedicated, 32_768, 8);
         assert_eq!(headroom_mib(&m, &l), forseti::admit::budget(&m, &l).mem_mib);
         assert_eq!(
             headroom_mib(&m, &l),

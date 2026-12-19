@@ -898,6 +898,7 @@ impl Queue {
         fresh.disk.carry_sources(&mut st.disk);
         fresh.telemetry = std::mem::take(&mut st.telemetry);
         for (name, mut r) in std::mem::take(&mut st.runners) {
+            r.session.send(fresh.machine_frame(&name, r.r.role));
             r.session.send(Frame::Hello {
                 version: PROTO_VERSION,
                 hub_id: self.hub_id.clone(),

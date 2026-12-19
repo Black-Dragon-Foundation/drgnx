@@ -28,7 +28,7 @@ jobs under, so it gets none of them, and a runner there refuses every job rather
 ## The machine probe (`linux::probe`)
 
 `Probe` holds where it reads (`/proc`, `/sys`, the user manager's cgroup, `$XDG_RUNTIME_DIR`, the runner folder), so
-tests point it at fixture trees; `Probe::system(name, scheduler, slice_root, folder, profile)` is the real machine.
+tests point it at fixture trees; `Probe::system(name, scheduler, slice_root, folder)` is the real machine.
 
 - **`machine(now, limits) -> MachineState`**: `MemTotal` and `MemAvailable`; PSI `avg10` of system memory and CPU
   `some` and IO `full`, and the user's apps' memory `some` (`app.slice/memory.pressure`) when the limits read it
@@ -1384,7 +1384,7 @@ hub copies its bundle before it sends work. Version 6: `pins` carries `user` (th
 keeps over the owner's quota; a queued job's need is `pinned` only) and the `probe-result`'s facts carry `net`.
 Version 9: the attempts a runner lists in `hello-ok` carry `frozen` (`FrozenInfo`: who paused it or the load numbers of the ladder's
 freeze, and the seconds of the time box left), read from the marks in the attempt's folder.
-Version 10: `hello-ok` carries `ceiling_mib`, the machine's one ceiling for a job (`forseti::ceiling::machine`, computed by
+Version 11: `hello-ok` carries `ceiling_mib`, the machine's one ceiling for a job (`forseti::ceiling::machine`, computed by
 `serve` from `MemTotal`, the floor, the role and the settings, and kept as it is by the hub).
 
 **The host's network facts** (`proto::net`, `linux::netfacts`; runner networking design §4.3). `probe-result`'s `Facts`
@@ -1456,16 +1456,19 @@ and the value is zeroed when the frame drops.
 ## serve
 
 ```
-sleipnir serve --root DIR --prefix P --hub-id H --profile dedicated|workstation [--watchdog DIR]
-               [--allow-own-account] [--allow-admin] [--reserve-mib N] [--reserve-threads N] [--io-pct N] [--island CPUS]
+sleipnir serve --root DIR --prefix P --hub-id H [--watchdog DIR]
+               [--allow-own-account] [--allow-admin] [--io-pct N] [--island CPUS]
 ```
 
 The runner's end of the hub's control channel. On a cloud machine `--watchdog DIR` names the watchdog's folder ("The
 watchdog"). `--allow-own-account` and `--allow-admin` are what the user allowed at `runner add` (kept in the runner's
-record): the Mac contract reads them; Linux takes an administrator's login without them. `--reserve-mib N` and
-`--reserve-threads N` are the reserve for the user on any profile (`forseti::Limits::with_reserve`; `serve` refuses to
-start with a memory reserve between 1 and 1023; the hub passes them from the machine's `jobs.sizing` keys `reserve-mib` and
-`reserve-threads`, at every start). The runner's own `runner.conf` has `[retry] end_tries = N` (5): how many times an
+record): the Mac contract reads them; Linux takes an administrator's login without them. The role and the reserve
+are no flags (`--profile`, `--reserve-mib` and `--reserve-threads` are refused): the hub sends a `machine` frame
+(`role`, and the machine's `jobs.sizing` keys as `sizing`) before each `hello` and at each change, and `serve` applies
+it at once (`forseti::Limits::with_reserve`; a shared machine reads `reserve-mib`, `reserve-threads` and
+`away-reserve-mib`, a dedicated one `dedicated-reserve-mib` and `dedicated-reserve-threads`; a memory reserve between 1
+and 1023 is refused). Until one arrives `serve` is `shared` with the default keys. When the machine's ceiling changes
+after the `hello-ok`, `serve` writes the pool's `memory.max` once and sends a `ceiling` frame. The runner's own `runner.conf` has `[retry] end_tries = N` (5): how many times an
 attempt's end may fail before the runner gives the attempt up (`Platform::end_tries`). `--io-pct N` (1 to 100; `runner add|profile --io-pct`, kept in the runner's record) is the IO gate's limit:
 no job starts while the machine's IO `full avg10` is above it (`forseti::Limits::with_io_pct`; none keeps the profile's;
 `serve` refuses to start on a value outside 1 to 100). `--island CPUS` is the timing island (design §5.6): `serve` refuses to start unless it is whole L3 groups

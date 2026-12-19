@@ -18,7 +18,7 @@ fn a_second_serve_of_one_hub_refuses_while_the_first_holds_the_root() {
         let second = try_serve_up(
             b,
             d.path(),
-            Profile::Dedicated,
+            MachineRole::Dedicated,
             Shared::default(),
             None,
             None,
@@ -31,7 +31,7 @@ fn a_second_serve_of_one_hub_refuses_while_the_first_holds_the_root() {
         let other_hub = try_serve_as(
             b,
             d.path(),
-            Profile::Dedicated,
+            MachineRole::Dedicated,
             Shared::default(),
             Up::default(),
             |c| c.hub_id = "hubB".into(),
@@ -43,7 +43,7 @@ fn a_second_serve_of_one_hub_refuses_while_the_first_holds_the_root() {
             try_serve_up(
                 b,
                 d.path(),
-                Profile::Dedicated,
+                MachineRole::Dedicated,
                 Shared::default(),
                 None,
                 None,
@@ -80,7 +80,7 @@ fn a_restarted_serve_commits_a_build_that_ended_while_it_was_down() {
             let (mut s, out, _, _) = serve_up(
                 b,
                 d.path(),
-                Profile::Dedicated,
+                MachineRole::Dedicated,
                 Shared::default(),
                 None,
                 None,
@@ -118,7 +118,7 @@ fn a_restarted_serve_commits_a_build_that_ended_while_it_was_down() {
         let (mut s, out, _, _) = serve_up(
             b,
             d.path(),
-            Profile::Dedicated,
+            MachineRole::Dedicated,
             Shared::default(),
             None,
             None,

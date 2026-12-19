@@ -129,12 +129,11 @@ pub(super) struct Sample {
     pub disk: Option<forseti::attempt::DiskRoom>,
 }
 
-/// The machine's one ceiling, MiB, for a machine of MEM_TOTAL_MIB under LIMITS and PROFILE: the one place that builds the
-/// inputs of [`forseti::ceiling::machine`].
+/// The machine's one ceiling, MiB, for a machine of MEM_TOTAL_MIB under LIMITS (their role among them) and SIZING: the
+/// one place that builds the inputs of [`forseti::ceiling::machine`].
 pub(super) fn ceiling_of(
     limits: &Limits,
     sizing: &forseti::SizingSettings,
-    profile: forseti::Profile,
     mem_total_mib: u64,
 ) -> u64 {
     let s = forseti::SizingSettings {
@@ -143,12 +142,7 @@ pub(super) fn ceiling_of(
         max_job_mib: limits.max_job_mib.or(sizing.max_job_mib),
         ..sizing.clone()
     };
-    forseti::ceiling::machine(
-        mem_total_mib,
-        limits.floor_mib,
-        forseti::ceiling::Role::from_profile(profile),
-        &s,
-    )
+    forseti::ceiling::machine(mem_total_mib, limits.floor_mib, limits.role, &s)
 }
 
 impl Ctx {
@@ -159,12 +153,33 @@ impl Ctx {
         let Ok(m) = self.platform.machine(b, now_s(), &self.limits) else {
             return 0;
         };
-        ceiling_of(
-            &self.limits,
-            &self.sizing,
-            self.cfg.profile,
-            m.mem_total_mib,
-        )
+        ceiling_of(&self.limits, &self.sizing, m.mem_total_mib)
+    }
+
+    /// The limits and the ceiling for ROLE under SIZING, read from the machine: the platform's limits for the role, the
+    /// reserves, the IO limit, and what a light runner's hub switches set (they stay over a change of role).
+    pub(super) fn limits_for(
+        &self,
+        b: &saman::Blocking,
+        role: forseti::MachineRole,
+        sizing: &forseti::SizingSettings,
+    ) -> villa::Result<(Limits, u64)> {
+        let mut base = self.platform.limits(b, role);
+        if self.cfg.light {
+            base = base.light_runner();
+        }
+        let mut next = self.cfg.limits(base, sizing)?;
+        next.io_device_mbps = self.limits.io_device_mbps;
+        if self.cfg.light {
+            next.no_jobs_on_battery = self.limits.no_jobs_on_battery;
+            next.heavy_until = self.limits.heavy_until;
+            next.max_job_mib = self.limits.max_job_mib;
+        }
+        let ceiling = match self.platform.machine(b, now_s(), &next) {
+            Ok(m) => ceiling_of(&next, sizing, m.mem_total_mib),
+            Err(_) => 0,
+        };
+        Ok((next, ceiling))
     }
 
     /// A job's guard, MiB: the machine's ceiling less the runaway margin, the `MemoryMax` of its slice and the memory of its

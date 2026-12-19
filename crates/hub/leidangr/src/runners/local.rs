@@ -16,7 +16,7 @@
 
 use forseti::disk::{DiskReport, DiskRules, Evicted, Pins};
 use forseti::{
-    Expected, Grant, Job, LastStart, Limits, MachineState, Priority, Profile, Psi, RunningJob,
+    Expected, Grant, Job, LastStart, Limits, MachineRole, MachineState, Priority, Psi, RunningJob,
     WaitReason,
 };
 use sleipnir::sync::guard;
@@ -34,7 +34,7 @@ const MEASURE_BUDGET: std::time::Duration = std::time::Duration::from_millis(200
 /// This machine's limits: the workstation profile's as a light runner's ([`Limits::light_runner`]), the rules the
 /// in-process `serve` takes too.
 pub fn local_limits(mem_total_mib: u64, cores: u32) -> Limits {
-    Limits::for_profile(Profile::Workstation, mem_total_mib, cores).light_runner()
+    Limits::for_role(MachineRole::Shared, mem_total_mib, cores).light_runner()
 }
 
 /// The ladder on M under LIMITS (the workstation's: no pauses) from STATE: the new state, and the ids of our jobs to
@@ -167,7 +167,7 @@ pub fn pass_on(
         return vec![];
     };
     // the hub's machine is a workstation: its register's policy, else the built-in one for this disk
-    let policy = reg.policy_or_builtin(first.total, Profile::Workstation);
+    let policy = reg.policy_or_builtin(first.total, MachineRole::Shared);
     let pass = forseti::disk::plan::Pass {
         df: first,
         trash_pending: 0,
@@ -453,12 +453,7 @@ impl LocalRunner {
         #[cfg(target_os = "linux")]
         let (probe, missing) = match admission {
             Admission::Live => match sleipnir::linux::probe::Probe::system(
-                b,
-                "local",
-                SCHEDULER,
-                SCHEDULER,
-                folder,
-                Profile::Workstation,
+                b, "local", SCHEDULER, SCHEDULER, folder,
             ) {
                 Ok(p) => (Some(p), None),
                 Err(e) => {
@@ -591,11 +586,7 @@ impl LocalRunner {
         #[cfg(target_os = "linux")]
         if let Some(Ok(cpus)) = self.probe.as_ref().map(|p| p.cpus_usable(b)) {
             return self
-                .reserved(Limits::for_profile(
-                    Profile::Workstation,
-                    0,
-                    cpus.len() as u32,
-                ))
+                .reserved(Limits::for_role(MachineRole::Shared, 0, cpus.len() as u32))
                 .cores_usable as usize;
         }
         FIXED_SLOTS as usize
@@ -846,7 +837,7 @@ pub fn job_slice_dir(b: &saman::Blocking, id: &str) -> PathBuf {
 fn counted(running: &[RunningJob], last: LastStart, now: u64) -> MachineState {
     MachineState {
         name: "local".into(),
-        profile: Profile::Workstation,
+        role: MachineRole::Shared,
         now,
         boot_id: String::new(),
         mem_total_mib: 0,
@@ -1021,7 +1012,7 @@ mod tests {
                 ),
                 Err(WaitReason::Threads)
             );
-            let limits = Limits::for_profile(Profile::Workstation, 32768, 16);
+            let limits = Limits::for_role(MachineRole::Shared, 32768, 16);
             let mut m = counted(&[], none, 1000);
             m.mem_total_mib = 32768;
             m.mem_available_mib = 16384;
@@ -1057,7 +1048,7 @@ mod tests {
     // [D] pure (design §5.3 item 3): a small job right after a small one starts here; after a big one it waits
     #[test]
     fn the_local_runner_skips_the_gap_between_small_jobs() {
-        let limits = Limits::for_profile(Profile::Workstation, 32768, 16);
+        let limits = Limits::for_role(MachineRole::Shared, 32768, 16);
         let small = Expected {
             minutes: 1.0,
             cpu: 1.0,

@@ -46,11 +46,14 @@ fn a_ready_asked_while_a_read_runs_is_read_when_that_read_ends() {
 fn a_light_serve_keeps_the_reserve_the_hub_passed() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        let (mut s, out) = serve_tweaked(b, d.path(), |c| {
-            c.light = true;
-            c.reserve_mib = Some(4096);
-            c.reserve_threads = Some(2);
-        });
+        let (mut s, out) = serve_tweaked(b, d.path(), |c| c.light = true);
+        // the keys come in the hub's `machine` frame
+        let keys = forseti::SizingSettings {
+            reserve_mib: Some(4096),
+            reserve_threads: Some(2),
+            ..Default::default()
+        };
+        s.machine(b, MachineRole::Shared, keys);
         assert_eq!(s.limits.reserve_user_mib, 4096);
         assert_eq!(s.limits.reserve_user_threads, 2);
         assert!(s.limits.light_only, "the light rules still hold");

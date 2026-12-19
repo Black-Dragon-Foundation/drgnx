@@ -164,7 +164,7 @@ fn a_restarted_serve_takes_over_the_jobserver_pool_its_running_job_holds() {
         let (mut s, _out, _, _) = serve_up(
             b,
             d.path(),
-            Profile::Dedicated,
+            MachineRole::Dedicated,
             Shared::default(),
             None,
             None,

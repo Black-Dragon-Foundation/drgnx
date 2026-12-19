@@ -41,28 +41,28 @@ impl Out {
 }
 
 fn serve(b: &saman::Blocking, d: &Path) -> (Serve<Out>, Out, Shared<Calls>, Up) {
-    serve_with(b, d, Profile::Dedicated, Shared::default())
+    serve_with(b, d, MachineRole::Dedicated, Shared::default())
 }
 
 /// [`serve`] as PROFILE, with the fake's memory-pressure level shared with the test.
 fn serve_with(
     b: &saman::Blocking,
     d: &Path,
-    profile: Profile,
+    role: MachineRole,
     pressure: Shared<Option<Level>>,
 ) -> (Serve<Out>, Out, Shared<Calls>, Up) {
-    serve_reserving(b, d, profile, pressure, None)
+    serve_reserving(b, d, role, pressure, None)
 }
 
 /// [`serve_with`], with `--reserve-mib`.
 fn serve_reserving(
     b: &saman::Blocking,
     d: &Path,
-    profile: Profile,
+    role: MachineRole,
     pressure: Shared<Option<Level>>,
     reserve_mib: Option<u64>,
 ) -> (Serve<Out>, Out, Shared<Calls>, Up) {
-    serve_full(b, d, profile, pressure, reserve_mib, None)
+    serve_full(b, d, role, pressure, reserve_mib, None)
 }
 
 /// A dedicated [`serve`] with `--island ISLAND`.
@@ -74,7 +74,7 @@ fn serve_island(
     serve_full(
         b,
         d,
-        Profile::Dedicated,
+        MachineRole::Dedicated,
         Shared::default(),
         None,
         Some(island),
@@ -85,25 +85,25 @@ fn serve_island(
 fn serve_full(
     b: &saman::Blocking,
     d: &Path,
-    profile: Profile,
+    role: MachineRole,
     pressure: Shared<Option<Level>>,
     reserve_mib: Option<u64>,
     island: Option<&str>,
 ) -> (Serve<Out>, Out, Shared<Calls>, Up) {
-    serve_up(b, d, profile, pressure, reserve_mib, island, Up::default())
+    serve_up(b, d, role, pressure, reserve_mib, island, Up::default())
 }
 
 /// [`serve_full`] over the attempt units UP says are running: a `serve` started again beside what an earlier one left.
 fn serve_up(
     b: &saman::Blocking,
     d: &Path,
-    profile: Profile,
+    role: MachineRole,
     pressure: Shared<Option<Level>>,
     reserve_mib: Option<u64>,
     island: Option<&str>,
     up: Up,
 ) -> (Serve<Out>, Out, Shared<Calls>, Up) {
-    try_serve_up(b, d, profile, pressure, reserve_mib, island, up).unwrap()
+    try_serve_up(b, d, role, pressure, reserve_mib, island, up).unwrap()
 }
 
 /// The file whose presence in a test's folder makes the fake commit builds for real ([`start_on`]).
@@ -116,7 +116,7 @@ type Started = (Serve<Out>, Out, Shared<Calls>, Up);
 fn try_serve_up(
     b: &saman::Blocking,
     d: &Path,
-    profile: Profile,
+    role: MachineRole,
     pressure: Shared<Option<Level>>,
     reserve_mib: Option<u64>,
     island: Option<&str>,
@@ -124,23 +124,32 @@ fn try_serve_up(
 ) -> villa::Result<Started> {
     let island = island.map(str::to_string);
     let tweak = move |c: &mut Config| {
-        c.reserve_mib = reserve_mib;
         c.island = island;
     };
-    try_serve_as(b, d, profile, pressure, up, tweak)
+    let (mut s, out, calls, up) = try_serve_as(b, d, role, pressure, up, tweak)?;
+    // the reserve is the machine's `jobs.sizing` keys, which the hub sends in the `machine` frame
+    if let Some(mib) = reserve_mib {
+        let keys = forseti::SizingSettings {
+            reserve_mib: Some(mib),
+            dedicated_reserve_mib: mib,
+            ..Default::default()
+        };
+        s.machine(b, role, keys);
+    }
+    Ok((s, out, calls, up))
 }
 
 /// A `serve` as PROFILE over the units UP, with TWEAK applied to the config before it starts.
 fn try_serve_as(
     b: &saman::Blocking,
     d: &Path,
-    profile: Profile,
+    role: MachineRole,
     pressure: Shared<Option<Level>>,
     up: Up,
     tweak: impl FnOnce(&mut Config),
 ) -> villa::Result<Started> {
     let out = Out::default();
-    let (s, calls) = start_on(b, d, profile, pressure, up.clone(), tweak, out.clone())?;
+    let (s, calls) = start_on(b, d, role, pressure, up.clone(), tweak, out.clone())?;
     Ok((s, out, calls, up))
 }
 
@@ -148,13 +157,14 @@ fn try_serve_as(
 fn start_on<W: Write>(
     b: &saman::Blocking,
     d: &Path,
-    profile: Profile,
+    role: MachineRole,
     pressure: Shared<Option<Level>>,
     up: Up,
     tweak: impl FnOnce(&mut Config),
     out: W,
 ) -> villa::Result<(Serve<W>, Shared<Calls>)> {
     let calls = Shared::<Calls>::default();
+    // (the role comes as the hub sends it: the `machine` frame, applied below)
     // a test that wants the fake to commit finished builds into the runner folder's store (as the real platform does,
     // also at the start, for a build that ended while `serve` was down) leaves this file in D first
     if eitri::fs::present(b, d.join(COMMITS)) {
@@ -172,12 +182,9 @@ fn start_on<W: Write>(
         root: d.join("root"),
         prefix: "t".into(),
         hub_id: "hubA".into(),
-        profile,
         name: "fake".into(),
         watchdog: None,
         allow: Default::default(),
-        reserve_mib: None,
-        reserve_threads: None,
         io_pct: None,
         island: None,
         features: vec![],
@@ -186,7 +193,8 @@ fn start_on<W: Write>(
         light: false,
     };
     tweak(&mut cfg);
-    let s = Serve::with_platform(b, cfg, out, Box::new(fake))?;
+    let mut s = Serve::with_platform(b, cfg, out, Box::new(fake))?;
+    s.machine(b, role, forseti::SizingSettings::default());
     Ok((s, calls))
 }
 
@@ -273,7 +281,7 @@ fn a_pong_is_queued_while_the_pipe_is_full() {
         let (mut s, _calls) = start_on(
             b,
             d.path(),
-            Profile::Dedicated,
+            MachineRole::Dedicated,
             Shared::default(),
             Up::default(),
             |_| {},
@@ -319,7 +327,7 @@ fn a_runner_root_inside_a_git_tree_is_refused() {
         let Err(e) = try_serve_up(
             b,
             d.path(),
-            Profile::Dedicated,
+            MachineRole::Dedicated,
             Shared::default(),
             None,
             None,
@@ -338,7 +346,7 @@ fn a_runner_root_inside_a_git_tree_is_refused() {
             try_serve_up(
                 b,
                 clean.path(),
-                Profile::Dedicated,
+                MachineRole::Dedicated,
                 Shared::default(),
                 None,
                 None,
@@ -544,7 +552,7 @@ fn the_available_memory_and_the_set_reserve_reach_the_hub() {
         let (mut s, out, _, _) = serve_reserving(
             b,
             d.path(),
-            Profile::Workstation,
+            MachineRole::Shared,
             Shared::default(),
             Some(1024),
         );
@@ -594,7 +602,7 @@ fn serve_tweaked(
 ) -> (Serve<Out>, Out) {
     let up = Up::default();
     let (s, out, _, _) =
-        try_serve_as(b, d, Profile::Workstation, Shared::default(), up, tweak).unwrap();
+        try_serve_as(b, d, MachineRole::Shared, Shared::default(), up, tweak).unwrap();
     (s, out)
 }
 
@@ -935,7 +943,7 @@ fn a_busy_pool_at_the_start_is_a_private_outputs_fact_in_the_result() {
         let (mut s, out, _calls, up) = serve(b, d.path());
         let root = d.path().join("root");
         let mut reg = crate::sync::register::Register::open(b, &root).unwrap();
-        let mut one = reg.policy_or_builtin(1000 * GB, forseti::Profile::Dedicated);
+        let mut one = reg.policy_or_builtin(1000 * GB, forseti::MachineRole::Dedicated);
         one.max_folders = 1;
         reg.set_policy(b, &one).unwrap();
         drop(reg);
@@ -1117,7 +1125,7 @@ fn a_cancel_for_a_listed_attempt_kills_its_unit() {
         let (mut s2, out2, calls2, _) = serve_up(
             b,
             d.path(),
-            Profile::Dedicated,
+            MachineRole::Dedicated,
             Shared::default(),
             None,
             None,
@@ -1460,8 +1468,7 @@ fn the_platforms_pressure_event_sets_the_ladder() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let pressure = Arc::new(Mutex::new(Some(Level::Normal)));
-        let (mut s, out, calls, _) =
-            serve_with(b, d.path(), Profile::Workstation, pressure.clone());
+        let (mut s, out, calls, _) = serve_with(b, d.path(), MachineRole::Shared, pressure.clone());
         s.handle(
             b,
             Frame::Hello {
@@ -1516,8 +1523,7 @@ fn the_ladder_picks_an_attempt_once_while_it_is_on_its_way_out() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let pressure = Arc::new(Mutex::new(Some(Level::Normal)));
-        let (mut s, out, calls, _) =
-            serve_with(b, d.path(), Profile::Workstation, pressure.clone());
+        let (mut s, out, calls, _) = serve_with(b, d.path(), MachineRole::Shared, pressure.clone());
         s.handle(
             b,
             Frame::Hello {
@@ -1565,7 +1571,8 @@ fn the_ladder_never_evicts_a_health_canary() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let pressure = Arc::new(Mutex::new(Some(Level::Normal)));
-        let (mut s, out, calls, _) = serve_with(b, d.path(), Profile::Dedicated, pressure.clone());
+        let (mut s, out, calls, _) =
+            serve_with(b, d.path(), MachineRole::Dedicated, pressure.clone());
         s.handle(
             b,
             Frame::Hello {
@@ -1745,7 +1752,8 @@ fn the_ladder_resumes_one_paused_job_per_tick_oldest_first() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let pressure = Arc::new(Mutex::new(Some(Level::Pressure)));
-        let (mut s, _, calls, _) = serve_with(b, d.path(), Profile::Dedicated, pressure.clone());
+        let (mut s, _, calls, _) =
+            serve_with(b, d.path(), MachineRole::Dedicated, pressure.clone());
         s.paused = vec!["zed".into(), "amy".into()];
         s.ready(b);
         s.ready(b);
@@ -1806,7 +1814,7 @@ fn serve_start_resumes_what_was_paused() {
         let (_s2, _, calls2, _) = serve_up(
             b,
             d.path(),
-            Profile::Dedicated,
+            MachineRole::Dedicated,
             Shared::default(),
             None,
             None,
@@ -2346,7 +2354,7 @@ fn a_report_names_its_round_and_the_policy_it_keeps() {
         };
         let first = report(out.take());
         assert!(first.round > 0, "{}", first.round);
-        assert_eq!(first.profile, Some(Profile::Dedicated));
+        assert_eq!(first.role, Some(MachineRole::Dedicated));
         assert_eq!(first.policy_hash, "");
         let policy = forseti::disk::policy::DiskPolicy {
             stop_floor: 33 * GB,
@@ -2551,7 +2559,7 @@ fn the_runner_conf_sets_the_output_pool() {
     };
     let set = resolve(
         1000 * GB,
-        forseti::Profile::Dedicated,
+        forseti::MachineRole::Dedicated,
         &raw,
         Default::default(),
     )
@@ -2559,7 +2567,7 @@ fn the_runner_conf_sets_the_output_pool() {
     assert_eq!(pool_limits(&set), (3, 2 << 30));
     let builtin = resolve(
         1000 * GB,
-        forseti::Profile::Dedicated,
+        forseti::MachineRole::Dedicated,
         &RawPolicy::default(),
         Default::default(),
     )
@@ -2573,7 +2581,7 @@ fn the_runner_conf_sets_the_output_pool() {
     // the setting `disk.share-copy-cap` moves it
     let set = resolve(
         1000 * GB,
-        forseti::Profile::Dedicated,
+        forseti::MachineRole::Dedicated,
         &RawPolicy {
             share_copy_cap: Some(Size::Bytes(GB)),
             ..RawPolicy::default()
@@ -2595,7 +2603,7 @@ fn an_offer_waits_with_output_busy_while_every_pool_folder_is_held() {
         let root = d.path().join("root");
         // one folder a partition: the policy's `max-folders`
         let mut reg = crate::sync::register::Register::open(b, &root).unwrap();
-        let mut one = reg.policy_or_builtin(1000 * GB, forseti::Profile::Dedicated);
+        let mut one = reg.policy_or_builtin(1000 * GB, forseti::MachineRole::Dedicated);
         one.max_folders = 1;
         reg.set_policy(b, &one).unwrap();
         drop(reg);

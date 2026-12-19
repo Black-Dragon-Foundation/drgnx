@@ -1,7 +1,8 @@
 //! test-pattern: pure (D). The one memory ceiling of a machine (the allocator design, 5.3.7) and the reserve of each role
 //! in each mode (5.5): numbers in, numbers out; the machine's free memory is no input.
 
-use forseti::ceiling::{Mode, Reserve, Role, largest_reserve_mib, machine, reserve};
+use forseti::MachineRole as Role;
+use forseti::ceiling::{Mode, Reserve, largest_reserve_mib, machine, reserve};
 use forseti::sizing::SizingSettings;
 
 fn shared_with(reserve_mib: u64) -> SizingSettings {

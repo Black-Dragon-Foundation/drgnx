@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use super::policy::*;
 use super::{DAY_S, GB, ItemKind};
-use crate::model::Profile;
+use crate::model::MachineRole;
 
 fn near(got: u64, want_gb: f64) -> bool {
     (got as f64 / GB as f64 - want_gb).abs() < 0.1
@@ -19,9 +19,9 @@ fn raw() -> RawPolicy {
 #[test]
 fn the_defaults_scale_for_256_475_and_4000_gb() {
     let rows = [
-        (256, Profile::Workstation, [5.1, 20.5, 30.7, 64.0]),
-        (475, Profile::Dedicated, [9.5, 38.0, 57.0, 237.5]),
-        (4000, Profile::Dedicated, [20.0, 80.0, 120.0, 2000.0]),
+        (256, MachineRole::Shared, [5.1, 20.5, 30.7, 64.0]),
+        (475, MachineRole::Dedicated, [9.5, 38.0, 57.0, 237.5]),
+        (4000, MachineRole::Dedicated, [20.0, 80.0, 120.0, 2000.0]),
     ];
     for (gb, profile, [s, f_low, f_high, total]) in rows {
         let (p, notices) = resolve(gb * GB, profile, &raw(), OwnerCaps::default());
@@ -36,7 +36,12 @@ fn the_defaults_scale_for_256_475_and_4000_gb() {
         assert!(near(p.total, total), "{gb} GB: total {}", p.total);
         assert!(!p.hash.is_empty(), "{gb} GB: the policy has a hash");
     }
-    let (p, _) = resolve(475 * GB, Profile::Dedicated, &raw(), OwnerCaps::default());
+    let (p, _) = resolve(
+        475 * GB,
+        MachineRole::Dedicated,
+        &raw(),
+        OwnerCaps::default(),
+    );
     assert!(near(p.budget(ItemKind::Output), 106.9), "pool 45 %");
     assert!(near(p.budget(ItemKind::Artifact), 47.5), "artifact 20 %");
     assert!(
@@ -53,7 +58,7 @@ fn the_defaults_scale_for_256_475_and_4000_gb() {
 /// `S < F_low < F_high < T` holds, and `total` fits the disk. A change in one floor changes the hash.
 #[test]
 fn a_tiny_disk_gets_a_consistent_policy() {
-    let (p, notices) = resolve(14 * GB, Profile::Workstation, &raw(), OwnerCaps::default());
+    let (p, notices) = resolve(14 * GB, MachineRole::Shared, &raw(), OwnerCaps::default());
     assert!(notices.is_empty(), "{notices:?}");
     assert_eq!(p.stop_floor, 2 * GB);
     assert_eq!(p.clean_below, 4 * GB);
@@ -62,7 +67,7 @@ fn a_tiny_disk_gets_a_consistent_policy() {
     assert!(p.reserve <= p.total);
     let (q, _) = resolve(
         14 * GB,
-        Profile::Workstation,
+        MachineRole::Shared,
         &RawPolicy {
             stop_floor: Some(Size::Bytes(GB)),
             ..raw()
@@ -76,7 +81,7 @@ fn a_tiny_disk_gets_a_consistent_policy() {
 /// above it. A cap that would give less free space changes nothing.
 #[test]
 fn the_owners_caps_only_add_free_space() {
-    let at = |caps| resolve(475 * GB, Profile::Dedicated, &raw(), caps).0;
+    let at = |caps| resolve(475 * GB, MachineRole::Dedicated, &raw(), caps).0;
     let base = at(OwnerCaps::default());
     let low_quota = at(OwnerCaps {
         quota: Some(100 * GB),
@@ -246,8 +251,13 @@ fn a_floor_chain_out_of_order_falls_back_with_a_notice() {
         from,
         ..raw()
     };
-    let (p, notices) = resolve(475 * GB, Profile::Dedicated, &bad, OwnerCaps::default());
-    let (built_in, _) = resolve(475 * GB, Profile::Dedicated, &raw(), OwnerCaps::default());
+    let (p, notices) = resolve(475 * GB, MachineRole::Dedicated, &bad, OwnerCaps::default());
+    let (built_in, _) = resolve(
+        475 * GB,
+        MachineRole::Dedicated,
+        &raw(),
+        OwnerCaps::default(),
+    );
     assert_eq!(p.stop_floor, built_in.stop_floor);
     assert_eq!(p.clean_below, built_in.clean_below);
     assert_eq!(p.clean_to, built_in.clean_to);
@@ -274,7 +284,7 @@ fn kind_shares_over_100_percent_scale_to_100() {
     }
     let (p, notices) = resolve(
         475 * GB,
-        Profile::Dedicated,
+        MachineRole::Dedicated,
         &RawPolicy { kinds, ..raw() },
         OwnerCaps::default(),
     );
@@ -386,7 +396,12 @@ fn the_blob_store_never_goes_by_age_or_budget() {
 /// every job of the new runner was refused): a policy that lacks a field a later build added reads with its default.
 #[test]
 fn a_policy_of_an_older_hub_reads_with_the_default_share_copy_cap() {
-    let (p, _) = resolve(475 * GB, Profile::Dedicated, &raw(), OwnerCaps::default());
+    let (p, _) = resolve(
+        475 * GB,
+        MachineRole::Dedicated,
+        &raw(),
+        OwnerCaps::default(),
+    );
     let mut doc = serde_json::to_value(&p).unwrap();
     let gone = doc.as_object_mut().unwrap().remove("share_copy_cap");
     assert!(gone.is_some(), "the policy has the field to remove");

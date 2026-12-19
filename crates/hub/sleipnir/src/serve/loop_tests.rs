@@ -68,12 +68,9 @@ fn cfg(d: &Path) -> Config {
         root: d.join("root"),
         prefix: "t".into(),
         hub_id: "hubA".into(),
-        profile: Profile::Dedicated,
         name: "fake".into(),
         watchdog: None,
         allow: Default::default(),
-        reserve_mib: None,
-        reserve_threads: None,
         io_pct: None,
         island: None,
         features: vec![],
@@ -169,6 +166,11 @@ impl Hub {
     }
 
     fn hello(&self) {
+        // the hub's order: the machine's role and keys first, then the hello
+        self.send(&Frame::Machine {
+            role: forseti::MachineRole::Dedicated,
+            sizing: Box::default(),
+        });
         self.send(&Frame::Hello {
             version: PROTO_VERSION,
             hub_id: "hubA".into(),

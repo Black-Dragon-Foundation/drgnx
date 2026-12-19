@@ -369,8 +369,6 @@ impl Drill {
             self.prefix.clone(),
             "--hub-id".into(),
             self.hub.clone(),
-            "--profile".into(),
-            self.profile.into(),
         ];
         for f in &self.features {
             control.extend(["--feature".to_string(), f.clone()]);
@@ -402,6 +400,14 @@ impl Drill {
     }
 
     /// The runner as the registry gives it to the queue.
+    /// The role the drill's `profile` word names: the hub sends it in the `machine` frame before each `hello`.
+    fn role(&self) -> forseti::MachineRole {
+        match self.profile {
+            "workstation" => forseti::MachineRole::Shared,
+            _ => forseti::MachineRole::Dedicated,
+        }
+    }
+
     fn remote(&self) -> RemoteRunner {
         RemoteRunner {
             os: Default::default(),
@@ -411,6 +417,7 @@ impl Drill {
             accept: forseti::Accept::All,
             grace_s: 600,
             image: Some(self.img.clone()),
+            role: self.role(),
         }
     }
 
@@ -1739,6 +1746,7 @@ mod drill {
                     accept: forseti::Accept::All,
                     grace_s: 600,
                     image: Some(d.img.clone()),
+                    role: d.role(),
                 },
                 s,
             );

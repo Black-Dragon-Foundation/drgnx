@@ -1571,7 +1571,7 @@ fn overlay_bytes(f: &Frozen) -> u64 {
 fn runner_state(name: &str, now: u64, running: Vec<RunningJob>) -> forseti::MachineState {
     forseti::MachineState {
         name: name.into(),
-        profile: forseti::Profile::Dedicated,
+        role: forseti::MachineRole::Dedicated,
         now,
         boot_id: String::new(),
         mem_total_mib: 0,

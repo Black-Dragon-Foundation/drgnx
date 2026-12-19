@@ -629,7 +629,7 @@ mod guard {
     fn policy() -> DiskPolicy {
         forseti::disk::policy::resolve(
             1 << 40,
-            forseti::Profile::Dedicated,
+            forseti::MachineRole::Dedicated,
             &Default::default(),
             Default::default(),
         )

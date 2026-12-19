@@ -164,6 +164,7 @@ impl Ctx {
                         jobserver: prep.jobserver.clone(),
                         pooled: prep.pooled.clone(),
                         guard_mib: prep.guard_mib,
+                        role: self.limits.role,
                     },
                     &argv,
                 )
@@ -228,6 +229,7 @@ impl Ctx {
                     jobserver,
                     pooled,
                     guard_mib,
+                    role: self.limits.role,
                 },
             )
         });

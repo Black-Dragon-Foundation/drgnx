@@ -1,7 +1,7 @@
 //! `sleipnir serve`: the runner's end of the hub's control channel (`docs/develop/sleipnir.md`, "serve").
 //!
 //! ```text
-//! sleipnir serve --root DIR --prefix P --hub-id H --profile dedicated|workstation
+//! sleipnir serve --root DIR --prefix P --hub-id H
 //! ```
 //!
 //! It lives on stdin and stdout and exits at their end (or at `bye`, or when no frame came for 45 s): nothing is
@@ -68,7 +68,7 @@ use crate::sync::capture::Entry;
 use crate::sync::outputs;
 use crate::sync::slot;
 use attempts::Meta;
-use forseti::{JobId, Limits, Profile, RunningJob, Verdict};
+use forseti::{JobId, Limits, MachineRole, RunningJob, Verdict};
 use platform::Platform;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -120,7 +120,6 @@ pub struct Config {
     pub root: PathBuf,
     pub prefix: String,
     pub hub_id: String,
-    pub profile: Profile,
     /// The machine's name in results (its host name).
     pub name: String,
     /// A cloud machine's watchdog folder (`--watchdog DIR`): `serve` writes the hub's heartbeat for it and sends what
@@ -129,11 +128,7 @@ pub struct Config {
     /// What `runner add` allowed beyond a Mac's dedicated standard account (`--allow-own-account`, `--allow-admin`);
     /// Linux takes an administrator's account without it, and neither ever takes root.
     pub allow: crate::darwin::probe::Allow,
-    /// The reserve for the user, MiB (`--reserve-mib`, the machine's `jobs.sizing` key `reserve-mib`); none: the profile's.
-    pub reserve_mib: Option<u64>,
-    /// The reserve for the user, threads (`--reserve-threads`, the key `reserve-threads`); none: the profile's.
-    pub reserve_threads: Option<u32>,
-    /// The IO gate's limit, percent (`--io-pct`, 1 to 100); none: the profile's.
+    /// The IO gate's limit, percent (`--io-pct`, 1 to 100); none: the role's.
     pub io_pct: Option<u64>,
     /// The timing island (`--island`, a CPU list of whole L3 groups): timing jobs run on it, work on the rest while one
     /// runs (design §5.6). None: no timing lane here.
@@ -162,14 +157,13 @@ fn plain(s: &str) -> bool {
 }
 
 impl Config {
-    /// `--root DIR --prefix P --hub-id H --profile dedicated|workstation [--watchdog DIR] [--allow-own-account]
-    /// [--allow-admin] [--reserve-mib N] [--reserve-threads N] [--io-pct N] [--island CPUS] [--feature PROJECT:FEATURE]… [--name N]
-    /// [--scheduler S] [--light]` (a workstation's, at least [`forseti::MIN_RESERVE_MIB`]). The last three make the
-    /// hub's own runner a process: its name, its scheduler and the light profile (the hub starts it, see [`Config::to_args`]).
+    /// `--root DIR --prefix P --hub-id H [--watchdog DIR] [--allow-own-account] [--allow-admin] [--io-pct N]
+    /// [--island CPUS] [--feature PROJECT:FEATURE]… [--name N] [--scheduler S] [--light]`. The role and the reserves are
+    /// not flags: the hub sends them in the `machine` frame ([`Frame::Machine`]). The last three flags make the hub's own
+    /// runner a process: its name, its scheduler and the light rules (the hub starts it, see [`Config::to_args`]).
     pub fn parse(b: &saman::Blocking, args: &[&str]) -> villa::Result<Config> {
-        let (mut root, mut prefix, mut hub_id, mut profile) = (None, None, None, None);
-        let (mut watchdog, mut reserve_mib, mut island) = (None, None, None);
-        let mut reserve_threads: Option<u32> = None;
+        let (mut root, mut prefix, mut hub_id) = (None, None, None);
+        let (mut watchdog, mut island) = (None, None);
         let mut io_pct: Option<u64> = None;
         let (mut name, mut scheduler, mut light) = (None, None, false);
         let mut features: Vec<String> = vec![];
@@ -185,17 +179,6 @@ impl Config {
                 "--root" => root = Some(PathBuf::from(val()?)),
                 "--prefix" => prefix = Some(val()?),
                 "--hub-id" => hub_id = Some(val()?),
-                "--profile" => {
-                    profile = Some(match val()?.as_str() {
-                        "dedicated" => Profile::Dedicated,
-                        "workstation" => Profile::Workstation,
-                        p => {
-                            return Err(villa::Error::invalid(format!(
-                                "--profile is dedicated or workstation, not {p}"
-                            )));
-                        }
-                    })
-                }
                 "--watchdog" => {
                     let d = PathBuf::from(val()?);
                     if !d.is_absolute() {
@@ -236,20 +219,6 @@ impl Config {
                         }
                     }
                 }
-                "--reserve-mib" => {
-                    let v = val()?;
-                    reserve_mib = Some(v.parse::<u64>().map_err(|_| {
-                        villa::Error::invalid(format!("--reserve-mib is a number of MiB, not {v}"))
-                    })?);
-                }
-                "--reserve-threads" => {
-                    let v = val()?;
-                    reserve_threads = Some(v.parse::<u32>().map_err(|_| {
-                        villa::Error::invalid(format!(
-                            "--reserve-threads is a number of threads, not {v}"
-                        ))
-                    })?);
-                }
                 other => return Err(villa::Error::invalid(format!("unknown option {other}"))),
             }
         }
@@ -276,20 +245,13 @@ impl Config {
             .map(|s| s.trim().to_string())
             .unwrap_or_else(|_| "runner".into())
         });
-        let profile = profile.ok_or_else(|| villa::Error::invalid("--profile is needed"))?;
-        Limits::for_profile(profile, 0, 1)
-            .with_reserve(reserve_mib, reserve_threads)
-            .map_err(|e| villa::Error::invalid(e.to_string()))?;
         Ok(Config {
             root,
             prefix,
             hub_id,
-            profile,
             name,
             watchdog,
             allow,
-            reserve_mib,
-            reserve_threads,
             io_pct,
             island,
             features,
@@ -308,10 +270,18 @@ impl Config {
         }
     }
 
-    /// BASE (the platform's limits for the profile) with what the hub passed: the reserve for the user and the IO
-    /// limit.
-    pub fn limits(&self, base: Limits) -> villa::Result<Limits> {
-        base.with_reserve(self.reserve_mib, self.reserve_threads)
+    /// BASE (the platform's limits for a role) with the machine's reserve for the user (SIZING: `reserve-mib` and
+    /// `reserve-threads` of a shared machine, `dedicated-reserve-mib` and `dedicated-reserve-threads` of a dedicated
+    /// one) and the IO limit the hub passed.
+    pub fn limits(&self, base: Limits, sizing: &forseti::SizingSettings) -> villa::Result<Limits> {
+        let (mib, threads) = match base.role {
+            MachineRole::Shared => (sizing.reserve_mib, sizing.reserve_threads),
+            MachineRole::Dedicated => (
+                Some(sizing.dedicated_reserve_mib),
+                Some(sizing.dedicated_reserve_threads),
+            ),
+        };
+        base.with_reserve(mib, threads)
             .and_then(|l| l.with_io_pct(self.io_pct.map(|n| n as f64)))
             .map_err(|e| villa::Error::invalid(e.to_string()))
     }
@@ -574,6 +544,8 @@ pub struct Serve<W: Write + 'static> {
     ladder_state: forseti::Ladder,
     /// The machine's job-sizing settings (the ladder's triggers and settle times among them).
     sizing: forseti::SizingSettings,
+    /// The ceiling the hub was last told (`hello-ok`'s, then each [`Frame::Ceiling`]), MiB; 0: none yet.
+    ceiling_told: u64,
     /// The last `MemAvailable` read and when: the fall of memory is read from two reads.
     last_avail: Option<(Instant, u64)>,
     /// What the jobserver keeps of each job that takes part, by job, from its admission to its end ([`pool::Entry`]).
@@ -743,11 +715,13 @@ impl<W: Write + 'static> Serve<W> {
         let root_lock = take_root(b, &cfg.root, &cfg.hub_id)?;
         let scheduler = cfg.scheduler();
         // the light rules first: the reserve the hub passed is set on top of them, never under
-        let mut base = platform.limits(b, cfg.profile);
+        // a runner is a shared machine until the hub's `machine` frame says what it is for ([`Frame::Machine`])
+        let sizing = forseti::SizingSettings::default();
+        let mut base = platform.limits(b, MachineRole::Shared);
         if cfg.light {
             base = base.light_runner();
         }
-        let mut limits = cfg.limits(base)?;
+        let mut limits = cfg.limits(base, &sizing)?;
         limits.io_device_mbps = platform.io_device_mbps();
         let exe = cfg.exe_path()?;
         let bin = cfg.root.join("bin");
@@ -780,7 +754,8 @@ impl<W: Write + 'static> Serve<W> {
                 now_s(),
                 forseti::SizingSettings::default().settle_s,
             ),
-            sizing: forseti::SizingSettings::default(),
+            sizing,
+            ceiling_told: 0,
             last_avail: None,
             pool_jobs: BTreeMap::new(),
             offers_wait: std::collections::VecDeque::new(),
@@ -1014,6 +989,8 @@ impl<W: Write + 'static> Serve<W> {
                 Next::Stop
             }
             Frame::Pong { .. } | Frame::Unknown => Next::Go,
+            // the role and the keys come before the hello: its `hello-ok` carries the ceiling they give
+            Frame::Machine { role, sizing } => self.machine(b2, role, *sizing),
             _ if !self.hello => {
                 self.send(&Frame::Bye {
                     why: "hello first".into(),
@@ -1179,6 +1156,7 @@ impl<W: Write + 'static> Serve<W> {
         // the pool writes the machine-wide limits at each hello: the jobs' slice holds at the ceiling, and the runner's own
         // weights are the normal ones (a hello is the event; a runner that starts again writes them again)
         if h.ceiling_mib > 0 {
+            self.ceiling_told = h.ceiling_mib;
             self.pool_write(pool::Order::WorkMax { mib: h.ceiling_mib }, |_| {});
         }
         self.pool_write(

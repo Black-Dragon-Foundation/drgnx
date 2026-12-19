@@ -196,11 +196,13 @@ pub enum RunnerTrust {
     Shared,
 }
 
-/// A machine's profile: `dedicated` (nobody sits at it) or `workstation` (someone's daily machine).
+/// What a machine is for: `dedicated` (a pure runner, nobody sits at it) or `shared` (a person works on it too). The
+/// record's one fact about the machine's use; the limits and the reserves follow from it ([`Limits::for_role`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Profile {
-    Workstation,
+#[serde(rename_all = "lowercase")]
+pub enum MachineRole {
     Dedicated,
+    Shared,
 }
 
 /// The OS a job runs on, and a runner offers: container jobs are `linux`; a Mac runner's host jobs `macos`.
@@ -561,7 +563,7 @@ pub struct LastStart {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MachineState {
     pub name: String,
-    pub profile: Profile,
+    pub role: MachineRole,
     pub now: u64,
     pub boot_id: String,
     pub mem_total_mib: u64,
@@ -880,9 +882,11 @@ pub const LIGHT_RESERVE_MIB: u64 = 2048;
 /// The smallest reserve a workstation keeps for its user ([`Limits::with_reserve`]).
 pub const MIN_RESERVE_MIB: u64 = 1024;
 
-/// A machine's thresholds. [`Limits::for_profile`] gives the design's; jobq fills its own from its configuration.
+/// A machine's thresholds. [`Limits::for_role`] gives the design's; jobq fills its own from its configuration.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Limits {
+    /// The role these limits are for ([`Limits::for_role`]): the one place `serve` keeps the machine's role.
+    pub role: MachineRole,
     /// Memory never given out.
     pub floor_mib: u64,
     /// Memory kept for the person at the machine.
@@ -924,18 +928,19 @@ fn default_start_gap_s() -> u64 {
 }
 
 impl Limits {
-    /// The design's values for a profile (runners design §6.5, jobq §5.4):
+    /// The design's values for a role (runners design §6.5, jobq §5.4):
     ///
     /// - `dedicated`: floor 2 GiB, no user reserve, every core, PSI limits memory 10 %, CPU 40 %, IO full 10 %,
     ///   overcommit 1.5;
-    /// - `workstation`: floor 1.5 GiB, the user's 4 GiB and 4 threads, PSI limits memory 2 %, the user's apps 2 %,
+    /// - `shared`: floor 1.5 GiB, the user's 4 GiB and 4 threads, PSI limits memory 2 %, the user's apps 2 %,
     ///   CPU 20 %, IO full 5 %, no overcommit, no jobs on battery.
     ///
     /// Both take §4.8's disk rules ([`crate::disk::DiskRules::standard`]) and every job. `mem_total_mib` isn't read
     /// by F1's values.
-    pub fn for_profile(profile: Profile, _mem_total_mib: u64, cores: u32) -> Limits {
-        match profile {
-            Profile::Dedicated => Limits {
+    pub fn for_role(role: MachineRole, _mem_total_mib: u64, cores: u32) -> Limits {
+        match role {
+            MachineRole::Dedicated => Limits {
+                role,
                 floor_mib: 2048,
                 reserve_user_mib: 0,
                 reserve_user_threads: 0,
@@ -956,7 +961,8 @@ impl Limits {
                 max_job_mib: None,
                 heavy_until: None,
             },
-            Profile::Workstation => Limits {
+            MachineRole::Shared => Limits {
+                role,
                 floor_mib: 1536,
                 reserve_user_mib: 4096,
                 // what is taken out of the cores, so that the reserve can be set again from them ([`Limits::with_reserve`])
@@ -1086,6 +1092,7 @@ impl Limits {
     /// Admission by count: at most `n` jobs at once, with no memory, PSI or disk reading (a macOS hub's own machine).
     pub fn fixed_slots(n: u32) -> Limits {
         Limits {
+            role: MachineRole::Shared,
             floor_mib: 0,
             reserve_user_mib: 0,
             reserve_user_threads: 0,
@@ -1114,9 +1121,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn limits_for_profile_match_the_design() {
+    fn limits_for_role_match_the_design() {
         // [D] pure
-        let d = Limits::for_profile(Profile::Dedicated, 65536, 24);
+        let d = Limits::for_role(MachineRole::Dedicated, 65536, 24);
         assert_eq!(d.floor_mib, 2048);
         assert_eq!(d.reserve_user_mib, 0);
         assert_eq!(d.reserve_user_threads, 0);
@@ -1127,7 +1134,7 @@ mod tests {
         assert!(!d.light_only);
         assert_eq!(d.fixed_slots, None);
 
-        let w = Limits::for_profile(Profile::Workstation, 32768, 16);
+        let w = Limits::for_role(MachineRole::Shared, 32768, 16);
         assert_eq!(w.reserve_user_mib, 4096);
         assert_eq!(w.reserve_user_threads, 4);
         assert_eq!(w.cores_usable, 12);
@@ -1142,7 +1149,7 @@ mod tests {
     /// [D] The reserve for the user can be set, to no less than 1024 MiB (or 0), and the budget takes it.
     #[test]
     fn a_workstation_reserve_is_set_and_the_budget_takes_it() {
-        let w = Limits::for_profile(Profile::Workstation, 7168, 4);
+        let w = Limits::for_role(MachineRole::Shared, 7168, 4);
         let small = w.with_reserve(Some(1024), None).unwrap();
         assert_eq!(small.reserve_user_mib, 1024);
         assert_eq!(small.floor_mib, w.floor_mib);
@@ -1154,7 +1161,7 @@ mod tests {
         // the CI Mac of round 17: 5376 MiB available
         let m = MachineState {
             mem_available_mib: 5376,
-            ..crate::testkit::machine(Profile::Workstation)
+            ..crate::testkit::machine(MachineRole::Shared)
         };
         assert_eq!(crate::admit::budget(&m, &w).mem_mib, 5376 - 1536 - 4096);
         assert_eq!(crate::admit::budget(&m, &small).mem_mib, 5376 - 1536 - 1024);
@@ -1165,10 +1172,10 @@ mod tests {
     /// defaults come back with no setting.
     #[test]
     fn a_reserve_on_a_dedicated_machine_lowers_its_budget_by_exactly_that_much() {
-        let d = Limits::for_profile(Profile::Dedicated, 65_536, 24);
+        let d = Limits::for_role(MachineRole::Dedicated, 65_536, 24);
         let m = MachineState {
             mem_available_mib: 20_000,
-            ..crate::testkit::machine(Profile::Dedicated)
+            ..crate::testkit::machine(MachineRole::Dedicated)
         };
         let before = crate::admit::budget(&m, &d);
         let kept = d.with_reserve(Some(2048), Some(2)).unwrap();
@@ -1194,7 +1201,7 @@ mod tests {
         assert_eq!(pool(after) + 2, pool(before));
         // one core stays, and the profile's own values hold with no setting
         assert_eq!(d.with_reserve(None, Some(99)).unwrap().cores_usable, 1);
-        let w = Limits::for_profile(Profile::Workstation, 32_768, 16);
+        let w = Limits::for_role(MachineRole::Shared, 32_768, 16);
         assert_eq!(w.with_reserve(None, None).unwrap(), w);
         let two = w.with_reserve(Some(2048), Some(2)).unwrap();
         assert_eq!((two.reserve_user_mib, two.cores_usable), (2048, 14));

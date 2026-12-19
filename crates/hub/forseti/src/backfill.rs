@@ -139,7 +139,7 @@ pub fn backfill_ok(
 mod tests {
     use super::*;
     use crate::admit::budget;
-    use crate::model::{Limits, Profile};
+    use crate::model::{Limits, MachineRole};
     use crate::testkit::{machine, running};
 
     fn need(mem_mib: u64) -> Need {
@@ -154,8 +154,8 @@ mod tests {
     fn only_head_of_highest_priority_reserves() {
         // [D] pure. 6,000 MiB available on a dedicated machine (floor 2,048): 3,952 free now; r1 gives back its
         // 4,000 at +600 s, r2 its 2,000 at +1,200 s.
-        let lim = Limits::for_profile(Profile::Dedicated, 32768, 16);
-        let mut m = machine(Profile::Dedicated);
+        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
+        let mut m = machine(MachineRole::Dedicated);
         let now = m.now;
         m.mem_available_mib = 6000;
         m.running = vec![

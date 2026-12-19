@@ -211,6 +211,7 @@ async fn a_rows_job_on_r1(
             accept: Accept::All,
             grace_s: 0,
             image: None,
+            role: forseti::MachineRole::Dedicated,
         },
         session,
     );

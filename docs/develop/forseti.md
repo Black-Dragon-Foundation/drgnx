@@ -17,7 +17,8 @@ builds for every target, Android's included, and brings no runtime into jobq. It
   picks the more urgent; `number()` gives 1–5.
 - **Job trust** is `JobTrust::{Public, Private, PrivateKeys}`; **runner trust** `RunnerTrust::{Mine, MyCloud,
   Shared}`.
-- **Profile** is `Profile::{Workstation, Dedicated}`: someone's daily machine, or one nobody sits at.
+- **Machine role** is `MachineRole::{Shared, Dedicated}`: a machine a person also works at, or one nobody sits at (the
+  wire and the settings call it the role; `Role` is the job's).
 
 "Class" names none of these.
 
@@ -42,19 +43,19 @@ run wrote.
 `Job` adds the scheduler's view: its id, its own priority, when it was submitted, its state, attempt, whether it was
 evicted once, disturbed, or has a blocked caller.
 
-`MachineState` is one machine as its probe read it: profile, boot id, memory total and available, PSI, disk free and
+`MachineState` is one machine as its probe read it: role, boot id, memory total and available, PSI, disk free and
 total, the running jobs' declared disk need not yet written (`disk_unused_gib`), power, the last start, the running
 jobs, features, and `others`, the other schedulers' reservations.
 
 `Limits` are the machine's thresholds, never constants in the code:
 
-| | `Limits::for_profile(Dedicated, …)` | `Limits::for_profile(Workstation, …)` |
+| | `Limits::for_role(Dedicated, …)` | `Limits::for_role(Shared, …)` |
 |---|---|---|
 | floor | 2 GiB | 1.5 GiB |
 | the user's reserve | none (0 MiB, 0 threads) | 4 GiB and 4 threads (out of `cores_usable`) |
 
-`Limits::with_reserve(mib, threads)` replaces the reserve for any profile (the machine's `jobs.sizing` keys `reserve-mib`
-and `reserve-threads`; none keeps the profile's value). A memory reserve above 0 is at least `MIN_RESERVE_MIB` = 1 GiB;
+`Limits::with_reserve(mib, threads)` replaces the reserve for any role (the machine's `jobs.sizing` keys of that role;
+none keeps the role's value). A memory reserve above 0 is at least `MIN_RESERVE_MIB` = 1 GiB;
 0 keeps the floor alone. The memory is taken from `admit::budget`; the threads come out of `cores_usable`, which admission
 and the jobserver pool count (at least one core stays).
 | PSI limits (`avg10`) | memory `some` 10 %, CPU 40 %, IO `full` 10 % | memory 2 %, the user's apps 2 %, CPU 20 %, IO 5 % |

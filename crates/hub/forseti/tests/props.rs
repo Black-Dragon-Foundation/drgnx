@@ -66,10 +66,10 @@ fn job(name: &str, own: Priority, submitted: u64) -> Job {
     }
 }
 
-fn machine(profile: Profile, avail: u64, now: u64) -> MachineState {
+fn machine(profile: MachineRole, avail: u64, now: u64) -> MachineState {
     MachineState {
         name: "m".into(),
-        profile,
+        role: profile,
         now,
         boot_id: "boot-a".into(),
         mem_total_mib: avail + 8192,
@@ -267,7 +267,7 @@ proptest! {
 /// reservations (`MachineState.others`), counted by `count_others`. `worst` is the most both have reserved at once.
 #[derive(Clone, Debug)]
 struct Two {
-    profile: Profile,
+    profile: MachineRole,
     avail: u64,
     now: u64,
     ours: [Vec<RunningJob>; 2],
@@ -277,7 +277,7 @@ struct Two {
 const NAMES: [&str; 2] = ["hub", "jobq"];
 
 impl Two {
-    fn new(profile: Profile, avail: u64) -> Self {
+    fn new(profile: MachineRole, avail: u64) -> Self {
         Two {
             profile,
             avail,
@@ -288,7 +288,7 @@ impl Two {
     }
 
     fn limits(&self) -> Limits {
-        Limits::for_profile(self.profile, self.avail + 8192, 64)
+        Limits::for_role(self.profile, self.avail + 8192, 64)
     }
 
     /// What may be reserved in all: `MemAvailable − floor − reserve_user` (nothing is in use yet).
@@ -356,7 +356,7 @@ proptest! {
         avail in 4000u64..64_000,
         jobs in prop::collection::vec((0usize..2, 256u64..8192, 0u64..8192, prop::option::of(0u64..12_000)), 1..24),
     ) {
-        let profile = if dedicated { Profile::Dedicated } else { Profile::Workstation };
+        let profile = if dedicated { MachineRole::Dedicated } else { MachineRole::Shared };
         let mut two = Two::new(profile, avail);
         for (i, (s, min, extra, p95)) in jobs.into_iter().enumerate() {
             two.try_admit(s, &format!("j{i}"), Range { min, max: min + extra }, p95);
@@ -419,7 +419,7 @@ fn admissions_in_every_order_stay_in_the_budget() {
             b,
             &p,
             skuld::Bound::default(),
-            || Two::new(Profile::Dedicated, 12_000),
+            || Two::new(MachineRole::Dedicated, 12_000),
             |two, order| {
                 if two.worst > two.limit() {
                     return Err(format!(
@@ -445,8 +445,8 @@ proptest! {
         total in 8192u64..131_072,
         ticks in prop::collection::vec((0u64..131_072, 0u64..131_072), 1..40),
     ) {
-        let profile = if dedicated { Profile::Dedicated } else { Profile::Workstation };
-        let lim = Limits::for_profile(profile, total, 16);
+        let profile = if dedicated { MachineRole::Dedicated } else { MachineRole::Shared };
+        let lim = Limits::for_role(profile, total, 16);
         let ceiling = static_ceiling(profile, total);
         let (mut high, mut max) = (ceiling, ceiling);
         for (ours, avail) in ticks {
@@ -466,7 +466,7 @@ proptest! {
         jobs in prop::collection::vec((1u8..=5, 0u64..1200, 1u32..30, any::<bool>(), prop::bool::weighted(0.2), 256u64..4096), 1..12),
         rounds in prop::collection::vec((0u64..600, 100u64..20_000), 1..6),
     ) {
-        let mut m = machine(Profile::Dedicated, 32_000, 100_000);
+        let mut m = machine(MachineRole::Dedicated, 32_000, 100_000);
         let mut evicted = std::collections::HashSet::new();
         m.running = jobs
             .iter()
@@ -608,7 +608,7 @@ struct Built2 {
 }
 
 fn limits16() -> Limits {
-    Limits::for_profile(Profile::Dedicated, 65536, 16)
+    Limits::for_role(MachineRole::Dedicated, 65536, 16)
 }
 
 fn run_job(id: JobId, reserve: u64, current: u64, cpu: f64, minutes: f64) -> RunningJob {
@@ -637,7 +637,7 @@ fn build_fleet(f: &Fleet, q: &Queue) -> Built2 {
         .iter()
         .enumerate()
         .map(|(i, (avail, running))| {
-            let mut m = machine(Profile::Dedicated, *avail, NOW);
+            let mut m = machine(MachineRole::Dedicated, *avail, NOW);
             m.name = format!("m{i}");
             m.running = running
                 .iter()
@@ -987,12 +987,12 @@ proptest! {
         let now = 100_000;
         let current = reserve * used_pct / 100;
         let avail = 40_000u64;
-        let mut m = machine(Profile::Dedicated, avail - current.min(avail), now);
+        let mut m = machine(MachineRole::Dedicated, avail - current.min(avail), now);
         let g = Grant { cores: 2, mem_cap_mib: reserve * 2, reserve_mib: reserve };
         let mut r = running("r", Priority::P3, now - age, &g, 10.0);
         r.current_mib = current;
         m.running = vec![r];
-        let lim = Limits::for_profile(Profile::Dedicated, 65_536, 16);
+        let lim = Limits::for_role(MachineRole::Dedicated, 65_536, 16);
         let b = budget(&m, &lim);
         let bound = avail as i64 - lim.floor_mib as i64 - lim.reserve_user_mib as i64 - reserve.max(current) as i64;
         prop_assert!(b.mem_mib >= bound, "budget {} below {} (reserve {}, current {}, age {})", b.mem_mib, bound, reserve, current, age);
@@ -1101,8 +1101,8 @@ proptest! {
         queued in prop::collection::vec((1u8..=5, 128u64..9000, 1u32..120, 0u64..7200), 1..10),
     ) {
         let now = 100_000u64;
-        let limits = Limits::for_profile(Profile::Dedicated, avail + 8192, 64);
-        let mut m = machine(Profile::Dedicated, avail, now);
+        let limits = Limits::for_role(MachineRole::Dedicated, avail + 8192, 64);
+        let mut m = machine(MachineRole::Dedicated, avail, now);
         let mut ends: HashMap<JobId, u64> = HashMap::new();
         for (i, (mem, end_in)) in running_jobs.iter().enumerate() {
             let name = format!("run{i}");

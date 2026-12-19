@@ -12,7 +12,7 @@ use forseti::sizing::{RerunMode, SizingSettings, WarmReserve};
 use forseti::trigger::{Bar, Signal, Trigger, Triggers, Window};
 use forseti::warm::{WarmMode, mode, predict};
 use forseti::{
-    Expected, Grant, JobId, Limits, MachineState, Priority, Profile, Psi, Range, RunningJob,
+    Expected, Grant, JobId, Limits, MachineRole, MachineState, Priority, Psi, Range, RunningJob,
     Verdict, WaitReason,
 };
 use proptest::prelude::*;
@@ -436,7 +436,7 @@ fn job_sizing_replays_the_switch_proof_run() {
     assert!(60 * DAY > s.keep_for_s, "the clock passes keep-for");
 
     // F2: the four running jobs at a memory-fact pressure and a PSI `some` of 30 % (avg60 4.6 %)
-    let lim = Limits::for_profile(Profile::Dedicated, 30_720, 24);
+    let lim = Limits::for_role(MachineRole::Dedicated, 30_720, 24);
     let jobs = vec![
         lj("build", Priority::P4, 100, 2048, 14_000, true),
         lj("clippy", Priority::P4, 120, 2048, 3000, false),
@@ -582,7 +582,7 @@ fn lj(id: &str, p: Priority, started: u64, reserve: u64, current: u64, long: boo
 fn machine(avail: u64, now: u64) -> MachineState {
     MachineState {
         name: "m".into(),
-        profile: Profile::Dedicated,
+        role: MachineRole::Dedicated,
         now,
         boot_id: "b".into(),
         mem_total_mib: 30_720,
@@ -993,8 +993,8 @@ proptest! {
         workstation in any::<bool>(),
     ) {
         let s = SizingSettings::default();
-        let profile = if workstation { Profile::Workstation } else { Profile::Dedicated };
-        let lim = Limits::for_profile(profile, 30_720, 24);
+        let profile = if workstation { MachineRole::Shared } else { MachineRole::Dedicated };
+        let lim = Limits::for_role(profile, 30_720, 24);
         let jobs = vec![
             lj("a", Priority::P4, 10, 1000, 6000, true),
             lj("b", Priority::P3, 20, 1000, 2000, false),
@@ -1006,7 +1006,7 @@ proptest! {
         for (avail, some, full, dt) in trace {
             now += dt;
             let mut m = machine(avail, now);
-            m.profile = profile;
+            m.role = profile;
             m.psi.mem_some10 = some;
             let sig = Signals {
                 some: Psi3 { avg10: some, avg60: some / 2.0, avg300: some / 4.0 },
@@ -1015,7 +1015,7 @@ proptest! {
             };
             let (n, out) = step(&state, &LadderIn { m: &m, limits: &lim, s: &s, signals: sig, jobs: &jobs, now });
             state = n;
-            let base = if profile == Profile::Workstation {
+            let base = if profile == MachineRole::Shared {
                 lim.reserve_user_mib + lim.floor_mib
             } else {
                 lim.floor_mib
@@ -1101,7 +1101,7 @@ proptest! {
             prop_assert!(notice.is_none());
         }
         // PSI some with any up-to never causes a higher level
-        let lim = Limits::for_profile(Profile::Dedicated, 30_720, 24);
+        let lim = Limits::for_role(MachineRole::Dedicated, 30_720, 24);
         let s = SizingSettings { triggers: got.clone(), ..Default::default() };
         let m = machine(20_000, 5000);
         let sig = Signals { some: Psi3 { avg10: 80.0, avg60: 80.0, avg300: 80.0 }, ..Default::default() };

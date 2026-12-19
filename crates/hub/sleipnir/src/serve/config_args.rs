@@ -1,7 +1,6 @@
 //! A [`Config`] as the command line that starts `sleipnir serve` on it: what the hub gives the process of its own runner.
 
 use super::Config;
-use forseti::Profile;
 
 impl Config {
     /// The command line that [`Config::parse`] reads back to this config (`exe` is the child's own binary: not a flag).
@@ -13,12 +12,6 @@ impl Config {
             self.prefix.clone(),
             "--hub-id".into(),
             self.hub_id.clone(),
-            "--profile".into(),
-            match self.profile {
-                Profile::Dedicated => "dedicated",
-                Profile::Workstation => "workstation",
-            }
-            .into(),
             "--name".into(),
             self.name.clone(),
         ];
@@ -31,11 +24,6 @@ impl Config {
         opt(
             "--watchdog",
             self.watchdog.as_ref().map(|d| d.display().to_string()),
-        );
-        opt("--reserve-mib", self.reserve_mib.map(|n| n.to_string()));
-        opt(
-            "--reserve-threads",
-            self.reserve_threads.map(|n| n.to_string()),
         );
         opt("--io-pct", self.io_pct.map(|n| n.to_string()));
         opt("--island", self.island.clone());
