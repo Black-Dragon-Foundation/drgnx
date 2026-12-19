@@ -38,6 +38,15 @@ snapshot, whatever you edit meanwhile.
   never reported) and one log per stage into `--out` (default `.claude/tmp/check/TAG/`). A stage's log is there as soon
   as the stage ends, so a red stage's log can be read while the others still run, or after you stop the check. It
   exits 0 when every stage passed, 1 when one failed and 75 when one had no result. `--detach` starts and returns.
+  After the `rc=` lines, `summary.txt` has the phase times of the check, one row for each line, as `phase WHO NAME
+  start=EPOCH secs=S.S` (`start` is the time of day in seconds since the epoch, `secs` the length). `phase check check`
+  is the whole check, `phase STAGE stage` one stage, and `phase STAGE NAME` each phase of that stage's job: the hub's
+  (`queued`, `held-inputs`, `held`, `starting`, `running`, `stopping`) and its runner's (`checkout`, `outputs-borrow`,
+  `launch`, `setup`, `command`, `results-write`). A newer runner may write a name that this client does not know; it is
+  shown as it is. `jobs why` shows the rows of one job as `phase NAME start=… secs=…` lines. The container's start is
+  part of `command` until the container reports ready, and the release of the output folders comes after `result.json`,
+  so it has no row. `ratatoskr update` prints its steps the same way (`bundle-check`, `store-keep`, `hub-stop`,
+  `hub-start`, `runner-copy`, `canary`) and adds them as `phases` to its `--json` report.
   The files a stage's `outputs` made (job-packs.md, "Stages that change the tree or make files") are copied to
   `OUT/STAGE/` as soon as the stage ends, with its log.
 - `--wait` ends with the check's own result, or with exit 1 when every stage left waits for you alone (a `jobs allow` the

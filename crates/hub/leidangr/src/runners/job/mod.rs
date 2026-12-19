@@ -9,6 +9,7 @@ pub mod due;
 pub mod load;
 pub mod passes;
 pub mod phase;
+pub mod phase_rows;
 pub mod publish;
 pub mod reason;
 pub mod recorded;

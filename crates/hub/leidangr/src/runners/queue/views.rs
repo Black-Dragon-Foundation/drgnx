@@ -231,8 +231,9 @@ impl Queue {
             (Verdict::Infra, None) => "infra".to_string(),
         };
         // the check is the store's: its end once every stage ended, else how each stage stands
-        let (rec, state, ends, warnings) = found?;
+        let (rec, state, ends, warnings, phase_rows) = found?;
         let warned = |job: &str| warnings.get(job).cloned().unwrap_or_default();
+        let timed = |job: &str| phase_rows.get(job).cloned().unwrap_or_default();
         let from_ended = |e: &runstav::methods::runners::CheckEnded| CheckState {
             check: e.check.clone(),
             done: true,
@@ -254,6 +255,7 @@ impl Queue {
                     outputs: self.job_outputs(b, &s.job),
                     needs_user: vec![],
                     warnings: warned(&s.job),
+                    phases: timed(&s.job),
                 })
                 .collect(),
             ended: Some(e.clone()),
@@ -279,6 +281,7 @@ impl Queue {
                         outputs: self.job_outputs(b, &s.job),
                         needs_user: vec![],
                         warnings: warned(&s.job),
+                        phases: timed(&s.job),
                     };
                 }
                 let state = match live(&s.job) {
@@ -302,6 +305,7 @@ impl Queue {
                     outputs: None,
                     needs_user: self.needs_user_in(st, &s.job),
                     warnings: vec![],
+                    phases: timed(&s.job),
                 }
             })
             .collect();
@@ -759,6 +763,9 @@ impl Queue {
             let mut lends: Vec<_> = j.lends.iter().collect();
             lends.sort_by_key(|(n, _)| *n);
             lines.extend(lends.into_iter().map(|(n, v)| lend_line(*n, v)));
+            // the phase times: the hub's own rows from the phase history, then its runner's from the job's end
+            let events = hist.get(id).map(|h| h.as_slice()).unwrap_or_default();
+            lines.extend(jb::phase_rows::lines(events, j.phase.ended(), now));
         }
         lines
     }

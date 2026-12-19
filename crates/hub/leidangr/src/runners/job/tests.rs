@@ -1054,6 +1054,7 @@ fn a_failed_fetch_job_keeps_its_typed_reason() {
                 verdict: Verdict::Red,
                 failure: Some(failure.clone()),
                 cache: None,
+                phases: vec![],
             },
             &ctx(102),
         )

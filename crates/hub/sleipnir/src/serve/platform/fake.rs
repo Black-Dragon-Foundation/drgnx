@@ -225,6 +225,7 @@ impl Fake {
             peaks: vec![],
             cache: None,
             recorded: None,
+            phases: vec![],
             disturbed: false,
             log: String::new(),
         }

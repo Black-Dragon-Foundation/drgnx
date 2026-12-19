@@ -45,13 +45,15 @@ pub struct UnitResult {
 
 /// What a job's end carries to the store: the units it ran for the pass index (empty for a job that is no stage's, and
 /// for one whose machine is not the user's own: a shared runner's word is no pass), and what it failed with.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Evidence {
     pub units: Vec<UnitResult>,
     /// What the attempt failed with, for a verdict that is not a pass ([`Event::Verdict`]).
     pub failure: Option<super::phase::Failure>,
     /// What the attempt's compiler cache did for it, as its runner read it ([`Event::Verdict`]).
     pub cache: Option<super::phase::CacheStats>,
+    /// The attempt's phases as its runner measured them ([`Event::Verdict`]).
+    pub phases: Vec<forseti::phase_row::PhaseRow>,
     /// For an attempt its runner's ladder evicted: the rule's facts ([`Event::Evicted`]).
     pub evict: Option<super::transition::EvictRun>,
     /// What the job's recording gives besides the passes (recorded keys): manifests, comparisons, compile verdicts.
@@ -239,6 +241,7 @@ impl Store {
                 verdict,
                 failure: ev.failure.clone(),
                 cache: ev.cache,
+                phases: ev.phases.clone(),
             },
         };
         Ok(self

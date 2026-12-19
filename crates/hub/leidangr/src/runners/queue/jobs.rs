@@ -421,6 +421,7 @@ impl Queue {
                 verdict,
                 failure,
                 cache: None,
+                phases: vec![],
             },
             now,
         ));

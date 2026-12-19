@@ -278,6 +278,11 @@ pub struct End {
     /// verdict's transition with the rest of the end; none for a job with no cache stats, and for a row an older hub wrote.
     #[serde(default)]
     pub cache: Option<CacheStats>,
+    /// The phases of the attempt as its runner measured them (`result.json`'s `phases`), kept with the end; none for a job
+    /// with no runner, and for a row an older hub wrote. The hub's own phases are read off the phase history
+    /// ([`super::phase_rows`]), never kept here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phases: Vec<forseti::phase_row::PhaseRow>,
 }
 
 /// What a job's compiler cache did for it ([`End::cache`]); the runner's own type, as its `result.json` carries it.

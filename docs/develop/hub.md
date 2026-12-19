@@ -6783,7 +6783,20 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
   `why`, `history`, `artifacts` and `pin` are for the user's and an agent's connections (an agent sees only its own jobs
   in `status`); `jobs/retire` is the user's.
 - **`summary.txt`** (`jobs check --wait`): one `STAGE rc=N` line per stage, `rc=no-result` for a stage that never
-  reported (infra or stopped), never a red code; exit 0 passed, 1 a red, 75 no result.
+  reported (infra or stopped), never a red code; exit 0 passed, 1 a red, 75 no result. After them come the **phase
+  rows** (`phase WHO NAME start=EPOCH secs=S.S`, `kvedja::jobs_cli::phase_lines`).
+  - One row type, `forseti::phase_row::PhaseRow`; the writers' names are `phase_row::name`, a closed list for writers
+    only. On every wire the name is an open string, so an older client reads a newer runner's row and shows it.
+  - **Hub phases are a view of `job_event`** (the one record of each phase change): `leidangr::runners::job::phase_rows`
+    makes one row for each run of steps in the same phase. Nothing is kept a second time.
+  - **Runner phases** are measured with `stund::Lap` (the installed clock; a test moves it with `Manual`). `serve` notes
+    `checkout`, `outputs-borrow` and `launch` in the attempt's `phases.json` (`sleipnir::linux::phases`); job-exec adds
+    `setup`, `command` and `results-write` and puts all of them in `result.json` as `phases`. The hub keeps them in the
+    job's `End` (`End::phases`, as `cache` is kept) and shows them in `jobs why` and in the `phases` lines of
+    `StageState` (`jobs/check-state`).
+  - `ratatoskr update` keeps its own rows (`kvedja::update::phases`) and prints them and adds them to its `--json` report.
+  - Gaps, on purpose: the container's start is part of `command`; the output release comes after `result.json`; the time
+    of an artifact build is the time of the artifact's own job.
 - **The setting `drgnx-runners-jobs-overlay`** names the folder whose `jobs.toml` is added to the project file and whose
   files are frozen beside the overlay (a job that reads them runs only on `mine` runners).
 

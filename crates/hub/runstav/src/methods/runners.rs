@@ -1113,6 +1113,10 @@ pub struct StageState {
     /// mode): one line for each unit, as `jobs check` prints it. Empty: nothing was recorded, or the key misses nothing.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub warnings: Vec<String>,
+    /// The phase times of its job, one line for each: `NAME start=EPOCH secs=S.S` (the hub's phases, then its runner's). The
+    /// name is any word: a client shows the line and does not match on the name. Empty for a stage that never ran a job.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phases: Vec<String>,
 }
 
 /// One thing a waiting stage needs from the user.

@@ -6,6 +6,7 @@ use super::phase::{
     Site, Stop, Why,
 };
 use forseti::Verdict;
+use forseti::phase_row::PhaseRow;
 
 /// Whether VERDICT is the end of an attempt of JOB that runs once more: the progress guard stopped an artifact's build as
 /// `stuck (stall)` (no new output, CPU or IO for its stall limit), the build may run again, and it was not run again for a
@@ -134,6 +135,8 @@ pub enum Event {
         failure: Option<Failure>,
         /// What its compiler cache did for it, as its runner read it; kept in the end.
         cache: Option<CacheStats>,
+        /// The phases of its attempt as its runner measured them; kept in the end.
+        phases: Vec<PhaseRow>,
     },
     /// Its current attempt ended `oom` ([`OomRun`]): it goes back to the queue larger, or it ends `oom` for its reason.
     Oom(OomRun),
@@ -201,6 +204,7 @@ impl Event {
             verdict,
             failure: None,
             cache: None,
+            phases: vec![],
         }
     }
 }
@@ -298,7 +302,8 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
     let end_with = |verdict: Verdict,
                     how: How,
                     given: Option<Failure>,
-                    cache: Option<CacheStats>|
+                    cache: Option<CacheStats>,
+                    phases: Vec<PhaseRow>|
      -> (Phase, Vec<Effect>) {
         let mut fx = vec![Effect::Ended(verdict.clone())];
         if attempt > 0 {
@@ -312,11 +317,12 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 how,
                 failure,
                 cache,
+                phases,
             }),
             fx,
         )
     };
-    let end = |verdict: Verdict, how: How| end_with(verdict, how, None, None);
+    let end = |verdict: Verdict, how: How| end_with(verdict, how, None, None, vec![]);
     let requeue = |r: Requeue| -> (Phase, Vec<Effect>) {
         (
             ready(job, Why::New(Some(r)), ctx),
@@ -363,6 +369,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 detail,
             }),
             None,
+            vec![],
         )
     };
     let same = || Ok((job.phase.clone(), vec![]));
@@ -742,6 +749,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                     detail,
                 }),
                 None,
+                vec![],
             );
             fx.insert(
                 0,
@@ -890,12 +898,14 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 verdict,
                 failure,
                 cache,
+                phases,
             },
         ) => Ok(end_with(
             verdict.clone(),
             How::Ran(site.clone()),
             failure.clone(),
             *cache,
+            phases.clone(),
         )),
         (
             Phase::Offered { runner, .. } | Phase::Detached { runner, .. },
@@ -903,12 +913,14 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 verdict,
                 failure,
                 cache,
+                phases,
             },
         ) => Ok(end_with(
             verdict.clone(),
             How::Ran(Site::Runner(runner.clone())),
             failure.clone(),
             *cache,
+            phases.clone(),
         )),
         (Phase::Stopping { stop, .. }, Event::Verdict { .. }) => {
             Ok(end(Verdict::Cancelled, How::Cancelled(stop.clone())))

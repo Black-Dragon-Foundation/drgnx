@@ -1344,7 +1344,53 @@ pub fn summary_of(state: &CheckState) -> (String, i32) {
     } else {
         check::exit_code(check::worst(&verdicts))
     };
-    (check::summary_lines(&rows), code)
+    let mut text = check::summary_lines(&rows);
+    text.push_str(&phase_lines(state));
+    (text, code)
+}
+
+/// The phase rows of a check, as lines after the `STAGE rc=N` lines of its `summary.txt`: `phase check check` (the whole
+/// check, from its first row to the end of its last), then for each stage `phase STAGE stage` (the same for the stage) and
+/// `phase STAGE NAME` for each row of its job (the hub's phases, then its runner's), each as `start=EPOCH secs=S.S`. The
+/// rows come from the hub (`StageState::phases`): no clock is read here. A name is any word. No row: no line.
+pub fn phase_lines(state: &CheckState) -> String {
+    use forseti::phase_row::{PhaseRow, name};
+    // the span of ROWS as one row called N: from the first start to the last end
+    fn span(n: &str, rows: &[PhaseRow]) -> Option<PhaseRow> {
+        let start = rows.iter().map(|r| r.start).min()?;
+        let end = rows
+            .iter()
+            .map(|r| r.start as f64 + r.secs)
+            .fold(f64::MIN, f64::max);
+        Some(PhaseRow {
+            phase: n.into(),
+            start,
+            secs: (end - start as f64).max(0.0),
+        })
+    }
+    let stages: Vec<(&str, Vec<PhaseRow>)> = state
+        .stages
+        .iter()
+        .map(|s| {
+            let rows: Vec<PhaseRow> = s.phases.iter().filter_map(|l| PhaseRow::parse(l)).collect();
+            (s.stage.as_str(), rows)
+        })
+        .filter(|(_, rows)| !rows.is_empty())
+        .collect();
+    let all: Vec<PhaseRow> = stages.iter().flat_map(|(_, r)| r.iter().cloned()).collect();
+    let Some(whole) = span(name::CHECK, &all) else {
+        return String::new();
+    };
+    let mut out = format!("phase check {}\n", whole.line());
+    for (stage, rows) in &stages {
+        if let Some(row) = span(name::STAGE, rows) {
+            out.push_str(&format!("phase {stage} {}\n", row.line()));
+        }
+        for r in rows {
+            out.push_str(&format!("phase {stage} {}\n", r.line()));
+        }
+    }
+    out
 }
 
 /// The project file as `jobs pack show` prints it: every stage and artifact with the preset it resolved and whether the

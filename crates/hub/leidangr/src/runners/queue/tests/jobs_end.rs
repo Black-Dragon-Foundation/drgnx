@@ -470,6 +470,68 @@ fn a_stage_end_keeps_its_cache_hits() {
     .unwrap();
 }
 
+// [D] pure (phase times): a runner's `finished` frame whose result carries its phase rows gives the job's end those rows, a
+// row whose name this hub does not know included, and a broken row in the list is dropped; `jobs why` shows them as
+// `phase` lines after the hub's own rows. An older runner's result (no rows) gives none.
+#[test]
+fn a_stage_end_keeps_the_phase_rows_of_its_runner_and_why_shows_them() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let r = fetch_on_r1(&q);
+            frame(
+                &q,
+                "r1",
+                Frame::Finished {
+                    r,
+                    result: json!({
+                        "verdict": "Pass",
+                        "phases": [
+                            {"phase": "command", "start": 100, "secs": 2.5},
+                            {"phase": "a-phase-of-a-newer-runner", "start": 103, "secs": 0.5},
+                            {"phase": 7},
+                        ],
+                    }),
+                },
+                102,
+            );
+            let end = stored(&q, &fetch_id())
+                .await
+                .phase
+                .ended()
+                .cloned()
+                .expect("ended");
+            let kept: Vec<(String, u64)> = end
+                .phases
+                .iter()
+                .map(|p| (p.phase.clone(), p.start))
+                .collect();
+            assert_eq!(
+                kept,
+                vec![
+                    ("command".to_string(), 100),
+                    ("a-phase-of-a-newer-runner".to_string(), 103)
+                ]
+            );
+            let lines = q.wait_lines_on_owner(&fetch_id(), 200);
+            assert!(
+                lines.contains(&"phase command start=100 secs=2.5".to_string()),
+                "{lines:?}"
+            );
+            assert!(
+                lines.contains(&"phase a-phase-of-a-newer-runner start=103 secs=0.5".to_string()),
+                "{lines:?}"
+            );
+            assert!(
+                lines.iter().any(|l| l.starts_with("phase running start=")),
+                "the hub's own row: {lines:?}"
+            );
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure (the proof run of 2026-12-13: `jobs why` showed no `outputs:` line for any proof job, though each runner's
 // result named one): the lend fact of a runner's `finished` frame is the job's own record, kept in the transaction of the
 // attempt's end, so `jobs why` of an ended job names the folders its attempt got after the attempts' map forgot it

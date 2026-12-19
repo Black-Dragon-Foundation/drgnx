@@ -1595,6 +1595,39 @@ fn runners_upgrade_one_at_a_time_in_the_same_run() {
     .unwrap();
 }
 
+/// [D] (phase times) an update that goes through keeps a row for each step that takes time, in the order the steps ran: the
+/// bundle check, the store keep, the hub's stop and start, and for each runner its copy and its canary. A row has a start
+/// and a length that is not negative.
+#[test]
+fn an_update_keeps_a_phase_row_for_each_step_that_takes_time() {
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let mut fake = Fake::new(d.path());
+        fake.runners = vec!["a".into(), "b".into()];
+        let b = build(b2, d.path(), "c1");
+        let (end, rows) =
+            ratatoskr::update::run_timed(b2, &fake, &fake.env, &fake.layout, &fake.from(&b));
+        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+        let names: Vec<&str> = rows.iter().map(|r| r.phase.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "hub-stop",
+                "store-keep",
+                "hub-start",
+                "bundle-check",
+                "runner-copy",
+                "canary",
+                "runner-copy",
+                "canary"
+            ],
+            "{rows:?}"
+        );
+        assert!(rows.iter().all(|r| r.secs >= 0.0), "{rows:?}");
+    })
+    .unwrap();
+}
+
 /// The text that names the way out when the hub cannot build or judge a commit.
 const WAY_OUT: &str = "update --from DIR";
 

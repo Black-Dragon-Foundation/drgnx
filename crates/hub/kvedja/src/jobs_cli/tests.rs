@@ -563,10 +563,55 @@ fn state(stages: &[(&str, &str, Option<&str>)]) -> CheckState {
                 outputs: None,
                 needs_user: vec![],
                 warnings: vec![],
+                phases: vec![],
             })
             .collect(),
         ended: None,
     }
+}
+
+/// [D] (phase times) the rows of a check's stages are in `summary.txt` after the `rc=` lines: the check's own row, then for
+/// each stage its row and its job's rows, with the start as a time of day and the length in seconds; a name that this client
+/// does not know is shown as it is; a stage with no rows has no line; a summary with no rows at all is the old one.
+#[test]
+fn the_summary_has_the_phase_rows_after_the_rc_lines() {
+    let mut s = state(&[
+        ("build", "pass", Some("0")),
+        ("lint", "pass", Some("0")),
+        ("doc", "pass", Some("0")),
+    ]);
+    s.stages[0].phases = vec![
+        "queued start=100 secs=30.0".into(),
+        "running start=130 secs=70.0".into(),
+    ];
+    s.stages[1].phases = vec!["a-phase-of-a-newer-runner start=105 secs=10.0".into()];
+    let (text, code) = summary_of(&s);
+    assert_eq!(code, 0);
+    assert_eq!(
+        text,
+        "build rc=0\nlint rc=0\ndoc rc=0\n\
+         phase check check start=100 secs=100.0\n\
+         phase build stage start=100 secs=100.0\n\
+         phase build queued start=100 secs=30.0\n\
+         phase build running start=130 secs=70.0\n\
+         phase lint stage start=105 secs=10.0\n\
+         phase lint a-phase-of-a-newer-runner start=105 secs=10.0\n"
+    );
+    let plain = state(&[("build", "pass", Some("0"))]);
+    assert_eq!(summary_of(&plain).0, "build rc=0\n");
+}
+
+/// [D] A row that is no row is left out; the check's row still spans the rows that read.
+#[test]
+fn a_phase_line_that_does_not_read_is_left_out_of_the_summary() {
+    let mut s = state(&[("build", "pass", Some("0"))]);
+    s.stages[0].phases = vec!["garbage".into(), "running start=50 secs=5.0".into()];
+    let text = summary_of(&s).0;
+    assert!(
+        text.contains("phase check check start=50 secs=5.0\n"),
+        "{text}"
+    );
+    assert!(!text.contains("garbage"), "{text}");
 }
 
 /// A stage of STATE that waits for the user: its allow command is COMMAND.

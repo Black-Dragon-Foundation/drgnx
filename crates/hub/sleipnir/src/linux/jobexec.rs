@@ -11,12 +11,14 @@
 
 use super::jobwait;
 use super::parse::{self, Parser};
+use super::phases;
 use super::podman::DEADLINE_ENV;
 use super::probe::CgroupStat;
 use super::progress::{self, GuardLimits, Tracker};
 use super::result::{ResultJson, RowResult};
 use super::slices;
 use forseti::classify::{ExitEvidence, infra};
+use forseti::phase_row::name;
 use forseti::{Expect, Grant, Verdict};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read};
@@ -522,6 +524,8 @@ struct HelperEnd {
 /// Runs SPEC from the attempt's folder DIR and writes `result.json` there; the result.
 pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
     let t0 = stund::Instant::now();
+    let setup_lap = stund::Lap::start();
+    let mut rows: Vec<forseti::phase_row::PhaseRow> = vec![];
     let offsets: Vec<(PathBuf, u64)> = spec
         .state_logs
         .iter()
@@ -609,6 +613,10 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
     };
     let period = Duration::from_secs(period);
     let mut next = period;
+    // the setup ends here: the command starts (or never will)
+    rows.push(phases::row(name::SETUP, &setup_lap));
+    let command_lap = stund::Lap::start();
+    let commanded = seen.setup.is_none();
     if seen.setup.is_none() {
         let deadline = stund::wall()
             .duration_since(std::time::UNIX_EPOCH)
@@ -746,6 +754,10 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
             }
         }
     }
+    if commanded {
+        rows.push(phases::row(name::COMMAND, &command_lap));
+    }
+    let results_lap = stund::Lap::start();
     let mut recorded = None;
     if let Some(h) = helper {
         let ended = h.end();
@@ -796,6 +808,12 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
         .cache_stats
         .as_ref()
         .and_then(|p| super::cachestats::of_file(b, p));
+    // the rows the runner's serve noted before the launch, then this part's own
+    result.phases = phases::read(b, dir);
+    result.phases.extend(rows);
+    result
+        .phases
+        .push(phases::row(name::RESULTS_WRITE, &results_lap));
     if let Err(e) = result.write(b, dir) {
         annall::eline!("sleipnir job-exec: result.json: {e}");
     }
@@ -1035,6 +1053,7 @@ fn judge_run(
         peaks: vec![],
         cache: None,
         recorded: None,
+        phases: vec![],
         disturbed,
         log: spec.log.display().to_string(),
     }

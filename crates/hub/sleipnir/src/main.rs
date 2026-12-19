@@ -389,6 +389,7 @@ fn job_setup_failed(b: &saman::Blocking, dir: &std::path::Path, why: &str) -> Ex
         peaks: vec![],
         cache: None,
         recorded: None,
+        phases: vec![],
         disturbed: false,
         log: spec.log.display().to_string(),
     };

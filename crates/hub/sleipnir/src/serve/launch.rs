@@ -7,9 +7,19 @@ use super::calls::{self, AttemptKey};
 use super::platform::LaunchReq;
 use super::work::Ctx;
 use super::{Next, Pins, PoolLent, Prepared, Serve, SyncIn, UNITS_WAIT_S, now_s, slot};
+use crate::linux::phases;
 use crate::proto::{Frame, JobRef};
 use forseti::Verdict;
+use forseti::phase_row::name;
 use std::io::Write;
+
+/// The phase NAME that LAP started, ended now, noted in the attempt's folder DIR for job-exec to put into its result. A
+/// phase time is a measure: a note that fails is said and the attempt goes on.
+fn note_phase(b: &saman::Blocking, dir: &std::path::Path, n: &str, lap: &stund::Lap) {
+    if let Err(e) = phases::note(b, dir, phases::row(n, lap)) {
+        annall::eline!("sleipnir serve: the phase {n}: {e}");
+    }
+}
 
 /// What a `start` made of an attempt: parked for the hub's units plan (with the `units` frame), or launched.
 enum Started {
@@ -70,6 +80,7 @@ impl Ctx {
         let mut slot_held = None;
         let mut git_ro = None;
         let mut tree = vec![];
+        let lap = stund::Lap::start();
         let src = match &sync {
             Some(s) => self
                 .checkout(b, &dir, &meta, s)
@@ -84,6 +95,9 @@ impl Ctx {
                 .map_err(villa::Error::unavailable),
             None => Ok(dir.join("src")),
         };
+        if sync.is_some() {
+            note_phase(b, &dir, name::CHECKOUT, &lap);
+        }
         // the slot instance and its build dir join the disk register, or are used again
         if let Some((_, n)) = meta.slot.as_deref().and_then(slot::split_instance) {
             self.register_slot(b, &meta.spec, n);
@@ -95,10 +109,12 @@ impl Ctx {
             annall::eline!("sleipnir serve: the timing island: {e}");
         }
         // the output folders: mountpoints in the source, and the pool's folders for the pooled outputs
+        let lap = stund::Lap::start();
         let lent = src
             .as_ref()
             .ok()
             .and_then(|s| self.lend(b, &dir, &meta, s, tree));
+        note_phase(b, &dir, name::OUTPUTS_BORROW, &lap);
         let pooled: Vec<crate::sync::outputs::Pooled> = lent
             .iter()
             .flat_map(|p| {
@@ -183,6 +199,7 @@ impl Ctx {
             slot_held,
         } = p;
         let ran_in = image.clone();
+        let lap = stund::Lap::start();
         let launched = src.and_then(|src| {
             // the runner's own check of the hub's hosts, whatever the hub sent (a pack job: only what its entry declares
             // and the project's `net` list covers)
@@ -209,6 +226,7 @@ impl Ctx {
                 },
             )
         });
+        note_phase(b, &dir, name::LAUNCH, &lap);
         match launched {
             Ok((unit, pid)) => {
                 let at = now_s();
