@@ -57,11 +57,11 @@ impl Inner {
 /// latest word: the pass began before it, so what it found is not "the next change". USER_NOW is the user's state when
 /// the pass ends.
 pub(super) fn a_pass_ends_the_stop(
-    _held_at_start: bool,
-    files_changed: usize,
+    held_at_start: bool,
+    files_changed: u32,
     user_now: UserState,
 ) -> bool {
-    files_changed > 0 && user_now == UserState::Stopped
+    held_at_start && files_changed > 0 && user_now == UserState::Stopped
 }
 
 #[cfg(test)]
