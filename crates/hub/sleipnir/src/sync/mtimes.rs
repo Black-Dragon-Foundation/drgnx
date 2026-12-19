@@ -73,3 +73,159 @@ pub(super) fn sync_mtimes(
     }
     (touched, seen)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// "now" is far past every time these tests give a file.
+    const LONG_AGO: i64 = 100_000;
+
+    /// The root of a checkout, its tree, the folder's manifest and the times it built the files against.
+    type Built = (
+        tempfile::TempDir,
+        Vec<(String, String)>,
+        BTreeMap<String, String>,
+        BTreeMap<String, Stamp>,
+    );
+
+    fn set(p: &Path, secs: i64) {
+        let t = Timespec {
+            tv_sec: secs,
+            tv_nsec: 0,
+        };
+        let ts = Timestamps {
+            last_access: t,
+            last_modification: t,
+        };
+        utimensat(CWD, p, &ts, AtFlags::empty()).unwrap();
+    }
+
+    fn mtime(b: &saman::Blocking, p: &Path) -> i64 {
+        eitri::fs::metadata(b, p).unwrap().mtime()
+    }
+
+    /// A checkout of FILES, each file at the time the folder was built against (its time in TIMES); every directory is
+    /// as new as the checkout. Returns the root, the tree, and the folder's manifest and times.
+    fn checkout(b: &saman::Blocking, files: &[(&str, i64)]) -> Built {
+        let root = tempfile::tempdir().unwrap();
+        let (mut tree, mut manifest, mut times) = (vec![], BTreeMap::new(), BTreeMap::new());
+        for (rel, secs) in files {
+            let p = root.path().join(rel);
+            eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
+            eitri::replace_file(b, &p, AsRef::<[u8]>::as_ref("x")).unwrap();
+            set(&p, *secs);
+            tree.push(((*rel).to_string(), "blob".to_string()));
+            manifest.insert((*rel).to_string(), "blob".to_string());
+            times.insert((*rel).to_string(), (*secs, 0));
+        }
+        (root, tree, manifest, times)
+    }
+
+    fn run(
+        b: &saman::Blocking,
+        root: &Path,
+        tree: &[(String, String)],
+        manifest: &BTreeMap<String, String>,
+        times: &BTreeMap<String, Stamp>,
+    ) {
+        sync_mtimes(b, root, tree, (Some(manifest), times), true);
+    }
+
+    #[test]
+    fn a_directory_of_equal_files_gets_the_newest_of_them() {
+        saman::entry(|b| {
+            let (root, tree, manifest, times) =
+                checkout(b, &[("src/a.rs", 1000), ("src/sub/b.rs", 2000)]);
+            run(b, root.path(), &tree, &manifest, &times);
+            assert_eq!(mtime(b, &root.path().join("src/sub")), 2000);
+            assert_eq!(mtime(b, &root.path().join("src")), 2000);
+            assert_eq!(mtime(b, root.path()), 2000, "the tree root too");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_new_file_makes_its_directory_and_every_parent_now() {
+        saman::entry(|b| {
+            let (root, mut tree, manifest, times) = checkout(
+                b,
+                &[
+                    ("src/a.rs", 1000),
+                    ("src/sub/b.rs", 2000),
+                    ("other/c.rs", 3000),
+                ],
+            );
+            let p = root.path().join("src/sub/new.rs");
+            eitri::replace_file(b, &p, AsRef::<[u8]>::as_ref("x")).unwrap();
+            tree.push(("src/sub/new.rs".into(), "blob".into()));
+            run(b, root.path(), &tree, &manifest, &times);
+            for d in ["src/sub", "src"] {
+                assert!(mtime(b, &root.path().join(d)) > LONG_AGO, "{d}");
+            }
+            assert!(mtime(b, root.path()) > LONG_AGO, "the tree root");
+            assert_eq!(mtime(b, &root.path().join("other")), 3000, "a sibling");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_changed_file_makes_its_directory_and_every_parent_now() {
+        saman::entry(|b| {
+            let (root, mut tree, manifest, times) = checkout(
+                b,
+                &[
+                    ("src/a.rs", 1000),
+                    ("src/sub/b.rs", 2000),
+                    ("other/c.rs", 3000),
+                ],
+            );
+            tree[1].1 = "other blob".into();
+            run(b, root.path(), &tree, &manifest, &times);
+            for d in ["src/sub", "src"] {
+                assert!(mtime(b, &root.path().join(d)) > LONG_AGO, "{d}");
+            }
+            assert!(mtime(b, root.path()) > LONG_AGO, "the tree root");
+            assert_eq!(mtime(b, &root.path().join("other")), 3000, "a sibling");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_removed_file_makes_its_directory_and_every_parent_now() {
+        saman::entry(|b| {
+            let (root, tree, mut manifest, mut times) = checkout(
+                b,
+                &[
+                    ("src/a.rs", 1000),
+                    ("src/sub/b.rs", 2000),
+                    ("other/c.rs", 3000),
+                ],
+            );
+            // the folder was built with src/sub/gone.rs, which this tree no longer has
+            manifest.insert("src/sub/gone.rs".into(), "blob".into());
+            times.insert("src/sub/gone.rs".into(), (1500, 0));
+            run(b, root.path(), &tree, &manifest, &times);
+            for d in ["src/sub", "src"] {
+                assert!(mtime(b, &root.path().join(d)) > LONG_AGO, "{d}");
+            }
+            assert!(mtime(b, root.path()) > LONG_AGO, "the tree root");
+            assert_eq!(mtime(b, &root.path().join("other")), 3000, "a sibling");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_directory_that_holds_no_tree_file_is_left_as_it_is() {
+        saman::entry(|b| {
+            let (root, tree, manifest, times) = checkout(b, &[("src/a.rs", 1000)]);
+            let empty = root.path().join("src/empty");
+            eitri::fs::create_dir_all(b, &empty).unwrap();
+            set(&empty, 500);
+            run(b, root.path(), &tree, &manifest, &times);
+            assert_eq!(mtime(b, &empty), 500);
+            assert_eq!(mtime(b, &root.path().join("src")), 1000);
+        })
+        .unwrap();
+    }
+}
