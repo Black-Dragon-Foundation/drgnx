@@ -16,6 +16,9 @@ A root's index has one state the user sees, typed on the wire (`runstav::methods
 | `paused` | it waits | `why`: `user`, `battery`, `load`, `disk-floor`, `store-slow`, `no-embedder`, `engine` or `failed`; `text`, the words for a person (no client reads meaning from it) |
 | `stopped` | the user stopped it; the next change or `search/index` continues | none |
 
+A change ends a stop only when the tier 1 pass that finds it began after the stop. A pass that was running when the
+user stopped (the first build of a root, for one) does not: the stop is the user's latest word.
+
 **Store pressure.** Each store thread judges its own disk (`urdr::pressure`): the time of its commits (smoothed), the
 age and the depth of the background requests it takes, and its WAL's size. It publishes one typed state, `normal`,
 `elevated` or `saturated`, with the reason and the time it last measured. The thread is the one writer; everyone else

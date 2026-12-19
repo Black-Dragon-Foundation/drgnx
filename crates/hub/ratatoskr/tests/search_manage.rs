@@ -566,6 +566,57 @@ fn stop_keeps_the_done_part_and_the_watcher() {
     .unwrap()
 }
 
+/// A tier 1 pass that began before the user's stop does not end it, whatever it found. The order is fixed by the test, not
+/// by timing: the pass starts (its future is polled once, and then not polled), the user stops, the pass ends having
+/// found a changed file. The root stays stopped. (The race that failed conformance `search/managing-an-index` step 15:
+/// the first build of a root ended after the user's stop and resumed the root.)
+#[test]
+fn a_pass_that_began_before_the_stop_leaves_the_root_stopped() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let root = repo(b, home.path(), "a", 5, false);
+            let permits = Arc::new(Semaphore::new(100));
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                vec![],
+                &no_power(),
+                &permits,
+            )
+            .await;
+            eitri::fs::write_async(
+                root.join("core/new.el"),
+                ";;; new.el\n(defun new-run () 1)\n",
+            )
+            .await
+            .unwrap();
+            let mut pass = Box::pin(p.refresh_now());
+            // the pass has begun: it is polled once, and the test does not poll it again until the stop is done
+            std::future::poll_fn(|cx| {
+                assert!(
+                    std::future::Future::poll(pass.as_mut(), cx).is_pending(),
+                    "the pass is still running"
+                );
+                std::task::Poll::Ready(())
+            })
+            .await;
+            p.stop().await.unwrap();
+            assert_eq!(p.state(), RootState::Stopped);
+            let r = pass.await.unwrap();
+            assert!(r.files_changed > 0, "the pass found the new file");
+            assert_eq!(
+                p.state(),
+                RootState::Stopped,
+                "a stop that came while the pass ran is the user's latest word"
+            );
+        })
+    })
+    .unwrap()
+}
+
 /// Pattern C. Deleting a root removes its store, its packs and the vectors only it held; a vector another root's store
 /// holds stays, as does the other root's own.
 #[test]

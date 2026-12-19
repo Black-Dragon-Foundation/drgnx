@@ -287,6 +287,16 @@ fn cargo() -> Command {
     Command::new(stig::var("CARGO").unwrap_or_else(|| "cargo".into()))
 }
 
+/// `cargo` for a check or a fix of the tree at ROOT: it builds in `ROOT/target`, whatever `CARGO_TARGET_DIR` the caller
+/// has. What a check says (which units compiled, which failed) is a fact of that tree: a target folder that another
+/// workspace shares mixes in the units of a package of the same name and path (cargo names a unit by the package's path
+/// from its workspace), so a package that fails here would read as built from another tree's files.
+fn cargo_in(root: &Path) -> Command {
+    let mut c = cargo();
+    c.env("CARGO_TARGET_DIR", root.join("target"));
+    c
+}
+
 /// The packages of the workspace at ROOT (`cargo metadata --no-deps`).
 fn workspace_packages(b: &saman::Blocking, root: &Path) -> villa::Result<Vec<Package>> {
     #[derive(Deserialize)]
@@ -543,7 +553,7 @@ fn check(
     let mut diags: Vec<Diag> = Vec::new();
     let mut units = diag::Units::default();
     for call in calls {
-        let out = cargo()
+        let out = cargo_in(root)
             .args(["clippy", "--message-format=json", "--keep-going"])
             .args(call)
             .arg("--")
@@ -638,7 +648,7 @@ fn clippy_fix(
     if own.is_empty() {
         return Ok(());
     }
-    let out = cargo()
+    let out = cargo_in(root)
         .args(["clippy", "--fix", "--allow-dirty", "--allow-no-vcs"])
         .args(scope(b, root, packages))
         .arg("--")
