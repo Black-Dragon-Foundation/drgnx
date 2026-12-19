@@ -1464,6 +1464,9 @@ mod tests {
             let l_mid = borrow(&mut p, "w", s2.path(), &mid);
             let l_far = borrow(&mut p, "w", s1.path(), &far);
             let near_n = l_near.n;
+            for l in [&l_near, &l_mid, &l_far] {
+                write(b, &l.path, "built", "object file");
+            }
             // released: the near one first, the far one last (the newest, and the same worktree's)
             p.release(b, l_near, "w2", &near).unwrap();
             p.release(b, l_mid, "w3", &mid).unwrap();
@@ -2227,6 +2230,7 @@ mod tests {
             let k = key(Role::Author, None);
             let (src, tree) = source(b, &[("a.rs", "1"), ("b.rs", "1")]);
             let l = p.borrow(b, &k, &target(), src.path(), "w1", &tree).unwrap();
+            write(b, &l.path, "built", "object file");
             p.release(b, l, "w1", &tree).unwrap();
             // the next worktree: a.rs differs, c.rs is new, b.rs is as it was
             let (src2, tree2) = source(b, &[("a.rs", "2"), ("b.rs", "1"), ("c.rs", "1")]);
