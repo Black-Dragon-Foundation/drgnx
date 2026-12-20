@@ -285,7 +285,10 @@ pub fn fetch_manifest(
             }
         } else if inputs_match(&keep.tree, &text) {
             let deleted = matches!(in_overlay(p), Some(ManifestEntry::Deleted { .. }));
-            if !deleted {
+            if deleted {
+                // the branch deleted it: the commit's file must not stay in the fetch's tree
+                out.push(gone(p));
+            } else {
                 out.push(ManifestEntry::File {
                     path: p.clone(),
                     mode: capture::MODE_FILE,

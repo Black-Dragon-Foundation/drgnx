@@ -409,6 +409,7 @@ A pack entry may reach the network in two ways. Both need `hosts`, a list of all
 
 - A `fetch` artifact (`kind = "fetch"`) downloads dependencies into a tree. It takes `hosts`, `pins` and `config`
   (files read from the base commit), and `tree` (the paths it makes). A fetch needs hosts unless its preset is `files`.
+  A path your branch deleted (with `git rm` too, not yet committed) is absent from the fetch's tree, as in your worktree.
 - A stage may declare `hosts` to reach the network itself. Such an entry holds no `key`, `host` or `features`.
 
 Other keys of a fetch artifact:
