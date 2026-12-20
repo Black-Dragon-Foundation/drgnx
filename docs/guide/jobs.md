@@ -42,7 +42,9 @@ snapshot, whatever you edit meanwhile.
   start=EPOCH secs=S.S` (`start` is the time of day in seconds since the epoch, `secs` the length). `phase check check`
   is the whole check, `phase STAGE stage` one stage, and `phase STAGE NAME` each phase of that stage's job: the hub's
   (`queued`, `held-inputs`, `held`, `starting`, `running`, `stopping`) and its runner's (`checkout`, `outputs-borrow`,
-  `launch`, `setup`, `command`, `results-write`, then `outputs-release` and, when a layer merged, `outputs-merge`). A newer runner may write a name that this client does not know; it is
+  `launch`, `setup`, `command`, `results-write`, then `outputs-release`). A job's result goes to the hub before the
+  merge of its output folder's layer: the runner merges it after the result, and a job that runs what that stage built
+  (a follower) waits for the merge ("the folder of its output waits for a merge"). A newer runner may write a name that this client does not know; it is
   shown as it is. `jobs why` shows the rows of one job as `phase NAME start=… secs=…` lines. The container's start is
   part of `command` until the container reports ready, and the release of the output folders comes after `result.json`,
   so it has no row. `ratatoskr update` prints its steps the same way (`bundle-check`, `store-keep`, `hub-stop`,

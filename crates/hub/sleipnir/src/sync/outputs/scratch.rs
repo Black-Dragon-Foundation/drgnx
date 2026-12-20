@@ -60,9 +60,10 @@ impl Pool {
     /// The scratch lease L ended (a pass, a red, any other end): nothing of it stays, and the folder it viewed is as it was.
     /// A layer closes as not good and is never merged; a scratch folder goes whole, with its register item.
     pub fn release_scratch(&mut self, b: &saman::Blocking, l: Lease) -> villa::Result<()> {
-        // a view is a layer on record that never merges: it closes as not good, and a merge of other layers may follow
+        // a view is a layer on record that never merges: it closes as not good, and the settle after its result may merge
+        // other layers
         if l.layer.is_some() {
-            self.release_layer(b, l, ("", &[]), (false, None))?;
+            self.release_layer(b, l, &[], (false, None))?;
             return Ok(());
         }
         // the lease's own hold on the folder ends first: a removal waits for a folder that is held

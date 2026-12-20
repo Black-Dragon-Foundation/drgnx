@@ -94,13 +94,10 @@ fn a_merge_makes_the_folder_the_jobs_view_and_its_tree_the_jobs_tree() {
         put(b, &up.upper, "built", "object file of tree Y");
         put(b, &up.upper, "deps/test-bin", "test binary");
         let f = folder_of(&p, &l);
-        let end = p
-            .release_layer(b, l, ("w", &tree_y), (true, Some(1.0)))
-            .unwrap();
-        assert!(
-            matches!(end, End::Merged { entries } if entries == 2),
-            "{end:?}"
-        );
+        let end = p.release_layer(b, l, &tree_y, (true, Some(1.0))).unwrap();
+        assert_eq!(end, End::Closed { good: true });
+        // the settle after the result merges it
+        assert_eq!(p.settle_layers(b).len(), 1);
         assert_eq!(text(b, &f.join("data/built")), "object file of tree Y");
         assert_eq!(text(b, &f.join("data/deps/test-bin")), "test binary");
         assert!(
@@ -140,9 +137,7 @@ fn a_release_closes_the_layer_and_the_settle_after_the_result_merges_it() {
         let up = l.layer.clone().unwrap();
         put(b, &up.upper, "built", "object file of tree Y");
         let (id, f) = (l.id.clone(), folder_of(&p, &l));
-        let end = p
-            .release_layer(b, l, ("w", &tree_y), (true, Some(1.0)))
-            .unwrap();
+        let end = p.release_layer(b, l, &tree_y, (true, Some(1.0))).unwrap();
         assert_eq!(
             end,
             End::Closed { good: true },
@@ -174,7 +169,7 @@ fn a_view_waits_while_a_folder_of_its_share_waits_for_its_merge() {
         assert!(!p.view_waits(b, &k, "objects"), "nothing waits yet");
         let (l, tree_y) = at(b, &mut p, &[("a.rs", "2")]);
         put(b, &l.layer.clone().unwrap().upper, "built", "y");
-        p.release_layer(b, l, ("w", &tree_y), (true, None)).unwrap();
+        p.release_layer(b, l, &tree_y, (true, None)).unwrap();
         assert!(p.view_waits(b, &k, "objects"), "the merge is owed");
         assert!(!p.view_waits(b, &k, "other"), "another share");
         p.settle_layers(b);
@@ -217,8 +212,9 @@ fn a_merged_layer_owes_the_walk_and_a_dropped_one_does_not() {
         )
         .unwrap();
         let (id, f) = (l.id.clone(), folder_of(&p, &l));
-        let end = p.release_layer(b, l, ("w", &ty), (true, None)).unwrap();
-        assert!(matches!(end, End::Merged { .. }), "{end:?}");
+        let end = p.release_layer(b, l, &ty, (true, None)).unwrap();
+        assert_eq!(end, End::Closed { good: true });
+        p.settle_layers(b);
         assert_eq!(phase_of(b, root.path(), &id), Phase::Settling);
         assert_eq!(mode_of(b, &f.join("data/vendor/f.c")), 0o444);
         p.settle_writable(b);
@@ -227,8 +223,12 @@ fn a_merged_layer_owes_the_walk_and_a_dropped_one_does_not() {
         // a layer that is dropped changed nothing: no walk is owed
         let (l, ty) = at(b, &mut p, &[("a.rs", "2")]);
         let id = l.id.clone();
-        let end = p.release_layer(b, l, ("w", &ty), (false, None)).unwrap();
+        let end = p.release_layer(b, l, &ty, (false, None)).unwrap();
         assert!(matches!(end, End::Discarded { .. }), "{end:?}");
+        assert!(
+            p.settle_layers(b).is_empty(),
+            "the settle drops it, no merge"
+        );
         assert_eq!(phase_of(b, root.path(), &id), Phase::Free);
     })
     .unwrap();
@@ -269,7 +269,7 @@ fn the_last_closed_good_layer_merges_and_the_other_is_removed() {
         put(b, &second.layer.clone().unwrap().upper, "two", "2");
         let f = folder_of(&p, &first);
         let (first_up, id) = (first.layer.clone().unwrap().upper, first.id.clone());
-        let end = p.release_layer(b, first, ("w", &ty), (true, None)).unwrap();
+        let end = p.release_layer(b, first, &ty, (true, None)).unwrap();
         assert_eq!(end, End::Closed { good: true });
         assert!(
             !eitri::fs::present(b, f.join("data/one")),
@@ -283,10 +283,9 @@ fn the_last_closed_good_layer_merges_and_the_other_is_removed() {
             eitri::fs::present(b, &first_up),
             "a closed layer keeps its files until the merge"
         );
-        let end = p
-            .release_layer(b, second, ("w", &ty), (true, None))
-            .unwrap();
-        assert!(matches!(end, End::Merged { .. }), "{end:?}");
+        let end = p.release_layer(b, second, &ty, (true, None)).unwrap();
+        assert_eq!(end, End::Closed { good: true });
+        assert_eq!(p.settle_layers(b).len(), 1, "the settle merges one");
         assert!(eitri::fs::present(b, f.join("data/two")));
         assert!(
             !eitri::fs::present(b, f.join("data/one")),
@@ -311,7 +310,7 @@ fn a_layer_of_a_job_that_did_not_end_well_is_dropped() {
         let (l, ty) = at(b, &mut p, &[("a.rs", "2")]);
         put(b, &l.layer.clone().unwrap().upper, "half", "x");
         let f = folder_of(&p, &l);
-        let end = p.release_layer(b, l, ("w", &ty), (false, None)).unwrap();
+        let end = p.release_layer(b, l, &ty, (false, None)).unwrap();
         assert_eq!(
             end,
             End::Discarded {
@@ -345,13 +344,9 @@ fn a_merge_that_fails_trashes_the_folder() {
         eitri::fs::remove_dir_all(b, f.join("data")).unwrap();
         eitri::replace_file(b, &f.join("data"), AsRef::<[u8]>::as_ref(&"a file")).unwrap();
         let id = l.id.clone();
-        let end = p.release_layer(b, l, ("w", &ty), (true, None)).unwrap();
-        assert_eq!(
-            end,
-            End::Discarded {
-                why: Why::MergeFailed
-            }
-        );
+        let end = p.release_layer(b, l, &ty, (true, None)).unwrap();
+        assert_eq!(end, End::Closed { good: true });
+        assert!(p.settle_layers(b).is_empty(), "the merge failed");
         assert!(
             !eitri::fs::present(b, &f),
             "the folder of a failed merge is trashed"
@@ -456,8 +451,9 @@ fn a_merge_changes_the_modes_only_of_what_it_touches() {
         let up = l.layer.clone().unwrap().upper;
         put(b, &up, "ro/new", "2");
         put(b, &up, "top", "t");
-        let end = p.release_layer(b, l, ("w", &tree_y), (true, None)).unwrap();
-        assert!(matches!(end, End::Merged { .. }), "{end:?}");
+        let end = p.release_layer(b, l, &tree_y, (true, None)).unwrap();
+        assert_eq!(end, End::Closed { good: true });
+        assert_eq!(p.settle_layers(b).len(), 1);
         assert_eq!(
             text(b, &f.join("data/ro/new")),
             "2",
@@ -569,11 +565,12 @@ fn layers_that_are_not_good_are_dropped_and_the_lower_stays_built() {
         let (l, ty) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
         let (id, f) = (l.id.clone(), folder_of(&p, &l));
         let up = l.layer.clone().unwrap().upper;
-        let end = p.release_layer(b, l, ("w", &ty), (true, None)).unwrap();
+        let end = p.release_layer(b, l, &ty, (true, None)).unwrap();
         assert!(
             matches!(end, End::Discarded { .. }),
             "a job that wrote nothing: {end:?}"
         );
+        assert!(p.settle_layers(b).is_empty(), "the settle drops it");
         assert_eq!(phase_of(b, root.path(), &id), Phase::Free);
         assert!(!eitri::fs::present(b, &up));
         assert_eq!(
@@ -601,16 +598,19 @@ fn a_good_layer_merges_when_the_last_open_layer_ends_badly() {
         put(b, &first.layer.clone().unwrap().upper, "one", "1");
         put(b, &second.layer.clone().unwrap().upper, "two", "2");
         let (id, f) = (first.id.clone(), folder_of(&p, &first));
-        p.release_layer(b, first, ("w", &ty), (true, None)).unwrap();
+        p.release_layer(b, first, &ty, (true, None)).unwrap();
         assert!(!eitri::fs::present(b, f.join("data/one")));
-        let end = p
-            .release_layer(b, second, ("w", &ty), (false, None))
-            .unwrap();
+        let end = p.release_layer(b, second, &ty, (false, None)).unwrap();
         assert_eq!(
             end,
             End::Discarded {
                 why: Why::NotFinished
             }
+        );
+        assert_eq!(
+            p.settle_layers(b).len(),
+            1,
+            "the settle merges the good one"
         );
         assert_eq!(text(b, &f.join("data/one")), "1", "the good layer merged");
         assert!(
@@ -636,7 +636,7 @@ fn a_waiting_merge_is_not_starved_by_a_third_job() {
         put(b, &first.layer.clone().unwrap().upper, "one", "1");
         put(b, &second.layer.clone().unwrap().upper, "two", "2");
         let (id, f) = (first.id.clone(), folder_of(&p, &first));
-        p.release_layer(b, first, ("w", &ty), (true, None)).unwrap();
+        p.release_layer(b, first, &ty, (true, None)).unwrap();
         let (third, _) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
         assert_ne!(
             third.n, build,
@@ -647,12 +647,12 @@ fn a_waiting_merge_is_not_starved_by_a_third_job() {
             2,
             "no layer was added"
         );
-        let end = p
-            .release_layer(b, second, ("w", &ty), (true, None))
-            .unwrap();
-        assert!(
-            matches!(end, End::Merged { .. }),
-            "the merge begins at the end of the layers that were open: {end:?}"
+        let end = p.release_layer(b, second, &ty, (true, None)).unwrap();
+        assert_eq!(end, End::Closed { good: true });
+        assert_eq!(
+            p.settle_layers(b).len(),
+            1,
+            "the merge begins once the layers that were open ended"
         );
         assert_eq!(text(b, &f.join("data/two")), "2");
         p.settle_writable(b);
@@ -676,7 +676,7 @@ fn a_job_waits_for_the_merge_and_the_wait_says_so() {
         let (first, ty) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
         put(b, &first.layer.clone().unwrap().upper, "one", "1");
         let (second, _) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
-        p.release_layer(b, first, ("w", &ty), (true, None)).unwrap();
+        p.release_layer(b, first, &ty, (true, None)).unwrap();
         let (src, tree) = source(b, &[("a.rs", "2")]);
         let err = p
             .borrow_all(
@@ -738,7 +738,7 @@ fn a_restart_leaves_a_good_layer_to_merge_and_the_settle_step_merges_it() {
         let (second, _) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
         put(b, &first.layer.clone().unwrap().upper, "one", "1");
         let (id, f) = (first.id.clone(), folder_of(&p, &first));
-        p.release_layer(b, first, ("w", &ty), (true, None)).unwrap();
+        p.release_layer(b, first, &ty, (true, None)).unwrap();
         drop(second);
         let mut reg = Register::open(b, root.path()).unwrap();
         crate::sync::guard::restart(b, &mut reg);

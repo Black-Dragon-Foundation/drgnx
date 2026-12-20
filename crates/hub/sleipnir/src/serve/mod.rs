@@ -2142,6 +2142,10 @@ impl<W: Write + 'static> Serve<W> {
         if self.pump(b, check_units) == Next::Stop {
             return Next::Stop;
         }
+        // an owed settle of the pool folders (a job ended while one ran): the one in flight ended, so it starts now
+        if self.settle_due && !self.running("settle") && self.settle_folders(b) == Next::Stop {
+            return Next::Stop;
+        }
         // timer: no kernel event says that the measured use of a started attempt changed (`memory.current` does not
         // notify); an admission or a refusal for room asks for the read at once (`ready_due`), a PSI trigger replaces the
         // interval in batch 8

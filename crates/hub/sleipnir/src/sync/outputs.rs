@@ -644,9 +644,24 @@ impl Pool {
 
     /// Whether a follower of SHARE (a scratch view, which runs what its share's stage built) must wait at K's partition: a
     /// folder of that share waits for its merge, runs it, or owes its walk. A view taken now would read the folder without
-    /// the build it follows, or an older folder of the share. The settle's end reads the offers again (an event).
-    pub fn view_waits(&self, _b: &saman::Blocking, _k: &PoolSlot, _share: &str) -> bool {
-        false
+    /// the build it follows, or an older folder of the share. The settle's end reads the offers again (an event). A view of
+    /// no share follows no stage and never waits.
+    pub fn view_waits(&self, b: &saman::Blocking, k: &PoolSlot, share: &str) -> bool {
+        use forseti::disk::folder::{Op, Phase};
+        if share.is_empty() {
+            return false;
+        }
+        let Ok(reg) = Register::open(b, &self.root) else {
+            return false;
+        };
+        scratch::lendable(b, &self.partition(k)).iter().any(|d| {
+            reg.folder(&self.id_of(d)).is_some_and(|f| {
+                f.owner.share == share
+                    && (f.merge_waiting()
+                        || f.phase == Phase::Changing(Op::Merge)
+                        || f.phase == Phase::Settling)
+            })
+        })
     }
 
     /// A folder for output K, which DECL declares, of the job on worktree WORKTREE whose source SRC holds TREE (path
@@ -791,9 +806,7 @@ impl Pool {
         worktree: &str,
     ) -> villa::Result<()> {
         if l.layer.is_some() {
-            return self
-                .release_layer(b, l, (worktree, &[]), (false, None))
-                .map(|_| ());
+            return self.release_layer(b, l, &[], (false, None)).map(|_| ());
         }
         let now = epoch_s();
         let mut reg = Register::open(b, &self.root)?;
@@ -956,9 +969,7 @@ impl Pool {
         cost_s: Option<f64>,
     ) -> villa::Result<bool> {
         if l.layer.is_some() {
-            return self
-                .release_layer(b, l, (worktree, tree), (true, cost_s))
-                .map(|_| true);
+            return self.release_layer(b, l, tree, (true, cost_s)).map(|_| true);
         }
         self.record_release(b, &l, worktree, tree, cost_s)
     }
@@ -976,7 +987,7 @@ impl Pool {
     ) -> villa::Result<(bool, villa::Result<u64>)> {
         if l.layer.is_some() {
             return self
-                .release_layer(b, l, (worktree, tree), (true, cost_s))
+                .release_layer(b, l, tree, (true, cost_s))
                 .map(|_| (true, Ok(0)));
         }
         let built = self.record_release(b, &l, worktree, tree, cost_s)?;
@@ -1162,33 +1173,23 @@ pub struct Released {
     pub ends: Vec<(String, End)>,
     /// The outputs whose folder the job left with nothing it built in it (no evidence, so no record of a build).
     pub unbuilt: Vec<String>,
-    /// The seconds the layer merges of this release took (the walk of the folder, the renames, the layer's removal).
-    pub merge_secs: f64,
 }
 
-/// The phase rows of the release of a job's folders: the whole release from LAP's start (`outputs-release`), and its layer
-/// merges (`outputs-merge`) when there were some, so a long release shows what it was made of.
-pub fn release_rows(lap: &stund::Lap, released: &Released) -> Vec<forseti::phase_row::PhaseRow> {
+/// The phase row of the release of a job's folders: the whole release from LAP's start (`outputs-release`). A layer merge
+/// is no part of it: the settle after the result runs it, and the serve's log names its time (`outputs-merge`).
+pub fn release_rows(lap: &stund::Lap) -> Vec<forseti::phase_row::PhaseRow> {
     use forseti::phase_row::{PhaseRow, name};
-    let mut rows = vec![PhaseRow {
+    vec![PhaseRow {
         phase: name::OUTPUTS_RELEASE.into(),
         start: lap.start_s(),
         secs: lap.secs(),
-    }];
-    if released.merge_secs > 0.0 {
-        rows.push(PhaseRow {
-            phase: name::OUTPUTS_MERGE.into(),
-            start: lap.start_s(),
-            secs: released.merge_secs,
-        });
-    }
-    rows
+    }]
 }
 
 pub use writers::note_unbuilt;
 
-/// Adds to LEND how each layer ended (`layer_end` on the output's entry of `folders`: `merged`, or `discarded` with
-/// its reason named in `layer_why`), for the outputs in ENDS.
+/// Adds to LEND how each layer ended at the release (`layer_end` on the output's entry of `folders`: `closed`, whose merge
+/// the settle after the result runs, or `discarded` with its reason named in `layer_why`), for the outputs in ENDS.
 pub fn note_layer(lend: &mut serde_json::Value, ends: &[(String, End)]) {
     let Some(folders) = lend.get_mut("folders").and_then(|f| f.as_array_mut()) else {
         return;
@@ -1200,7 +1201,6 @@ pub fn note_layer(lend: &mut serde_json::Value, ends: &[(String, End)]) {
             .map(|(_, e)| *e);
         if let (Some(e), Some(o)) = (end, f.as_object_mut()) {
             match e {
-                End::Merged { .. } => o.insert("layer_end".into(), "merged".into()),
                 End::Closed { .. } => o.insert("layer_end".into(), "closed".into()),
                 End::Discarded { why } => {
                     o.insert("layer_why".into(), why.text().into());

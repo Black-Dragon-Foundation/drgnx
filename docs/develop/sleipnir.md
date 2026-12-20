@@ -1184,15 +1184,21 @@ attempt ends. A running job's `mem-peak` file (written by job-exec) sets what it
     (`MergeBegin`, renames only: a whiteout deletes the lower entry, an opaque directory replaces it, a directory that is not
     in the folder moves whole, a directory that is merges into it, a file or link replaces; `MergeEnd` with the job's source
     record as one unit), the other layers are removed with no copy, and the folder owes its walk (`Settling`: the files keep the
-    modes the job's tool gave them). With none good, `LayersDropped`: the layers are removed and the lower stays as it was. The
-    attempt's `lend` names the end (`layer_end`: `merged`, `closed`, `discarded`, with `layer_why` `not-finished`,
-    `no-evidence` or `merge-failed`, and the folder is trashed on a failed merge). The merge runs in the release of the last
-    open layer, under the partition's lock (the `outputs-merge` row); `Pool::settle_layers` runs the ones a restart left (the
-    hello and every job end call it before `settle_writable`).
+    modes the job's tool gave them). With none good, `LayersDropped`: the layers are removed and the lower stays as it was. A
+    failed merge trashes the folder. **The merge is never in a job's release time** (P6 step A, 2026-12-20,
+    `docs/specs/drgnx/2026-12-20-p6-early-layer-design.md` in the org folder): the release only closes the layer, and the
+    job's result goes to the hub at once. `Pool::settle_layers` runs every merge that waits, after the result, on the guard
+    class (`Serve::settle_folders`, before `settle_writable`; the hello calls it too, for what a restart left), and the serve's
+    log names each merge's time (`outputs-merge`). A settle asked while one runs is owed (`settle_due`) and starts when that
+    one ends (an event, no timer). The attempt's `lend` names how its own layer ended at the release (`layer_end`: `closed`,
+    or `discarded` with `layer_why` `not-finished` or `no-evidence`).
   - *Merge waiting.* A folder with a good layer closed takes **no new layer** (`Folder::merge_waiting`), so overlapping jobs
     cannot keep the merge away: the next job of the stage takes another free folder, or a new one, and when it must wait the
     reason is `MergeWaiting` (`jobs why`: "the folder of its output waits for a merge"; the folder counts as busy for
-    `outputs_busy`).
+    `outputs_busy`). A **follower** of the folder's share (a scratch view: the tests that run what `build` built) waits with
+    the same reason while a folder of its share waits for its merge, runs it or owes its walk (`Pool::view_waits`, asked at
+    the offer): a view taken then would read the folder without the build it follows, or an older folder. The settle's end
+    reads the offers again, so the follower starts when the merge and the walk are done.
   - *Restart story* (`guard::restart`; read from the record, never from file presence). An open layer whose `lock` no process
     holds closes as not good; then no layer open and none good: the layers are dropped and the lower stays; one good layer
     closed: the folder stays `Shared` and the next `settle_layers` merges it. `Changing(Merge)` is trashed whole, as before. The
@@ -1296,7 +1302,8 @@ attempt ends. A running job's `mem-peak` file (written by job-exec) sets what it
 - **No trim.** The release does not trim a folder (`Pool::trim`, `drop-order` and `folder-cap` are gone, 2026-12-19).
   No age or access time of a file decides; units that a passing job did not use go by the preset's `prune` list.
 - **The release is timed (2026-12-19).** The end of an attempt writes the phase row `outputs-release` (the whole release of
-  its folders) and, when a layer merged, `outputs-merge` (the merges inside it) into the result's `phases`. A layer merge
+  its folders) into the result's `phases`. A layer merge is no part of it (P6 step A): the settle after the result runs it,
+  and the serve's log names its time as `outputs-merge`. A layer merge
   changes the mode of the folders it adds to or removes from and nothing else (`ensure_writable`); before, it walked the
   whole pool folder (`make_writable`), which took minutes in a folder of 50 GB.
 - **One record per folder (2026-12-19, output-folder review 6.1 to 6.4).** A folder's record is the `folder` field of

@@ -102,10 +102,10 @@ fn life(kind: &str, reflinks: bool) {
             .unwrap_or_else(|| panic!("{kind}: no clone, so a layer over the build folder"));
         assert_eq!(second.n, n, "{kind}: the layer is over the build folder");
         put(b, &layer.upper, "test-bin", "test binary");
-        let end = pool
-            .release_layer(b, second, ("w", &tree), (true, None))
-            .unwrap();
-        assert!(matches!(end, End::Merged { .. }), "{kind}: {end:?}");
+        let end = pool.release_layer(b, second, &tree, (true, None)).unwrap();
+        assert_eq!(end, End::Closed { good: true }, "{kind}");
+        // the settle after the result merges it (P6 step A)
+        assert_eq!(pool.settle_layers(b).len(), 1, "{kind}: one merge");
         let again = borrow(&mut pool, "compile");
         assert_eq!(again.n, n);
         assert!(

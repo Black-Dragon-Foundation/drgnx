@@ -354,7 +354,7 @@ impl Ctx {
         if had_pool && let Some(o) = result.as_object_mut() {
             let rows = o.entry("phases").or_insert_with(|| serde_json::json!([]));
             if let Some(list) = rows.as_array_mut() {
-                for row in crate::sync::outputs::release_rows(&lap, &pruned) {
+                for row in crate::sync::outputs::release_rows(&lap) {
                     list.push(serde_json::json!(row));
                 }
             }
@@ -869,12 +869,16 @@ impl<W: Write + 'static> Serve<W> {
         Next::Go
     }
 
-    /// The walks the released pool folders owe (the write bits of their files): one call on the guard class, never in a
-    /// job's release time. A walk that ended makes folders lendable, so the offers are read again (an event, no timer).
+    /// The merges of the layers the releases closed and the walks the released pool folders owe (the write bits of their
+    /// files): one call on the guard class, never in a job's release time (P6 step A: the result goes first). A settle asked
+    /// while one runs is owed (`settle_due`): the one in flight took its list before, and its end starts the owed one. A
+    /// settle that ended makes folders lendable, so the offers are read again (an event, no timer).
     pub(super) fn settle_folders(&mut self, _b: &saman::Blocking) -> Next {
         if self.running("settle") {
+            self.settle_due = true;
             return Next::Go;
         }
+        self.settle_due = false;
         let ctx = self.ctx();
         self.call(
             &calls::GUARD,
@@ -883,11 +887,8 @@ impl<W: Write + 'static> Serve<W> {
             move |b| ctx.settle_folders(b),
             |s, b, done| {
                 let walks = done.unwrap_or_default();
-                for (id, secs) in &walks {
-                    annall::eline!(
-                        "sleipnir serve: {}: {id} took {secs:.1} s",
-                        forseti::phase_row::name::OUTPUTS_WRITABLE
-                    );
+                for (phase, id, secs) in &walks {
+                    annall::eline!("sleipnir serve: {phase}: {id} took {secs:.1} s");
                 }
                 if walks.is_empty() {
                     Next::Go
