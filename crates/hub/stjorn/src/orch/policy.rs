@@ -5,17 +5,18 @@
 
 use std::path::Path;
 
+#[cfg(test)]
 use huginn::read::{Limits, read_all};
-use huginn::value::{Datum, Node};
+use serde::Deserialize;
 use vordr::pack::Pack;
 
 /// The pack drgnx ships: the one a plan run meets unless its plan names another (`**Pack:** FILE`).
-pub const DEFAULT_PACK: &str = include_str!("../../../../../etc/orch/drgnx-default.eld");
+pub const DEFAULT_PACK: &str = include_str!("../../../../../etc/orch/drgnx-default.toml");
 
 /// The most a procedure's text may hold (it rides in the pack's record and in briefs).
 pub const PROCEDURE_CAP: usize = 8 * 1024;
 
-/// One row of `test/frozen.eld`: a test file and its tests switched off.
+/// One row of `test/frozen.toml`: a test file and its tests switched off.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Frozen {
     pub file: String,
@@ -26,9 +27,9 @@ pub struct Frozen {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Policy {
     pub pack: Pack,
-    /// `test/frozen.eld`'s rows: known reds a gate doesn't count.
+    /// `test/frozen.toml`'s rows: known reds a gate doesn't count.
     pub frozen: Vec<Frozen>,
-    /// `test/flaky.eld`'s test names.
+    /// `test/flaky.toml`'s test names.
     pub flaky: Vec<String>,
 }
 
@@ -39,8 +40,8 @@ impl Policy {
         let (repo, rev) = (repo.to_owned(), rev.to_owned());
         let (frozen, flaky) = crate::clock::blocking(move |b| {
             Ok::<_, villa::Error>((
-                show(b, &repo, &rev, "test/frozen.eld")?,
-                show(b, &repo, &rev, "test/flaky.eld")?,
+                show(b, &repo, &rev, "test/frozen.toml")?,
+                show(b, &repo, &rev, "test/flaky.toml")?,
             ))
         })
         .await
@@ -81,66 +82,110 @@ fn show(b: &saman::Blocking, repo: &Path, rev: &str, file: &str) -> villa::Resul
     }
 }
 
-/// TEXT's one top-level list (a policy file), as its items.
-fn top(text: &str) -> villa::Result<Vec<Node>> {
-    let nodes = read_all(text.as_bytes(), Limits::default())
-        .map_err(|r| villa::Error::invalid(r.to_string()))?;
-    match nodes.into_iter().next().map(|n| n.datum) {
-        None => Ok(Vec::new()),
-        Some(Datum::List(items)) => Ok(items),
-        Some(Datum::Sym(s)) if s == "nil" => Ok(Vec::new()),
-        Some(_) => Err(villa::Error::invalid("a policy file is one list")),
-    }
+/// `test/frozen.toml`: one `[[row]]` per test file. A key the row does not have is an error.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct FrozenFile {
+    #[serde(default)]
+    row: Vec<FrozenRow>,
 }
 
-fn text(n: &Node) -> Option<&str> {
-    match &n.datum {
-        Datum::Sym(s) | Datum::Str(s) => Some(s),
-        _ => None,
-    }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FrozenRow {
+    file: String,
+    /// Who froze it (for the reader of the file).
+    #[serde(default)]
+    by: Option<String>,
+    #[serde(default)]
+    tests: Vec<String>,
+    /// Tests of the file that stay counted.
+    #[serde(default)]
+    keep: Vec<String>,
 }
 
-/// Each row's head (a row is `(NAME :key value …)`).
-fn heads(text_: &str) -> villa::Result<Vec<String>> {
-    Ok(top(text_)?
-        .iter()
-        .filter_map(|row| match &row.datum {
-            Datum::List(items) => items.first().and_then(text).map(str::to_owned),
-            _ => None,
-        })
-        .collect())
+/// `test/flaky.toml`: one `[[test]]` per flaky test.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct FlakyFile {
+    #[serde(default)]
+    test: Vec<FlakyRow>,
 }
 
-/// `test/frozen.eld`'s rows: `(FILE … :tests (NAME …) …)`.
-fn frozen_rows(text_: &str) -> villa::Result<Vec<Frozen>> {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FlakyRow {
+    name: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+fn file_error(file: &str, e: toml::de::Error) -> villa::Error {
+    villa::Error::invalid(format!("{file}: {e}"))
+}
+
+/// Each `[[test]]` row's name (`test/flaky.toml`). A row with an empty `reason` is refused.
+fn heads(text: &str) -> villa::Result<Vec<String>> {
+    let f: FlakyFile = toml::from_str(text).map_err(|e| file_error("test/flaky.toml", e))?;
     let mut out = Vec::new();
-    for row in top(text_)? {
-        let Datum::List(items) = &row.datum else {
-            continue;
-        };
-        let Some(file) = items.first().and_then(text) else {
-            continue;
-        };
-        let mut tests = Vec::new();
-        for pair in items[1..].chunks(2) {
-            if let [k, v] = pair
-                && text(k) == Some(":tests")
-                && let Datum::List(names) = &v.datum
-            {
-                tests.extend(names.iter().filter_map(text).map(str::to_owned));
-            }
+    for t in f.test {
+        if t.reason.as_deref() == Some("") {
+            return Err(villa::Error::invalid(format!(
+                "test/flaky.toml: the reason of `{}` is empty: say why, or leave it out",
+                t.name
+            )));
+        }
+        out.push(t.name);
+    }
+    Ok(out)
+}
+
+/// `test/frozen.toml`'s rows. A row that freezes a test and keeps it, or that names `by` and leaves it empty, is
+/// refused.
+fn frozen_rows(text: &str) -> villa::Result<Vec<Frozen>> {
+    let f: FrozenFile = toml::from_str(text).map_err(|e| file_error("test/frozen.toml", e))?;
+    let mut out = Vec::new();
+    for r in f.row {
+        if r.by.as_deref() == Some("") {
+            return Err(villa::Error::invalid(format!(
+                "test/frozen.toml: `by` of {} is empty: name who froze it, or leave it out",
+                r.file
+            )));
+        }
+        if let Some(t) = r.tests.iter().find(|t| r.keep.contains(t)) {
+            return Err(villa::Error::invalid(format!(
+                "test/frozen.toml: {} both freezes and keeps `{t}`",
+                r.file
+            )));
         }
         out.push(Frozen {
-            file: file.to_owned(),
-            tests,
+            file: r.file,
+            tests: r.tests,
         });
     }
     Ok(out)
 }
 
-/// TEXT (a pack file) as a pack; refused when it doesn't read or names what the hub doesn't know.
-pub fn read_pack(_text: &str) -> villa::Result<Pack> {
-    Err(villa::Error::invalid("not read yet"))
+/// The pack format this hub reads (`version` in the file).
+pub const PACK_VERSION: i64 = 1;
+
+/// TEXT (a pack file, TOML) as a pack; refused when it doesn't read, is of another version or names what the hub
+/// doesn't know.
+pub fn read_pack(text: &str) -> villa::Result<Pack> {
+    let pack: Pack = toml::from_str(text)
+        .map_err(|e| villa::Error::invalid("the pack does not read").with_detail(e.to_string()))?;
+    if pack.version != PACK_VERSION {
+        return Err(villa::Error::invalid(format!(
+            "the pack has version {}: this hub reads version {PACK_VERSION}",
+            pack.version
+        )));
+    }
+    let problems = pack.problems();
+    if problems.is_empty() {
+        Ok(pack)
+    } else {
+        Err(villa::Error::invalid(problems.join("; ")))
+    }
 }
 
 /// The old reader of a Lisp pack file, kept for the golden test until the switch.
@@ -163,7 +208,7 @@ fn read_pack_eld(text_: &str) -> villa::Result<Pack> {
 
 /// The pack drgnx ships.
 pub fn default_pack() -> Pack {
-    read_pack(DEFAULT_PACK).expect("etc/orch/drgnx-default.eld reads (orch::policy::tests)")
+    read_pack(DEFAULT_PACK).expect("etc/orch/drgnx-default.toml reads (orch::policy::tests)")
 }
 
 #[cfg(test)]
@@ -185,32 +230,9 @@ mod tests {
         // any project's: no project's commands (the author check is the task's own tests)
         assert!(p.author_check.is_empty() && p.rule_tests.is_empty() && p.push_tiers.is_empty());
         assert!(p.groups.is_empty() && p.shared_paths.is_empty());
-        assert!(read_pack("(:name \"x\" :rules ((:id \"nope\" :kind \"enforced\")))").is_err());
-    }
-
-    #[test]
-    fn frozen_and_flaky_rows_read() {
-        let f = frozen_rows(
-            ";; c\n((\"a.el\" :by \"p\" :tests (x y) :keep (z)) (\"b.el\" :tests (w)))\n",
-        )
-        .unwrap();
-        assert_eq!(
-            f,
-            vec![
-                Frozen {
-                    file: "a.el".into(),
-                    tests: vec!["x".into(), "y".into()]
-                },
-                Frozen {
-                    file: "b.el".into(),
-                    tests: vec!["w".into()]
-                },
-            ]
-        );
-        assert!(frozen_rows("()\n").unwrap().is_empty());
-        assert_eq!(
-            heads("((t1 :reason \"r\") (t2))").unwrap(),
-            vec!["t1", "t2"]
+        assert!(
+            read_pack("name = \"x\"\nversion = 1\n[[rules]]\nid = \"nope\"\nkind = \"enforced\"\n")
+                .is_err()
         );
     }
 

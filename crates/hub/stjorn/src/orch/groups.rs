@@ -3,7 +3,7 @@
 //!
 //! The batch's combined commit is the line's HEAD with each member's tip merged in order (`git merge-tree` and
 //! `git commit-tree`: no worktree, no ref).  The pack's groups command runs in a detached worktree of the line's HEAD
-//! (the base's own tool and `test/affected.eld`) over HEAD..combined, as a gate run in its time box; each group it
+//! (the base's own tool and `test/affected.toml`) over HEAD..combined, as a gate run in its time box; each group it
 //! names runs at the combined commit as a gate run, its end recorded as evidence of the batch (`batch:JOB@TREE`).
 
 use std::collections::HashMap;
@@ -256,7 +256,7 @@ fn remove_tree(b: &saman::Blocking, dir: &Path, wt: &Path) {
 }
 
 /// The groups gate of JOB's BATCH (in the job's tree DIR, HEAD its line) under PACK: pass when the pack runs no
-/// groups, or every group is green at the combined tree (a failing row the base's `test/frozen.eld` lists is
+/// groups, or every group is green at the combined tree (a failing row the base's `test/frozen.toml` lists is
 /// tolerated), or the user waived it at that tree; otherwise the missing groups start and it waits, or a red holds.
 pub async fn gate(
     front: &dyn Host,
