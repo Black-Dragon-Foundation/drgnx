@@ -1307,6 +1307,24 @@ mod tests {
         assert_eq!(t[".cargo/config.toml"], "blob:c-branch");
     }
 
+    // [D] pure: a path the branch deleted (`git rm`, not committed) is absent from the fetch's tree, a `tree` path and a
+    // pin alike: the commit's file never comes back
+    #[test]
+    fn a_deleted_tree_path_or_pin_is_absent_from_the_fetchs_tree() {
+        let gone = |p: &str| ManifestEntry::Deleted {
+            path: p.as_bytes().to_vec(),
+        };
+        let base = project();
+        for t in [
+            tree_of(&[gone("src/lib.rs"), gone("Cargo.lock")], None),
+            tree_of(&[gone("src/lib.rs"), gone("Cargo.lock")], Some((&base, 9))),
+        ] {
+            assert!(!t.contains_key("src/lib.rs"), "{t:?}");
+            assert!(!t.contains_key("Cargo.lock"), "{t:?}");
+            assert_eq!(t["Cargo.toml"], "blob:toml");
+        }
+    }
+
     /// A use of the artifact KEY, built by a job that keeps KEEP (none: no fetch) and uses INNER.
     fn built(
         key: char,
