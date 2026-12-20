@@ -48,13 +48,11 @@ pub mod warm;
 pub mod why;
 
 #[cfg(test)]
-mod grant_tests;
-#[cfg(test)]
 mod testkit;
 
 pub use admit::{Budget, admit, admit_with_need, budget, head_protection};
 pub use estimate::{Estimate, Rows};
-pub use grant::{Basis, SizeCtx, SizeWhy, Sized, size, size_for};
+pub use grant::Basis;
 // `history::Reuse` stays in its module: at the root `outputs::Reuse` is the name.
 pub use artifact::{
     ArtifactBuild, ArtifactKey, Canon, ImageBuild, Keep, KeyInputs, SCHEDULING_ONLY, artifact_key,
@@ -66,7 +64,7 @@ pub use history::{Predicted, RowSizing};
 pub use outputs::{OutputDecl, OutputsMode, Point, PruneDecl, Reuse, TrimDecl};
 pub use rerun::{OomEnd, OomGrant, Rerun};
 pub use row::{Row, RowClass, RowVerdict};
-pub use sizing::{RerunMode, SizingSettings, WarmReserve};
+pub use sizing::{RerunMode, SizingSettings};
 pub use warm::{WarmMode, predict};
 // `backfill::Reservation` stays in its module: the head's reserved start, a name of that module only.
 pub use backfill::{Need, backfill_ok, budget_at, expected_end, reservation};

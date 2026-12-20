@@ -800,7 +800,7 @@ impl Queue {
             .iter()
             .max_by_key(|r| r.at)
             .map_or(1, |r| r.sz.jobs.max(1));
-        let unit_mib = basis.unit_mib.unwrap_or(basis.settings.unit_mib);
+        let unit_mib = basis.unit_mib();
         let mut lines = vec![
             why::estimate_line(&basis.estimate),
             why::need_line(&basis.estimate, jobs, unit_mib),

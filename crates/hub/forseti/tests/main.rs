@@ -11,5 +11,4 @@ mod estimate;
 mod fetch_keep;
 mod mem_basis;
 mod props;
-mod reachable;
 mod sizing;

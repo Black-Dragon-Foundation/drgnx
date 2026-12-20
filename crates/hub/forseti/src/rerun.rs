@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::sizing::RerunMode;
 
+/// What a re-run's cap wants above the estimate's need: `need × CAP_MARGIN` (a fixed figure; the dead key `cap-margin`
+/// set it).
+pub const CAP_MARGIN: f64 = 1.2;
+
 /// What one `oom` attempt had: its memory cap and its `{jobs}`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OomGrant {

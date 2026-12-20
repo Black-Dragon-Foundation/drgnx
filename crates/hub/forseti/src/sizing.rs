@@ -1,23 +1,12 @@
 //! The settings of job sizing (`jobs.sizing.*`, the design `2026-12-06-job-sizing` §5.9): one value type for the
-//! estimate ([`crate::estimate`]), the grant ([`crate::grant`]), the controller ([`crate::control`]) and the `oom` re-run
-//! ([`crate::rerun`]). Every figure here is a default that the first month of rows calibrates.
+//! estimate ([`crate::estimate`]), the controller ([`crate::control`]) and the `oom` re-run ([`crate::rerun`]). Every
+//! figure here is a default that the first month of rows calibrates. The keys of the old grant are gone (allocator
+//! design 5.7); the figures that stay are fixed in their owner: [`crate::grant::UNIT_MIB`],
+//! [`crate::estimate::OOM_BUMP`], [`crate::rerun::CAP_MARGIN`].
 
 use serde::{Deserialize, Serialize};
 
 use crate::control::Targets;
-
-/// What a run predicted warm reserves (`warm-reserve`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum WarmReserve {
-    /// As a cold run: the need.
-    Cold,
-    /// The key's warm figure × `reserve-margin`.
-    Typical,
-    /// The warm figure once the key earned it (its last `warm-hits` warm predictions were all hits), else the need.
-    #[default]
-    Auto,
-}
 
 /// What an `oom` end does (`oom-rerun`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,36 +18,15 @@ pub enum RerunMode {
     Smart,
 }
 
-/// What decides what a running job holds ([`crate::grant::held_mib`]): the hub's settings, carried into the attempt's
-/// record when the runner admits it, so the runner applies the hub's values and never its own.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct HoldRule {
-    pub margin: f64,
-    pub floor_mib: u64,
-}
-
-impl Default for HoldRule {
-    fn default() -> Self {
-        SizingSettings::default().hold()
-    }
-}
-
 /// The sizing settings of a machine, after the layers (user, machine, repository) are resolved.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SizingSettings {
-    /// `cap = need × cap_margin`.
-    pub cap_margin: f64,
-    /// A warm reservation is `warm p95 × reserve_margin`.
-    pub reserve_margin: f64,
-    pub warm_reserve: WarmReserve,
-    /// Under `auto`: the last this many warm predictions must all be hits.
+    /// The last this many warm predictions must all be hits for a key to be warm.
     pub warm_hits: usize,
     pub oom_rerun: RerunMode,
     /// `smart`: at most this many `oom` re-runs of one job.
     pub oom_rerun_max: u32,
-    /// A censored peak counts as `peak × oom_bump`.
-    pub oom_bump: f64,
     /// The cold window: the envelope falls only when this many newer cold rows pass lower.
     pub cold_runs: usize,
     /// A row that measured one of this many biggest units at 80 % of its peak is cold.
@@ -67,26 +35,10 @@ pub struct SizingSettings {
     pub keep_warm: usize,
     /// Warm rows older than this are pruned, seconds; the cold window is never pruned by age.
     pub keep_for_s: u64,
-    /// The most heavy jobs with no cold row (probes) that run at a time on one machine: an upper bound. A probe starts at
-    /// its ceiling and what it holds follows its peak ([`crate::grant::held_mib`]), so how many run is what the
-    /// machine's memory budget lets in.
+    /// The most heavy jobs with no cold row (probes) that run at a time on one machine: an upper bound.
     pub probes: u32,
-    /// What a running job holds is `peak so far × hold_margin`, and the key's learned p95 peak `× hold_margin` when it has
-    /// one (never below its peak, never above its grant).
-    pub hold_margin: f64,
-    /// The least a running job's hold falls to, MiB.
-    pub hold_floor_mib: u64,
-    /// What a heavy job with no cold row of its own starts at, MiB (never over its ceiling): the class figure, about the
-    /// largest single process of a Rust build (rustc on the biggest library, ~9 GiB) at `hold-margin`. A job that needs
-    /// more is raised ahead of its tokens, or re-run by its `oom`; one that needs less gives the rest back.
-    pub probe_start_mib: u64,
     /// A job whose `mem_max` is at least this share of the machine's usable memory is heavy, percent.
     pub heavy_share_pct: u64,
-    /// One unit's memory before any peak is measured, MiB.
-    pub unit_mib: u64,
-    /// The cap of a light job whose key has no cold row, MiB. A heavy one is a probe at the machine's room. One value for
-    /// every stage: no stage writes a memory number.
-    pub light_cap_mib: u64,
     /// Sheds of one job by its runners' controllers and its contention OOMs: past it the job is protected (never shed
     /// again; its `oom` needs more than the machine), and one more eviction ends it `evicted` (the store counts them,
     /// [`Basis::evictions`](crate::grant::Basis)).
@@ -137,24 +89,15 @@ pub struct SizingSettings {
 impl Default for SizingSettings {
     fn default() -> Self {
         SizingSettings {
-            cap_margin: 1.2,
-            reserve_margin: 1.1,
-            warm_reserve: WarmReserve::Auto,
             warm_hits: 5,
             oom_rerun: RerunMode::Smart,
             oom_rerun_max: 3,
-            oom_bump: 1.5,
             cold_runs: 3,
             heavy_units: 3,
             keep_warm: 20,
             keep_for_s: 30 * 86_400,
             probes: 4,
-            hold_margin: 1.25,
-            hold_floor_mib: 2048,
-            probe_start_mib: 11_264,
             heavy_share_pct: 25,
-            unit_mib: 2048,
-            light_cap_mib: 1024,
             evict_max: 2,
             infra_setup_max: 2,
             stall_max: 1,
@@ -179,14 +122,6 @@ impl Default for SizingSettings {
 }
 
 impl SizingSettings {
-    /// The part of these settings that decides what a running job holds.
-    pub fn hold(&self) -> HoldRule {
-        HoldRule {
-            margin: self.hold_margin,
-            floor_mib: self.hold_floor_mib,
-        }
-    }
-
     /// The settings a repository's `.drgnx/settings.toml` may set: only what makes the rules safer. Each field of
     /// REPO that is less safe than SELF's is ignored (fewer `cold_runs`, more `probes`, a lower `owed_share`, a longer
     /// `freeze_max`); the rest is the safer of the two. The returned list names each field it refused.

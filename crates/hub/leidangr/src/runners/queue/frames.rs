@@ -2323,10 +2323,10 @@ impl Queue {
         let basis = st.basis_on(&j.spec, j.place.sizing.as_ref(), machine, j.evictions);
         let jobs = result["jobs"].as_u64().unwrap_or(1).max(1) as u32;
         let cap_mib = result["grant"]["mem_cap_mib"].as_u64().unwrap_or(0);
-        let want = forseti::grant::need(&basis.estimate, jobs, basis.settings.unit_mib);
+        let want = forseti::grant::need(&basis.estimate, jobs, forseti::grant::UNIT_MIB);
         Some(jb::OomRun {
             grant: forseti::OomGrant { cap_mib, jobs },
-            want_mib: (want as f64 * basis.settings.cap_margin).ceil() as u64,
+            want_mib: (want as f64 * forseti::rerun::CAP_MARGIN).ceil() as u64,
             ceiling_mib: forseti::ceiling::hard(
                 j.spec.mem_mib.max,
                 st.runners.get(machine).and_then(|r| r.ceiling_mib),

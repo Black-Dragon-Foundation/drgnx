@@ -1258,8 +1258,7 @@ impl<W: Write + 'static> Serve<W> {
             .map(|l| l.meta.clone())
             .collect();
         let mut held = m.clone();
-        held.running
-            .extend(work::running_of(&waiting, |_| None, |_| None));
+        held.running.extend(work::running_of(&waiting, |_| None));
         let b = forseti::budget(&held, &self.limits);
         self.weigh(&m.running, &s.units);
         self.io_tick(b2, &m, &s.units);

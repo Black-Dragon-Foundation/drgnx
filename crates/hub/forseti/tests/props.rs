@@ -311,14 +311,16 @@ impl One {
             mem_p95_mib: p95,
             io_p95_mbps: None,
         };
-        if admit_with_need(&j, Priority::P3, &exp, &m, &b, &lim, 0).is_err() {
+        // the grant holds the job's need: it waits when the budget has no room for it
+        let need = p95.unwrap_or(0).max(j.spec.mem_mib.min);
+        if admit_with_need(&j, Priority::P3, &exp, &m, &b, &lim, need).is_err() {
             return false;
         }
-        // the grant holds the job's need: it waits when the budget has no room for it
-        let Ok(sized) = size_for(None, name, &j.spec, &m, &lim, &b, 0) else {
-            return false;
+        let g = Grant {
+            cores: 1,
+            mem_cap_mib: need,
+            reserve_mib: need,
         };
-        let g = sized.grant;
         self.ours
             .push(running(name, Priority::P3, self.now, &g, 10.0));
         let total: i64 = self.ours.iter().map(|r| r.reserve_mib as i64).sum();

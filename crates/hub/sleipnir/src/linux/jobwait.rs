@@ -14,10 +14,8 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-/// How long the wait goes without a word at most, so the job's memory is looked at: the peak that [`MEM_PEAK`]'s
-/// 64 MiB step follows (no event can say that memory grew; see the module's words).
-///
-/// [`MEM_PEAK`]: super::jobexec::MEM_PEAK
+/// How long the wait goes without a word at most, so the job's memory is looked at: the row's peak follows it (no event
+/// can say that memory grew; see the module's words).
 pub const PEAK_EVERY: Duration = Duration::from_secs(1);
 
 /// How long the wait goes without a word where the OS gives no pidfd (a kernel before 5.3) or no event source at all (an

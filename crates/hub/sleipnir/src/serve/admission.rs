@@ -191,11 +191,7 @@ impl Ctx {
                 .div_ceil(crate::sync::guard::GB);
         }
         let metas: Vec<Meta> = o.started.iter().map(|(m, _)| m.clone()).collect();
-        let ours: Vec<RunningJob> = work::running_of(
-            &metas,
-            |id| self.platform.current_mib(b, id),
-            |m| work::peak_told(b, &self.cfg.root, m),
-        );
+        let ours: Vec<RunningJob> = work::running_of(&metas, |id| self.platform.current_mib(b, id));
         let disk_unused_gib = o
             .started
             .iter()
@@ -241,8 +237,6 @@ impl Ctx {
             }
             Ok(a) => a,
         };
-        // what a running job holds follows this machine's settings
-        let hold = self.sizing.hold();
         let need_mib = o.spec.mem_mib.min;
         let meta = Meta {
             hub_id: self.cfg.hub_id.clone(),
@@ -252,7 +246,6 @@ impl Ctx {
             grant: admitted.grant,
             jobs: admitted.jobs,
             probe: false,
-            hold,
             expected: o.expected,
             est: o.est,
             bundle: self.bundle.clone(),
@@ -550,7 +543,6 @@ mod tests {
                 },
                 jobs: 1,
                 probe: false,
-                hold: Default::default(),
                 expected: None,
                 est: Default::default(),
                 bundle: "v1".into(),

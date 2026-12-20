@@ -449,7 +449,6 @@ mod tests {
                 },
                 jobs: 1,
                 probe: false,
-                hold: Default::default(),
                 expected: None,
                 est: Default::default(),
                 bundle: "v1".into(),

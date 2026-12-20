@@ -850,9 +850,8 @@ recorded. A slot of the old hub has no digest and no check.
 
 ### The jobserver and IO as budgets (`linux::jobserver`, `linux::io`)
 
-A job's parallelism is sized twice: once at its start (`{jobs}` is the largest `n` whose need at `n` units fits the
-room, from the job's history: `forseti::grant::size_for`, run on the runner's own machine from the offer's `sizing`
-basis; `Attempt::jobs` expands `{jobs}`, and `result.json` carries it back as `jobs`), and while it runs by the machine's
+A job's parallelism is sized twice: once at its start (`{jobs}` comes with the grant from the offer's estimate:
+`forseti::grant::grant_for`, run on the runner's own machine; `Attempt::jobs` expands `{jobs}`, and `result.json` carries it back as `jobs`), and while it runs by the machine's
 jobserver. Each job whose preset says `jobserver = true` (the `cargo` preset does: `Derived::jobserver`, set in
 `leidangr::runners::check`) has its own fifo (`<root>/jobserver/<job>/pool`, `serve/pool.rs`), mounted at
 `/jobserver` (`rw,z`), with `MAKEFLAGS` and `CARGO_MAKEFLAGS` naming it (`--jobserver-auth=fifo:/jobserver`). One fifo
@@ -1130,7 +1129,7 @@ and no record file: its record is in the register entry (see "One record per fol
 (`Free`), and a new folder (`New`, started as a reflink copy of the closest free folder, the same
 `Derived::outputs_share` first; see "Borrow" below). The runner's
 result carries the `lend` fact; the hub keeps it as `Job::lends` (`job::Event::Lent`) so `jobs why` names it after the
-attempt ends. A running job's `mem-peak` file (written by job-exec) sets what it holds (`grant::held_mib`).
+attempt ends.
 
 - **Borrow.** `<partition>/lock` is taken, briefly, by every borrow and trim. A folder is held while anyone holds a
   shared lock on its `hold` file: `serve` from the borrow, and the job's `job-exec` for its whole life (`hold_for_job`,

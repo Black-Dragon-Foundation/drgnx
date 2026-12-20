@@ -355,9 +355,14 @@ impl<W: Write + 'static> Serve<W> {
         self.pool_set(now, mine);
     }
 
-    /// The memory one more token of a job costs: its unit figure, or the machine's.
+    /// The memory one more token of a job costs: its unit figure, or the fixed one ([`forseti::grant::UNIT_MIB`]).
     fn unit_of(&self, l: &Live, e: &Entry) -> u64 {
-        let default = l.meta.spec.derived.unit_mib.unwrap_or(self.sizing.unit_mib);
+        let default = l
+            .meta
+            .spec
+            .derived
+            .unit_mib
+            .unwrap_or(forseti::grant::UNIT_MIB);
         e.units.first().map_or(default, |u| (*u).max(default))
     }
 
