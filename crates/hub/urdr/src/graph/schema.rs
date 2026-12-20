@@ -101,6 +101,18 @@ create table excise_log (tx integer primary key, target text not null, fields te
 /// A current link's `tx_to`: 2^62.
 pub const SENTINEL: i64 = 1 << 62;
 
+/// The graph write of work schema 24's step (`norn::schema`; the allocator, 2026-12-20: a runner's `profile` became its
+/// `role`): each runner record gets the role of its profile (`workstation` is `shared`, `dedicated` stays) in place of
+/// the profile, in the current row (the record's history keeps the old field). It is here because only this module
+/// writes the graph tables.
+pub const RUNNER_ROLE_STEP: &str = "
+update entity set data = json_remove(
+    json_set(data, '$.role',
+        case json_extract(data, '$.profile') when 'workstation' then 'shared' else 'dedicated' end),
+    '$.profile')
+where kind = 'runner' and json_extract(data, '$.profile') is not null;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
