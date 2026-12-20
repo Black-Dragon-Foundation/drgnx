@@ -13,7 +13,9 @@
 //!                         --end--> Free{Built or Unknown(NoEvidence)}, layers gone
 //!                         --failed--> Free{Unknown(Interrupted(Merge))}   (the host trashes the folder)
 //!                    Shared, none open, none good --layers-dropped--> Free{content as it was}
-//!                    Shared with a good layer closed takes no new layer (merge-waiting)
+//!                    Shared with a good layer closed takes no new layer (merge-waiting), but a read-only view that
+//!                    stacks on that layer (`over`, P6 B) unless a writer waits for the merge (`writer-waits`, ended by
+//!                    merge-begin and by a restart); the merge waits for the views as for any open layer
 //! ```
 //!
 //! The kernel's locks (`hold`, `seed`) say who is alive; this record says what the content is and what change is in
@@ -195,7 +197,10 @@ impl Folder {
     /// The closed layer a new read-only view stacks on (P6 B): the newest good one while the folder waits for its merge and
     /// no writer waits for it. None: a view reads the folder's files alone, or (a writer waits) takes another folder.
     pub fn view_stack(&self) -> Option<&LayerRec> {
-        None
+        if self.writer_waits {
+            return None;
+        }
+        self.merge_waiting().then(|| self.newest_good()).flatten()
     }
 
     /// A layer of a job is open.
@@ -319,11 +324,29 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
             n.phase = Phase::Free;
             n.content = unknown(Why::Interrupted(Op::Prune));
         }
-        (Phase::Free | Phase::Shared, Event::LayerOpen { id, owner, .. }) => {
-            if f.merge_waiting() {
-                return Err(villa::Error::refused(
-                    "a shared folder cannot take layer-open: merge-waiting",
-                ));
+        (Phase::Free | Phase::Shared, Event::LayerOpen { id, owner, over }) => {
+            match over {
+                // a writer's (or a plain view's) layer waits for the merge: a waiting merge is never starved (10.2)
+                None if f.merge_waiting() => {
+                    return Err(villa::Error::refused(
+                        "a shared folder cannot take layer-open: merge-waiting",
+                    ));
+                }
+                // P6 B, writers first: a writer waits for the merge, so no new view stacks
+                Some(_) if f.writer_waits => {
+                    return Err(villa::Error::refused(
+                        "a shared folder cannot take a view: a writer waits for its merge",
+                    ));
+                }
+                // a view stacks only on a layer that is closed and good: the merge waits for it, and nothing moves it
+                Some(o)
+                    if !f.layers.iter().any(|l| {
+                        l.id == *o && matches!(l.state, LayerState::Closed { good: true, .. })
+                    }) =>
+                {
+                    return Err(refuse());
+                }
+                _ => {}
             }
             if f.layers.iter().any(|l| l.id == *id) {
                 return Err(refuse());
@@ -333,10 +356,12 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
                 id: id.clone(),
                 state: LayerState::Open {
                     owner: owner.clone(),
-                    over: None,
+                    over: over.clone(),
                 },
             });
         }
+        // P6 B: a writer of the folder's stage waits for the merge; new views stack on it no more
+        (Phase::Shared, Event::WriterWaits) if f.merge_waiting() => n.writer_waits = true,
         (Phase::Shared, Event::LayerClose { id, source, good }) => {
             let Some(at) = f
                 .layers
@@ -357,6 +382,8 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
                 return Err(refuse());
             }
             n.phase = Phase::Changing(Op::Merge);
+            // the writer's wait is over: the merge runs, and its end lends the folder
+            n.writer_waits = false;
         }
         (Phase::Shared, Event::LayersDropped) => {
             if f.layer_open() || f.newest_good().is_some() {
@@ -413,6 +440,8 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
         // 10.3: an open layer no job-exec holds closes as not good; then no layer open and none good: the layers go and the
         // folder is as it was; one good layer left waits for its merge
         (Phase::Shared, Event::Restart { live_layers, .. }) => {
+            // a waiting writer is a job of the hub's queue: it asks again after the restart
+            n.writer_waits = false;
             for l in &mut n.layers {
                 if matches!(l.state, LayerState::Open { .. }) && !live_layers.contains(&l.id) {
                     l.state = LayerState::Closed {

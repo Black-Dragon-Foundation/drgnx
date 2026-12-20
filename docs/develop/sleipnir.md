@@ -1175,7 +1175,8 @@ attempt ends. A running job's `mem-peak` file (written by job-exec) sets what it
   takes a layer over the same warm folder, not a new cold one. A folder that no job has yet (the first of a stage) is made cold
   and lent in place, as without overlay; where the file system has no overlay the lend is the old one (`Lent`, one job, in place).
   - *The record* (`forseti::disk::folder`, the one writer `Register::folder_event`). A folder with layers is `Shared`; its
-    `layers` list holds each layer as `Open { owner }` or `Closed { source, good }` (open ones in the order they began, closed
+    `layers` list holds each layer as `Open { owner, over }` (`over`: the closed layer a view stacks on, below) or
+    `Closed { source, good }` (open ones in the order they began, closed
     ones after them in the order they closed). `LayerOpen` is written under the partition's lock in the same step that takes the
     layer (`Pool::layered`), so no release merges a folder before the layer is on record. The folder keeps its owner and content.
     The lease holds the layer's own `lock` (shared; the job's `job-exec` takes it too, `Lease::hold_path`).
@@ -1196,9 +1197,21 @@ attempt ends. A running job's `mem-peak` file (written by job-exec) sets what it
     cannot keep the merge away: the next job of the stage takes another free folder, or a new one, and when it must wait the
     reason is `MergeWaiting` (`jobs why`: "the folder of its output waits for a merge"; the folder counts as busy for
     `outputs_busy`). A **follower** of the folder's share (a scratch view: the tests that run what `build` built) waits with
-    the same reason while a folder of its share waits for its merge, runs it or owes its walk (`Pool::view_waits`, asked at
-    the offer): a view taken then would read the folder without the build it follows, or an older folder. The settle's end
-    reads the offers again, so the follower starts when the merge and the walk are done.
+    the same reason while a folder of its share runs its merge or owes its walk, or waits for its merge while a writer waits
+    too (`Pool::view_waits`, asked at the offer): a view taken then would read the folder without the build it follows, or an
+    older folder. The settle's end reads the offers again, so the follower starts when the merge and the walk are done.
+  - *A view over a build before its merge* (P6 B, `sync::outputs::stack`). A follower does not wait for the build's merge:
+    its view **stacks on the build's closed good layer** (`Folder::view_stack`: the newest good one, while the folder waits
+    for its merge and no writer waits). podman's overlay volume takes one lower, so the pool mounts a read-only overlay of the
+    two (`lowerdir=layers/lK/upper:data`, lower folders only, so read-only) at the view's own `layers/lM/lower`, in podman's
+    user and mount namespace (`podman unshare mount`), and the container mounts that as its lower
+    (`-v layers/lM/lower:/outputs/NAME:O,upperdir=…`, `Lease::pooled`). The record names the stack: `LayerOpen { over: lK }`,
+    written under the partition's lock before the mount (`Pool::stacked`), so no merge begins and no drop removes `lK` while
+    the view is open (the merge waits for every open layer). A stack that does not mount closes the view as not good, and the
+    follower takes a plain view. The view's release unmounts the stack before its `LayerClose`; a restart unmounts the stacks
+    of the open views it closes, read from the record before it closes them (`stack::unmount_dead_views`). **Writers first:**
+    a writer of the folder's stage that must wait for the merge (`MergeWaiting`) records `WriterWaits` on the folder, so no
+    new view stacks on it and the merge begins when the open views end; `MergeBegin` and a restart end the wait.
   - *Restart story* (`guard::restart`; read from the record, never from file presence). An open layer whose `lock` no process
     holds closes as not good; then no layer open and none good: the layers are dropped and the lower stays; one good layer
     closed: the folder stays `Shared` and the next `settle_layers` merges it. `Changing(Merge)` is trashed whole, as before. The

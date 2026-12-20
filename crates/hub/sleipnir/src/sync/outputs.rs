@@ -406,8 +406,26 @@ impl Pool {
         flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e))?;
         let mut used = BTreeSet::new();
         let mut reg = Register::open(b, &self.root)?;
+        // P6 B: a follower's view stacks on the build of its share whose merge waits (its layer over the folder's files);
+        // a stack that does not mount leaves a plain view, below
+        if kind == LeaseKind::Scratch
+            && let Some(s) = self.stackable(b, &reg, &part, share)
+            && self.way(b, &s.0) == Method::Overlay
+        {
+            let owner = Owner {
+                stage: stage.to_string(),
+                share: share.to_string(),
+                worktree: worktree.to_string(),
+            };
+            match self.stacked(b, &mut reg, owner, s) {
+                Ok(p) => return Ok(p),
+                Err(e) => annall::eline!("the output pool: no stacked view ({e:?}): a plain one"),
+            }
+        }
         // the folders no job holds (their `hold` is ours, exclusive), with what `pick::decide` asks of each
         let mut waiting = false;
+        // the folders of the stage that wait for their merge: a writer that waits for them says so on their record
+        let mut waited: Vec<String> = vec![];
         let (mut unread, mut shared_in): (Vec<bool>, Vec<bool>) = (vec![], vec![]);
         let mut free: Vec<Picked> = vec![];
         let mut facts: Vec<Folder> = vec![];
@@ -428,8 +446,12 @@ impl Pool {
             }
             if rec.as_ref().is_some_and(|f| f.merge_waiting()) {
                 // the folder still counts as the stage's own: it is merged soon, and no new folder may be made for it
-                if !stage.is_empty() && Pool::stage_of(&reg, &self.id_of(&dir)) == stage {
+                let claimed = Pool::stage_of(&reg, &self.id_of(&dir));
+                if !stage.is_empty() && claimed == stage {
                     own += 1;
+                }
+                if stage.is_empty() || claimed == stage {
+                    waited.push(self.id_of(&dir));
                 }
                 waiting = true;
                 continue;
@@ -515,6 +537,14 @@ impl Pool {
                 return Ok(p);
             }
             Decision::Busy => {
+                // P6 B, writers first: no new view stacks on a folder whose merge a writer waits for
+                if waiting && kind == LeaseKind::Keep {
+                    for id in &waited {
+                        if let Err(e) = reg.folder_event(b, id, None, |_| Event::WriterWaits) {
+                            annall::eline!("the output pool: {id}: the writer's wait: {e}");
+                        }
+                    }
+                }
                 let output = k.output.clone();
                 return Err(BorrowError::Busy(if waiting {
                     WaitReason::MergeWaiting { output }
@@ -644,9 +674,11 @@ impl Pool {
     }
 
     /// Whether a follower of SHARE (a scratch view, which runs what its share's stage built) must wait at K's partition: a
-    /// folder of that share waits for its merge, runs it, or owes its walk. A view taken now would read the folder without
-    /// the build it follows, or an older folder of the share. The settle's end reads the offers again (an event). A view of
-    /// no share follows no stage and never waits.
+    /// folder of that share runs its merge, owes its walk, or waits for its merge while a writer waits for it too (no view
+    /// stacks on it then, P6 B). A view taken now would read the folder without the build it follows, or an older folder of
+    /// the share. A folder whose merge waits with no writer waiting keeps no view waiting: the view stacks on its closed
+    /// layer ([`Pool::stacked`]). The settle's end reads the offers again (an event). A view of no share follows no stage
+    /// and never waits.
     pub fn view_waits(&self, b: &saman::Blocking, k: &PoolSlot, share: &str) -> bool {
         use forseti::disk::folder::{Op, Phase};
         if share.is_empty() {
@@ -658,7 +690,7 @@ impl Pool {
         scratch::lendable(b, &self.partition(k)).iter().any(|d| {
             reg.folder(&self.id_of(d)).is_some_and(|f| {
                 f.owner.share == share
-                    && (f.merge_waiting()
+                    && ((f.merge_waiting() && f.writer_waits)
                         || f.phase == Phase::Changing(Op::Merge)
                         || f.phase == Phase::Settling)
             })

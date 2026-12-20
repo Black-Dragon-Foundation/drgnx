@@ -33,7 +33,7 @@ use crate::sync::sources::Source;
 use forseti::disk::folder::{Event, Owner};
 
 /// The folder under a pool folder that holds its jobs' layers.
-const LAYERS: &str = "layers";
+pub(super) const LAYERS: &str = "layers";
 
 /// An output folder the pool lent an attempt, as the container's mount reads it: the output's name, the folder's `data`
 /// and, for a job under a layer, the layer.
@@ -130,7 +130,11 @@ impl Lease {
     pub fn pooled(&self) -> Pooled {
         Pooled {
             name: self.output.clone(),
-            path: self.path.clone(),
+            path: self
+                .layer
+                .as_ref()
+                .and_then(|l| l.lower.clone())
+                .unwrap_or_else(|| self.path.clone()),
             layer: self.layer.clone(),
         }
     }
@@ -446,6 +450,10 @@ impl Pool {
         let gate =
             eitri::open_lock(b, &part.join("lock"), 0o600).map_err(|e| io_err("its lock", e))?;
         flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e))?;
+        // a view's stack goes before its close: the merge that the close may let begin moves no layer under a mount
+        if let Some(at) = &layer.lower {
+            super::stack::unmount(b, at);
+        }
         // this lease's own lock goes first: a restart that finds the layer closed does not read it as a live job
         flock(&l.hold, FlockOperation::Unlock).map_err(|e| io_err("a layer's lock", e))?;
         let mut reg = Register::open(b, &self.root)?;
