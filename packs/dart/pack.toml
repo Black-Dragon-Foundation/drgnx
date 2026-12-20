@@ -1,0 +1,25 @@
+# dart: a built-in language pack (docs/develop/packs.md)
+pack = "dart"
+schema = 1
+version = "1"
+name = "Dart"
+summary = "Dart language support"
+license = "GPL-3.0-or-later"
+maintainers = ["drgnx"]
+
+[files]
+extensions = ["dart"]
+
+[mode]
+classic = "dart-mode"
+
+[format]
+formatter = "dart"
+command = ["dart", "format"]
+standard = true
+
+[[adapters]]
+id = "flutter"
+name = "Dart, Flutter"
+types = ["dart", "flutter"]
+not_built_in = true

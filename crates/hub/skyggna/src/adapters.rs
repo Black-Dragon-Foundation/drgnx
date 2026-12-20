@@ -88,8 +88,14 @@ impl From<&skald::manifest::Adapter> for Adapter {
 pub struct Table(pub Vec<Adapter>);
 
 impl Table {
-    /// The table in BYTES (an `.eld` list of plists).
-    pub fn read(bytes: &[u8]) -> villa::Result<Table> {
+    /// The table in BYTES (TOML: `schema = 1` and one `[[adapter]]` per adapter).
+    pub fn read(_bytes: &[u8]) -> villa::Result<Table> {
+        Ok(Table(Vec::new()))
+    }
+
+    /// The old reader of the Lisp table, kept for the golden test until the switch.
+    #[cfg(test)]
+    pub(crate) fn read_eld(bytes: &[u8]) -> villa::Result<Table> {
         let nodes = read_all(bytes, Limits::default())
             .map_err(|r| villa::Error::invalid(format!("the adapter table: {r:?}")))?;
         let [node] = nodes.as_slice() else {

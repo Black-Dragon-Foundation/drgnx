@@ -16,6 +16,7 @@
 //!   migration (its subject starts with `migrate`).
 
 mod allows;
+mod data;
 mod deps;
 mod locks;
 mod scan;

@@ -139,7 +139,13 @@ fn frozen_rows(text_: &str) -> villa::Result<Vec<Frozen>> {
 }
 
 /// TEXT (a pack file) as a pack; refused when it doesn't read or names what the hub doesn't know.
-pub fn read_pack(text_: &str) -> villa::Result<Pack> {
+pub fn read_pack(_text: &str) -> villa::Result<Pack> {
+    Err(villa::Error::invalid("not read yet"))
+}
+
+/// The old reader of a Lisp pack file, kept for the golden test until the switch.
+#[cfg(test)]
+fn read_pack_eld(text_: &str) -> villa::Result<Pack> {
     let nodes = read_all(text_.as_bytes(), Limits::default())
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     let node = nodes
@@ -206,5 +212,63 @@ mod tests {
             heads("((t1 :reason \"r\") (t2))").unwrap(),
             vec!["t1", "t2"]
         );
+    }
+
+    /// Golden: the shipped pack reads the same from `drgnx-default.eld` and `drgnx-default.toml` (the third rule's doc
+    /// names the new policy file).
+    #[test]
+    fn the_default_pack_reads_the_same_from_toml() {
+        let mut old = read_pack_eld(include_str!("../../../../../etc/orch/drgnx-default.eld"))
+            .expect("the Lisp pack reads");
+        old.rules[2].doc = old.rules[2].doc.replace("affected.eld", "affected.toml");
+        let new = read_pack(include_str!("../../../../../etc/orch/drgnx-default.toml")).ok();
+        assert_eq!(new, Some(old));
+    }
+
+    #[test]
+    fn a_pack_of_another_version_is_refused() {
+        let ok = include_str!("../../../../../etc/orch/drgnx-default.toml");
+        let said = read_pack(&ok.replace("version = 1", "version = 2"))
+            .map(|_| String::new())
+            .unwrap_or_else(|e| e.message().to_owned());
+        assert!(said.contains("version 2"), "{said}");
+        // Lisp is no pack
+        assert!(read_pack("(:name \"x\")").is_err());
+    }
+
+    /// The policy files are TOML: `[[row]]` tables in `test/frozen.toml`, `[[test]]` tables in `test/flaky.toml`; a
+    /// key a row does not have, a test both frozen and kept, and an empty `by` or `reason` are refused.
+    #[test]
+    fn frozen_and_flaky_files_are_toml() {
+        let f = frozen_rows(
+            "# c\n[[row]]\nfile = \"a.rs\"\nby = \"p\"\ntests = [\"x\", \"y\"]\nkeep = [\"z\"]\n\
+             [[row]]\nfile = \"b.rs\"\ntests = [\"w\"]\n",
+        )
+        .ok();
+        assert_eq!(
+            f,
+            Some(vec![
+                Frozen {
+                    file: "a.rs".into(),
+                    tests: vec!["x".into(), "y".into()]
+                },
+                Frozen {
+                    file: "b.rs".into(),
+                    tests: vec!["w".into()]
+                },
+            ])
+        );
+        assert_eq!(frozen_rows("").ok(), Some(Vec::new()));
+        assert!(frozen_rows("[[row]]\nfile = \"a.rs\"\ntypo = 1\n").is_err());
+        assert!(
+            frozen_rows("[[row]]\nfile = \"a.rs\"\ntests = [\"x\"]\nkeep = [\"x\"]\n").is_err()
+        );
+        assert!(frozen_rows("[[row]]\nfile = \"a.rs\"\nby = \"\"\n").is_err());
+        assert_eq!(
+            heads("[[test]]\nname = \"t1\"\nreason = \"r\"\n[[test]]\nname = \"t2\"\n").ok(),
+            Some(vec!["t1".to_owned(), "t2".to_owned()])
+        );
+        assert_eq!(heads("").ok(), Some(Vec::new()));
+        assert!(heads("[[test]]\nname = \"t1\"\nreason = \"\"\n").is_err());
     }
 }

@@ -1280,4 +1280,26 @@ mod tests {
         })
         .unwrap();
     }
+
+    // pattern D: the sources are the catalog and the TOML lock's packs; no Emacs package file is read
+    #[test]
+    fn the_catalog_has_no_emacs_package_source() {
+        assert_eq!(&Src::ALL[..], &[Src::Catalog, Src::Lock][..]);
+        saman::entry(|b| {
+            let files = Fake::default();
+            files.put(Src::Catalog, CATALOG);
+            files.put(
+                Src::Lock,
+                "schema = 1\n\n[[packs]]\nname = \"python\"\nwanted = true\n",
+            );
+            let mut cache = Cache::default();
+            cache.show_packs(true);
+            let i = cache.refresh(b, &files);
+            assert!(i.notes.is_empty(), "{:?}", i.notes);
+            assert_eq!(row(&i, "pack:python").state, w::State::Installed);
+            assert_eq!(row(&i, "pack:python").why, vec![w::Why::You]);
+            assert_eq!(row(&i, "pkg:magit").state, w::State::Available);
+        })
+        .unwrap();
+    }
 }

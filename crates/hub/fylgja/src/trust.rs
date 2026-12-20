@@ -67,7 +67,13 @@ fn broad(b: &saman::Blocking, dir: &Path, home: &Path) -> bool {
 
 impl Trusted {
     /// The file's BYTES, HOME the user's home; an error says what is wrong with the file.
-    pub fn parse(b: &saman::Blocking, bytes: &[u8], home: &Path) -> villa::Result<Trusted> {
+    pub fn parse(_b: &saman::Blocking, _bytes: &[u8], _home: &Path) -> villa::Result<Trusted> {
+        Ok(Trusted::default())
+    }
+
+    /// The old reader of the Lisp file, kept for the golden test until the switch.
+    #[cfg(test)]
+    fn parse_eld(b: &saman::Blocking, bytes: &[u8], home: &Path) -> villa::Result<Trusted> {
         let nodes = read_all(bytes, Limits::default())
             .map_err(|r| villa::Error::invalid(format!("does not read: {r:?}")))?;
         let node = match nodes.as_slice() {
@@ -196,6 +202,7 @@ mod tests {
     /// The file as the editor writes it (`drgnx-trust-update`; the ERT `drgnx-trust/the-file-the-hub-reads` writes
     /// it with the editor's own writer and compares it with this one).
     const FIXTURE: &str = include_str!("../../../../test/fixtures/trusted-folders.eld");
+    const FIXTURE_TOML: &str = include_str!("../../../../test/fixtures/trusted-folders.toml");
 
     fn dirs(b: &saman::Blocking) -> (tempfile::TempDir, PathBuf, PathBuf) {
         let d = tempfile::tempdir().unwrap();
@@ -346,6 +353,49 @@ mod tests {
                 .set_modified(later)
                 .unwrap();
             assert!(hub.trusts(b, &f, &home, &proj).trusted);
+        })
+        .unwrap();
+    }
+
+    /// Golden: the fixture reads the same from `trusted-folders.eld` and `trusted-folders.toml`, with real folders.
+    #[test]
+    fn the_trust_fixture_reads_the_same_from_toml() {
+        saman::entry(|b| {
+            let (d, home, proj) = dirs(b);
+            eitri::fs::create_dir_all(b, home.join("other")).unwrap();
+            let real = |text: &str| {
+                text.replace("/srv/a/", &format!("{}/", proj.display()))
+                    .replace("/srv/b/", &format!("{}/", home.join("other").display()))
+            };
+            let old = Trusted::parse_eld(b, real(FIXTURE).as_bytes(), &home).unwrap();
+            assert_eq!(old.folders.len(), 2);
+            let new = Trusted::parse(b, real(FIXTURE_TOML).as_bytes(), &home).ok();
+            assert_eq!(new, Some(old));
+            drop(d);
+        })
+        .unwrap();
+    }
+
+    /// A file of a newer schema trusts nothing, and says why once.
+    #[test]
+    fn a_trust_file_of_a_newer_schema_trusts_nothing() {
+        saman::entry(|b| {
+            let (d, home, proj) = dirs(b);
+            let hub = Trust::default();
+            let f = d.path().join("trusted-folders.toml");
+            eitri::fs::write(
+                b,
+                &f,
+                format!("schema = 2\nfolders = [\"{}/\"]\n", proj.display()),
+            )
+            .unwrap();
+            let a = hub.trusts(b, &f, &home, &proj);
+            assert!(!a.trusted);
+            assert!(
+                a.problem.as_deref().is_some_and(|p| p.contains("schema 2")),
+                "{a:?}"
+            );
+            assert_eq!(hub.trusts(b, &f, &home, &proj).problem, None);
         })
         .unwrap();
     }

@@ -454,9 +454,15 @@ fn plain(message: impl Into<String>) -> PackError {
     }
 }
 
-/// The manifest in BYTES: one plist, read as data, every field known. The format version is checked
-/// (`:schema` must be `SCHEMA`); the other rules are `check::check`'s.
-pub fn read(bytes: &[u8]) -> Result<Manifest, PackError> {
+/// The manifest in BYTES (`pack.toml`), every field known. The format version is checked (`schema` must be `SCHEMA`);
+/// the other rules are `check::check`'s.
+pub fn read(_bytes: &[u8]) -> Result<Manifest, PackError> {
+    Err(plain("not read yet"))
+}
+
+/// The old reader of `pack.eld`, kept for the golden test until the switch.
+#[cfg(test)]
+pub(crate) fn read_eld(bytes: &[u8]) -> Result<Manifest, PackError> {
     let nodes = read_all(bytes, LIMITS).map_err(|e| plain(format!("pack.eld: {e}")))?;
     let [node] = nodes.as_slice() else {
         return Err(plain(format!(

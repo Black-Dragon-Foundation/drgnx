@@ -93,7 +93,7 @@ fn built(b: &saman::Blocking, root: &Path) -> (PathBuf, String) {
     eitri::fs::create_dir_all(b, &dir).unwrap();
     eitri::fs::copy(b, &s.lib, dir.join(s.lib.file_name().unwrap())).unwrap();
     let lock = format!(
-        "(:version 1 :packages nil :grammars ((json :commit \"{commit}\" :lib-sha256 \"{}\")))",
+        "schema = 1\n\n[[grammars]]\nname = \"json\"\ncommit = \"{commit}\"\nlib_sha256 = \"{}\"\n",
         s.lib_sha256
     );
     (grammars, lock)
@@ -110,7 +110,7 @@ fn a_set_loads_what_the_lock_names_and_says_why_it_cannot_otherwise() {
         assert_eq!(e.why, MissingWhy::NotInLock, "{e}");
 
         // the lock's grammars load, parse and are the same library the second time
-        let lock_file = dir.path().join("drgnx.lock.eld");
+        let lock_file = dir.path().join(skald::lock::FILE);
         eitri::replace_file(b, &lock_file, lock.as_bytes()).unwrap();
         let set = Grammars::load_lock(b, &lock_file, &grammars).unwrap();
         let l = set.get("json").unwrap();
@@ -143,21 +143,16 @@ fn a_set_loads_what_the_lock_names_and_says_why_it_cannot_otherwise() {
 
         // the packs you removed
         assert_eq!(
-            skald::registry::removed_from_lock(
-                b"(:version 1 :packages nil :removed-packs (go java))"
-            ),
+            skald::registry::removed_from_lock(b"schema = 1\nremoved_packs = [\"go\", \"java\"]\n"),
             ["go", "java"]
         );
         assert!(skald::registry::removed_from_lock(lock.as_bytes()).is_empty());
 
-        // a lock with no :grammars names none; a missing lock file too
-        assert!(
-            from_lock(b"(:version 1 :packages nil)", &grammars)
-                .unwrap()
-                .is_empty()
-        );
+        // a lock with no grammars names none; a missing lock file too; a Lisp lock is refused, never read as empty
+        assert!(from_lock(b"schema = 1\n", &grammars).unwrap().is_empty());
+        assert!(from_lock(b"(:version 1 :grammars nil)", &grammars).is_err());
         assert_eq!(
-            Grammars::load_lock(b, &dir.path().join("none.eld"), &grammars)
+            Grammars::load_lock(b, &dir.path().join("none.toml"), &grammars)
                 .unwrap()
                 .names()
                 .count(),

@@ -7,7 +7,12 @@
 //!
 //! The live switch of theme, `skipan::ThemeSwitch`, follows the `ui.theme` setting; this crate knows no settings.
 
+#[cfg(test)]
+mod golden_tests;
+#[cfg(test)]
 mod sexp;
+#[cfg(test)]
+mod table;
 
 use std::collections::BTreeMap;
 use std::os::fd::AsFd;
@@ -105,9 +110,15 @@ impl Theme {
         Theme::parse(&String::from_utf8_lossy(&bytes))
     }
 
-    /// A theme from the text of a file: `(drgnx-theme :version 1 :name "dark" (token value)…)`. A token the table does not
-    /// have, a value of the wrong kind, a token twice and a token left without a value are errors.
-    pub fn parse(text: &str) -> villa::Result<Theme> {
+    /// A theme from the text of a file: `schema = 1`, `name` and a `[tokens]` table of `token = value`.
+    pub fn parse(_text: &str) -> villa::Result<Theme> {
+        Err(villa::Error::invalid("not read yet"))
+    }
+
+    /// The old reader of a Lisp theme file: `(drgnx-theme :version 1 :name "dark" (token value)…)`, kept for the golden
+    /// test until the switch.
+    #[cfg(test)]
+    pub(crate) fn parse_eld(text: &str) -> villa::Result<Theme> {
         use sexp::Item;
         let forms = sexp::parse(text).map_err(|e| {
             villa::Error::invalid("A theme could not be read.")
