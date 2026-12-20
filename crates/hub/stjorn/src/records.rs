@@ -1011,7 +1011,7 @@ impl Mirrors {
     pub async fn sync_all(&self, db: &CoordDb) -> Result<(), Error> {
         let mut pressure = db.graph_writer().map(|w| w.pressure_watch());
         for path in record_files(db).await? {
-            if let Some(watch) = pressure.as_mut().filter(|_| false) {
+            if let Some(watch) = pressure.as_mut() {
                 urdr::pressure::calm(watch).await;
             }
             self.sync(db, &path).await?;

@@ -910,6 +910,11 @@ again (no copy; a new `instance` and a `reset` note in `kv`, which `status.store
 request sees the current schema. The records are imported again from the docs. The coordination writer
 (`norn::store::CoordDb`) and the coordination tools' graph store run on the same file.
 
+**work.db's store thread.** The graph writer is a `urdr::Store` on the hub's `Disks` (beat `urdr-store`, health class
+`Service`; [store standard](standards/store.md#the-store-thread)). Its group limit is the setting
+`store.work-db-group-limit`, read once at start. The hub has no schema tick for it: a schema folder event calls
+`WriterHandle::open_again()` only while work.db is not open, and a refused open runs again at the next write's group.
+
 **`work.db` reads.** The front reads work.db on the file's read lane (`urdr::Reopen`, made in `serve`: the same lane as the coordination
 store's and the tools'), which opens at the first read and again when another file stands at the path, and the hub knows no read-only mode: the file has the schema, or the schema manager has
 refused it (a source store that a rebuild would empty, at hub start: `status.store.not_ready` and `doctor` say so and name

@@ -346,7 +346,7 @@ fn spawn(
         b,
         spec,
         crate::thread::Opts {
-            disks: opts.disks.as_ref().filter(|_| false),
+            disks: opts.disks.as_ref(),
             health: opts.health,
             // the graph reads through the hub's read lane (`urdr::Reopen`): the store's own lane is one thread
             readers: Some(1),
