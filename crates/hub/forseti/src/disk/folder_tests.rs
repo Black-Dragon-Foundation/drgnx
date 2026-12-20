@@ -37,7 +37,28 @@ fn open(id: &str) -> Event {
     Event::LayerOpen {
         id: id.into(),
         owner: owner(),
+        over: None,
     }
+}
+
+/// A read-only view ID that stacks on the closed layer OVER (P6 B).
+fn view(id: &str, over: &str) -> Event {
+    Event::LayerOpen {
+        id: id.into(),
+        owner: owner(),
+        over: Some(over.into()),
+    }
+}
+
+/// The layer that the open layer ID stacks on, when it does.
+fn over_of<'a>(f: &'a Folder, id: &str) -> Option<&'a str> {
+    f.layers
+        .iter()
+        .find(|l| l.id == id)
+        .and_then(|l| match &l.state {
+            LayerState::Open { over, .. } => over.as_deref(),
+            LayerState::Closed { .. } => None,
+        })
 }
 
 fn close(id: &str, good: bool) -> Event {
@@ -240,6 +261,8 @@ fn event() -> impl Strategy<Value = Event> {
         Just(Event::PruneFailed),
         layer_id().prop_map(|id| merge(&id)),
         layer_id().prop_map(|id| open(&id)),
+        (layer_id(), layer_id()).prop_map(|(id, over)| view(&id, &over)),
+        Just(Event::WriterWaits),
         (layer_id(), any::<bool>()).prop_map(|(id, good)| close(&id, good)),
         Just(Event::LayersDropped),
         Just(Event::MergeEnd {
@@ -442,6 +465,62 @@ fn a_folder_with_a_good_closed_layer_takes_no_new_layer() {
     assert!(!m.merge_waiting(), "a merging folder is not shared");
 }
 
+/// [D] (P6 B) While the folder waits for the merge of its good layer, a read-only view stacks on that layer: it opens with
+/// `over` named, and the merge waits for it, as for any open layer. A view over a layer that is not closed and good is
+/// refused; a plain layer is still refused (merge-waiting). The view's close leaves the merge to begin.
+#[test]
+fn a_view_stacks_on_the_closed_good_layer_while_its_merge_waits() {
+    let f = step(&step(&built("s1"), open("l1")), close("l1", true));
+    assert_eq!(f.view_stack().map(|l| l.id.as_str()), Some("l1"));
+    let v = step(&f, view("l2", "l1"));
+    assert_eq!(v.phase, Phase::Shared);
+    assert_eq!(over_of(&v, "l2"), Some("l1"));
+    assert_eq!(v.content, f.content, "a view changes no content");
+    assert!(transition(&v, &merge("l1")).is_err(), "the view is open");
+    assert!(
+        transition(&f, &open("l3")).is_err(),
+        "a writer's layer waits"
+    );
+    let bad = step(&step(&built("s1"), open("l1")), close("l1", false));
+    assert!(
+        transition(&bad, &view("l2", "l1")).is_err(),
+        "l1 is not good"
+    );
+    assert!(transition(&v, &view("l3", "l2")).is_err(), "l2 is open");
+    assert!(transition(&f, &view("l3", "l9")).is_err(), "no such layer");
+    let two = step(&v, view("l3", "l1"));
+    let done = step(&step(&two, close("l2", false)), close("l3", false));
+    assert_eq!(done.newest_good().map(|l| l.id.as_str()), Some("l1"));
+    assert!(transition(&done, &merge("l1")).is_ok(), "the views closed");
+}
+
+/// [D] (P6 B, writers first) A writer that waits for the merge stops new views: the merge begins when the open views end,
+/// so views never starve it. The merge's begin clears the wait; a restart does too (the writer asks again). A writer can
+/// wait only for a waiting merge.
+#[test]
+fn a_waiting_writer_stops_new_views_and_the_merge_follows_the_open_ones() {
+    let f = step(&step(&built("s1"), open("l1")), close("l1", true));
+    assert!(
+        transition(&built("s1"), &Event::WriterWaits).is_err(),
+        "no merge waits"
+    );
+    let v = step(&f, view("l2", "l1"));
+    let w = step(&v, Event::WriterWaits);
+    assert!(w.writer_waits);
+    assert_eq!(w.view_stack(), None);
+    let err = transition(&w, &view("l3", "l1")).unwrap_err().to_string();
+    assert!(err.contains("writer"), "{err}");
+    let closed = step(&w, close("l2", false));
+    let m = step(&closed, merge("l1"));
+    assert!(
+        !m.writer_waits,
+        "the merge begins: the writer's wait is over"
+    );
+    let r = step(&step(&f, Event::WriterWaits), restart(false));
+    assert!(!r.writer_waits, "a restart forgets the waiting writer");
+    assert_eq!(r.view_stack().map(|l| l.id.as_str()), Some("l1"));
+}
+
 /// [D] A shared folder is refused every event of another phase: a lend, a walk, a prune, a plan, a release.
 #[test]
 fn a_shared_folder_takes_no_lend_walk_prune_or_plan() {
@@ -542,10 +621,16 @@ proptest! {
                 f = next;
             } else {
                 prop_assert_eq!(&f, &before);
-                if matches!(e, Event::LayerOpen { .. }) && before.phase == Phase::Shared {
-                    // refused for a reason: a layer of that name exists, or the merge waits
-                    let named = before.layers.iter().any(|l| matches!(&e, Event::LayerOpen { id, .. } if *id == l.id));
-                    prop_assert!(before.merge_waiting() || named, "{:?} on {:?}", before, e);
+                if let Event::LayerOpen { id, over, .. } = &e && before.phase == Phase::Shared {
+                    // refused for a reason: a layer of that name exists; a plain layer while the merge waits; a view while a
+                    // writer waits, or over a layer that is not closed and good
+                    let named = before.layers.iter().any(|l| l.id == *id);
+                    let why = match over {
+                        None => before.merge_waiting(),
+                        Some(o) => before.writer_waits
+                            || !before.layers.iter().any(|l| l.id == *o && matches!(l.state, LayerState::Closed { good: true, .. })),
+                    };
+                    prop_assert!(named || why, "{:?} on {:?}", before, e);
                 }
             }
             prop_assert!(f.layers.is_empty() || matches!(f.phase, Phase::Shared | Phase::Changing(Op::Merge)));
@@ -559,7 +644,24 @@ proptest! {
                 if f.merge_waiting() {
                     prop_assert!(transition(&f, &open("l9")).is_err());
                 }
+                // P6 B: a view stacks on the merge's layer unless a writer waits; then none does (writers first)
+                match f.view_stack() {
+                    Some(l) => {
+                        prop_assert!(!f.writer_waits);
+                        prop_assert!(transition(&f, &view("l9", &l.id)).is_ok(), "a view stacks: {:?}", f);
+                    }
+                    None => prop_assert!(!f.merge_waiting() || f.writer_waits, "{:?}", f),
+                }
             }
+            // a layer a view stacks on is closed, good and in place for as long as the view is open: no merge moves it and
+            // no drop removes it
+            for l in &f.layers {
+                if let LayerState::Open { over: Some(o), .. } = &l.state {
+                    prop_assert_eq!(f.phase, Phase::Shared);
+                    prop_assert!(f.layers.iter().any(|k| k.id == *o && matches!(k.state, LayerState::Closed { good: true, .. })), "{:?}", f);
+                }
+            }
+            prop_assert!(!f.writer_waits || f.merge_waiting(), "a writer waits only for a waiting merge: {:?}", f);
             if !f.layers.is_empty() {
                 prop_assert!(transition(&f, &Event::Plan).is_err());
                 prop_assert!(!f.plannable());

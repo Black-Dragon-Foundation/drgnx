@@ -127,6 +127,36 @@ fn a_job_that_answers_a_pull_is_never_refused_for_memory() {
     .unwrap();
 }
 
+/// [D] (P6 step A) Two jobs end close together. The first end starts the settle of the pool folders (the merges and the
+/// walks); the second end asks for one while it runs. The settle in flight took its list of folders before the second
+/// end, so it may not merge that end's folder: a settle is owed, and it starts when the one in flight ends, with no timer.
+#[test]
+fn a_settle_asked_while_one_runs_runs_when_that_one_ends() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(Duration::from_secs(3600));
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        s.hold_call("settle");
+        assert!(s.settle_folders(b) == Next::Go);
+        assert!(
+            s.settle_due,
+            "the settle that a job's end asks for is owed, not dropped"
+        );
+        s.end_held_calls();
+        assert_eq!(
+            s.next_wait(),
+            Duration::ZERO,
+            "an owed settle waits for no timer"
+        );
+        assert!(s.tick(b) == Next::Go);
+        assert!(!s.settle_due, "the owed settle ran");
+    })
+    .unwrap();
+}
+
 /// [D] The reserve the hub passes (`--reserve-mib`, `--reserve-threads`) holds on a light `serve` too: the light rules
 /// keep 2 GiB without one, and the passed value takes their place, in the limits and in the room a `ready` says.
 #[test]

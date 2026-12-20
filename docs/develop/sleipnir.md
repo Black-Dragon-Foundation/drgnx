@@ -1175,7 +1175,8 @@ attempt ends. A running job's `mem-peak` file (written by job-exec) sets what it
   takes a layer over the same warm folder, not a new cold one. A folder that no job has yet (the first of a stage) is made cold
   and lent in place, as without overlay; where the file system has no overlay the lend is the old one (`Lent`, one job, in place).
   - *The record* (`forseti::disk::folder`, the one writer `Register::folder_event`). A folder with layers is `Shared`; its
-    `layers` list holds each layer as `Open { owner }` or `Closed { source, good }` (open ones in the order they began, closed
+    `layers` list holds each layer as `Open { owner, over }` (`over`: the closed layer a view stacks on, below) or
+    `Closed { source, good }` (open ones in the order they began, closed
     ones after them in the order they closed). `LayerOpen` is written under the partition's lock in the same step that takes the
     layer (`Pool::layered`), so no release merges a folder before the layer is on record. The folder keeps its owner and content.
     The lease holds the layer's own `lock` (shared; the job's `job-exec` takes it too, `Lease::hold_path`).
@@ -1184,15 +1185,33 @@ attempt ends. A running job's `mem-peak` file (written by job-exec) sets what it
     (`MergeBegin`, renames only: a whiteout deletes the lower entry, an opaque directory replaces it, a directory that is not
     in the folder moves whole, a directory that is merges into it, a file or link replaces; `MergeEnd` with the job's source
     record as one unit), the other layers are removed with no copy, and the folder owes its walk (`Settling`: the files keep the
-    modes the job's tool gave them). With none good, `LayersDropped`: the layers are removed and the lower stays as it was. The
-    attempt's `lend` names the end (`layer_end`: `merged`, `closed`, `discarded`, with `layer_why` `not-finished`,
-    `no-evidence` or `merge-failed`, and the folder is trashed on a failed merge). The merge runs in the release of the last
-    open layer, under the partition's lock (the `outputs-merge` row); `Pool::settle_layers` runs the ones a restart left (the
-    hello and every job end call it before `settle_writable`).
+    modes the job's tool gave them). With none good, `LayersDropped`: the layers are removed and the lower stays as it was. A
+    failed merge trashes the folder. **The merge is never in a job's release time** (P6 step A, 2026-12-20,
+    `docs/specs/drgnx/2026-12-20-p6-early-layer-design.md` in the org folder): the release only closes the layer, and the
+    job's result goes to the hub at once. `Pool::settle_layers` runs every merge that waits, after the result, on the guard
+    class (`Serve::settle_folders`, before `settle_writable`; the hello calls it too, for what a restart left), and the serve's
+    log names each merge's time (`outputs-merge`). A settle asked while one runs is owed (`settle_due`) and starts when that
+    one ends (an event, no timer). The attempt's `lend` names how its own layer ended at the release (`layer_end`: `closed`,
+    or `discarded` with `layer_why` `not-finished` or `no-evidence`).
   - *Merge waiting.* A folder with a good layer closed takes **no new layer** (`Folder::merge_waiting`), so overlapping jobs
     cannot keep the merge away: the next job of the stage takes another free folder, or a new one, and when it must wait the
     reason is `MergeWaiting` (`jobs why`: "the folder of its output waits for a merge"; the folder counts as busy for
-    `outputs_busy`).
+    `outputs_busy`). A **follower** of the folder's share (a scratch view: the tests that run what `build` built) waits with
+    the same reason while a folder of its share runs its merge or owes its walk, or waits for its merge while a writer waits
+    too (`Pool::view_waits`, asked at the offer): a view taken then would read the folder without the build it follows, or an
+    older folder. The settle's end reads the offers again, so the follower starts when the merge and the walk are done.
+  - *A view over a build before its merge* (P6 B, `sync::outputs::stack`). A follower does not wait for the build's merge:
+    its view **stacks on the build's closed good layer** (`Folder::view_stack`: the newest good one, while the folder waits
+    for its merge and no writer waits). podman's overlay volume takes one lower, so the pool mounts a read-only overlay of the
+    two (`lowerdir=layers/lK/upper:data`, lower folders only, so read-only) at the view's own `layers/lM/lower`, in podman's
+    user and mount namespace (`podman unshare mount`), and the container mounts that as its lower
+    (`-v layers/lM/lower:/outputs/NAME:O,upperdir=…`, `Lease::pooled`). The record names the stack: `LayerOpen { over: lK }`,
+    written under the partition's lock before the mount (`Pool::stacked`), so no merge begins and no drop removes `lK` while
+    the view is open (the merge waits for every open layer). A stack that does not mount closes the view as not good, and the
+    follower takes a plain view. The view's release unmounts the stack before its `LayerClose`; a restart unmounts the stacks
+    of the open views it closes, read from the record before it closes them (`stack::unmount_dead_views`). **Writers first:**
+    a writer of the folder's stage that must wait for the merge (`MergeWaiting`) records `WriterWaits` on the folder, so no
+    new view stacks on it and the merge begins when the open views end; `MergeBegin` and a restart end the wait.
   - *Restart story* (`guard::restart`; read from the record, never from file presence). An open layer whose `lock` no process
     holds closes as not good; then no layer open and none good: the layers are dropped and the lower stays; one good layer
     closed: the folder stays `Shared` and the next `settle_layers` merges it. `Changing(Merge)` is trashed whole, as before. The
@@ -1204,10 +1223,11 @@ attempt ends. A running job's `mem-peak` file (written by job-exec) sets what it
     lower directory (the kernel answers `EXDEV`, no redirect is made, so the tool copies, as on any overlay). Each job sees the
     lower as it was when its layer opened.
 - **The file-system matrix** (`tests/fs_matrix.rs`, stage `fsmatrix`). One mounted ext4, xfs and btrfs
-  (`tooling/fs-matrix-setup.sh`) run the same life of a folder: a file system that clones clones, ext4 starts a layer and
-  merges it. The folder with the mounts is the runner's own word: `fs-matrix = "PATH"` under `[features]` of its
+  (`tooling/fs-matrix-setup.sh`) run the same life of a folder: the probe finds each one's clone (xfs and btrfs) and overlay, and
+  on each the second stage runs as a layer over the build folder, which the settle after the result merges and walks. The folder with the mounts is the runner's own word: `fs-matrix = "PATH"` under `[features]` of its
   `runner.conf`. The runner then offers the `fs-matrix` feature (a job that asks is placed only on a runner that offers it), and the job gets the folder read-write at `/fs-matrix` with
-  `DRGNX_TEST_FS_MATRIX` naming it. A test that does not find its mount fails and names it. No `nextest` profile runs
+  `DRGNX_TEST_FS_MATRIX` naming it (`-v PATH:/fs-matrix:rw,z`: the `z` relabel opens every folder, so an ext4 mount
+  keeps no root-owned `lost+found`; the setup removes it). A test that does not find its mount fails and names it. No `nextest` profile runs
   this binary (`default-filter` in `default` and `ci`): a plain `cargo test` or the `fsmatrix` stage runs it.
   The unit tests of the merge never depend on a file mode (root ignores it). The test of a real overlay mounts it in
   the temp folder, else in the folder of the test binary, because the kernel refuses an upper folder on an overlay
@@ -1296,7 +1316,8 @@ attempt ends. A running job's `mem-peak` file (written by job-exec) sets what it
 - **No trim.** The release does not trim a folder (`Pool::trim`, `drop-order` and `folder-cap` are gone, 2026-12-19).
   No age or access time of a file decides; units that a passing job did not use go by the preset's `prune` list.
 - **The release is timed (2026-12-19).** The end of an attempt writes the phase row `outputs-release` (the whole release of
-  its folders) and, when a layer merged, `outputs-merge` (the merges inside it) into the result's `phases`. A layer merge
+  its folders) into the result's `phases`. A layer merge is no part of it (P6 step A): the settle after the result runs it,
+  and the serve's log names its time as `outputs-merge`. A layer merge
   changes the mode of the folders it adds to or removes from and nothing else (`ensure_writable`); before, it walked the
   whole pool folder (`make_writable`), which took minutes in a folder of 50 GB.
 - **One record per folder (2026-12-19, output-folder review 6.1 to 6.4).** A folder's record is the `folder` field of

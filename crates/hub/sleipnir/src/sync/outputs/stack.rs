@@ -1,0 +1,222 @@
+//! A read-only view stacked on a closed layer (P6 B, docs/develop/sleipnir.md "A view over a build before its merge").
+//!
+//! podman's overlay volume (`-v SRC:DST:O,upperdir=U,workdir=W`) takes one lower folder. A view that must see a build's
+//! closed layer over its folder's `data` needs two, so the pool mounts a read-only overlay of the two
+//! (`lowerdir=layers/lK/upper:data`) at the view's own `layers/lM/lower`, in podman's user and mount namespace
+//! (`podman unshare mount`), and gives that mount to the container as SRC. The folder's record names the stack
+//! (`LayerState::Open { over }`); the view's release and the runner's restart unmount it by that record, never by what
+//! the files show.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use forseti::disk::folder::{Event, Folder, LayerState, Owner};
+use rustix::fs::{FlockOperation, flock};
+
+use super::layer::{LAYERS, make};
+use super::{Pick, Picked, Pool, Register, io_err};
+
+/// The folder of a view's layer where its stack is mounted.
+pub const LOWER: &str = "lower";
+
+/// A test build mounts nothing: it marks the mount point with this file, which names the layer the stack is over, and
+/// its unmount removes the file.
+#[cfg(test)]
+pub const TEST_MARK: &str = ".stack";
+
+/// A mount or an unmount waits no longer than this for podman.
+#[cfg(not(test))]
+const UNSHARE_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// P as an overlay option can carry it: UTF-8, with no `,`, `:` or `\`.
+fn carried(p: &Path) -> villa::Result<&str> {
+    p.to_str()
+        .filter(|s| !s.contains([',', ':', '\\']))
+        .ok_or_else(|| {
+            villa::Error::refused(format!(
+                "{}: an overlay option can't carry this path",
+                p.display()
+            ))
+        })
+}
+
+/// The argv of podman (after `podman`) that mounts at AT a read-only overlay of the closed layer's upper OVER on the
+/// folder's DATA: `unshare mount -t overlay overlay -o lowerdir=OVER:DATA,userxattr AT`. An overlay with lower folders
+/// only is read-only. A path that an option string can't carry (a `,`, a `:` or a `\`, or not UTF-8) is refused.
+pub fn mount_args(at: &Path, over: &Path, data: &Path) -> villa::Result<Vec<OsString>> {
+    let (at, over, data) = (carried(at)?, carried(over)?, carried(data)?);
+    let mut args: Vec<OsString> = ["unshare", "mount", "-t", "overlay", "overlay", "-o"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    args.push(format!("lowerdir={over}:{data},userxattr").into());
+    args.push(at.into());
+    Ok(args)
+}
+
+/// The stack of a view mounted at AT (made if it is not there): the closed layer's upper OVER on the folder's DATA.
+pub fn mount(b: &saman::Blocking, at: &Path, over: &Path, data: &Path) -> villa::Result<()> {
+    let args = mount_args(at, over, data)?;
+    eitri::fs::create_dir_all(b, at)
+        .map_err(|e| villa::Error::io(format!("{}: the view's stack: {e}", at.display())))?;
+    #[cfg(test)]
+    {
+        let _argv = args;
+        eitri::replace_file(
+            b,
+            &at.join(TEST_MARK),
+            over.display().to_string().as_bytes(),
+        )
+        .map_err(|e| villa::Error::io(format!("{}: the view's stack: {e}", at.display())))
+    }
+    #[cfg(not(test))]
+    {
+        let out = crate::tool::limited(b, Path::new("podman"), &args, &[], UNSHARE_LIMIT)
+            .map_err(|e| villa::Error::io(format!("{}: the view's stack: {e}", at.display())))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(villa::Error::io(format!(
+                "{}: the view's stack: {}",
+                at.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            )))
+        }
+    }
+}
+
+/// The stack mounted at AT unmounted. A failure is said, never fatal: the folder's merge waits for no mount, and the
+/// mount of a view whose container ended is read by no one (podman's namespace drops it when podman's own process ends).
+pub fn unmount(b: &saman::Blocking, at: &Path) {
+    #[cfg(test)]
+    {
+        let mark = at.join(TEST_MARK);
+        if let Err(e) = eitri::fs::remove_file(b, &mark)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            annall::eline!("the output pool: {}: the view's stack: {e}", at.display());
+        }
+    }
+    #[cfg(not(test))]
+    {
+        let args = [
+            std::ffi::OsStr::new("unshare"),
+            "umount".as_ref(),
+            at.as_os_str(),
+        ];
+        match crate::tool::limited(b, Path::new("podman"), &args, &[], UNSHARE_LIMIT) {
+            Ok(out) if out.status.success() => {}
+            Ok(out) => annall::eline!(
+                "the output pool: {}: the view's stack: {}",
+                at.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+            Err(e) => annall::eline!("the output pool: {}: the view's stack: {e}", at.display()),
+        }
+    }
+}
+
+/// The stacks of the views of folder ID (record REC, under the runner folder ROOT) that a restart closes: an open layer
+/// with a stack whose job is gone (not in LIVE) is unmounted, read from the record before the restart closes it.
+pub fn unmount_dead_views(
+    b: &saman::Blocking,
+    root: &Path,
+    id: &str,
+    rec: &Folder,
+    live: &[String],
+) {
+    let layers = root
+        .join(super::POOL)
+        .join(id.strip_prefix(super::ID_PREFIX).unwrap_or(id))
+        .join(LAYERS);
+    for l in &rec.layers {
+        if matches!(l.state, LayerState::Open { over: Some(_), .. }) && !live.contains(&l.id) {
+            unmount(b, &layers.join(&l.id).join(LOWER));
+        }
+    }
+}
+
+impl Pool {
+    /// The folder of SHARE in the partition PART that a new view stacks on, with the layer it stacks on: a folder whose
+    /// merge waits and that no writer waits for ([`Folder::view_stack`]), the one used last when there are more.
+    pub(super) fn stackable(
+        &self,
+        b: &saman::Blocking,
+        reg: &Register,
+        part: &Path,
+        share: &str,
+    ) -> Option<(PathBuf, u32, String)> {
+        if share.is_empty() {
+            return None;
+        }
+        super::scratch::lendable(b, part)
+            .into_iter()
+            .filter_map(|dir| {
+                let id = self.id_of(&dir);
+                let rec = reg.folder(&id)?;
+                if rec.owner.share != share {
+                    return None;
+                }
+                let over = rec.view_stack()?.id.clone();
+                let n = super::number(&dir)?;
+                Some((reg.used_seq(&id), (dir, n, over)))
+            })
+            .max_by_key(|(seq, _)| *seq)
+            .map(|(_, s)| s)
+    }
+
+    /// A view's layer over folder DIR (number N), stacked on its closed layer OVER: the layer's own `lock` is taken shared
+    /// for the lease's life, the view is on the folder's record with `over` (under the partition's lock the caller holds,
+    /// so no merge begins meanwhile), then its stack is mounted. A stack that does not mount closes the view as not good
+    /// and removes it: the caller lends a plain view instead.
+    pub(super) fn stacked(
+        &self,
+        b: &saman::Blocking,
+        reg: &mut Register,
+        owner: Owner,
+        (dir, n, over): (PathBuf, u32, String),
+    ) -> Result<Picked, super::BorrowError> {
+        let mut layer = make(b, &dir)?;
+        let lock = eitri::open_lock(b, &layer.lock_path(), 0o600)
+            .map_err(|e| io_err("a layer's lock", e))?;
+        flock(&lock, FlockOperation::LockShared).map_err(|e| io_err("a layer's lock", e))?;
+        let id = self.id_of(&dir);
+        let name = layer.name();
+        // the record first: a restart that finds the view open with no job unmounts its stack by the record
+        if let Err(e) = reg.folder_event(b, &id, None, |_| Event::LayerOpen {
+            id: name.clone(),
+            owner,
+            over: Some(over.clone()),
+        }) {
+            self.remove_layer(b, &layer);
+            return Err(e.into());
+        }
+        let at = layer.folder().join(LAYERS).join(&name).join(LOWER);
+        let upper = dir.join(LAYERS).join(&over).join("upper");
+        if let Err(e) = mount(b, &at, &upper, &dir.join("data")) {
+            annall::eline!("the output pool: {id}: no stacked view: {e}");
+            unmount(b, &at);
+            if let Err(e) = reg.folder_event(b, &id, None, |_| Event::LayerClose {
+                id: name,
+                source: None,
+                good: false,
+            }) {
+                annall::eline!("the output pool: {id}: the unmounted view: {e}");
+            }
+            self.remove_layer(b, &layer);
+            return Err(e.into());
+        }
+        layer.lower = Some(at);
+        let meta = self.meta_of(b, reg, &dir);
+        Ok(Picked {
+            n,
+            dir,
+            hold: lock,
+            meta,
+            pick: Pick::New,
+            seed: None,
+            layer: Some(layer),
+            plain: false,
+        })
+    }
+}

@@ -278,7 +278,9 @@ A machine's owner may keep its builds off the network whatever you allow: `build
 
 A machine whose owner mounted the file-system matrix (`tooling/fs-matrix-setup.sh` in the source tree) offers it to the
 tests of the output pool with `fs-matrix = "PATH"` under `[features]` of its `runner.conf`; a stage that asks for the
-`fs-matrix` feature is placed only on such a machine.
+`fs-matrix` feature is placed only on such a machine. An ext4 mount must have no `lost+found` folder: the runner mounts
+the matrix with podman's `z` relabel, which cannot open that root-owned folder (the setup removes it; `--status` says
+whether it is there).
 
 A runner whose folder is on a file system that can neither clone files nor mount an overlay says so in `runner disk`
 ("jobs on this machine build cold"): put the folder on btrfs, xfs (`reflink=1`) or a file system that overlay mounts in a

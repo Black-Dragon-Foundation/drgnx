@@ -33,7 +33,7 @@ use crate::sync::sources::Source;
 use forseti::disk::folder::{Event, Owner};
 
 /// The folder under a pool folder that holds its jobs' layers.
-const LAYERS: &str = "layers";
+pub(super) const LAYERS: &str = "layers";
 
 /// An output folder the pool lent an attempt, as the container's mount reads it: the output's name, the folder's `data`
 /// and, for a job under a layer, the layer.
@@ -51,6 +51,9 @@ pub struct Layer {
     pub upper: PathBuf,
     /// The kernel's work folder of the mount.
     pub work: PathBuf,
+    /// A read-only view stacked on a closed layer (P6 B): where its stack is mounted (`lK`'s upper over the folder's
+    /// `data`, [`super::stack`]), the container's lower in place of `data`. None: the job's lower is `data`.
+    pub lower: Option<PathBuf>,
     dir: PathBuf,
 }
 
@@ -62,8 +65,6 @@ pub enum Why {
     NoEvidence,
     /// The job did not end well (an eviction, a cancel, an infra end).
     NotFinished,
-    /// The merge began and failed: the folder is trashed.
-    MergeFailed,
 }
 
 impl Why {
@@ -71,21 +72,15 @@ impl Why {
         match self {
             Why::NoEvidence => "the job wrote nothing in the folder",
             Why::NotFinished => "the job did not end well",
-            Why::MergeFailed => "the merge failed and the folder was trashed",
         }
     }
 }
 
-/// How a layer ended.
+/// How a layer ended at its job's release. A merge is never part of it: the settle after the result merges (P6 step A).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "end", rename_all = "kebab-case")]
 pub enum End {
-    /// Merged into the folder: this many entries moved or removed.
-    Merged {
-        entries: u64,
-    },
-    /// The job's layer is closed and kept: a layer of another job is still open, so nothing is merged yet (GOOD: the job
-    /// ended well and wrote something).
+    /// The job's layer is closed and kept until the settle merges it (GOOD: the job ended well and wrote something).
     Closed {
         good: bool,
     },
@@ -101,6 +96,7 @@ impl Layer {
         Layer {
             upper: Path::new(dir).join("upper"),
             work: Path::new(dir).join("work"),
+            lower: None,
             dir: PathBuf::from(dir),
         }
     }
@@ -128,6 +124,22 @@ impl Layer {
     }
 }
 
+impl Lease {
+    /// The folder as the container's mount reads it: the output's name, its lower (the folder's `data`, or a stacked
+    /// view's mount, [`Layer::lower`]) and the layer.
+    pub fn pooled(&self) -> Pooled {
+        Pooled {
+            name: self.output.clone(),
+            path: self
+                .layer
+                .as_ref()
+                .and_then(|l| l.lower.clone())
+                .unwrap_or_else(|| self.path.clone()),
+            layer: self.layer.clone(),
+        }
+    }
+}
+
 /// A new, empty layer under the pool folder F: the smallest unused name.
 pub(super) fn make(b: &saman::Blocking, f: &Path) -> villa::Result<Layer> {
     let layers = f.join(LAYERS);
@@ -139,6 +151,7 @@ pub(super) fn make(b: &saman::Blocking, f: &Path) -> villa::Result<Layer> {
     let l = Layer {
         upper: dir.join("upper"),
         work: dir.join("work"),
+        lower: None,
         dir,
     };
     for d in [&l.upper, &l.work] {
@@ -257,6 +270,7 @@ impl Pool {
             let l = Layer {
                 upper: sub.join("upper"),
                 work: sub.join("work"),
+                lower: None,
                 dir: sub,
             };
             self.remove_layer(b, &l);
@@ -312,10 +326,8 @@ impl Pool {
                 if let Err(e) = reg.folder_event(b, id, None, |_| Event::SettleBegin) {
                     annall::eline!("the output pool: {id}: the walk is not owed: {e}");
                 }
-                Some(Finish::Merged {
-                    layer: lid,
-                    entries,
-                })
+                annall::eline!("the output pool: {id}: layer {lid} merged ({entries} entries)");
+                Some(Finish::Merged)
             }
             Err(e) => {
                 annall::eline!("the output pool: {id}: the merge failed: {e}");
@@ -357,7 +369,7 @@ impl Pool {
                 .map(|f| f.owner.worktree)
                 .unwrap_or_default();
             match self.finish_layers(b, &mut reg, &id, &worktree) {
-                Some(Finish::Merged { .. }) => done.push((id, lap.secs())),
+                Some(Finish::Merged) => done.push((id, lap.secs())),
                 Some(Finish::Failed) => {
                     drop(gate);
                     if let Err(e) = reg.folder_event(b, &id, None, |_| Event::MergeFailed) {
@@ -404,7 +416,11 @@ impl Pool {
         flock(&lock, FlockOperation::LockShared).map_err(|e| io_err("a layer's lock", e))?;
         let id = self.id_of(&f.dir);
         let name = layer.name();
-        if let Err(e) = reg.folder_event(b, &id, None, |_| Event::LayerOpen { id: name, owner }) {
+        if let Err(e) = reg.folder_event(b, &id, None, |_| Event::LayerOpen {
+            id: name,
+            owner,
+            over: None,
+        }) {
             self.remove_layer(b, &layer);
             return Err(e.into());
         }
@@ -414,18 +430,17 @@ impl Pool {
         Ok(f)
     }
 
-    /// L's job ended (FINISHED: it ended well) at TREE on WORKTREE: its layer is closed in the folder's record, with the
-    /// record of its source when the layer holds what the job wrote (the evidence rule). When no other layer is open the
-    /// newest good closed layer is merged into the folder and the others are removed; when none is good they are all removed
-    /// and the lower stays as it was ([`Pool::finish_layers`]). A merged folder takes the job's record of its source as one
-    /// unit (the folder is now the view the job saw at its end, which its tool judged valid for TREE) and its stage stays; a
-    /// folder whose merge failed is trashed. The partition's lock is held through the close and the merge, so no job opens a
-    /// layer meanwhile. Returns how L's own layer ended.
+    /// L's job ended (FINISHED: it ended well) at TREE: its layer is closed in the folder's record, with the record of its
+    /// source when the layer holds what the job wrote (the evidence rule), under the partition's lock. Nothing is merged
+    /// here, so the job's result goes to the hub with no merge in its time (P6 step A): the settle after the result
+    /// ([`Pool::settle_layers`]) merges the newest good closed layer when no layer is open, or drops the layers when none is
+    /// good. Meanwhile the folder takes no new layer (`merge-waiting`), and a follower of its share waits
+    /// ([`Pool::view_waits`]). Returns how L's own layer ended.
     pub fn release_layer(
         &mut self,
         b: &saman::Blocking,
         l: Lease,
-        (worktree, tree): (&str, &[(String, String)]),
+        tree: &[(String, String)],
         (finished, cost_s): (bool, Option<f64>),
     ) -> villa::Result<End> {
         let Some(layer) = l.layer.clone() else {
@@ -435,6 +450,10 @@ impl Pool {
         let gate =
             eitri::open_lock(b, &part.join("lock"), 0o600).map_err(|e| io_err("its lock", e))?;
         flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e))?;
+        // a view's stack goes before its close: the merge that the close may let begin moves no layer under a mount
+        if let Some(at) = &layer.lower {
+            super::stack::unmount(b, at);
+        }
         // this lease's own lock goes first: a restart that finds the layer closed does not read it as a live job
         flock(&l.hold, FlockOperation::Unlock).map_err(|e| io_err("a layer's lock", e))?;
         let mut reg = Register::open(b, &self.root)?;
@@ -458,39 +477,23 @@ impl Pool {
         })?;
         let now = epoch_s();
         reg.touch(b, &l.id, now)?;
-        let own_why = if finished {
-            Why::NoEvidence
-        } else {
-            Why::NotFinished
-        };
-        let end = match self.finish_layers(b, &mut reg, &l.id, worktree) {
-            None if wrote => End::Closed { good: true },
-            None => End::Discarded { why: own_why },
-            Some(Finish::Merged {
-                layer: merged,
-                entries,
-            }) if merged == layer.name() => {
-                if let Some(cost) = cost_s
-                    && let Ok(rel) = part.strip_prefix(&self.root)
-                {
-                    reg.record_borrow(b, &rel.display().to_string(), Borrow::Warm, cost)?;
-                }
-                End::Merged { entries }
-            }
-            Some(Finish::Merged { .. } | Finish::Dropped) => End::Discarded { why: own_why },
-            Some(Finish::Failed) => {
-                drop(gate);
-                // a folder that is not changing (the merge was never recorded) takes no end
-                if let Err(e) = reg.folder_event(b, &l.id, None, |_| Event::MergeFailed) {
-                    annall::eline!("the output pool: {}: the failed merge: {e}", l.id);
-                }
-                trash_whole(b, &mut reg, &l.id);
-                End::Discarded {
-                    why: Why::MergeFailed,
-                }
-            }
-        };
-        Ok(end)
+        drop(gate);
+        if !wrote {
+            return Ok(End::Discarded {
+                why: if finished {
+                    Why::NoEvidence
+                } else {
+                    Why::NotFinished
+                },
+            });
+        }
+        // a warm borrow's cost is the job's: the folder is warm for the next job once the settle merges this layer
+        if let Some(cost) = cost_s
+            && let Ok(rel) = part.strip_prefix(&self.root)
+        {
+            reg.record_borrow(b, &rel.display().to_string(), Borrow::Warm, cost)?;
+        }
+        Ok(End::Closed { good: true })
     }
 }
 
@@ -559,7 +562,7 @@ pub fn sweep_layers(
 #[derive(Debug)]
 pub(super) enum Finish {
     /// The newest good layer is in the folder; the others are removed.
-    Merged { layer: String, entries: u64 },
+    Merged,
     /// No layer was good: all removed, the lower as it was.
     Dropped,
     /// The merge began and failed: the folder is trashed by the caller.
