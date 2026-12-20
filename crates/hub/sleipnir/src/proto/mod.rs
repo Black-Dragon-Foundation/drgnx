@@ -25,8 +25,8 @@ pub use testprogress::{RunningTest, TestProgress};
 /// design, item 5). 5: `disk-policy`, `reclaim` and `reclaimed`; the `disk` report's `round`, `policy_hash`, `states`
 /// and `foreign` (runner disk spec §6.2). 6: `pins` carries `user`, the user's pins apart from a queued job's (an old runner
 /// would take them as queued pins, which a quota takes); `probe-result`'s facts carry `net`, the host's interfaces
-/// (runner networking design §4.3). 7: the `room` frame (runners repair batch 3). 8: the `room` carries the disk (`disk`, `disk_waits`), and the `disk` report is the whole item set (`items`, no `gone`), each item with its exclusive and shared bytes, family and sizing (batch 4). 10: the `disk-policy` frame has no `folder_cap` (the folder cap and the trim at release are gone, output-folder review step 5).
-pub const PROTO_VERSION: u32 = 10;
+/// (runner networking design §4.3). 7: the `room` frame (runners repair batch 3). 8: the `room` carries the disk (`disk`, `disk_waits`), and the `disk` report is the whole item set (`items`, no `gone`), each item with its exclusive and shared bytes, family and sizing (batch 4). 10: the `disk-policy` frame has no `folder_cap` (the folder cap and the trim at release are gone, output-folder review step 5). 11: `pins` carries `costs`, the measured cost of each artifact copy from the hub's artifact table, and the `disk` report's `quota_short` names its budget and the biggest pool folder (`budget`, `pool`; the disk plan review of 2026-12-20).
+pub const PROTO_VERSION: u32 = 11;
 
 #[cfg(test)]
 mod shape;

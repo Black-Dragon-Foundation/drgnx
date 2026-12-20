@@ -282,6 +282,8 @@ fn plan_pins(b: &saman::Blocking, root: &Path, pins: &Pins, live: BTreeSet<Strin
         active,
         queued,
         user: p.user,
+        // the measured costs are the hub's (its artifact table): the runner reads them from the last pins, keeps no copy
+        costs: p.costs,
         ..Default::default()
     }
 }
@@ -295,6 +297,7 @@ pub fn reclaim_plan(
     policy: &DiskPolicy,
     now: u64,
 ) -> Vec<fplan::Evict> {
+    let items = forseti::disk::value::with_costs(items, &pins.costs);
     let mut list: Vec<(f64, &str)> = items
         .iter()
         .filter(|e| {
@@ -612,7 +615,12 @@ impl Ctx {
 
     /// What the `disk` report reads now; none, said on stderr, when the register can't be read: a torn register is
     /// never reported as empty.
-    fn disk_read(&self, b: &saman::Blocking, probe_image_store: bool) -> Option<DiskRead> {
+    fn disk_read(
+        &self,
+        b: &saman::Blocking,
+        probe_image_store: bool,
+        costs: &BTreeMap<String, u64>,
+    ) -> Option<DiskRead> {
         let root = &self.cfg.root;
         let mut reg = match Register::open(b, root) {
             Ok(r) => r,
@@ -644,7 +652,12 @@ impl Ctx {
         let paths: Vec<std::path::PathBuf> = policy.report_paths.iter().map(Into::into).collect();
         foreign.extend(paths_foreign(b, &paths, &out_of_time));
         Some(DiskRead {
-            values: forseti::disk::value::item_values(&reg.kept(), epoch_s(), &policy),
+            // valued as the plan values them: by the hub's measured cost where it names one
+            values: forseti::disk::value::item_values(
+                &forseti::disk::value::with_costs(&reg.kept(), costs),
+                epoch_s(),
+                &policy,
+            ),
             states: reg.states().into_iter().collect(),
             items,
             df,
@@ -1502,11 +1515,12 @@ impl<W: Write + 'static> Serve<W> {
         }
         let ctx = self.ctx();
         let probe = !self.disk.pass.running();
+        let costs = self.disk.pins.costs.clone();
         self.call(
             &calls::PROBE,
             "disk-report",
             None,
-            move |b| ctx.disk_read(b, probe),
+            move |b| ctx.disk_read(b, probe, &costs),
             |s, _b, done| match done {
                 Ok(Some(read)) => {
                     let report = s.disk_now(read);
@@ -2107,9 +2121,10 @@ mod tests {
             let fake = super::super::platform::fake::Fake::new(d.path().join("run"));
             let calls = fake.calls.clone();
             let s = Serve::with_platform(b, cfg, std::io::sink(), Box::new(fake)).unwrap();
-            assert!(s.ctx().disk_read(b, false).is_some());
+            let none = BTreeMap::new();
+            assert!(s.ctx().disk_read(b, false, &none).is_some());
             assert_eq!(saman::lock(&calls).podman_dfs, 0);
-            assert!(s.ctx().disk_read(b, true).is_some());
+            assert!(s.ctx().disk_read(b, true, &none).is_some());
             assert_eq!(saman::lock(&calls).podman_dfs, 1);
         })
         .unwrap();

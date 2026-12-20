@@ -1686,6 +1686,12 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
 - **The quota is enforced by events only.** `why_due` also gives `Quota` when what drgnx keeps is over the owner's quota (a
   job's end, a commit, a pull); a pass the check interval's timer starts plans with no quota (the timer exists for
   writers outside drgnx, which send no event, and they do not change drgnx's own bytes).
+- **An artifact copy is valued by its measured cost.** The hub's pins carry the cost of each artifact copy on the runner
+  (`forseti::disk::Pins::costs`, whole seconds, from the hub's artifact table, its one holder: `Queue::disk_pins`). The
+  plan, a `reclaim` and the `disk` report's values read an item's cost from there (`forseti::disk::value::with_costs`),
+  in place of its kind's prior; the runner keeps no copy of its own. A copy fetched from another machine has no build
+  of its own, so before this every artifact was valued by the prior, and a 0.7 GB input that cost minutes looked as
+  cheap per byte as anything else.
 - **A budget that cannot be met takes no live item, and says so.** Step 2 of the plan (`forseti::disk::plan::plan_noted`)
   removes what is free (not active, not pinned, not queued, not the newest pool folder of a stage, not within `min-age`),
   the items that are cheap to make again first. In one class the role that is most over its budget goes first: the quota

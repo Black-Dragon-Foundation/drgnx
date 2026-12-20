@@ -22,6 +22,8 @@
 //! go for it. A live item removed for a budget that stays unmet is lost for nothing, and what the next job needs is
 //! among such items (the disk plan review of 2026-12-20). Steps 1 and 3 protect the disk itself and take what they need.
 //!
+//! An item the hub names a measured cost for ([`PlanPins::costs`]) is valued by it, in place of its kind's prior.
+//!
 //! Steps 4 to 6 wait for an idle machine. Steps 2 to 6 skip an item used within its `min-age`. The newest `keep-newest`
 //! items per name wait last in step 3 and are never taken by steps 4 to 6. Names the old plan of `sleipnir`'s guard
 //! also has (`Df`, `Ratios`, `Evict`, `Why`) are separate types here; the old ones go when the guard moves onto this.
@@ -240,6 +242,9 @@ pub fn plan_noted(
     pins: &PlanPins,
     p: &DiskPolicy,
 ) -> (Vec<Evict>, Vec<Shortfall>) {
+    // an item the hub measured is valued by its cost, not by its kind's prior
+    let costed = super::value::with_costs(items, &pins.costs);
+    let items = &costed[..];
     let held = newest_held(items, p);
     let cands: Vec<Cand> = items
         .iter()
