@@ -1216,8 +1216,9 @@ attempt ends. A running job's `mem-peak` file (written by job-exec) sets what it
     user and mount namespace (`podman unshare mount`), and the container mounts that as its lower
     (`-v layers/lM/lower:/outputs/NAME:O,upperdir=…`, `Lease::pooled`). The record names the stack: `LayerOpen { over: lK }`,
     written under the partition's lock before the mount (`Pool::stacked`), so no merge begins and no drop removes `lK` while
-    the view is open (the merge waits for every open layer). A stack that does not mount closes the view as not good, and the
-    follower takes a plain view. The view's release unmounts the stack before its `LayerClose`; a restart unmounts the stacks
+    the view is open (the merge waits for every open layer). A stack that does not mount closes the view as not good (its layer
+    folder stays until the settle drops the folder's layers: every layer on record has its folder), and the follower takes
+    a plain view. The view's release unmounts the stack before its `LayerClose`; a restart unmounts the stacks
     of the open views it closes, read from the record before it closes them (`stack::unmount_dead_views`). **Writers first:**
     a writer of the folder's stage that must wait for the merge (`MergeWaiting`) records `WriterWaits` on the folder, so no
     new view stacks on it and the merge begins when the open views end; `MergeBegin` and a restart end the wait.
