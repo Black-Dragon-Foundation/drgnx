@@ -372,10 +372,10 @@ impl Queue {
         now: u64,
     ) -> Option<End> {
         if let Some(j) = st.job(id).filter(|j| j.phase.here()) {
-            let result = e.result();
+            let mut result = e.result();
             st.keep_counts(id, &result);
             st.apply(id, jb::Event::Exited(e.exit), now);
-            let mut ev = Self::evidence_of(st, id, &result, None);
+            let mut ev = Self::evidence_of(st, id, &mut result, None);
             ev.failure = e.failure.clone();
             ev.cache = e.cache;
             let fx = st.apply_ended(id, e.verdict.clone(), &ev, None, now);

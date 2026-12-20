@@ -303,10 +303,10 @@ fn the_end_of_a_traced_job_computes_no_evidence_on_the_owner_thread() {
                 .iter()
                 .map(|n| json!({"name": n, "verdict": "pass"}))
                 .collect();
-            let result = json!({
+            let mut result = json!({
                 "verdict": "Pass", "wall_s": 1.0, "rows": rows, "recorded": recording("7.3"),
             });
-            let ev = q.core(move |st| Queue::evidence_of(st, "x1", &result, Some("r1")));
+            let ev = q.core(move |st| Queue::evidence_of(st, "x1", &mut result, Some("r1")));
             let pending = ev
                 .pending
                 .as_ref()
@@ -525,11 +525,51 @@ fn a_traced_end_that_makes_no_evidence_stores_its_reason() {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, true);
             q.submit_on_owner(traced_job("x1", "t1", unit_files()), 100);
-            let result = json!({"verdict": "Timeout", "wall_s": 1.0, "rows": rows_from(None)});
-            let ev = q.core(move |st| Queue::evidence_of(st, "x1", &result, Some("r1")));
+            let mut result = json!({"verdict": "Timeout", "wall_s": 1.0, "rows": rows_from(None)});
+            let ev = q.core(move |st| Queue::evidence_of(st, "x1", &mut result, Some("r1")));
             assert_eq!(
                 ev.recorded.stage.map(|s| s.outcome).as_deref(),
                 Some("not recorded (DidNotEnd)")
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: the queue's owner thread does not read a traced job's recording (a recording is tree-sized: its read held the
+// owner 1.4 s at each clippy or build end, 76 stalls of `runners-queue` in one hub log, 2026-12-20). The owner takes
+// only the facts; the job store's thread reads the rest, so a recording whose units do not read still ends as
+// `BadRecording` in the stage row
+#[test]
+fn the_owner_thread_leaves_a_traced_recording_unread() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let mut rec = recording("7.3");
+            rec["units"] = json!("not a map");
+            let result =
+                json!({"verdict": "Pass", "wall_s": 1.0, "rows": rows_from(None), "recorded": rec});
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (mut heard, _answer) = add_heard(&q, "r1");
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            let s = traced_job("x1", "t1", unit_files());
+            let listing = Listing {
+                text: "u1 u1\nu2 u2\n",
+                err: None,
+            };
+            let (r, _) = listed_plan_on(b, &q, &mut heard, "r1", s, listing, 1).await;
+            let mut on_owner = result.clone();
+            let ev = q.core(move |st| Queue::evidence_of(st, "x1", &mut on_owner, Some("r1")));
+            assert!(
+                ev.pending.is_some() && ev.recorded.stage.is_none(),
+                "the owner read the recording: {:?}",
+                ev.recorded.stage
+            );
+            frame(&q, "r1", Frame::Finished { r, result }, 110);
+            assert_eq!(
+                stage_row(&q, "x1").await.map(|s| s.outcome).as_deref(),
+                Some("not recorded (BadRecording)")
             );
         })
     })
