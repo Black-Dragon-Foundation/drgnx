@@ -93,6 +93,10 @@ debug information in one session, set `CARGO_PROFILE_DEV_DEBUG=full` (docs/devel
 `xtask/tests/build_profile.rs` (`a_backtrace_names_its_function_file_and_line`) fails when a change takes the line
 tables away.
 
+On `x86_64-unknown-linux-gnu`, Rust links with `rust-lld` by default (since Rust 1.90), so `.cargo/config.toml` sets no
+linker. Other targets keep their target's default linker. `the_test_program_is_linked_by_lld` reads the `.comment`
+section of its own test program and fails when the program is not linked by LLD.
+
 ## Shapes of stored JSON
 
 A type that the hub keeps as JSON in a store row or a file is read by the next build, so a field that a change adds
