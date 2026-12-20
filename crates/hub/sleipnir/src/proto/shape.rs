@@ -296,7 +296,7 @@ const SHAPES: &[(u32, &[(&str, u64)])] = &[
             ("preempting", 0xef01628eafc8e52f),
             ("draining", 0x0f7761de7459e746),
             ("idle", 0x4b2d306b6942303e),
-            ("disk", 0x94854427fb34f26b),
+            ("disk", 0x9c4f9679bdc55dc1),
             ("pins", 0xbc810361ea512ae6),
             ("evict", 0xcc3519805cc8fd58),
             ("evicted", 0xb307c9faf40b8ec0),
