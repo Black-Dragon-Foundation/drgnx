@@ -1416,12 +1416,12 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     /// Writes REASON in DIR, then kills job ID's command (on the control class, holding attempt KEY when one is
-    /// named; FIRST, when one is named, marks DIR before): job-exec sees it end and writes the verdict the reason
-    /// names.
+    /// named; FIRST, when one is given, writes in DIR before: the controller's record of a shed): job-exec sees it end
+    /// and writes the verdict the reason names.
     fn kill(
         &mut self,
         key: Option<calls::AttemptKey>,
-        first: Option<fn(&saman::Blocking, &Path)>,
+        first: Option<Box<dyn FnOnce(&saman::Blocking, &Path) + Send>>,
         dir: &Path,
         id: &str,
         reason: &str,

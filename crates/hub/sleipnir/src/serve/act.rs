@@ -4,13 +4,13 @@
 //! time from it (frozen time is not run time).
 //!
 //! - **Slow:** the job slice's `MemoryHigh` at its use and its CPU weight at 1 (one pool order); unslow lifts both.
-//! - **Shed** and the **one-job kill:** the kill with the reason `evicted` (job-exec's verdict: `shed`), and the hub
-//!   requeues it against `evict-max`.
+//! - **Shed** and the **one-job kill:** the record (`killed`: not acted on again while it ends, also after a restart),
+//!   then the kill with the reason `evicted` (job-exec's verdict: `shed`), and the hub requeues it against `evict-max`.
 //! - **Freeze:** the cgroup freezer, then a reclaim of the job's need (to swap); the hub hears `froze` with the pressure
 //!   it was for. **Thaw:** the freezer let go; the hub hears `thawed` with the time it was frozen, and the box grows.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use forseti::JobId;
 use forseti::control::{Action, Event, Reason, Signal, State};
@@ -140,27 +140,27 @@ impl<W: Write + 'static> Serve<W> {
         );
     }
 
-    /// Sheds JOB for WHY (and the one-job kill of a present runner): one log line, then the kill with the reason
+    /// Sheds JOB for WHY (and the one-job kill of a present runner): one log line, then the record (its act, and
+    /// `killed`, so a restarted `serve` does not act on it again while it ends), then the kill with the reason
     /// `evicted`; job-exec's verdict is `shed`, and the hub requeues it.
     fn shed(&mut self, job: &JobId, why: FreezeWhy) {
         let Some((_, dir)) = self.acted_on(job) else {
             return;
         };
-        if self
-            .control_record(job, |c| {
-                c.acted += 1;
-                c.killed = true;
-            })
-            .is_none()
-        {
+        let Some(rec) = self.control_record(job, |c| {
+            c.acted += 1;
+            c.killed = true;
+        }) else {
             return;
-        }
+        };
         annall::eline!(
             "sleipnir serve: the controller sheds job {}: {}",
             job.0,
             why.words()
         );
-        self.kill(None, None, &dir, &job.0, jobexec::EVICTED);
+        let first: Box<dyn FnOnce(&saman::Blocking, &Path) + Send> =
+            Box::new(move |b, dir| note_err("the control record", rec.write(b, dir)));
+        self.kill(None, Some(first), &dir, &job.0, jobexec::EVICTED);
     }
 
     /// Freezes JOB for WHY (FOR_PRIO: a priority freeze, for a waiting head of that priority): the record first (its
