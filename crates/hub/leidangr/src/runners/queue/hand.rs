@@ -282,6 +282,11 @@ impl Queue {
         self.hand(move |_, q, st| q.reprioritize_in(st, &ids, number))
     }
 
+    pub fn bump_on_owner(&self, id: &str) -> bool {
+        let id = id.to_string();
+        self.hand(move |_, q, st| q.bump_in(st, &id))
+    }
+
     pub fn restart_on_on_owner(
         &self,
         id: &str,
