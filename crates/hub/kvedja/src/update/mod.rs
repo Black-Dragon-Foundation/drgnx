@@ -8,6 +8,7 @@
 pub mod busy;
 pub mod clean;
 pub mod editor;
+pub mod gate;
 pub mod host;
 pub mod last;
 pub mod links;

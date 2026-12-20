@@ -176,6 +176,8 @@ struct Fake {
     calls: RefCell<Vec<String>>,
     /// The commit the new hub says it is; none: the one `current` names.
     says_commit: RefCell<Option<String>>,
+    /// The commit of a hub that another start ran in the update's window: the one that answers once the update starts.
+    stray: RefCell<Option<String>>,
     runners: Vec<String>,
     /// The hub's runner system is down: `green` and `runners` fail with this text.
     runner_system_down: Cell<bool>,
@@ -212,6 +214,7 @@ impl Fake {
             said: RefCell::new(vec![]),
             calls: RefCell::new(vec![]),
             says_commit: RefCell::new(None),
+            stray: RefCell::new(None),
             runners: vec![],
             runner_system_down: Cell::new(false),
             pack_errors: RefCell::new(vec![]),
@@ -325,7 +328,11 @@ impl Host for Fake {
             return None;
         }
         Some(HubNow {
-            commit: self.current_commit(b),
+            commit: self
+                .stray
+                .borrow()
+                .clone()
+                .unwrap_or_else(|| self.current_commit(b)),
             build_id: None,
             busy: if self.busy_looks.get() > 0 {
                 vec!["s1".into(), "s2".into()]
@@ -807,6 +814,35 @@ fn a_check_that_names_another_commit_rolls_back_with_exit_6() {
         assert_eq!(look(b, &file), (Some(1), 1));
         assert!(fake.said().contains("put back"), "{}", fake.said());
         assert!(fake.said().contains("rolling back"), "{}", fake.said());
+    })
+    .unwrap();
+}
+
+/// [D] (the c41 install of 2026-12-20) A start after which another build answers (a client's `ensure` ran the old build
+/// in the update's window) is no start of the staged build: the update says so at its start step, checks no hub it did not
+/// start, and rolls back.
+#[test]
+fn a_hub_that_answers_as_another_build_after_the_start_is_no_start() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        let b1 = build(b, d.path(), "c1");
+        assert!(matches!(
+            fake.update(b, &fake.from(&b1)),
+            UpdateEnd::Done { .. }
+        ));
+        let b2 = build(b, d.path(), "c2");
+        *fake.stray.borrow_mut() = Some("c1".into());
+        fake.calls.borrow_mut().clear();
+        let end = fake.update(b, &fake.from(&b2));
+        assert!(matches!(end, UpdateEnd::RolledBack { .. }), "{end:?}");
+        let told = format!("{end:?}\n{}", fake.said());
+        assert!(told.contains("not the staged build"), "{told}");
+        assert!(
+            !fake.called().iter().any(|c| c == "check"),
+            "the check ran on a hub the update did not start: {:?}",
+            fake.called()
+        );
     })
     .unwrap();
 }

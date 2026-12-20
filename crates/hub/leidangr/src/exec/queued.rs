@@ -531,7 +531,7 @@ impl Inner {
     /// The inputs of job ID, frozen for the runners that may take it, and its placement with the machine it stays on
     /// when they can't be (not a git worktree, a submodule's change). The freeze is blocking work ([`Inner::freeze_inputs`]):
     /// it never runs on a thread of the runtime.
-    async fn placed_frozen(
+    pub(super) async fn placed_frozen(
         &self,
         id: &str,
         spec: &ExecSpec,

@@ -207,6 +207,7 @@ mod disk_pass;
 mod gone_entries;
 mod idle;
 mod net_watch;
+mod no_inputs;
 mod one_writer;
 mod parallel_record;
 mod pool_per_job;
