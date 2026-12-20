@@ -1,15 +1,20 @@
-//! `pack.eld` as types (design §3.2). Every field is frozen here: `deny_unknown_fields` everywhere, so a misspelt or
-//! future key is refused with its path. A key `:tree-sha256` is the field `tree_sha256`.
+//! `pack.toml` as types (design §3.2). Every field is frozen here: `deny_unknown_fields` everywhere, so a misspelt or
+//! future key is refused with its path and its line. A key is the field's name (`tree_sha256`).
 
+#[cfg(test)]
 use huginn::read::{Limits, read_all};
 use serde::Deserialize;
 
-/// The manifest format this crate reads. A pack says it in `:schema`.
+/// The manifest format this crate reads. A pack says it in `schema`.
 pub const SCHEMA: i64 = 1;
 
-/// The most a manifest may hold.
+/// The most a manifest may hold, in bytes.
+const MAX_BYTES: usize = 256 * 1024;
+
+/// The old reader's limits (the golden test's).
+#[cfg(test)]
 const LIMITS: Limits = Limits {
-    max_bytes: 256 * 1024,
+    max_bytes: MAX_BYTES,
     max_depth: 24,
 };
 
@@ -18,8 +23,7 @@ const LIMITS: Limits = Limits {
 pub struct Manifest {
     /// The pack's name (also its folder in the catalog).
     pub pack: String,
-    /// The manifest format; `SCHEMA`. (The design's example spells it `:format`, which it also uses for the formatter;
-    /// the formatter keeps `:format`, this is `:schema`.)
+    /// The manifest format; `SCHEMA`. (The formatter is `format`; this is `schema`.)
     pub schema: i64,
     pub version: String,
     pub name: String,
@@ -67,7 +71,7 @@ pub struct Files {
     pub mode_regexp: Option<String>,
 }
 
-/// A grammar unit, keyed by its language name. Owned (repo + commit + tree hash) or referenced (`:from-pack`).
+/// A grammar unit, keyed by its language name. Owned (repo + commit + tree hash) or referenced (`from_pack`).
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Grammar {
@@ -133,7 +137,7 @@ pub struct Find {
     pub tools: Option<String>,
 }
 
-/// How to get a program (the vocabulary of `etc/debug-adapters.eld`, F19). Run only on a click.
+/// How to get a program (the vocabulary of `etc/debug-adapters.toml`, F19). Run only on a click.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Install {
@@ -166,7 +170,7 @@ pub struct Install {
 }
 
 impl Install {
-    /// The recipe as the hub reads it (`debug/install.rs`): a JSON object with the keys of the `.eld` form, unset ones left out.
+    /// The recipe as the hub reads it (`debug/install.rs`): a JSON object with the keys of the manifest, unset ones left out.
     pub fn to_json(&self) -> serde_json::Value {
         let mut m = serde_json::Map::new();
         for (k, v) in [
@@ -294,7 +298,7 @@ pub struct Origin {
     pub decls: Vec<String>,
 }
 
-/// A debug adapter (the schema of `etc/debug-adapters.eld`, merged after it).
+/// A debug adapter (the schema of `etc/debug-adapters.toml`, merged after it).
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Adapter {
@@ -362,7 +366,7 @@ pub struct OpenFile {
     pub language_id: String,
 }
 
-/// One `:fill` step: a server command whose answer (strings only) goes into the launch configuration.
+/// One `fill` step: a server command whose answer (strings only) goes into the launch configuration.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Fill {
@@ -456,28 +460,41 @@ fn plain(message: impl Into<String>) -> PackError {
 
 /// The manifest in BYTES (`pack.toml`), every field known. The format version is checked (`schema` must be `SCHEMA`);
 /// the other rules are `check::check`'s.
-pub fn read(_bytes: &[u8]) -> Result<Manifest, PackError> {
-    Err(plain("not read yet"))
+pub fn read(bytes: &[u8]) -> Result<Manifest, PackError> {
+    if bytes.len() > MAX_BYTES {
+        return Err(plain(format!(
+            "pack.toml holds {} bytes; the most is {MAX_BYTES}",
+            bytes.len()
+        )));
+    }
+    let text = std::str::from_utf8(bytes).map_err(|e| plain(format!("pack.toml: {e}")))?;
+    let de = toml::Deserializer::parse(text)
+        .map_err(|e| plain(format!("pack.toml: {}", with_line(text, &e))))?;
+    let m: Manifest = serde_path_to_error::deserialize(de).map_err(|e| {
+        let path = e.path().to_string();
+        let inner = e.into_inner();
+        PackError {
+            path: (path != ".").then_some(path),
+            message: with_line(text, &inner),
+        }
+    })?;
+    checked(m)
 }
 
-/// The old reader of `pack.eld`, kept for the golden test until the switch.
-#[cfg(test)]
-pub(crate) fn read_eld(bytes: &[u8]) -> Result<Manifest, PackError> {
-    let nodes = read_all(bytes, LIMITS).map_err(|e| plain(format!("pack.eld: {e}")))?;
-    let [node] = nodes.as_slice() else {
-        return Err(plain(format!(
-            "pack.eld holds {} forms; it is one plist",
-            nodes.len()
-        )));
-    };
-    let m: Manifest = serde_path_to_error::deserialize(huginn::de::Deserializer::new(node))
-        .map_err(|e| {
-            let path = e.path().to_string();
-            PackError {
-                path: (path != ".").then_some(path),
-                message: e.into_inner().message,
-            }
-        })?;
+/// E's message, after the line of TEXT it points at when it has a place.
+fn with_line(text: &str, e: &toml::de::Error) -> String {
+    let message = e.message().trim_end();
+    match e.span() {
+        Some(at) => {
+            let line = text[..at.start.min(text.len())].matches('\n').count() + 1;
+            format!("line {line}: {message}")
+        }
+        None => message.to_owned(),
+    }
+}
+
+/// M when its format is this drgnx's and the files it names are in the pack's folder.
+fn checked(m: Manifest) -> Result<Manifest, PackError> {
     if m.schema != SCHEMA {
         return Err(PackError {
             path: Some("schema".into()),
@@ -500,4 +517,25 @@ pub(crate) fn read_eld(bytes: &[u8]) -> Result<Manifest, PackError> {
         }
     }
     Ok(m)
+}
+
+/// The old reader of `pack.eld`, kept for the golden test until the switch.
+#[cfg(test)]
+pub(crate) fn read_eld(bytes: &[u8]) -> Result<Manifest, PackError> {
+    let nodes = read_all(bytes, LIMITS).map_err(|e| plain(format!("pack.eld: {e}")))?;
+    let [node] = nodes.as_slice() else {
+        return Err(plain(format!(
+            "pack.eld holds {} forms; it is one plist",
+            nodes.len()
+        )));
+    };
+    let m: Manifest = serde_path_to_error::deserialize(huginn::de::Deserializer::new(node))
+        .map_err(|e| {
+            let path = e.path().to_string();
+            PackError {
+                path: (path != ".").then_some(path),
+                message: e.into_inner().message,
+            }
+        })?;
+    checked(m)
 }

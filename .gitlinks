@@ -1,6 +1,6 @@
 # The grammar sources of the hub's built-in packs (the pack's `grammar-sources` fetch, preset `git`, which reads the file
 # `.gitlinks` at the root of the tree; git itself does not use this name): PATH URL COMMIT, PATH
-# being NAME/COMMIT as `packs sync --sources` reads them. It is the `:name`, `:repo` and `:commit` of each packs/*/pack.eld
+# being NAME/COMMIT as `packs sync --sources` reads them. It is the `name`, `repo` and `commit` of each packs/*/pack.toml
 # grammar, line for line; xtask's tests/drgnx_pack.rs keeps the two equal.
 bash/487734f87fd87118028a65a4599352fa99c9cde8 https://github.com/tree-sitter/tree-sitter-bash 487734f87fd87118028a65a4599352fa99c9cde8
 c/3aa2995549d5d8b26928e8d3fa2770fd4327414e https://github.com/tree-sitter/tree-sitter-c 3aa2995549d5d8b26928e8d3fa2770fd4327414e

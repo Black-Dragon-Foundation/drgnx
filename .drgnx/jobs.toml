@@ -85,7 +85,7 @@ steps = [["sh", "-c", 'set -eu; mkdir -p "$0/stub/src"; printf "[package]\nname 
 name = "hub-grammars"
 kind = "command"
 toolchain = "ci-rust"
-inputs = ["test/packs/hub-grammars.sh", "packs/*/pack.eld"]
+inputs = ["test/packs/hub-grammars.sh", "packs/*/pack.toml"]
 uses = [
   { artifact = "grammar-sources", use = "ro" },
   { artifact = "deps-cargo", use = "cow" },

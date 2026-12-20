@@ -139,7 +139,7 @@ fn a_bad_pin_is_refused_with_its_path() {
     );
     let ps = problems(&scala().replace(TREE, "zz"), Source::Fetched);
     assert!(
-        has(&ps, ProblemKind::Schema, "grammars[0].tree-sha256"),
+        has(&ps, ProblemKind::Schema, "grammars[0].tree_sha256"),
         "{ps:?}"
     );
     let ps = problems(
@@ -597,7 +597,7 @@ fn a_fetched_pack_may_not_start_a_language_server_and_a_part_needs_its_digest() 
     assert!(has(
         &problems(&lsp(), Source::Fetched),
         ProblemKind::Command,
-        "adapters[0].start.lsp-command"
+        "adapters[0].start.lsp_command"
     ));
     let no_digest = scala_with(
         &LSP_ADAPTER

@@ -1,5 +1,5 @@
-//! The built-in packs' manifests, compiled in (`packs/NAME/pack.eld`): what the hub reads for its own languages without
-//! `active.eld` (Hrafn's chunker, the debug adapters, inline values and origin trails), as the manifests of installed
+//! The built-in packs' manifests, compiled in (`packs/NAME/pack.toml`): what the hub reads for its own languages without
+//! `active.toml` (Hrafn's chunker, the debug adapters, inline values and origin trails), as the manifests of installed
 //! packs are read from disk.
 
 use crate::manifest::{Manifest, read};
@@ -7,45 +7,45 @@ use std::sync::OnceLock;
 
 /// (name, manifest text) of every built-in pack, by name.
 pub const SOURCES: &[(&str, &str)] = &[
-    ("c", include_str!("../../../../packs/c/pack.eld")),
-    ("cpp", include_str!("../../../../packs/cpp/pack.eld")),
-    ("csharp", include_str!("../../../../packs/csharp/pack.eld")),
-    ("css", include_str!("../../../../packs/css/pack.eld")),
-    ("dart", include_str!("../../../../packs/dart/pack.eld")),
-    ("elixir", include_str!("../../../../packs/elixir/pack.eld")),
-    ("go", include_str!("../../../../packs/go/pack.eld")),
+    ("c", include_str!("../../../../packs/c/pack.toml")),
+    ("cpp", include_str!("../../../../packs/cpp/pack.toml")),
+    ("csharp", include_str!("../../../../packs/csharp/pack.toml")),
+    ("css", include_str!("../../../../packs/css/pack.toml")),
+    ("dart", include_str!("../../../../packs/dart/pack.toml")),
+    ("elixir", include_str!("../../../../packs/elixir/pack.toml")),
+    ("go", include_str!("../../../../packs/go/pack.toml")),
     (
         "haskell",
-        include_str!("../../../../packs/haskell/pack.eld"),
+        include_str!("../../../../packs/haskell/pack.toml"),
     ),
-    ("html", include_str!("../../../../packs/html/pack.eld")),
-    ("java", include_str!("../../../../packs/java/pack.eld")),
+    ("html", include_str!("../../../../packs/html/pack.toml")),
+    ("java", include_str!("../../../../packs/java/pack.toml")),
     (
         "javascript",
-        include_str!("../../../../packs/javascript/pack.eld"),
+        include_str!("../../../../packs/javascript/pack.toml"),
     ),
-    ("json", include_str!("../../../../packs/json/pack.eld")),
-    ("kotlin", include_str!("../../../../packs/kotlin/pack.eld")),
-    ("lua", include_str!("../../../../packs/lua/pack.eld")),
-    ("php", include_str!("../../../../packs/php/pack.eld")),
-    ("python", include_str!("../../../../packs/python/pack.eld")),
-    ("ruby", include_str!("../../../../packs/ruby/pack.eld")),
-    ("rust", include_str!("../../../../packs/rust/pack.eld")),
-    ("shell", include_str!("../../../../packs/shell/pack.eld")),
-    ("sql", include_str!("../../../../packs/sql/pack.eld")),
-    ("swift", include_str!("../../../../packs/swift/pack.eld")),
+    ("json", include_str!("../../../../packs/json/pack.toml")),
+    ("kotlin", include_str!("../../../../packs/kotlin/pack.toml")),
+    ("lua", include_str!("../../../../packs/lua/pack.toml")),
+    ("php", include_str!("../../../../packs/php/pack.toml")),
+    ("python", include_str!("../../../../packs/python/pack.toml")),
+    ("ruby", include_str!("../../../../packs/ruby/pack.toml")),
+    ("rust", include_str!("../../../../packs/rust/pack.toml")),
+    ("shell", include_str!("../../../../packs/shell/pack.toml")),
+    ("sql", include_str!("../../../../packs/sql/pack.toml")),
+    ("swift", include_str!("../../../../packs/swift/pack.toml")),
     (
         "terraform",
-        include_str!("../../../../packs/terraform/pack.eld"),
+        include_str!("../../../../packs/terraform/pack.toml"),
     ),
-    ("toml", include_str!("../../../../packs/toml/pack.eld")),
-    ("tsx", include_str!("../../../../packs/tsx/pack.eld")),
+    ("toml", include_str!("../../../../packs/toml/pack.toml")),
+    ("tsx", include_str!("../../../../packs/tsx/pack.toml")),
     (
         "typescript",
-        include_str!("../../../../packs/typescript/pack.eld"),
+        include_str!("../../../../packs/typescript/pack.toml"),
     ),
-    ("yaml", include_str!("../../../../packs/yaml/pack.eld")),
-    ("zig", include_str!("../../../../packs/zig/pack.eld")),
+    ("yaml", include_str!("../../../../packs/yaml/pack.toml")),
+    ("zig", include_str!("../../../../packs/zig/pack.toml")),
 ];
 
 /// Every built-in manifest, read once, by name. An unreadable shipped manifest is a bug (a test reads each).
