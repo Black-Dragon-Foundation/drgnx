@@ -747,7 +747,7 @@ mod core_tests {
             ["stacks", "status"],
             "the ops of `hub` are the control rows"
         );
-        let guide = include_str!("../../../../../docs/guide/outside-agents.md");
+        let guide = include_str!("../../../../docs/guide/outside-agents.md");
         for tier in [ToolTier::Core, ToolTier::Process, ToolTier::Full] {
             let served = tools_for_tier(tier);
             for n in BRIDGE_TOOLS {

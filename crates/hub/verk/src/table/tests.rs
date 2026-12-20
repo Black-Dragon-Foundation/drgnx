@@ -167,7 +167,7 @@ fn the_hub_only_list_is_the_rows_without_a_tier() {
 /// name, the tier and the rule; no line names a tool that has no row.
 #[test]
 fn the_guide_table_is_the_tool_table() {
-    let guide = include_str!("../../../../../../docs/guide/outside-agents.md");
+    let guide = include_str!("../../../../../docs/guide/outside-agents.md");
     let start = guide
         .find("<!-- tool table -->")
         .expect("the guide has the tool table's start marker");
