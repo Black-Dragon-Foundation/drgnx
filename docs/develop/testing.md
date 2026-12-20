@@ -75,7 +75,8 @@ The rules of the move:
   its module: `capture_home::capture::…`, `log::child_writer`, `harness::scripted_hub`.
 - A file that needs a feature is behind `#[cfg(feature = "…")]` on its `mod` line (sleipnir's `rk`, `key_bin`,
   `bundle_host`), not a `required-features` of its own.
-- A program of its own stays only where it must: a global allocator (tafl's `propagate`), or a program that is built
+- A program of its own stays only where it must: a global allocator (tafl's `propagate`), generated bindings that
+  name their module by a path from the crate root (sattr's `nested` and `resources`: `crate::g`), or a program that is built
   alone and run by its name (sleipnir's fake-runner programs, `test/runners/fleet.sh`; its `fs_matrix`, which the
   `fsmatrix` stage runs). Its `[[test]]` has the reason in the comment line above it.
 - `.config/nextest.toml` names a module's tests by a filter on `it` (`binary_id(drgnx::it) & test(/^frame::/)`), never

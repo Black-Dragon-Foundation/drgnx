@@ -3,9 +3,7 @@
 //! guests (guest.rs). Every claim here is a claim about the editor behind the API, so each goes through the code an
 //! extension really reaches.
 
-use crate::common;
-#[path = "common/guest.rs"]
-mod guest;
+use crate::{common, guest};
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, RwLock};

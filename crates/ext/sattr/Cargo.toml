@@ -47,5 +47,17 @@ wit-component.workspace = true
 name = "it"
 path = "tests/main.rs"
 
+# the generated bindings of tests/wit-nested name their module by a path from the crate root (`crate::g`, `crate::b`):
+# they work only in a program whose root holds them
+[[test]]
+name = "nested"
+path = "tests/nested.rs"
+
+# the generated bindings of tests/wit-res name their module by a path from the crate root (`crate::g`, `crate::b`):
+# they work only in a program whose root holds them
+[[test]]
+name = "resources"
+path = "tests/resources.rs"
+
 [lints]
 workspace = true

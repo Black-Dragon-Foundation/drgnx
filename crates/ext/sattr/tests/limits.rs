@@ -1,9 +1,7 @@
 //! The limits both hosts put on an extension (`Limits`): a runaway loop and a memory bomb are each stopped, in Luau and in
 //! a real component (a tiny guest, wrapped by wit-component against the `drgnx:api` world: guest.rs).
 
-use crate::common;
-#[path = "common/guest.rs"]
-mod guest;
+use crate::{common, guest};
 
 use common::{LIMITS, editor, user};
 use sattr::editor::Editor;
