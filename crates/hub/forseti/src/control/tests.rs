@@ -657,6 +657,53 @@ fn a_slow_is_undone_in_reverse_after_two_windows_under() {
     assert!(!matches!(c3.state, State::Slow { .. }), "{:?}", c3.state);
 }
 
+/// The fault of the installed c41 (2026-12-20, desktop): one build slowed at 8859 MiB by our own `memory.high` stalls in
+/// its slice (memory full 93 %), the whole system's memory some reads 81 % from that stall alone, 19 GB are free, and no
+/// job waits for room. The controller must not read its own clamp as the machine's pressure: the slowed job's stall
+/// holds no start and keeps no slow (a slow with no claimant is undone), so one throttled job never stops the queue.
+#[test]
+fn a_throttled_own_job_never_stops_admission() {
+    let mut f = facts(MachineRole::Dedicated, Mode::Away);
+    f.avail_mib = 19_400;
+    let mut a = job("a", Priority::P3, 8000, 8859, 8000, 300.0);
+    a.slowed = true;
+    f.running = vec![a];
+    press(&mut f, Signal::MemSomeSystem, 81.0);
+    f.pressure.per_job_mem_some.insert(id("a"), 93.0);
+    f.next = Some(Next {
+        job: id("next"),
+        est: est(2000),
+    });
+    f.waiting = true;
+    let mut c = ctl_in(
+        &f,
+        State::Slow {
+            reason: over(Signal::MemSomeSystem),
+            windows: 5,
+        },
+    );
+    c.slowed = vec![id("a")];
+    let (c1, a1) = run(&c, &f, Event::Window);
+    let (c2, a2) = run(&c1, &f, Event::Window);
+    assert!(
+        a1.iter()
+            .chain(&a2)
+            .any(|x| *x == Action::Unslow { job: id("a") }),
+        "the slow with no claimant stays: {a1:?} {a2:?}"
+    );
+    assert!(
+        !matches!(
+            c2.state,
+            State::Hold(Reason::Over {
+                signal: Signal::MemSomeSystem,
+                ..
+            })
+        ),
+        "the job's own stall holds every start: {:?}",
+        c2.state
+    );
+}
+
 #[test]
 fn tokens_add_one_and_halve() {
     let mut f = facts(MachineRole::Shared, Mode::Away);
