@@ -5190,7 +5190,7 @@ runner. A job in no registered project stays on `local`. The two never share a c
 start as a typed `Ask` (`exec/ask.rs`): placement, keys, machine and lane are fields of it, never a JSON round trip.
 
 **The old in-place admission** (`runners/local.rs`, Calls 6 and 7): `Admission::Live` on Linux, `forseti::admit` over
-`sleipnir::linux::probe` under the `workstation` profile, with a reservation per admitted job in the reservation
+`sleipnir::linux::probe` under the `shared` role's limits, with a reservation per admitted job in the reservation
 protocol (scheduler `drgnx-hub`, under the admission lock, removed when it ends); `Admission::Fixed(n)` admits by count,
 a macOS hub's `Limits::fixed_slots(4)`, and what a probe that can't read the machine falls back to (one warning). The
 user's servers (`no_timebox`) bypass the queue and count in the memory the probe reads. Tests and `test-hooks` builds
@@ -5868,7 +5868,7 @@ report, its items, the pins it was sent and the user's pins.
   `drgnx-recordings-root`: `recordings.md`). Every ten minutes the queue plans the hub's
   own disk (the exec folder's file system) over them as machine `hub`: each item is asked `live` first and removed only
   through the source's `remove`, never by path.
-- **The laptop** (`local`). `local_limits`: the workstation profile with light jobs only (`light_only`: a heavy job
+- **The laptop** (`local`). `local_limits`: the `shared` role's limits with light jobs only (`light_only`: a heavy job
   waits with `Mode`) and 2 GiB kept for its user. Every ten minutes `LocalRunner::disk_pass` runs the
   runner's guard in process over the exec folder (the same `Register`, `plan` and `apply`) and its report goes into
   the register as machine `local`. Only a machine admitted live does either.

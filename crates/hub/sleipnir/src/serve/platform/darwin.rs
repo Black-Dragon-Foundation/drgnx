@@ -358,7 +358,7 @@ impl Platform for DarwinPlatform {
             dir,
             &self.exe,
             &[std::ffi::OsStr::new("job-exec"), dir.as_os_str()],
-            // a workstation's jobs yield to its user, as Linux's CPU and IO weights of 20 do
+            // a shared machine's jobs yield to its user, as Linux's CPU and IO weights of 20 do
             if req.role == MachineRole::Shared {
                 10
             } else {

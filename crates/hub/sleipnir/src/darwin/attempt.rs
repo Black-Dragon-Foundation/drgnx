@@ -16,7 +16,7 @@ pub const PID: &str = "job-exec.pid";
 /// What job-exec itself prints before its log is open (its own errors).
 pub const EXEC_LOG: &str = "job-exec.log";
 
-/// Starts PROGRAM ARGS in a new session at NICE (a workstation's jobs yield to its user: every process of the job
+/// Starts PROGRAM ARGS in a new session at NICE (a shared machine's jobs yield to its user: every process of the job
 /// inherits it), with DIR's [`EXEC_LOG`] as its output, and records it in DIR's [`PID`]: its pid. While this process
 /// lives it reaps the child (a thread waits on it); after, launchd does. KEEP (a networked job's proxy listeners) is
 /// inherited under its own numbers; every other descriptor of this process is close-on-exec, as Rust opens them.
@@ -205,7 +205,7 @@ mod tests {
         .unwrap();
     }
 
-    /// [D] A workstation's attempt runs niced: job-exec and what it starts yield to the user's own work.
+    /// [D] A shared machine's attempt runs niced: job-exec and what it starts yield to the user's own work.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_workstation_attempt_runs_niced() {

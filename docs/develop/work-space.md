@@ -440,7 +440,7 @@ it was recorded in, and computes the steps it rests on. `work/conclusions {sessi
 - `machines/report` takes user connections only (`classes: [User]`, in `test/conformance/class-matrix.json`); a report
   for `local`, a ttl outside 0..86400, more than 256 slots or a slot without id and kind is `invalid-params`.
 - The local pool is read from the job runner (`exec::Runner::slot_counts`, the queue's `local_slots`): one `local-N`
-  slot per job this machine takes at once (an admission by count: the count; live: the workstation profile's threads,
+  slot per job this machine takes at once (an admission by count: the count; live: the `shared` role's threads,
   the usable CPUs less the user's four; never fewer than the queue's jobs running here), the busy ones held by `job`
   (the pool does not say which job). The hub refreshes it, and drops expired reports, on every
   `machines/report` and `machines/list`, and every 2 s (`work::machines::run`, which waits on the clock only, a task named

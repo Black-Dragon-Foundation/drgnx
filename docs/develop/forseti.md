@@ -111,10 +111,10 @@ The runner disk design (spec `2026-12-06-runner-disk-design`) adds a pure engine
 stays until the guard, the register and the hub move onto the engine; then it goes. The engine takes no file, clock or
 thread: every size is bytes, every time epoch seconds, and a test gives both.
 
-- **Policy** (`policy`). `resolve(T, profile, raw, caps)` gives a `DiskPolicy` for a disk of `T` bytes, and the
+- **Policy** (`policy`). `resolve(T, role, raw, caps)` gives a `DiskPolicy` for a disk of `T` bytes, and the
   `Notice`s of what it changed.
   - The defaults are a share of `T` between a lower and an upper clamp: stop floor `S` 2 % (2 to 20 GB), `F_low` 8 %
-    (8 to 80 GB), `F_high` = `F_low` + 4 % (4 to 40 GB), `total` 50 % (dedicated) or 25 % (workstation), `reserve` the
+    (8 to 80 GB), `F_high` = `F_low` + 4 % (4 to 40 GB), `total` 50 % (dedicated) or 25 % (shared), `reserve` the
     lower of 5 % of `T` and a quarter of `total`.
   - The lower clamps shrink on a disk under 56 GB (to a seventh of the disk for `S` and the gap, two sevenths for
     `F_low`), so a 14 GB hosted disk keeps its floors of 2 and 4 GB.
@@ -253,7 +253,9 @@ a timer or a count of runs.
 
 - **Rows** (`history::HistRow`, `rq_history`): `oom`, `timeout` and `evicted` runs are kept too. `RowSizing` holds
   `censored_mem` (the true need is above the peak: an `oom` at its cap, or an eviction above the reservation), `jobs`,
-  `reuse` (`none`, `other-epoch`, `same-epoch`), `predicted` (`cold` or `warm`), `warm_figure_mib`, `censored_cpu` and
+  `reuse` (`none`, `other-epoch`, `same-epoch`; `same-epoch` only for a warm start of a job that borrows a kept output
+  folder: a job with no output folder, or a scratch one, reused nothing, so its rows are cold, one run makes its key
+  known, and it is sized by its use, not as a probe; held-inputs findings, P3), `predicted` (`cold` or `warm`), `warm_figure_mib`, `censored_cpu` and
   `units` (the 20 biggest unit peaks). `queue::record_run` is the one writer; it prunes with `estimate::keep` in the same
   call, so the table and the queue's list agree.
 - **The key estimate** (`estimate::of(rows, RunMode, &ShedHistory, evict_max) -> KeyEstimate`, pure; allocator design
@@ -269,11 +271,7 @@ a timer or a count of runs.
 - **The window estimate** (`estimate::window_of(&Rows, &SizingSettings)`, pure): `Known` (a cold window and its envelope, the warm
   figure, the units, the parallelism, the source: this machine, a neighbour key, another machine), `Partial` (warm rows
   only) or `Unknown` (no rows, or only disturbed ones). A *cold* row borrowed no folder at the same epoch, or is
-  censored, or measured a heavy unit at 80 % of its known peak. A key whose rows name no unit at all has nothing to
-  warm (an unpack, a script): every row of it is cold, so one run makes it `Known`, and the next run is sized by its
-  use, not as a probe (held-inputs findings, P3). A key that names units in any row keeps the rule above, so a cached
-  build that compiled nothing stays warm; the prune (`estimate::keep`) keeps the newest row that names a unit, so it
-  never turns such a key's warm rows cold. The envelope is the biggest sample of the last
+  censored, or measured a heavy unit at 80 % of its known peak. The envelope is the biggest sample of the last
   `cold-runs` cold rows; it never falls with age.
 - **The need** (`grant::need(est, n, unit_mib)`): `max(256 MiB + sum of the n biggest unit peaks, the biggest cold
   sample at jobs ≤ n)`. `grant::size(est, ctx, settings)` picks the largest `{jobs}` whose `need × cap-margin` fits
@@ -473,8 +471,8 @@ from the settings; `jobs.sizing.control` is the targets table.
 The pure half of jobq §5.5's four layers; the shell writes the top slice's `MemoryHigh` and `MemoryMax` every 2 s
 and reads the PSI files every second.
 
-- **The cap.** `static_ceiling(profile, mem_total)` bounds it while no scheduler runs (dedicated `MemTotal − 3 GiB`,
-  workstation `MemTotal − 8 GiB`). `cap_target(ours_used, MemAvailable, reserve_user, floor, ceiling)` is
+- **The cap.** `static_ceiling(role, mem_total)` bounds it while no scheduler runs (dedicated `MemTotal − 3 GiB`,
+  shared `MemTotal − 8 GiB`). `cap_target(ours_used, MemAvailable, reserve_user, floor, ceiling)` is
   `ours_used + MemAvailable − reserve_user − floor`, never above the ceiling. `cap_step(high, max, target, step)`:
   raising writes `MemoryMax = target + 512 MiB` first, then `MemoryHigh = target`; lowering writes `MemoryHigh =
   target` at once, then brings `MemoryMax` down by at most one step toward `target + 512 MiB`. The step is

@@ -494,10 +494,10 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.why.contains("test-machine.json"), "{e:?}");
-        // and mains power is in them too (the host's `power_supply` may show a battery): a workstation on battery
+        // and mains power is in them too (the host's `power_supply` may show a battery): a shared machine on battery
         // admits nothing
         let ws = Limits::for_role(MachineRole::Shared, 16384, 8);
-        // (a workstation reads its user's apps' pressure too)
+        // (a shared machine reads its user's apps' pressure too)
         let apps = d.path().join("manager/app.slice");
         eitri::fs::create_dir_all(b, &apps).unwrap();
         eitri::replace_file(b, std::path::Path::new(&apps.join("memory.pressure")), "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n".as_bytes())

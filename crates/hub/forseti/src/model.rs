@@ -870,7 +870,7 @@ fn pressure_name<'de, D: Deserializer<'de>>(d: D) -> Result<PressureName, D::Err
 /// The memory a light runner keeps for its user, MiB ([`Limits::light_runner`]).
 pub const LIGHT_RESERVE_MIB: u64 = 2048;
 
-/// The smallest reserve a workstation keeps for its user ([`Limits::with_reserve`]).
+/// The smallest reserve a shared machine keeps for its user ([`Limits::with_reserve`]).
 pub const MIN_RESERVE_MIB: u64 = 1024;
 
 /// A machine's thresholds. [`Limits::for_role`] gives the design's; jobq fills its own from its configuration.
@@ -1140,7 +1140,7 @@ mod tests {
     }
 
     /// [D] A reserve on a dedicated machine lowers its budget by exactly that much, memory and cores; the threads leave
-    /// `cores_usable` (what admission and the jobserver pool count) and one core always stays; a workstation's own
+    /// `cores_usable` (what admission and the jobserver pool count) and one core always stays; a shared machine's own
     /// defaults come back with no setting.
     #[test]
     fn a_reserve_on_a_dedicated_machine_lowers_its_budget_by_exactly_that_much() {

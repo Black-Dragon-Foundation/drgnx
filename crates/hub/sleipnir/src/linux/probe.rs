@@ -328,7 +328,7 @@ impl Probe {
         )?)
     }
 
-    /// The pressure of the user's own work: `app.slice` under the user manager (a workstation's yardstick). None: this
+    /// The pressure of the user's own work: `app.slice` under the user manager (a shared machine's yardstick). None: this
     /// host has no such slice (no user systemd, a container): there is no yardstick, which is no error.
     pub fn app_pressure(&self, b: &saman::Blocking) -> io::Result<Option<Pressure>> {
         match eitri::read_string(

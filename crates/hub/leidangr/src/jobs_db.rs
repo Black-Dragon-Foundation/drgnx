@@ -57,6 +57,102 @@ fn step_6(b: &saman::Blocking, tx: &urdr::Transaction<'_>) -> urdr::Result<()> {
 /// the newest `jobs.manifests-per-key`; the job store's one writer prunes them in the transaction that adds one.
 const STEP_7: &str = RECORDED;
 
+/// 7 to 8 (the allocator's names, 2026-12-20): every stored value of a name the allocator removed reads as its new
+/// meaning. The verdict `Evicted` and the requeue `Ladder` are `Shed`; the frozen reason `ExternalLoad` is `Control`
+/// (with no figures: the ladder read none of the controller's); the wait reason `LadderStop` is `NoRoom` (its runner
+/// had no room). A hub of the older names made these rows; without this step a new hub cannot read its job store.
+fn step_8(_b: &saman::Blocking, tx: &urdr::Transaction<'_>) -> urdr::Result<()> {
+    renamed::rewrite(tx)
+}
+
+/// The rewrite of [`step_8`]: the JSON columns that can hold a verdict, a requeue, a frozen reason or a wait reason.
+pub(crate) mod renamed {
+    use serde_json::{Value, json};
+
+    /// The text a cell must hold to need the rewrite (the cheap filter before a parse).
+    const MARKS: [&str; 3] = ["Evicted", "Ladder", "ExternalLoad"];
+
+    /// `(table, column)` of every JSON cell that can hold one of the old names; each table has a rowid.
+    const CELLS: [(&str, &str); 14] = [
+        ("job", "body"),
+        ("attempt", "body"),
+        ("job_input", "body"),
+        ("job_units", "body"),
+        ("job_listing", "body"),
+        ("job_tests", "rows"),
+        ("job_check", "rec"),
+        ("job_check", "ended"),
+        ("job_unit_reads", "body"),
+        ("runner_health", "body"),
+        ("rq_history", "verdict"),
+        ("rq_rows", "verdict"),
+        ("artifact_copy", "body"),
+        ("outbox", "payload"),
+    ];
+
+    /// Every cell of [`CELLS`] that names an old value, written again with the new names.
+    pub fn rewrite(c: &urdr::Connection) -> urdr::Result<()> {
+        for (table, column) in CELLS {
+            let filter = MARKS
+                .iter()
+                .map(|m| format!("instr({column}, '{m}') > 0"))
+                .collect::<Vec<_>>()
+                .join(" or ");
+            let cells: Vec<(i64, String)> = c
+                .prepare(&format!(
+                    "select rowid, {column} from {table} where {column} is not null and ({filter})"
+                ))?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+            for (rowid, text) in cells {
+                let Ok(mut v) = serde_json::from_str::<Value>(&text) else {
+                    continue;
+                };
+                if value(&mut v) {
+                    c.execute(
+                        &format!("update {table} set {column} = ?2 where rowid = ?1"),
+                        (rowid, v.to_string()),
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// V with the new names; true when it changed.
+    pub fn value(v: &mut Value) -> bool {
+        match v {
+            Value::String(s) => match s.as_str() {
+                "Evicted" | "Ladder" => {
+                    *s = "Shed".into();
+                    true
+                }
+                "LadderStop" => {
+                    *v = json!({"NoRoom": {"need_mib": 0, "free_mib": 0}});
+                    true
+                }
+                _ => false,
+            },
+            Value::Array(items) => items.iter_mut().fold(false, |ch, i| value(i) || ch),
+            Value::Object(map) => {
+                if map.len() == 1 && map.contains_key("ExternalLoad") {
+                    *v = json!({"Control": {"need_mib": 0, "signal": null, "pct": 0}});
+                    return true;
+                }
+                let mut changed = false;
+                for old in ["Evicted", "Ladder"] {
+                    if let Some(x) = map.remove(old) {
+                        map.insert("Shed".into(), x);
+                        changed = true;
+                    }
+                }
+                map.values_mut().fold(changed, |ch, i| value(i) || ch)
+            }
+            _ => false,
+        }
+    }
+}
+
 /// The tables of [`STEP_7`]: a fresh file has them from its start.
 const RECORDED: &str = "\
 create table job_unit_manifest(stage text not null, unit text not null, fixed text not null, job text not null, at integer not null, tests integer not null, body text not null, primary key(stage, unit, fixed, job)); \
@@ -178,6 +274,11 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
             up: urdr::schema::Up::Sql(STEP_7),
             foreign_keys_off: false,
         },
+        urdr::schema::Step {
+            to: 8,
+            up: urdr::schema::Up::Rust(step_8),
+            foreign_keys_off: false,
+        },
     ],
     refill: urdr::schema::Refill::None,
     commit: Some(urdr::schema::Commit::Durable),
@@ -229,4 +330,73 @@ pub fn open(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<(urdr::Store, 
 mod tests {
     // the committed dump is what the code makes; migrated equals fresh from every dump; a second open is current
     urdr::schema_tests!(super::SCHEMA);
+
+    /// [D] (the c41 install, 2026-12-20: "jobs.db: unknown variant `Evicted`" stopped the runners) A jobs.db at 7 that a
+    /// hub of the older names wrote opens at 8, and every old name reads as its new meaning.
+    #[test]
+    fn a_jobs_db_at_7_with_the_old_names_opens_with_the_new_ones() {
+        urdr::schema::testing::with_token(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("jobs.db");
+            eitri::create_new(b, &path, 0o600).unwrap();
+            {
+                let c = urdr::open_scratch(&path).unwrap();
+                c.execute_batch(
+                    "create table if not exists meta(key text primary key, value text not null)",
+                )
+                .unwrap();
+                c.execute_batch(include_str!("../schema/jobs.db/7.sql"))
+                    .unwrap();
+                c.execute("insert into meta(key, value) values ('schema', '7')", [])
+                    .unwrap();
+                let job = serde_json::json!({
+                    "id": "j1",
+                    "phase": {"Waiting": {"requeue": "Ladder", "refusals": [{"reason": "LadderStop"}]}},
+                    "ends": [{"verdict": "Evicted"}, {"verdict": {"Infra": "Evicted by hand"}}],
+                    "frozen": {"why": {"ExternalLoad": {"available_mib": 1, "floor_mib": 2, "ours_mib": 3, "others_mib": 4}}},
+                    "counts": {"Evicted": 2},
+                });
+                c.execute(
+                    "insert into job(id, phase, body) values ('j1', 'waiting', ?1)",
+                    [job.to_string()],
+                )
+                .unwrap();
+                c.execute(
+                    "insert into rq_history(key, machine, warm, wall, cpu, verdict, at) \
+                     values ('k', 'm', 0, 1.0, 1.0, '\"Evicted\"', 1.0)",
+                    [],
+                )
+                .unwrap();
+            }
+            super::make(b, dir.path()).unwrap();
+            let c = urdr::open_scratch(&path).unwrap();
+            let n: String = c
+                .query_row("select value from meta where key = 'schema'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(n, "8");
+            let body: String = c
+                .query_row("select body from job where id = 'j1'", [], |r| r.get(0))
+                .unwrap();
+            let got: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(
+                got,
+                serde_json::json!({
+                    "id": "j1",
+                    "phase": {"Waiting": {"requeue": "Shed", "refusals": [{"reason": {"NoRoom": {"need_mib": 0, "free_mib": 0}}}]}},
+                    "ends": [{"verdict": "Shed"}, {"verdict": {"Infra": "Evicted by hand"}}],
+                    "frozen": {"why": {"Control": {"need_mib": 0, "signal": null, "pct": 0}}},
+                    "counts": {"Shed": 2},
+                })
+            );
+            let verdict: String = c
+                .query_row("select verdict from rq_history", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(verdict, "\"Shed\"");
+            // the new names are what this build reads
+            let v: forseti::Verdict = serde_json::from_str(&verdict).unwrap();
+            assert_eq!(v, forseti::Verdict::Shed);
+        })
+    }
 }

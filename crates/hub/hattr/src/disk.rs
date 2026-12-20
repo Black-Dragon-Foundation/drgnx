@@ -95,7 +95,7 @@ const TOP: &[(&str, Role, Shape, &str)] = &[
         "total",
         Role::Parent,
         Shape::Size { auto: true },
-        "What drgnx may keep on the machine; `auto`: half of a dedicated runner's disk, a quarter of a workstation's.",
+        "What drgnx may keep on the machine; `auto`: half of a dedicated runner's disk, a quarter of a shared machine's.",
     ),
     (
         "reserve",

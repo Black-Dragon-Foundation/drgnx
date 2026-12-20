@@ -363,7 +363,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             Err(villa::Error::invalid(format!("usage: runner {usage}")))
         }
     };
-    // a workstation's reserve for its user, a number of MiB (the hub checks the rest)
+    // a machine's reserve for its user, a number of MiB (the hub checks the rest)
     let reserve = || -> villa::Result<Option<u64>> {
         opt("reserve-mib")
             .map(|v| {
@@ -2087,7 +2087,7 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
         );
     }
 
-    /// Pattern D: a workstation's set reserve is shown with its profile, and a runner whose floor and reserve leave no
+    /// Pattern D: a shared machine's set reserve is shown with its role, and a runner whose floor and reserve leave no
     /// room for jobs says so in full, wrapped to the width.
     #[test]
     fn the_list_shows_the_reserve_and_no_room() {
