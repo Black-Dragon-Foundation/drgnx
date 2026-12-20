@@ -550,6 +550,9 @@ pub struct Serve<W: Write + 'static> {
     sizing: forseti::SizingSettings,
     /// The ceiling the hub was last told (`hello-ok`'s, then each [`Frame::Ceiling`]), MiB; 0: none yet.
     ceiling_told: u64,
+    /// The CPU and IO weight the pool last wrote on the runner slice (the allocator design, 5.3.6); none: none written yet,
+    /// or the last write failed. The pool is its one writer ([`Serve::pool_runner_weight`]).
+    runner_weights: Option<u32>,
     /// What the jobserver keeps of each job that takes part, by job, from its admission to its end ([`pool::Entry`]).
     pool_jobs: BTreeMap<String, pool::Entry>,
     /// The offers that wait for the one being admitted, oldest first: each is weighed against what runs here when its turn
@@ -743,6 +746,7 @@ impl<W: Write + 'static> Serve<W> {
             last_start: forseti::LastStart::default(),
             sizing,
             ceiling_told: 0,
+            runner_weights: None,
             pool_jobs: BTreeMap::new(),
             offers_wait: std::collections::VecDeque::new(),
             paused: Vec::new(),
@@ -1146,19 +1150,12 @@ impl<W: Write + 'static> Serve<W> {
             .map(attempts::Found::info)
             .collect();
         self.take_running(h.found);
-        // the pool writes the machine-wide limits at each hello: the jobs' slice holds at the ceiling, and the runner's own
-        // weights are the normal ones (a hello is the event; a runner that starts again writes them again)
+        // the pool writes the jobs' slice's ceiling at each hello; the runner slice's weights are the mode's, written at
+        // the first look and at each change of mode (5.3.6), never here
         if h.ceiling_mib > 0 {
             self.ceiling_told = h.ceiling_mib;
             self.pool_write(pool::Order::WorkMax { mib: h.ceiling_mib }, |_| {});
         }
-        self.pool_write(
-            pool::Order::RunnerWeights {
-                cpu: pool::WEIGHT_START,
-                io: pool::WEIGHT_START,
-            },
-            |_| {},
-        );
         let ok = Frame::HelloOk {
             version: PROTO_VERSION,
             bundle: self.bundle.clone(),

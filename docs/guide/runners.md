@@ -27,6 +27,10 @@ that started last:
 
 A job never moves to another runner while it is frozen. A health check job of the hub is never slowed, shed or frozen.
 
+While you are present on a shared machine, the runner's jobs get the least CPU and disk time (weight 1 of the runner
+slice): your programs go first. When you are away, or on a dedicated machine, the weight is 100 again. A change of mode
+changes only these weights; it sets no memory limit and stops no job.
+
 ## The host key
 
 When you add a runner, drgnx checks the machine's host key first. If your own `known_hosts` already knows the host,

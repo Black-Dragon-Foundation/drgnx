@@ -456,6 +456,18 @@ impl<W: Write + 'static> Serve<W> {
         );
     }
 
+    /// The runner slice's CPU and IO weight W (the allocator design, 5.3.6: the mode's `runner_weight`): written only
+    /// when it differs from the last write; a write that fails forgets the last one, so the next asks again.
+    pub(super) fn pool_runner_weight(&mut self, w: u32) {
+        if self.runner_weights == Some(w) {
+            return;
+        }
+        self.runner_weights = Some(w);
+        self.pool_write(Order::RunnerWeights { cpu: w, io: w }, |s| {
+            s.runner_weights = None;
+        });
+    }
+
     /// Asks the kernel to reclaim MIB of frozen job ID's memory (`memory.reclaim` of its container's cgroup; the
     /// allocator design, 5.3.5), on the control class. A reclaim that fails is said; the freeze stands.
     pub(super) fn pool_reclaim(&mut self, id: &str, mib: u64) {

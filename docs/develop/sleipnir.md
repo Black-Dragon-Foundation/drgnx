@@ -429,6 +429,10 @@ reclaim, and `memory.low` is set on no slice. What is left of live resizing:
   `CPUWeight=20`; once they no longer wait, 100 again.
 - **Slow.** The controller's slow of a job is one pool order (`Order::JobSlow`): the slice's `MemoryHigh` at its use and
   `CPUWeight=1`; the unslow lifts both. The priority weights leave a slowed job alone.
+- **The runner slice's weights** (`<root>.slice`, the allocator design 5.3.6) are the mode's `runner_weight`: 1 while a
+  person is at a shared machine, 100 away and on a dedicated one. The pool writes them (`Serve::pool_runner_weight`,
+  `Order::RunnerWeights`) at the first look of a `serve` and at each change of mode (the controller's `RunnerWeights`
+  action), only when they differ from the last write; a hello writes none, and a change of mode writes no memory limit.
 
 A runner in `fill` asks for a job with a `pull` (the version of its last `state` and its free-for-jobs figure); the hub
 answers with a `job` (the first job of its order that fits), or with `no-job`. `job-waiting` tells the runner when a

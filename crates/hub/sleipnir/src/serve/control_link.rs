@@ -709,7 +709,13 @@ impl<W: Write + 'static> Serve<W> {
         });
         // a change of the mode (a person came or left) acts on no job: its own event; else a window or a plain read
         let mode = self.presence.mode();
-        let moved = self.link.mode.replace(mode).is_some_and(|was| was != mode);
+        let was = self.link.mode.replace(mode);
+        let moved = was.is_some_and(|was| was != mode);
+        if was.is_none() {
+            // the first look: the runner slice takes the weight of the mode it starts in (a person at the machine: 1)
+            let w = self.link.targets.of(self.limits.role, mode).runner_weight;
+            self.pool_runner_weight(w);
+        }
         let e = if moved {
             Event::Presence(mode)
         } else if fresh {

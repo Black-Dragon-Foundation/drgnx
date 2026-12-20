@@ -83,9 +83,10 @@ impl<W: Write + 'static> Serve<W> {
             Action::Thaw { job } => self.thaw(job),
             Action::ArmReRead { at_ms } => self.link.reread_at = Some(*at_ms),
             Action::DisarmReRead => self.link.reread_at = None,
-            // the tokens and the runner's weights: the jobserver's part of the design (its own task)
+            // the runner slice's weights: one CPU and IO weight, the pool's to write
+            Action::RunnerWeights { cpu, .. } => self.pool_runner_weight(*cpu),
+            // the tokens are the controller's state: the pool reads them at its sizing after each look
             Action::Tokens { .. }
-            | Action::RunnerWeights { .. }
             | Action::Pull { .. }
             | Action::ArmSettle { .. }
             | Action::Send(_) => {}
