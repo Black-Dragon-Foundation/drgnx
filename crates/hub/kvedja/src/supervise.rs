@@ -756,25 +756,51 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
     // an update owns the hub's start and stop while it runs: no client starts a hub under it (it would start the build the
     // update is replacing). The update's own `ensure` says its pid and goes on. The lock is the update's own file, so the
     // wait ends when the update ends; the looks are the only way to see that (the lock raises no event for a reader).
-    let update_lock = crate::update::links::layout_of(env).lock();
+    // The look alone is not enough: this `ensure` may wait below for a hub that holds its lock and does not answer, and an
+    // update that begins meanwhile stops that hub; so a client's `ensure` holds the update's gate shared from here until it
+    // returns, and the update, which holds it exclusive, never runs while a start is under way (`update::gate`; the c41
+    // install of 2026-12-20). An update holds the gate only while it holds its lock, so a gate refused is a look again.
+    let layout = crate::update::links::layout_of(env);
+    let update_lock = layout.lock();
     let own = env
         .vars
         .get(UPDATE_PID_VAR)
         .and_then(|p| p.parse::<u32>().ok());
     let mut wake = OsWake::new(b, socket.parent().unwrap_or(Path::new("/")))
         .with_log(crate::start_wait::log_dir(env));
-    if let Err(pid) = wait_update(
-        &mut || lock::holder(b, &update_lock, &lock::System),
-        own,
-        deadline,
-        &mut wake,
-    ) {
+    let update_runs = |pid: Option<u32>| {
         annall::err_line(&format!(
             "ratatoskr ensure: an update runs (pid {}) and owns the hub until it ends: try again then",
             pid.map_or_else(|| "unknown".to_string(), |p| p.to_string())
         ));
-        return 1;
-    }
+        1
+    };
+    let _gate = loop {
+        if let Err(pid) = wait_update(
+            &mut || lock::holder(b, &update_lock, &lock::System),
+            own,
+            deadline,
+            &mut wake,
+        ) {
+            return update_runs(pid);
+        }
+        if own.is_some() {
+            break None;
+        }
+        match crate::update::gate::shared(b, &layout.gate()) {
+            Ok(Some(g)) => break Some(g),
+            // no update has ever made the install's folder: none runs
+            Err(e) if e.kind() == io::ErrorKind::NotFound => break None,
+            Err(e) => {
+                annall::err_line(&format!(
+                    "ratatoskr ensure: the update gate cannot be read: {e}"
+                ));
+                return 1;
+            }
+            Ok(None) if clock::real_now() >= deadline => return update_runs(None),
+            Ok(None) => {}
+        }
+    };
     // the update's last step started the hub
     if client::ping(b, &socket, Duration::from_secs(1))
         .pid()

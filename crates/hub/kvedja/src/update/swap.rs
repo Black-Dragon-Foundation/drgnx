@@ -55,6 +55,11 @@ impl Layout {
         self.root.join("update.lock")
     }
 
+    /// The gate that keeps a hub start out of an update's window ([`super::gate`]).
+    pub fn gate(&self) -> PathBuf {
+        self.root.join("update.gate")
+    }
+
     /// The version folder the link LINK names (none: no link, or not a link into `versions/`).
     fn target_of(&self, b: &saman::Blocking, link: &Path) -> Option<String> {
         let to = eitri::fs::read_link(b, link).ok()?;

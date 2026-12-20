@@ -494,6 +494,18 @@ fn run_with(
         }
         Err(_) => return refused(Step::Lock, 1, "the update lock cannot be taken"),
     };
+    // no hub start in the update's window: the starts under way end first, and none begins until the update ends
+    // ([`gate`]; the update's own `ensure` takes no gate)
+    let _gate = match gate::exclusive_waiting(b, &layout.gate()) {
+        Ok(g) => g,
+        Err(e) => {
+            return refused(
+                Step::Lock,
+                1,
+                format!("the update gate cannot be taken: {e}"),
+            );
+        }
+    };
     if host.interrupted(Step::Lock) {
         return refused(Step::Lock, 130, "interrupted");
     }
@@ -777,6 +789,11 @@ fn forward(
             &format!("the new hub did not start: {e}"),
         );
     }
+    // the hub that answers is the one this start ran: another start in the update's window runs the old build, and a check
+    // of that hub would judge a build this update never started
+    if let Some(why) = not_the_staged(host.hub(b), &commit, &staged.id) {
+        return after.roll_back(b, old_id.as_deref(), &why);
+    }
     // step 12: check
     match judged(
         ph.time(name::BUNDLE_CHECK, || host.check(b, layout, &plan)),
@@ -810,6 +827,31 @@ fn names_commit(typed: &str, full: &str) -> bool {
     !hex || full
         .to_ascii_lowercase()
         .starts_with(&typed.to_ascii_lowercase())
+}
+
+/// Why the hub that answers after the start (NOW) is not the staged build of COMMIT (version ID); none: it is.
+fn not_the_staged(now: Option<HubNow>, commit: &str, id: &str) -> Option<String> {
+    let staged = |h: &HubNow| {
+        h.commit == commit
+            && h.build_id
+                .as_deref()
+                .is_none_or(|b| id.ends_with(&format!("-{b}")))
+    };
+    match now {
+        Some(h) if staged(&h) => None,
+        Some(h) => Some(format!(
+            "the hub that answers after the start is {} (build {}), not the staged build {commit}",
+            if h.commit.is_empty() {
+                "of an unknown commit"
+            } else {
+                &h.commit
+            },
+            h.build_id.as_deref().unwrap_or("unknown")
+        )),
+        None => Some(format!(
+            "no hub answers after the start, so it is not the staged build {commit}"
+        )),
+    }
 }
 
 /// What the check says of the new hub: the line for the user, or why it is not the build that was installed.

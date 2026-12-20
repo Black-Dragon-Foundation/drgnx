@@ -14,6 +14,7 @@ Everything is in your data folder:
   editor; the list comes from the build's manifest). Each leads through `current`, so a swap changes what it starts.
 - `backup/pre-COMMIT/`: copies of the source stores the update changed.
 - `update.lock`: held while an update runs.
+- `update.gate`: held exclusive by an update and shared by each hub start, so no start falls in an update's window.
 
 ### Your commands
 
@@ -48,6 +49,10 @@ The steps, in order:
    owns the hub's start and stop: every other `ratatoskr ensure` (a `jobs check`, the MCP bridge, any command that
    starts the hub) waits for the update to end, up to its own `--timeout`, and then uses the hub the update started. It
    never starts one under the update. If the update does not end in time, `ensure` exits 1 and names the update's pid.
+   The update also takes `update.gate` exclusive, and each `ensure` that may start a hub holds it shared from its first
+   look until it returns. So the update first waits for the starts already under way, and none begins while it runs:
+   an `ensure` that looked before the update began can no longer start the old build after the update's stop. After its
+   start the update checks that the hub that answers is the staged build; another one rolls the update back.
 2. Choose the commit. The default is the one your tree is on. You may type it short (`--commit c1ce9b465`) or in full:
    the build's manifest holds the full id, the update compares it with what the hub says, and refuses (exit 2) a
    build that is of another commit than the one you typed. A commit with no green record is refused (exit 2)
@@ -131,8 +136,8 @@ The steps, in order:
 - **One start path.** Every start of the hub, by any command, runs the install's stable path (`bin/ratatoskr`), never
   the version folder of the binary that asked. A client that began before an update, and still runs an old build, starts
   the current one.
-- **One owner while an update runs.** See step 1: the update lock is the one thing `ensure` waits on; the update keeps
-  no other flag.
+- **One owner while an update runs.** See step 1: the update lock and its gate are what `ensure` waits on; the update
+  keeps no other flag.
 
 ## Your agents after an update
 

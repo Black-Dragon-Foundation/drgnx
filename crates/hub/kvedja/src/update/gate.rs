@@ -6,22 +6,52 @@
 //! before the update took it waited for the stalled hub to let go of its lock, then started the old build 18 ms after the
 //! update's stop).
 
+use rustix::fs::FlockOperation;
 use std::io;
 use std::path::Path;
 
 /// The gate, held until dropped.
 pub struct Gate {
-    _file: Option<std::fs::File>,
+    file: std::fs::File,
+}
+
+/// Dropping unlocks before the descriptor closes: a child forked meanwhile shares the open file until its exec (as
+/// [`crate::lock::Lock`]'s drop says).
+impl Drop for Gate {
+    fn drop(&mut self) {
+        annall::done(
+            rustix::fs::flock(&self.file, FlockOperation::Unlock),
+            "rustix::fs::flock",
+        );
+    }
 }
 
 /// The gate at PATH taken shared, without waiting: none while an update holds it.
-pub fn shared(_b: &saman::Blocking, _path: &Path) -> io::Result<Option<Gate>> {
-    Ok(Some(Gate { _file: None }))
+pub fn shared(b: &saman::Blocking, path: &Path) -> io::Result<Option<Gate>> {
+    take(b, path, FlockOperation::NonBlockingLockShared)
 }
 
 /// The gate at PATH taken exclusive, without waiting: none while an `ensure` (or another update) holds it.
-pub fn exclusive(_b: &saman::Blocking, _path: &Path) -> io::Result<Option<Gate>> {
-    Ok(Some(Gate { _file: None }))
+pub fn exclusive(b: &saman::Blocking, path: &Path) -> io::Result<Option<Gate>> {
+    take(b, path, FlockOperation::NonBlockingLockExclusive)
+}
+
+/// The gate at PATH taken exclusive by an update, waiting for the starts under way: the kernel wakes the wait when the
+/// last of them lets go. The wait is bounded by theirs: each `ensure` holds the gate only until its own deadline.
+pub fn exclusive_waiting(b: &saman::Blocking, path: &Path) -> io::Result<Gate> {
+    match take(b, path, FlockOperation::LockExclusive)? {
+        Some(g) => Ok(g),
+        None => Err(io::Error::other("the update gate was not taken")),
+    }
+}
+
+fn take(b: &saman::Blocking, path: &Path, op: FlockOperation) -> io::Result<Option<Gate>> {
+    let file = eitri::open_lock(b, path, 0o600).map_err(io::Error::from)?;
+    match rustix::fs::flock(&file, op) {
+        Ok(()) => Ok(Some(Gate { file })),
+        Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 #[cfg(test)]
