@@ -219,7 +219,7 @@ fn owed_counts_in_every_mode_until_wall_p95() {
 fn a_slow_never_goes_below_memory_current() {
     let mut f = facts(MachineRole::Shared, Mode::Away);
     f.running = vec![job("a", Priority::P3, 1200, 3000, 4000, 20.0)];
-    press(&mut f, Signal::MemSomeSystem, 6.0);
+    press(&mut f, Signal::MemSomeOutside, 6.0);
     let c = ctl_in(&f, State::Fill);
     let (n, a) = run(&c, &f, Event::Window);
     assert!(
@@ -327,7 +327,7 @@ fn a_hold_target_over_stops_a_start() {
     });
     let c = ctl_in(&f, State::Fill);
     assert_eq!(pulls(&run(&c, &f, Event::Window).1), 1);
-    press(&mut f, Signal::MemSomeSystem, 1.5);
+    press(&mut f, Signal::MemSomeOutside, 1.5);
     let (n, a) = run(&c, &f, Event::Window);
     assert_eq!(pulls(&a), 0, "{a:?}");
     assert!(
@@ -341,7 +341,7 @@ fn a_hold_target_over_stops_a_start() {
         "{:?}",
         n.state
     );
-    press(&mut f, Signal::MemSomeSystem, 0.5);
+    press(&mut f, Signal::MemSomeOutside, 0.5);
     let (n, a) = run(&n, &f, Event::Window);
     assert_eq!(pulls(&a), 1, "under the hold target again: {a:?}");
     assert_eq!(n.state, State::Fill);
@@ -603,20 +603,24 @@ fn slow_escalates_to_shed_only_on_the_others_after_four_windows() {
         !acts.iter().any(|x| matches!(x, Action::Shed { .. })),
         "{acts:?}"
     );
-    // only the slowed job's own slice stalls: never an escalation, however long
+    // only the slowed job's own slice stalls (and the system's file with it): never an escalation, and with no claimant
+    // the slow itself is undone (the design, 5.3.5)
     f.pressure.per_job_mem_some.clear();
     f.pressure.per_job_mem_some.insert(id("a"), 90.0);
     let mut late = c.clone();
+    let mut undone = false;
     for _ in 0..10 {
         let (n, acts) = run(&late, &f, Event::Window);
         assert!(
             !acts.iter().any(|x| matches!(x, Action::Shed { .. })),
             "{acts:?}"
         );
+        undone |= acts.contains(&Action::Unslow { job: id("a") });
         late = n;
     }
+    assert!(undone, "a slow with no claimant stays");
     assert!(
-        matches!(late.state, State::Slow { windows, .. } if windows >= 10),
+        !matches!(late.state, State::Slow { .. }),
         "{:?}",
         late.state
     );

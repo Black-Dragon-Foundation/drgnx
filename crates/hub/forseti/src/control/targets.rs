@@ -15,7 +15,10 @@ use crate::model::MachineRole;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Signal {
-    /// Memory some of the whole system. Without PSI (macOS) it is the platform's memory-pressure signal.
+    /// The memory row of hold and slow (the design, 5.3.2, "Our own slow is not machine pressure"): with PSI, the
+    /// maximum of [`Signal::MemSomeOutside`] and [`Signal::MemSomeOtherJobs`], so the stall of a slowed slice never counts
+    /// (the system's own file counts it, and is not read for this row). Without PSI (macOS) it is the platform's
+    /// memory-pressure signal, as the shell gives it.
     MemSomeSystem,
     /// Memory full of the work slice.
     MemFullWork,
@@ -29,6 +32,9 @@ pub enum Signal {
     IoFullSystem,
     /// The highest memory some of the job slices that are not slowed (computed from `Pressure::per_job_mem_some`).
     MemSomeOtherJobs,
+    /// Memory some of the cgroups outside the work slice: the maximum of the user session's slices and the system's
+    /// slices (sibling files: PSI values do not add). The shell reads it; no target names it.
+    MemSomeOutside,
 }
 
 impl Signal {
@@ -38,18 +44,24 @@ impl Signal {
             Signal::MemSomeSystem
             | Signal::MemFullWork
             | Signal::MemSomeUser
-            | Signal::MemSomeOtherJobs => "memory",
+            | Signal::MemSomeOtherJobs
+            | Signal::MemSomeOutside => "memory",
             Signal::CpuSomeUser | Signal::CpuSomeWork => "cpu",
             Signal::IoFullSystem => "io",
         }
     }
 
-    /// Whether the signal measures the user's session or the other jobs, not the machine or the work slice. Only these
-    /// move `Slow` on to `Shed` or `Freeze` after four windows: a slowed job's own stall is the intended effect.
+    /// Whether the signal measures the user's session, the other jobs or the cgroups outside the work slice, not the
+    /// work slice. Only these (and the memory row of hold and slow, which is made of them) move `Slow` on to `Shed` or
+    /// `Freeze` after four windows, and only these are a claimant of a slow: a slowed job's own stall is the intended
+    /// effect.
     pub fn senses_others(self) -> bool {
         matches!(
             self,
-            Signal::MemSomeUser | Signal::CpuSomeUser | Signal::MemSomeOtherJobs
+            Signal::MemSomeUser
+                | Signal::CpuSomeUser
+                | Signal::MemSomeOtherJobs
+                | Signal::MemSomeOutside
         )
     }
 }
@@ -81,8 +93,8 @@ pub struct StageTargets {
 }
 
 /// The targets of the three stage sets of a machine (`[jobs.sizing.machine.NAME.control]`). The default is the table of
-/// the design, 5.3.2. The table has no target for [`Signal::MemSomeOtherJobs`]: the controller compares it with the
-/// slow target of memory some of the system.
+/// the design, 5.3.2. The table has no target for [`Signal::MemSomeOtherJobs`] or [`Signal::MemSomeOutside`]: they make
+/// the memory row ([`Signal::MemSomeSystem`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Targets {

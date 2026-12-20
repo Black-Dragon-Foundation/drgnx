@@ -119,7 +119,7 @@ pub struct Ctl {
     pub state: State,
     /// A job with no rows started: no other such start before this time (`SettleDone`).
     pub settle_until_ms: Option<u64>,
-    /// Consecutive windows with every hold target under.
+    /// Consecutive windows with no claimant of a slow (the design, 5.3.5): two of them undo the last slow.
     pub under_windows: u32,
     /// The armed re-read (5.3.8).
     pub reread_at_ms: Option<u64>,

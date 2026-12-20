@@ -110,13 +110,20 @@ struct Cx<'a> {
 
 impl Cx<'_> {
     /// The value of SIG in the last window, percent. Without a pressure file only the platform's signal (carried as
-    /// memory some of the system) is read.
+    /// memory some of the system) is read. With one, the memory row is the others' (the design, 5.3.2): the cgroups
+    /// outside the work slice and the job slices that are not slowed; the system's own file, which counts the stall of a
+    /// slowed slice, is not read for it.
     fn val(&self, sig: Signal) -> f64 {
-        if !self.f.psi && sig != Signal::MemSomeSystem {
-            return 0.0;
+        let raw = |s: Signal| self.f.pressure.pct.get(&s).copied().unwrap_or(0.0);
+        if !self.f.psi {
+            return if sig == Signal::MemSomeSystem {
+                raw(sig)
+            } else {
+                0.0
+            };
         }
-        if sig == Signal::MemSomeOtherJobs {
-            return self
+        match sig {
+            Signal::MemSomeOtherJobs => self
                 .f
                 .running
                 .iter()
@@ -129,16 +136,19 @@ impl Cx<'_> {
                         .copied()
                         .unwrap_or(0.0)
                 })
-                .fold(0.0, f64::max);
+                .fold(0.0, f64::max),
+            Signal::MemSomeSystem => {
+                raw(Signal::MemSomeOutside).max(self.val(Signal::MemSomeOtherJobs))
+            }
+            _ => raw(sig),
         }
-        self.f.pressure.pct.get(&sig).copied().unwrap_or(0.0)
     }
 
     /// The first signal of TARGETS at or over its target.
     fn over(&self, targets: &BTreeMap<Signal, f64>) -> Option<Reason> {
         targets
             .iter()
-            .filter(|(sig, _)| **sig != Signal::MemSomeOtherJobs)
+            .filter(|(sig, _)| !matches!(sig, Signal::MemSomeOtherJobs | Signal::MemSomeOutside))
             .find(|(sig, target)| self.val(**sig) >= **target)
             .map(|(sig, target)| Reason::Over {
                 signal: *sig,
@@ -147,13 +157,27 @@ impl Cx<'_> {
             })
     }
 
-    /// Whether the OTHERS are at their slow targets: the user session's signals, and the memory some of the jobs that are
-    /// not slowed at the slow target of memory some. A slowed job's own stall never counts.
+    /// Whether the OTHERS are at their slow targets: the user session's signals, and the memory row (the cgroups outside
+    /// the work slice and the jobs that are not slowed). A slowed job's own stall never counts.
     fn others_over(&self) -> bool {
         self.tg.slow.iter().any(|(sig, target)| {
-            (sig.senses_others() && self.val(*sig) >= *target)
-                || (*sig == Signal::MemSomeSystem && self.val(Signal::MemSomeOtherJobs) >= *target)
+            (sig.senses_others() || *sig == Signal::MemSomeSystem) && self.val(*sig) >= *target
         })
+    }
+
+    /// Whether a slow has a claimant (the design, 5.3.5: no clamp without one): the others' pressure at a slow target,
+    /// or a job that waits for room here whose need is more than `free for jobs` (the next job, or the room head).
+    fn claimant(&self, n: &Ctl) -> bool {
+        if self.others_over() {
+            return true;
+        }
+        let free = self.frame_of(State::Fill).free_for_jobs_mib;
+        let lacks = |need: u64| (need + self.k.margin(need)) as i64 > free;
+        let next = self.cand().0.is_some_and(|c| lacks(est_mib(c, self.f)));
+        let head = n
+            .room_head
+            .is_some_and(|h| h.takes_room() && lacks(h.need_mib));
+        next || head
     }
 
     /// The most tokens the mode allows.
@@ -429,10 +453,10 @@ impl Cx<'_> {
             {
                 *windows += 1;
             }
-            if hold.is_none() && slow.is_none() {
-                n.under_windows += 1;
-            } else {
+            if self.claimant(n) {
                 n.under_windows = 0;
+            } else {
+                n.under_windows += 1;
             }
         }
         self.keep_freeze_state(n);
@@ -459,6 +483,7 @@ impl Cx<'_> {
             && !acted
             && matches!(n.state, State::Fill | State::Hold(_) | State::Slow { .. })
             && let Some(r) = slow
+            && self.claimant(n)
         {
             acted = self.slow_one(n, acts, r);
         }
@@ -468,9 +493,10 @@ impl Cx<'_> {
         } else if !thawed && hold.is_none() {
             acted = self.room(n, acts);
         }
+        // no claimant left for two windows: the last slow is undone (reverse order), whatever the slowed job's own stall
+        // and the hold targets say (a job that grows under its `memory.high` keeps its own stall high)
         if window
             && !acted
-            && hold.is_none()
             && n.room.is_none()
             && matches!(n.state, State::Slow { .. })
             && n.under_windows >= 2

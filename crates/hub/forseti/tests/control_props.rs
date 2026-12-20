@@ -36,7 +36,7 @@ struct Plan {
 
 #[derive(Clone, Debug)]
 enum Op {
-    Window([u8; 6], u8),
+    Window([u8; 7], u8),
     Tick(u64),
     Enqueue(Plan),
     Presence(bool),
@@ -78,7 +78,7 @@ fn plan() -> impl Strategy<Value = Plan> {
 
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
-        6 => (proptest::array::uniform6(0u8..10), any::<u8>()).prop_map(|(l, p)| Op::Window(l, p)),
+        6 => (proptest::array::uniform7(0u8..10), any::<u8>()).prop_map(|(l, p)| Op::Window(l, p)),
         4 => (200u64..5000).prop_map(Op::Tick),
         4 => plan().prop_map(Op::Enqueue),
         1 => any::<bool>().prop_map(Op::Presence),
@@ -379,6 +379,7 @@ impl World {
                     Signal::CpuSomeUser,
                     Signal::CpuSomeWork,
                     Signal::IoFullSystem,
+                    Signal::MemSomeOutside,
                 ];
                 self.pressure = Pressure {
                     pct: sigs
@@ -484,16 +485,27 @@ impl World {
 
 fn stage_over(map: &BTreeMap<Signal, f64>, f: &Facts, skip_others: bool) -> bool {
     map.iter().any(|(s, t)| {
-        if skip_others && *s == Signal::MemSomeOtherJobs {
+        if skip_others && matches!(s, Signal::MemSomeOtherJobs | Signal::MemSomeOutside) {
             return false;
         }
         value(*s, f) >= *t
     })
 }
 
+/// The value of S as the design defines it (5.3.2): with PSI, the memory row is the others' (outside the work slice and
+/// the jobs that are not slowed), never the system's file.
 fn value(s: Signal, f: &Facts) -> f64 {
     if !f.psi && s != Signal::MemSomeSystem {
         return 0.0;
+    }
+    if f.psi && s == Signal::MemSomeSystem {
+        let outside = f
+            .pressure
+            .pct
+            .get(&Signal::MemSomeOutside)
+            .copied()
+            .unwrap_or(0.0);
+        return outside.max(value(Signal::MemSomeOtherJobs, f));
     }
     if s == Signal::MemSomeOtherJobs {
         return f
@@ -510,6 +522,28 @@ fn value(s: Signal, f: &Facts) -> f64 {
             .fold(0.0, f64::max);
     }
     f.pressure.pct.get(&s).copied().unwrap_or(0.0)
+}
+
+/// The others at a slow target of TG: the user session's signals, and the memory row.
+fn others_over(tg: &forseti::control::StageTargets, f: &Facts) -> bool {
+    tg.slow.iter().any(|(sg, tv)| {
+        (sg.senses_others() || *sg == Signal::MemSomeSystem) && value(*sg, f) >= *tv
+    })
+}
+
+/// A claimant of a slow (the design, 5.3.5): the others' pressure, or a waiting job (the next job, the room head) whose
+/// need is more than `free for jobs`.
+fn claimant(tg: &forseti::control::StageTargets, f: &Facts, s: &SizingSettings, c: &Ctl) -> bool {
+    let (free, _) = free_for_jobs(f, s);
+    let lacks = |need: u64| (need + cache_margin(need)) as i64 > free;
+    let cand = match &f.head {
+        Some(h) if h.drain_here => Some(&h.est),
+        _ => f.next.as_ref().map(|x| &x.est),
+    };
+    others_over(tg, f)
+        || cand.is_some_and(|e| lacks(est_mib(e, f)))
+        || c.room_head
+            .is_some_and(|h| h.takes_room() && lacks(h.need_mib))
 }
 
 fn proj(f: &Facts, s: &SizingSettings) -> u64 {
@@ -822,14 +856,10 @@ fn check(
             Action::Shed { .. } | Action::Freeze { for_prio: None, .. }
         ) {
             let direct = stage_over(&tg.shed, f, true) || stage_over(&tg.freeze, f, true);
-            // the others: the user session's signals at their slow targets, and the other jobs' memory some at the
-            // slow target of memory some (the table has no target of its own for them)
+            // the others: the user session's signals at their slow targets, and the memory row (outside the work slice
+            // and the jobs that are not slowed) at the slow target of memory some
             let delayed = matches!(c.state, State::Slow { windows, .. } if windows + 1 >= 4)
-                && tg.slow.iter().any(|(sg, tv)| {
-                    (sg.senses_others() && value(*sg, f) >= *tv)
-                        || (*sg == Signal::MemSomeSystem
-                            && value(Signal::MemSomeOtherJobs, f) >= *tv)
-                });
+                && others_over(tg, f);
             prop_assert!(
                 direct || delayed,
                 "invariant 11: a shed or freeze needs a shed target, or the others after four slow windows"
@@ -900,6 +930,29 @@ fn check(
             }
         }
     }
+
+    // 14. our own slow is not machine pressure (the design, 5.3.2 and 5.3.5): a slow of the pressure rules needs a
+    // claimant, and a memory hold names the others' value (the system's own file and a slowed slice's stall never count)
+    if n.room.is_none() && acts.iter().any(|a| matches!(a, Action::Slow { .. })) {
+        prop_assert!(
+            claimant(tg, f, s, n),
+            "invariant 14: no slow without a claimant"
+        );
+    }
+    if window
+        && f.psi
+        && let State::Hold(Reason::Over {
+            signal: Signal::MemSomeSystem,
+            pct,
+            ..
+        }) = &n.state
+    {
+        let others = value(Signal::MemSomeSystem, f);
+        prop_assert!(
+            (pct - others).abs() < 1e-9,
+            "invariant 14: a memory hold reads only the others: {pct} against {others}"
+        );
+    }
     Ok(())
 }
 
@@ -921,13 +974,16 @@ proptest! {
         for o in &ops {
             w.apply(o)?;
         }
-        // calm: no pressure, nothing waits; the controller must come back to Fill with nothing slowed or frozen
+        // calm: no pressure of the others, nothing waits; the controller must come back to Fill with nothing slowed or
+        // frozen. With PSI the system's own file reads 80 % (the stall of our own slowed slices, the c41 fault): it never
+        // holds a start and keeps no slow, because no claimant is left (the design, 5.3.2 and 5.3.5)
         w.queue.clear();
         w.head = None;
         w.pressure = Pressure::default();
         w.deliver(Event::Head(None))?;
+        let own = if psi { 9 } else { 0 };
         for _ in 0..80 {
-            w.apply(&Op::Window([0; 6], 0))?;
+            w.apply(&Op::Window([own, 0, 0, 0, 0, 0, 0], 0))?;
         }
         prop_assert_eq!(&w.ctl.state, &State::Fill, "every trace reaches Fill when the pressure is calm");
         prop_assert!(w.ctl.slowed.is_empty());

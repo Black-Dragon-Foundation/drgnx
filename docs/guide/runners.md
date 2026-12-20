@@ -16,7 +16,11 @@ a shared machine you use now (present). Over a target, the runner does one thing
 that started last:
 
 - **Hold:** it takes no new job.
-- **Slow:** it limits the job's memory to what it uses now and gives it the least CPU. The job goes on, more slowly.
+- **Slow:** it limits the job's memory to what it uses now and gives it the least CPU. The job goes on, more slowly. A
+  slow needs a claimant: your programs or the other jobs under pressure, or a waiting job that needs more than the
+  memory free for jobs. When no claimant is left for two windows (4 s), the limit goes again. The time a slowed job
+  itself waits for memory is not machine pressure: the memory target (`mem-some-system`) reads only the programs outside
+  the runner's work (your session and the system's services) and the jobs that are not slowed.
 - **Shed** (dedicated, or you are away): it stops the job, which goes back to the queue (`shed`; `jobs why J` says so).
   After `evict-max` sheds (2) no runner sheds that job again.
 - **Freeze** (you are present and the machine has swap): it freezes the job and gives back its memory. The job goes on by

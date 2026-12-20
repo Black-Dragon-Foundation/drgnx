@@ -437,8 +437,11 @@ head), calls `step` on each event and does the `Action`s through the pool. Times
   (one window of `Hold(ModeChange)`, or `Slow` or `Freeze` for the jobs the cgroups show as slowed or frozen).
 - **Targets** (`Targets`, `Default` = the table of 5.3.2) are the only store of pressure limits: per stage set
   (`dedicated`, `away`, `present`) a share in percent per signal for hold, slow, shed and freeze, and the weight of
-  `drgnx-runner.slice`. The table has no target for the memory some of the other jobs: the controller compares it
-  with the slow target of memory some of the system.
+  `drgnx-runner.slice`. **Our own slow is not machine pressure** (5.3.2, the c41 fault): with PSI, the memory row of
+  hold and slow (`Signal::MemSomeSystem`) is the maximum of `MemSomeOutside` (memory some of the cgroups outside the work
+  slice: the user session's slices and `system.slice`, which `serve` reads as sibling files) and `MemSomeOtherJobs` (the
+  job slices that are not slowed). The system's own file counts the stall of a slowed slice, so it is not read for the
+  row; the table has no target of their own for the two parts. Without PSI (macOS) the row is the platform's signal.
 - **The start rule** (`Fill` and an open `Hold`): `Pull` when every hold target is under, `free for jobs >
   est_mib + cache_margin` and `Σ need + owed + est_mib <= ceiling`. `free_for_jobs = avail − floor − reserve − owed`;
   `owed` is `owed-share × Σ (est − need)⁺` of the jobs younger than their `wall_p95`, in every mode. Each pulled job
@@ -448,12 +451,14 @@ head), calls `step` on each event and does the `Action`s through the pool. Times
   fits (`Hold(Drain)`).
 - **Stages** (on a window event only, one job per window; the rank is `rank::order`: lowest priority, youngest, fewest
   actions; a job near its end waits unless it is alone; a protected job is never shed, frozen or killed):
-  slow when a slow target is reached (`memory.high` = `memory.current` of that moment); away and dedicated shed one job
-  when a shed target is reached; present freezes one job (with swap, not in its cooldown) or, with no swap, kills one
-  when the freeze target is reached. `Slow` goes on to shed or freeze only after four windows and only on the others
-  (the user session's signals, the memory some of the jobs that are not slowed). A slow is undone in reverse order after
-  two windows under the hold targets. A frozen job thaws when the pressure is under the hold targets and `avail > need
-  + cache_margin`; its cooldown is `2 × 2^(freezes−1)` windows; one frozen longer than `freeze-max` is killed once.
+  slow when a slow target is reached and there is a claimant (`memory.high` = `memory.current` of that moment); away
+  and dedicated shed one job when a shed target is reached; present freezes one job (with swap, not in its cooldown) or,
+  with no swap, kills one when the freeze target is reached. `Slow` goes on to shed or freeze only after four windows
+  and only on the others (the user session's signals, the memory row). **A slow needs a claimant** (5.3.5): the others'
+  pressure at a slow target, or a waiting job (the next job, the room head) whose need with its cache margin is more
+  than `free for jobs`. After two windows with no claimant, the last slow is undone (reverse order), whatever the hold
+  targets and the slowed job's own stall say (`Ctl::under_windows` counts them). A frozen job thaws when the pressure
+  is under the hold targets and `avail > need + cache_margin`; its cooldown is `2 × 2^(freezes−1)` windows; one frozen longer than `freeze-max` is killed once.
 - **Tokens** (AIMD): once per window plus one while the work slice's CPU some is under its hold target and a job can
   use one, halved while over, at most `cores − reserve-threads`.
 - **A change of mode or role** writes the runner slice weights and the token total and holds one window; it never

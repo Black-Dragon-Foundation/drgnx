@@ -242,8 +242,8 @@ shows each machine as `desktop: dedicated · away · filling, 3 running · need 
 mode, and what its controller does (`filling`, `holding: …`, `slowing: …`, `shedding job X: …`, `freezing job X: …`).
 `ratatoskr jobs --wide` adds the terms: `free for jobs = available A − floor F − reserve R − owed O MiB`.
 
-When a controller holds, `jobs why J` names the signal, its value and the target of the mode: `mem-some-system pressure
-6.2 % is over the away target 5 %`. A shed or a freeze writes one log line on the runner and sends one notice (`job X was
+When a controller holds, `jobs why J` names the signal, its value and the target of the mode: `memory pressure 6.2 %
+is over the away target 5 %`. A shed or a freeze writes one log line on the runner and sends one notice (`job X was
 shed on desktop: …`, `job X was frozen on desktop: for a waiting job of priority 1`); the job's row says it too.
 
 **Retry counts.** Each count of "how many times again" is one key of this table (drgnx settings are TOML files, not

@@ -98,7 +98,7 @@ impl Probe {
     }
 
     /// One look for the controller: the memory figures, the counters of the pressure files (the system's, the work
-    /// slice WORK's, the user session's) and, for each of JOBS (job id, its slice), its figures.
+    /// slice WORK's, the user session's, `system.slice`'s) and, for each of JOBS (job id, its slice), its figures.
     pub fn pressure_read(
         &self,
         b: &saman::Blocking,
@@ -139,6 +139,11 @@ impl Probe {
                 total(&app, "cpu.pressure", false),
                 total(&session, "cpu.pressure", false),
             ],
+            mem_some_system_slice_us: total(
+                &self.sys_root.join("fs/cgroup/system.slice"),
+                "memory.pressure",
+                false,
+            ),
             jobs: Default::default(),
         };
         for (id, slice) in jobs {
@@ -627,6 +632,9 @@ pub struct PressureRead {
     /// `app.slice` and `session.slice`, in that order: the controller takes the maximum of the two windows.
     pub mem_some_user_us: [u64; 2],
     pub cpu_some_user_us: [u64; 2],
+    /// Memory some of `system.slice`: with the user session's, the cgroups outside the work slice (the controller's
+    /// memory row, the design 5.3.2; the system's own file also counts the stall of our slowed slices).
+    pub mem_some_system_slice_us: u64,
     pub jobs: std::collections::BTreeMap<String, JobRead>,
 }
 

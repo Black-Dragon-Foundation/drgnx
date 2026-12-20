@@ -66,7 +66,9 @@ pub(super) fn watches(t: &Targets) -> Vec<Watch> {
                 Signal::CpuSomeUser => (WatchFile::UserCpu, Stall::Some),
                 Signal::CpuSomeWork => (WatchFile::WorkCpu, Stall::Some),
                 Signal::IoFullSystem => (WatchFile::IoSystem, Stall::Full),
-                Signal::MemSomeOtherJobs => return None,
+                // the memory row's parts have no target; its trigger is the system's file above, which every stall
+                // outside the work slice also moves (it may wake the loop more often, never later)
+                Signal::MemSomeOtherJobs | Signal::MemSomeOutside => return None,
             };
             Some(Watch {
                 file,
@@ -111,6 +113,16 @@ impl Windows {
         );
         p.pct
             .insert(Signal::MemSomeUser, both(|r| r.mem_some_user_us));
+        // outside the work slice: the user session and `system.slice`, sibling files (PSI values do not add); the
+        // controller's memory row reads this, never the system's file, which counts our slowed slices' stall too
+        p.pct.insert(
+            Signal::MemSomeOutside,
+            both(|r| r.mem_some_user_us).max(pct(
+                base.mem_some_system_slice_us,
+                r.mem_some_system_slice_us,
+                dt,
+            )),
+        );
         p.pct
             .insert(Signal::CpuSomeUser, both(|r| r.cpu_some_user_us));
         p.pct.insert(
@@ -856,6 +868,24 @@ mod tests {
         };
         let (p, _) = w.read(2_000, &r);
         assert!((p.pct[&Signal::MemSomeUser] - 3.0).abs() < 1e-9);
+    }
+
+    // [D] the pressure outside the work slice is the larger of the user session's and `system.slice`'s, never the
+    // system's file: the system's file counts our own slowed slices' stall (the c41 fault, the design 5.3.2)
+    #[test]
+    fn the_outside_pressure_never_reads_the_system_file() {
+        let mut w = Windows::default();
+        w.read(0, &PressureRead::default());
+        let r = PressureRead {
+            mem_some_system_us: 1_620_000,
+            mem_some_user_us: [20_000, 0],
+            mem_some_system_slice_us: 40_000,
+            ..PressureRead::default()
+        };
+        let (p, _) = w.read(2_000, &r);
+        assert!((p.pct[&Signal::MemSomeSystem] - 81.0).abs() < 1e-9);
+        let v = p.pct[&Signal::MemSomeOutside];
+        assert!((v - 2.0).abs() < 1e-9, "{v}");
     }
 
     // [D] a restarted runner's first state is newer than its last, whatever its clock says

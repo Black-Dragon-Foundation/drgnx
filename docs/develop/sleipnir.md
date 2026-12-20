@@ -33,6 +33,11 @@ fixture trees; `Probe::system(name, slice_root, folder)` is the real machine.
 - **`user_session_need_mib(b)` and `swap(b)`**: the user's session need is the `need` of `app.slice` and `session.slice`
   under the user manager, added (memory adds, pressure does not); `swap` reads `SwapTotal` and `SwapFree` from
   `/proc/meminfo` (zram and swap files count; `Swap::usable` is total and free above zero).
+- **`pressure_read(b, work, jobs) -> PressureRead`**: the controller's look: the `total` counters of the system's
+  memory and IO files, the work slice's, the user session's two slices, `system.slice`'s memory `some`, and each job
+  slice's. `control_link::Windows` turns them into the shares of a 2 s window; `MemSomeOutside` is the larger of the
+  user session's and `system.slice`'s (sibling files: PSI does not add), and it, not the system's file, makes the
+  controller's memory row (forseti, "Our own slow is not machine pressure").
 - **`machine(now, limits) -> MachineState`**: `MemTotal` and `MemAvailable`; PSI `avg10` of system memory and CPU
   `some` and IO `full`, and the user's apps' memory `some` (`app.slice/memory.pressure`) when the limits read it
   (the `shared` role); disk free and size of the runner folder's filesystem (`statvfs`); mains power; and the boot
