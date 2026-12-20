@@ -33,11 +33,12 @@ impl Queue {
             });
         }
         let on_battery = r.ready.as_ref().map(|n| n.on_battery);
+        let state_version = r.version;
         let Some(c) = r.check.as_mut() else {
             return;
         };
         c.facts.skew = r.skew;
-        let offer = !jobs_off && c.may_offer(on_battery, now);
+        let offer = !jobs_off && c.may_offer(on_battery, state_version, now);
         // a check parked for the runner's own state has no time limit: its event ends it ([`Facts::parked`])
         let done =
             c.facts.complete() || (!c.facts.parked() && now >= c.started + health::CHECK_WAIT_S);
@@ -264,8 +265,8 @@ impl Queue {
         self.carry(b, st, fx, Some(job), now, &mut vec![]);
     }
 
-    /// The canary of a check on RUNNER ended: VERDICT, or none when it never ran (refused for WHY: offered again when the
-    /// runner's battery changed, by [`Check::may_offer`], and at no other time).
+    /// The canary of a check on RUNNER ended: VERDICT, or none when it never ran (refused for WHY: offered again on the
+    /// event the reason waits for, by [`Check::may_offer`], and at no other time).
     fn canary_ended(
         st: &mut Core,
         job: &str,
@@ -275,6 +276,7 @@ impl Queue {
     ) {
         for r in st.runners.values_mut() {
             let on_battery = r.ready.as_ref().map(|n| n.on_battery);
+            let version = r.version;
             if let Some(c) = r.check.as_mut()
                 && c.canary.as_deref() == Some(job)
             {
@@ -286,10 +288,16 @@ impl Queue {
                     }
                     None => {
                         c.canary = None;
+                        let battery = matches!(why, Some(WaitReason::OnBattery));
                         if let Some(why) = &why {
                             let words = turned_down_words(why);
+                            let next = if battery {
+                                "the next waits for the battery to change"
+                            } else {
+                                "the next is offered at the runner's next state"
+                            };
                             tracing::info!(
-                                "runners: a health check's canary was turned down: {words}; the next waits for the battery to change"
+                                "runners: a health check's canary was turned down: {words}; {next}"
                             );
                             c.facts.turned_down = Some(words);
                         } else {
@@ -298,7 +306,12 @@ impl Queue {
                             tracing::warn!("runners: a health check's canary was refused: {text}");
                             c.facts.refused = Some(text.to_string());
                         }
-                        c.refused = Some(Refused { on_battery });
+                        c.refused = Some(Refused {
+                            on_battery,
+                            // a refusal in text (a failure of the runner) is offered again as before: no
+                            // state of the runner's load changes it
+                            state_version: (why.is_some() && !battery).then_some(version),
+                        });
                     }
                 }
                 return;
@@ -949,9 +962,8 @@ impl Queue {
                 // the runner's readies carry it too, every 2 s
                 mem_available_mib: _,
             } => {
+                Self::take_probe_in(st, runner, facts.as_ref(), features, now);
                 if let Some(r) = st.runners.get_mut(runner) {
-                    r.features = features;
-                    r.probed = true;
                     // the key facts are replaced whole; none: no facts, or none read (no lookup is made on a guess)
                     r.key_facts = facts
                         .as_ref()

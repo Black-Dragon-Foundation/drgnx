@@ -20,7 +20,6 @@ fn probe_ok() -> Probe {
         missing: vec![],
         limits: None,
         features: vec![],
-        mem_available_mib: 0,
     }
 }
 
@@ -110,6 +109,52 @@ fn the_record_is_kept_then_the_reserve_written_then_the_runner_linked() {
             );
             assert_eq!(names(&r).await, ["r1", "r2"]);
             assert_eq!(serves_of(&r), 1, "the link is made last");
+        })
+    })
+    .unwrap();
+}
+
+// [D] (the runner faults of 2026-12-20: `runner list` said 90 GB free where `runner disk` said 120.8, and no `fs-matrix`
+// that the runner's config names) the machine's facts are the queue's alone: the add's probe goes to the queue, the row
+// reads them there, and the kept record holds none of them
+#[test]
+fn the_adds_probe_facts_are_the_queues_and_not_the_records() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let (r, _, _) = rig_spying(b, false).await;
+            let mut rec = staged(&r);
+            let mut probe = probe_ok();
+            probe.facts = Some(sleipnir::proto::Facts {
+                cores: 24,
+                mem_mib: 65536,
+                disk_free_gb: 120,
+                ..Default::default()
+            });
+            probe.features = vec!["podman".into(), "fs-matrix".into()];
+            r.reg
+                .finish_add(&mut rec, &probe, &add_params())
+                .await
+                .unwrap();
+            let row = r.reg.view(&rec).await.unwrap();
+            assert_eq!((row.cores, row.mem_mib, row.disk_free_gb), (24, 65536, 120));
+            assert!(
+                row.features.contains(&"fs-matrix".to_string()),
+                "{:?}",
+                row.features
+            );
+            let kept = r.store.list().await.unwrap();
+            let kept = kept.iter().find(|x| x.name == "r2").expect("r2 is kept");
+            let json = serde_json::to_value(kept).unwrap();
+            for fact in [
+                "cores",
+                "mem_mib",
+                "disk_free_gb",
+                "podman",
+                "landlock_abi",
+                "features",
+            ] {
+                assert!(json.get(fact).is_none(), "the record keeps {fact}: {json}");
+            }
         })
     })
     .unwrap();

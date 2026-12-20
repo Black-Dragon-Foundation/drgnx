@@ -4776,8 +4776,12 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
   `jobs.sizing.infra-setup-max` (2) sends (`Core::ctx_for` reads it for the job's runner and project table, so a project may
   only lower it; the transition, the store's count and the queue's strike all take it from `Ctx`) the next `infra: setup` ends the job `infra` and is the runner's strike. Each send makes the
   runner's health check due, so a runner that keeps failing its setups is benched by a failed check (a strike), and a
-  healthy one is proven. A count, never a timer. Only `setup` is sent back; `sync`, `image`, `disk` and the other infra
-  ends still end the job and strike.
+  healthy one is proven. A count, never a timer. Only `setup` is sent back, and, for an artifact's build that may run
+  again, a kill on the runner's side (`killed`, `killed from outside: WHO`, `oomd/killed`; reason `Requeue::Killed`, on
+  the same count): a build makes the same files on each run, so the kill says nothing of it. A killed command still
+  ends. `sync`, `image`, `disk` and the other infra ends still end the job and strike. The runner's controller writes
+  its own reason: a unit it killed (shed, the one-job kill) that ends before job-exec wrote a result ends `shed`
+  (`serve::pump`, read from the attempt's control record), never `killed`.
 - **Late results** (L8): an attempt whose job was requeued that still finishes is `KeepLate`: its log, patch, outputs
   and rows are kept as that attempt's, never applied, and never replace the current attempt's verdict.
 - `restore` puts the database's attempts back after a restart, before `HubRestarted` detaches the open ones; `forget`
@@ -5579,7 +5583,7 @@ the runner killed at its bound (`sleipnir::proto::Missing::late`: a `podman info
 caps check), no disk reading (`Facts::disk_free_gb` is none when the probe had no facts, never 0 GB), a canary that did
 not finish, a clock not read, a canary the runner turned down for its own state (`Facts::turned_down`: on battery; the
 canary never ran, so it tells nothing of the runner's health, and a battery is never a fault: proof run ipf5 benched `local` for it). A
-check whose probe answered and whose canary was turned down is parked (`Facts::parked`): it has no time limit and ends by the runner's `ready` that says another battery (the canary is offered again), by a lost link or by a pass. A `Fail` beats an `Unknown` (the check names only what failed). Every bench
+check whose probe answered and whose canary was turned down is parked (`Facts::parked`): it has no time limit and ends by the event its refusal waits for (`Check::may_offer`: a refusal on battery waits for the runner's `state` to say another battery; any other typed refusal waits for the runner's next `state`, of a newer version; the canary is then offered again), by a lost link or by a pass. The runner admits a canary past the memory room (`serve::admit`: it is `true` in at most 256 MiB); its battery and disk checks still hold it. A `Fail` beats an `Unknown` (the check names only what failed). Every bench
 has one writer (`Queue::bench`: the typed reason in `RunnerState::Benched` and one WARN line, `runners: NAME is benched: REASON`); its exits are a passing check
 and `runner unbench`. A pass clears the strikes
 and returns a benched runner to rotation; a failure of a proven runner is a strike (`health check: …`). An `Unknown`
@@ -5660,7 +5664,12 @@ strikes; a hub clock 5 s off the runner's fails the check, saying so.
 ## Runners: the registry
 
 `runners/registry.rs`, `runners/methods.rs`, `runner_cli.rs` (design §6.10, §7.2). A runner is a `Record` (name, host,
-trust, profile, accept, root, prefix, the bundle's folder, the probe's facts, speed, image) and a link in the queue.
+trust, profile, accept, root, prefix, the bundle's folder, its architecture and OS, linger, speed, image: its identity
+and what the user set) and a link in the queue. What a probe reads of the machine (cores, memory, free disk, podman,
+landlock, features) is the queue's alone (`RunnerFacts`; its one writer is `Queue::take_probe_in`, from a link's
+`probe-result` and from the probe of `add`): a new link keeps the last facts with their time until its own probe, a hub
+that starts again has none until the first probe (the list says `not probed yet`), and the row's free disk is the last
+`state` frame's, newer than the probe's.
 Records are entities of kind `runner` in the graph (`norn::write::runners`, id `runner:<name>`); only
 `("hub", Class::System)` writes them (also kinds `cloud_spend`, `key_sent`, `key_use`, which later tasks fill), and the
 graph's own door is shut to every other class (`write::runners::an_agent_write_of_runner_is_refused`). `Store` is the

@@ -684,6 +684,9 @@ struct Remote {
     features: Vec<String>,
     /// Whether a probe has answered: what `features` lacks is then known to be missing there, not unknown yet.
     probed: bool,
+    /// What its last probe read of the machine; none before the first probe. The one store of these facts: the
+    /// registry's record keeps only the runner's identity and what the user set (the runner faults of 2026-12-20).
+    probe_facts: Option<ProbeFacts>,
     /// The host's interfaces from its last probe (`runner net`); replaced by each probe that has facts.
     net: Vec<sleipnir::proto::net::NetFact>,
     /// The key facts of its last probe (recorded keys): replaced whole by each probe-result; none: unknown (no facts, or
@@ -805,27 +808,58 @@ struct Check {
     /// The canary's job id, once offered; none until then, and again after a refusal.
     canary: Option<String>,
     last_offer: u64,
-    /// The refusal of the last canary: the next one is offered when the runner's battery differs from what it was, and
-    /// at no other time (a runner on battery refuses each one for the same reason; the fact changing is the event).
+    /// The refusal of the last canary: the next one is offered on the event its reason waits for ([`Refused`]), and at
+    /// no other time (a runner refuses each one for the same reason until that fact changes).
     refused: Option<Refused>,
     facts: Facts,
 }
 
-/// A canary's refusal: what the runner had told of its battery then.
+/// What a runner's last probe read of its machine (`probe-result`, or the probe of its `add`): replaced whole by each
+/// probe that has facts, kept over a lost link with its time AT (the queue's clock), none before the first probe.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProbeFacts {
+    pub cores: u32,
+    pub mem_mib: u64,
+    pub disk_free_gb: u64,
+    pub podman: String,
+    pub landlock_abi: u32,
+    pub at: u64,
+}
+
+/// What the queue knows now of a runner's machine ([`Queue::runner_facts`]): its last probe's facts (none: not probed
+/// yet) and features, and its disk's free space, GB, from its last `state` frame or else from the probe.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunnerFacts {
+    pub probe: Option<ProbeFacts>,
+    pub features: Vec<String>,
+    pub disk_free_gb: Option<u64>,
+}
+
+/// A canary's refusal: what the runner had told then. A refusal on battery waits for the battery to change; any other
+/// (the memory room, the start gap, the disk) waits for the runner's next `state` frame, a newer version than at the
+/// refusal (the runner faults of 2026-12-20: a canary turned down under load waited for a battery change that never came).
 struct Refused {
     on_battery: Option<bool>,
+    /// The version of the runner's last `state` at the refusal; none: a refusal on battery.
+    state_version: Option<forseti::attempt::Version>,
 }
 
 impl Check {
-    /// Whether a canary may be offered at NOW, the runner's battery being ON_BATTERY.
-    fn may_offer(&self, on_battery: Option<bool>, now: u64) -> bool {
+    /// Whether a canary may be offered at NOW, the runner's battery being ON_BATTERY and its last `state` frame of
+    /// version STATE_VERSION.
+    fn may_offer(
+        &self,
+        on_battery: Option<bool>,
+        state_version: forseti::attempt::Version,
+        now: u64,
+    ) -> bool {
         self.canary.is_none()
             && now >= self.last_offer + 2
             && self.facts.canary.is_none()
-            && self
-                .refused
-                .as_ref()
-                .is_none_or(|r| r.on_battery != on_battery)
+            && self.refused.as_ref().is_none_or(|r| match r.state_version {
+                Some(v) => state_version > v,
+                None => r.on_battery != on_battery,
+            })
     }
 }
 
@@ -1954,6 +1988,12 @@ impl Queue {
             hub_id: self.hub_id.clone(),
         });
         let name = r.name.clone();
+        // a new link keeps what the last probe read, with its time, until this link's first probe replaces it
+        let (features, probed, probe_facts) = st
+            .runners
+            .remove(&name)
+            .map(|old| (old.features, old.probed, old.probe_facts))
+            .unwrap_or_default();
         st.runners.insert(
             name,
             Remote {
@@ -1971,8 +2011,9 @@ impl Queue {
                 linger: true,
                 ready: None,
                 synced: vec![],
-                features: vec![],
-                probed: false,
+                features,
+                probed,
+                probe_facts,
                 net: vec![],
                 key_facts: None,
                 enabled: BTreeSet::new(),
@@ -1989,13 +2030,56 @@ impl Queue {
         );
     }
 
-    /// Runner NAME's features as its probe offered them (the registry's record at a link; each health check's probe
-    /// after).
+    /// Runner NAME's features as a test sets them, as if its probe had offered them.
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn set_features_in(&self, st: &mut Core, name: &str, features: Vec<String>) {
         if let Some(r) = st.runners.get_mut(name) {
             r.features = features;
             r.probed = true;
         }
+    }
+
+    /// A probe's answer for runner NAME at NOW (its link's `probe-result`, or the probe of its `add`): its FEATURES and,
+    /// when it read them, its FACTS replace what the last probe said. The one writer of [`Remote::probe_facts`].
+    pub(super) fn take_probe_in(
+        st: &mut Core,
+        name: &str,
+        facts: Option<&sleipnir::proto::Facts>,
+        features: Vec<String>,
+        now: u64,
+    ) {
+        let Some(r) = st.runners.get_mut(name) else {
+            return;
+        };
+        r.features = features;
+        r.probed = true;
+        // an answer without facts (the contract failed) read nothing: the last facts stay, with their time
+        if let Some(f) = facts {
+            r.probe_facts = Some(ProbeFacts {
+                cores: f.cores,
+                mem_mib: f.mem_mib,
+                disk_free_gb: f.disk_free_gb,
+                podman: f.podman_version.clone(),
+                landlock_abi: f.landlock_abi,
+                at: now,
+            });
+        }
+    }
+
+    /// What runner NAME's machine is, as the queue knows it now: its last probe's facts and features, and its disk's
+    /// free space from its last `state` frame (newer than the probe's). None: no such runner.
+    pub(super) fn runner_facts_in(st: &Core, name: &str) -> Option<RunnerFacts> {
+        let r = st.runners.get(name)?;
+        Some(RunnerFacts {
+            probe: r.probe_facts.clone(),
+            features: r.features.clone(),
+            disk_free_gb: r
+                .ready
+                .as_ref()
+                .and_then(|n| n.disk)
+                .map(|d| d.free_mib.saturating_mul(1 << 20) / 1_000_000_000)
+                .or(r.probe_facts.as_ref().map(|f| f.disk_free_gb)),
+        })
     }
 
     /// VALUE added to (ON) or removed from PROJECT's CLASS allow-list, kept in the job store (`runner_allow`); the list

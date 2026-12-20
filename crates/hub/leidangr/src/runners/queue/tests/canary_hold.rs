@@ -59,13 +59,19 @@ fn a_runner_on_battery_gets_one_canary_in_one_check() {
     };
     let mut offered = 0;
     for now in 100..100 + health::CHECK_WAIT_S {
-        if check.may_offer(Some(true), now) {
+        // a new `state` frame each second: no refusal on battery is offered again for it
+        let v = forseti::attempt::Version {
+            epoch: 1,
+            counter: now,
+        };
+        if check.may_offer(Some(true), v, now) {
             offered += 1;
             check.last_offer = now;
             // refused at once, as the runner does on battery
             check.canary = None;
             check.refused = Some(Refused {
                 on_battery: Some(true),
+                state_version: None,
             });
         }
     }
@@ -76,9 +82,65 @@ fn a_runner_on_battery_gets_one_canary_in_one_check() {
         health::CHECK_WAIT_S
     );
     assert!(
-        check.may_offer(Some(false), 100 + health::CHECK_WAIT_S),
+        check.may_offer(Some(false), Default::default(), 100 + health::CHECK_WAIT_S),
         "the battery changing offers another"
     );
+}
+
+// [D] pure (the runner faults of 2026-12-20: "turned down: needs 0 MiB of memory; -764 MiB is free for jobs ... the next
+// waits for the battery to change", and the check could not tell for its whole wait): a canary turned down for the
+// runner's load is offered again at the runner's next `state` frame, not at a battery change
+#[test]
+fn a_canary_turned_down_for_room_is_offered_again_at_the_next_state() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready_battery(&q, "r1", false, 100);
+            q.check_now_on_owner("r1");
+            q.tick(100);
+            let first = canary_of(&q, "r1").expect("the check offered a canary");
+            let job = first.clone();
+            let r = q
+                .core(move |st| {
+                    st.attempts.current(&job).map(|(attempt, a)| JobRef {
+                        job: job.clone(),
+                        attempt,
+                        nonce: a.nonce,
+                    })
+                })
+                .expect("the canary has an attempt");
+            frame(
+                &q,
+                "r1",
+                Frame::Refuse {
+                    r,
+                    why: "no room".into(),
+                    reason: Some(forseti::WaitReason::NoRoom {
+                        need_mib: 0,
+                        free_mib: -764,
+                    }),
+                },
+                100,
+            );
+            q.tick(102);
+            assert_eq!(
+                canary_of(&q, "r1"),
+                None,
+                "no new canary before a new state"
+            );
+            // the battery stays as it was; the runner's next state (its room changed) is the event
+            say_state(&q, "r1", 104, true, None, |_| {});
+            q.tick(104);
+            assert!(
+                canary_of(&q, "r1").is_some_and(|c| c != first),
+                "a new canary at the runner's next state"
+            );
+        })
+    })
+    .unwrap();
 }
 
 /// Whether runner NAME has a check under way.

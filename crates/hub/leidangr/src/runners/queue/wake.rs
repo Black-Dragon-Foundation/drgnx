@@ -259,7 +259,7 @@ impl Queue {
                         out.push((Deadline::CheckWait, c.started + health::CHECK_WAIT_S));
                     }
                     let on_battery = r.ready.as_ref().map(|n| n.on_battery);
-                    if !jobs_off && c.may_offer(on_battery, u64::MAX) {
+                    if !jobs_off && c.may_offer(on_battery, r.version, u64::MAX) {
                         out.push((Deadline::CanaryGap, c.last_offer + 2));
                     }
                 }
