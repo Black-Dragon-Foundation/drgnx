@@ -225,8 +225,9 @@ pub struct Placement {
     pub local_only: bool,
     pub background: bool,
     pub writes: Vec<String>,
-    /// The priority the user asked for (the user's connections only).
-    pub priority: Option<u8>,
+    /// The priority the start asked for (the user's connections only, or a check's stage), kept as it was asked: the
+    /// job's live priority is its `own`, which `jobs priority` and a bump change; nothing writes this field again.
+    pub asked_priority: Option<u8>,
     pub send: SendMode,
     /// The starter's `machines` matrix cell allows sending it away.
     pub machines_cell: bool,
@@ -341,7 +342,7 @@ impl Default for Placement {
             local_only: false,
             background: false,
             writes: vec![],
-            priority: None,
+            asked_priority: None,
             send: SendMode::Heavy,
             machines_cell: true,
             image: None,
@@ -403,7 +404,6 @@ pub fn blank_spec(name: &str) -> JobSpec {
         timeout_s: 3600,
         restartable: true,
         writes_tree: false,
-        priority: None,
         for_user: None,
         gate: None,
         expect: Expect::default(),

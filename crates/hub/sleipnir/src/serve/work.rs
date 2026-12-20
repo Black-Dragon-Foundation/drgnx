@@ -480,7 +480,7 @@ impl Ctx {
             for l in leases {
                 if l.layer.is_some() {
                     let output = l.output.clone();
-                    match pool.release_layer(b, l, (&p.worktree, &[]), (false, None)) {
+                    match pool.release_layer(b, l, &[], (false, None)) {
                         Ok(end) => out.ends.push((output, end)),
                         Err(e) => note("the output pool's layer", Err::<(), _>(&e)),
                     }
@@ -500,13 +500,11 @@ impl Ctx {
         let passed = result["verdict"].as_str() == Some("Pass");
         let mut out = outputs::Released::default();
         for l in leases {
-            // a job that ran in a layer over a folder: merged into it or dropped, and the attempt's fact says which
+            // a job that ran in a layer over a folder: closed (the settle after the result merges it) or dropped, and the
+            // attempt's fact says which
             if l.layer.is_some() {
                 let output = l.output.clone();
-                let lap = stund::Lap::start();
-                let merged = pool.release_layer(b, l, (&p.worktree, &p.tree), (true, cost));
-                out.merge_secs += lap.secs();
-                match merged {
+                match pool.release_layer(b, l, &p.tree, (true, cost)) {
                     Ok(end) => out.ends.push((output, end)),
                     Err(e) => note("the output pool's layer", Err::<(), _>(&e)),
                 }
@@ -544,14 +542,22 @@ impl Ctx {
         out
     }
 
-    /// The merges that wait ([`outputs::Pool::settle_layers`]) and the walks the released folders owe
-    /// ([`outputs::Pool::settle_writable`]): each gives its files their write bits, after
-    /// the job's result is sent. Returns the folder ids and the seconds each took.
-    pub(super) fn settle_folders(&self, b: &saman::Blocking) -> Vec<(String, f64)> {
+    /// The merges that wait ([`outputs::Pool::settle_layers`]: every layer a job's release closed, P6 step A) and the walks
+    /// the released folders owe ([`outputs::Pool::settle_writable`]: each gives its files their write bits), after the job's
+    /// result is sent. Returns each folder id with the phase it ran (`outputs-merge`, `outputs-writable`) and its seconds.
+    pub(super) fn settle_folders(&self, b: &saman::Blocking) -> Vec<(&'static str, String, f64)> {
+        use forseti::phase_row::name;
         self.pool(b).map_or_else(Vec::new, |mut pool| {
             // the merges first: a merged folder owes its walk
-            let mut done = pool.settle_layers(b);
-            done.extend(pool.settle_writable(b));
+            let merges = pool.settle_layers(b).into_iter();
+            let mut done: Vec<_> = merges
+                .map(|(id, secs)| (name::OUTPUTS_MERGE, id, secs))
+                .collect();
+            done.extend(
+                pool.settle_writable(b)
+                    .into_iter()
+                    .map(|(id, secs)| (name::OUTPUTS_WRITABLE, id, secs)),
+            );
             done
         })
     }
@@ -564,13 +570,24 @@ impl Ctx {
         b: &saman::Blocking,
         spec: &forseti::JobSpec,
     ) -> Option<forseti::WaitReason> {
-        // a scratch view takes no folder: it never waits for one
-        if !outputs::pooled(&spec.derived, spec.trust)
-            || spec.derived.outputs_mode == forseti::OutputsMode::Scratch
-        {
+        if !outputs::pooled(&spec.derived, spec.trust) {
             return None;
         }
         let pool = self.pool(b)?;
+        // a scratch view takes no folder of its own: it waits only while a folder of its share waits for its merge or its
+        // walk, which would leave it without the build it follows (the settle's end reads the offers again)
+        if spec.derived.outputs_mode == forseti::OutputsMode::Scratch {
+            let share = &spec.derived.outputs_share;
+            return spec
+                .derived
+                .outputs
+                .iter()
+                .filter(|d| d.reuse == forseti::Reuse::Always)
+                .find(|d| pool.view_waits(b, &outputs::key_of(spec, d, &[]), share))
+                .map(|d| forseti::WaitReason::MergeWaiting {
+                    output: d.name.clone(),
+                });
+        }
         let (d, key) = spec
             .derived
             .outputs

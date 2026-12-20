@@ -1,2 +1,0 @@
-;; refuse: CharName
-?\N{SNOWMAN}

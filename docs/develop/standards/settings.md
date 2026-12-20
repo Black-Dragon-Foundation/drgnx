@@ -111,7 +111,7 @@ The hub's side is `hattr` (`docs/develop/settings.md`, "How the hub reads its se
 project-local levels per served root, restricts the repository's project file by `hattr::trust::CLASSES`, and holds an
 override of a trust key until the user confirms it.
 
-**Enforced by:** the layer rows (a UI crate may not depend on huginn: files are read through skipan), and the
+**Enforced by:** the layer rows (a UI crate may not depend on `toml_edit`: files are read and edited through skipan), and the
 conformance test. Owner: `skipan`. Conformance: `crates/std/skipan/tests/conformance.rs`.
 
 **Why.** Settings read from a second place have no provenance and no reload; a value read twice in one command can

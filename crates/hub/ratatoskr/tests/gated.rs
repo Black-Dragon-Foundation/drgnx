@@ -5,14 +5,14 @@
 use crate::support;
 
 use serde_json::json;
+#[cfg(not(feature = "test-hooks"))]
+use support::BIN;
 use support::{Client, Hub, Root};
 #[cfg(feature = "test-hooks")]
 use {
     serde_json::Value,
     std::sync::{Arc, atomic::AtomicU64},
 };
-#[cfg(not(feature = "test-hooks"))]
-use {std::process::Command, support::BIN};
 
 /// The lines on C up to the one DONE matches, that one included.
 #[cfg(feature = "test-hooks")]
@@ -186,30 +186,33 @@ fn a_bare_hub_parks_every_timer_it_wakes() {
 #[cfg(not(feature = "test-hooks"))]
 #[test]
 fn release_has_no_test_hooks() {
-    let root = Root::new();
-    let socket = root.socket();
-    let mut hub = Hub::start(&root, 1);
-    hub.wait_ready(&socket);
-    let mut c = Client::open(&socket);
-    assert_eq!(c.line().unwrap()["event"], "challenge");
-    for (id, method) in [(1, "__test_advance"), (2, "__test_barrier")] {
-        c.send(json!({"id": id, "method": method, "params": {"ms": 1}}));
-        let (a, _) = c.answer(id);
-        assert_eq!(a["error"]["code"], "no-method", "{a}");
-    }
-    // a stamp is a field this hub does not know: dropped, and said so
-    c.send(json!({"id": 3, "method": "ping", "__seq": 1}));
-    let (a, _) = c.answer(3);
-    assert!(a["result"]["pid"].is_number(), "{a}");
-    assert_eq!(a["ignored"], json!(["__seq"]), "{a}");
-    for flag in ["--test-clock", "--test-sequencer"] {
-        let out = ratatoskr::proc::Command::new(BIN)
-            .args(["serve", "--foreground", flag])
-            .env_clear()
-            .envs(root.vars())
-            .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(2), "{flag}: {out:?}");
-    }
-    hub.end(b);
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let socket = root.socket(b);
+        let mut hub = Hub::start(b, &root, 1);
+        hub.wait_ready(b, &socket);
+        let mut c = Client::open(b, &socket);
+        assert_eq!(c.line().unwrap()["event"], "challenge");
+        for (id, method) in [(1, "__test_advance"), (2, "__test_barrier")] {
+            c.send(json!({"id": id, "method": method, "params": {"ms": 1}}));
+            let (a, _) = c.answer(id);
+            assert_eq!(a["error"]["code"], "no-method", "{a}");
+        }
+        // a stamp is a field this hub does not know: dropped, and said so
+        c.send(json!({"id": 3, "method": "ping", "__seq": 1}));
+        let (a, _) = c.answer(3);
+        assert!(a["result"]["pid"].is_number(), "{a}");
+        assert_eq!(a["ignored"], json!(["__seq"]), "{a}");
+        for flag in ["--test-clock", "--test-sequencer"] {
+            let out = ratatoskr::proc::Command::new(BIN)
+                .args(["serve", "--foreground", flag])
+                .env_clear()
+                .envs(root.vars())
+                .output(b)
+                .unwrap();
+            assert_eq!(out.status.code(), Some(2), "{flag}: {out:?}");
+        }
+        hub.end(b);
+    })
+    .unwrap();
 }

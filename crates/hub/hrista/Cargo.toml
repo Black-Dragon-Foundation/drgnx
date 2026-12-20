@@ -20,7 +20,6 @@ ratatoskr = { path = "../ratatoskr", features = ["fuzzing"] }
 saga = { path = "../saga" }
 heimdall = { path = "../heimdall" }
 gleipnir = { path = "../gleipnir", features = ["fuzzing"] }
-huginn = { path = "../../core/huginn" }
 mimir = { path = "../mimir", features = ["fuzzing"] }
 # no platform verifier: the targets make no TLS connection, and it is the one optional piece with a system dependency
 bifrost = { path = "../bifrost", default-features = false }
@@ -114,13 +113,6 @@ bench = false
 [[bin]]
 name = "inner_spec"
 path = "fuzz_targets/inner_spec.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "huginn_read"
-path = "fuzz_targets/huginn_read.rs"
 test = false
 doc = false
 bench = false

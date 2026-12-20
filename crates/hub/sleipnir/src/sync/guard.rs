@@ -557,6 +557,7 @@ pub(crate) fn take_lock(
 /// Blocks until no process holds item ID's maker lock under ROOT (the kernel gives the lock when its holder ends or
 /// dies), then lets it go. Made for a thread that waits for an event the kernel is the source of: no timer, no probe loop.
 /// STARTED runs right before the thread blocks (a test hook: it says the wait began; the serve passes a no-op).
+#[cfg(feature = "runner")]
 pub(crate) fn wait_free(
     b: &saman::Blocking,
     root: &Path,
@@ -861,6 +862,8 @@ pub fn restart(b: &saman::Blocking, reg: &mut Register) -> usize {
         let hold_live = claim_live(b, reg, &id);
         // a layer is live while its lock is held: the record closes the others (10.3)
         let live_layers = super::outputs::live_layers(b, reg.root(), &id, &folder);
+        // the stacks of the views it closes, by the record, before it closes them (P6 B)
+        super::outputs::stack::unmount_dead_views(b, reg.root(), &id, &folder, &live_layers);
         if let Err(e) = reg.folder_event(b, &id, None, |_| FolderEvent::Restart {
             hold_live,
             live_layers,

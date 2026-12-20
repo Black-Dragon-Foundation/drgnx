@@ -1,0 +1,387 @@
+# The kit's token table: one entry per token. The `Token` enum is generated from this file (build.rs).
+schema = 1
+
+[[token]]
+name = "gap"
+kind = "colour"
+doc = "the gap between panels, and the window behind them"
+
+[[token]]
+name = "editor"
+kind = "colour"
+doc = "the editor surface"
+
+[[token]]
+name = "panel"
+kind = "colour"
+doc = "a side panel or card surface"
+
+[[token]]
+name = "raised"
+kind = "colour"
+doc = "a raised surface: a popover, a menu"
+
+[[token]]
+name = "overlay"
+kind = "colour"
+doc = "a modal overlay, translucent"
+
+[[token]]
+name = "hover"
+kind = "colour"
+doc = "a hovered row or control"
+
+[[token]]
+name = "sel"
+kind = "colour"
+doc = "the selected row in the focused view"
+
+[[token]]
+name = "sel-quiet"
+kind = "colour"
+doc = "the selected row in an unfocused view"
+
+[[token]]
+name = "current-line"
+kind = "colour"
+doc = "the editor's current line"
+
+[[token]]
+name = "fg"
+kind = "colour"
+doc = "normal text"
+
+[[token]]
+name = "muted"
+kind = "colour"
+doc = "secondary text"
+
+[[token]]
+name = "subtle"
+kind = "colour"
+doc = "tertiary text and icons"
+
+[[token]]
+name = "disabled"
+kind = "colour"
+doc = "disabled text"
+
+[[token]]
+name = "border"
+kind = "colour"
+doc = "a border"
+
+[[token]]
+name = "border-subtle"
+kind = "colour"
+doc = "a quiet divider"
+
+[[token]]
+name = "border-strong"
+kind = "colour"
+doc = "a strong border, a keycap edge"
+
+[[token]]
+name = "accent"
+kind = "colour"
+doc = "the accent, as text or a line"
+
+[[token]]
+name = "accent-fill"
+kind = "colour"
+doc = "the accent as a fill"
+
+[[token]]
+name = "on-accent"
+kind = "colour"
+doc = "text on an accent fill"
+
+[[token]]
+name = "focus"
+kind = "colour"
+doc = "the focus ring"
+
+[[token]]
+name = "ok"
+kind = "colour"
+doc = "success"
+
+[[token]]
+name = "warn"
+kind = "colour"
+doc = "a warning"
+
+[[token]]
+name = "error"
+kind = "colour"
+doc = "an error"
+
+[[token]]
+name = "info"
+kind = "colour"
+doc = "information"
+
+[[token]]
+name = "attention"
+kind = "colour"
+doc = "something that needs the user"
+
+[[token]]
+name = "ok-tint"
+kind = "colour"
+doc = "success chip background"
+
+[[token]]
+name = "warn-tint"
+kind = "colour"
+doc = "warning chip background"
+
+[[token]]
+name = "error-tint"
+kind = "colour"
+doc = "error chip background"
+
+[[token]]
+name = "info-tint"
+kind = "colour"
+doc = "information chip background"
+
+[[token]]
+name = "attention-tint"
+kind = "colour"
+doc = "attention chip background"
+
+[[token]]
+name = "accent-tint"
+kind = "colour"
+doc = "accent chip background"
+
+[[token]]
+name = "add-bg"
+kind = "colour"
+doc = "an added line's background"
+
+[[token]]
+name = "del-bg"
+kind = "colour"
+doc = "a removed line's background"
+
+[[token]]
+name = "add-fg"
+kind = "colour"
+doc = "an added line's text"
+
+[[token]]
+name = "del-fg"
+kind = "colour"
+doc = "a removed line's text"
+
+[[token]]
+name = "kw"
+kind = "colour"
+doc = "syntax: keyword"
+
+[[token]]
+name = "fn"
+kind = "colour"
+doc = "syntax: function"
+
+[[token]]
+name = "str"
+kind = "colour"
+doc = "syntax: string"
+
+[[token]]
+name = "ty"
+kind = "colour"
+doc = "syntax: type"
+
+[[token]]
+name = "const"
+kind = "colour"
+doc = "syntax: constant"
+
+[[token]]
+name = "comment"
+kind = "colour"
+doc = "syntax: comment"
+
+[[token]]
+name = "punct"
+kind = "colour"
+doc = "syntax: punctuation"
+
+[[token]]
+name = "a1"
+kind = "colour"
+doc = "agent colour 1"
+
+[[token]]
+name = "a2"
+kind = "colour"
+doc = "agent colour 2"
+
+[[token]]
+name = "a3"
+kind = "colour"
+doc = "agent colour 3"
+
+[[token]]
+name = "a4"
+kind = "colour"
+doc = "agent colour 4"
+
+[[token]]
+name = "a5"
+kind = "colour"
+doc = "agent colour 5"
+
+[[token]]
+name = "a6"
+kind = "colour"
+doc = "agent colour 6"
+
+[[token]]
+name = "sh-card"
+kind = "colour"
+doc = "the soft drop shadow under a card (the look's --sh-card, its blur layer)"
+
+[[token]]
+name = "sh-card-ring"
+kind = "colour"
+doc = "the 1 px ring of a card's shadow (the look's --sh-card, its ring layer)"
+
+[[token]]
+name = "sh-pop"
+kind = "colour"
+doc = "the drop shadow under a popover (--sh-pop, blur layer)"
+
+[[token]]
+name = "sh-pop-ring"
+kind = "colour"
+doc = "the 1 px ring of a popover's shadow"
+
+[[token]]
+name = "sh-modal"
+kind = "colour"
+doc = "the drop shadow under a modal and the window frame (--sh-modal, blur layer)"
+
+[[token]]
+name = "sh-modal-ring"
+kind = "colour"
+doc = "the ring of a modal's shadow"
+
+[[token]]
+name = "s1"
+kind = "metric"
+doc = "spacing step 1 (logical px)"
+
+[[token]]
+name = "s2"
+kind = "metric"
+doc = "spacing step 2"
+
+[[token]]
+name = "s3"
+kind = "metric"
+doc = "spacing step 3"
+
+[[token]]
+name = "s4"
+kind = "metric"
+doc = "spacing step 4"
+
+[[token]]
+name = "s6"
+kind = "metric"
+doc = "spacing step 6"
+
+[[token]]
+name = "r-chip"
+kind = "metric"
+doc = "corner radius of a chip"
+
+[[token]]
+name = "r-btn"
+kind = "metric"
+doc = "corner radius of a button or row"
+
+[[token]]
+name = "r-pop"
+kind = "metric"
+doc = "corner radius of a popover"
+
+[[token]]
+name = "r-card"
+kind = "metric"
+doc = "corner radius of a card"
+
+[[token]]
+name = "r-modal"
+kind = "metric"
+doc = "corner radius of a modal"
+
+[[token]]
+name = "row"
+kind = "metric"
+doc = "the height of a list row"
+
+[[token]]
+name = "tab-h"
+kind = "metric"
+doc = "the height of the tab strip"
+
+[[token]]
+name = "title-h"
+kind = "metric"
+doc = "the height of the title bar"
+
+[[token]]
+name = "status-h"
+kind = "metric"
+doc = "the height of the status bar"
+
+[[token]]
+name = "code-lh"
+kind = "metric"
+doc = "the editor's line height"
+
+[[token]]
+name = "sh-card-y"
+kind = "metric"
+doc = "how far a card's shadow falls (logical px)"
+
+[[token]]
+name = "sh-card-blur"
+kind = "metric"
+doc = "the blur of a card's shadow"
+
+[[token]]
+name = "sh-pop-y"
+kind = "metric"
+doc = "how far a popover's shadow falls"
+
+[[token]]
+name = "sh-pop-blur"
+kind = "metric"
+doc = "the blur of a popover's shadow"
+
+[[token]]
+name = "sh-modal-y"
+kind = "metric"
+doc = "how far a modal's (and the window frame's) shadow falls"
+
+[[token]]
+name = "sh-modal-blur"
+kind = "metric"
+doc = "the blur of a modal's (and the window frame's) shadow"
+
+[[token]]
+name = "sh-ring-w"
+kind = "metric"
+doc = "the width of a card's and a popover's shadow ring"
+
+[[token]]
+name = "sh-modal-ring-w"
+kind = "metric"
+doc = "the width of a modal's shadow ring"

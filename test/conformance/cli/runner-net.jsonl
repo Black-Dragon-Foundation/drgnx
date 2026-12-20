@@ -4,8 +4,8 @@
 {"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "runner_accept", "runner": "r1", "within_ms": 15000}
-{"do": "expect", "conn": "r1", "json": {"t": "hello", "hub_id": "hub"}, "within_ms": 10000}
-{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": 6, "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
+{"do": "expect", "conn": "r1", "json": {"t": "hello", "version": "$capture:proto", "hub_id": "hub"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": "$proto", "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
 {"do": "send", "conn": "r1", "json": {"t": "probe-result", "facts": {"arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "net": [{"iface": "eth0", "kind": "ethernet", "addrs": [{"ip": "192.168.1.20", "prefix": 24}], "mtu": 1500, "up": true}, {"iface": "wg0", "kind": "wireguard", "addrs": [{"ip": "100.64.1.9", "prefix": 32}], "mtu": 1500, "up": true}]}, "missing": [], "features": [], "mem_available_mib": 4096}}
 {"do": "poll", "conn": "c", "json": {"id": 1, "method": "runners/net", "params": {"name": "r1"}}, "expect": {"id": 1, "result": {"runners": [{"name": "r1", "probed": true, "interfaces": [{"iface": "eth0", "kind": "ethernet", "mtu": 1500, "up": true, "addrs": [{"addr": "192.168.1.20/24", "class": "lan"}]}, {"iface": "wg0", "kind": "wireguard", "addrs": [{"addr": "100.64.1.9/32", "class": "cgnat"}]}]}]}}, "within_ms": 10000}
 {"do": "run", "args": ["runner", "net", "r1"], "expect_code": 0, "expect_stdout": "192.168.1.20/24 lan"}

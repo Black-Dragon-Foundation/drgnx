@@ -240,10 +240,10 @@ fn a_grammar_that_spins_is_cut_at_the_deadline_and_killed() {
     .unwrap();
 }
 
-/// The hub reads the fetched packs from `active.eld` and the lock: a pack the built-in set does not have, with `:hrafn`
+/// The hub reads the fetched packs from `active.toml` and the lock: a pack the built-in set does not have, with `hrafn`
 /// queries and a built, hashed library; the built-in ones, and one whose library is missing, are left out.
 #[test]
-fn the_hub_finds_the_fetched_packs_in_active_eld() {
+fn the_hub_finds_the_fetched_packs_in_active_toml() {
     saman::entry(|b2| {
         use runstav::paths::{Env, config_dir, data_dir, state_dir};
         let dir = tempfile::tempdir().unwrap();
@@ -267,19 +267,21 @@ fn the_hub_finds_the_fetched_packs_in_active_eld() {
         eitri::fs::create_dir_all(b2, config_dir(&env)).unwrap();
         eitri::fs::write(
             b2,
-            config_dir(&env).join("drgnx.lock.eld"),
-            format!("(:grammars ((c-sharp :commit \"abc123\" :lib-sha256 \"{sha}\")))"),
+            config_dir(&env).join(skald::lock::FILE),
+            format!(
+                "schema = 1\n\n[[grammars]]\nname = \"c-sharp\"\ncommit = \"abc123\"\nlib_sha256 = \"{sha}\"\n"
+            ),
         )
         .unwrap();
         // the fetched pack's folder: the csharp pack under another name and extension
         let pack = dir.path().join("packs/csx");
         eitri::fs::create_dir_all(b2, pack.join("queries")).unwrap();
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packs/csharp");
-        let manifest = eitri::fs::read_to_string(b2, src.join("pack.eld"))
+        let manifest = eitri::fs::read_to_string(b2, src.join("pack.toml"))
             .unwrap()
-            .replace(":pack \"csharp\"", ":pack \"csx\"")
-            .replace(":extensions (\"cs\")", ":extensions (\"xcs\")");
-        eitri::fs::write(b2, pack.join("pack.eld"), manifest).unwrap();
+            .replace("pack = \"csharp\"", "pack = \"csx\"")
+            .replace("extensions = [\"cs\"]", "extensions = [\"xcs\"]");
+        eitri::fs::write(b2, pack.join("pack.toml"), manifest).unwrap();
         for f in ["chunks.scm", "tags.scm"] {
             eitri::fs::copy(
                 b2,
@@ -289,16 +291,29 @@ fn the_hub_finds_the_fetched_packs_in_active_eld() {
             .unwrap();
         }
         let active = format!(
-            "(:version 1 :packs ((csx :manifest \"{m}\" :grammars ((c-sharp . \"{l}\")))
-           (csharp :manifest \"{src}/pack.eld\" :grammars ((c-sharp . \"{l}\")))
-           (gone :manifest \"{dir}/packs/gone/pack.eld\" :grammars nil)))",
-            m = pack.join("pack.eld").display(),
+            "schema = 1
+
+[[packs]]
+name = \"csx\"
+manifest = \"{m}\"
+grammars = [{{ lang = \"c-sharp\", dir = \"{l}\" }}]
+
+[[packs]]
+name = \"csharp\"
+manifest = \"{src}/pack.toml\"
+grammars = [{{ lang = \"c-sharp\", dir = \"{l}\" }}]
+
+[[packs]]
+name = \"gone\"
+manifest = \"{dir}/packs/gone/pack.toml\"
+",
+            m = pack.join("pack.toml").display(),
             l = libdir.display(),
             src = src.display(),
             dir = dir.path().display(),
         );
         eitri::fs::create_dir_all(b2, state_dir(&env).join("packs")).unwrap();
-        eitri::fs::write(b2, state_dir(&env).join("packs/active.eld"), active).unwrap();
+        eitri::fs::write(b2, state_dir(&env).join("packs/active.toml"), active).unwrap();
 
         let got = ratatoskr::parse_worker::fetched(b2, &env);
         assert_eq!(got.len(), 1, "csharp is built in and gone has no folder");

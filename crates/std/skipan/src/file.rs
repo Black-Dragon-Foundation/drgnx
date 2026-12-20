@@ -9,7 +9,7 @@ use toml_edit::{Document, DocumentMut, Item, Table};
 
 use crate::{Def, Entry, Level, Merge, Rule, Source};
 
-/// The deepest table nesting a settings file may have (the limit huginn's reader had).
+/// The deepest table nesting a settings file may have (the limit the old Lisp reader had).
 pub(crate) const MAX_DEPTH: usize = 32;
 
 /// The suffix of the key beside a `union` setting that drops items the lower levels joined.

@@ -236,7 +236,7 @@ fn deps_of(b: &saman::Blocking, path: &std::path::Path) -> BTreeSet<String> {
 fn stafr_takes_no_editor_dependency() {
     saman::entry(|b2| {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let banned = ["skipan", "runstav", "smidja", "huginn"];
+        let banned = ["skipan", "runstav", "smidja", "toml_edit"];
         let deps = deps_of(b2, &root.join("Cargo.toml"));
         for b in banned {
             assert!(!deps.contains(b), "stafr depends on {b}");

@@ -431,7 +431,6 @@ fn job(id: &str, script: &str, frozen: Frozen, image: &str) -> Submit {
         timeout_s: 600,
         restartable: true,
         writes_tree: false,
-        priority: None,
         for_user: None,
         gate: None,
         expect: Expect::default(),

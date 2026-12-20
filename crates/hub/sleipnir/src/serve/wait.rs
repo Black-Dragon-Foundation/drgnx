@@ -53,6 +53,10 @@ impl<W: std::io::Write + 'static> Serve<W> {
         if self.ready_due && !self.running("ready") {
             return Duration::ZERO;
         }
+        // an owed settle of the pool folders starts when the one in flight ends (an event)
+        if self.settle_due && !self.running("settle") {
+            return Duration::ZERO;
+        }
         let now = super::now_s();
         let left = |every: Duration, since: super::Instant| every.saturating_sub(since.elapsed());
         // the deadlines a protocol sets: the link's bounds (the cleanup has no timer: it runs on events)

@@ -12,7 +12,7 @@ here="$(cd "$(dirname "$0")/../.." && pwd)"
 cache=${1:?usage: ts-grammars.sh CACHE [--then CMD...]}
 shift
 bin="${DRGNX_RATATOSKR_BIN:-$here/target/debug/ratatoskr}"
-key=$(grep -ho ':\(commit\|tree-sha256\|src\) "[^"]*"' "$here/packs/python/pack.eld" | sha256sum | cut -c1-16)
+key=$(grep -h '^\(commit\|tree_sha256\|src\) = "[^"]*"' "$here/packs/python/pack.toml" | sha256sum | cut -c1-16)
 dir="$cache/python-$key"
 if [ ! -d "$dir/grammars" ] && [ -x "$bin" ]; then
   mkdir -p "$cache"

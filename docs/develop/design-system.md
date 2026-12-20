@@ -7,9 +7,9 @@ with it.
 
 | Page | Made from |
 |---|---|
-| `tokens.md`, `tokens.css` | `themes/drgnx-tokens.eld` (every colour, three variants) and the faces the theme generator builds from it: which faces use which token |
+| `tokens.md`, `tokens.css` | `crates/std/mot/themes/tokens.toml` (every token; the three themes give the colours), and the faces the theme generator builds from it: which faces use which token |
 | `type.md` | the font roles (`drgnx-type-defaults`), the type faces (`core/drgnx-type-faces.el`) and the density table (`drgnx-look-density-table`) |
-| `icons.md`, `img/icons-*.svg` | `etc/icons` (the pictures and names), `etc/icons/files.eld` (file kinds) and the Lisp files that name each icon |
+| `icons.md`, `img/icons-*.svg` | `etc/icons` (the pictures and names), `etc/icons/files.toml` (file kinds) and the Lisp files that name each icon |
 | `components/*.md` | by hand; each has a dark and a light picture in `img/` cut from the look scenes |
 | `index.md`, `app-icon.md`, `theme-authors.md`, `book.css` | by hand (`book.css` only reads the custom properties of the generated `tokens.css`) |
 
@@ -29,21 +29,20 @@ Under a third-party theme `drgnx-look-derive` solves the colours the theme does 
 the theme's own (a `shadow` too faint for muted text), it clamps it to the bar and says so in one notice of the `look`
 source, which the next run updates or clears, never a second one and never a prompt.
 
-## Generated code
+## The kit's tables are Rust
 
-`bin/drgnx design` also writes code, beside the pages (`drgnx-design-code-makers`, paths relative to the checkout), so
-`cargo build` never needs Emacs:
+The faces and the components are Rust tables, and they are the source: no generator writes them and no data file
+feeds them (the Emacs generator and its `etc/ui/components.eld` and `etc/ui/faces.eld` are gone). Change the tables
+by hand.
 
-| File | Made from |
+| File | What it holds |
 |---|---|
-| `crates/core/rodd/src/faces.rs` | `FaceId`: every `(defface NAME` in `core/`, `wb/` and `modules/` (read as text: a face a loop defines is not seen), the kit's faces and the faces a view patch may name. A variant is the name without `drgnx-` in UpperCamelCase (`drgnx-text-muted` is `TextMuted`); `name()` and `from_name()` go between the two; a numbered family (`NAME-1`… or `NAME-0`…, two or more) is also an associated array (`FaceId::AGENT`, `FaceId::WORK_WHO`, `FaceId::TERM_COLOR`), indexed by the number less the first |
-| `crates/core/rodd/src/kit_gen.rs` | `etc/ui/components.eld`: `CompId`, `State` (serde: its name, `"selected-inactive"`), `STATES` (each state but rest with its semantic face), `GLYPHS` (the glyphs the components name, `(name, Unicode, ASCII)`), `ALL_GLYPHS` (the whole standard table, `drgnx-ui--default-glyphs`: a tab's icon) and per component `geom(id, variant)`, `label(id, variant)` and `face(id, variant)`; a variant slice names variant values and, optionally, a density (`"compact"`, `"comfortable"`, the default, `"roomy"`) |
-| `etc/ui/faces.eld` | the same face list, for Lisp |
+| `crates/core/rodd/src/faces.rs` | `FaceId`: every face drgnx draws with. A variant is the name without `drgnx-` in UpperCamelCase (`drgnx-text-muted` is `TextMuted`); `name()` and `from_name()` go between the two; a numbered family (`NAME-1`… or `NAME-0`…, two or more) is also an associated array (`FaceId::AGENT`, `FaceId::WORK_WHO`, `FaceId::TERM_COLOR`), indexed by the number less the first |
+| `crates/core/rodd/src/kit_gen.rs` | `CompId`, `State` (serde: its name, `"selected-inactive"`), `STATES` (each state but rest with its semantic face), `GLYPHS` (the glyphs the components name, `(name, Unicode, ASCII)`), `ALL_GLYPHS` (the whole standard table: a tab's icon) and per component `geom(id, variant)`, `label(id, variant)` and `face(id, variant)`; a variant slice names variant values and, optionally, a density (`"compact"`, `"comfortable"`, the default, `"roomy"`) |
 
-Both Rust files are `#[rustfmt::skip]` in `lib.rs`: their layout is the generator's. `bin/drgnx design --check` lists a
-stale code file as it does a stale page, and `drgnx-design/code-files-are-current` fails the unit suite; the Rust test
-`crates/core/rodd/tests/faces.rs` checks every face's name reads back and the kit tables answer. The check
-runner's `cargo` stage runs `rodd`' clippy and tests.
+Both files are `#[rustfmt::skip]` in `lib.rs`: their layout is a table's. The Rust test `crates/core/rodd/tests/faces.rs`
+checks every face's name reads back and the kit tables answer. The sections below that name Lisp describe the Emacs
+era; the component table they name is now `kit_gen.rs`.
 
 ## The kit's lint
 
@@ -76,7 +75,7 @@ Once a component lands, it owns its role, and the old ways of drawing that role 
 
 ## The state table everywhere
 
-`etc/ui/components.eld`'s `state-table` is the one source of selection, hover, pressed, focus and disabled.  In Lisp
+The state table (`rodd::kit_gen`'s `STATES`) is the one source of selection, hover, pressed, focus and disabled.  In Lisp
 `drgnx-ui-kit-state-face` names a state's semantic face and `drgnx-ui-kit-row-face` a row's face in that state (the
 rounded inside box of `drgnx-ui-kit-row-box`, cached per state and scale; `drgnx-wb-row-box` calls it).  A selected
 row is `drgnx-row-selected`: the inactive selection, remapped to `drgnx-selected` by `drgnx-ui-kit-focus-remap`

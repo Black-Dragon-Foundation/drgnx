@@ -1660,7 +1660,6 @@ dependencies = [
  "eykt",
  "gleipnir",
  "hattr",
- "huginn",
  "kanna",
  "las",
  "libc",
@@ -2270,7 +2269,6 @@ dependencies = [
  "eykt",
  "hattr",
  "hermod",
- "huginn",
  "inventory",
  "las",
  "minni",
@@ -2284,6 +2282,7 @@ dependencies = [
  "stofn",
  "stund",
  "tempfile",
+ "toml 0.9.12+spec-1.1.0",
  "tracing",
  "urdr",
  "villa",
@@ -3767,22 +3766,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
-name = "huginn"
-version = "0.1.0"
-dependencies = [
- "annall",
- "eitri",
- "insta",
- "proptest",
- "saman",
- "serde",
- "serde_json",
- "serde_path_to_error",
- "stund",
- "tempfile",
-]
-
-[[package]]
 name = "hulda"
 version = "0.1.0"
 dependencies = [
@@ -4401,7 +4384,6 @@ dependencies = [
  "hattr",
  "hefill",
  "hlaup",
- "huginn",
  "hulda",
  "kanna",
  "leidangr",
@@ -4873,7 +4855,9 @@ dependencies = [
  "kvardi",
  "raun",
  "saman",
+ "serde",
  "stig",
+ "toml 0.9.12+spec-1.1.0",
  "villa",
 ]
 
@@ -4911,7 +4895,6 @@ dependencies = [
  "hrafn-embed",
  "http",
  "http-body-util",
- "huginn",
  "hyper",
  "hyper-util",
  "inventory",
@@ -4939,6 +4922,8 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls",
+ "toml 0.9.12+spec-1.1.0",
+ "toml_edit",
  "tracing",
  "urdr",
  "villa",
@@ -6065,7 +6050,6 @@ dependencies = [
  "hrafn-embed",
  "http",
  "http-body-util",
- "huginn",
  "hulda",
  "hyper",
  "hyper-util",
@@ -6689,7 +6673,6 @@ dependencies = [
 name = "safn"
 version = "0.1.0"
 dependencies = [
- "huginn",
  "runstav",
  "saman",
  "serde",
@@ -7176,7 +7159,6 @@ dependencies = [
  "cc",
  "draugr",
  "eitri",
- "huginn",
  "libloading",
  "regex",
  "saman",
@@ -7187,6 +7169,7 @@ dependencies = [
  "skald",
  "stig",
  "tempfile",
+ "toml 0.9.12+spec-1.1.0",
  "tracing",
  "tree-sitter",
  "tree-sitter-language",
@@ -7341,7 +7324,6 @@ dependencies = [
  "flate2",
  "gleipnir",
  "hrafn",
- "huginn",
  "jsonc-parser",
  "kall",
  "kanna",
@@ -7365,6 +7347,7 @@ dependencies = [
  "tar",
  "tempfile",
  "tokio",
+ "toml 0.9.12+spec-1.1.0",
  "tracing",
  "tree-sitter",
  "villa",
@@ -7700,7 +7683,6 @@ dependencies = [
  "hrafn",
  "http",
  "http-body-util",
- "huginn",
  "hyper",
  "hyper-util",
  "kall",
@@ -7734,6 +7716,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls",
+ "toml 0.9.12+spec-1.1.0",
  "toml_edit",
  "tracing",
  "urdr",

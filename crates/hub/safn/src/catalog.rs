@@ -1,21 +1,19 @@
-//! The catalog in memory: the refresh job's `catalog.json`, the user's lock, the wanted file, `packages.eld`'s names
+//! The catalog in memory: the refresh job's `catalog.json`, the language packs of the user's lock (`drgnx.lock.toml`)
 //! and the editor's module table, merged into one list of rows.
 //!
 //! - [`CatalogFile`] is the file the refresh job writes (docs/develop/extensions.md, "The catalog file"); an unknown key
 //!   is ignored, a `version` other than 1 is refused.
-//! - [`parse_lock`], [`parse_names`] and [`parse_packages`] read the Lisp files as data with `huginn`, at most
-//!   [`Src::max`] bytes each; nothing is evaluated.
+//! - The lock is read through its owner, `skald::lock`; only its `[[packs]]` make rows. No Emacs package file is read.
 //! - [`Cache`] keeps the last good copy of each source and decides, from an injected [`Files`], which to read again: a
 //!   source is read when its `(mtime, size)` is not the one last looked at, so a refresh run from the command line is
 //!   seen too and an unchanged file costs a stat.  A source that does not read keeps its last good copy and leaves a
 //!   note that `extensions/details` shows.
 //! - [`build`] merges the sources into an [`Index`]; a search then runs on an `Arc<Index>` that is never changed.
 
-use huginn::read::{Limits, read_all};
-use huginn::value::{Datum, Node};
 use runstav::methods::extensions as w;
 use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use skald::lock::LockPack;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::sync::Arc;
 
@@ -116,178 +114,6 @@ pub fn parse_catalog(bytes: &[u8]) -> villa::Result<CatalogFile> {
     Ok(file)
 }
 
-fn read_forms(bytes: &[u8], src: Src) -> villa::Result<Vec<Node>> {
-    let limits = Limits {
-        max_bytes: src.max(),
-        ..Limits::default()
-    };
-    read_all(bytes, limits).map_err(|r| villa::Error::invalid(r.to_string()))
-}
-
-/// A symbol or string's text.
-fn text(n: &Node) -> Option<&str> {
-    match &n.datum {
-        Datum::Sym(s) | Datum::Str(s) => Some(s),
-        _ => None,
-    }
-}
-
-/// The items of a list; `nil` is the empty list.
-fn items(n: &Node) -> Option<&[Node]> {
-    match &n.datum {
-        Datum::List(v) => Some(v),
-        Datum::Sym(s) if s == "nil" => Some(&[]),
-        _ => None,
-    }
-}
-
-/// The value after KEY in a plist's items.
-fn plist_get<'a>(items: &'a [Node], key: &str) -> Option<&'a Node> {
-    items
-        .chunks(2)
-        .find(|c| c.len() == 2 && matches!(&c[0].datum, Datum::Sym(s) if s == key))
-        .map(|c| &c[1])
-}
-
-/// One entry of the user's lock, the keys the view reads.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct LockEntry {
-    pub name: String,
-    pub version: Option<String>,
-    pub archive: Option<String>,
-    /// `git` for a package from a repository.
-    pub kind: Option<String>,
-    pub has_sha256: bool,
-    /// `:verified t`: the archive's signature was checked.
-    pub verified: bool,
-    /// `:wanted user`.
-    pub wanted: bool,
-    pub requires: Vec<(String, Option<String>)>,
-    pub summary: Option<String>,
-    pub url: Option<String>,
-    pub commit: Option<String>,
-}
-
-/// The lock's entries.
-pub fn parse_lock(bytes: &[u8]) -> villa::Result<Vec<LockEntry>> {
-    let forms = read_forms(bytes, Src::Lock).map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let root = forms
-        .first()
-        .and_then(items)
-        .ok_or_else(|| villa::Error::invalid("it holds no plist"))?;
-    let list = plist_get(root, ":packages")
-        .and_then(items)
-        .ok_or_else(|| villa::Error::invalid("it has no :packages list"))?;
-    let mut out = Vec::new();
-    for e in list {
-        let parts = items(e).ok_or_else(|| villa::Error::invalid("an entry is not a list"))?;
-        let name = parts
-            .first()
-            .and_then(text)
-            .ok_or_else(|| villa::Error::invalid("an entry has no name"))?
-            .to_owned();
-        let rest = &parts[1..];
-        let get = |k: &str| plist_get(rest, k);
-        let string = |k: &str| get(k).and_then(text).map(str::to_owned);
-        let requires = get(":requires")
-            .and_then(items)
-            .unwrap_or(&[])
-            .iter()
-            .filter_map(|r| {
-                let p = items(r)?;
-                Some((
-                    text(p.first()?)?.to_owned(),
-                    p.get(1).and_then(text).map(str::to_owned),
-                ))
-            })
-            .collect();
-        out.push(LockEntry {
-            name,
-            version: string(":version"),
-            archive: string(":archive"),
-            kind: string(":kind"),
-            has_sha256: get(":sha256").is_some_and(|n| text(n).is_some()),
-            verified: get(":verified").and_then(text) == Some("t"),
-            wanted: get(":wanted").and_then(text) == Some("user"),
-            requires,
-            summary: string(":summary"),
-            url: string(":url"),
-            commit: string(":commit"),
-        });
-    }
-    Ok(out)
-}
-
-/// The wanted file: a list of package names.
-pub fn parse_names(bytes: &[u8]) -> villa::Result<Vec<String>> {
-    let forms = read_forms(bytes, Src::Wanted).map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let Some(first) = forms.first() else {
-        return Ok(Vec::new());
-    };
-    let list = items(first).ok_or_else(|| villa::Error::invalid("it is not a list of names"))?;
-    Ok(list.iter().filter_map(text).map(str::to_owned).collect())
-}
-
-/// `packages.eld`'s `:packages` and the names of its `:git` entries.
-pub fn parse_packages(bytes: &[u8]) -> villa::Result<Vec<String>> {
-    let forms =
-        read_forms(bytes, Src::Packages).map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let Some(root) = forms.first().and_then(items) else {
-        return Ok(Vec::new());
-    };
-    let mut out: Vec<String> = plist_get(root, ":packages")
-        .and_then(items)
-        .unwrap_or(&[])
-        .iter()
-        .filter_map(text)
-        .map(str::to_owned)
-        .collect();
-    let git = plist_get(root, ":git").and_then(items).unwrap_or(&[]);
-    out.extend(
-        git.iter()
-            .filter_map(|e| items(e)?.first().and_then(text))
-            .map(str::to_owned),
-    );
-    Ok(out)
-}
-
-/// A language pack the lock records (`:packs`): what the user has installed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PackLock {
-    pub name: String,
-    pub commit: Option<String>,
-    /// `:wanted user` (the user asked for it, not a migration or a setup).
-    pub wanted_user: bool,
-}
-
-/// The lock's installed language packs (`:packs`); none when the lock has no such key.
-pub fn parse_pack_locks(bytes: &[u8]) -> villa::Result<Vec<PackLock>> {
-    let forms = read_forms(bytes, Src::Lock).map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let root = forms
-        .first()
-        .and_then(items)
-        .ok_or_else(|| villa::Error::invalid("it holds no plist"))?;
-    let Some(list) = plist_get(root, ":packs").and_then(items) else {
-        return Ok(Vec::new());
-    };
-    let mut out = Vec::new();
-    for e in list {
-        let parts = items(e).ok_or_else(|| villa::Error::invalid("a pack entry is not a list"))?;
-        let name = parts
-            .first()
-            .and_then(text)
-            .ok_or_else(|| villa::Error::invalid("a pack entry has no name"))?
-            .to_owned();
-        let rest = &parts[1..];
-        out.push(PackLock {
-            name,
-            commit: plist_get(rest, ":commit").and_then(text).map(str::to_owned),
-            wanted_user: plist_get(rest, ":wanted").and_then(text) == Some("user"),
-        });
-    }
-    Ok(out)
-}
-
 /// What an entry has besides its row, for `extensions/details`.
 #[derive(Clone, Debug, Default)]
 pub struct Detail {
@@ -331,7 +157,7 @@ impl Entry {
         }
     }
 
-    /// An installed package: in the lock, whatever its update state.
+    /// An installed row: a pack the lock records, or a package row in an installed state, whatever its update state.
     pub fn is_installed(&self) -> bool {
         self.row.kind == w::Kind::Pack && self.row.state == w::State::Installed
             || self.row.kind == w::Kind::Package
@@ -347,8 +173,6 @@ impl Entry {
 pub struct Index {
     pub entries: Vec<Entry>,
     by_id: HashMap<String, usize>,
-    /// Installed packages that require each package.
-    required_by: HashMap<String, Vec<String>>,
     /// What the sources could not give, in the hub's words.
     pub notes: Vec<String>,
 }
@@ -357,25 +181,17 @@ impl Index {
     pub fn entry(&self, id: &str) -> Option<&Entry> {
         self.by_id.get(id).map(|&i| &self.entries[i])
     }
-
-    /// Installed packages that require NAME, sorted.
-    pub fn required_by(&self, name: &str) -> Vec<String> {
-        self.required_by.get(name).cloned().unwrap_or_default()
-    }
 }
 
 /// Everything [`build`] merges.
 #[derive(Default)]
 pub struct Inputs<'a> {
     pub catalog: Option<&'a CatalogFile>,
-    pub lock: &'a [LockEntry],
-    pub wanted: &'a [String],
-    pub packages: &'a [String],
     pub modules: &'a [w::ModuleEntry],
     /// The plugins' rows ([`super::plugins::rows`]).
     pub plugins: &'a [w::Row],
     /// The lock's installed language packs; `None` leaves the built-in packs out of the rows (a catalog test's).
-    pub packs: Option<&'a [PackLock]>,
+    pub packs: Option<&'a [LockPack]>,
     pub notes: Vec<String>,
 }
 
@@ -388,25 +204,11 @@ pub fn build(inputs: Inputs) -> Index {
         .iter()
         .map(|a| (a.name.as_str(), a))
         .collect();
-    let lock: HashMap<&str, &LockEntry> =
-        inputs.lock.iter().map(|e| (e.name.as_str(), e)).collect();
     let cat: HashMap<&str, &Pkg> = catalog
         .packages
         .iter()
         .map(|p| (p.name.as_str(), p))
         .collect();
-
-    let mut required_by: HashMap<String, BTreeSet<String>> = HashMap::new();
-    for e in inputs.lock {
-        for (r, _) in &e.requires {
-            required_by
-                .entry(r.clone())
-                .or_default()
-                .insert(e.name.clone());
-        }
-    }
-    let wanted: HashSet<&str> = inputs.wanted.iter().map(String::as_str).collect();
-    let in_eld: HashSet<&str> = inputs.packages.iter().map(String::as_str).collect();
     let mut module_names: HashMap<&str, Vec<&str>> = HashMap::new();
     for m in inputs.modules {
         for p in &m.packages {
@@ -417,128 +219,57 @@ pub fn build(inputs: Inputs) -> Index {
     // every name some source mentions, once, in a stable order
     let mut names: BTreeSet<&str> = BTreeSet::new();
     names.extend(cat.keys());
-    names.extend(lock.keys());
-    names.extend(wanted.iter());
-    names.extend(in_eld.iter());
     names.extend(module_names.keys());
 
     let mut entries = Vec::new();
     for name in names {
-        let (c, l) = (cat.get(name).copied(), lock.get(name).copied());
-        let named =
-            wanted.contains(name) || in_eld.contains(name) || module_names.contains_key(name);
-        let mut why: Vec<w::Why> = Vec::new();
-        for m in module_names.get(name).into_iter().flatten() {
-            why.push(w::Why::Module((*m).to_owned()));
-        }
-        if l.is_some_and(|l| l.wanted) {
-            why.push(w::Why::You);
-        }
-        if in_eld.contains(name) {
-            why.push(w::Why::PackagesEld);
-        }
-        if wanted.contains(name) {
-            why.push(w::Why::Ensure);
-        }
-        let needers: Vec<String> = if l.is_some() {
-            required_by
-                .get(name)
-                .map(|s| s.iter().cloned().collect())
-                .unwrap_or_default()
+        let c = cat.get(name).copied();
+        let why: Vec<w::Why> = module_names
+            .get(name)
+            .into_iter()
+            .flatten()
+            .map(|m| w::Why::Module((*m).to_owned()))
+            .collect();
+        // a package a module names is missing: no package is installed through the lock
+        let state = if !why.is_empty() {
+            w::State::Missing
         } else {
-            Vec::new()
-        };
-        if !needers.is_empty() {
-            why.push(w::Why::NeededBy(needers));
-        }
-        let git = l.is_some_and(|l| l.kind.as_deref() == Some("git"));
-        if l.is_some_and(|l| !git && !l.has_sha256) {
-            why.push(w::Why::ByHand);
-        }
-
-        let state = match (l, c) {
-            (Some(_), Some(c)) if c.update.is_some() => w::State::Update,
-            (Some(_), Some(c)) if c.held => w::State::Held,
-            (Some(_), _) if matches!(why.as_slice(), [w::Why::NeededBy(_)]) => w::State::Dependency,
-            (Some(_), _) => w::State::Installed,
-            (None, _) if named => w::State::Missing,
-            (None, _) => w::State::Available,
+            w::State::Available
         };
 
         let candidate = c.and_then(|c| c.candidate.as_ref());
-        let archive = if git {
-            "git".to_owned()
-        } else {
-            l.and_then(|l| l.archive.clone())
-                .or_else(|| candidate.map(|k| k.archive.clone()))
-                .or_else(|| {
-                    c.and_then(|c| c.versions.first())
-                        .map(|v| v.archive.clone())
-                })
-                .unwrap_or_default()
-        };
-        let info = archives.get(archive.as_str());
-        let signed = if l.is_some_and(|l| l.verified) {
-            w::Signed::Signed
-        } else if git {
-            w::Signed::GitCommit
-        } else if let Some(a) = info {
-            if !a.url.starts_with("http") {
-                w::Signed::Local
-            } else if !a.signed {
-                w::Signed::UnsignedArchive
-            } else {
-                // from an archive that signs, with no verified lock entry (not installed yet): the sync checks it
-                w::Signed::SigningArchive
-            }
-        } else {
-            w::Signed::None
-        };
-
-        let latest = match state {
-            w::State::Update => c.and_then(|c| c.update.as_ref()).map(|u| u.to.clone()),
-            w::State::Available | w::State::Missing => candidate.map(|k| k.version.clone()),
-            _ => None,
-        };
-        let summary = c
-            .map(|c| c.summary.clone())
-            .filter(|s| !s.is_empty())
-            .or_else(|| l.and_then(|l| l.summary.clone()))
+        let archive = candidate
+            .map(|k| k.archive.clone())
+            .or_else(|| {
+                c.and_then(|c| c.versions.first())
+                    .map(|v| v.archive.clone())
+            })
             .unwrap_or_default();
-        let requires: Vec<w::Requirement> = match (l, c) {
-            (Some(l), _) => l
-                .requires
-                .iter()
-                .map(|(n, v)| w::Requirement {
-                    name: n.clone(),
-                    version: v.clone(),
-                })
-                .collect(),
-            (None, _) => Vec::new(),
+        let signed = match archives.get(archive.as_str()) {
+            Some(a) if !a.url.starts_with("http") => w::Signed::Local,
+            Some(a) if !a.signed => w::Signed::UnsignedArchive,
+            Some(_) => w::Signed::SigningArchive,
+            None => w::Signed::None,
         };
         let row = w::Row {
             id: format!("pkg:{name}"),
             kind: w::Kind::Package,
             name: name.to_owned(),
-            summary,
+            summary: c.map(|c| c.summary.clone()).unwrap_or_default(),
             state,
             source: archive,
             signed,
-            version: l.and_then(|l| l.version.clone()),
-            latest,
+            version: None,
+            latest: candidate.map(|k| k.version.clone()),
             downloads: c.and_then(|c| c.downloads),
             why,
             layers: Vec::new(),
         };
         let detail = Detail {
-            requires,
+            requires: Vec::new(),
             maintainer: c.and_then(|c| c.maintainer.clone()),
-            url: c
-                .and_then(|c| c.url.clone())
-                .or_else(|| l.and_then(|l| l.url.clone())),
-            commit: l
-                .and_then(|l| l.commit.clone())
-                .or_else(|| c.and_then(|c| c.commit.clone())),
+            url: c.and_then(|c| c.url.clone()),
+            commit: c.and_then(|c| c.commit.clone()),
             revdesc: c.and_then(|c| c.revdesc.clone()),
         };
         entries.push(Entry::new(
@@ -650,10 +381,6 @@ pub fn build(inputs: Inputs) -> Index {
     Index {
         entries,
         by_id,
-        required_by: required_by
-            .into_iter()
-            .map(|(k, v)| (k, v.into_iter().collect()))
-            .collect(),
         notes,
     }
 }
@@ -663,19 +390,16 @@ pub fn build(inputs: Inputs) -> Index {
 pub enum Src {
     Catalog,
     Lock,
-    Wanted,
-    Packages,
 }
 
 impl Src {
-    pub const ALL: [Src; 4] = [Src::Catalog, Src::Lock, Src::Wanted, Src::Packages];
+    pub const ALL: [Src; 2] = [Src::Catalog, Src::Lock];
 
-    /// The most it reads: the user's lock can outgrow huginn's 1 MiB default.
+    /// The most it reads.
     pub fn max(self) -> usize {
         match self {
             Src::Catalog => 64 << 20,
             Src::Lock => 8 << 20,
-            Src::Wanted | Src::Packages => 1 << 20,
         }
     }
 
@@ -683,8 +407,6 @@ impl Src {
         match self {
             Src::Catalog => "the catalog",
             Src::Lock => "the lock",
-            Src::Wanted => "the wanted file",
-            Src::Packages => "packages.eld",
         }
     }
 }
@@ -708,12 +430,9 @@ pub trait Files {
 pub struct Cache {
     seen: HashMap<Src, Option<Sig>>,
     catalog: Option<CatalogFile>,
-    lock: Vec<LockEntry>,
-    wanted: Vec<String>,
-    packages: Vec<String>,
     modules: Vec<w::ModuleEntry>,
     plugins: Vec<w::Row>,
-    pack_locks: Vec<PackLock>,
+    pack_locks: Vec<LockPack>,
     show_packs: bool,
     notes: HashMap<Src, String>,
     index: Arc<Index>,
@@ -811,12 +530,7 @@ impl Cache {
                 self.notes.remove(&src);
                 match src {
                     Src::Catalog => self.catalog = None,
-                    Src::Lock => {
-                        self.lock.clear();
-                        self.pack_locks.clear();
-                    }
-                    Src::Wanted => self.wanted.clear(),
-                    Src::Packages => self.packages.clear(),
+                    Src::Lock => self.pack_locks.clear(),
                 }
                 continue;
             };
@@ -825,14 +539,7 @@ impl Cache {
                 .map_err(|e| villa::Error::io(e.to_string()))
                 .and_then(|b| match src {
                     Src::Catalog => parse_catalog(&b).map(|c| self.catalog = Some(c)),
-                    Src::Lock => parse_lock(&b).and_then(|l| {
-                        let packs = parse_pack_locks(&b)?;
-                        self.lock = l;
-                        self.pack_locks = packs;
-                        Ok(())
-                    }),
-                    Src::Wanted => parse_names(&b).map(|n| self.wanted = n),
-                    Src::Packages => parse_packages(&b).map(|n| self.packages = n),
+                    Src::Lock => skald::lock::read(&b).map(|l| self.pack_locks = l.packs),
                 });
             match loaded {
                 Ok(()) => {
@@ -859,9 +566,6 @@ impl Cache {
             notes.sort();
             self.index = Arc::new(build(Inputs {
                 catalog: self.catalog.as_ref(),
-                lock: &self.lock,
-                wanted: &self.wanted,
-                packages: &self.packages,
                 modules: &self.modules,
                 plugins: &self.plugins,
                 packs: self.show_packs.then_some(&self.pack_locks[..]),
@@ -879,9 +583,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     const CATALOG: &str = include_str!("../../../../test/fixtures/extensions/catalog.json");
-    const LOCK: &str = include_str!("../../../../test/fixtures/extensions/drgnx.lock.eld");
-    const WANTED: &str = include_str!("../../../../test/fixtures/extensions/packages-wanted.eld");
-    const PACKAGES: &str = include_str!("../../../../test/fixtures/extensions/packages.eld");
+    const LOCK: &str = "schema = 1\n\n[[packs]]\nname = \"python\"\nwanted = true\n";
 
     /// Files held in memory: a write bumps the signature, and every read is counted.
     #[derive(Default)]
@@ -907,8 +609,6 @@ mod tests {
             let f = Fake::default();
             f.put(Src::Catalog, CATALOG);
             f.put(Src::Lock, LOCK);
-            f.put(Src::Wanted, WANTED);
-            f.put(Src::Packages, PACKAGES);
             f
         }
     }
@@ -1062,64 +762,41 @@ mod tests {
 
     // pattern D
     #[test]
-    fn signed_needs_verified_in_the_lock() {
+    fn signed_follows_the_archive() {
         saman::entry(|b| {
             let i = fixture_index(b);
-            // a gnu entry with :verified t is signed; the same archive without it is a signing archive, not unsigned
-            assert_eq!(row(&i, "pkg:with-editor").signed, w::Signed::Signed);
+            // an archive that signs is a signing archive (no package is installed through the lock)
+            assert_eq!(row(&i, "pkg:with-editor").signed, w::Signed::SigningArchive);
             assert_eq!(
                 serde_json::to_value(row(&i, "pkg:dash").signed).unwrap(),
                 "signing-archive"
             );
-            // MELPA does not sign, a directory archive is local, a repository is a commit
+            // MELPA does not sign, a directory archive is local
             assert_eq!(row(&i, "pkg:magit").signed, w::Signed::UnsignedArchive);
             assert_eq!(row(&i, "pkg:in-a-directory").signed, w::Signed::Local);
-            assert_eq!(row(&i, "pkg:from-a-repo").signed, w::Signed::GitCommit);
         })
         .unwrap();
     }
 
     // pattern D
     #[test]
-    fn why_lists_module_you_ensure_and_needed_by() {
+    fn a_package_a_module_names_is_missing_and_the_rest_available() {
         saman::entry(|b| {
             let i = fixture_index(b);
-            assert_eq!(
-                row(&i, "pkg:magit").why,
-                vec![w::Why::Module("git".into()), w::Why::You, w::Why::Ensure]
-            );
-            assert_eq!(
-                row(&i, "pkg:with-editor").why,
-                vec![w::Why::NeededBy(vec!["magit".into()])]
-            );
-            assert_eq!(row(&i, "pkg:with-editor").state, w::State::Dependency);
-            assert_eq!(
-                row(&i, "pkg:dash").why,
-                vec![w::Why::NeededBy(vec!["magit".into(), "with-editor".into()])]
-            );
-            assert_eq!(row(&i, "pkg:handmade").why, vec![w::Why::ByHand]);
-            assert_eq!(row(&i, "pkg:from-a-repo").why, vec![w::Why::PackagesEld]);
-            // named and not in the lock: missing, with the file that names it
-            assert_eq!(row(&i, "pkg:forge").state, w::State::Missing);
-            assert_eq!(row(&i, "pkg:forge").why, vec![w::Why::Ensure]);
-            assert_eq!(row(&i, "pkg:git-link").state, w::State::Missing);
-            assert_eq!(row(&i, "pkg:git-link").why, vec![w::Why::PackagesEld]);
+            assert_eq!(row(&i, "pkg:magit").why, vec![w::Why::Module("git".into())]);
+            assert_eq!(row(&i, "pkg:magit").state, w::State::Missing);
             assert_eq!(row(&i, "pkg:magit-todos").state, w::State::Available);
+            assert!(row(&i, "pkg:magit-todos").why.is_empty());
         })
         .unwrap();
     }
 
     // pattern D
     #[test]
-    fn held_and_update_follow_the_catalog() {
+    fn the_catalog_gives_the_latest_version_and_the_downloads() {
         saman::entry(|b| {
             let i = fixture_index(b);
-            let magit = row(&i, "pkg:magit");
-            assert_eq!(magit.state, w::State::Update);
-            assert_eq!(magit.version.as_deref(), Some("4.1"));
-            assert_eq!(magit.latest.as_deref(), Some("20261104.815"));
-            assert_eq!(row(&i, "pkg:dash").state, w::State::Held);
-            // available: the version an install would take
+            // the version an install would take
             assert_eq!(
                 row(&i, "pkg:magit-todos").latest.as_deref(),
                 Some("20260901.100")
@@ -1137,19 +814,16 @@ mod tests {
         saman::entry(|b| {
             let files = Fake::fixtures();
             let mut cache = Cache::default();
+            cache.show_packs(true);
             let first = cache.refresh(b, &files);
-            assert_eq!(files.reads.get(), 4);
+            assert_eq!(files.reads.get(), 2);
             let second = cache.refresh(b, &files);
-            assert_eq!(files.reads.get(), 4, "nothing changed: a stat, no read");
+            assert_eq!(files.reads.get(), 2, "nothing changed: a stat, no read");
             assert!(Arc::ptr_eq(&first, &second), "the same index is handed out");
-            files.put(Src::Wanted, "(forge)\n");
+            files.put(Src::Lock, "schema = 1\n");
             let third = cache.refresh(b, &files);
-            assert_eq!(files.reads.get(), 5, "only the changed file is read");
-            assert_eq!(
-                row(&third, "pkg:magit").why.len(),
-                1,
-                "no more :ensure for it"
-            );
+            assert_eq!(files.reads.get(), 3, "only the changed file is read");
+            assert_eq!(row(&third, "pack:python").state, w::State::Available);
         })
         .unwrap();
     }
@@ -1277,6 +951,28 @@ mod tests {
             let kept = cache.refresh(b, &files);
             assert!(row(&kept, "pkg:magit").summary.contains("porcelain"));
             assert!(kept.notes.iter().any(|n| n.contains("version")));
+        })
+        .unwrap();
+    }
+
+    // pattern D: the sources are the catalog and the TOML lock's packs; no Emacs package file is read
+    #[test]
+    fn the_catalog_has_no_emacs_package_source() {
+        assert_eq!(&Src::ALL[..], &[Src::Catalog, Src::Lock][..]);
+        saman::entry(|b| {
+            let files = Fake::default();
+            files.put(Src::Catalog, CATALOG);
+            files.put(
+                Src::Lock,
+                "schema = 1\n\n[[packs]]\nname = \"python\"\nwanted = true\n",
+            );
+            let mut cache = Cache::default();
+            cache.show_packs(true);
+            let i = cache.refresh(b, &files);
+            assert!(i.notes.is_empty(), "{:?}", i.notes);
+            assert_eq!(row(&i, "pack:python").state, w::State::Installed);
+            assert_eq!(row(&i, "pack:python").why, vec![w::Why::You]);
+            assert_eq!(row(&i, "pkg:magit").state, w::State::Available);
         })
         .unwrap();
     }

@@ -16,7 +16,7 @@ packs="rust c cpp shell python javascript typescript tsx go java csharp"
 # fixtures5: the fixture grammars below are part of the folder, so a change to them is a new key
 # sha256sum on Linux, shasum on macOS
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; }
-key=$({ echo fixtures5; for p in $packs json; do grep -ho ':\(commit\|tree-sha256\|src\) "[^"]*"' "$here/packs/$p/pack.eld"; done; } | sha256 | cut -c1-16)
+key=$({ echo fixtures5; for p in $packs json; do grep -h '^\(commit\|tree_sha256\|src\) = "[^"]*"' "$here/packs/$p/pack.toml"; done; } | sha256 | cut -c1-16)
 dir="$cache/$key"
 
 # Two broken grammars for the parse worker's tests (language packs Task 6b): the JSON grammar at its pinned commit with its
@@ -108,8 +108,8 @@ shared=-shared
 fixtures() {
   out=$1
   mkdir -p "$out" "$out/src"
-  repo=$(grep -ho ':repo "[^"]*"' "$here/packs/json/pack.eld" | head -1 | cut -d'"' -f2)
-  commit=$(grep -ho ':commit "[^"]*"' "$here/packs/json/pack.eld" | head -1 | cut -d'"' -f2)
+  repo=$(grep -h '^repo = "[^"]*"' "$here/packs/json/pack.toml" | head -1 | cut -d'"' -f2)
+  commit=$(grep -h '^commit = "[^"]*"' "$here/packs/json/pack.toml" | head -1 | cut -d'"' -f2)
   if [ -n "$sources" ]; then
     # the pinned source, already fetched: copied, never cloned. Its contents (`/.`): $out/src exists, so a plain
     # `cp -R DIR $out/src` puts DIR inside it and parser.c is not at $out/src/src/parser.c
@@ -130,7 +130,7 @@ fixtures() {
   done
   rm -rf "$out/src" "$out/loopy.c" "$out/crashy.c"
 }
-if [ ! -f "$dir/drgnx.lock.eld" ]; then
+if [ ! -f "$dir/drgnx.lock.toml" ]; then
   mkdir -p "$cache"
   tmp="$(mktemp -d "$cache/.build.XXXXXX")"
   trap 'rm -rf -- "$tmp"' EXIT
@@ -146,4 +146,4 @@ if [ ! -f "$dir/drgnx.lock.eld" ]; then
   # a run that built the same key at the same time wins; ours is dropped
   [ -e "$dir" ] || mv "$tmp" "$dir" 2>/dev/null || true
 fi
-echo "export DRGNX_PACK_LOCK='$dir/drgnx.lock.eld' DRGNX_PACK_GRAMMARS='$dir/grammars'"
+echo "export DRGNX_PACK_LOCK='$dir/drgnx.lock.toml' DRGNX_PACK_GRAMMARS='$dir/grammars'"

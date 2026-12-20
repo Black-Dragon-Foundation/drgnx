@@ -1,27 +1,16 @@
-//! test-pattern: pure (D): the phase rows of a release (`outputs-release`, and `outputs-merge` when layers merged).
+//! test-pattern: pure (D): the phase row of a release (`outputs-release`; a merge is the settle's, never the release's).
 
-use super::{Released, release_rows};
+use super::release_rows;
 use forseti::phase_row::name;
 
-// [D] (the release of 474 to 562 s of 2026-12-19, which had no row) A release has its own phase row; a release that merged
-// layers has a second row for the merges, so the row says what the time was made of. Neither row is made for nothing.
+// [D] (the release of 474 to 562 s of 2026-12-19, which had no row) A release has its own phase row. A layer merge is no
+// part of a release (P6 step A: the settle after the result runs it), so a release has no merge row.
 #[test]
-fn a_release_has_its_own_phase_row_and_its_merges_have_one() {
+fn a_release_has_its_own_phase_row_and_no_merge_row() {
     let lap = stund::Lap::start();
-    let rows = release_rows(&lap, &Released::default());
+    let rows = release_rows(&lap);
     assert_eq!(
         rows.iter().map(|r| r.phase.as_str()).collect::<Vec<_>>(),
-        [name::OUTPUTS_RELEASE],
-        "the release row, and no merge row without a merge"
+        [name::OUTPUTS_RELEASE]
     );
-    let merged = Released {
-        merge_secs: 2.5,
-        ..Released::default()
-    };
-    let rows = release_rows(&lap, &merged);
-    assert_eq!(
-        rows.iter().map(|r| r.phase.as_str()).collect::<Vec<_>>(),
-        [name::OUTPUTS_RELEASE, name::OUTPUTS_MERGE]
-    );
-    assert_eq!(rows[1].secs, 2.5);
 }

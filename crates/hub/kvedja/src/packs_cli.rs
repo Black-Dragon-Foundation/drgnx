@@ -2,22 +2,19 @@
 //!
 //! ```text
 //! packs check DIR [--builtin] [--other DIR]…
-//! packs sync --plan FILE [--out FILE]
 //! packs sync --builtin OUT [--sources DIR] [PACK…]
 //! packs load-check LIB NAME MIN_ABI [FILE=PATH]…
 //! packs pin REPO COMMIT [--src DIR]
 //! ```
 //!
-//! `pin` fetches a grammar at a commit and prints the `:repo`, `:commit`, `:tree-sha256` and `:src` of its
-//! `:grammars` entry, with the ABI its `parser.c` declares (a comment line); it refuses a commit with no `parser.c`.
+//! `pin` fetches a grammar at a commit and prints the `repo`, `commit`, `tree_sha256` and `src` lines of its
+//! `[[grammars]]` entry, with the ABI its `parser.c` declares (a comment line); it refuses a commit with no `parser.c`.
 //!
-//! `sync --plan` is the pack job's grammar half (`skald::job`): the plan (an `.eld` plist) lists the grammars to fetch
-//! and build, and the answer, `(:ok t :staged (…))` or `(:ok nil :error "…")`, goes to `--out` (or stdout). Every
-//! library is load-checked in a child of this same binary (`load-check`), so a grammar that crashes or loops there
-//! fails the job and nothing else. Exit 0 when it staged, 1 when it did not.
+//! `sync --builtin` and `install` run the pack job's grammar half (`skald::job`). Every library is load-checked in a
+//! child of this same binary (`load-check`), so a grammar that crashes or loops there fails the job and nothing else.
 //!
 //! `sync --builtin OUT --sources DIR` reads each grammar's checkout from `DIR/NAME/COMMIT/` instead of fetching it (a CI
-//! job's fetch step made them), and checks it against the pack's `:tree-sha256` all the same: the job needs no network.
+//! job's fetch step made them), and checks it against the pack's `tree_sha256` all the same: the job needs no network.
 //!
 //! `load-check` is that child: it loads LIB, checks the ABI, compiles the queries, prints one answer line
 //! (`skald::job::check_answer`) and exits 0, or 2 (ABI), 3 (query) or 4 (load).
@@ -30,18 +27,12 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
-
 use skald::{Claims, Source, check_dir};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PacksCommand {
-    Sync {
-        plan: PathBuf,
-        out: Option<PathBuf>,
-    },
     /// `sync --builtin OUT [PACK…]`: the grammars of the built-in packs (default: those the hub parses with), built
-    /// by the same job into OUT/grammars with their lock in OUT/drgnx.lock.eld.
+    /// by the pack job into OUT/grammars with their lock in OUT/drgnx.lock.toml.
     SyncBuiltin {
         out: PathBuf,
         packs: Vec<String>,
@@ -49,10 +40,8 @@ pub enum PacksCommand {
         sources: Option<PathBuf>,
     },
     /// `install [PACK…]`: the same job, for the hub itself: the libraries go to `<data>/grammars/` and the lock to
-    /// `<config>/drgnx.lock.eld`, which the hub reads at start.
-    Install {
-        packs: Vec<String>,
-    },
+    /// `<config>/drgnx.lock.toml`, which the hub reads at start.
+    Install { packs: Vec<String> },
     Pin {
         repo: String,
         commit: String,
@@ -79,36 +68,23 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<PacksCom
     match p.next().map_err(e)? {
         Some(Word(v)) if v == "check" => {}
         Some(Word(v)) if v == "sync" => {
-            let (mut plan, mut out, mut builtin, mut packs) = (None, None, None, Vec::new());
-            let mut sources = None;
+            let (mut builtin, mut packs, mut sources) = (None, Vec::new(), None);
             while let Some(arg) = p.next().map_err(e)? {
                 match arg {
-                    Long("plan") => plan = Some(PathBuf::from(p.value().map_err(e)?)),
-                    Long("out") => out = Some(PathBuf::from(p.value().map_err(e)?)),
                     Long("builtin") => builtin = Some(PathBuf::from(p.value().map_err(e)?)),
                     Long("sources") => sources = Some(PathBuf::from(p.value().map_err(e)?)),
                     Word(v) if builtin.is_some() => packs.push(v.to_string_lossy().into_owned()),
                     other => return Err(villa::Error::invalid(other.unexpected().to_string())),
                 }
             }
-            if let Some(out) = builtin {
-                return Ok(PacksCommand::SyncBuiltin {
-                    out,
-                    packs,
-                    sources,
-                });
-            }
-            if sources.is_some() {
-                return Err(villa::Error::invalid(
-                    "`--sources` goes with `--builtin`: packs sync --builtin OUT --sources DIR [PACK…]",
-                ));
-            }
-            let plan = plan.ok_or_else(|| {
-                villa::Error::invalid(
-                    "usage: packs sync --plan FILE [--out FILE] | --builtin OUT [--sources DIR] [PACK…]",
-                )
+            let out = builtin.ok_or_else(|| {
+                villa::Error::invalid("usage: packs sync --builtin OUT [--sources DIR] [PACK…]")
             })?;
-            return Ok(PacksCommand::Sync { plan, out });
+            return Ok(PacksCommand::SyncBuiltin {
+                out,
+                packs,
+                sources,
+            });
         }
         Some(Word(v)) if v == "install" => {
             let mut packs = Vec::new();
@@ -212,7 +188,6 @@ pub fn run(b: &saman::Blocking, cmd: PacksCommand) -> i32 {
             builtin,
             others,
         } => (dir, builtin, others),
-        PacksCommand::Sync { plan, out } => return sync(b, &plan, out.as_deref()),
         PacksCommand::SyncBuiltin {
             out,
             packs,
@@ -224,12 +199,13 @@ pub fn run(b: &saman::Blocking, cmd: PacksCommand) -> i32 {
         PacksCommand::Pin { repo, commit, src } => {
             return match skald::job::pin(b, &repo, &commit, &src) {
                 Ok((tree, abi)) => {
-                    annall::out_line(&format!(
-                        "(:repo {} :commit {} :tree-sha256 {} :src {})  ; ABI {}",
-                        lisp_string(&repo),
-                        lisp_string(&commit),
-                        lisp_string(&tree),
-                        lisp_string(&src),
+                    let quoted = |s: &str| toml_edit::Value::from(s).to_string();
+                    annall::out_text(&format!(
+                        "repo = {}\ncommit = {}\ntree_sha256 = {}\nsrc = {}\n# ABI {}\n",
+                        quoted(&repo),
+                        quoted(&commit),
+                        quoted(&tree),
+                        quoted(&src),
                         abi.map_or("?".to_string(), |a| a.to_string())
                     ));
                     0
@@ -289,135 +265,6 @@ fn load_check(
     code
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PlanUnit {
-    name: String,
-    repo: String,
-    commit: String,
-    tree_sha256: String,
-    #[serde(default = "default_src")]
-    src: String,
-}
-
-fn default_src() -> String {
-    "src".into()
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PlanQuery {
-    grammar: String,
-    file: String,
-    path: PathBuf,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Plan {
-    version: i64,
-    staging: PathBuf,
-    #[serde(default = "default_abi")]
-    min_abi: u32,
-    #[serde(default)]
-    units: Vec<PlanUnit>,
-    #[serde(default)]
-    queries: Vec<PlanQuery>,
-}
-
-fn default_abi() -> u32 {
-    15
-}
-
-fn lisp_string(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
-}
-
-fn read_plan(b: &saman::Blocking, path: &Path) -> villa::Result<Plan> {
-    let bytes = eitri::fs::read(b, path)
-        .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
-    let nodes = huginn::read::read_all(&bytes, huginn::read::Limits::default())
-        .map_err(|e| villa::Error::io(format!("the plan: {e}")))?;
-    let [node] = nodes.as_slice() else {
-        return Err(villa::Error::invalid("the plan is one plist"));
-    };
-    let plan: Plan = serde_path_to_error::deserialize(huginn::de::Deserializer::new(node))
-        .map_err(|e| {
-            villa::Error::invalid(format!("the plan: {}: {}", e.path(), e.inner().message))
-        })?;
-    if plan.version != 1 {
-        return Err(villa::Error::invalid(format!(
-            "plan version {} is not one this drgnx reads (1)",
-            plan.version
-        )));
-    }
-    Ok(plan)
-}
-
-/// `packs sync --plan`: the answer is `(:ok t :staged …)` or `(:ok nil :error …)`.
-fn sync(b: &saman::Blocking, plan_path: &Path, out: Option<&Path>) -> i32 {
-    let answer = (|| -> villa::Result<String> {
-        let plan = read_plan(b, plan_path)?;
-        let units: Vec<skald::job::Unit> = plan
-            .units
-            .into_iter()
-            .map(|u| skald::job::Unit {
-                name: u.name,
-                repo: u.repo,
-                commit: u.commit,
-                tree_sha256: u.tree_sha256,
-                src: u.src,
-            })
-            .collect();
-        let mut queries = Vec::new();
-        for q in plan.queries {
-            let text = eitri::fs::read_to_string(b, &q.path)
-                .map_err(|e| villa::Error::io(format!("{}: {e}", q.path.display())))?;
-            queries.push(skald::job::Query {
-                grammar: q.grammar,
-                file: q.file,
-                text,
-            });
-        }
-        let launch = muninn::parse_worker::check_launch(b, &runstav::paths::Env::process());
-        let opts = skald::job::Options::new(plan.staging, plan.min_abi, launch);
-        let staged = skald::job::run(b, &units, &queries, &opts)
-            .map_err(|e| villa::Error::internal(e.to_string()))?;
-        let rows: Vec<String> = staged
-            .iter()
-            .map(|s| {
-                format!(
-                    "(:name {} :commit {} :tree-sha256 {} :lib {} :lib-sha256 {} :abi {})",
-                    lisp_string(&s.name),
-                    lisp_string(&s.commit),
-                    lisp_string(&s.tree_sha256),
-                    lisp_string(&s.lib.to_string_lossy()),
-                    lisp_string(&s.lib_sha256),
-                    s.abi
-                )
-            })
-            .collect();
-        Ok(format!("(:ok t :staged ({}))\n", rows.join("\n  ")))
-    })();
-    let (text, code) = match answer {
-        Ok(t) => (t, 0),
-        Err(e) => (
-            format!("(:ok nil :error {})\n", lisp_string(e.message())),
-            1,
-        ),
-    };
-    match out {
-        Some(p) => {
-            if let Err(e) = eitri::fs::write(b, p, &text) {
-                annall::err_line(&format!("{}: {e}", p.display()));
-                return 1;
-            }
-        }
-        None => annall::out_text(&text),
-    }
-    code
-}
-
 /// The packs whose grammars the hub parses with.
 const HUB_PACKS: [&str; 11] = [
     "rust",
@@ -434,8 +281,8 @@ const HUB_PACKS: [&str; 11] = [
 ];
 
 /// `packs sync --builtin OUT [PACK…]`: builds the owned grammars of the built-in packs PACKS (the hub's eleven when none
-/// is named) with the pack job, lays them out as `OUT/grammars/NAME/COMMIT/` and writes `OUT/drgnx.lock.eld`, a lock
-/// whose `:grammars` are what the hub's registry reads (`skald::registry`). The tests of every crate that parses
+/// is named) with the pack job, lays them out as `OUT/grammars/NAME/COMMIT/` and writes `OUT/drgnx.lock.toml`, a lock
+/// whose `[[grammars]]` are what the hub's registry reads (`skald::registry`). The tests of every crate that parses
 /// code run against this; its key is the packs' pins (`test/packs/hub-grammars.sh`).
 fn sync_builtin(b: &saman::Blocking, out: &Path, packs: &[String], sources: Option<&Path>) -> i32 {
     let run = || -> villa::Result<()> {
@@ -451,17 +298,12 @@ fn sync_builtin(b: &saman::Blocking, out: &Path, packs: &[String], sources: Opti
             &names,
             sources,
         )?;
-        let rows: Vec<String> = rows.into_iter().map(|(_, r)| r).collect();
-        eitri::fs::write(
-            b,
-            out.join("drgnx.lock.eld"),
-            format!(
-                "(:version 1 :packages nil :grammars ({}))\n",
-                rows.join("\n  ")
-            ),
-        )
-        .map_err(|e| villa::Error::io(e.to_string()))?;
-        Ok(())
+        let lock = skald::lock::Lock {
+            schema: skald::lock::SCHEMA,
+            grammars: rows,
+            ..skald::lock::Lock::default()
+        };
+        skald::lock::write(b, &out.join(skald::lock::FILE), &lock)
     };
     match run() {
         Ok(()) => 0,
@@ -473,15 +315,14 @@ fn sync_builtin(b: &saman::Blocking, out: &Path, packs: &[String], sources: Opti
 }
 
 /// Builds the owned grammars of the built-in packs NAMES with the pack job in STAGING (removed after) and lays each
-/// library out as `GRAMMARS/NAME/COMMIT/`. The answer is the lock rows, `(NAME :commit C :lib-sha256 S)`, by grammar
-/// name.
+/// library out as `GRAMMARS/NAME/COMMIT/`. The answer is the lock's grammar rows.
 fn build_builtin(
     b: &saman::Blocking,
     grammars: &Path,
     staging: &Path,
     names: &[String],
     sources: Option<&Path>,
-) -> villa::Result<Vec<(String, String)>> {
+) -> villa::Result<Vec<skald::lock::LockGrammar>> {
     let mut units: Vec<skald::job::Unit> = Vec::new();
     for n in names {
         let m = skald::builtin::get(n)
@@ -519,15 +360,11 @@ fn build_builtin(
             .ok_or_else(|| villa::Error::invalid("a library with no name"))?;
         eitri::fs::copy(b, &s.lib, dir.join(name))
             .map_err(|e| villa::Error::io(format!("{}: {e}", s.lib.display())))?;
-        rows.push((
-            s.name.clone(),
-            format!(
-                "({} :commit {} :lib-sha256 {})",
-                s.name,
-                lisp_string(&s.commit),
-                lisp_string(&s.lib_sha256)
-            ),
-        ));
+        rows.push(skald::lock::LockGrammar {
+            name: s.name.clone(),
+            commit: s.commit.clone(),
+            lib_sha256: s.lib_sha256.clone(),
+        });
     }
     annall::done(eitri::fs::remove_dir_all(b, staging), "remove_dir_all");
     Ok(rows)
@@ -535,26 +372,20 @@ fn build_builtin(
 
 /// `packs install [PACK…]`: the grammars of the built-in packs PACKS (the hub's eleven when none is named, less the
 /// ones the lock says you removed) built by the pack job into `<data>/grammars/NAME/COMMIT/`, and the lock
-/// `<config>/drgnx.lock.eld` written with them ([`merged_lock`]). It needs git, the network and a C compiler, as the
+/// `<config>/drgnx.lock.toml` written with them ([`merged_lock`]). It needs git, the network and a C compiler, as the
 /// job does. A running hub is then told to read the packs again (`search/packs-reload`); one not running reads the lock
 /// when it starts. Either way the code index parses its files again (its language stamp moved).
 fn install(b2: &saman::Blocking, env: &runstav::paths::Env, packs: &[String]) -> i32 {
     let run = || -> villa::Result<(usize, PathBuf)> {
         let grammars = runstav::paths::data_dir(env).join("grammars");
         let config = runstav::paths::config_dir(env);
-        let lock_file = config.join("drgnx.lock.eld");
-        let old = match eitri::fs::read(b2, &lock_file) {
-            Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => b"(:version 1)".to_vec(),
-            Err(e) => return Err(villa::Error::io(format!("{}: {e}", lock_file.display()))),
-        };
+        let lock_file = config.join(skald::lock::FILE);
         // a lock this cannot keep is refused before anything is built
-        merged_lock(&old, &grammars, &[], packs)?;
-        let removed = skald::registry::removed_from_lock(&old);
+        let old = old_lock(b2, &lock_file)?;
         let names: Vec<String> = if packs.is_empty() {
             HUB_PACKS
                 .iter()
-                .filter(|p| !removed.iter().any(|r| r == *p))
+                .filter(|p| !old.removed_packs.iter().any(|r| r == *p))
                 .map(|s| (*s).to_owned())
                 .collect()
         } else {
@@ -562,11 +393,12 @@ fn install(b2: &saman::Blocking, env: &runstav::paths::Env, packs: &[String]) ->
         };
         let staging = grammars.join(format!(".staging-{}", std::process::id()));
         let rows = build_builtin(b2, &grammars, &staging, &names, None)?;
-        let text = merged_lock(&old, &grammars, &rows, packs)?;
+        let n = rows.len();
+        let lock = merged_lock(old, rows, packs);
         eitri::fs::create_dir_all(b2, &config)
             .map_err(|e| villa::Error::io(format!("{}: {e}", config.display())))?;
-        eitri::fs::write(b2, &lock_file, text).map_err(|e| villa::Error::io(e.to_string()))?;
-        Ok((rows.len(), lock_file))
+        skald::lock::write(b2, &lock_file, &lock)?;
+        Ok((n, lock_file))
     };
     match run() {
         Ok((n, lock)) => {
@@ -602,80 +434,44 @@ fn reload_line(b: &saman::Blocking, env: &runstav::paths::Env) -> String {
     }
 }
 
-/// The lock `install` writes: OLD's grammars with ROWS put in by name, sorted, and OLD's `:removed-packs` less the
-/// packs NAMED (installing a pack by name takes back its removal). OLD may hold only what this lock holds
-/// (`:version`, `:packages nil`, `:grammars`, `:removed-packs`): a lock with anything else is refused and left as it
-/// is, never rewritten without it.
+/// The lock `install` starts from: FILE (`<config>/drgnx.lock.toml`), or an empty lock when there is none. A lock of
+/// another schema or with a key it does not have is refused and left as it is. An old `drgnx.lock.eld` is not read.
+fn old_lock(b: &saman::Blocking, file: &Path) -> villa::Result<skald::lock::Lock> {
+    match eitri::fs::read(b, file) {
+        Ok(bytes) => skald::lock::read(&bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(skald::lock::Lock {
+            schema: skald::lock::SCHEMA,
+            ..skald::lock::Lock::default()
+        }),
+        Err(e) => Err(villa::Error::io(format!("{}: {e}", file.display()))),
+    }
+}
+
+/// The lock `install` writes: OLD's grammars with ROWS put in by name, sorted, and OLD's removed packs less the packs
+/// NAMED (installing a pack by name takes back its removal). OLD's other rows stay as they are.
 fn merged_lock(
-    old: &[u8],
-    grammars: &Path,
-    rows: &[(String, String)],
+    old: skald::lock::Lock,
+    rows: Vec<skald::lock::LockGrammar>,
     named: &[String],
-) -> villa::Result<String> {
-    use huginn::value::{Datum, Node};
-    let forms = huginn::read::read_all(old, huginn::read::Limits::default())
-        .map_err(|e| villa::Error::invalid(format!("the lock does not read: {e}")))?;
-    let items: &[Node] = match forms.as_slice() {
-        [] => &[],
-        [n] => match &n.datum {
-            Datum::List(v) => v,
-            Datum::Sym(s) if s == "nil" => &[],
-            _ => return Err(villa::Error::invalid("the lock holds no plist")),
-        },
-        _ => return Err(villa::Error::invalid("the lock is more than one form")),
-    };
-    for pair in items.chunks(2) {
-        let Datum::Sym(key) = &pair[0].datum else {
-            return Err(villa::Error::invalid("the lock is not a plist"));
-        };
-        let nil = pair.get(1).is_some_and(|v| match &v.datum {
-            Datum::Sym(s) => s == "nil",
-            Datum::List(l) => l.is_empty(),
-            _ => false,
-        });
-        match key.as_str() {
-            ":version" | ":grammars" | ":removed-packs" => {}
-            ":packages" if nil => {}
-            other => {
-                return Err(villa::Error::invalid(format!(
-                    "the lock holds {other}, which `packs install` does not write: it is left as it is"
-                )));
-            }
-        }
-    }
-    let mut by_name: std::collections::BTreeMap<String, String> =
-        skald::registry::from_lock(old, grammars)
-            .map_err(|e| villa::Error::invalid(format!("the lock: {e}")))?
-            .into_iter()
-            .filter_map(|e| {
-                let commit = e.lib.parent()?.file_name()?.to_str()?.to_owned();
-                let row = format!(
-                    "({} :commit {} :lib-sha256 {})",
-                    e.name,
-                    lisp_string(&commit),
-                    lisp_string(&e.sha256)
-                );
-                Some((e.name, row))
-            })
-            .collect();
-    for (name, row) in rows {
-        by_name.insert(name.clone(), row.clone());
-    }
-    let rows: Vec<String> = by_name.into_values().collect();
-    let mut text = format!(
-        "(:version 1 :packages nil :grammars ({})",
-        rows.join("\n  ")
-    );
-    let removed: Vec<String> = skald::registry::removed_from_lock(old)
+) -> skald::lock::Lock {
+    let mut by_name: std::collections::BTreeMap<String, skald::lock::LockGrammar> = old
+        .grammars
         .into_iter()
-        .filter(|p| !named.contains(p))
-        .map(|p| lisp_string(&p))
+        .map(|g| (g.name.clone(), g))
         .collect();
-    if !removed.is_empty() {
-        text.push_str(&format!(" :removed-packs ({})", removed.join(" ")));
+    for g in rows {
+        by_name.insert(g.name.clone(), g);
     }
-    text.push_str(")\n");
-    Ok(text)
+    skald::lock::Lock {
+        schema: skald::lock::SCHEMA,
+        removed_packs: old
+            .removed_packs
+            .into_iter()
+            .filter(|p| !named.contains(p))
+            .collect(),
+        packs: old.packs,
+        grammars: by_name.into_values().collect(),
+    }
 }
 
 #[cfg(test)]
@@ -729,27 +525,29 @@ mod tests {
         );
     }
 
-    fn row(name: &str, commit: &str, sha: &str) -> (String, String) {
-        (
-            name.into(),
-            format!("({name} :commit \"{commit}\" :lib-sha256 \"{sha}\")"),
-        )
+    use skald::lock::{Lock, LockGrammar, LockPack};
+
+    fn row(name: &str, commit: &str, sha: &str) -> LockGrammar {
+        LockGrammar {
+            name: name.into(),
+            commit: commit.into(),
+            lib_sha256: sha.into(),
+        }
+    }
+
+    fn lock_of(text: &str) -> Lock {
+        skald::lock::read(text.as_bytes()).unwrap()
     }
 
     #[test]
     fn an_install_into_no_lock_writes_a_lock_of_its_grammars() {
-        let lock = merged_lock(
-            b"(:version 1)",
-            Path::new("/g"),
-            &[row("rust", "c1", "s1")],
-            &[],
-        )
-        .unwrap();
+        let lock = merged_lock(lock_of("schema = 1\n"), vec![row("rust", "c1", "s1")], &[]);
+        let text = skald::lock::to_text(&lock).unwrap();
         assert_eq!(
-            lock,
-            "(:version 1 :packages nil :grammars ((rust :commit \"c1\" :lib-sha256 \"s1\")))\n"
+            text,
+            "schema = 1\n\n[[grammars]]\nname = \"rust\"\ncommit = \"c1\"\nlib_sha256 = \"s1\"\n"
         );
-        let entries = skald::registry::from_lock(lock.as_bytes(), Path::new("/g")).unwrap();
+        let entries = skald::registry::from_lock(text.as_bytes(), Path::new("/g")).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(
             entries[0].lib,
@@ -761,39 +559,80 @@ mod tests {
     }
 
     #[test]
-    fn an_install_keeps_the_other_grammars_and_replaces_its_own() {
-        let old = b"(:version 1 :packages nil :grammars ((rust :commit \"old\" :lib-sha256 \"s0\")\n  (go :commit \"g0\" :lib-sha256 \"gs\")))\n";
-        let lock = merged_lock(old, Path::new("/g"), &[row("rust", "c1", "s1")], &[]).unwrap();
+    fn an_install_keeps_the_other_grammars_and_rows_and_replaces_its_own() {
+        let old = lock_of(
+            "schema = 1\n\n[[packs]]\nname = \"python\"\nwanted = true\n\n[[grammars]]\nname = \"rust\"\ncommit = \"old\"\nlib_sha256 = \"s0\"\n\n[[grammars]]\nname = \"go\"\ncommit = \"g0\"\nlib_sha256 = \"gs\"\n",
+        );
+        let lock = merged_lock(old, vec![row("rust", "c1", "s1")], &[]);
         assert_eq!(
-            lock,
-            "(:version 1 :packages nil :grammars ((go :commit \"g0\" :lib-sha256 \"gs\")\n  (rust :commit \"c1\" :lib-sha256 \"s1\")))\n"
+            lock.grammars,
+            vec![row("go", "g0", "gs"), row("rust", "c1", "s1")]
+        );
+        assert_eq!(
+            lock.packs,
+            vec![LockPack {
+                name: "python".into(),
+                commit: None,
+                wanted: true
+            }]
         );
     }
 
+    /// A lock of another schema, with a key it does not have, or in Lisp is refused before anything is built, and left.
     #[test]
-    fn a_lock_with_more_than_grammars_is_refused_and_left() {
-        let e = merged_lock(b"(:version 1 :packs ((x)))", Path::new("/g"), &[], &[]).unwrap_err();
-        assert!(e.message().contains(":packs"), "{e}");
-        let e = merged_lock(b"(:version 1 :packages (a))", Path::new("/g"), &[], &[]).unwrap_err();
-        assert!(e.message().contains(":packages"), "{e}");
-        assert!(merged_lock(b"not a plist", Path::new("/g"), &[], &[]).is_err());
+    fn a_lock_of_another_schema_is_refused_and_left() {
+        saman::entry(|b| {
+            let d = std::env::temp_dir().join(format!("packs-lock-{}", std::process::id()));
+            eitri::fs::create_dir_all(b, &d).unwrap();
+            let file = d.join(skald::lock::FILE);
+            for text in [
+                "schema = 2\n",
+                "schema = 1\npackages = []\n",
+                "(:version 1 :grammars nil)",
+            ] {
+                eitri::fs::write(b, &file, text).unwrap();
+                assert!(old_lock(b, &file).is_err(), "{text}");
+                assert_eq!(eitri::fs::read_to_string(b, &file).unwrap(), text);
+            }
+            eitri::fs::remove_dir_all(b, &d).unwrap();
+        })
+        .unwrap();
+    }
+
+    /// Review Focus 4: an install with only `drgnx.lock.eld` starts from an empty lock; the old file is not read and
+    /// stays as it is.
+    #[test]
+    fn an_install_with_only_an_old_lock_writes_a_toml_lock() {
+        saman::entry(|b| {
+            let d = std::env::temp_dir().join(format!("packs-old-lock-{}", std::process::id()));
+            eitri::fs::create_dir_all(b, &d).unwrap();
+            let old = "(:version 1 :grammars ((rust :commit \"c0\" :lib-sha256 \"s0\")))";
+            eitri::fs::write(b, d.join("drgnx.lock.eld"), old).unwrap();
+            let start = old_lock(b, &d.join(skald::lock::FILE)).unwrap();
+            assert_eq!(
+                start,
+                Lock {
+                    schema: 1,
+                    ..Lock::default()
+                }
+            );
+            let lock = merged_lock(start, vec![row("go", "g1", "gs")], &[]);
+            assert_eq!(lock.grammars, vec![row("go", "g1", "gs")]);
+            assert_eq!(
+                eitri::fs::read_to_string(b, d.join("drgnx.lock.eld")).unwrap(),
+                old
+            );
+            eitri::fs::remove_dir_all(b, &d).unwrap();
+        })
+        .unwrap();
     }
 
     #[test]
     fn installing_a_removed_pack_by_name_takes_its_removal_back() {
-        let old = b"(:version 1 :removed-packs (\"go\" \"java\"))";
-        let lock = merged_lock(
-            old,
-            Path::new("/g"),
-            &[row("go", "g1", "gs")],
-            &["go".into()],
-        )
-        .unwrap();
-        assert_eq!(
-            skald::registry::removed_from_lock(lock.as_bytes()),
-            vec!["java".to_string()]
-        );
-        assert!(lock.contains("(go :commit \"g1\""), "{lock}");
+        let old = lock_of("schema = 1\nremoved_packs = [\"go\", \"java\"]\n");
+        let lock = merged_lock(old, vec![row("go", "g1", "gs")], &["go".into()]);
+        assert_eq!(lock.removed_packs, vec!["java".to_string()]);
+        assert_eq!(lock.grammars, vec![row("go", "g1", "gs")]);
     }
 
     #[test]
@@ -809,13 +648,8 @@ mod tests {
         assert!(parse(args(&["check"])).is_err());
         assert!(parse(args(&["check", "p", "--nope"])).is_err());
         assert!(parse(args(&["list"])).is_err());
-        assert_eq!(
-            parse(args(&["sync", "--plan", "p.eld", "--out", "o.eld"])),
-            Ok(PacksCommand::Sync {
-                plan: "p.eld".into(),
-                out: Some("o.eld".into())
-            })
-        );
+        // the plan mode is gone: `sync` is `--builtin` only
+        assert!(parse(args(&["sync", "--plan", "p.toml"])).is_err());
         assert!(parse(args(&["sync"])).is_err());
         assert_eq!(
             parse(args(&[
@@ -846,11 +680,12 @@ mod tests {
                 others: vec![],
             };
             assert_eq!(run(b, cmd(&d)), 1);
-            eitri::fs::write(b,
-            d.join("pack.eld"),
-            r#"(:pack "scala" :schema 1 :version "1" :name "Scala" :summary "s" :license "MIT")"#,
-        )
-        .unwrap();
+            eitri::fs::write(
+                b,
+                d.join("pack.toml"),
+                "pack = \"scala\"\nschema = 1\nversion = \"1\"\nname = \"Scala\"\nsummary = \"s\"\nlicense = \"MIT\"\n",
+            )
+            .unwrap();
             assert_eq!(run(b, cmd(&d)), 0);
             eitri::fs::remove_dir_all(b, &d).unwrap();
         })

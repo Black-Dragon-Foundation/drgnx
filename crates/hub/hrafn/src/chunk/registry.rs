@@ -7,12 +7,12 @@ use super::engine::{DocKind, Spec};
 use super::ts::Kind;
 use skald::manifest::DocMember;
 
-/// (pack.eld, queries/chunks.scm) of each kind's pack.
+/// (pack.toml, queries/chunks.scm) of each kind's pack.
 pub(super) fn source(kind: Kind) -> (&'static str, &'static str) {
     macro_rules! pack {
         ($p:literal) => {
             (
-                include_str!(concat!("../../../../../packs/", $p, "/pack.eld")),
+                include_str!(concat!("../../../../../packs/", $p, "/pack.toml")),
                 include_str!(concat!("../../../../../packs/", $p, "/queries/chunks.scm")),
             )
         };

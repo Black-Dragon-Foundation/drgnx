@@ -62,10 +62,12 @@ proptest.workspace = true  # the index never excludes a file that matches (ngram
 [[test]]
 name = "it"
 path = "tests/main.rs"
+required-features = ["host"]  # the git doors (`GitCli`, `GixDoor`) the tests drive
 
 # starts a child of its own binary with an empty PATH
 [[test]]
 name = "door_no_git"
+required-features = ["host"]
 
 # the grammar registry is process-wide (installs an empty one, hooks on_missing)
 [[test]]

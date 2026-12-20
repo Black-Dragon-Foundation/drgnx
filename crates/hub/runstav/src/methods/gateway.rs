@@ -42,7 +42,7 @@ pub enum DataCollection {
     Allow,
 }
 
-/// OpenRouter restrictions (agents.eld's `:openrouter`): an unknown one is refused, and so is a slug that is not one
+/// OpenRouter restrictions (a profile's `openrouter` setting): an unknown one is refused, and so is a slug that is not one
 /// (`^[A-Za-z0-9][A-Za-z0-9._/-]*$`, the Lisp's strict rule; the front checks it at registration).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

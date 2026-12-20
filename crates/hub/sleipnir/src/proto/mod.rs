@@ -31,6 +31,8 @@ pub use testprogress::{RunningTest, TestProgress};
 /// `offer` carries the key's estimate in place of its sizing basis (5.2, 5.3); `froze` carries the controller's figures
 /// (`need_mib`, `signal`, `pct`, `since_ms`) in place of the ladder's, and a hello's frozen attempt the same; the `thawed`
 /// frame says the controller let a frozen job go on, with its frozen time (allocator design 5.3.5).
+/// 13: the `job` frame's spec has no `priority` (the frame's own `priority` carries the job's priority; the spec's copy
+/// had no reader).
 /// 14: `job-waiting` carries the head (`head`: its priority and `mem_p95`), and `froze` and a hello's frozen attempt carry
 /// `for_prio`, the priority of the head a priority freeze was for (the priority-room design, 3 and 4); `hello-ok` and
 /// `probe-result` carry no reservation figures (the machine's `others` and the scheduler mode go, allocator step 8); the
@@ -83,7 +85,6 @@ mod tests {
             timeout_s: 600,
             restartable: true,
             writes_tree: false,
-            priority: Some(Priority::P3),
             for_user: None,
             gate: None,
             expect: Expect::default(),

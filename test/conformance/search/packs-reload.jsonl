@@ -1,4 +1,4 @@
-{"scenario": "search/packs-reload", "requires": ["v1"], "doc": "Hrafn state design D2: a running hub takes new packs only when the user says so. search/packs-reload reads the lock, active.eld and the grammar libraries again and answers whether the parser set changed; with the packs as they were it answers false, and the hub goes on serving."}
+{"scenario": "search/packs-reload", "requires": ["v1"], "doc": "Hrafn state design D2: a running hub takes new packs only when the user says so. search/packs-reload reads the lock, active.toml and the grammar libraries again and answers whether the parser set changed; with the packs as they were it answers false, and the hub goes on serving."}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "e", "hub": "h"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p && cd $ROOT/p && git init -q && printf 'fn alpha() {}\\n' > a.rs && git add a.rs && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}

@@ -6,7 +6,6 @@
 # runs it and this lane only names it.  A new `#[ignore = "timing: …"]` test that is not listed here runs
 # nowhere: drgnx-ci/every-rust-timing-test-is-in-the-timing-list fails then.
 ratatoskr it doctor_json_answers_within_the_editors_wait
-huginn timing read_64_kib_within_1_ms release
 gleipnir lib the_hung_helper_is_refused_at_the_deadline_not_before_or_long_after
 gleipnir timing notify_round_trip_p95_within_15_us release
 gleipnir timing traced_2000_opens_within_budget release

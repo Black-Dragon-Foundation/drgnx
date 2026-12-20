@@ -291,6 +291,7 @@ mod scratch_tests;
 mod seed;
 #[cfg(test)]
 mod share_tests;
+pub mod stack;
 #[cfg(test)]
 mod writable_tests;
 mod writers;
@@ -405,8 +406,26 @@ impl Pool {
         flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e))?;
         let mut used = BTreeSet::new();
         let mut reg = Register::open(b, &self.root)?;
+        // P6 B: a follower's view stacks on the build of its share whose merge waits (its layer over the folder's files);
+        // a stack that does not mount leaves a plain view, below
+        if kind == LeaseKind::Scratch
+            && let Some(s) = self.stackable(b, &reg, &part, share)
+            && self.way(b, &s.0) == Method::Overlay
+        {
+            let owner = Owner {
+                stage: stage.to_string(),
+                share: share.to_string(),
+                worktree: worktree.to_string(),
+            };
+            match self.stacked(b, &mut reg, owner, s) {
+                Ok(p) => return Ok(p),
+                Err(e) => annall::eline!("the output pool: no stacked view ({e:?}): a plain one"),
+            }
+        }
         // the folders no job holds (their `hold` is ours, exclusive), with what `pick::decide` asks of each
         let mut waiting = false;
+        // the folders of the stage that wait for their merge: a writer that waits for them says so on their record
+        let mut waited: Vec<String> = vec![];
         let (mut unread, mut shared_in): (Vec<bool>, Vec<bool>) = (vec![], vec![]);
         let mut free: Vec<Picked> = vec![];
         let mut facts: Vec<Folder> = vec![];
@@ -427,8 +446,12 @@ impl Pool {
             }
             if rec.as_ref().is_some_and(|f| f.merge_waiting()) {
                 // the folder still counts as the stage's own: it is merged soon, and no new folder may be made for it
-                if !stage.is_empty() && Pool::stage_of(&reg, &self.id_of(&dir)) == stage {
+                let claimed = Pool::stage_of(&reg, &self.id_of(&dir));
+                if !stage.is_empty() && claimed == stage {
                     own += 1;
+                }
+                if stage.is_empty() || claimed == stage {
+                    waited.push(self.id_of(&dir));
                 }
                 waiting = true;
                 continue;
@@ -514,6 +537,14 @@ impl Pool {
                 return Ok(p);
             }
             Decision::Busy => {
+                // P6 B, writers first: no new view stacks on a folder whose merge a writer waits for
+                if waiting && kind == LeaseKind::Keep {
+                    for id in &waited {
+                        if let Err(e) = reg.folder_event(b, id, None, |_| Event::WriterWaits) {
+                            annall::eline!("the output pool: {id}: the writer's wait: {e}");
+                        }
+                    }
+                }
                 let output = k.output.clone();
                 return Err(BorrowError::Busy(if waiting {
                     WaitReason::MergeWaiting { output }
@@ -639,6 +670,30 @@ impl Pool {
         scratch::lendable(b, &self.partition(k)).iter().any(|d| {
             reg.folder(&self.id_of(d))
                 .is_some_and(|f| f.merge_waiting())
+        })
+    }
+
+    /// Whether a follower of SHARE (a scratch view, which runs what its share's stage built) must wait at K's partition: a
+    /// folder of that share runs its merge, owes its walk, or waits for its merge while a writer waits for it too (no view
+    /// stacks on it then, P6 B). A view taken now would read the folder without the build it follows, or an older folder of
+    /// the share. A folder whose merge waits with no writer waiting keeps no view waiting: the view stacks on its closed
+    /// layer ([`Pool::stacked`]). The settle's end reads the offers again (an event). A view of no share follows no stage
+    /// and never waits.
+    pub fn view_waits(&self, b: &saman::Blocking, k: &PoolSlot, share: &str) -> bool {
+        use forseti::disk::folder::{Op, Phase};
+        if share.is_empty() {
+            return false;
+        }
+        let Ok(reg) = Register::open(b, &self.root) else {
+            return false;
+        };
+        scratch::lendable(b, &self.partition(k)).iter().any(|d| {
+            reg.folder(&self.id_of(d)).is_some_and(|f| {
+                f.owner.share == share
+                    && ((f.merge_waiting() && f.writer_waits)
+                        || f.phase == Phase::Changing(Op::Merge)
+                        || f.phase == Phase::Settling)
+            })
         })
     }
 
@@ -784,9 +839,7 @@ impl Pool {
         worktree: &str,
     ) -> villa::Result<()> {
         if l.layer.is_some() {
-            return self
-                .release_layer(b, l, (worktree, &[]), (false, None))
-                .map(|_| ());
+            return self.release_layer(b, l, &[], (false, None)).map(|_| ());
         }
         let now = epoch_s();
         let mut reg = Register::open(b, &self.root)?;
@@ -949,9 +1002,7 @@ impl Pool {
         cost_s: Option<f64>,
     ) -> villa::Result<bool> {
         if l.layer.is_some() {
-            return self
-                .release_layer(b, l, (worktree, tree), (true, cost_s))
-                .map(|_| true);
+            return self.release_layer(b, l, tree, (true, cost_s)).map(|_| true);
         }
         self.record_release(b, &l, worktree, tree, cost_s)
     }
@@ -969,7 +1020,7 @@ impl Pool {
     ) -> villa::Result<(bool, villa::Result<u64>)> {
         if l.layer.is_some() {
             return self
-                .release_layer(b, l, (worktree, tree), (true, cost_s))
+                .release_layer(b, l, tree, (true, cost_s))
                 .map(|_| (true, Ok(0)));
         }
         let built = self.record_release(b, &l, worktree, tree, cost_s)?;
@@ -1155,33 +1206,23 @@ pub struct Released {
     pub ends: Vec<(String, End)>,
     /// The outputs whose folder the job left with nothing it built in it (no evidence, so no record of a build).
     pub unbuilt: Vec<String>,
-    /// The seconds the layer merges of this release took (the walk of the folder, the renames, the layer's removal).
-    pub merge_secs: f64,
 }
 
-/// The phase rows of the release of a job's folders: the whole release from LAP's start (`outputs-release`), and its layer
-/// merges (`outputs-merge`) when there were some, so a long release shows what it was made of.
-pub fn release_rows(lap: &stund::Lap, released: &Released) -> Vec<forseti::phase_row::PhaseRow> {
+/// The phase row of the release of a job's folders: the whole release from LAP's start (`outputs-release`). A layer merge
+/// is no part of it: the settle after the result runs it, and the serve's log names its time (`outputs-merge`).
+pub fn release_rows(lap: &stund::Lap) -> Vec<forseti::phase_row::PhaseRow> {
     use forseti::phase_row::{PhaseRow, name};
-    let mut rows = vec![PhaseRow {
+    vec![PhaseRow {
         phase: name::OUTPUTS_RELEASE.into(),
         start: lap.start_s(),
         secs: lap.secs(),
-    }];
-    if released.merge_secs > 0.0 {
-        rows.push(PhaseRow {
-            phase: name::OUTPUTS_MERGE.into(),
-            start: lap.start_s(),
-            secs: released.merge_secs,
-        });
-    }
-    rows
+    }]
 }
 
 pub use writers::note_unbuilt;
 
-/// Adds to LEND how each layer ended (`layer_end` on the output's entry of `folders`: `merged`, or `discarded` with
-/// its reason named in `layer_why`), for the outputs in ENDS.
+/// Adds to LEND how each layer ended at the release (`layer_end` on the output's entry of `folders`: `closed`, whose merge
+/// the settle after the result runs, or `discarded` with its reason named in `layer_why`), for the outputs in ENDS.
 pub fn note_layer(lend: &mut serde_json::Value, ends: &[(String, End)]) {
     let Some(folders) = lend.get_mut("folders").and_then(|f| f.as_array_mut()) else {
         return;
@@ -1193,7 +1234,6 @@ pub fn note_layer(lend: &mut serde_json::Value, ends: &[(String, End)]) {
             .map(|(_, e)| *e);
         if let (Some(e), Some(o)) = (end, f.as_object_mut()) {
             match e {
-                End::Merged { .. } => o.insert("layer_end".into(), "merged".into()),
                 End::Closed { .. } => o.insert("layer_end".into(), "closed".into()),
                 End::Discarded { why } => {
                     o.insert("layer_why".into(), why.text().into());

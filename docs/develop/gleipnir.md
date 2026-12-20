@@ -718,7 +718,7 @@ the lock.
 
 **Toolchain layouts (GL-T3-2).** The toolchain roots the profile reads are the ones `toolchain::roots` knows
 (mise, cargo, rustup, nvm, pyenv, and so on). A layout it does not know (Homebrew under the home, asdf, volta, fnm,
-sdkman, bun globals beyond `~/.bun/bin`) is added by the user through the `agents.eld` read list.
+sdkman, bun globals beyond `~/.bun/bin`) is added by the user through the agents settings' read list.
 
 **The reduced tier's gaps are named where it is named (GL-T8-2, GL-T5-3).** The note `sandbox check` and the doctor add
 for the reduced tier (`REDUCED_CANNOT_PIN`) says that it cannot pin `.dir-locals.el`, `.dir-locals-2.el` and `.drgnx/`,

@@ -581,6 +581,9 @@ pub struct Serve<W: Write + 'static> {
     /// Whether a look at the machine is due now (an admission, a refusal or an end asks for it: the look finds the change
     /// and the `state` frame goes).
     ready_due: bool,
+    /// A settle of the pool folders (the merges and the walks they owe) is due: a job ended while one ran, so the one in
+    /// flight may not hold that job's folder. The end of the one in flight starts it (an event, no timer).
+    settle_due: bool,
     /// An offer was refused for the work disk's health (read-only, btrfs with no space to allocate) and no offer was admitted
     /// since: every disk event reports the disk, so the hub hears when the disk is fine again (an event, never a timer).
     health_owed: bool,
@@ -752,6 +755,7 @@ impl<W: Write + 'static> Serve<W> {
             watch_off: None,
             link: control_link::Link::start(b, &root, now_s().saturating_mul(1000)),
             ready_due: false,
+            settle_due: false,
             health_owed: false,
             dirty: BTreeSet::new(),
             unit_dirty: BTreeSet::new(),
@@ -2101,6 +2105,10 @@ impl<W: Write + 'static> Serve<W> {
         if self.pump(b, check_units) == Next::Stop {
             return Next::Stop;
         }
+        // an owed settle of the pool folders (a job ended while one ran): the one in flight ended, so it starts now
+        if self.settle_due && !self.running("settle") && self.settle_folders(b) == Next::Stop {
+            return Next::Stop;
+        }
         // timer: no kernel event says that the measured use of a started attempt changed (`memory.current` does not
         // notify); an admission or a refusal for room asks for the read at once (`ready_due`), a PSI trigger replaces the
         // interval in batch 8
@@ -2176,7 +2184,6 @@ pub(crate) fn tests_spec() -> forseti::JobSpec {
         timeout_s: 60,
         restartable: true,
         writes_tree: false,
-        priority: None,
         for_user: None,
         gate: None,
         expect: Expect::default(),

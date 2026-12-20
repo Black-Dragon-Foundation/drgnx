@@ -162,7 +162,7 @@ impl Queue {
     }
 
     /// The job in flight with IDENTITY under ROLE: a job with that identity joins it. Its own priority goes up to RAISE
-    /// when that is higher (the one write: the job store's `own`, here on the owner).
+    /// when that is higher (through the one writer of `own`, [`Queue::set_own_in`]).
     pub(super) fn find_live_in(
         &self,
         st: &mut Core,
@@ -171,10 +171,8 @@ impl Queue {
         raise: forseti::Priority,
     ) -> Option<super::checks::LiveJob> {
         let live = super::checks::join(&st.in_flight(), identity, role)?;
-        if st.job(&live.id).is_some_and(|j| j.own < raise)
-            && let Err(e) = st.store.edit(&live.id, |j| j.own = raise)
-        {
-            tracing::warn!("runners: job {}: {}", live.id, e.message());
+        if st.job(&live.id).is_some_and(|j| j.own < raise) {
+            self.set_own_in(st, &live.id, raise);
         }
         Some(live)
     }

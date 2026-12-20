@@ -126,13 +126,7 @@ impl Ctx {
         note_phase(b, &dir, name::OUTPUTS_BORROW, &lap);
         let pooled: Vec<crate::sync::outputs::Pooled> = lent
             .iter()
-            .flat_map(|p| {
-                p.leases.iter().map(|l| crate::sync::outputs::Pooled {
-                    name: l.output.clone(),
-                    path: l.path.clone(),
-                    layer: l.layer.clone(),
-                })
-            })
+            .flat_map(|p| p.leases.iter().map(crate::sync::outputs::Lease::pooled))
             .collect();
         let guard_mib = self.guard_mib(b, meta.grant.mem_cap_mib);
         let prep = Prepared {

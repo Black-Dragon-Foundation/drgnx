@@ -31,7 +31,8 @@ draugr = { path = "../draugr", version = "0.1.0" }
 eitri = { path = "../eitri", version = "0.1.0" }
 skald = { path = "../skald", version = "0.1.0" }  # the language packs the parse worker loads
 skynja = { path = "../skynja", version = "0.1.0" }  # the engine's look at the GPU, read in this process (no `nvidia-smi`)
-huginn = { path = "../../core/huginn", version = "0.1.0", features = ["serde"] }
+toml.workspace = true  # .drgnx/searches.toml
+toml_edit.workspace = true  # sharing a search keeps the file's comments and rows
 annall.workspace = true
 saman.workspace = true
 villa.workspace = true

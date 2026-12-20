@@ -543,7 +543,6 @@ impl Drill {
             timeout_s: 900,
             restartable: true,
             writes_tree: false,
-            priority: None,
             for_user: None,
             gate: None,
             expect: Expect::default(),

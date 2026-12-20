@@ -1,5 +1,5 @@
 //! The push gate (`docs/develop/orchestration.md`, "The push gate"): one full Linux run before a push, its tiers (the
-//! pack's `:push-tiers`) green on the exact commit's tree with the current env stamp.  The push itself stays the
+//! pack's `push_tiers`) green on the exact commit's tree with the current env stamp.  The push itself stays the
 //! user's (the matrix's `push.ci` and `push.main`); the gate only refuses one that is early.
 
 use crate::evidence::Evidence;

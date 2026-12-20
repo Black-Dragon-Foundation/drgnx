@@ -658,38 +658,36 @@ fn the_conformance_shards_run_the_build_stages_binaries_in_a_view_of_its_folder(
     );
 }
 
-/// [D] pure (pack fetch Task 11): `.gitlinks` is the `:name`, `:repo` and `:commit` of every grammar of the built-in packs,
+/// [D] pure (pack fetch Task 11): `.gitlinks` is the `name`, `repo` and `commit` of every grammar of the built-in packs,
 /// line for line (PATH is `NAME/COMMIT`, as `packs sync --sources` reads it), so a pin change that skips it fails here.
 #[test]
 fn gitlinks_equal_the_packs_grammar_pins() {
     let packs = [
-        include_str!("../../packs/c/pack.eld"),
-        include_str!("../../packs/cpp/pack.eld"),
-        include_str!("../../packs/csharp/pack.eld"),
-        include_str!("../../packs/go/pack.eld"),
-        include_str!("../../packs/java/pack.eld"),
-        include_str!("../../packs/javascript/pack.eld"),
-        include_str!("../../packs/json/pack.eld"),
-        include_str!("../../packs/python/pack.eld"),
-        include_str!("../../packs/rust/pack.eld"),
-        include_str!("../../packs/shell/pack.eld"),
-        include_str!("../../packs/tsx/pack.eld"),
-        include_str!("../../packs/typescript/pack.eld"),
+        include_str!("../../packs/c/pack.toml"),
+        include_str!("../../packs/cpp/pack.toml"),
+        include_str!("../../packs/csharp/pack.toml"),
+        include_str!("../../packs/go/pack.toml"),
+        include_str!("../../packs/java/pack.toml"),
+        include_str!("../../packs/javascript/pack.toml"),
+        include_str!("../../packs/json/pack.toml"),
+        include_str!("../../packs/python/pack.toml"),
+        include_str!("../../packs/rust/pack.toml"),
+        include_str!("../../packs/shell/pack.toml"),
+        include_str!("../../packs/tsx/pack.toml"),
+        include_str!("../../packs/typescript/pack.toml"),
     ];
-    let quoted = |s: &str, key: &str| -> String {
-        let at = s.find(key).unwrap_or_else(|| panic!("no {key} in {s}")) + key.len();
-        s[at..].split('"').next().unwrap().to_string()
-    };
     let mut want: Vec<String> = vec![];
     for text in packs {
-        for part in text.split("(:name ").skip(1) {
-            let name = part.split_whitespace().next().unwrap();
-            // a grammar's name is a symbol; a debug configuration's is a string
-            if name.starts_with('"') {
+        let pack: toml::Table = toml::from_str(text).unwrap();
+        let grammars = pack.get("grammars").and_then(toml::Value::as_array);
+        for g in grammars.into_iter().flatten() {
+            let field = |key: &str| g.get(key).and_then(toml::Value::as_str);
+            // a grammar another pack owns (`from_pack`) has no pin of its own
+            let (Some(name), Some(repo), Some(commit)) =
+                (field("name"), field("repo"), field("commit"))
+            else {
                 continue;
-            }
-            let repo = quoted(part, ":repo \"");
-            let commit = quoted(part, ":commit \"");
+            };
             want.push(format!("{name}/{commit} {repo} {commit}"));
         }
     }

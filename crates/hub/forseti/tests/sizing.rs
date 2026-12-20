@@ -615,7 +615,6 @@ fn forseti_spec() -> forseti::JobSpec {
         timeout_s: 1200,
         restartable: true,
         writes_tree: false,
-        priority: None,
         for_user: None,
         gate: None,
         expect: forseti::Expect::default(),

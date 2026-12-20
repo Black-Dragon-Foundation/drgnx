@@ -85,7 +85,7 @@ steps = [["sh", "-c", 'set -eu; mkdir -p "$0/stub/src"; printf "[package]\nname 
 name = "hub-grammars"
 kind = "command"
 toolchain = "ci-rust"
-inputs = ["test/packs/hub-grammars.sh", "packs/*/pack.eld"]
+inputs = ["test/packs/hub-grammars.sh", "packs/*/pack.toml"]
 uses = [
   { artifact = "grammar-sources", use = "ro" },
   { artifact = "deps-cargo", use = "cow" },
@@ -244,6 +244,22 @@ run = ["bash", "-c", 'rc=0; for m in $(grep -l "^\[workspace\]$" $(find crates -
 parser = "exit"
 caches = ["sccache"]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never" }
+
+# The features OFF, as `drgnx-check.sh`'s `clippy-lean` stage runs it: `cargo clippy -p P --all-targets --no-default-features`
+# for each crate marked `lean = true` in standards.toml. The `clippy` stage runs `--all-features`, so code behind
+# `cfg(not(feature = ..))` is built by no other stage. Never a gate.
+[[stage]]
+name = "clippy-lean"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+run = ["bash", "-c", 'rc=0; for p in $(grep -E "^[A-Za-z0-9_-]+ *= *\{([^}]*[ ,])?lean *= *true" standards.toml | sed "s/ *=.*//"); do echo "== $p"; cargo clippy --locked -p "$p" --all-targets --no-default-features -j {jobs} -- -D warnings || rc=1; done; exit $rc']
+parser = "exit"
+caches = ["sccache"]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 [[stage]]
 name = "nextest"

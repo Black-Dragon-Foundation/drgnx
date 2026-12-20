@@ -267,7 +267,6 @@ All crate names are Old Norse, in ASCII and lower case. This table lists the mai
 | `skra` | The event record: the stream event format, the append-only segment log and the editor's per-document journal |
 | `hlidskjalf` | The line model of a buffer: line index, marks, folds and hidden lines |
 | `rodd` | The format of view rows and patches that the hub builds |
-| `huginn` | A reader for the data subset of Emacs Lisp: values only, never evaluated |
 | `erindi` | The editor's async client of the hub: deadlines, redial with backoff and the change bus |
 
 **`crates/ui`: drawing, the native shell, views and the UI kit**

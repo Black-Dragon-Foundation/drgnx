@@ -170,7 +170,6 @@ mod tests {
             timeout_s: 600,
             restartable: true,
             writes_tree: false,
-            priority: None,
             for_user: None,
             gate: None,
             expect: Expect::default(),

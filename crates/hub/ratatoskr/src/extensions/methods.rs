@@ -1,6 +1,6 @@
 //! The four `extensions/*` methods and the files they read.
 //!
-//! Every call looks at the four files' `(mtime, size)` in a blocking task ([`Cache::refresh`]) and reads only what
+//! Every call looks at the two files' (the catalog's and the lock's) `(mtime, size)` in a blocking task ([`Cache::refresh`]) and reads only what
 //! changed; the search then runs on the index it was handed, which nothing changes.  The readme of a details page is
 //! the one file read per call, at most [`README_MAX`] bytes.
 
@@ -28,23 +28,19 @@ pub const README_MAX: u64 = 256 * 1024;
 pub struct RealFiles {
     pub catalog: PathBuf,
     pub lock: PathBuf,
-    pub wanted: PathBuf,
-    pub packages: PathBuf,
     /// `<cache>/extensions/readme/`.
     pub readmes: PathBuf,
 }
 
 impl RealFiles {
-    /// The files under ENV's folders: the catalog and readmes in the cache, the lock and `packages.eld` in the
-    /// config folder, the wanted file in the state folder.
+    /// The files under ENV's folders: the catalog and readmes in the cache, the lock (`drgnx.lock.toml`) in the
+    /// config folder.
     pub fn new(env: &Env) -> RealFiles {
         let cache = paths::cache_dir(env).join("extensions");
         let config = paths::config_dir(env);
         RealFiles {
             catalog: cache.join("catalog.json"),
-            lock: config.join("drgnx.lock.eld"),
-            wanted: paths::state_dir(env).join("packages-wanted.eld"),
-            packages: config.join("packages.eld"),
+            lock: config.join(skald::lock::FILE),
             readmes: cache.join("readme"),
         }
     }
@@ -53,8 +49,6 @@ impl RealFiles {
         match src {
             Src::Catalog => &self.catalog,
             Src::Lock => &self.lock,
-            Src::Wanted => &self.wanted,
-            Src::Packages => &self.packages,
         }
     }
 
@@ -268,7 +262,8 @@ impl Hub {
         .await
         .map_err(internal)?;
         Ok(w::DetailsResult {
-            required_by: index.required_by(&row.name),
+            // no package is installed through the lock, so none requires another
+            required_by: Vec::new(),
             requires: e.detail.requires.clone(),
             maintainer: e.detail.maintainer.clone(),
             url: e.detail.url.clone(),

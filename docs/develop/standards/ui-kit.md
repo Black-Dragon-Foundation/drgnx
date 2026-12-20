@@ -1,8 +1,8 @@
 # The UI kit's token table
 
 **The rule.** Every colour and metric the UI draws with is a `mot::Token`. The tokens are listed in
-`crates/std/mot/themes/tokens.eld` (the `Token` enum is generated from it), and each theme (`dark.eld`, `light.eld`,
-`high-contrast.eld`: the approved look's tokens) gives every token a value. Code asks the theme.
+`crates/std/mot/themes/tokens.toml` (the `Token` enum is generated from it), and each theme (`dark.toml`, `light.toml`,
+`high-contrast.toml`: the approved look's tokens) gives every token a value. Code asks the theme.
 
 **Doing it right.**
 
@@ -19,7 +19,7 @@ colour given as a number (or the other way round), a token twice and a token lef
 number Glitnir's `argb` fields hold). A test of the pixel arithmetic itself uses named bit patterns that are not
 colours of the UI (premultiplied half-alpha, a shadow's alpha).
 
-**Switching.** `skipan::ThemeSwitch` (not `mot`: the token table has no settings, so the crates under it may use the table; a layer row keeps `mot` off `skipan` and `huginn`) follows the setting `ui.theme` (through `skipan`): `poll()` applies a change and counts one
+**Switching.** `skipan::ThemeSwitch` (not `mot`: the token table has no settings, so the crates under it may use the table; a layer row keeps `mot` off `skipan` and `toml_edit`) follows the setting `ui.theme` (through `skipan`): `poll()` applies a change and counts one
 damage event for each switch that changes the theme (the UI redraws on it); an unrelated setting, or the same theme again,
 counts none; a theme that does not exist is reported and the current one stays. The editor defines `ui.theme` in its
 shipped table (`settings/defaults.toml`), and the switch defines it only when nothing has; a name that is no theme at the

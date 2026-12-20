@@ -517,6 +517,7 @@ fn a_hub_killed_with_sigkill_leaves_a_group_that_the_next_start_reaps_once() {
 }
 
 /// The pids in the `proc` table of the `runtime.db` in DIR, read on a read-only connection of its own.
+#[cfg(feature = "test-hooks")]
 fn proc_pids(b: &saman::Blocking, dir: &Path) -> Vec<i32> {
     let file = urdr::open_store(
         b,
@@ -535,6 +536,7 @@ fn proc_pids(b: &saman::Blocking, dir: &Path) -> Vec<i32> {
 }
 
 /// The parent of process PID, from `/proc` (none when it is gone).
+#[cfg(feature = "test-hooks")]
 fn parent_of(b: &saman::Blocking, pid: i32) -> Option<i32> {
     let stat = eitri::fs::read_to_string(b, format!("/proc/{pid}/stat")).ok()?;
     // after the last `)`: the state, then the parent

@@ -1,0 +1,3 @@
+# drgnx: the folders you trusted (Trust This Folder; docs/guide/security.md)
+schema = 1
+folders = ["/srv/a/", "/srv/b/"]

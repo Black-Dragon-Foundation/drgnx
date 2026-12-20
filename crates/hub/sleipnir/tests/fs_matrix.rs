@@ -1,5 +1,5 @@
 //! The pool's file-system rules on one mounted file system of each type (ext4, xfs, btrfs), by what the file system
-//! does, never by its name: a clone where it clones, a layer over an idle folder where it only overlays.
+//! does, never by its name: the probe's clone and overlay facts, and a layer over an idle folder wherever an overlay mounts.
 //!
 //! The mounts come from `tooling/fs-matrix-setup.sh`; a job that asks for the runner's `fs-matrix` feature gets their
 //! folder in `DRGNX_TEST_FS_MATRIX` (the runner's own word, `fs-matrix = "PATH"` in its `runner.conf`). A test that does
@@ -54,9 +54,10 @@ fn put(b: &saman::Blocking, dir: &Path, rel: &str, body: &str) {
     eitri::replace_file(b, &p, AsRef::<[u8]>::as_ref(&body)).unwrap();
 }
 
-/// The whole of a new folder's life on file system KIND: a build folder released at tree X, then a second stage (the same
-/// share) starts a folder: a clone where the file system clones, else a layer over the build folder, which a merge
-/// then folds back in.
+/// The whole of a new folder's life on file system KIND (whose clone the probe must report as REFLINKS): a build folder
+/// released at tree X, then a second stage (the same share) runs as a layer over the build folder, a clone or not (an
+/// overlay goes first: docs/develop/sleipnir.md, "A folder as a lower layer"); the settle after the result merges the
+/// layer and walks the folder, and the next build takes the folder again with the layer's file in it.
 fn life(kind: &str, reflinks: bool) {
     saman::entry(|b| {
         let root = tempfile::Builder::new()
@@ -90,22 +91,17 @@ fn life(kind: &str, reflinks: bool) {
         pool.release(b, build, "w", &tree).unwrap();
         let second = borrow(&mut pool, "suite");
         assert_eq!(second.pick, Pick::New);
-        if reflinks {
-            assert!(second.layer.is_none(), "{kind}: a clone, no layer");
-            assert_eq!(second.seeded_from.as_deref(), Some(&*format!("o{n}")));
-            pool.release(b, second, "w", &tree).unwrap();
-            return;
-        }
-        let layer = second
-            .layer
-            .clone()
-            .unwrap_or_else(|| panic!("{kind}: no clone, so a layer over the build folder"));
+        let layer = second.layer.clone().unwrap_or_else(|| {
+            panic!("{kind}: an overlay mounts, so a layer over the build folder")
+        });
         assert_eq!(second.n, n, "{kind}: the layer is over the build folder");
         put(b, &layer.upper, "test-bin", "test binary");
-        let end = pool
-            .release_layer(b, second, ("w", &tree), (true, None))
-            .unwrap();
-        assert!(matches!(end, End::Merged { .. }), "{kind}: {end:?}");
+        let end = pool.release_layer(b, second, &tree, (true, None)).unwrap();
+        assert_eq!(end, End::Closed { good: true }, "{kind}");
+        // the settle after the result merges it (P6 step A)
+        assert_eq!(pool.settle_layers(b).len(), 1, "{kind}: one merge");
+        // the merged folder owes its walk (the modes the job's tool gave its files) before a job takes it
+        pool.settle_writable(b);
         let again = borrow(&mut pool, "compile");
         assert_eq!(again.n, n);
         assert!(
@@ -130,4 +126,80 @@ fn xfs_clones() {
 #[test]
 fn btrfs_clones() {
     life("btrfs", true);
+}
+
+/// The probe of P6's stacked view (docs/specs/drgnx/2026-12-20-p6-early-layer-design.md, section 3 B, in the org
+/// folder) on file system KIND, the kernel's half: in one rootless user and mount namespace, a read-only overlay of two
+/// lowers (a build's closed layer over the folder's `data`) mounts, and an overlay with an upper of its own mounts over
+/// it, as podman's `:O` volume would. The view shows the layer's file over the folder's, the folder's other files, and
+/// takes a write in its own upper. The probe fails and names the kernel's answer when a mount is refused.
+fn stack(kind: &str) {
+    saman::entry(|b| {
+        let d = tempfile::Builder::new()
+            .prefix("stack-")
+            .tempdir_in(mount(b, kind))
+            .unwrap();
+        let t = d.path();
+        for n in ["data", "built-upper", "view-lower", "up", "work", "view"] {
+            eitri::fs::create_dir_all(b, t.join(n)).unwrap();
+        }
+        put(b, &t.join("data"), "built", "x");
+        put(b, &t.join("data"), "old", "o");
+        put(b, &t.join("built-upper"), "built", "y");
+        let script = "set -e; \
+             mount -t overlay overlay -o \"lowerdir=$1/built-upper:$1/data,userxattr\" \"$1/view-lower\"; \
+             mount -t overlay overlay -o \"lowerdir=$1/view-lower,upperdir=$1/up,workdir=$1/work,userxattr\" \"$1/view\"; \
+             cat \"$1/view/built\" \"$1/view/old\"; echo w > \"$1/view/w\"";
+        let out = sleipnir::tool::limited(
+            b,
+            Path::new("unshare"),
+            &["-Urm", "sh", "-c", script, "sh", t.to_str().unwrap()],
+            &[],
+            std::time::Duration::from_secs(60),
+        )
+        .expect("unshare runs: the probe needs a user namespace");
+        // the kernel makes `work/work` with mode 0: opened, so that the folder can be removed
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let w = t.join("work/work");
+            if eitri::fs::present(b, &w) {
+                eitri::fs::set_permissions(b, &w, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+        }
+        assert!(
+            out.status.success(),
+            "{kind}: the stacked view does not mount: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "yo",
+            "{kind}: the layer's file over the folder's, and the folder's other file"
+        );
+        assert!(
+            eitri::fs::present(b, t.join("up/w")),
+            "{kind}: the view's write is in its own upper"
+        );
+        assert_eq!(
+            eitri::read_string(b, &t.join("data/built"), eitri::SMALL_FILE).unwrap(),
+            "x",
+            "{kind}: the folder is as it was"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_stacked_view_mounts_on_ext4() {
+    stack("ext4");
+}
+
+#[test]
+fn a_stacked_view_mounts_on_xfs() {
+    stack("xfs");
+}
+
+#[test]
+fn a_stacked_view_mounts_on_btrfs() {
+    stack("btrfs");
 }

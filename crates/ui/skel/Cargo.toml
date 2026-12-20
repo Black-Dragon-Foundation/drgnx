@@ -68,7 +68,8 @@ objc2-foundation = { version = "0.3", optional = true }
 objc2-app-kit = { version = "0.3", optional = true }
 objc2-quartz-core = { version = "0.3", optional = true }
 
-# every tests/*.rs as a module of one program: `cargo nextest run -p skel --test it -E 'test(/^<file>::/)'`
+# every tests/*.rs as a module of one program: `cargo nextest run -p skel --test it -E 'test(/^<file>::/)'`; the
+# modules that drive the Wayland backend are behind `cfg(feature = "wayland")` in tests/main.rs
 [[test]]
 name = "it"
 path = "tests/main.rs"

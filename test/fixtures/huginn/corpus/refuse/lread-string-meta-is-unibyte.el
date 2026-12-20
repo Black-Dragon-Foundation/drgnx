@@ -1,2 +1,0 @@
-;; refuse: Unibyte
-"\M-x"
