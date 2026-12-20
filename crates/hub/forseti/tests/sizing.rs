@@ -42,9 +42,17 @@ fn row(at: u64, peak: u64, verdict: Verdict, sz: RowSizing) -> HistRow {
     }
 }
 
-/// A cached pass: a reused folder at the same epoch, small.
+/// A cached pass: a reused folder at the same epoch, small; it names a unit, so its key warms something.
 fn warm(at: u64, peak: u64) -> HistRow {
-    row(at, peak, Verdict::Pass, RowSizing::default())
+    row(
+        at,
+        peak,
+        Verdict::Pass,
+        RowSizing {
+            units: vec![("cached".into(), 50)],
+            ..Default::default()
+        },
+    )
 }
 
 /// A cold pass with the given units.
@@ -482,6 +490,28 @@ fn an_estimate_has_a_reason_when_it_is_not_known() {
             warm_mib: 300
         }
     ));
+}
+
+/// [D] (the held-inputs findings, P3, 2026-12-20: a job that warms nothing was sized as a probe on every run) A key
+/// whose runs name no unit has nothing to warm: its same-epoch rows count as cold, so one run makes it known, and the
+/// next run is sized by its use, not as a probe.
+#[test]
+fn a_key_that_warms_nothing_is_sized_by_its_use_after_one_run() {
+    let s = SizingSettings::default();
+    let unpack = |at| row(at, 144, Verdict::Pass, RowSizing::default());
+    let rows = [unpack(10), unpack(20)];
+    assert_eq!(classify(&rows, &s), vec![Class::Cold, Class::Cold]);
+    let e = est(&rows, &s);
+    assert!(matches!(e, Estimate::Known { .. }), "{e:?}");
+    let c = SizeCtx {
+        probe_start_mib: 11_264,
+        ..ctx()
+    };
+    let g = size(&e, &c, &s).unwrap();
+    assert!(
+        g.grant.reserve_mib < 11_264 && g.grant.reserve_mib >= 144,
+        "sized by its use: {g:?}"
+    );
 }
 
 #[test]
