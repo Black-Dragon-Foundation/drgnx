@@ -11,7 +11,7 @@
 use std::ffi::CString;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
@@ -101,9 +101,11 @@ fn listen_until_end(_b: &saman::Blocking, fd: OwnedFd) -> Seen {
 /// A listener whose events a test lets through one by one. The sink holds no event (a rendezvous channel) and the
 /// listener has one answering thread, so while the collector waits for a permit, the listener waits to hand over the
 /// event of the call it has just answered, and answers no other call: a task that makes a call is blocked until the
-/// test gives a permit. The collector takes a permit before each event; `permits` starts open (setup calls pass), and
-/// the collector closes it when it sees a call at `freeze`.
+/// test gives a permit. The gate starts `open` (setup calls pass, no permit taken), and the collector closes it when it
+/// sees a call at `freeze`; from then on it takes a permit before each event. The flag and the count are apart, so the
+/// close cannot erase a permit that the test gave before the collector got to it.
 struct Gate {
+    open: AtomicBool,
     permits: AtomicUsize,
     freeze: &'static str,
 }
@@ -113,7 +115,7 @@ struct OpenOnDrop(Arc<Gate>);
 
 impl Drop for OpenOnDrop {
     fn drop(&mut self) {
-        self.0.permits.store(usize::MAX / 2, Ordering::Release);
+        self.0.open.store(true, Ordering::Release);
     }
 }
 
@@ -144,13 +146,17 @@ fn run_gated<R: Send + 'static>(
             move |b| {
                 loop {
                     // the permits end the wait: no clock
-                    while gate.permits.load(Ordering::Acquire) == 0 {
+                    while !gate.open.load(Ordering::Acquire)
+                        && gate.permits.load(Ordering::Acquire) == 0
+                    {
                         std::thread::yield_now();
                     }
-                    gate.permits.fetch_sub(1, Ordering::AcqRel);
+                    if !gate.open.load(Ordering::Acquire) {
+                        gate.permits.fetch_sub(1, Ordering::AcqRel);
+                    }
                     let Ok(e) = saman::recv(b, &rx) else { break };
                     if matches!(&e, Event::Call(c) if c.path.as_deref() == Some(Path::new(gate.freeze))) {
-                        gate.permits.store(0, Ordering::Release);
+                        gate.open.store(false, Ordering::Release);
                     }
                     saman::lock(&into).push(e);
                 }
@@ -550,9 +556,14 @@ fn r13_an_orphan_gets_the_nearest_known_ancestor() {
 /// 1,000 `SIGUSR1` with `SA_RESTART` during 1,000 opens: every open is read once.
 #[test]
 fn r14_a_signal_storm_with_sa_restart_loses_no_read() {
-    extern "C" fn handler(_: i32) {}
+    // the signals the work thread has handled (an atomic add is safe in a handler)
+    static HANDLED: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn handler(_: i32) {
+        HANDLED.fetch_add(1, Ordering::AcqRel);
+    }
     let gate = Arc::new(Gate {
-        permits: AtomicUsize::new(usize::MAX / 2),
+        open: AtomicBool::new(true),
+        permits: AtomicUsize::new(0),
         freeze: "/tmp/njosn-hold-ready-1",
     });
     let permits = gate.clone();
@@ -573,8 +584,11 @@ fn r14_a_signal_storm_with_sa_restart_loses_no_read() {
         // and the call restarts (`SA_RESTART`), so each open takes exactly one restart. The listener is held (see
         // `Gate`): once the setup calls are through, it waits to hand over the event of the last answered call, so
         // the task's next open is not answered before the sender signals, whatever the load. The sender gives a permit
-        // after each signal: the held event passes, the listener answers the restarted open and then waits again at the
-        // event of that open. The loops end by the open that the listener answers, never by a clock.
+        // after each signal, once the handler has run: the held event passes, the listener answers the restarted open
+        // and then waits again at the event of that open. The permit waits for the handler because a signal only wakes
+        // the task: if the listener received the open in the time before the task runs, the kernel would throw away the
+        // listener's answer, restart the call, and the one open would give two events (two answers) for one permit.
+        // The loops end by the open that the listener answers and by the handler, never by a clock.
         let stat_file = format!("/proc/{tgid}/task/{tid}/stat");
         // read again and again, so that the sender makes no notified call of its own (it would wait for the listener)
         let stat = open_ro(&stat_file);
@@ -605,9 +619,15 @@ fn r14_a_signal_storm_with_sa_restart_loses_no_read() {
                         .and_then(|s| s.rfind(')').map(|p| s[p + 1..].trim_start().chars().next()))
                         .flatten();
                     if matches!(state, Some('S' | 'D')) {
+                        let before = HANDLED.load(Ordering::Acquire);
                         // SAFETY: a signal to the work thread.
                         unsafe { libc::syscall(libc::SYS_tgkill, tgid, tid, libc::SIGUSR1) };
                         count.fetch_add(1, Ordering::Release);
+                        // the task is asleep in the call with no answer (the listener is held), so it runs the handler
+                        // without the listener
+                        while HANDLED.load(Ordering::Acquire) == before {
+                            std::thread::yield_now();
+                        }
                         held.permits.fetch_add(1, Ordering::AcqRel);
                         break;
                     }
