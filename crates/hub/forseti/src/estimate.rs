@@ -269,9 +269,12 @@ fn rank(mut values: Vec<u64>, pct: usize) -> u64 {
 
 /// The class of each of ROWS (oldest first). A row is cold when it borrowed no folder at the same epoch, or it is
 /// censored, or it measured one of the key's heavy units at 80 % or more of that unit's known peak. The known peaks
-/// come from the rows that are cold by the first two reasons.
+/// come from the rows that are cold by the first two reasons. A key whose rows name no unit at all has nothing to warm
+/// (held-inputs findings, P3): every row of it is cold, so one run makes it known. The rule is per key, not per row: a
+/// cached build that compiled nothing names no unit in that row, and it stays warm.
 pub fn classify(rows: &[HistRow], s: &SizingSettings) -> Vec<Class> {
-    let first = |r: &HistRow| r.sz.reuse != Reuse::SameEpoch || r.sz.censored_mem;
+    let any_units = rows.iter().any(|r| !r.sz.units.is_empty());
+    let first = |r: &HistRow| r.sz.reuse != Reuse::SameEpoch || r.sz.censored_mem || !any_units;
     let mut known: BTreeMap<&str, u64> = BTreeMap::new();
     for r in rows.iter().filter(|r| usable(r) && first(r)) {
         for (name, peak) in &r.sz.units {
