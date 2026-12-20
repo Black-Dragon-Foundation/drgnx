@@ -5,7 +5,7 @@
 #[path = "../examples/files.rs"]
 mod files;
 
-use crate::common;
+mod common;
 
 use std::cell::Cell;
 use std::rc::Rc;

@@ -48,10 +48,35 @@ trybuild.workspace = true
 vag = { path = "../../std/vag", version = "0.1.0" }
 annall.workspace = true
 
-# every tests/*.rs as a module of one program: `cargo nextest run -p mynd --test it -E 'test(/^<file>::/)'`
+# the tests/*.rs files, other than those below, as modules of one program: `cargo nextest run -p mynd --test it -E 'test(/^<file>::/)'`
 [[test]]
 name = "it"
 path = "tests/main.rs"
+
+# gives the shared common::File its own `impl Present` (a trait has one impl per type in a program)
+[[test]]
+name = "a11y_conformance"
+path = "tests/a11y_conformance.rs"
+
+# gives the shared common::File its own `impl Present` (a trait has one impl per type in a program)
+[[test]]
+name = "input"
+path = "tests/input.rs"
+
+# gives the shared common::File its own `impl Present` (a trait has one impl per type in a program)
+[[test]]
+name = "lua"
+path = "tests/lua.rs"
+
+# gives the shared common::File its own `impl Present` (a trait has one impl per type in a program)
+[[test]]
+name = "present"
+path = "tests/present.rs"
+
+# gives the shared common::File its own `impl Present` (a trait has one impl per type in a program)
+[[test]]
+name = "spatial"
+path = "tests/spatial.rs"
 
 # The measured gates (spec §17): each writes a vag::Report and exits 1 on a missed bar
 [[bench]]

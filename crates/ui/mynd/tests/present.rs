@@ -2,7 +2,7 @@
 //! registration of the type replaces the earlier one.
 //! test-pattern: register a presentation, open a document that shows one object, read its text and its commands.
 
-use crate::common;
+mod common;
 
 use bod::CommandId;
 use common::{File, at, engine, file};

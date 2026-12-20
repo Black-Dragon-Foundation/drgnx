@@ -3,7 +3,7 @@
 //! targets with a command for the pair, fields keep the preedit out of their state, and lists select by key.
 //! test-pattern: open a document, run a frame so the blocks have places, then feed events and read what ran.
 
-use crate::common;
+mod common;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

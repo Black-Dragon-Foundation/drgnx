@@ -5,7 +5,7 @@
 //! test-pattern: the modules are files in the sandbox's HOME; the engine is on the sandbox's virtual clock (the 8 ms
 //! budget is real time: it bounds CPU work, not a wait).
 
-use crate::common;
+mod common;
 
 use std::path::PathBuf;
 use std::time::Duration;
