@@ -37,6 +37,7 @@ mod pause_priority;
 mod pin_card;
 mod priority_locks;
 mod priority_order;
+mod probe_facts;
 mod pull;
 mod pure;
 mod refused_hold;
