@@ -85,6 +85,14 @@ The rules of the move:
 autotests with more than three programs, for a file that is neither a module of `it` nor a `[[test]]`, and for a
 `[[test]]` with no reason above it.
 
+## Debug information and the linker
+
+A test build gives the workspace's own crates line tables only (`[profile.dev] debug = "line-tables-only"`), so the
+test programs are smaller and link faster, and a panic or a backtrace still names its function, file and line. For full
+debug information in one session, set `CARGO_PROFILE_DEV_DEBUG=full` (docs/develop/debugging.md).
+`xtask/tests/build_profile.rs` (`a_backtrace_names_its_function_file_and_line`) fails when a change takes the line
+tables away.
+
 ## Shapes of stored JSON
 
 A type that the hub keeps as JSON in a store row or a file is read by the next build, so a field that a change adds
