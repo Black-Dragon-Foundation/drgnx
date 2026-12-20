@@ -1387,9 +1387,9 @@ impl<W: Write + 'static> Serve<W> {
         )
     }
 
-    /// A pass that planned the quota (PLANNED) found it unmet by what may go (SHORT), or met (none): kept for the `disk`
-    /// report, and said once per holder on the log, never repeated by each event's pass. Nothing was removed for it:
-    /// what a job needs next stays.
+    /// A pass that planned the quota (PLANNED) found a budget (the quota, a kind's `max`, `total`) unmet by what may go
+    /// (SHORT), or every budget met (none): kept for the `disk` report, and said once per holder on the log, never repeated
+    /// by each event's pass. No live item was removed for it: what a job needs next stays.
     fn quota_short(&mut self, short: Option<fplan::Shortfall>, planned: bool) {
         if !planned {
             return;
@@ -1414,9 +1414,17 @@ impl<W: Write + 'static> Serve<W> {
                 .as_ref()
                 .and_then(|h| h.family.as_deref())
                 .map_or(String::new(), |f| format!(", of the clone family {f}"));
+            let pool = s.pool.as_ref().map_or(String::new(), |f| {
+                format!(
+                    " The biggest pool folder is {} ({:.1} GB).",
+                    f.id,
+                    f.bytes as f64 / 1e9
+                )
+            });
             annall::eline!(
-                "sleipnir serve: the disk guard cannot get under the quota: {:.1} GB stay over it although everything that may \
-                 go would go; it removed nothing for it. The biggest item that stays is {name} ({:.1} GB{family}; {why})",
+                "sleipnir serve: the disk guard cannot get under {}: {:.1} GB stay over it although everything that may go \
+                 would go; it removed no live item for it. The biggest item that stays is {name} ({:.1} GB{family}; {why}).{pool}",
+                s.budget.words(),
                 s.over as f64 / 1e9,
                 bytes as f64 / 1e9
             );

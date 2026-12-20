@@ -526,8 +526,8 @@ pub struct DiskReport {
     /// What other programs hold on the disk (spec §5.5): listed, never planned.
     #[serde(default)]
     pub foreign: Vec<Foreign>,
-    /// The owner's quota that the runner's last pass could not meet: it removed nothing for it, and this names what holds
-    /// the rest (none: met, or no quota).
+    /// The budget (the owner's quota, a kind's `max`, `total`) that the runner's last pass could not meet: it removed no
+    /// live item for it, and this names what holds the rest and the biggest pool folder (none: every budget met).
     #[serde(default)]
     pub quota_short: Option<QuotaShort>,
 }

@@ -98,8 +98,12 @@ use: a running job's folder, its checkout and build folder, what a queued job wi
   quota_gb = 200
   ```
 
-  Over the quota drgnx removes whatever isn't in use or pinned, oldest first, until it is under. What a queued job
-  needs and what you pinned stay, even over the quota. An image that a job built as an artifact stays as long as
+  Over the quota drgnx removes whatever isn't in use or pinned, what is cheapest to make again first, until it is
+  under. What a queued job needs and what you pinned stay, even over the quota. When everything that may go would
+  still leave it over the quota (or over `total`, or over a kind's `max`), drgnx removes nothing that a job could use
+  again, because that would lose work and gain nothing. It tells you instead: `ratatoskr runner disk NAME` names the
+  biggest item that stays, what holds it, and the biggest pool folder, which is the one to remove or to raise the
+  limit for. An image that a job built as an artifact stays as long as
   that artifact stays, and goes with it. Each runner decides what to remove from its own disk; the hub only tells it
   what to keep, and the runner tells the hub which artifacts it is about to remove first.
 - **Build output.** The folders a toolchain writes (cargo's `target`, a `node_modules`, a CMake build folder) are a

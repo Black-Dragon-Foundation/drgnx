@@ -971,12 +971,13 @@ fn trashed_bytes_count_as_freed() {
     );
 }
 
-/// [D] pure (Review Focus 3): a policy whose `total` is far under what is in use while a job runs: the active item is
-/// never in the plan, and the plan holds at most `max_removals` items.
+/// [D] pure (Review Focus 3): a policy whose `total` is under what is in use while a job runs, and that the free items
+/// can meet: the active item is never in the plan, and the plan holds at most `max_removals` items. (A `total` that only
+/// the active item could meet takes no live item at all: `an_unmet_total_takes_only_the_dead_and_says_so`.)
 #[test]
 fn lowering_total_never_dooms_an_active_item() {
     let mut p = pol();
-    p.total = 10 * GB;
+    p.total = 31 * GB;
     p.reserve = GB;
     p.max_removals = 1;
     let items = [

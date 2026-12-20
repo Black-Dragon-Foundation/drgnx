@@ -920,10 +920,19 @@ impl Queue {
             // the output pool: each output folder with its size and idle time
             for d in disks.iter().filter(|d| d.machine == name) {
                 notes.extend(super::disk::pool_lines(d, now));
-                // a quota that nothing may be removed for: the pass took nothing, and what holds the rest
+                // a budget that nothing may be removed for: the pass took no live item, what holds the rest, and the
+                // biggest pool folder (what the user may remove)
                 if let Some(q) = &d.quota_short {
+                    let pool = q.pool.as_ref().map_or(String::new(), |f| {
+                        format!(
+                            "; the biggest pool folder is {} ({:.1} GB)",
+                            f.id,
+                            f.bytes as f64 / 1e9
+                        )
+                    });
                     notes.push(format!(
-                        "the owner's quota is not met ({:.1} GB over) and nothing was removed for it: {} ({:.1} GB) stays: {}",
+                        "{} is not met ({:.1} GB over) and no live item was removed for it: {} ({:.1} GB) stays: {}{pool}",
+                        q.budget.words(),
                         q.over as f64 / 1e9,
                         q.holder,
                         q.holder_bytes as f64 / 1e9,

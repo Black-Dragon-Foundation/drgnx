@@ -1686,15 +1686,19 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
 - **The quota is enforced by events only.** `why_due` also gives `Quota` when what drgnx keeps is over the owner's quota (a
   job's end, a commit, a pull); a pass the check interval's timer starts plans with no quota (the timer exists for
   writers outside drgnx, which send no event, and they do not change drgnx's own bytes).
-- **A quota that cannot be met takes the free items, and says so.** Step 2 of the plan (`forseti::disk::plan::plan_noted`)
+- **A budget that cannot be met takes no live item, and says so.** Step 2 of the plan (`forseti::disk::plan::plan_noted`)
   removes what is free (not active, not pinned, not queued, not the newest pool folder of a stage, not within `min-age`),
   the items that are cheap to make again first. In one class the role that is most over its budget goes first: the quota
   is split between the roles (`forseti::disk::roles::role_budgets`) in the ratio of what their newest folders hold, so no
-  setting exists. A newest folder never goes for a quota. When the free items cannot cover the bytes over the quota, it
-  returns a `Shortfall` after it took them, naming the biggest item that stays (with its role) and what holds it (`HeldBy`: a running job, a queued job,
+  setting exists. A newest folder never goes for a quota. When the free items cannot cover the bytes over the quota, the
+  step takes only the dead items (`PlanPins::dead`) and none of the live ones: they would be lost for nothing, and what
+  the next check needs is among them (the desktop's passes took the gate's inputs again and again for a `total` that the
+  newest folders kept unmet). Steps 4 (a kind's `max`) and 5 (`total`) follow the same rule; steps 1 and 3 (free space)
+  do not. Each unmet budget is a `Shortfall` (`Budget`: quota, max of a kind, total), naming the biggest pool folder that
+  stays (`PoolFolder`) and the biggest item that stays (with its role) and what holds it (`HeldBy`: a running job, a queued job,
   the newest pool folder of its stage (`PlanPins::newest`, which yields as a queued job's pin does), the user's pin, the
   item's `min-age`, or the blob store); the words are `HeldBy::words`, the same on the log, in `runner disk` and in a
-  job's wait text. The runner keeps it (`DiskState::short`), tells the log
+  job's wait text. The runner keeps the first of a pass (`DiskState::short`), tells the log
   once per holder, and carries it in the `disk` report (`quota_short`; `runner disk`, the machine block of `jobs
   status`, and the wait text of a job refused meanwhile show it). Before each removal for the quota, `carry_out` reads the
   quota from the register again, so a quota that is met by now takes nothing more.
