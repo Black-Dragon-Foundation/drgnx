@@ -380,12 +380,15 @@ const UNITS: [(&str, u64); 12] = [
 #[test]
 fn job_sizing_replays_the_switch_proof_run() {
     let s = SizingSettings::default();
+    // a build key: its cached runs name a unit, so they stay warm (P3)
+    let cached = |at: u64| {
+        let mut r = warm(at, 254);
+        r.sz.units = vec![("cached".into(), 50)];
+        r
+    };
 
     // F1: three heavy stages of `mem = [2048, 22528]`: one starts (a probe, the whole cap), two wait on the probe slot.
-    for rows in [
-        vec![],
-        (0..7).map(|i| warm(100 + i, 254)).collect::<Vec<_>>(),
-    ] {
+    for rows in [vec![], (0..7).map(|i| cached(100 + i)).collect::<Vec<_>>()] {
         let e = est(&rows, &s);
         let first = size(&e, &ctx(), &s).expect("the first probe starts");
         assert!(first.probe, "{e:?}");
@@ -408,7 +411,7 @@ fn job_sizing_replays_the_switch_proof_run() {
     }
 
     // F3: seven cached rows and one `oom` row at 2048 MiB: the row is kept and the next cap is above 2048 × 1.5.
-    let mut rows: Vec<HistRow> = (0..7).map(|i| warm(100 + i, 254)).collect();
+    let mut rows: Vec<HistRow> = (0..7).map(|i| cached(100 + i)).collect();
     rows.push(oom(200, 2048, 1));
     let e = est(&rows, &s);
     assert!(matches!(e, Estimate::Known { .. }), "{e:?}");
@@ -421,7 +424,7 @@ fn job_sizing_replays_the_switch_proof_run() {
     assert_eq!(g.grant.mem_cap_mib, 20_400, "{g:?}");
     // 50 warm rows and 60 days later: the cap does not fall
     for i in 0..50 {
-        rows.push(warm(400 + i, 254));
+        rows.push(cached(400 + i));
     }
     let late = est(&rows, &s);
     let later = size(&late, &ctx(), &s).unwrap();
@@ -695,7 +698,8 @@ fn a_run_is_predicted_warm_only_at_the_same_epoch_with_no_heavy_unit_to_rebuild(
 #[test]
 fn a_key_in_warm_mode_reserves_the_warm_figure_and_caps_at_the_need() {
     let s = SizingSettings::default();
-    let mut rows = vec![cold(10, 17_000, 0, &[])];
+    // a build key: its cold run names a unit, so its cached runs stay warm (P3)
+    let mut rows = vec![cold(10, 17_000, 0, &[("a", 100)])];
     rows.extend((0..5).map(|i| warm(20 + i, 300)));
     let e = est(&rows, &s);
     let mut c = ctx();
