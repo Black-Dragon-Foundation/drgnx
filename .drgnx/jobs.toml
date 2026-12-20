@@ -269,11 +269,20 @@ preset = "cargo"
 deps = true
 units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines", dialect = "args:--filterset=package(={name})", name = "the suite name before ::" }
 split = "units"
-# recorded keys (docs/guide/job-packs.md): a unit's pass record is the files its tests read, so no declared key is set here
-# (the xtask unit's tests read the hub crates' sources and this file, outside its closure: its recording holds those reads).
-# The tests' results depend on the kernel (the sandbox rows) and the GPU (the frame and embedding rows), which are no files.
-trace = true
+# recorded keys (docs/guide/job-packs.md) stay off here until two blockers are gone: (1) a loss of a task that maps to no
+# unit stops every unit of the stage from recording (the stage-wide loss rule; it waits for the user's design decision),
+# so a traced run records nothing; (2) the tests that install their own seccomp listener (sleipnir `rk`, ratatoskr
+# `sandbox_inner`) meet the recorder's listener and fail (the njosn nesting design batch). With `trace = true` the
+# declared key below goes. The tests' results depend on the kernel (the sandbox rows) and the GPU (the frame and
+# embedding rows), which are no files.
+trace = false
 facts = ["kernel", "gpu"]
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+# the xtask tests walk the sources of the hub crates (`hub_line_limit`, `hub_cap_walker`, `product_names`), which are outside
+# the unit's closure: its key covers the whole tree, else a pass record hides a red in a crate it never listed
+# and no key holds this file (an edit of another stage must not move every key), so the units whose tests read it by path
+# (`xtask`: an `include_str!` of it in its pack tests; a test of xtask finds every such unit) are keyed by the whole tree
+key-whole-tree = ["xtask"]
 needs = ["build"]
 uses = [
   { artifact = "hub-grammars", use = "ro" },

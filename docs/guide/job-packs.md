@@ -398,12 +398,14 @@ and no `mem` and no `cores`: the runner sizes them from their own runs. Two pipe
 stage to one of your machines goes in your overlay (`ratatoskr jobs pack show` marks what the overlay adds or replaces).
 Run it with `ratatoskr jobs check WORKTREE quick` ([jobs](jobs.md)).
 
-The pack is format 2 and turns recorded keys on (see "Recorded keys" above) for one stage: `nextest`, with
-`facts = ["kernel", "gpu"]` (its sandbox, frame and embedding tests depend on both). It has no declared key
-(`key-ignore`, `key-whole-tree`, ...): a unit's pass record is the files its tests read, so an edit to a document that no
-test of the unit reads keeps the record, and the xtask unit, whose tests read the hub crates' sources and the pack file,
-reruns when one of those files changes. The conformance shards are not traced: one `domr` process serves every group and
-writes no trace tables. The timing rows (`test/timing-rust.txt`) run in the `timing-rust` stage, on the `timing` lane, never
+The pack is format 2. Recorded keys (see "Recorded keys" above) are for one stage, `nextest`, with
+`facts = ["kernel", "gpu"]` (its sandbox, frame and embedding tests depend on both), but they are off for now
+(`trace = false`), for two reasons. A loss of a process that belongs to no unit stops every unit of the stage from
+recording, so a traced run records nothing. And the tests that install their own seccomp listener fail under the
+recorder's listener. Until then `nextest` keeps its declared key: `key-ignore` for the documents, and `key-whole-tree =
+["xtask"]` for the xtask unit, whose tests read the hub crates' sources and the pack file. With `trace = true` the declared
+key goes: a unit's pass record is then the files its tests read. The conformance shards are not traced: one `domr`
+process serves every group and writes no trace tables. The timing rows (`test/timing-rust.txt`) run in the `timing-rust` stage, on the `timing` lane, never
 traced (the recorder's cost would be in their numbers) and in no pipeline; `measure` is untraced for the same reason.
 `clippy`, `build` and the other stages keep their declared keys.
 

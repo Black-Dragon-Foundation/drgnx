@@ -1041,8 +1041,8 @@ fn drgnx_fetches_of_pinned_data_leave_the_image_out_of_their_key() {
 }
 
 /// [D] pure: the stages the shell's result cache split per package split per unit here: clippy, build and nextest, with
-/// clippy and build run whole (feature unification) and the shell's ignore list as `key-ignore` (not on `nextest`: it is
-/// traced, and its keys are the files each unit read)
+/// clippy and build run whole (feature unification) and the shell's ignore list as `key-ignore` (also on `nextest`, while
+/// it is not traced)
 #[test]
 fn drgnx_splits_clippy_build_and_nextest_per_unit() {
     let p = pack();
@@ -1053,7 +1053,7 @@ fn drgnx_splits_clippy_build_and_nextest_per_unit() {
         for g in ["docs/**", "*.md", "crates/*/*.md"] {
             assert_eq!(
                 e.key_ignore.iter().any(|k| k == g),
-                name != "nextest",
+                !traced(&p, name),
                 "{name}: key-ignore {g}"
             );
         }
@@ -1338,10 +1338,12 @@ fn traced(p: &JobPack, name: &str) -> bool {
 }
 
 /// [D] pure (recorded keys, Task 22 on the code of c41: the conformance shards write no trace tables, so `nextest` is the
-/// one traced stage): the pack is format 2, `nextest` is traced with the facts its tests depend on and sets no declared
-/// key, the timing rows run in the untraced `timing-rust` stage on the `timing` lane, `measure` is untraced, and the
-/// `nextest` stage never runs the ignored (timing) rows. (The xtask unit's tests read the hub crates' sources and the pack
-/// file, outside its closure: its recording holds those reads, so it needs no `key-whole-tree` now; cache audit A1, A3.)
+/// one stage that may be traced): the pack is format 2, and `nextest` names the facts its tests depend on. In c43 no
+/// entry is traced (the stage-wide loss rule records nothing, and the tests with their own seccomp listener fail under
+/// the recorder's: the pack names both), so `nextest` keeps its declared key, with the xtask unit keyed by the whole tree
+/// (its tests read the hub crates' sources and the pack file, outside its closure). A traced `nextest` sets no declared
+/// key. The timing rows run in the untraced `timing-rust` stage on the `timing` lane, `measure` is untraced, and the
+/// `nextest` stage never runs the ignored (timing) rows. (Cache audit A1, A3.)
 #[test]
 fn the_pack_traces_nextest_only_and_never_timing() {
     assert!(
@@ -1356,18 +1358,22 @@ fn the_pack_traces_nextest_only_and_never_timing() {
         .map(|e| e.name.clone())
         .collect();
     let on: Vec<&String> = all.iter().filter(|n| traced(&p, n)).collect();
-    assert_eq!(on, ["nextest"], "the traced entries");
+    assert!(on.is_empty(), "the traced entries: {on:?}");
     let nextest = p.resolve("nextest").unwrap();
     let facts = format!("{:?}", nextest.get("facts"));
     assert!(
         facts.contains("\"kernel\"") && facts.contains("\"gpu\""),
         "facts are {facts}"
     );
-    for key in DECLARED_KEYS {
-        assert!(
-            nextest.get(key).is_none(),
-            "the traced nextest stage sets {key}"
-        );
+    let whole = format!("{:?}", nextest.get("key-whole-tree"));
+    assert!(whole.contains("\"xtask\""), "key-whole-tree is {whole}");
+    if traced(&p, "nextest") {
+        for key in DECLARED_KEYS {
+            assert!(
+                nextest.get(key).is_none(),
+                "the traced nextest stage sets {key}"
+            );
+        }
     }
     let run = format!("{:?}", nextest.get("run"));
     assert!(!run.contains("--run-ignored"), "{run}");
@@ -1425,10 +1431,11 @@ fn pack_readers(
 }
 
 /// [D] pure (cache audit, A3; recorded keys): the pack file is in no declared key, so a unit whose tests read the file by
-/// path would keep a pass record after an edit of it. The `nextest` stage is traced, so such a unit's record holds the
-/// read and an edit of the file reruns it. The scan finds the readers, so a new one fails here and not in a gate.
+/// path would keep a pass record after an edit of it. A traced `nextest` stage holds the read in such a unit's record, so
+/// an edit of the file reruns it; an untraced one (c43) keys each such unit by the whole tree. The scan finds the readers,
+/// so a new one fails here and not in a gate.
 #[test]
-fn every_unit_whose_tests_read_the_pack_file_is_in_a_traced_stage() {
+fn every_unit_whose_tests_read_the_pack_file_is_traced_or_keyed_by_the_whole_tree() {
     let p = pack();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut readers = std::collections::BTreeSet::new();
@@ -1440,10 +1447,16 @@ fn every_unit_whose_tests_read_the_pack_file_is_in_a_traced_stage() {
     .unwrap();
     // the scan reads the sources: this crate's pack tests are readers (the runner crates read no project's pack)
     assert!(readers.contains("xtask"), "the scan found {readers:?}");
-    assert!(
-        traced(&p, "nextest"),
-        "{readers:?} read the pack file: the nextest stage must be traced, so their records hold the read"
-    );
+    if traced(&p, "nextest") {
+        return;
+    }
+    let key = format!("{:?}", p.resolve("nextest").unwrap().get("key-whole-tree"));
+    for r in &readers {
+        assert!(
+            key.contains(&format!("\"{r}\"")),
+            "{r} reads the pack file and nextest is not traced: it belongs in key-whole-tree of nextest ({key})"
+        );
+    }
 }
 
 /// [D] pure (cache audit, A4): `cargo deny` writes no build output, so the stage takes no pool folder
