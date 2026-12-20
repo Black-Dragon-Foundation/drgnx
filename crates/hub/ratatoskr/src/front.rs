@@ -689,6 +689,15 @@ impl Front {
 
     /// `config/style`: the writing style in effect for the project: the setting `ai.writing-style`, resolved to its name
     /// and text (none when it is empty).
+    /// `agents/trust-folder`: the user's change to `<state>/trusted-folders.toml` through its one writer
+    /// (`fylgja::trust::Trust::set`, the hub's one `Trust`), or with no path the file's names.
+    pub(crate) async fn trust_folder(
+        &self,
+        _p: runstav::methods::agents::TrustFolder,
+    ) -> Result<runstav::methods::agents::TrustedFolders, Error> {
+        Ok(runstav::methods::agents::TrustedFolders::default())
+    }
+
     pub(crate) async fn config_style(
         &self,
         p: runstav::methods::config::StyleParams,
@@ -1004,6 +1013,7 @@ impl Front {
                 arm!(self.config_settings_confirm(p).await.map(|r| json!(r)))
             }
             Params::ConfigStyle(p) => arm!(self.config_style(p).await.map(|r| json!(r))),
+            Params::AgentsTrustFolder(p) => arm!(self.trust_folder(p).await.map(|r| json!(r))),
             Params::SettingsGet(p) => arm!(self.settings_get(p).await.map(|r| json!(r))),
             Params::SettingsSet(p) => arm!(self.settings_set(p).await.map(|r| json!(r))),
             Params::ConfigChanged(_) => arm!({

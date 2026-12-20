@@ -253,6 +253,7 @@ params! {
     AgentsCompactPreview(agents::ById),
     AgentsConfig(agents::ConfigParams),
     AgentsExplain(agents::ExplainParams),
+    AgentsTrustFolder(agents::TrustFolder),
     ExecStart(exec::StartParams),
     ExecGet(exec::ById),
     ExecList(exec::ListParams),

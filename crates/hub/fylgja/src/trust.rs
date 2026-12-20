@@ -132,6 +132,33 @@ pub struct Answer {
     pub problem: Option<String>,
 }
 
+/// The names a trust file holds, as written: `folders` and `untrusted`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Listed {
+    pub folders: Vec<String>,
+    pub untrusted: Vec<String>,
+}
+
+impl Trust {
+    /// The names FILE holds; a missing file holds none. A file that does not read is an error.
+    pub fn list(&self, _b: &saman::Blocking, _file: &Path) -> villa::Result<Listed> {
+        Ok(Listed::default())
+    }
+
+    /// The one writer of FILE: DIR trusted (TRUSTED) or not, HOME the user's home. The answer is the file's names after
+    /// the change.
+    pub fn set(
+        &self,
+        _b: &saman::Blocking,
+        _file: &Path,
+        _home: &Path,
+        _dir: &Path,
+        _trusted: bool,
+    ) -> villa::Result<Listed> {
+        Ok(Listed::default())
+    }
+}
+
 /// Whether DIR is inside a folder FILE (`trusted-folders.toml`) trusts, HOME the user's home.  A missing
 /// file trusts nothing and says nothing; any other problem is in `problem` once per change of the file.
 impl Trust {
@@ -365,6 +392,120 @@ mod tests {
             assert!(t.trusts(b, &proj.join("sub")));
             assert!(!t.trusts(b, &home));
             drop(d);
+        })
+        .unwrap();
+    }
+
+    /// The name the writer gives DIR: its canonical path with a slash at the end.
+    fn named(b: &saman::Blocking, dir: &Path) -> String {
+        format!("{}/", eitri::fs::canonicalize(b, dir).unwrap().display())
+    }
+
+    /// The user trusts a folder: the file is made (mode 0600, schema 1) and the next answer trusts it at once, though
+    /// the write may fall in the same clock tick as the last read.
+    #[test]
+    fn trusting_a_folder_writes_the_file_and_is_seen_at_once() {
+        use std::os::unix::fs::PermissionsExt;
+        saman::entry(|b| {
+            let (d, home, proj) = dirs(b);
+            let hub = Trust::default();
+            let f = d.path().join("state/trusted-folders.toml");
+            assert!(!hub.trusts(b, &f, &home, &proj).trusted);
+            let listed = hub.set(b, &f, &home, &proj, true).unwrap();
+            assert_eq!(listed.folders, [named(b, &proj)]);
+            assert!(hub.trusts(b, &f, &home, &proj.join("sub")).trusted);
+            let bytes = eitri::fs::read(b, &f).unwrap();
+            let t = Trusted::parse(b, &bytes, &home).unwrap();
+            assert!(t.trusts(b, &proj));
+            let mode = eitri::fs::metadata(b, &f).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+            // trusting it again changes nothing
+            assert_eq!(hub.set(b, &f, &home, &proj, true).unwrap(), listed);
+        })
+        .unwrap();
+    }
+
+    /// `/`, the home folder, a temp dir and an ancestor of one are refused, and no file is written.
+    #[test]
+    fn a_broad_folder_is_refused_and_nothing_is_written() {
+        saman::entry(|b| {
+            let (d, home, _) = dirs(b);
+            let hub = Trust::default();
+            let f = d.path().join("trusted-folders.toml");
+            for dir in [Path::new("/"), &home, d.path(), Path::new("/tmp")] {
+                let said = hub
+                    .set(b, &f, &home, dir, true)
+                    .map(|_| String::new())
+                    .unwrap_or_else(|e| e.message().to_owned());
+                assert!(said.contains("never trusted"), "{}: {said}", dir.display());
+            }
+            assert!(eitri::fs::metadata(b, &f).is_err());
+        })
+        .unwrap();
+    }
+
+    /// Removing a folder inside a trusted root marks it untrusted; removing the root drops it; trusting the folder
+    /// again takes back its untrusted mark.
+    #[test]
+    fn removing_a_root_or_a_folder_inside_it() {
+        saman::entry(|b| {
+            let (d, home, proj) = dirs(b);
+            let hub = Trust::default();
+            let f = d.path().join("trusted-folders.toml");
+            let sub = proj.join("sub");
+            hub.set(b, &f, &home, &proj, true).unwrap();
+            let listed = hub.set(b, &f, &home, &sub, false).unwrap();
+            assert_eq!(listed.untrusted, [named(b, &sub)]);
+            assert!(!hub.trusts(b, &f, &home, &sub).trusted);
+            assert!(hub.trusts(b, &f, &home, &proj).trusted);
+            let listed = hub.set(b, &f, &home, &sub, true).unwrap();
+            assert!(listed.untrusted.is_empty(), "{listed:?}");
+            assert!(hub.trusts(b, &f, &home, &sub).trusted);
+            let listed = hub.set(b, &f, &home, &proj, false).unwrap();
+            assert!(listed.folders.is_empty(), "{listed:?}");
+            assert!(!hub.trusts(b, &f, &home, &proj).trusted);
+            assert_eq!(hub.list(b, &f).unwrap(), listed);
+        })
+        .unwrap();
+    }
+
+    /// A file the hub cannot read is not written over: the change is refused and the file stays as it was.
+    #[test]
+    fn a_file_the_hub_cannot_read_is_left_as_it_is() {
+        saman::entry(|b| {
+            let (d, home, proj) = dirs(b);
+            let hub = Trust::default();
+            let text = "schema = 9\nfolders = []\n";
+            let f = file(b, d.path(), text);
+            assert!(hub.set(b, &f, &home, &proj, true).is_err());
+            assert!(hub.list(b, &f).is_err());
+            assert_eq!(eitri::fs::read_to_string(b, &f).unwrap(), text);
+        })
+        .unwrap();
+    }
+
+    /// The list is the file's names as written; no file is no names.
+    #[test]
+    fn the_list_is_the_files_names() {
+        saman::entry(|b| {
+            let (d, _, _) = dirs(b);
+            let hub = Trust::default();
+            assert_eq!(
+                hub.list(b, &d.path().join("none.toml")).unwrap(),
+                Listed::default()
+            );
+            let f = file(
+                b,
+                d.path(),
+                "schema = 1\nfolders = [\"~/a/\"]\nuntrusted = [\"~/a/b/\"]\n",
+            );
+            assert_eq!(
+                hub.list(b, &f).unwrap(),
+                Listed {
+                    folders: vec!["~/a/".into()],
+                    untrusted: vec!["~/a/b/".into()],
+                }
+            );
         })
         .unwrap();
     }
