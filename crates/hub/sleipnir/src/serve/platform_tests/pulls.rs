@@ -288,6 +288,9 @@ fn a_follower_waits_with_merge_waiting_while_a_writer_waits_for_its_shares_merge
         let id = l.id.clone();
         pool.release_with(b, l, "w", &[], None).unwrap();
         pool.settle_writable(b);
+        // the layer's events after the hello: the hello settles what a restart left (it would merge an owed layer) and
+        // forgets a waiting writer
+        hello(b, &mut s);
         let mut reg = crate::sync::register::Register::open(b, &root).unwrap();
         let owner = Owner {
             stage: build.name.clone(),
@@ -306,13 +309,8 @@ fn a_follower_waits_with_merge_waiting_while_a_writer_waits_for_its_shares_merge
             good: true,
         })
         .unwrap();
+        reg.folder_event(b, &id, None, |_| Ev::WriterWaits).unwrap();
         drop(reg);
-        hello(b, &mut s);
-        // the writer's wait after the hello: a restart forgets a waiting writer
-        crate::sync::register::Register::open(b, &root)
-            .unwrap()
-            .folder_event(b, &id, None, |_| Ev::WriterWaits)
-            .unwrap();
         out.take();
         s.handle(
             b,

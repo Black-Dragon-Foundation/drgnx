@@ -112,6 +112,11 @@ fn a_scratch_lease_leaves_the_partition_and_the_register_as_they_were() {
             let out = out_of(&l).join("out");
             eitri::replace_file(b, &out, b"x").unwrap();
             p.release_scratch(b, l).unwrap();
+            // the settle after the result drops the view's layer (P6 step A)
+            assert!(
+                p.settle_layers(b).is_empty(),
+                "{way:?}: a view merges nothing"
+            );
             assert_eq!(snap(b, root.path(), &lower), before, "{way:?}");
             assert!(
                 !eitri::fs::present(b, lower.join("data").join("out")),
@@ -182,6 +187,11 @@ fn ten_follower_runs_leave_the_registers_items_unchanged() {
                 let l = follower(b, &mut p, &k).unwrap();
                 eitri::replace_file(b, &out_of(&l).join(format!("out{n}")), b"x").unwrap();
                 p.release_scratch(b, l).unwrap();
+                // the settle after each result drops the view's layer (P6 step A)
+                assert!(
+                    p.settle_layers(b).is_empty(),
+                    "{way:?}: a view merges nothing"
+                );
             }
             assert_eq!(snap(b, root.path(), &lower), before, "{way:?}");
         })

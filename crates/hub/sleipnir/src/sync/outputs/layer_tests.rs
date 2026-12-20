@@ -986,3 +986,46 @@ fn the_stack_is_a_read_only_overlay_of_the_layer_over_the_data() {
         );
     }
 }
+
+// [D] (P6 B) A stack that does not mount (here: the pool's path holds a `,`, which an overlay option cannot carry) closes
+// the view as not good and keeps its layer folder until the settle drops the folder's layers: every layer that the record
+// names has its folder, so the next layer of the folder gets a name of its own and its open is never refused.
+#[test]
+fn a_view_whose_stack_does_not_mount_keeps_its_layer_until_the_settle() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("a,b");
+        eitri::fs::create_dir_all(b, &root).unwrap();
+        let (mut p, build) = layered(b, &root);
+        let (l, ty) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        assert_eq!(l.n, build);
+        let (id, f) = (l.id.clone(), folder_of(&p, &l));
+        put(b, &l.layer.clone().unwrap().upper, "built", "y");
+        p.release_layer(b, l, &ty, (true, None)).unwrap();
+        let (src, tree) = source(b, &[("a.rs", "2")]);
+        if let Ok(mut v) = p.borrow_all_as(
+            b,
+            &[(key(Role::Author, None), target())],
+            src.path(),
+            ("w", "suite", "objects"),
+            super::LeaseKind::Scratch,
+            &tree,
+        ) {
+            p.release_scratch(b, v.remove(0)).unwrap();
+        }
+        let rec = Register::open(b, &root).unwrap().folder(&id).unwrap();
+        assert!(
+            rec.layers.len() >= 2,
+            "the failed view is on record: {rec:?}"
+        );
+        for l in &rec.layers {
+            assert!(
+                eitri::fs::present(b, f.join("layers").join(&l.id)),
+                "layer {} is on record, so its folder stays until the settle",
+                l.id
+            );
+        }
+        assert_eq!(p.settle_layers(b).len(), 1, "the build's layer merges");
+    })
+    .unwrap();
+}

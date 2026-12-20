@@ -168,7 +168,7 @@ impl Pool {
     /// A view's layer over folder DIR (number N), stacked on its closed layer OVER: the layer's own `lock` is taken shared
     /// for the lease's life, the view is on the folder's record with `over` (under the partition's lock the caller holds,
     /// so no merge begins meanwhile), then its stack is mounted. A stack that does not mount closes the view as not good
-    /// and removes it: the caller lends a plain view instead.
+    /// (its folder stays for the settle's drop, as the record names it): the caller lends a plain view instead.
     pub(super) fn stacked(
         &self,
         b: &saman::Blocking,
@@ -203,7 +203,8 @@ impl Pool {
             }) {
                 annall::eline!("the output pool: {id}: the unmounted view: {e}");
             }
-            self.remove_layer(b, &layer);
+            // the layer is on record: its folder stays until the settle drops the folder's layers, so the next layer gets a
+            // name of its own (`make` takes the first free `lK`)
             return Err(e.into());
         }
         layer.lower = Some(at);
