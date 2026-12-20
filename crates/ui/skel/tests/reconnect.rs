@@ -20,7 +20,7 @@ const BTN_LEFT: u32 = 272;
 /// The evdev code of "a".
 const KEY_A: u32 = 30;
 
-mod reconnect {
+mod t1 {
     use super::*;
     use kvardi::Px;
 

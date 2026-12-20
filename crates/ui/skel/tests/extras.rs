@@ -52,7 +52,7 @@ fn session_state(shell: &mut WaylandShell) -> u32 {
     }
 }
 
-mod extras {
+mod t1 {
     use super::*;
 
     #[test]

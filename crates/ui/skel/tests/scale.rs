@@ -5,7 +5,7 @@ use crate::common::*;
 use skel::api::ShellBackend;
 use skel::event::{Kind, Record, ShellEvent};
 
-mod scale {
+mod t1 {
     use super::*;
     use kvardi::Px;
 
