@@ -198,7 +198,10 @@ async task has none:
   beats, takes no lock and waits for nothing. The `Mailbox` owner has one (`OwnerReport::beat`), so a stuck tick shows.
   A store thread of `urdr` (and its graph writer) has one too (`Store::beat`, `Writer::beat`): busy with the label
   `request` while a request or a batch runs, with a 5 s budget. A thread does not know its place in the hub; the code
-  that opened the store says so with `beat.set_health(Health::Service)` (for `runtime.db`, `work.db` and `jobs.db`).
+  that opens a store gives its class at the open (`Store::spawn_on(…, Health::Service)` for `runtime.db`), and the
+  store's beat exists before the open and is busy with the label `open` during it, so a slow open at the hub's start
+  (a slow disk, a schema step) is `degraded`, not a hub with no beat. Stores opened another way say so after the open
+  with `beat.set_health(Health::Service)` (`work.db`, `jobs.db`).
   Every beat has one `Health` (`Beat::new` takes it): `Process` (the control thread, the accept loop, the canaries: a
   stall means the hub is stuck, so the ping is held and the hang is counted), `Service` (a store, the runners queue's
   owner, a supervised child or link: a stall gives one dump, one warning, one notice and `degraded` in `status`, then

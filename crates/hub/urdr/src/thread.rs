@@ -300,6 +300,9 @@ pub(crate) fn beat_of(name: &'static str, health: saman::beat::Health) -> Arc<sa
 /// The label of a `COMMIT` in the beat (see [`beat_of`]).
 pub(crate) const COMMIT: usize = 1;
 
+/// The label of a store's open (its file, a schema step and the backup before it) in the beat (see [`beat_of`]).
+const OPEN: usize = 3;
+
 /// The label of the writer's maintenance (`VACUUM`, the checkpoint) in the beat (see [`beat_of`]).
 pub(crate) const MAINTAIN: usize = 2;
 
@@ -435,9 +438,14 @@ impl Store {
                 &private
             }
         };
+        // the beat exists before the open and is busy in `open` during it: a slow open (a slow disk, a schema step, the
+        // backup before it) is the store's stall, judged by its health class (a `Service` store is `degraded`, the hub
+        // is not killed); an open that fails drops the beat with it
+        let beat = beat_of(spec.schema.map_or("urdr-store", |s| s.file), health);
+        beat.busy(OPEN);
         // the drill's slow open (test-hooks)
         #[cfg(feature = "test-hooks")]
-        disks.wait_open_hold(None);
+        disks.wait_open_hold(Some(&beat));
         let mut conn = open_store(b, &spec)?;
         // the frames in the log after the last commit: SQLite's WAL hook sets it on this thread, and this thread reads it
         let log = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -492,7 +500,8 @@ impl Store {
         };
         let running: Running = Arc::default();
         let seen = running.clone();
-        let beat = beat_of(spec.schema.map_or("urdr-store", |s| s.file), health);
+        // the open is done: the thread waits for work
+        beat.idle();
         let mine = beat.clone();
         let checkpoints = syncer.as_ref().map_or_else(
             || Arc::new(std::sync::atomic::AtomicU64::new(0)),
