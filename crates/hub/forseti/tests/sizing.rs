@@ -500,6 +500,26 @@ fn a_partial_cache_that_rebuilds_a_heavy_unit_counts_as_cold() {
     assert_eq!(classify(&rows, &s)[1], Class::Warm);
 }
 
+/// [D] (B11 finding, 2026-12-20) A censored run stopped early, so its unit peaks are no known peaks: a unit that only a
+/// censored row measured is no heavy unit, and a warm row that measures it stays warm. The class of a row does not
+/// change when the prune drops the censored row.
+#[test]
+fn a_censored_rows_units_are_no_known_heavy_units() {
+    let s = SizingSettings::default();
+    let clean = cold(10, 9000, 12, &[("ratatoskr", 4000)]);
+    let mut censored = oom(20, 12_000, 12);
+    censored.sz.units = vec![("hrafn".into(), 5000)];
+    let mut partial = warm(30, 6000);
+    partial.sz.units = vec![("hrafn".into(), 4500)];
+    let with = [clean.clone(), censored, partial.clone()];
+    assert_eq!(
+        classify(&with, &s),
+        vec![Class::Cold, Class::Cold, Class::Warm]
+    );
+    let pruned = [clean, partial];
+    assert_eq!(classify(&pruned, &s)[1], classify(&with, &s)[2]);
+}
+
 #[test]
 fn a_neighbour_bucket_and_another_machine_give_a_known_estimate() {
     let s = SizingSettings::default();
