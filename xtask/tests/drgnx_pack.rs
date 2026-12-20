@@ -535,8 +535,21 @@ fn the_conformance_rows_run_in_three_shards_that_are_one_entry() {
     };
     let first = text(SHARDS[0], 1);
     assert!(first.contains("\"N/3\""), "no shard share in {first}");
-    for flag in ["--shard", "--timings", "test/conformance/timings.json"] {
-        assert!(first.contains(flag), "no {flag} in {first}");
+    // the shard runs its script, which gives domr the share (`CONFORMANCE_SHARD`) and the timings
+    assert!(
+        first.contains("test/jobs/conformance.sh") && first.contains("CONFORMANCE_SHARD"),
+        "the shard does not run its script with its share: {first}"
+    );
+    let script = include_str!("../../test/jobs/conformance.sh");
+    for flag in [
+        "--shard \"$CONFORMANCE_SHARD\"",
+        "--timings",
+        "test/conformance/timings.json",
+    ] {
+        assert!(
+            script.contains(flag),
+            "no {flag} in test/jobs/conformance.sh"
+        );
     }
     assert!(
         !first.contains("units") && !first.contains("split"),
@@ -1402,10 +1415,21 @@ fn every_stage_has_the_inputs_and_arguments_its_command_needs() {
             assert!(uses.contains(&a), "stage {n} does not use `{a}`: {uses:?}");
         }
         let run = runs(n);
-        let script = include_str!("../../test/jobs/nextest.sh");
+        // the stage's own script reads them, when the command runs one
+        let scripts = [
+            (
+                "test/jobs/nextest.sh",
+                include_str!("../../test/jobs/nextest.sh"),
+            ),
+            (
+                "test/jobs/conformance.sh",
+                include_str!("../../test/jobs/conformance.sh"),
+            ),
+        ];
         let reads = run.iter().any(|a| a.contains("test/packs/hub-grammars.sh"))
-            || (run.iter().any(|a| a == "test/jobs/nextest.sh")
-                && script.contains("test/packs/hub-grammars.sh"));
+            || scripts.iter().any(|(path, text)| {
+                run.iter().any(|a| a == path) && text.contains("test/packs/hub-grammars.sh")
+            });
         assert!(
             reads && run.iter().any(|a| a == "{art:hub-grammars}"),
             "stage {n} does not read the grammars' variables: {run:?}"

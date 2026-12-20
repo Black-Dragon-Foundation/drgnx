@@ -23,7 +23,7 @@ only those workflows used stay under `.github/ci/` until the local replacements 
 
 ## The dev profile
 
-Every stage that builds the workspace in the dev profile (clippy, build, check, nextest, doctest, xtask, and the artifact `conformance-bin`) builds
+Every stage that builds the workspace in the dev profile (clippy, build, check, nextest, doctest, xtask, and the conformance shards) builds
 one variant of each crate, so a warm folder of the runners' output pool serves them all: the same `CARGO_PROFILE_DEV_DEBUG`
 (`line-tables-only`), the same incremental setting and the same cargo features. The workspace `Cargo.toml` sets
 `[profile.dev.package."*"] debug = false`: the dependencies (`"*"` covers the crates that are not workspace members) carry no
@@ -46,15 +46,14 @@ libraries and binaries are among the targets). A first step of libraries and bin
 build a second time, because resolver 2 gives the dependencies of a build that has dev-dependencies other features than those
 of a build without them.
 
-`nextest` and `doctest` name `outputs-share = "compiled"`, as `build` does, and `outputs-mode = "scratch"`: they own no
-folder. Each runs over a view of the newest folder of the share (a layer, or a copy that is removed at the end), so its
-`cargo` finds the build output and compiles only what its stage adds (the test binaries it alone needs), and the view is
-dropped at the job's end. A follower must have the features and flags of `build` (`--features`, `--locked`, a profile, a
-target): else the folder holds units built for other features. The pack's test in `crates/hub/vordr/tests` checks it.
-The artifact `conformance-bin` is built the same way (`outputs-mode = "scratch"`, `after = ["build"]`), and the shards
-set `outputs-pool = false`: no compiler runs in them. In a scoped check (`nextest=package(x)`) the share of `build` carries
-the salt of the scope (`scope::share`, the one function that salts a share), and a scratch artifact takes the salt of the
-scope of the stage that keeps its share, so it views the scoped folder and not an empty one.
+`nextest` and `doctest` name `outputs-share = "compiled"`, as `build` does, and start from its folder. The conformance
+shards name the same share with `outputs-mode = "scratch"`: they own no folder. Each runs over a view of the folder of the
+share whose source is closest to its tree (a layer, or a copy that is removed at the end), and the view is dropped at the
+job's end. A follower must have the features and flags of `build` (`--features`, `--locked`, a profile, a target): else
+the folder holds units built for other features. The pack's tests in `xtask/tests` (`drgnx_scratch.rs`) check it. In a
+scoped check (`nextest=package(x)`) the share of `build` carries the salt of the scope (`scope::share`, the one function
+that salts a share), and a scratch artifact takes the salt of the scope of the stage that keeps its share, so it views the
+scoped folder and not an empty one.
 
 A view carries the seed's manifest and the mtimes of its sources, and a borrow gives each source equal to the manifest those
 mtimes back (docs/develop/sleipnir.md, "Stale mtimes"): a view at an unchanged tree compiles no workspace crate, whichever
@@ -67,10 +66,25 @@ The conformance rows run in three shards, `conformance-1` to `conformance-3`: ea
 exactly one shard, balanced by the time of each row, and the three shards run the suite once between them (a shard with no
 `--shard`, or with units that no selection narrowed, ran every row: the gate of 2026-12-19 ran all 798 rows three times).
 The pipeline `conformance`
-runs the three, and the gate needs each one. A row filter on the pipeline, `conformance=GLOB`, goes to every shard: a shard that owns no row of it ends 0 with the note `no row matches`, its `regex:` parser counts the rows from the runner's row lines (`PASS group/name`, `FAIL group/name: why`, `SKIP group/name (why)`; a skipped row is not a run), and the check fails with `no row matches GLOB` when the sum over the shards is 0 (a run with no filter that finds no row at all still fails). `conformance-2=GLOB` names one shard (its share of the rows that match). A shard compiles nothing and runs
-no cargo (proof run ipf6: three shards compiled the hub at once): it runs `domr` from the artifact `conformance-bin`, one build
-for the tree that holds the workspace's binaries and the plugin fixtures, used read-only, so a shard asks for the memory of a
-hub and its cases (the pack test `the_conformance_shards_run_no_cargo_and_start_from_the_one_artifact`).
+runs the three, and the gate needs each one. A row filter on the pipeline, `conformance=GLOB`, goes to every shard: a shard that owns no row of it ends 0 with the note `no row matches`, its `regex:` parser counts the rows from the runner's row lines (`PASS group/name`, `FAIL group/name: why`, `SKIP group/name (why)`; a skipped row is not a run), and the check fails with `no row matches GLOB` when the sum over the shards is 0 (a run with no filter that finds no row at all still fails). `conformance-2=GLOB` names one shard (its share of the rows that match).
+
+A shard runs the binaries that `build` built for its tree, in its scratch view of `build`'s folder; nothing builds them a
+second time (the artifact `conformance-bin` did, about 330 s and 11 GB for each tree, and the shards waited for it: the
+held-inputs findings of 2026-12-20). The shard's program, `test/jobs/conformance.sh`, works in three steps:
+
+1. It runs `build`'s own cargo command (`cargo build --workspace --all-targets` with the flags its `run` gives before `--`,
+   in `build`'s environment and with the same compiler cache). The view is of the folder of the share whose source is
+   closest to the tree, which after `build` passed is `build`'s folder of this tree: every unit is fresh and cargo compiles
+   nothing. In any other view cargo compiles what differs, so a shard never runs a binary of another tree. The program
+   counts the units that were not fresh and prints `conformance: N of M units were not fresh`: 0 is the proof that the view
+   was this tree's build (proof run ipf6: shards that compiled the hub ran out of memory, so a count above 0 is a fault to
+   report).
+2. It builds the plugin fixtures that the `hooks/*` rows install: brokkr's `host` test writes them to
+   `target/plugin-fixtures` of the tree.
+3. It runs `domr` and the hub from the target folder of step 1.
+
+The pack tests `the_conformance_shards_run_the_build_stages_binaries_in_a_view_of_its_folder` and
+`the_conformance_shards_run_what_build_compiles` keep this so.
 
 The nested workspaces under `crates/` (`hrista`, the plugin fixtures and template, the fuzz crates) keep the profile of their
 own. The `workspaces` stage only runs `cargo clippy` over them, which writes metadata and no debug information, so the setting
