@@ -16,7 +16,8 @@
 //!
 //! The grace is the runner's ([`super::RunnerCfg::grace`]: 600 s with linger, 0 without); with none, the attempt ends
 //! at once. Preemption requeues at once and is never a verdict. Only a `finished` frame gives a verdict (a cancel
-//! that can't reach the runner ends the attempt `cancelled`). An attempt that finishes after its job was requeued is
+//! that can't reach the runner stays owed: the runner's next hello gets it, and a grace that ends first ends the attempt
+//! `cancelled`). An attempt that finishes after its job was requeued is
 //! late: its result is kept as that attempt's ([`Effect::KeepLate`]), never applied.
 
 use serde::{Deserialize, Serialize};
@@ -462,7 +463,7 @@ impl Core {
                 };
                 row.cancelled = true;
                 let key = (job, row.current);
-                let Some(a) = self.attempts.get_mut(&key) else {
+                let Some(a) = self.attempts.get(&key) else {
                     return out;
                 };
                 let r = JobRef {
@@ -477,15 +478,11 @@ impl Core {
                         runner: a.runner.clone(),
                         r,
                     }),
-                    AttemptState::Detached { .. } => {
-                        // its runner can't be heard: it is told when it can be, the verdict is ours now
-                        a.state = AttemptState::Finished;
-                        out.push(Effect::Verdict {
-                            job: key.0,
-                            attempt: key.1,
-                            result: cancelled(),
-                        });
-                    }
+                    // detached, its runner can't be heard: the cancel stays owed (the job's row says `cancelled`, kept with the
+                    // attempts), and the runner's next hello that lists it sends it; a grace that ends first ends it
+                    // cancelled ([`Core::end_why`]). The attempt stays here until then: a verdict now would end the job and
+                    // forget the attempt, and the runner, never told, would run it on (fault of 2026-12-19, a stop while
+                    // `runner bench` held the link down). The other states have nothing to tell.
                     _ => {}
                 }
             }

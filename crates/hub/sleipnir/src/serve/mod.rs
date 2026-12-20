@@ -1658,7 +1658,10 @@ impl<W: Write + 'static> Serve<W> {
     /// The hub's list of the attempts it holds here ([`Frame::Named`]) is the truth: a launched attempt of ours it does
     /// not name is held for its grace (its time box) and then reaped; one it names is taken back from a hold. The grace of
     /// an attempt already held does not grow at the next list. The hold and its deadline are in the attempt's record, so a
-    /// restart of this `serve` keeps them.
+    /// restart of this `serve` keeps them. A kept result is in no `serve`'s memory (it leaves `live` once kept), so the
+    /// list reaches it in its folder: one the list does not name is closed as dropped by the hub (the same record step,
+    /// on the control class, as [`Serve::done`]), and the cleanup takes its folder; else a hub that forgot the job would
+    /// find it listed at every hello.
     fn named(&mut self, named: Vec<JobRef>) -> Next {
         let now = now_s();
         let lists: Vec<_> = self
@@ -1682,7 +1685,54 @@ impl<W: Write + 'static> Serve<W> {
                 return Next::Stop;
             }
         }
-        Next::Go
+        self.drop_unnamed_kept(named, now)
+    }
+
+    /// The kept results in the folder that NAMED (the hub's list at NOW) does not name: their records close as dropped by
+    /// the hub, and the cleanup runs when one closed ([`Serve::named`]).
+    fn drop_unnamed_kept(&mut self, named: Vec<JobRef>, now: u64) -> Next {
+        use forseti::attempt::{Event, Phase};
+        let (ctx, held) = (self.ctx(), self.held());
+        let live: BTreeSet<calls::AttemptKey> = self.live.keys().cloned().collect();
+        self.call(
+            &calls::CONTROL,
+            "drop unnamed kept",
+            None,
+            move |b| {
+                let mut closed = 0u32;
+                for f in ctx.ours(b, &held) {
+                    let key = (f.meta.r.job.clone(), f.meta.r.attempt);
+                    if live.contains(&key)
+                        || !matches!(f.meta.record.phase, Phase::Kept { .. })
+                        || attempts::is_named(&named, &f.meta.r)
+                    {
+                        continue;
+                    }
+                    let mut record = f.meta.record.clone();
+                    let event = Event::Named {
+                        named: false,
+                        now,
+                        grace_s: 0,
+                    };
+                    if record.step(event).is_err() || record.phase == f.meta.record.phase {
+                        continue;
+                    }
+                    match attempts::write_record(b, &f.dir, &record) {
+                        Ok(()) => closed += 1,
+                        Err(e) => annall::eline!("sleipnir serve: {key:?}'s record: {e}"),
+                    }
+                }
+                closed
+            },
+            |s, b, done| {
+                match done {
+                    Ok(0) => {}
+                    Ok(_) => s.cleanup(b),
+                    Err(e) => annall::eline!("sleipnir serve: the kept results: {e}"),
+                }
+                Next::Go
+            },
+        )
     }
 
     /// The held attempts whose grace has ended: the clock cancels them as reaped and their unit is stopped as a cancel

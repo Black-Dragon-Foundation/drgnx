@@ -4768,8 +4768,11 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
   runner's jobs die with the login). Each `hello` is read again: one without linger sets the grace of the runner's open
   attempts to 0 (`Core::set_grace`), so linger turned off between two `hello`s ends them with the next lost link.
 - **Only `finished` gives a verdict.** A preemption requeues at once (`infra: preempted`), never a verdict and never an
-  eviction. A cancel sends `cancel` to a running attempt and waits for its `finished`; an attempt whose runner can't be
-  told (offered, detached) ends `cancelled` at once, and its runner is told when it lists the attempt again.
+  eviction. A cancel sends `cancel` to a running or offered attempt and waits for its `finished` (or the offer's
+  `refuse`). A detached attempt, whose runner can't be told, stays detached with the cancel owed (the job's row in the
+  attempt table says `cancelled`, so a hub restart keeps it): the runner's next `hello` that lists it gets the `cancel`,
+  and a grace that ends first ends it `cancelled`. Until then the job is `stopping`: a verdict at once would end the job
+  and forget the attempt, and the runner, never told, would run it on.
 - **An attempt that could not start** (`infra: setup`, e.g. a slow podman on a loaded but healthy runner) is like a
   preemption: the job goes back to the queue with its reason and no end, so the jobs that need it keep waiting, and the
   runner gets no strike for it. The job store counts these sends (`infra_requeues`, kept over a restart); after
