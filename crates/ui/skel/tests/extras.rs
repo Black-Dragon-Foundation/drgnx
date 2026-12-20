@@ -52,7 +52,7 @@ fn session_state(shell: &mut WaylandShell) -> u32 {
     }
 }
 
-mod t1 {
+mod extras_cases {
     use super::*;
 
     #[test]

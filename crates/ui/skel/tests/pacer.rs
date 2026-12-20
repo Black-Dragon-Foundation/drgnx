@@ -151,7 +151,7 @@ fn acked(log: &str, serial: u32) -> bool {
     log.contains(&format!("\"ack_serial\":{serial}"))
 }
 
-mod t1 {
+mod pacer_cases {
     use super::*;
 
     /// Path 1: an ack goes out with a commit that has no damage.  It asks for no callback and no feedback, so the
