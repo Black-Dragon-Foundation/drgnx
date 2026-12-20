@@ -1,14 +1,15 @@
-//! The folders the user trusted (`trusted-folders.eld`, in the state dir; the editor's Trust This Folder writes it,
-//! docs/guide/security.md), as the hub reads them: a chat's `git status` and its kin count as reads only inside one.
-//! Git runs what the repository's own config names (`core.fsmonitor`, `diff.external`, textconv drivers, the pager),
-//! so outside a trusted folder it stays an edit.
+//! The folders the user trusted (`trusted-folders.toml`, in the state dir; docs/guide/security.md), as the hub reads
+//! them: a chat's `git status` and its kin count as reads only inside one. Git runs what the repository's own config
+//! names (`core.fsmonitor`, `diff.external`, textconv drivers, the pager), so outside a trusted folder it stays an
+//! edit.
 //!
-//! Fail closed: a file that is missing, cannot be read, does not parse or was written by a newer drgnx trusts
-//! nothing, and says why once per change of the file ([`Answer::problem`]).  Folders are compared by canonical path
-//! (a symlink or `..` cannot climb into a trusted root); `/`, the home folder, the temp dirs and their ancestors are
-//! never trusted, as the editor's `drgnx-trust--broad-p` has it; a root the user untrusted although a trusted one
-//! holds it (`:untrusted`) is not trusted.  The file is read again when its modification time changes.
+//! Fail closed: a file that is missing, cannot be read, does not parse or is of another schema trusts nothing, and
+//! says why once per change of the file ([`Answer::problem`]).  Folders are compared by canonical path (a symlink or
+//! `..` cannot climb into a trusted root); `/`, the home folder, the temp dirs and their ancestors are never trusted;
+//! a root the user untrusted although a trusted one holds it (`untrusted`) is not trusted.  The file is read again
+//! when its modification time changes.
 
+#[cfg(test)]
 use huginn::read::{Limits, read_all};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -16,14 +17,24 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
-/// The newest version of the file this hub reads (`drgnx-trust-folders-version`).
-const VERSION: i64 = 2;
+/// The file format this hub reads.
+const SCHEMA: i64 = 1;
 
-/// Folders anyone may write to, whatever the temp dir is (`drgnx-trust--shared-dirs`).
+/// Folders anyone may write to, whatever the temp dir is.
 const SHARED: [&str; 3] = ["/tmp", "/var/tmp", "/dev/shm"];
 
-/// The file's form: `(:version 2 :folders (…) :allowed … :denied … :untrusted (…))`.  The workspace-trust lists are
-/// the editor's own; the hub needs the folders and the untrusted roots.
+/// The file: `schema = 1`, `folders = [...]` and `untrusted = [...]`. A key it does not have is an error.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    schema: i64,
+    folders: Vec<String>,
+    #[serde(default)]
+    untrusted: Vec<String>,
+}
+
+/// The old Lisp file's form, for the golden test until the switch.
+#[cfg(test)]
 #[derive(Deserialize)]
 struct Raw {
     #[serde(default)]
@@ -67,8 +78,44 @@ fn broad(b: &saman::Blocking, dir: &Path, home: &Path) -> bool {
 
 impl Trusted {
     /// The file's BYTES, HOME the user's home; an error says what is wrong with the file.
-    pub fn parse(_b: &saman::Blocking, _bytes: &[u8], _home: &Path) -> villa::Result<Trusted> {
-        Ok(Trusted::default())
+    pub fn parse(b: &saman::Blocking, bytes: &[u8], home: &Path) -> villa::Result<Trusted> {
+        let file: File = std::str::from_utf8(bytes)
+            .map_err(|e| villa::Error::invalid(format!("does not read: {e}")))
+            .and_then(|text| {
+                toml::from_str(text)
+                    .map_err(|e| villa::Error::invalid(format!("does not read: {e}")))
+            })?;
+        if file.schema != SCHEMA {
+            return Err(villa::Error::invalid(format!(
+                "has schema {}: this hub reads schema {SCHEMA}",
+                file.schema
+            )));
+        }
+        Ok(Trusted::from_names(b, &file.folders, &file.untrusted, home))
+    }
+
+    /// The canonical roots of FOLDERS (less the broad ones) and of UNTRUSTED.
+    fn from_names(
+        b: &saman::Blocking,
+        folders: &[String],
+        untrusted: &[String],
+        home: &Path,
+    ) -> Trusted {
+        let roots = |names: &[String]| -> Vec<PathBuf> {
+            names
+                .iter()
+                .filter_map(|n| absolute(n, home))
+                .filter_map(|p| eitri::fs::canonicalize(b, &p).ok())
+                .collect()
+        };
+        let folders = roots(folders)
+            .into_iter()
+            .filter(|f| !broad(b, f, home))
+            .collect();
+        Trusted {
+            folders,
+            untrusted: roots(untrusted),
+        }
     }
 
     /// The old reader of the Lisp file, kept for the golden test until the switch.
@@ -83,28 +130,8 @@ impl Trusted {
         };
         let raw: Raw = huginn::de::from_node(node)
             .map_err(|e| villa::Error::invalid(format!("has a mistake: {e}")))?;
-        let _only_when_used_elsewhere = (&raw.allowed, &raw.denied);
-        if raw.version.is_some_and(|v| v > VERSION) {
-            return Err(villa::Error::invalid("was written by a newer drgnx"));
-        }
-        if raw.version.is_some_and(|v| v < 1) {
-            return Err(villa::Error::invalid("names a version that does not exist"));
-        }
-        let roots = |names: &[String]| -> Vec<PathBuf> {
-            names
-                .iter()
-                .filter_map(|n| absolute(n, home))
-                .filter_map(|p| eitri::fs::canonicalize(b, &p).ok())
-                .collect()
-        };
-        let folders = roots(&raw.folders)
-            .into_iter()
-            .filter(|f| !broad(b, f, home))
-            .collect();
-        Ok(Trusted {
-            folders,
-            untrusted: roots(&raw.untrusted),
-        })
+        let _only_when_used_elsewhere = (&raw.allowed, &raw.denied, raw.version);
+        Ok(Trusted::from_names(b, &raw.folders, &raw.untrusted, home))
     }
 
     /// Whether DIR (its canonical path) is inside a trusted folder and no untrusted root.
@@ -138,7 +165,7 @@ pub struct Answer {
     pub problem: Option<String>,
 }
 
-/// Whether DIR is inside a folder FILE (the editor's `trusted-folders.eld`) trusts, HOME the user's home.  A missing
+/// Whether DIR is inside a folder FILE (`trusted-folders.toml`) trusts, HOME the user's home.  A missing
 /// file trusts nothing and says nothing; any other problem is in `problem` once per change of the file.
 impl Trust {
     pub fn trusts(&self, b: &saman::Blocking, file: &Path, home: &Path, dir: &Path) -> Answer {
@@ -199,8 +226,7 @@ impl Trust {
 mod tests {
     use super::*;
 
-    /// The file as the editor writes it (`drgnx-trust-update`; the ERT `drgnx-trust/the-file-the-hub-reads` writes
-    /// it with the editor's own writer and compares it with this one).
+    /// The old Lisp file and the TOML file, the same folders in each.
     const FIXTURE: &str = include_str!("../../../../test/fixtures/trusted-folders.eld");
     const FIXTURE_TOML: &str = include_str!("../../../../test/fixtures/trusted-folders.toml");
 
@@ -213,20 +239,20 @@ mod tests {
     }
 
     fn file(b: &saman::Blocking, d: &Path, text: &str) -> PathBuf {
-        let f = d.join("trusted-folders.eld");
+        let f = d.join("trusted-folders.toml");
         eitri::fs::write(b, &f, text).unwrap();
         f
     }
 
     #[test]
-    fn the_editors_file_reads() {
+    fn the_fixture_file_reads() {
         saman::entry(|b| {
-            let t = Trusted::parse(b, FIXTURE.as_bytes(), Path::new("/home/u")).unwrap();
+            let t = Trusted::parse(b, FIXTURE_TOML.as_bytes(), Path::new("/home/u")).unwrap();
             // the fixture's folders do not exist here, so none canonicalises: the file reads, trusting nothing
             assert_eq!(t, Trusted::default());
             // the same text with real folders
             let (d, home, proj) = dirs(b);
-            let text = FIXTURE
+            let text = FIXTURE_TOML
                 .replace("/srv/a/", &format!("{}/", proj.display()))
                 .replace("/srv/b/", &format!("{}/", home.join("other").display()));
             eitri::fs::create_dir_all(b, home.join("other")).unwrap();
@@ -251,7 +277,7 @@ mod tests {
             let (d, home, proj) = dirs(b);
             let t = Trusted::parse(
                 b,
-                format!("(:version 2 :folders (\"{}/\"))", proj.display()).as_bytes(),
+                format!("schema = 1\nfolders = [\"{}/\"]\n", proj.display()).as_bytes(),
                 &home,
             )
             .unwrap();
@@ -275,7 +301,7 @@ mod tests {
         saman::entry(|b| {
             let (d, home, proj) = dirs(b);
             let text = format!(
-                "(:version 2 :folders (\"/\" \"{}/\" \"/tmp/\" \"{}/\") :untrusted (\"{}/\"))",
+                "schema = 1\nfolders = [\"/\", \"{}/\", \"/tmp/\", \"{}/\"]\nuntrusted = [\"{}/\"]\n",
                 home.display(),
                 proj.display(),
                 proj.join("sub").display()
@@ -297,11 +323,12 @@ mod tests {
             let (d, home, proj) = dirs(b);
             let hub = Trust::default();
             for (text, why) in [
-                ("(:version 2 :folders", "does not read"),
-                ("(:version 9 :folders (\"/x/\"))", "newer"),
-                ("(:version 2 :folders \"/x/\")", "mistake"),
-                ("(:version 2)", "mistake"),
-                ("(:version 2 :folders ()) (:version 2)", "more than one"),
+                ("schema = 1\nfolders = [", "does not read"),
+                ("schema = 9\nfolders = [\"/x/\"]\n", "schema 9"),
+                ("schema = 1\nfolders = \"/x/\"\n", "does not read"),
+                ("schema = 1\n", "does not read"),
+                ("schema = 1\nfolders = []\nallowed = []\n", "does not read"),
+                ("(:version 2 :folders ())", "does not read"),
             ] {
                 let f = file(b, d.path(), text);
                 let a = hub.trusts(b, &f, &home, &proj);
@@ -320,7 +347,7 @@ mod tests {
                 );
             }
             // no file: nothing trusted, nothing said
-            let none = d.path().join("none.eld");
+            let none = d.path().join("none.toml");
             assert_eq!(
                 hub.trusts(b, &none, &home, &proj),
                 Answer {
@@ -336,13 +363,13 @@ mod tests {
     fn the_file_is_read_again_when_it_changes() {
         saman::entry(|b| {
             let (d, home, proj) = dirs(b);
-            let f = file(b, d.path(), "(:version 2 :folders ())");
+            let f = file(b, d.path(), "schema = 1\nfolders = []\n");
             let hub = Trust::default();
             assert!(!hub.trusts(b, &f, &home, &proj).trusted);
             eitri::fs::write(
                 b,
                 &f,
-                format!("(:version 2 :folders (\"{}/\"))", proj.display()),
+                format!("schema = 1\nfolders = [\"{}/\"]\n", proj.display()),
             )
             .unwrap();
             // a write within the same clock tick keeps the stamp: move it on, as an editor's later write does

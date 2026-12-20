@@ -2090,7 +2090,7 @@ pub struct SearchSpec {
 }
 
 /// One saved search: its NAME, the search, whether it is PINNED to the view's header (a live count), whether it comes
-/// from the project's `.drgnx/searches.eld` (PROJECT: read-only here) and whether the user shared it there (SHARED).
+/// from the project's `.drgnx/searches.toml` (PROJECT: read-only here) and whether the user shared it there (SHARED).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SavedSearch {
@@ -2112,8 +2112,8 @@ pub struct RecentAnswer {
     pub recent: Vec<SearchSpec>,
 }
 
-/// `search/saved/list`'s answer: the hub's saved searches of ROOT, then the project's; PROBLEMS names each form of
-/// `.drgnx/searches.eld` that was refused, and why.
+/// `search/saved/list`'s answer: the hub's saved searches of ROOT, then the project's; PROBLEMS names each search of
+/// `.drgnx/searches.toml` that was refused, and why.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_256)]
@@ -2374,7 +2374,7 @@ pub(crate) fn methods() -> Vec<Method> {
             "search/saved/list", SearchSavedList(RootParams) -> SavedList,
             size: Small,
             classes: [User], writes: false,
-            doc: "a project's saved searches: the hub's, then the project's .drgnx/searches.eld (read as data only, nothing evaluated; a refused form is named in problems)",
+            doc: "a project's saved searches: the hub's, then the project's .drgnx/searches.toml (read as data only, nothing evaluated; a refused search is named in problems)",
         ),
         method!(
             "search/saved/put", SearchSavedPut(SavedPutParams) -> bool,
@@ -2392,7 +2392,7 @@ pub(crate) fn methods() -> Vec<Method> {
             "search/saved/share", SearchSavedShare(SavedNameParams) -> SavedShared,
             size: Small,
             classes: [User], writes: true,
-            doc: "write a saved search into the project's .drgnx/searches.eld (atomically: a temporary file, then a rename; the rest of the file kept as it was), on the user's click",
+            doc: "write a saved search into the project's .drgnx/searches.toml as a [[search]] row (atomically: a temporary file, then a rename; the comments and the other rows kept as they were), on the user's click",
         ),
         method!(
             "search/files", SearchFiles(FilesParams) -> FilesAnswer,

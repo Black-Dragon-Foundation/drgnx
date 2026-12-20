@@ -269,14 +269,14 @@ impl Session {
         }
     }
 
-    /// Whether the session's folder is one the user trusted (`trusted-folders.eld`, [`fylgja::trust`]): fail closed.  A
+    /// Whether the session's folder is one the user trusted (`trusted-folders.toml`, [`fylgja::trust`]): fail closed.  A
     /// problem with the file is said once per change to every editor.
     pub(super) async fn cwd_trusted(&self) -> bool {
         let env = runstav::paths::Env::process();
         let Some(home) = env.vars.get(stig::HOME_VAR).cloned() else {
             return false;
         };
-        let file = runstav::paths::state_dir(&env).join("trusted-folders.eld");
+        let file = runstav::paths::state_dir(&env).join("trusted-folders.toml");
         let (hub, cwd) = (self.hub.clone(), self.cwd.clone());
         let Ok(answer) = saman::blocking::FS
             .run("einherjar-trust", move |b| {

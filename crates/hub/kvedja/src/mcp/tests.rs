@@ -346,13 +346,13 @@ fn searches_reads_the_recent_and_the_saved() {
     let b = Rec::new(vec![(
         "search/saved/list",
         json!({"saved": [{"name": "todo", "search": spec, "pinned": true, "project": false, "shared": false}],
-               "problems": ["searches.eld: line 3 is not a search"]}),
+               "problems": ["searches.toml: line 3 is not a search"]}),
     )]);
     let t = text(run(&b, "searches", json!({"kind": "saved"})));
     assert_eq!(only(&b).0, "search/saved/list");
     assert_eq!(
         t,
-        "todo (pinned): text: needle  [changed; include src/]\nrefused: searches.eld: line 3 is not a search\n"
+        "todo (pinned): text: needle  [changed; include src/]\nrefused: searches.toml: line 3 is not a search\n"
     );
     assert!(checks("searches", json!({"kind": "all"})).is_err());
 }
