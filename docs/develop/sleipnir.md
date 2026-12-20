@@ -437,7 +437,9 @@ reclaim, and `memory.low` is set on no slice. What is left of live resizing:
   `Order::RunnerWeights`) at the first look of a `serve` and at each change of mode (the controller's `RunnerWeights`
   action), only when they differ from the last write; a hello writes none, and a change of mode writes no memory limit.
 
-A runner in `fill` asks for a job with a `pull` (the version of its last `state` and its free-for-jobs figure); the hub
+A runner in `fill` asks for a job with a `pull` (the version of its last `state` and its free-for-jobs figure, from the
+same formula as the state's on the attempts as they are now: an attempt admitted since the last look counts its owed
+room, so the pull after an `admit` never says that room is free; the answer to the offer stays the `admit` only); the hub
 answers with a `job` (the first job of its order that fits), or with `no-job`. `job-waiting` tells the runner when a
 queued job could run on it, on change and after each `hello-ok`. The head of the queue that waited `head-wait` (6 s)
 reaches ONE runner, chosen by the hub by the earliest finish, as `no-job` or `job` with `head.drain_here`; the

@@ -591,13 +591,11 @@ impl<W: Write + 'static> Serve<W> {
         let Some(c) = self.link.ctl.as_ref() else {
             return Next::Go;
         };
-        let free = match &c.sent {
-            Some(f)
-                if matches!(c.state, forseti::control::State::Fill)
-                    && c.settle_until_ms.is_none() =>
-            {
-                f.free_for_jobs_mib
-            }
+        let fill = c.sent.is_some()
+            && matches!(c.state, forseti::control::State::Fill)
+            && c.settle_until_ms.is_none();
+        let free = match self.free_now() {
+            Some(free) if fill => free,
             _ => {
                 self.link.pulled = None;
                 return Next::Go;
@@ -612,6 +610,16 @@ impl<W: Write + 'static> Serve<W> {
             version,
             free_for_jobs_mib: free,
         })
+    }
+
+    /// The machine's free figure for jobs now: the one formula ([`forseti::control::free_for_jobs`], which the state
+    /// frame's figure comes from too) on the last look and the attempts as they are now. An attempt admitted since that
+    /// look (not launched, not read) counts its owed room, from its record: a pull never says that room is free. None: no
+    /// look yet.
+    fn free_now(&self) -> Option<i64> {
+        let last = self.link.last.as_ref()?;
+        let facts = self.facts(last, self.link.next.clone());
+        Some(forseti::control::free_for_jobs(&facts, &self.control_sizing()).0)
     }
 
     /// The machine could not be read: no look stands, so an offer is refused, and the hub hears a state that lets nothing
