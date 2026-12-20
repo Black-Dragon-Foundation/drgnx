@@ -23,7 +23,7 @@ fn reasons() -> Vec<forseti::WaitReason> {
 /// Job x1 offered to r1 (whose last room said plenty), which refuses it with REASON and, for now, says nothing else: the
 /// next pass offers nothing, with the runner's room frame still to come (a forced order: the refusal is read, the pass
 /// runs, and only then the room), and no `ready` after changes that.
-fn refused(q: &Queue, reason: &forseti::WaitReason) {
+pub(super) fn refused(q: &Queue, reason: &forseti::WaitReason) {
     q.submit_on_owner(job("x1", Priority::P3, 64), 100);
     assert_eq!(placed(q, 100).as_deref(), Some("r1"));
     let r = current(q, "x1");

@@ -42,6 +42,7 @@ mod refused_hold;
 mod retention;
 mod retry_settings;
 mod rk;
+mod room_fit;
 mod sandbox_feature;
 mod says;
 use says::*;
