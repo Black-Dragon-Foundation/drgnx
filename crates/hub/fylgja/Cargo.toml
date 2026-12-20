@@ -21,7 +21,6 @@ eitri = { path = "../eitri", version = "0.1.0" }  # the past sessions' reads, th
 hermod = { path = "../hermod", version = "0.1.0" }  # the ACP calls a mode or model switch makes (config)
 urdr = { path = "../urdr", version = "0.1.0" }
 minni = { path = "../minni", version = "0.1.0" }  # other CLIs' session files, read for the past sessions
-huginn = { path = "../../core/huginn", version = "0.1.0", features = ["serde"] }  # trusted-folders.eld, as data
 toml.workspace = true  # trusted-folders.toml
 rusqlite.workspace = true  # the past sessions' index (history.db)
 serde.workspace = true

@@ -615,10 +615,6 @@ pub fn print_form(name: &str, spec: &SearchSpec) -> String {
 }
 
 #[cfg(test)]
-mod eld;
-#[cfg(test)]
-use eld::read_project_eld;
-#[cfg(test)]
 mod shape_tests;
 #[cfg(test)]
 mod tests;

@@ -9,8 +9,6 @@
 //! a root the user untrusted although a trusted one holds it (`untrusted`) is not trusted.  The file is read again
 //! when its modification time changes.
 
-#[cfg(test)]
-use huginn::read::{Limits, read_all};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -31,21 +29,6 @@ struct File {
     folders: Vec<String>,
     #[serde(default)]
     untrusted: Vec<String>,
-}
-
-/// The old Lisp file's form, for the golden test until the switch.
-#[cfg(test)]
-#[derive(Deserialize)]
-struct Raw {
-    #[serde(default)]
-    version: Option<i64>,
-    folders: Vec<String>,
-    #[serde(default)]
-    untrusted: Vec<String>,
-    #[serde(default)]
-    allowed: Option<serde_json::Value>,
-    #[serde(default)]
-    denied: Option<serde_json::Value>,
 }
 
 /// What the file trusts: canonical roots.
@@ -116,22 +99,6 @@ impl Trusted {
             folders,
             untrusted: roots(untrusted),
         }
-    }
-
-    /// The old reader of the Lisp file, kept for the golden test until the switch.
-    #[cfg(test)]
-    fn parse_eld(b: &saman::Blocking, bytes: &[u8], home: &Path) -> villa::Result<Trusted> {
-        let nodes = read_all(bytes, Limits::default())
-            .map_err(|r| villa::Error::invalid(format!("does not read: {r:?}")))?;
-        let node = match nodes.as_slice() {
-            [] => return Ok(Trusted::default()),
-            [one] => one,
-            _ => return Err(villa::Error::invalid("holds more than one form")),
-        };
-        let raw: Raw = huginn::de::from_node(node)
-            .map_err(|e| villa::Error::invalid(format!("has a mistake: {e}")))?;
-        let _only_when_used_elsewhere = (&raw.allowed, &raw.denied, raw.version);
-        Ok(Trusted::from_names(b, &raw.folders, &raw.untrusted, home))
     }
 
     /// Whether DIR (its canonical path) is inside a trusted folder and no untrusted root.
@@ -226,8 +193,7 @@ impl Trust {
 mod tests {
     use super::*;
 
-    /// The old Lisp file and the TOML file, the same folders in each.
-    const FIXTURE: &str = include_str!("../../../../test/fixtures/trusted-folders.eld");
+    /// The trust file fixture: two folders.
     const FIXTURE_TOML: &str = include_str!("../../../../test/fixtures/trusted-folders.toml");
 
     fn dirs(b: &saman::Blocking) -> (tempfile::TempDir, PathBuf, PathBuf) {
@@ -384,9 +350,9 @@ mod tests {
         .unwrap();
     }
 
-    /// Golden: the fixture reads the same from `trusted-folders.eld` and `trusted-folders.toml`, with real folders.
+    /// The fixture, with real folders, trusts its two folders and no other.
     #[test]
-    fn the_trust_fixture_reads_the_same_from_toml() {
+    fn the_trust_fixture_reads_from_toml() {
         saman::entry(|b| {
             let (d, home, proj) = dirs(b);
             eitri::fs::create_dir_all(b, home.join("other")).unwrap();
@@ -394,10 +360,10 @@ mod tests {
                 text.replace("/srv/a/", &format!("{}/", proj.display()))
                     .replace("/srv/b/", &format!("{}/", home.join("other").display()))
             };
-            let old = Trusted::parse_eld(b, real(FIXTURE).as_bytes(), &home).unwrap();
-            assert_eq!(old.folders.len(), 2);
-            let new = Trusted::parse(b, real(FIXTURE_TOML).as_bytes(), &home).ok();
-            assert_eq!(new, Some(old));
+            let t = Trusted::parse(b, real(FIXTURE_TOML).as_bytes(), &home).unwrap();
+            assert_eq!(t.folders.len(), 2);
+            assert!(t.trusts(b, &proj.join("sub")));
+            assert!(!t.trusts(b, &home));
             drop(d);
         })
         .unwrap();

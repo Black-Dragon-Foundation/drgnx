@@ -1,8 +1,6 @@
 //! `pack.toml` as types (design §3.2). Every field is frozen here: `deny_unknown_fields` everywhere, so a misspelt or
 //! future key is refused with its path and its line. A key is the field's name (`tree_sha256`).
 
-#[cfg(test)]
-use huginn::read::{Limits, read_all};
 use serde::Deserialize;
 
 /// The manifest format this crate reads. A pack says it in `schema`.
@@ -10,13 +8,6 @@ pub const SCHEMA: i64 = 1;
 
 /// The most a manifest may hold, in bytes.
 const MAX_BYTES: usize = 256 * 1024;
-
-/// The old reader's limits (the golden test's).
-#[cfg(test)]
-const LIMITS: Limits = Limits {
-    max_bytes: MAX_BYTES,
-    max_depth: 24,
-};
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -517,25 +508,4 @@ fn checked(m: Manifest) -> Result<Manifest, PackError> {
         }
     }
     Ok(m)
-}
-
-/// The old reader of `pack.eld`, kept for the golden test until the switch.
-#[cfg(test)]
-pub(crate) fn read_eld(bytes: &[u8]) -> Result<Manifest, PackError> {
-    let nodes = read_all(bytes, LIMITS).map_err(|e| plain(format!("pack.eld: {e}")))?;
-    let [node] = nodes.as_slice() else {
-        return Err(plain(format!(
-            "pack.eld holds {} forms; it is one plist",
-            nodes.len()
-        )));
-    };
-    let m: Manifest = serde_path_to_error::deserialize(huginn::de::Deserializer::new(node))
-        .map_err(|e| {
-            let path = e.path().to_string();
-            PackError {
-                path: (path != ".").then_some(path),
-                message: e.into_inner().message,
-            }
-        })?;
-    checked(m)
 }

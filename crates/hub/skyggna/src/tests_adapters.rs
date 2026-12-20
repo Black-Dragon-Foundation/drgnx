@@ -88,15 +88,12 @@ fn the_table_is_data_and_nothing_in_it_is_evaluated() {
     );
 }
 
-/// Golden: the table reads the same from `etc/debug-adapters.eld` and `etc/debug-adapters.toml` (the `defaults` JSON
-/// values equal, keys inside them as the old reader gave them).
+/// The shipped table reads from `etc/debug-adapters.toml`, with more than three adapters.
 #[test]
-fn the_adapter_table_reads_the_same_from_toml() {
-    let old = Table::read_eld(include_bytes!("../../../../etc/debug-adapters.eld"))
-        .expect("the Lisp table reads");
-    assert!(old.0.len() > 3);
-    let new = Table::read(include_bytes!("../../../../etc/debug-adapters.toml")).ok();
-    assert_eq!(new, Some(old));
+fn the_adapter_table_reads_from_toml() {
+    let t = Table::read(include_bytes!("../../../../etc/debug-adapters.toml"))
+        .expect("the shipped table reads");
+    assert!(t.0.len() > 3);
 }
 
 #[test]

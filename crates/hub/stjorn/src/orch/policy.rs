@@ -5,8 +5,6 @@
 
 use std::path::Path;
 
-#[cfg(test)]
-use huginn::read::{Limits, read_all};
 use serde::Deserialize;
 use vordr::pack::Pack;
 
@@ -188,24 +186,6 @@ pub fn read_pack(text: &str) -> villa::Result<Pack> {
     }
 }
 
-/// The old reader of a Lisp pack file, kept for the golden test until the switch.
-#[cfg(test)]
-fn read_pack_eld(text_: &str) -> villa::Result<Pack> {
-    let nodes = read_all(text_.as_bytes(), Limits::default())
-        .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let node = nodes
-        .first()
-        .ok_or_else(|| villa::Error::invalid("the pack file is empty"))?;
-    let pack: Pack =
-        huginn::de::from_node(node).map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let problems = pack.problems();
-    if problems.is_empty() {
-        Ok(pack)
-    } else {
-        Err(villa::Error::invalid(problems.join("; ")))
-    }
-}
-
 /// The pack drgnx ships.
 pub fn default_pack() -> Pack {
     read_pack(DEFAULT_PACK).expect("etc/orch/drgnx-default.toml reads (orch::policy::tests)")
@@ -234,17 +214,6 @@ mod tests {
             read_pack("name = \"x\"\nversion = 1\n[[rules]]\nid = \"nope\"\nkind = \"enforced\"\n")
                 .is_err()
         );
-    }
-
-    /// Golden: the shipped pack reads the same from `drgnx-default.eld` and `drgnx-default.toml` (the third rule's doc
-    /// names the new policy file).
-    #[test]
-    fn the_default_pack_reads_the_same_from_toml() {
-        let mut old = read_pack_eld(include_str!("../../../../../etc/orch/drgnx-default.eld"))
-            .expect("the Lisp pack reads");
-        old.rules[2].doc = old.rules[2].doc.replace("affected.eld", "affected.toml");
-        let new = read_pack(include_str!("../../../../../etc/orch/drgnx-default.toml")).ok();
-        assert_eq!(new, Some(old));
     }
 
     #[test]

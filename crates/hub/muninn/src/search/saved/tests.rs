@@ -211,12 +211,7 @@ fn saved_put_list_and_delete() {
     .unwrap();
 }
 
-/// The team's searches, as the old Lisp file held them and as the TOML file holds them (the golden pair).
-const TEAM_ELD: &str = r#";; the team's searches
-(:name "Unwraps" :mode text :query "\\.unwrap\\(\\)" :regexp t :case t :include ("*.rs") :scope changed :changed-lines t)
-(:name "Queue" :mode symbol :query "drgnx-gateway--queue")
-(:name "Retries" :mode meaning :query "where do we retry a failed request" :scope branch :base "main")
-"#;
+/// The team's searches, as the project file holds them.
 const TEAM_TOML: &str = r#"# the team's searches
 [[search]]
 name = "Unwraps"
@@ -240,13 +235,6 @@ query = "where do we retry a failed request"
 scope = "branch"
 base = "main"
 "#;
-
-#[test]
-fn shared_searches_read_the_same_from_toml() {
-    let old = read_project_eld(TEAM_ELD.as_bytes());
-    assert_eq!(old.0.len(), 3);
-    assert_eq!(read_project(TEAM_TOML.as_bytes()), old);
-}
 
 /// A file the user edited by hand (a comment, a row): sharing a search adds one row and keeps the comment and the row.
 #[test]

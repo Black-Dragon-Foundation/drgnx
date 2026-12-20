@@ -2,8 +2,6 @@
 //! launch.json `type` to an adapter, says how to find it (a program on `PATH`, a file in drgnx's tools folder, a Python
 //! module in the tools venv) and how to start it (stdio, or TCP on a free port on 127.0.0.1 the hub picks).
 
-#[cfg(test)]
-use huginn::read::{Limits, read_all};
 use serde::Deserialize;
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
@@ -124,21 +122,6 @@ impl Table {
             )));
         }
         Ok(Table(file.adapter))
-    }
-
-    /// The old reader of the Lisp table, kept for the golden test until the switch.
-    #[cfg(test)]
-    pub(crate) fn read_eld(bytes: &[u8]) -> villa::Result<Table> {
-        let nodes = read_all(bytes, Limits::default())
-            .map_err(|r| villa::Error::invalid(format!("the adapter table: {r:?}")))?;
-        let [node] = nodes.as_slice() else {
-            return Err(villa::Error::invalid(
-                "the adapter table: one list of adapters",
-            ));
-        };
-        let list: Vec<Adapter> = huginn::de::from_node(node)
-            .map_err(|e| villa::Error::invalid(format!("the adapter table: {e}")))?;
-        Ok(Table(list))
     }
 
     /// drgnx's own table: the adapters of `etc/debug-adapters.toml` (the ones no pack owns), then those of the

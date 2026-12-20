@@ -17,12 +17,12 @@
 pub mod builtin;
 pub mod check;
 pub mod dir;
-#[cfg(test)]
-mod golden_tests;
 pub mod highlights;
 pub mod job;
 pub mod lock;
 pub mod manifest;
+#[cfg(test)]
+mod read_tests;
 pub mod registry;
 pub mod reserved;
 

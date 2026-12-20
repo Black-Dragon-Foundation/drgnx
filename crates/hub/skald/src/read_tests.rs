@@ -1,21 +1,19 @@
-//! The golden test of the move from Lisp data to TOML: every built-in pack reads the same from its `pack.eld` and its
-//! `pack.toml`; and the TOML readers' refusals (a misspelt key, another schema). test-pattern: pure (D): compiled-in
-//! texts, no file read.
+//! The TOML readers: every built-in pack's `pack.toml` reads, with the fields only some packs carry; and the readers'
+//! refusals (a misspelt key, another schema, Lisp). test-pattern: pure (D): compiled-in texts, no file read.
 
 use crate::lock::{self, Lock, LockGrammar, LockPack};
-use crate::manifest::{read, read_eld};
+use crate::manifest::read;
 
-macro_rules! pairs {
+macro_rules! packs {
     ($($p:literal),* $(,)?) => {
         [$((
             $p,
-            include_str!(concat!("../../../../packs/", $p, "/pack.eld")),
             include_str!(concat!("../../../../packs/", $p, "/pack.toml")),
         )),*]
     };
 }
 
-const PAIRS: [(&str, &str, &str); 27] = pairs![
+const PACKS: [(&str, &str); 27] = packs![
     "c",
     "cpp",
     "csharp",
@@ -46,15 +44,15 @@ const PAIRS: [(&str, &str, &str); 27] = pairs![
 ];
 
 #[test]
-fn every_builtin_pack_reads_the_same_from_toml() {
-    for (name, eld, toml) in PAIRS {
-        let old = read_eld(eld.as_bytes()).unwrap_or_else(|e| panic!("{name}: pack.eld: {e}"));
-        assert_eq!(read(toml.as_bytes()).ok(), Some(old), "{name}");
+fn every_builtin_pack_reads_from_toml() {
+    for (name, toml) in PACKS {
+        let m = read(toml.as_bytes()).unwrap_or_else(|e| panic!("{name}: pack.toml: {e:?}"));
+        assert_eq!(m.pack, name);
     }
-    // the fields only some packs carry are in the pairs
+    // the fields only some packs carry are read
     let has = |p: &str, f: &dyn Fn(&crate::Manifest) -> bool| {
-        let (_, eld, _) = PAIRS.iter().find(|(n, ..)| *n == p).unwrap();
-        f(&read_eld(eld.as_bytes()).unwrap())
+        let (_, toml) = PACKS.iter().find(|(n, _)| *n == p).unwrap();
+        f(&read(toml.as_bytes()).unwrap())
     };
     for p in ["kotlin", "swift", "zig"] {
         assert!(
@@ -74,7 +72,7 @@ fn every_builtin_pack_reads_the_same_from_toml() {
 /// A pack author misspells a key: the reader names its path and its line, never a silent default.
 #[test]
 fn a_misspelt_pack_key_names_its_path_and_line() {
-    let (_, _, rust) = PAIRS.iter().find(|(n, ..)| *n == "rust").unwrap();
+    let (_, rust) = PACKS.iter().find(|(n, _)| *n == "rust").unwrap();
     let line = rust
         .lines()
         .position(|l| l.starts_with("tree_sha256"))
