@@ -272,7 +272,8 @@ a timer or a count of runs.
   censored, or measured a heavy unit at 80 % of its known peak. A key whose rows name no unit at all has nothing to
   warm (an unpack, a script): every row of it is cold, so one run makes it `Known`, and the next run is sized by its
   use, not as a probe (held-inputs findings, P3). A key that names units in any row keeps the rule above, so a cached
-  build that compiled nothing stays warm. The envelope is the biggest sample of the last
+  build that compiled nothing stays warm; the prune (`estimate::keep`) keeps the newest row that names a unit, so it
+  never turns such a key's warm rows cold. The envelope is the biggest sample of the last
   `cold-runs` cold rows; it never falls with age.
 - **The need** (`grant::need(est, n, unit_mib)`): `max(256 MiB + sum of the n biggest unit peaks, the biggest cold
   sample at jobs ≤ n)`. `grant::size(est, ctx, settings)` picks the largest `{jobs}` whose `need × cap-margin` fits

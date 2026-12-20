@@ -273,7 +273,7 @@ fn rank(mut values: Vec<u64>, pct: usize) -> u64 {
 /// (held-inputs findings, P3): every row of it is cold, so one run makes it known. The rule is per key, not per row: a
 /// cached build that compiled nothing names no unit in that row, and it stays warm.
 pub fn classify(rows: &[HistRow], s: &SizingSettings) -> Vec<Class> {
-    let any_units = rows.iter().any(|r| !r.sz.units.is_empty());
+    let any_units = rows.iter().any(|r| usable(r) && !r.sz.units.is_empty());
     let first = |r: &HistRow| r.sz.reuse != Reuse::SameEpoch || r.sz.censored_mem || !any_units;
     let mut known: BTreeMap<&str, u64> = BTreeMap::new();
     for r in rows.iter().filter(|r| usable(r) && first(r)) {
@@ -509,6 +509,14 @@ pub fn keep(rows: &[HistRow], now: u64, s: &SizingSettings) -> Vec<bool> {
             predicted_left -= 1;
             kept[i] = true;
         }
+    }
+    // a key that names units keeps one row that names them, so the prune never turns its warm rows cold ([`classify`])
+    if !(0..rows.len()).any(|i| kept[i] && !rows[i].sz.units.is_empty())
+        && let Some(i) = (0..rows.len())
+            .filter(|i| usable(&rows[*i]) && !rows[*i].sz.units.is_empty())
+            .max_by_key(|i| (rows[*i].at, *i))
+    {
+        kept[i] = true;
     }
     kept
 }
