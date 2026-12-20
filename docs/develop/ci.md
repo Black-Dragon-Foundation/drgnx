@@ -80,7 +80,9 @@ changes nothing there (the pack test `drgnx_dev_profile_has_no_debug_for_depende
 ## Build scope
 
 A filter that names its packages builds only those packages (the user, 2026-12-17: a check of one test built 23 crates in
-six minutes). The stage `nextest` and the stage `build` it needs both carry `scope-from = "nextest"`. When the check's
+six minutes). The stage `nextest`, the stage `build` it needs and the stage `clippy` carry `scope-from = "nextest"`, so a
+re-check `clippy nextest=package(a) | package(b)` type-checks a and b only (`--all-features` still holds: clippy has no
+`{scope-features}`). When the check's
 `nextest=FILTER` says which packages it can select, `{scope}` in their `run` is `-p A -p B` and `{scope-features}` holds the
 `scope-features` of those packages only (`cargo -p X --features ratatoskr/test-hooks` fails when `ratatoskr` is not
 selected). Otherwise `{scope}` is `--workspace`.
