@@ -84,7 +84,8 @@ The rules of the move:
   by a program that is gone.
 
 `xtask/tests/test_targets.rs` (`every_package_has_one_integration_test_program`) fails for a package that keeps
-autotests with more than three programs, for a file that is neither a module of `it` nor a `[[test]]`, and for a
+autotests with more than three programs, for a file that is neither a module of `it`, a `[[test]]` nor a module that
+a `[[test]]` loads by `#[path]` (ratatoskr's `groups/fleet.rs`), and for a
 `[[test]]` with no reason above it.
 
 ## Debug information and the linker

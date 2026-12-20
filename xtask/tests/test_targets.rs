@@ -124,12 +124,26 @@ fn program_faults(b: &saman::Blocking, dir: &Path) -> Vec<String> {
     {
         faults.push(format!("{shown}: no [[test]] `it` at tests/main.rs"));
     }
+    // the roots of the programs of their own; a file one of them loads by `#[path = "…/NAME.rs"]` is a module of it
+    let roots: Vec<String> = declared
+        .iter()
+        .filter(|(_, p)| p != "tests/main.rs")
+        .map(|(_, p)| eitri::fs::read_to_string(b, at.join(p)).unwrap_or_default())
+        .collect();
     for (path, line) in sources.iter().filter(|(p, _)| p != "tests/main.rs") {
         let apart = declared.iter().any(|(_, p)| p == path);
         let module = main.lines().any(|l| l.trim() == line);
-        if !apart && !module {
+        let base = path.strip_prefix("tests/").unwrap_or(path);
+        let loaded = roots.iter().any(|r| {
+            r.lines().any(|l| {
+                let l = l.trim();
+                l.starts_with("#[path = \"")
+                    && (l.ends_with(&format!("/{base}\"]")) || l.ends_with(&format!("\"{base}\"]")))
+            })
+        });
+        if !apart && !module && !loaded {
             faults.push(format!(
-                "{shown}: {path} is no module of tests/main.rs (`{line}`) and no [[test]]"
+                "{shown}: {path} is no module of tests/main.rs (`{line}`), no [[test]] and no module of one"
             ));
         }
     }
