@@ -5,3 +5,5 @@ Deleted when: viewer plan Wave 7 close-out and Living Document UI plan, last tas
 Reference code from the ratatoskr split (Wave 0b): not compiled, not formatted, not linted, not run. Hrafn indexes it; a search hit here is reference.
 
 `hrafn::grep` is gone (Hrafn h6): the uses of it in `search/` and `files.rs` (`Query`, `Match`, `line_regex`, `line_matches`, `searched`, `Ignore`, `CONTEXT_CHARS`) map to `hrafn::exact` (`ExactQuery`, `ExactHit`, `scan`, `visible_name` with `Caller`) when the viewer plan rebuilds the view.
+
+icons data: etc/icons/files.toml (was files.eld); view/icons.rs reads the old path
