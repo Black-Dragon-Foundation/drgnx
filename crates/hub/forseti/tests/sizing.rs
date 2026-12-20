@@ -42,17 +42,9 @@ fn row(at: u64, peak: u64, verdict: Verdict, sz: RowSizing) -> HistRow {
     }
 }
 
-/// A cached pass: a reused folder at the same epoch, small; it names a unit, so its key warms something.
+/// A cached pass: a reused folder at the same epoch, small.
 fn warm(at: u64, peak: u64) -> HistRow {
-    row(
-        at,
-        peak,
-        Verdict::Pass,
-        RowSizing {
-            units: vec![("cached".into(), 50)],
-            ..Default::default()
-        },
-    )
+    row(at, peak, Verdict::Pass, RowSizing::default())
 }
 
 /// A cold pass with the given units.
@@ -388,12 +380,15 @@ const UNITS: [(&str, u64); 12] = [
 #[test]
 fn job_sizing_replays_the_switch_proof_run() {
     let s = SizingSettings::default();
+    // a build key: its cached runs name a unit, so they stay warm (P3)
+    let cached = |at: u64| {
+        let mut r = warm(at, 254);
+        r.sz.units = vec![("cached".into(), 50)];
+        r
+    };
 
     // F1: three heavy stages of `mem = [2048, 22528]`: one starts (a probe, the whole cap), two wait on the probe slot.
-    for rows in [
-        vec![],
-        (0..7).map(|i| warm(100 + i, 254)).collect::<Vec<_>>(),
-    ] {
+    for rows in [vec![], (0..7).map(|i| cached(100 + i)).collect::<Vec<_>>()] {
         let e = est(&rows, &s);
         let first = size(&e, &ctx(), &s).expect("the first probe starts");
         assert!(first.probe, "{e:?}");
@@ -416,7 +411,7 @@ fn job_sizing_replays_the_switch_proof_run() {
     }
 
     // F3: seven cached rows and one `oom` row at 2048 MiB: the row is kept and the next cap is above 2048 × 1.5.
-    let mut rows: Vec<HistRow> = (0..7).map(|i| warm(100 + i, 254)).collect();
+    let mut rows: Vec<HistRow> = (0..7).map(|i| cached(100 + i)).collect();
     rows.push(oom(200, 2048, 1));
     let e = est(&rows, &s);
     assert!(matches!(e, Estimate::Known { .. }), "{e:?}");
@@ -429,7 +424,7 @@ fn job_sizing_replays_the_switch_proof_run() {
     assert_eq!(g.grant.mem_cap_mib, 20_400, "{g:?}");
     // 50 warm rows and 60 days later: the cap does not fall
     for i in 0..50 {
-        rows.push(warm(400 + i, 254));
+        rows.push(cached(400 + i));
     }
     let late = est(&rows, &s);
     let later = size(&late, &ctx(), &s).unwrap();
@@ -482,7 +477,14 @@ fn an_estimate_has_a_reason_when_it_is_not_known() {
             why: UnknownWhy::NoRows
         }
     );
-    let rows: Vec<HistRow> = (0..4).map(|i| warm(i, 300)).collect();
+    // the key warms something (its rows name a unit), so its same-epoch rows stay warm
+    let rows: Vec<HistRow> = (0..4)
+        .map(|i| {
+            let mut r = warm(i, 300);
+            r.sz.units = vec![("cached".into(), 50)];
+            r
+        })
+        .collect();
     assert!(matches!(
         est(&rows, &s),
         Estimate::Partial {
@@ -696,7 +698,8 @@ fn a_run_is_predicted_warm_only_at_the_same_epoch_with_no_heavy_unit_to_rebuild(
 #[test]
 fn a_key_in_warm_mode_reserves_the_warm_figure_and_caps_at_the_need() {
     let s = SizingSettings::default();
-    let mut rows = vec![cold(10, 17_000, 0, &[])];
+    // a build key: its cold run names a unit, so its cached runs stay warm (P3)
+    let mut rows = vec![cold(10, 17_000, 0, &[("a", 100)])];
     rows.extend((0..5).map(|i| warm(20 + i, 300)));
     let e = est(&rows, &s);
     let mut c = ctx();
@@ -790,7 +793,18 @@ proptest! {
                 && !(r.disturbed && !r.sz.censored_mem);
             saw_cold |= was_cold;
             cold_n += usize::from(was_cold);
+            // the first row that names a unit turns the key's earlier same-epoch rows warm again (P3: a key that warms
+            // nothing has only cold rows), so the envelope starts again from that row's classes
+            let first_units = !r.sz.units.is_empty() && rows.iter().all(|o| o.sz.units.is_empty());
             rows.push(r);
+            if first_units {
+                last_envelope = None;
+                cold_n = rows
+                    .iter()
+                    .zip(classify(&rows, &s))
+                    .filter(|(o, c)| *c == Class::Cold && !(o.disturbed && !o.sz.censored_mem))
+                    .count();
+            }
             let e = est(&rows, &s);
             prop_assert_eq!(matches!(e, Estimate::Known { .. }), saw_cold, "a cold row makes a key known: {:?}", e);
             if let Estimate::Known { envelope_mib, cold: win, .. } = &e {
