@@ -2821,6 +2821,27 @@ fn the_pins_keep_the_caches_of_a_running_job() {
     .unwrap();
 }
 
+/// [D] pure (the disk plan review of 2026-12-20, option B: the runner valued each artifact by a prior while the hub held
+/// its measured cost): the pins a runner hears carry the measured cost of each artifact copy it holds, by its register
+/// id, read from the hub's artifact table; another runner's pins carry none of them.
+#[test]
+fn the_pins_carry_the_measured_cost_of_each_artifact_copy_there() {
+    saman::entry(|b2| {
+        let a = "a".repeat(64);
+        let (_d, q) = with_artifacts(b2, vec![present(&a, "fetch", "r1", 1 << 20)]);
+        let id = forseti::artifact::item_id(
+            forseti::artifact::Variant::Author,
+            "p",
+            &forseti::ArtifactKey(a.clone()),
+        );
+        let pins = q.core(|st| Queue::disk_pins(st, "r1"));
+        assert_eq!(pins.costs.get(&id), Some(&1), "{pins:?}");
+        let other = q.core(|st| Queue::disk_pins(st, "r2"));
+        assert!(other.costs.is_empty(), "{other:?}");
+    })
+    .unwrap();
+}
+
 /// Finished attempt R of `x1` on `r1` with RESULT.
 fn finished(q: &Queue, r: &JobRef, result: Value) {
     frame(

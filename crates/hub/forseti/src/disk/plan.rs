@@ -7,8 +7,7 @@
 //!    pin goes after every unpinned item, and `never` items last of all;
 //! 2. over the owner's quota: the free items, the cheap to make again first (a running job's item, a queued job's pin,
 //!    a user's pin, a stage's newest pool folder and an item within its `min-age` stay: placement spec §7.2); in a
-//!    class the role most over its budget first ([`super::roles`]); a quota that the free items cannot meet is reported
-//!    ([`Shortfall`]) after they went;
+//!    class the role most over its budget first ([`super::roles`]);
 //! 3. below `F_low`: the classes over their share first, then every kind in its style's order, until `F_high`, never
 //!    under the reserve; `never` items are skipped;
 //! 4. a kind over its hard `max`: that kind, in its style's order, until under;
@@ -17,6 +16,13 @@
 //!
 //! In every step the dead items ([`PlanPins::dead`]: nothing can use them again) come before the others, whatever
 //! their value; the others keep the value order.
+//!
+//! Steps 2, 4 and 5 are budgets, not free space: a budget that every item that may go for it together cannot meet is
+//! reported ([`Shortfall`], with the biggest item and the biggest pool folder that stay), and then only its dead items
+//! go for it. A live item removed for a budget that stays unmet is lost for nothing, and what the next job needs is
+//! among such items (the disk plan review of 2026-12-20). Steps 1 and 3 protect the disk itself and take what they need.
+//!
+//! An item the hub names a measured cost for ([`PlanPins::costs`]) is valued by it, in place of its kind's prior.
 //!
 //! Steps 4 to 6 wait for an idle machine. Steps 2 to 6 skip an item used within its `min-age`. The newest `keep-newest`
 //! items per name wait last in step 3 and are never taken by steps 4 to 6. Names the old plan of `sleipnir`'s guard
@@ -60,6 +66,9 @@ pub struct PlanPins {
     /// The role of each cache (by id) whose id names one (`cache:cache/<project>/<trust>/<role>/<name>`): step 2 never takes
     /// a cache with a declared budget while a running or queued job of its role holds a pool folder.
     pub cache_roles: BTreeMap<String, Role>,
+    /// The measured cost (whole seconds) of each artifact copy by its id, from the hub ([`super::Pins::costs`]): the plan
+    /// values such an item by it in place of its kind's prior.
+    pub costs: BTreeMap<String, u64>,
 }
 
 /// Why an item stays when the quota can't be met: what holds it.
@@ -174,14 +183,51 @@ pub struct Pass {
     pub now: u64,
 }
 
-/// A quota that the plan cannot meet: what drgnx keeps stays OVER it by this many bytes although every item that may go
-/// has gone into the plan's count. The plan then takes nothing for the quota (step 2): items removed for a quota that
-/// stays unmet are lost for nothing, and what a job will need next is among them. HOLDER is the biggest item that stays
-/// (active, pinned or used within its `min-age`): the one the user may act on.
+/// Which budget a [`Shortfall`] is of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Budget {
+    /// The owner's quota (step 2).
+    #[default]
+    Quota,
+    /// A kind's hard `max`, or a project's `max` of the kind (step 4).
+    Max(ItemKind),
+    /// `total` (step 5).
+    Total,
+}
+
+impl Budget {
+    /// The budget in words.
+    pub fn words(self) -> String {
+        match self {
+            Budget::Quota => "the quota".into(),
+            Budget::Max(k) => format!("the max of {}", k.name()),
+            Budget::Total => "total".into(),
+        }
+    }
+}
+
+/// The biggest pool folder that stays after a pass: what the user may remove to meet a budget.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PoolFolder {
+    pub id: String,
+    pub bytes: u64,
+    #[serde(default)]
+    pub role: Option<Role>,
+}
+
+/// A budget (the quota, a kind's `max`, `total`) that the plan cannot meet: what it counts stays OVER it by this many bytes
+/// although every item that may go has gone into the plan's count. The plan then takes only the dead items
+/// ([`PlanPins::dead`]) for that budget, and no live one: items removed for a budget that stays unmet are lost for nothing,
+/// and what a job will need next is among them (the disk plan review of 2026-12-20; the free-space steps 1 and 3 are no
+/// budget and still take what they need). HOLDER is the biggest item that stays (active, pinned or used within its
+/// `min-age`), POOL the biggest pool folder that stays: the ones the user may act on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shortfall {
+    pub budget: Budget,
     pub over: u64,
     pub holder: Option<Holder>,
+    pub pool: Option<PoolFolder>,
 }
 
 /// The plan of one pass over ITEMS: the removals in order, at most `max_removals` of them.
@@ -189,13 +235,16 @@ pub fn plan(pass: &Pass, items: &[Entry], pins: &PlanPins, p: &DiskPolicy) -> Ve
     plan_noted(pass, items, pins, p).0
 }
 
-/// [`plan`], and the [`Shortfall`] of the quota when step 2 could not meet it.
+/// [`plan`], and the [`Shortfall`] of each budget the plan could not meet, in the order of the steps.
 pub fn plan_noted(
     pass: &Pass,
     items: &[Entry],
     pins: &PlanPins,
     p: &DiskPolicy,
-) -> (Vec<Evict>, Option<Shortfall>) {
+) -> (Vec<Evict>, Vec<Shortfall>) {
+    // an item the hub measured is valued by its cost, not by its kind's prior
+    let costed = super::value::with_costs(items, &pins.costs);
+    let items = &costed[..];
     let held = newest_held(items, p);
     let cands: Vec<Cand> = items
         .iter()
@@ -220,8 +269,8 @@ pub fn plan_noted(
         run.step3(&cands);
     }
     if pass.idle {
-        run.step4(&cands);
-        run.step5(&cands);
+        run.step4(&cands, items, pins);
+        run.step5(&cands, items, pins);
         run.step6(&cands);
     }
     (run.out, run.short)
@@ -483,8 +532,8 @@ struct Run<'p> {
     owner_kind_use: BTreeMap<(ItemKind, String), u64>,
     /// Each project's child budget of each class, by (class, owner): the projects that claim a share of it.
     child: BTreeMap<(ItemKind, String), u64>,
-    /// Step 2 could not meet the quota.
-    short: Option<Shortfall>,
+    /// The budgets the steps could not meet.
+    short: Vec<Shortfall>,
 }
 
 impl<'p> Run<'p> {
@@ -506,7 +555,7 @@ impl<'p> Run<'p> {
             owner_use: BTreeMap::new(),
             owner_kind_use: BTreeMap::new(),
             child: BTreeMap::new(),
-            short: None,
+            short: Vec::new(),
         };
         run.ours = run.freeing.total();
         for e in items.iter().filter(|e| e.item.kind != ItemKind::Unknown) {
@@ -637,9 +686,10 @@ impl<'p> Run<'p> {
     }
 
     /// Step 2: over the owner's quota: the free items go, `never` last: not active, not pinned, not queued, not the newest
-    /// folder of a stage, not used within the `min-age`. What holds an item stays, and a quota that the free items cannot
-    /// meet is told ([`Shortfall`]): the working set is bigger than the quota. The free items go all the same, the ones
-    /// that are cheap to make again first, and in a class the role that is most over its budget first ([`super::roles`]).
+    /// folder of a stage, not used within the `min-age`; the ones that are cheap to make again first, and in a class the
+    /// role that is most over its budget first ([`super::roles`]). What holds an item stays, and a quota that the free
+    /// items cannot meet is told ([`Shortfall`]): the working set is bigger than the quota. Then only the dead items go
+    /// for it: a live item removed for a quota that stays unmet is lost for nothing.
     ///
     /// The quota counts what a removal frees ([`super::freed`]): a clone family frees its shared bytes only when its last
     /// member goes. So the step takes a family whole or not at all: a family with one member that may not go (a pin, a
@@ -674,43 +724,8 @@ impl<'p> Run<'p> {
             .filter(free_to_go)
             .filter(|c| whole(c.id()))
             .collect();
-        let removable = self.freeing.freed_of(list.iter().map(|c| c.id()));
         let over = self.ours.saturating_sub(quota);
-        if over > removable {
-            let go: BTreeSet<&str> = list.iter().map(|c| c.id()).collect();
-            let holder = items
-                .iter()
-                .filter(|e| e.item.kind != ItemKind::Unknown)
-                .filter(|e| !go.contains(e.item.id.as_str()) && !self.gone.contains(&e.item.id))
-                .max_by(|a, b| {
-                    (a.item.bytes + a.item.shared)
-                        .cmp(&(b.item.bytes + b.item.shared))
-                        .then_with(|| b.item.id.cmp(&a.item.id))
-                })
-                .map(|e| {
-                    // the member of its family that a pin or a job holds is the holder, and its family is named
-                    let held = self
-                        .freeing
-                        .family_of(&e.item.id)
-                        .iter()
-                        .filter_map(|m| items.iter().find(|x| x.item.id == *m))
-                        .find_map(|x| real_hold(x, pins, cands).map(|by| (x, by)));
-                    let (at, by) = held.unwrap_or((e, held_by(e, pins, cands)));
-                    Holder {
-                        id: at.item.id.clone(),
-                        bytes: self
-                            .freeing
-                            .freed_of(self.freeing.family_of(&e.item.id).iter()),
-                        by,
-                        family: e.item.family.clone(),
-                        role: pins.roles.get(&at.item.id).copied(),
-                    }
-                });
-            self.short = Some(Shortfall {
-                over: over - removable,
-                holder,
-            });
-        }
+        self.unmet(Budget::Quota, over, &mut list, items, pins, cands);
         // what is cheap to make again goes first: an image artifact and the build caches only when nothing cheaper is left;
         // in a class, the role that is most over its budget gives first
         let over_budget = role_overage(cands, quota, pins);
@@ -729,6 +744,63 @@ impl<'p> Run<'p> {
             }
             self.take_family(c, &by_id, 2, &Why::Quota, "disk.quota");
         }
+    }
+
+    /// BUDGET stays OVER by this many bytes although every item that may go (GO) would go: the [`Shortfall`], with the
+    /// biggest item that stays besides GO and what holds it, and the biggest pool folder that stays.
+    fn told(
+        &mut self,
+        budget: Budget,
+        over: u64,
+        go: &BTreeSet<&str>,
+        items: &[Entry],
+        pins: &PlanPins,
+        cands: &[Cand],
+    ) {
+        let stays = |e: &&Entry| {
+            e.item.kind != ItemKind::Unknown
+                && !go.contains(e.item.id.as_str())
+                && !self.gone.contains(&e.item.id)
+        };
+        let biggest = |a: &&Entry, b: &&Entry| {
+            (a.item.bytes + a.item.shared)
+                .cmp(&(b.item.bytes + b.item.shared))
+                .then_with(|| b.item.id.cmp(&a.item.id))
+        };
+        let holder = items.iter().filter(stays).max_by(biggest).map(|e| {
+            // the member of its family that a pin or a job holds is the holder, and its family is named
+            let held = self
+                .freeing
+                .family_of(&e.item.id)
+                .iter()
+                .filter_map(|m| items.iter().find(|x| x.item.id == *m))
+                .find_map(|x| real_hold(x, pins, cands).map(|by| (x, by)));
+            let (at, by) = held.unwrap_or((e, held_by(e, pins, cands)));
+            Holder {
+                id: at.item.id.clone(),
+                bytes: self
+                    .freeing
+                    .freed_of(self.freeing.family_of(&e.item.id).iter()),
+                by,
+                family: e.item.family.clone(),
+                role: pins.roles.get(&at.item.id).copied(),
+            }
+        });
+        let pool = items
+            .iter()
+            .filter(|e| e.item.kind == ItemKind::Output && !self.gone.contains(&e.item.id))
+            .max_by(biggest)
+            .map(|e| PoolFolder {
+                id: e.item.id.clone(),
+                bytes: e.item.bytes + e.item.shared,
+                role: pins.roles.get(&e.item.id).copied(),
+            });
+        self.short.push(Shortfall {
+            budget,
+            over,
+            holder,
+            pool,
+        });
     }
 
     /// C goes with its whole family (the members that stay; BY_ID: the candidates that may go): all of them or, when the
@@ -804,16 +876,45 @@ impl<'p> Run<'p> {
         }
     }
 
-    /// Step 4: a kind over its hard `max` loses items in its style's order.
-    fn step4(&mut self, cands: &[Cand]) {
+    /// A budget step's LIST (what may go for BUDGET, which is OVER by this many bytes) when the whole list cannot free OVER:
+    /// the [`Shortfall`] is told, only the dead items stay in the list, and the answer is true.
+    fn unmet<'c, 'a>(
+        &mut self,
+        budget: Budget,
+        over: u64,
+        list: &mut Vec<&'c Cand<'a>>,
+        items: &[Entry],
+        pins: &PlanPins,
+        cands: &[Cand],
+    ) -> bool {
+        let removable = self.freeing.freed_of(list.iter().map(|c| c.id()));
+        if over <= removable {
+            return false;
+        }
+        let go: BTreeSet<&str> = list.iter().map(|c| c.id()).collect();
+        self.told(budget, over - removable, &go, items, pins, cands);
+        list.retain(|c| c.dead);
+        true
+    }
+
+    /// Step 4: a kind over its hard `max` loses items in its style's order; a `max` the kind's items that may go cannot
+    /// meet takes only its dead items ([`Shortfall`]).
+    fn step4(&mut self, cands: &[Cand], items: &[Entry], pins: &PlanPins) {
         for kind in ItemKind::ALL {
             let Some(max) = self.p.kind(kind).max else {
                 continue;
             };
-            let list: Vec<&Cand> = cands
+            let mut list: Vec<&Cand> = cands
                 .iter()
                 .filter(|c| c.steady() && !c.newest && self.open(c) && c.kind() == kind)
                 .collect();
+            let over = self
+                .kind_use
+                .get(&kind)
+                .copied()
+                .unwrap_or(0)
+                .saturating_sub(max);
+            self.unmet(Budget::Max(kind), over, &mut list, items, pins, cands);
             for c in ordered(list) {
                 if self.kind_use.get(&kind).copied().unwrap_or(0) <= max || self.full() {
                     break;
@@ -829,7 +930,7 @@ impl<'p> Run<'p> {
                 let Some(max) = kp.max else {
                     continue;
                 };
-                let list: Vec<&Cand> = cands
+                let mut list: Vec<&Cand> = cands
                     .iter()
                     .filter(|c| {
                         c.steady()
@@ -839,6 +940,13 @@ impl<'p> Run<'p> {
                             && c.e.item.owner == *owner
                     })
                     .collect();
+                let over = self
+                    .owner_kind_use
+                    .get(&(*kind, owner.clone()))
+                    .copied()
+                    .unwrap_or(0)
+                    .saturating_sub(max);
+                self.unmet(Budget::Max(*kind), over, &mut list, items, pins, cands);
                 for c in ordered(list) {
                     let used = self
                         .owner_kind_use
@@ -855,13 +963,27 @@ impl<'p> Run<'p> {
         }
     }
 
-    /// Step 5: `total` over: the classes over their share first, never under the reserve.
-    fn step5(&mut self, cands: &[Cand]) {
+    /// Step 5: `total` over: the classes over their share first, never under the reserve; a `total` the items that may go
+    /// cannot meet takes only the dead items ([`Shortfall`]).
+    fn step5(&mut self, cands: &[Cand], items: &[Entry], pins: &PlanPins) {
         let total = self.p.total;
         if self.ours <= total {
             return;
         }
         let may = |run: &Run, c: &Cand| c.steady() && !c.newest && run.open(c);
+        let mut all: Vec<&Cand> = cands.iter().filter(|c| may(self, c)).collect();
+        let over = self.ours - total;
+        if self.unmet(Budget::Total, over, &mut all, items, pins, cands) {
+            for c in ordered(all) {
+                if self.ours <= total || self.full() {
+                    return;
+                }
+                if !self.under_reserve(c) {
+                    self.take(c, 5, Why::Total, "disk.total".into());
+                }
+            }
+            return;
+        }
         for c in self.over_children(cands) {
             if self.ours <= total || self.full() {
                 return;

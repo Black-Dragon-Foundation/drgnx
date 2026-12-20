@@ -56,8 +56,8 @@ pub fn plan_pass(
     plan_pass_noted(reg, policy, pass, pins).0
 }
 
-/// [`plan_pass`], and the quota's [`fplan::Shortfall`] when the items that may go cannot meet it (the plan then takes
-/// nothing for the quota).
+/// [`plan_pass`], and the first [`fplan::Shortfall`]: a budget (the quota, a kind's `max`, `total`) that the items that
+/// may go cannot meet (the plan then takes no live item for it).
 pub fn plan_pass_noted(
     reg: &Register,
     policy: &DiskPolicy,
@@ -66,6 +66,7 @@ pub fn plan_pass_noted(
 ) -> (Vec<fplan::Evict>, Option<fplan::Shortfall>) {
     let items = reg.kept();
     let (mut out, short) = fplan::plan_noted(pass, &items, pins, policy);
+    let short = short.into_iter().next();
     if !pass.idle {
         return (out, short);
     }

@@ -537,12 +537,14 @@ impl DiskRegister {
     }
 
     /// The pins for MACHINE: active what RUNNING jobs there use, pinned what NEEDED (queued jobs) name and the
-    /// user's pins. They are kept as the machine's last pins (what `reclaim` is planned with).
+    /// user's pins, with COSTS (the measured cost of each artifact copy there, from the artifact table). They are kept
+    /// as the machine's last pins (what `reclaim` is planned with).
     pub fn pins_for(
         &mut self,
         machine: &str,
         needed: &BTreeSet<String>,
         running: &BTreeSet<String>,
+        costs: BTreeMap<String, u64>,
     ) -> Pins {
         let m = self.machines.entry(machine.to_string()).or_default();
         // storage that may vanish keeps nothing for later: only what runs is kept, while it runs
@@ -561,6 +563,7 @@ impl DiskRegister {
             },
             learned_at: None,
             merged: m.merged.clone(),
+            costs,
         };
         m.pins = pins.clone();
         pins
@@ -1288,7 +1291,7 @@ mod tests {
         reg.user_pin("desk", "cache:c", true).unwrap();
         let needed: BTreeSet<String> = ["artifacts/a".to_string()].into();
         let running: BTreeSet<String> = ["slot:s".to_string(), "build:b".to_string()].into();
-        let p = reg.pins_for("desk", &needed, &running);
+        let p = reg.pins_for("desk", &needed, &running, BTreeMap::new());
         assert_eq!(p.active, running);
         assert_eq!(
             p.pinned,
@@ -1296,7 +1299,7 @@ mod tests {
         );
         // a pin the user takes back leaves the pins the runner plans with
         reg.user_pin("desk", "cache:c", false).unwrap();
-        let p = reg.pins_for("desk", &needed, &running);
+        let p = reg.pins_for("desk", &needed, &running, BTreeMap::new());
         assert_eq!(p.pinned, ["artifacts/a".to_string()].into());
         assert!(reg.user_pin("desk", "nope", true).is_err());
         assert!(reg.user_pin("elsewhere", "cache:c", true).is_err());
@@ -1320,14 +1323,14 @@ mod tests {
         );
         reg.user_pin("desk", "output:o", true).unwrap();
         let needed: BTreeSet<String> = ["artifacts/a".to_string()].into();
-        let p = reg.pins_for("desk", &needed, &BTreeSet::new());
+        let p = reg.pins_for("desk", &needed, &BTreeSet::new(), BTreeMap::new());
         assert_eq!(p.user, ["output:o".to_string()].into());
         assert_eq!(
             p.pinned,
             ["artifacts/a".to_string(), "output:o".to_string()].into()
         );
         reg.user_pin("desk", "output:o", false).unwrap();
-        let p = reg.pins_for("desk", &needed, &BTreeSet::new());
+        let p = reg.pins_for("desk", &needed, &BTreeSet::new(), BTreeMap::new());
         assert!(p.user.is_empty(), "{:?}", p.user);
         assert_eq!(p.pinned, ["artifacts/a".to_string()].into());
     }
@@ -1414,10 +1417,10 @@ mod tests {
         );
         let needed: BTreeSet<String> = ["artifacts/a".to_string()].into();
         let running: BTreeSet<String> = ["slot:s".to_string()].into();
-        let p = reg.pins_for("vm", &needed, &running);
+        let p = reg.pins_for("vm", &needed, &running, BTreeMap::new());
         assert!(p.pinned.is_empty(), "{p:?}");
         assert_eq!(p.active, running, "what runs is still kept while it runs");
-        let d = reg.pins_for("desk", &needed, &running);
+        let d = reg.pins_for("desk", &needed, &running, BTreeMap::new());
         assert_eq!(d.pinned, needed);
         assert!(reg.view(Some("vm"), NOW)[0].ephemeral);
     }
@@ -1450,10 +1453,10 @@ mod tests {
         let mut reg = DiskRegister::new();
         reg.report("desk", &report(500, vec![]), NOW);
         reg.set_merged("desk", ["slot:m".to_string()].into());
-        let p = reg.pins_for("desk", &BTreeSet::new(), &BTreeSet::new());
+        let p = reg.pins_for("desk", &BTreeSet::new(), &BTreeSet::new(), BTreeMap::new());
         assert_eq!(p.merged, ["slot:m".to_string()].into());
         assert!(
-            reg.pins_for("other", &BTreeSet::new(), &BTreeSet::new())
+            reg.pins_for("other", &BTreeSet::new(), &BTreeSet::new(), BTreeMap::new())
                 .merged
                 .is_empty()
         );

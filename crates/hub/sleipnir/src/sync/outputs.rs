@@ -1924,8 +1924,8 @@ mod tests {
             let planned: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
             assert_eq!(planned, [dead_id.as_str()], "{plan:?}");
             assert_eq!(short, None);
-            // a quota below even the live folder: the newest folder of a stage never goes while free items can (the dead
-            // one goes), and the shortfall names the live one; a user's pin holds it the same
+            // a quota below even the live folder: the newest folder of a stage never goes, no live item goes for a quota
+            // that stays unmet, and the shortfall names the live one; a user's pin holds it the same
             pol.quota = Some(1);
             let (plan, short) = crate::sync::guard::plan_pass_noted(&reg, &pol, &pass, &pins);
             let planned: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();

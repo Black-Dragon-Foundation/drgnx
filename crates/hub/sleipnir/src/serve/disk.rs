@@ -282,6 +282,8 @@ fn plan_pins(b: &saman::Blocking, root: &Path, pins: &Pins, live: BTreeSet<Strin
         active,
         queued,
         user: p.user,
+        // the measured costs are the hub's (its artifact table): the runner reads them from the last pins, keeps no copy
+        costs: p.costs,
         ..Default::default()
     }
 }
@@ -295,6 +297,7 @@ pub fn reclaim_plan(
     policy: &DiskPolicy,
     now: u64,
 ) -> Vec<fplan::Evict> {
+    let items = forseti::disk::value::with_costs(items, &pins.costs);
     let mut list: Vec<(f64, &str)> = items
         .iter()
         .filter(|e| {
@@ -612,7 +615,12 @@ impl Ctx {
 
     /// What the `disk` report reads now; none, said on stderr, when the register can't be read: a torn register is
     /// never reported as empty.
-    fn disk_read(&self, b: &saman::Blocking, probe_image_store: bool) -> Option<DiskRead> {
+    fn disk_read(
+        &self,
+        b: &saman::Blocking,
+        probe_image_store: bool,
+        costs: &BTreeMap<String, u64>,
+    ) -> Option<DiskRead> {
         let root = &self.cfg.root;
         let mut reg = match Register::open(b, root) {
             Ok(r) => r,
@@ -644,7 +652,12 @@ impl Ctx {
         let paths: Vec<std::path::PathBuf> = policy.report_paths.iter().map(Into::into).collect();
         foreign.extend(paths_foreign(b, &paths, &out_of_time));
         Some(DiskRead {
-            values: forseti::disk::value::item_values(&reg.kept(), epoch_s(), &policy),
+            // valued as the plan values them: by the hub's measured cost where it names one
+            values: forseti::disk::value::item_values(
+                &forseti::disk::value::with_costs(&reg.kept(), costs),
+                epoch_s(),
+                &policy,
+            ),
             states: reg.states().into_iter().collect(),
             items,
             df,
@@ -1387,9 +1400,9 @@ impl<W: Write + 'static> Serve<W> {
         )
     }
 
-    /// A pass that planned the quota (PLANNED) found it unmet by what may go (SHORT), or met (none): kept for the `disk`
-    /// report, and said once per holder on the log, never repeated by each event's pass. Nothing was removed for it:
-    /// what a job needs next stays.
+    /// A pass that planned the quota (PLANNED) found a budget (the quota, a kind's `max`, `total`) unmet by what may go
+    /// (SHORT), or every budget met (none): kept for the `disk` report, and said once per holder on the log, never repeated
+    /// by each event's pass. No live item was removed for it: what a job needs next stays.
     fn quota_short(&mut self, short: Option<fplan::Shortfall>, planned: bool) {
         if !planned {
             return;
@@ -1414,9 +1427,17 @@ impl<W: Write + 'static> Serve<W> {
                 .as_ref()
                 .and_then(|h| h.family.as_deref())
                 .map_or(String::new(), |f| format!(", of the clone family {f}"));
+            let pool = s.pool.as_ref().map_or(String::new(), |f| {
+                format!(
+                    " The biggest pool folder is {} ({:.1} GB).",
+                    f.id,
+                    f.bytes as f64 / 1e9
+                )
+            });
             annall::eline!(
-                "sleipnir serve: the disk guard cannot get under the quota: {:.1} GB stay over it although everything that may \
-                 go would go; it removed nothing for it. The biggest item that stays is {name} ({:.1} GB{family}; {why})",
+                "sleipnir serve: the disk guard cannot get under {}: {:.1} GB stay over it although everything that may go \
+                 would go; it removed no live item for it. The biggest item that stays is {name} ({:.1} GB{family}; {why}).{pool}",
+                s.budget.words(),
                 s.over as f64 / 1e9,
                 bytes as f64 / 1e9
             );
@@ -1494,11 +1515,12 @@ impl<W: Write + 'static> Serve<W> {
         }
         let ctx = self.ctx();
         let probe = !self.disk.pass.running();
+        let costs = self.disk.pins.costs.clone();
         self.call(
             &calls::PROBE,
             "disk-report",
             None,
-            move |b| ctx.disk_read(b, probe),
+            move |b| ctx.disk_read(b, probe, &costs),
             |s, _b, done| match done {
                 Ok(Some(read)) => {
                     let report = s.disk_now(read);
@@ -1550,6 +1572,8 @@ impl<W: Write + 'static> Serve<W> {
             values,
             foreign,
             quota_short: self.disk.short.as_ref().map(|s| forseti::disk::QuotaShort {
+                budget: s.budget,
+                pool: s.pool.clone(),
                 over: s.over,
                 holder: s.holder.as_ref().map(|h| h.id.clone()).unwrap_or_default(),
                 holder_bytes: s.holder.as_ref().map_or(0, |h| h.bytes),
@@ -1783,8 +1807,9 @@ mod tests {
                 pinned,
                 ..Pins::default()
             };
+            // a quota that the cache alone meets (an unmet one takes no live item)
             let quota = DiskPolicy {
-                quota: Some(0),
+                quota: Some(GB),
                 ..builtin(1000 * GB)
             };
             let pass = Pass {
@@ -1874,6 +1899,22 @@ mod tests {
                 !ids.contains(&"output:que"),
                 "the quota took a queued pin: {ids:?}"
             );
+        })
+        .unwrap();
+    }
+
+    // [D] pure (the disk plan review of 2026-12-20, option B): the measured costs the hub sends with its pins reach the plan
+    // as they are: the runner keeps no copy of its own
+    #[test]
+    fn the_hubs_measured_costs_reach_the_plan() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let pins = Pins {
+                costs: [("artifact:gate:p:k".to_string(), 1200)].into(),
+                ..Pins::default()
+            };
+            let planned = plan_pins(b, t.path(), &pins, BTreeSet::new());
+            assert_eq!(planned.costs, pins.costs);
         })
         .unwrap();
     }
@@ -2080,9 +2121,10 @@ mod tests {
             let fake = super::super::platform::fake::Fake::new(d.path().join("run"));
             let calls = fake.calls.clone();
             let s = Serve::with_platform(b, cfg, std::io::sink(), Box::new(fake)).unwrap();
-            assert!(s.ctx().disk_read(b, false).is_some());
+            let none = BTreeMap::new();
+            assert!(s.ctx().disk_read(b, false, &none).is_some());
             assert_eq!(saman::lock(&calls).podman_dfs, 0);
-            assert!(s.ctx().disk_read(b, true).is_some());
+            assert!(s.ctx().disk_read(b, true, &none).is_some());
             assert_eq!(saman::lock(&calls).podman_dfs, 1);
         })
         .unwrap();

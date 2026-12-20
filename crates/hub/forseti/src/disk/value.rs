@@ -27,6 +27,24 @@ pub struct Entry {
     pub decayed_at: u64,
 }
 
+/// ENTRIES with the measured cost COSTS names (whole seconds, by item id; the hub's [`super::Pins::costs`]) in place of
+/// their own: the one rule by which an item's value reads the hub's cost. An entry COSTS does not name keeps its own.
+pub fn with_costs(
+    entries: &[Entry],
+    costs: &std::collections::BTreeMap<String, u64>,
+) -> Vec<Entry> {
+    entries
+        .iter()
+        .map(|e| match costs.get(&e.item.id) {
+            Some(c) => Entry {
+                cost_s: Some(*c as f64),
+                ..e.clone()
+            },
+            None => e.clone(),
+        })
+        .collect()
+}
+
 /// What an item is worth: CPU-seconds saved per gigabyte it holds.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Value {
