@@ -1181,6 +1181,13 @@ impl Drop for InFlight<'_> {
     }
 }
 
+/// The stream of an event about `of` that a call of `task` emits, the call counted in `counted`: the call's own events
+/// go to the stream that counted it, also when the task went meanwhile (another answering thread handled its exit
+/// first); an event of another task goes where the tree routes it now.
+fn call_route(tasks: &Tasks, _task: TaskId, _counted: Option<SubId>, of: TaskId) -> Option<SubId> {
+    tasks.route(of)
+}
+
 /// The `sock_fprog` at `addr` in the task, and its instructions.
 fn read_filter(tid: u32, addr: u64) -> Option<Vec<SockFilter>> {
     let head = read::read_bytes(tid, addr, 16)?;
@@ -1211,4 +1218,68 @@ fn no_new_privs(b: &Blocking, tid: u32) -> bool {
                 .map(|v| v.trim() == "1")
         })
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(tid: u32) -> TaskId {
+        TaskId {
+            tid,
+            tgid: tid,
+            start: 1000 + u64::from(tid),
+        }
+    }
+
+    /// [D] pure (red r06, run cd-c2): an answered open whose events go out after its task's exit (another answering
+    /// thread handled the exit first) still goes to the stream that counted the open; the stream does not end before it,
+    /// and the event of a task in no stream goes nowhere
+    #[test]
+    fn a_call_counted_in_a_stream_goes_to_it_after_its_task_is_gone() {
+        let tasks = Tasks::default();
+        let a = t(10);
+        assert!(
+            tasks
+                .nest(Input::Born {
+                    task: a,
+                    parent: None
+                })
+                .is_empty()
+        );
+        tasks.nest(Input::Notified {
+            task: a,
+            forks: false,
+        });
+        let sub = match tasks.nest(Input::Install { task: a, notif: 1 }).as_slice() {
+            [Output::Serve(s)] => *s,
+            other => panic!("the install is not served: {other:?}"),
+        };
+        tasks.nest(Input::AddfdDone {
+            task: a,
+            notif: 1,
+            sub,
+            result: AddFd::Ok,
+        });
+        // the open is counted in the stream; its thread answers it, and the task exits on another thread
+        assert_eq!(
+            tasks.nest(Input::Notified {
+                task: a,
+                forks: false
+            }),
+            vec![Output::Counted(sub)]
+        );
+        let gone = tasks.nest(Input::Gone { task: a });
+        assert!(
+            gone.is_empty(),
+            "the stream ends while a call is in flight: {gone:?}"
+        );
+        assert_eq!(
+            call_route(&tasks, a, Some(sub), a),
+            Some(sub),
+            "the open of a task that went is not in the stream that counted it"
+        );
+        assert_eq!(call_route(&tasks, a, Some(sub), t(11)), None);
+        assert_eq!(call_route(&tasks, a, None, a), None);
+    }
 }

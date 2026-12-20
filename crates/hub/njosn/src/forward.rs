@@ -690,6 +690,42 @@ mod tests {
         assert_eq!(pumps.finish(), vec![0, 1]);
     }
 
+    /// Red r06 (run b11-c41b): the inner supervisor sent its `Hello` before its tasks went on, but the pump thread first
+    /// ran after the end of the listener asked its stop. The `Hello` in the socket is still read, so the queued events
+    /// go out and the inner does not read `OuterGone`.
+    #[test]
+    fn a_hello_sent_before_the_stop_is_read() {
+        let (outer, inner) = socketpair().expect("a socket pair");
+        let on: libc::c_int = 1;
+        // SAFETY: setsockopt on a socket we own, with an int that outlives the call.
+        let r = unsafe {
+            libc::setsockopt(
+                outer.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PASSCRED,
+                (&raw const on).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        assert_eq!(r, 0);
+        set_nonblocking(&outer).expect("non-blocking");
+        send_hello(
+            &inner,
+            &Frame::Hello {
+                calls: CallSet::Opens,
+            },
+        )
+        .expect("the hello");
+        let stop = Stop::new().expect("a stop");
+        stop.ask();
+        let got = read_hello(&outer, &stop);
+        assert_eq!(
+            got.map(|(calls, _)| calls),
+            Some(CallSet::Opens),
+            "a hello that is in the socket is lost to the stop"
+        );
+    }
+
     /// N10: an inner supervisor that never reads does not hold the end of the listener: the pump waits for room on its
     /// socket and for its stop, and the stop ends the write.
     #[test]
