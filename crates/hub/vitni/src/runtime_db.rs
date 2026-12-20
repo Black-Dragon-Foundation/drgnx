@@ -180,11 +180,16 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
+        // the lease's lock file (`<db>.writer`) stays: a lock file is never removed, so its lock is never split
         assert!(
-            names.iter().all(
-                |n| ["runtime.db", "runtime.db-wal", "runtime.db-shm", "backup"]
-                    .contains(&n.as_str())
-            ),
+            names.iter().all(|n| [
+                "runtime.db",
+                "runtime.db-wal",
+                "runtime.db-shm",
+                "runtime.db.writer",
+                "backup"
+            ]
+            .contains(&n.as_str())),
             "schema {found}: only the file and its backup folder: {names:?}"
         );
         let backup = dir.path().join("backup").join("pre-dev").join("runtime.db");
