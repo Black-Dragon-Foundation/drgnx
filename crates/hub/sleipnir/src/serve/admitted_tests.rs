@@ -61,10 +61,10 @@ fn offer(s: &mut Serve<Out>, b: &saman::Blocking, job: &str) {
     );
 }
 
-/// [D] (the desktop's "-1261 MiB free for jobs", 2026-12-15) a machine with room for one job (2,152 MiB over its floor
-/// for jobs of 1,200 MiB; at 4,096 MiB available or more the ladder does not stop admissions) admits the first job; its
-/// state, before the job has launched, says less than a second job needs is free for jobs, so no pull of it asks for
-/// one. Without the first's memory counted, the pull still said 2,152 MiB and both were admitted.
+/// [D] (the desktop's "-1261 MiB free for jobs", 2026-12-15) a machine with room for one job (2,252 MiB over its floor
+/// for jobs of 1,200 MiB) admits the first job; a pull before the job has launched says less than a second job needs is
+/// free for jobs (the runner's one free figure counts every admitted attempt's owed room). Without the first's memory
+/// counted, the pull still said 2,252 MiB and both were admitted.
 #[test]
 fn a_pull_before_the_first_job_launches_sees_the_firsts_memory_taken() {
     saman::entry(|b| {
@@ -105,19 +105,24 @@ fn a_pull_before_the_first_job_launches_sees_the_firsts_memory_taken() {
             matches!(first.first(), Some(Frame::Admit { .. })),
             "{first:?}"
         );
-        // the controller's word after the first job: it holds (a second job of this size does not fit what is left with
-        // the cache margin), so no pull of it asks the hub for one. The runner refuses nothing of this kind.
-        let state = first.iter().rev().find_map(|f| match f {
-            Frame::State { frame, .. } => Some(frame.state.clone()),
-            _ => None,
-        });
+        // the answer is the admit only; a pull after it, before the job launches or is read, counts the job's owed room
+        // (its estimate, 1,024 MiB, less its read use, 0): no pull says the 2,252 MiB are still free
         assert!(
-            matches!(state, Some(forseti::control::State::Hold(_))),
-            "the state after the first job holds: {first:?}"
+            !first.iter().any(|f| matches!(f, Frame::State { .. })),
+            "the answer is the admit only: {first:?}"
         );
+        let pulls: Vec<i64> = first
+            .iter()
+            .filter_map(|f| match f {
+                Frame::Pull {
+                    free_for_jobs_mib, ..
+                } => Some(*free_for_jobs_mib),
+                _ => None,
+            })
+            .collect();
         assert!(
-            !first.iter().any(|f| matches!(f, Frame::Pull { .. })),
-            "{first:?}"
+            pulls.iter().all(|f| *f <= 2252 - 1024),
+            "the first job's memory is taken: {first:?}"
         );
     })
     .unwrap();
