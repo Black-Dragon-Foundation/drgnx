@@ -158,7 +158,7 @@ mod tests {
     #[test]
     fn the_code_ops_of_the_tool_are_the_ops_the_search_tools_answer() {
         let ops: Vec<&str> = CODE_OPS.iter().map(|(o, _)| *o).collect();
-        assert_eq!(ops, norn::tools::code::OPS);
+        assert_eq!(ops, verk::code::OPS);
         let list = code_tools();
         let served: Vec<&str> = list.iter().map(|t| t.name()).collect();
         for (op, tool) in CODE_OPS {

@@ -104,7 +104,7 @@ impl AgentSession for Held {
     fn pair_read(&self, path: String) -> Boxed<'_, Result<String, String>> {
         Box::pin(self.0.pair_read(path))
     }
-    fn pair_write(&self, w: norn::tools::pair::PairWrite) -> Boxed<'_, Result<String, String>> {
+    fn pair_write(&self, w: verk::pair::PairWrite) -> Boxed<'_, Result<String, String>> {
         Box::pin(self.0.pair_write(w))
     }
     fn conclusion_recorded(&self, conclusion: &str) {

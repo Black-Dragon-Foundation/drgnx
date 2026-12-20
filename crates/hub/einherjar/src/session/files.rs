@@ -243,10 +243,10 @@ impl Session {
     /// The chat's write W through the pair door (`edit_file`, `write_file`, `fs/write_text_file` in the project).
     pub(crate) async fn pair_write(
         self: &Arc<Self>,
-        w: norn::tools::pair::PairWrite,
+        w: verk::pair::PairWrite,
     ) -> Result<String, String> {
         use crate::pair::door::WriteKind;
-        use norn::tools::pair::PairWrite;
+        use verk::pair::PairWrite;
         if !self.project_chat() {
             return Err("only a chat in your project edits your checkout through drgnx".into());
         }

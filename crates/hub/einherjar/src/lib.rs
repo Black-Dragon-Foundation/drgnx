@@ -25,7 +25,6 @@ use dromi::launch;
 use eykt::{clock, disk, stages, stall};
 use fylgja::{config, explain, grants, identity, queue, transcript};
 use las as lock;
-use leidangr::exec;
 use spegill as recording;
 use stjorn::{brief, budget, hook_points, manager, matrix_gate, orch, runner, say, supervisor};
 use stofn::proc;

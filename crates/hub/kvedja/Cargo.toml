@@ -46,6 +46,7 @@ hattr = { path = "../hattr", version = "0.1.0" }
 hefill = { path = "../hefill", version = "0.1.0" }  # a hit's handle, and the range it names (`mcp`)
 hlaup = { path = "../hlaup", version = "0.1.0" }  # files written and then run
 norn = { path = "../norn", version = "0.1.0" }
+verk = { path = "../verk", version = "0.1.0" }  # the coordination tools' names and tiers (`mcp`)
 skald = { path = "../skald", version = "0.1.0" }  # `packs check`
 vitni = { path = "../vitni", version = "0.1.0" }
 spurn = { path = "../../std/spurn", version = "0.1.0" }  # the terminal's yes or no

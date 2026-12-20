@@ -349,7 +349,7 @@ fn the_history_methods_are_the_users_alone() {
         assert_eq!(m.classes, [runstav::registry::Class::User], "{}", m.name);
     }
     // no coordination tool an agent has reads them
-    for t in norn::tools::tools() {
+    for t in verk::tools() {
         let name = t.name();
         assert!(
             !name.contains("history") || name.starts_with("graph_history"),

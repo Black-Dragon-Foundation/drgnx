@@ -56,7 +56,7 @@ fn agent_process(b: &saman::Blocking) -> (draugr::StdChild, AgentId) {
         .unwrap();
     let pid = kid.id();
     let start = crate::peer::start_of(pid as i32).unwrap();
-    let hash = norn::tools::identity::start_hash(start);
+    let hash = norn::identity::start_hash(start);
     (kid, AgentId(format!("ext:claude:{pid}-{hash}")))
 }
 

@@ -1,7 +1,7 @@
 //! The hub's side of recall (work tracking §5.12, §5.15): Hrafn answers which memory and research files match a
 //! question, and [`stjorn::recall`] maps the files back to their records and judges them. The memory tools
 //! (`memory_recall`, `research_recall`, `why`) and the hook's session-start and prompt events end here
-//! (`norn::tools::Hub::memory_op`, `memory/read`).
+//! (`verk::Hub::memory_op`, `memory/read`).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

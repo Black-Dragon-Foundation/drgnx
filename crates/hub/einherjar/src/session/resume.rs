@@ -522,7 +522,7 @@ impl SessionCell {
         };
         let fresh = how != life::How::Resume;
         let level = l.level;
-        let workspace = eykt::project::workspace_of(front.tools().db(), &ident.cwd).await;
+        let workspace = norn::project::folder::workspace_of(front.tools().db(), &ident.cwd).await;
         let (s, done) = assemble(ident, workspace, cell, &profile, l, front, hub.step_bus());
         // a manager's restart or rotation, and a resume that could not restore, are told FIRST; a fork what its level
         // needs

@@ -1,6 +1,6 @@
 //! A card's lifecycle (the `card` table). `card_set` changes a card's title and data only; its state moves here.
 //! A settle whose follow-up runs in the same tx (a close card's `done`) settles `Done` at once. One whose follow-up
-//! cannot (a settings card's change, `norn::tools::settings::propose`, async over the tools) settles `Pending`, and
+//! cannot (a settings card's change, `verk::settings::propose`, async over the tools) settles `Pending`, and
 //! the follow-up's result is its own event, [`Event::FollowUp`]: `Done`, or `Failed` with its reason, which waits on
 //! the user (settle again, or withdraw).
 

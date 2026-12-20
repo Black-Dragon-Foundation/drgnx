@@ -2409,7 +2409,7 @@ pub fn code_tools() -> Arc<[Box<dyn Tool<SearchCtx>>]> {
     list.into()
 }
 
-/// The search tool each op of the hub's `code` tool runs (`norn::tools::code::OPS` lists the ops; a test in `ratatoskr` keeps
+/// The search tool each op of the hub's `code` tool runs (`verk::code::OPS` lists the ops; a test in `ratatoskr` keeps
 /// the two lists equal).
 pub const CODE_OPS: [(&str, &str); 15] = [
     ("search", "search"),

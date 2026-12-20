@@ -7,9 +7,8 @@ use crate::front::Front;
 use crate::runner::effects::Scope;
 use crate::runner::effects::tests::front_in;
 use norn::bindings;
+use norn::identity::Identity;
 use norn::matrix::Role;
-use norn::tools::Hub as _;
-use norn::tools::Identity;
 use runstav::methods::outside::{BindParams, BindingRow, UnbindParams};
 use runstav::methods::{Empty, Params};
 use runstav::registry::Class;
@@ -17,6 +16,7 @@ use runstav::wire::ErrorCode;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use verk::Hub as _;
 
 fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     let ok = crate::proc::Command::new("git")
@@ -256,25 +256,17 @@ impl World {
 
     /// The bodies WHO's bridge is served at its default tier (one blocking hop: the state reads the project's files).
     async fn list_for(&self, who: &Identity) -> crate::sessions::ToolList {
-        self.list_at(who, norn::tools::ToolTier::Process).await
+        self.list_at(who, verk::ToolTier::Process).await
     }
 
     /// The bodies WHO's bridge is served at TIER: the ones its surface is made of.
-    async fn list_at(
-        &self,
-        who: &Identity,
-        tier: norn::tools::ToolTier,
-    ) -> crate::sessions::ToolList {
+    async fn list_at(&self, who: &Identity, tier: verk::ToolTier) -> crate::sessions::ToolList {
         let caller = self.caller_at(who, tier).await;
-        norn::tools::surface::bodies_for(&caller).into()
+        verk::surface::bodies_for(&caller).into()
     }
 
     /// What WHO's bridge is served at TIER, as the owner of what a caller is served has it.
-    async fn caller_at(
-        &self,
-        who: &Identity,
-        tier: norn::tools::ToolTier,
-    ) -> norn::tools::surface::Caller {
+    async fn caller_at(&self, who: &Identity, tier: verk::ToolTier) -> verk::surface::Caller {
         let (f, who) = (self.f.clone(), who.clone());
         crate::clock::blocking(move |b| f.mcp.outside_caller_at(b, &who, tier))
             .await
@@ -285,10 +277,10 @@ impl World {
     async fn watch(
         &self,
         who: &Identity,
-        tier: norn::tools::ToolTier,
+        tier: verk::ToolTier,
     ) -> (
         crate::sessions::OutsideSeat,
-        tokio::sync::watch::Receiver<norn::tools::surface::Caller>,
+        tokio::sync::watch::Receiver<verk::surface::Caller>,
     ) {
         self.f.mcp.outside_watch(who, tier).await
     }
@@ -463,10 +455,7 @@ fn attach_without_a_binding_has_no_role() {
             let names = |l: crate::sessions::ToolList| {
                 l.iter().map(|t| t.name().to_owned()).collect::<Vec<_>>()
             };
-            let today: Vec<String> = norn::tools::tools()
-                .iter()
-                .map(|t| t.name().to_owned())
-                .collect();
+            let today: Vec<String> = verk::tools().iter().map(|t| t.name().to_owned()).collect();
             assert_eq!(names(w.list_for(&a.who).await), today);
             w.f.end_now().await;
         })
@@ -682,8 +671,8 @@ fn the_outside_list_is_the_concatenation_of_the_area_slices() {
         [OUTSIDE_RECORD_METHODS, OUTSIDE_STREAM_METHODS].concat()
     );
     assert_eq!(
-        norn::tools::outside_tool_names(),
-        norn::tools::table::names_of(norn::tools::ToolTier::Process)
+        verk::outside_tool_names(),
+        verk::table::names_of(verk::ToolTier::Process)
     );
     assert_eq!(
         outside_methods(),
@@ -861,15 +850,8 @@ fn a_bound_outside_agent_lists_the_four_tools() {
             w.bind("claude", &w.root, "worker").await;
             let a = w.attach(b, &w.root).await;
             let names = tool_names(&w.list_for(&a.who).await);
-            let mut want: Vec<String> = norn::tools::tools()
-                .iter()
-                .map(|t| t.name().to_owned())
-                .collect();
-            want.extend(
-                norn::tools::outside_tool_names()
-                    .iter()
-                    .map(|s| (*s).to_owned()),
-            );
+            let mut want: Vec<String> = verk::tools().iter().map(|t| t.name().to_owned()).collect();
+            want.extend(verk::outside_tool_names().iter().map(|s| (*s).to_owned()));
             assert_eq!(names, want);
             w.f.end_now().await;
         })
@@ -885,15 +867,12 @@ fn an_unbound_one_lists_todays_tools() {
             let w = world().await;
             let a = w.attach(b, &w.other).await;
             let names = tool_names(&w.list_for(&a.who).await);
-            let today: Vec<String> = norn::tools::tools()
-                .iter()
-                .map(|t| t.name().to_owned())
-                .collect();
+            let today: Vec<String> = verk::tools().iter().map(|t| t.name().to_owned()).collect();
             assert_eq!(names, today);
             assert!(
                 !names
                     .iter()
-                    .any(|n| norn::tools::outside_tool_names().contains(&n.as_str()))
+                    .any(|n| verk::outside_tool_names().contains(&n.as_str()))
             );
             w.f.end_now().await;
         })
@@ -981,7 +960,7 @@ fn a_record_is_own_for_every_agent_under_the_same_binding() {
 fn a_bound_agent_is_served_the_tier_its_bridge_asked_for() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            use norn::tools::ToolTier;
+            use verk::ToolTier;
             let w = world().await;
             w.bind("claude", &w.root, "worker").await;
             let a = w.attach(b, &w.root).await;
@@ -1064,10 +1043,7 @@ fn a_bound_chat_outside_agent_cannot_change_the_graph() {
                 .await
                 .unwrap_err();
             // the guard refuses it by the tool's row, before the matrix (Doc A F1)
-            assert!(
-                e.contains(norn::tools::guard::CHAT_CHANGES_NO_RECORD),
-                "{e}"
-            );
+            assert!(e.contains(verk::guard::CHAT_CHANGES_NO_RECORD), "{e}");
             assert!(!eitri::fs::present_async(&w.root.join("docs/plans/org/mine.md")).await);
             w.f.end_now().await;
         })
@@ -2298,7 +2274,7 @@ fn a_bound_outside_agent_reaches_the_debugger_and_an_unattached_id_does_not() {
 fn a_bound_outside_agent_lists_no_stream_tool_and_reaches_the_stream_methods() {
     saman::entry(|b2| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            use norn::tools::ToolTier;
+            use verk::ToolTier;
             let w = world().await;
             w.bind("claude", &w.root, "worker").await;
             let a = w.attach(b2, &w.root).await;
@@ -2374,7 +2350,7 @@ fn a_conflict_tool_refuses_an_outside_id_no_bridge_holds() {
 }
 
 /// The names in LIST.
-fn tool_names(list: &[Box<dyn mimir::Tool<norn::tools::Ctx>>]) -> Vec<String> {
+fn tool_names(list: &[Box<dyn mimir::Tool<verk::Ctx>>]) -> Vec<String> {
     list.iter().map(|t| t.name().to_owned()).collect()
 }
 
@@ -2385,7 +2361,7 @@ fn tool_names(list: &[Box<dyn mimir::Tool<norn::tools::Ctx>>]) -> Vec<String> {
 fn a_full_bridge_gets_the_debug_tools_only_where_there_is_something_to_debug() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            use norn::tools::{OUTSIDE_DEBUG_TOOLS, ToolTier};
+            use verk::{OUTSIDE_DEBUG_TOOLS, ToolTier};
             let w = world().await;
             w.bind("claude", &w.root, "worker").await;
             let a = w.attach(b, &w.root).await;
@@ -2420,15 +2396,15 @@ fn a_full_bridge_gets_the_debug_tools_only_where_there_is_something_to_debug() {
 fn a_live_full_bridge_gets_the_debug_tools_when_its_project_begins_to_debug() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            use norn::tools::{OUTSIDE_DEBUG_TOOLS, ToolTier};
+            use verk::{OUTSIDE_DEBUG_TOOLS, ToolTier};
             let w = world().await;
             w.bind("claude", &w.root, "worker").await;
             let a = w.attach(b, &w.root).await;
             let (_full_seat, full) = w.watch(&a.who, ToolTier::Full).await;
             let (_process_seat, process) = w.watch(&a.who, ToolTier::Process).await;
             // what each bridge is served now: the bodies of its state (the owner makes them at each request)
-            let served = |rx: &tokio::sync::watch::Receiver<norn::tools::surface::Caller>| {
-                tool_names(&norn::tools::surface::bodies_for(&rx.borrow()))
+            let served = |rx: &tokio::sync::watch::Receiver<verk::surface::Caller>| {
+                tool_names(&verk::surface::bodies_for(&rx.borrow()))
             };
             let before = served(&full);
             assert!(!before.iter().any(|n| n == "debug_read"), "{before:?}");

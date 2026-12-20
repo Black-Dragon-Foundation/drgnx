@@ -206,6 +206,48 @@ pub fn decide(tx: &mut WTx<'_>, d: Decide, now: f64) -> Result<DecideResult, Coo
     })
 }
 
+/// What decision N came from, kept on its entity (`origin`, the session that recorded it, its sources): a patch of its
+/// data, in the caller's transaction. Nothing when the decision is not there.
+pub fn annotate(
+    tx: &mut WTx<'_>,
+    n: i64,
+    origin: Option<&str>,
+    session: Option<&str>,
+    sources: Option<&[super::work::Source]>,
+) -> Result<(), CoordError> {
+    if let Some(e) = entity::by_id(tx.sql(), &format!("decision:{n}"))? {
+        let patch = json!({"origin": origin, "session": session, "sources": sources});
+        entity::update(
+            tx,
+            e.n,
+            None,
+            Changes {
+                data_patch: Some(patch),
+                ..Changes::default()
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// Decision N is about each entity of ABOUT: an `about` link to each, every target as CALLER may see it (out of
+/// scope is "no such entity"), in the caller's transaction.
+pub fn link_about(
+    tx: &mut WTx<'_>,
+    n: i64,
+    caller: &crate::scope::Caller,
+    about: &[String],
+) -> Result<(), CoordError> {
+    let from = entity::by_id(tx.sql(), &format!("decision:{n}"))?;
+    for id in about {
+        let (target, _) = crate::tracker::visible(tx, caller, id, "entity")?;
+        if let Some(from) = &from {
+            link::add(tx, from.n, "about", target.n, None, Origin::Recorded, None)?;
+        }
+    }
+    Ok(())
+}
+
 /// Withdraw decision N: its status becomes `withdrawn` (what it rested on was reverted), the log version moves and one
 /// event says so, so `decisions_since` reports it and `held_check` holds every reader at its next write.  False when
 /// there is no such decision or it is withdrawn already.

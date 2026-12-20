@@ -1,4 +1,4 @@
-//! What a caller is served has one owner (`norn::tools::surface`). Outside it, no file names a body in tool position and no
+//! What a caller is served has one owner (`verk::surface`). Outside it, no file names a body in tool position and no
 //! test counts the tools of a list:
 //!
 //! - a conformance row's `tools/call` names a tool the agent sees (`work`, `memory`, `code`, a hub-only tool), never the
@@ -8,7 +8,7 @@
 //!   `mimir`'s own tests are out of its reach: they count the fixture tools of the server library, not what the hub serves.
 //!
 //! - a doc of `docs/develop`, `docs/guide` or the README names a retired tool only as an op or a body (`work op=plan_write`,
-//!   the body `plan_write`): `norn::tools::table::retired_names` is the list.
+//!   the body `plan_write`): `verk::table::retired_names` is the list.
 //!
 //! test-pattern: pure (A). Files in, a list of problems out.
 
@@ -54,7 +54,7 @@ fn no_conformance_row_calls_a_body_by_its_name() {
                 let Some(name) = call.and_then(|p| p.get("name")).and_then(Value::as_str) else {
                     continue;
                 };
-                if let Some(row) = norn::tools::table::row_of(name)
+                if let Some(row) = verk::table::row_of(name)
                     && row.name != row.tool
                 {
                     hits.push(format!(
@@ -146,7 +146,7 @@ fn retired_in(text: &str, retired: &std::collections::BTreeSet<String>) -> Vec<S
 
 #[test]
 fn a_retired_name_is_told_as_an_op_or_a_body() {
-    let retired = norn::tools::table::retired_names();
+    let retired = verk::table::retired_names();
     assert!(retired_in("call `task_write` now", &retired).len() == 1);
     assert!(retired_in("`mcp__drgnx__task_write`", &retired).len() == 1);
     assert!(retired_in("work op=task_write", &retired).is_empty());
@@ -164,7 +164,7 @@ fn no_doc_tells_an_agent_a_retired_tool_name() {
         files(b, &root().join("docs/guide"), "md", &mut docs);
         docs.push(root().join("README.md"));
         assert!(docs.len() > 20, "{} docs", docs.len());
-        let retired = norn::tools::table::retired_names();
+        let retired = verk::table::retired_names();
         let mut hits = Vec::new();
         for path in docs {
             // the guide's table of rows names every body on purpose

@@ -1,6 +1,6 @@
 [package]
 name = "eykt"
-description = "Eykt, the hub's clock and its time-bound foundations: the clock (virtual in a test build), the stall watchdog, stage timestamps, the ordered disk writer, the step snapshots and the project of a folder"
+description = "Eykt, the hub's clock and its time-bound foundations: the clock (virtual in a test build), the stall watchdog, stage timestamps, the ordered disk writer and the step snapshots"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,7 +16,6 @@ test-support = []
 [dependencies]
 stig.workspace = true
 stofn = { path = "../stofn", version = "0.1.0" }
-norn = { path = "../norn", version = "0.1.0" }  # `project::project_of`: which project a folder is in
 urdr = { path = "../urdr", version = "0.1.0" }  # the store thread's answer waits on the clock (`urdr::wait`)
 stund = { path = "../stund", version = "0.1.0" }  # the other crates' timers wait on the installed clock
 gleipnir = { path = "../gleipnir", version = "0.1.0" }  # the secret files a snapshot leaves out

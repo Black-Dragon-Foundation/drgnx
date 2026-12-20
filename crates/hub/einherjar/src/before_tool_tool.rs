@@ -16,8 +16,9 @@ use std::sync::Weak;
 
 use mimir::{ArgsError, BoxFuture, Tool, ToolResult};
 use norn::hooks::{Decision, Outcome};
-use norn::tools::{Ctx, Identity};
+use norn::identity::Identity;
 use serde_json::{Value, json};
+use verk::Ctx;
 
 use crate::hook_points::{self, At, Site, ToolCallInfo};
 use crate::host::Host;

@@ -169,7 +169,7 @@ impl Machines {
 
 /// The local pool as slots: one per agent-job slot, the busy ones held by "a job" (the pool does not say which).
 async fn local_slots(f: &dyn Host) -> Vec<Slot> {
-    let Some((total, free)) = f.exec().slot_counts().await else {
+    let Some((total, free)) = f.jobs().slot_counts().await else {
         return Vec::new();
     };
     (0..total)
@@ -279,9 +279,9 @@ pub fn move_card(job: &str, name: &str, to: &str, on: &str) -> norn::write::card
 /// `machines/move`: a session's next jobs go to the machine; a waiting job is placed there; a running one is asked
 /// about on a card (nothing stops). A machine that can't take it, or a target the hub doesn't hold, is refused.
 pub async fn move_to(f: &dyn Host, _: &Caller, p: MoveParams) -> Result<MoveResult, Error> {
-    use crate::runners::queue::{Machine as To, Moved};
-    let to = To::parse(Some(p.machine.as_str()));
-    let exec = &f.exec();
+    use stjorn::host::JobMoved as Moved;
+    let to = p.machine.as_str();
+    let exec = f.jobs();
     if let Some(sid) = p.target.strip_prefix("session:") {
         f.agents()
             .find(sid)
@@ -361,8 +361,7 @@ pub async fn card_settled(f: &dyn Host, card: i64) {
     let (Some(job), Some(to)) = (data["job"].as_str(), data["machine"].as_str()) else {
         return;
     };
-    let to_m = crate::runners::queue::Machine::parse(Some(to));
-    match f.exec().restart_on(job, to_m, "user").await {
+    match f.jobs().restart_on(job, to, "user").await {
         Ok(now) => tracing::info!("job {job}: restarted on {to} as job {now}"),
         Err(e) => tracing::warn!("job {job}: not restarted on {to}: {e}"),
     }

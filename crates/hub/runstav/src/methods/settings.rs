@@ -138,6 +138,18 @@ pub struct Proposed {
     pub reason: String,
 }
 
+/// What the editor did with a [`Proposed`] change, as the hub's editors' feed tells the settings tool that waits for
+/// it. Not on the wire: the editor's side is `settings/confirm`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditorAnswer {
+    /// No editor is connected: the change stays proposed.
+    NoEditor,
+    /// The editor has it; no answer within the wait.
+    Sent,
+    /// The editor wrote it (`ok`), or refused it with its error (the tx is undone).
+    Confirmed { ok: bool, error: Option<String> },
+}
+
 /// The `settings/explain` event (to the editor): an agent's `settings_get`; the editor answers `settings/explained`
 /// with the same `req`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]

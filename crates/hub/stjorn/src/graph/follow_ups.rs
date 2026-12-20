@@ -9,9 +9,9 @@ use crate::dispatch::Caller;
 use norn::lifecycle::Reason;
 use norn::lifecycle::card::FollowUpResult;
 use norn::store::CoordError;
-use norn::tools::Coord;
 use norn::write::cards;
 use serde_json::Value;
+use verk::Coord;
 
 /// A pending card: its id, choice, data and the once grant made for it (none when it is gone).
 type Pending = (i64, String, Value, Option<String>);
@@ -74,7 +74,7 @@ pub async fn on_start(w: &Writer, tools: Option<&Coord>) -> usize {
     let mut n = 0;
     for (card, choice, d, grant) in found {
         n += 1;
-        let Some(Ok((who, change))) = norn::tools::settings::card_request(&d) else {
+        let Some(Ok((who, change))) = verk::settings::card_request(&d) else {
             failed(w, &caller, card, "the card's request no longer holds").await;
             continue;
         };

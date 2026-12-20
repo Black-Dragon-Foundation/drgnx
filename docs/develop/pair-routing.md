@@ -18,7 +18,7 @@ A call on a session's socket always speaks for the session that owns it, so one 
   (`sandbox::session_spec`; Gleipnir refuses `s/` itself or another session's directory as a source,
   `sandbox::tests::an_agent_session_dir_reaches_nothing_else_beside_the_socket`).
 - **No tool takes a session id.** The guard refuses `session` and `sid` arguments, with `agent`, `from`, `sender`,
-  `as` and `identity`, before any tool runs (`norn::tools::guard::IDENTITY_ARGS`): `session: tools never take an
+  `as` and `identity`, before any tool runs (`verk::guard::IDENTITY_ARGS`): `session: tools never take an
   identity`.
 
 Proofs: `launch_sandboxed::hub_socket_identifies_its_session` (a real sandboxed child sees its own `mcp.sock` and not

@@ -1,5 +1,5 @@
 //! The partner agent's side of the debugger (graphical debugging spec §19.5, D4): the hub's half of the `debug_*`
-//! tools (`norn::tools::debug`).  Each call is gated by the matrix's `debug.*` row for the calling session (an Ask is a
+//! tools (`verk::debug`).  Each call is gated by the matrix's `debug.*` row for the calling session (an Ask is a
 //! card, and the call is refused until the user's answer; then it is made again) and then acts:
 //! - `debug_read` (`debug.read`): the live sessions and their stops, a project's recorded runs, a run's stops and
 //!   lanes, a past stop's values, a fork's view, a stopped session's heap graph from an expression (not kept: the

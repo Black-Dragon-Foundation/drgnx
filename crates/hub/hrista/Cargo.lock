@@ -1509,7 +1509,6 @@ dependencies = [
  "kall",
  "kanna",
  "las",
- "leidangr",
  "mimir",
  "norn",
  "rodd",
@@ -1531,6 +1530,7 @@ dependencies = [
  "tokio",
  "tracing",
  "urdr",
+ "verk",
  "villa",
  "vitni",
 ]
@@ -1658,7 +1658,6 @@ dependencies = [
  "eitri",
  "gleipnir",
  "libc",
- "norn",
  "rustix",
  "saman",
  "stig",
@@ -3293,6 +3292,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "urdr",
+ "verk",
 ]
 
 [[package]]
@@ -3815,7 +3815,6 @@ version = "0.1.0"
 dependencies = [
  "annall",
  "eykt",
- "norn",
  "pulldown-cmark",
  "runstav",
  "saman",
@@ -3930,6 +3929,7 @@ dependencies = [
  "toml_edit",
  "tracing",
  "urdr",
+ "verk",
  "villa",
  "vitni",
  "vordr",
@@ -4452,6 +4452,7 @@ dependencies = [
  "sha1 0.11.0",
  "stig",
  "stund",
+ "tempfile",
  "tokio",
  "tracing",
  "urdr",
@@ -5272,6 +5273,7 @@ dependencies = [
  "tracing-subscriber",
  "urdr",
  "vegvisir",
+ "verk",
  "villa",
  "vitni",
  "vor",
@@ -6395,7 +6397,6 @@ dependencies = [
  "gleipnir",
  "hattr",
  "kall",
- "leidangr",
  "norn",
  "runstav",
  "rusqlite",
@@ -6414,6 +6415,7 @@ dependencies = [
  "tracing",
  "urdr",
  "vegvisir",
+ "verk",
  "villa",
  "vitni",
 ]
@@ -6484,6 +6486,7 @@ dependencies = [
  "toml_edit",
  "tracing",
  "urdr",
+ "verk",
  "villa",
  "vitni",
  "vordr",
@@ -7254,6 +7257,28 @@ dependencies = [
  "rodd",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "verk"
+version = "0.1.0"
+dependencies = [
+ "draugr",
+ "eitri",
+ "mimir",
+ "norn",
+ "runstav",
+ "saman",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "stig",
+ "stund",
+ "tokio",
+ "tracing",
+ "urdr",
+ "villa",
+ "vordr",
 ]
 
 [[package]]

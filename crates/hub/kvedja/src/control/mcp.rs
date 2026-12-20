@@ -1,5 +1,5 @@
 //! The two MCP tools the outside bridge answers itself, from the control socket: `hub_status` and `hub_stacks`. They are
-//! in every tool tier (`norn::tools::BRIDGE_TOOLS`) and the hub never serves them: a hub whose runtime is blocked cannot
+//! in every tool tier (`verk::BRIDGE_TOOLS`) and the hub never serves them: a hub whose runtime is blocked cannot
 //! answer a tool call, and these are what an agent asks when the hub does not answer.
 //!
 //! - `hub_status`: the control socket's `status`, as the tool's text (JSON).

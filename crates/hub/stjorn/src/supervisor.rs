@@ -310,13 +310,13 @@ async fn facts_of(f: &dyn Host, o: &Obs, t: &Thresholds) -> Facts {
     let mut facts = Facts::default();
     if o.status == SessionStatus::Waiting {
         for j in &o.jobs {
-            let gone = match f.exec().get(j).await {
+            let gone = match f.jobs().get(j).await {
                 Some(r) => {
                     !matches!(
                         r.status,
                         runstav::methods::exec::ExecStatus::Running
                             | runstav::methods::exec::ExecStatus::Queued
-                    ) || f.exec().process_gone(j).await
+                    ) || f.jobs().process_gone(j).await
                 }
                 None => true,
             };

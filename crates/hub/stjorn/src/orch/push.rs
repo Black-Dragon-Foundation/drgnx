@@ -215,12 +215,7 @@ async fn judge_ref(
         Ok(e) => e,
         Err(e) => return Some((short, format!("the push gate cannot read its runs: {e}"))),
     };
-    match judge(
-        pack,
-        &evidence,
-        &tree,
-        &crate::exec::env_stamp_ready().await,
-    ) {
+    match judge(pack, &evidence, &tree, &front.jobs().env_stamp().await) {
         Push::Ready => None,
         Push::NoTiers => Some((
             short,

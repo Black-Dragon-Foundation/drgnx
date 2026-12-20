@@ -226,7 +226,7 @@ kind (3 200 cases).
 edit, before a commit and at review use its row.
 
 - **Sites** (`At`): `Seam` (`Session::seam_hooks`, from `permission_request`), `HubServer` (`at_hub_server`: the
-  coordination tools through `sessions.rs`'s `AfterTool` and `norn::tools::Hub::before_tool`, and the abilities'
+  coordination tools through `sessions.rs`'s `AfterTool` and `verk::Hub::before_tool`, and the abilities'
   server), `Adapter` (the panel extension's `_drgnx/before_tool`). Only `HubServer` accepts a change; the caller
   checks the changed arguments against the tool's schema again.
 - **A site's facts** (`Site`): session, Urdr project (its plan's, else its folder's repository, resolved once),
