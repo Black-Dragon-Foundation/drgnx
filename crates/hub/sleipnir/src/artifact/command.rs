@@ -251,7 +251,7 @@ mod tests {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let build = t.path().join("build");
-            let p = build.join("key/drgnx.lock.eld");
+            let p = build.join("key/drgnx.lock.toml");
             eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
             eitri::replace_file(b, std::path::Path::new(&p), b"lock").unwrap();
             let out = t.path().join("out");

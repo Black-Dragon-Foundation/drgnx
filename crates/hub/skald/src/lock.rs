@@ -57,16 +57,30 @@ pub struct LockPack {
 }
 
 /// The lock in BYTES; a lock of another schema, or with a key it does not have, is refused (and left as it is).
-pub fn read(_bytes: &[u8]) -> villa::Result<Lock> {
-    Err(villa::Error::invalid("not read yet"))
+pub fn read(bytes: &[u8]) -> villa::Result<Lock> {
+    let unread =
+        |why: String| villa::Error::invalid("The pack lock could not be read.").with_detail(why);
+    let text = std::str::from_utf8(bytes).map_err(|e| unread(e.to_string()))?;
+    let lock: Lock = toml::from_str(text).map_err(|e| unread(e.to_string()))?;
+    if lock.schema != SCHEMA {
+        return Err(unread(format!(
+            "it has schema {}: this drgnx reads schema {SCHEMA}",
+            lock.schema
+        )));
+    }
+    Ok(lock)
 }
 
 /// LOCK as the text of the file.
-pub fn to_text(_lock: &Lock) -> villa::Result<String> {
-    Ok(String::new())
+pub fn to_text(lock: &Lock) -> villa::Result<String> {
+    toml::to_string(lock).map_err(|e| {
+        villa::Error::invalid("The pack lock could not be written.").with_detail(e.to_string())
+    })
 }
 
 /// Write LOCK to PATH atomically (a temporary file, then a rename).
-pub fn write(_b: &saman::Blocking, _path: &Path, _lock: &Lock) -> villa::Result<()> {
+pub fn write(b: &saman::Blocking, path: &Path, lock: &Lock) -> villa::Result<()> {
+    let text = to_text(lock)?;
+    eitri::fs::write_atomic(b, path, &text)?;
     Ok(())
 }

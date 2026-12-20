@@ -957,7 +957,7 @@ fn exe_mode_line(mode: &Value) -> String {
 /// removed?}]`. A pack that is not built reads as text until `drgnx packs sync` has built it; one you removed stays
 /// removed (`removed: true`).
 fn packs_section(b2: &saman::Blocking, env: &Env) -> Value {
-    let removed = eitri::fs::read(b2, paths::config_dir(env).join("drgnx.lock.eld"))
+    let removed = eitri::fs::read(b2, paths::config_dir(env).join(skald::lock::FILE))
         .map(|b| skald::registry::removed_from_lock(&b))
         .unwrap_or_default();
     // the doctor loads the set itself, as the hub's next start would (the hub's own is its `search.packs`)

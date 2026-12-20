@@ -2551,7 +2551,7 @@ impl Hub {
         })
     }
 
-    /// `search/packs-reload`: the lock, `active.eld` and the grammar libraries read again, and the hub's parser set
+    /// `search/packs-reload`: the lock, `active.toml` and the grammar libraries read again, and the hub's parser set
     /// replaced by what they name now (the only way a running hub takes new packs: nothing watches them). Whether the
     /// set parses differently: each store's language stamp then differs, so its next pass parses its files again.
     async fn packs_reload(&self) -> Result<bool, Error> {

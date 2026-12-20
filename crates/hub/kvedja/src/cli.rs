@@ -44,7 +44,7 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20      ratatoskr jobs move J --machine M | start J --force   (place a waiting job; start it past the soft holds)\n\
     \x20      ratatoskr jobs allow PROJECT CLASS [VALUE] [--rm]   (a project's image, tool, host, net or build-net allow-list)\n\
     \x20      ratatoskr packs check DIR [--builtin] [--other DIR]...   (check a language pack)\n\
-    \x20      ratatoskr packs sync --plan FILE [--out FILE] | pin REPO COMMIT [--src DIR] | translate PACKDIR OUT   (the pack job; pin a grammar; the generic mode's queries)\n\
+    \x20      ratatoskr packs sync --builtin OUT [--sources DIR] [PACK...] | pin REPO COMMIT [--src DIR] | translate PACKDIR OUT   (the pack job; pin a grammar; the generic mode's queries)\n\
     \x20      ratatoskr packs install [PACK...]   (build the hub's grammars: symbols and outlines need them)\n\
     \x20      ratatoskr plugins install PATH [--replace] | list [--json] | remove NAME   (plugins; approve them in drgnx)\n\
     \x20      ratatoskr search index ROOT [--rebuild] [--now]   (build or rebuild a project's code index)\n\

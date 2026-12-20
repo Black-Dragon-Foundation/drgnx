@@ -26,10 +26,9 @@ grammars = [
 name = "nogrammar"
 manifest = "/p/x/pack.toml"
 "#;
-    let got = active_from(text).unwrap();
     assert_eq!(
-        got,
-        vec![
+        active_from(text).ok(),
+        Some(vec![
             ActivePack {
                 name: "rust".into(),
                 manifest: PathBuf::from("/p/rust/pack.toml"),
@@ -48,9 +47,9 @@ manifest = "/p/x/pack.toml"
                 manifest: PathBuf::from("/p/x/pack.toml"),
                 grammars: vec![],
             },
-        ]
+        ])
     );
-    assert_eq!(active_from(b"schema = 1\n").unwrap(), vec![]);
+    assert_eq!(active_from(b"schema = 1\n").ok(), Some(vec![]));
     // a pack with no manifest, another schema, and Lisp are refused
     assert!(active_from(b"schema = 1\n[[packs]]\nname = \"broken\"\n").is_err());
     assert!(active_from(b"schema = 2\n").is_err());

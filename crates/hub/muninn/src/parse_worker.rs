@@ -220,15 +220,16 @@ impl Launch for Sandboxed {
     }
 }
 
-/// The fetched packs the hub chunks with a worker (`active.eld`: the installed packs the built-in set does not have, whose
-/// manifest names `:hrafn` queries and which have a built grammar), each with the library the lock hashes. A pack that
-/// does not read, lacks its library or its lock entry, or has no `:hrafn :chunks` is left out: its files read as text.
+/// The fetched packs the hub chunks with a worker (`packs/active.toml`: the installed packs the built-in set does not
+/// have, whose manifest names `hrafn` queries and which have a built grammar), each with the library the lock hashes. A
+/// pack that does not read, lacks its library or its lock entry, or has no `hrafn.chunks` is left out: its files read
+/// as text.
 pub fn fetched(
     b2: &saman::Blocking,
     env: &runstav::paths::Env,
 ) -> Vec<hrafn::chunk::worker::Fetched> {
     use hrafn::chunk::worker::{Fetched, Init};
-    let Ok(active) = eitri::fs::read(b2, runstav::paths::state_dir(env).join("packs/active.eld"))
+    let Ok(active) = eitri::fs::read(b2, runstav::paths::state_dir(env).join("packs/active.toml"))
     else {
         return Vec::new();
     };
@@ -236,7 +237,7 @@ pub fn fetched(
         return Vec::new();
     };
     let grammars = runstav::paths::data_dir(env).join("grammars");
-    let locked = eitri::fs::read(b2, runstav::paths::config_dir(env).join("drgnx.lock.eld"))
+    let locked = eitri::fs::read(b2, runstav::paths::config_dir(env).join(skald::lock::FILE))
         .ok()
         .and_then(|b| skald::registry::from_lock(&b, &grammars).ok())
         .unwrap_or_default();
@@ -362,13 +363,13 @@ fn grammar_paths(env: &runstav::paths::Env) -> (PathBuf, PathBuf) {
     ) {
         (Some(lock), Some(grammars)) => (PathBuf::from(lock), PathBuf::from(grammars)),
         _ => (
-            runstav::paths::config_dir(env).join("drgnx.lock.eld"),
+            runstav::paths::config_dir(env).join(skald::lock::FILE),
             runstav::paths::data_dir(env).join("grammars"),
         ),
     }
 }
 
-/// The parser set the lock, `active.eld` and the grammar libraries name now: the built-in packs' grammars loaded, the
+/// The parser set the lock, `active.toml` and the grammar libraries name now: the built-in packs' grammars loaded, the
 /// fetched packs' workers under LAUNCH (started on first use). Nothing is held process-wide: the hub's owner keeps the
 /// result in its `Parsers` (the doctor and the eval build their own).
 pub fn load_with(

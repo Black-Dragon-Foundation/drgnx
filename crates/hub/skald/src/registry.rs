@@ -1,5 +1,5 @@
 //! The grammars the hub parses with (language packs Task 6a): the libraries the pack job built, found through the lock
-//! (`:grammars`), checked against its `:lib-sha256` and loaded into a [`Grammars`] value its owner holds. A `Language`,
+//! (`[[grammars]]`), checked against its `lib_sha256` and loaded into a [`Grammars`] value its owner holds. A `Language`,
 //! a `Tree` or a compiled `Query` points into a library, so a library stays open while any [`Loaded`] of it is held
 //! and closes after the last one drops.
 //!
@@ -10,8 +10,6 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use huginn::read::{Limits, read_all};
-use huginn::value::{Datum, Node};
 use tree_sitter::Language;
 
 use crate::job::{LIB_EXT, file_sha256, load};
@@ -181,72 +179,52 @@ fn load_entry(b: &saman::Blocking, entry: &Entry) -> Result<Loaded, Missing> {
     })
 }
 
-fn text(n: &Node) -> Option<&str> {
-    match &n.datum {
-        Datum::Sym(s) | Datum::Str(s) => Some(s),
-        _ => None,
-    }
-}
-
-fn items(n: &Node) -> Option<&[Node]> {
-    match &n.datum {
-        Datum::List(v) => Some(v),
-        Datum::Sym(s) if s == "nil" => Some(&[]),
-        _ => None,
-    }
-}
-
-fn plist_get<'a>(items: &'a [Node], key: &str) -> Option<&'a Node> {
-    items
-        .chunks(2)
-        .find(|c| c.len() == 2 && matches!(&c[0].datum, Datum::Sym(s) if s == key))
-        .map(|c| &c[1])
-}
-
-/// The grammars of the lock LOCK (its `:grammars` list, `((NAME :commit C :lib-sha256 S …)…)`), with the libraries
-/// in GRAMMARS (`<data>/grammars/NAME/COMMIT/libtree-sitter-NAME.so`). A lock with no such list names none.
+/// The grammars of the lock LOCK (`crate::lock`, its `[[grammars]]`), with the libraries in GRAMMARS
+/// (`<data>/grammars/NAME/COMMIT/libtree-sitter-NAME.so`). A lock with no grammars names none.
 pub fn from_lock(lock: &[u8], grammars: &Path) -> villa::Result<Vec<Entry>> {
-    let limits = Limits {
-        max_bytes: 8 << 20,
-        ..Limits::default()
-    };
-    let forms = read_all(lock, limits).map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let root = forms
-        .first()
-        .and_then(items)
-        .ok_or_else(|| villa::Error::invalid("it holds no plist"))?;
-    let Some(list) = plist_get(root, ":grammars").and_then(items) else {
-        return Ok(Vec::new());
-    };
-    let mut out = Vec::new();
-    for e in list {
-        let parts =
-            items(e).ok_or_else(|| villa::Error::invalid("a grammar entry is not a list"))?;
-        let name = parts
-            .first()
-            .and_then(text)
-            .ok_or_else(|| villa::Error::invalid("a grammar entry has no name"))?
-            .to_owned();
-        let rest = &parts[1..];
-        let (Some(commit), Some(sha)) = (
-            plist_get(rest, ":commit").and_then(text),
-            plist_get(rest, ":lib-sha256").and_then(text),
-        ) else {
-            continue;
-        };
-        out.push(Entry {
+    Ok(crate::lock::read(lock)?
+        .grammars
+        .into_iter()
+        .map(|g| Entry {
             lib: grammars
-                .join(&name)
-                .join(commit)
-                .join(format!("libtree-sitter-{name}.{LIB_EXT}")),
-            name,
-            sha256: sha.to_owned(),
-        });
-    }
-    Ok(out)
+                .join(&g.name)
+                .join(&g.commit)
+                .join(format!("libtree-sitter-{}.{LIB_EXT}", g.name)),
+            name: g.name,
+            sha256: g.lib_sha256,
+        })
+        .collect())
 }
 
-/// A pack `active.eld` names: its manifest file and the folders of its grammars that are built.
+/// The format of `packs/active.toml` this crate reads.
+const ACTIVE_SCHEMA: i64 = 1;
+
+/// `packs/active.toml`: `schema = 1` and one `[[packs]]` per active pack.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActiveFile {
+    schema: i64,
+    #[serde(default)]
+    packs: Vec<ActiveRow>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActiveRow {
+    name: String,
+    manifest: PathBuf,
+    #[serde(default)]
+    grammars: Vec<ActiveGrammar>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActiveGrammar {
+    lang: String,
+    dir: PathBuf,
+}
+
+/// A pack `active.toml` names: its manifest file and the folders of its grammars that are built.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActivePack {
     pub name: String,
@@ -255,60 +233,35 @@ pub struct ActivePack {
     pub grammars: Vec<(String, PathBuf)>,
 }
 
-/// The packs of an `active.eld` (`(:version 1 :packs ((NAME :manifest FILE :grammars ((LANG . DIR)…) …)…))`), in its order.
-/// An entry that does not read is skipped; a file that is not a plist is an error.
+/// The packs of a `packs/active.toml`, in its order. A file of another schema, a pack with no manifest and a key the
+/// file does not have are refused.
 pub fn active_from(active: &[u8]) -> villa::Result<Vec<ActivePack>> {
-    let limits = Limits {
-        max_bytes: 8 << 20,
-        ..Limits::default()
+    let unread = |why: String| {
+        villa::Error::invalid("packs/active.toml could not be read.").with_detail(why)
     };
-    let forms = read_all(active, limits).map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let root = forms
-        .first()
-        .and_then(items)
-        .ok_or_else(|| villa::Error::invalid("it holds no plist"))?;
-    let Some(list) = plist_get(root, ":packs").and_then(items) else {
-        return Ok(Vec::new());
-    };
-    let mut out = Vec::new();
-    for e in list {
-        let Some(parts) = items(e) else { continue };
-        let (Some(name), Some(manifest)) = (
-            parts.first().and_then(text),
-            plist_get(&parts[1..], ":manifest").and_then(text),
-        ) else {
-            continue;
-        };
-        let mut grammars = Vec::new();
-        for g in plist_get(&parts[1..], ":grammars")
-            .and_then(items)
-            .unwrap_or(&[])
-        {
-            if let Datum::Cons(head, tail) = &g.datum
-                && let (Some(lang), Some(dir)) = (head.first().and_then(text), text(tail))
-            {
-                grammars.push((lang.to_owned(), PathBuf::from(dir)));
-            }
-        }
-        out.push(ActivePack {
-            name: name.to_owned(),
-            manifest: PathBuf::from(manifest),
-            grammars,
-        });
+    let text = std::str::from_utf8(active).map_err(|e| unread(e.to_string()))?;
+    let file: ActiveFile = toml::from_str(text).map_err(|e| unread(e.to_string()))?;
+    if file.schema != ACTIVE_SCHEMA {
+        return Err(unread(format!(
+            "it has schema {}: this drgnx reads schema {ACTIVE_SCHEMA}",
+            file.schema
+        )));
     }
-    Ok(out)
+    Ok(file
+        .packs
+        .into_iter()
+        .map(|p| ActivePack {
+            name: p.name,
+            manifest: p.manifest,
+            grammars: p.grammars.into_iter().map(|g| (g.lang, g.dir)).collect(),
+        })
+        .collect())
 }
 
-/// The packs the lock says the user removed (`:removed-packs`), which an update never installs again.
+/// The packs the lock says the user removed (`removed_packs`), which an update never installs again. A lock that does
+/// not read names none.
 pub fn removed_from_lock(lock: &[u8]) -> Vec<String> {
-    let Ok(forms) = read_all(lock, Limits::default()) else {
-        return Vec::new();
-    };
-    forms
-        .first()
-        .and_then(items)
-        .and_then(|root| plist_get(root, ":removed-packs"))
-        .and_then(items)
-        .map(|l| l.iter().filter_map(text).map(str::to_owned).collect())
+    crate::lock::read(lock)
+        .map(|l| l.removed_packs)
         .unwrap_or_default()
 }
