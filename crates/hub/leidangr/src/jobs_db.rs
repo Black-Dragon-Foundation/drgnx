@@ -61,8 +61,8 @@ const STEP_7: &str = RECORDED;
 /// meaning. The verdict `Evicted` and the requeue `Ladder` are `Shed`; the frozen reason `ExternalLoad` is `Control`
 /// (with no figures: the ladder read none of the controller's); the wait reason `LadderStop` is `NoRoom` (its runner
 /// had no room). A hub of the older names made these rows; without this step a new hub cannot read its job store.
-fn step_8(_b: &saman::Blocking, _tx: &urdr::Transaction<'_>) -> urdr::Result<()> {
-    Ok(())
+fn step_8(_b: &saman::Blocking, tx: &urdr::Transaction<'_>) -> urdr::Result<()> {
+    renamed::rewrite(tx)
 }
 
 /// The rewrite of [`step_8`]: the JSON columns that can hold a verdict, a requeue, a frozen reason or a wait reason.

@@ -198,3 +198,70 @@ fn a_work_db_of_schema_22_moves_its_kv_rows_into_meta_and_drops_kv() {
     })
     .unwrap();
 }
+
+/// [D] (the c41 install, 2026-12-20: the runner record's `profile` became `role`) A work.db of schema 23 whose runner
+/// records name a `profile` opens with a `role` in each: `workstation` is `shared`, `dedicated` stays; an old
+/// `reserve_mib` is kept.
+#[test]
+fn a_work_db_of_schema_23_gives_each_runner_record_a_role_for_its_profile() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("work.db");
+        eitri::create_new(b, &file, 0o600).unwrap();
+        {
+            let conn = urdr::open_scratch(&file).unwrap();
+            // the manager makes `meta` in every file; the dump does not hold it
+            conn.execute_batch("create table meta(key text primary key, value text not null)")
+                .unwrap();
+            conn.execute_batch(include_str!("../schema/work.db/23.sql"))
+                .unwrap();
+            conn.execute_batch(
+                "insert into meta (key, value) values ('schema', '23'); \
+                 insert into tx (id, at, actor, class) values (1, 1.0, 'hub', 'system'); \
+                 insert into entity (id, kind, title, data, origin, ver, created_tx, updated_tx) values \
+                  ('runner:desk', 'runner', 'desk', '{\"name\":\"desk\",\"profile\":\"dedicated\",\"reserve_mib\":2048}', 'hub', 1, 1, 1), \
+                  ('runner:lap', 'runner', 'lap', '{\"name\":\"lap\",\"profile\":\"workstation\"}', 'hub', 1, 1, 1), \
+                  ('task:t', 'task', 't', '{\"profile\":\"workstation\"}', 'hub', 1, 1, 1);",
+            )
+            .unwrap();
+        }
+        let (conn, opened) = urdr::schema::open_with(
+            b,
+            &norn::schema::CHAIN,
+            &file,
+            &install(d.path(), By::HubStart),
+            urdr::schema::Cfg {
+                file_mode: 0o600,
+                ..urdr::schema::Cfg::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            matches!(opened, Opened::Migrated { from: 23, .. }),
+            "{opened:?}"
+        );
+        let conn = conn.unwrap();
+        let data = |id: &str| -> serde_json::Value {
+            let text: String = conn
+                .query_row("select data from entity where id = ?1", [id], |r| r.get(0))
+                .unwrap();
+            serde_json::from_str(&text).unwrap()
+        };
+        // a reserve an older hub kept in the record stays: the step drops no value the user set (the reserve's owner is
+        // the machine's `jobs.sizing` keys; no hub since c40 read this field)
+        assert_eq!(
+            data("runner:desk"),
+            serde_json::json!({"name": "desk", "role": "dedicated", "reserve_mib": 2048})
+        );
+        assert_eq!(
+            data("runner:lap"),
+            serde_json::json!({"name": "lap", "role": "shared"})
+        );
+        // only runner records change
+        assert_eq!(
+            data("task:t"),
+            serde_json::json!({"profile": "workstation"})
+        );
+    })
+    .unwrap();
+}
