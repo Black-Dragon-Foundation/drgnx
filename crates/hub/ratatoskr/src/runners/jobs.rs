@@ -618,8 +618,9 @@ pub async fn switch(
     c: &Caller,
     p: runstav::methods::runners::SwitchParams,
 ) -> Result<runstav::methods::runners::Switches, Error> {
+    let mut by = String::new();
     if switch_sets(&p) {
-        let by = super::controls::gate_control(f, c, norn::matrix::Action::RunnerSwitch).await?;
+        by = super::controls::gate_control(f, c, norn::matrix::Action::RunnerSwitch).await?;
         tracing::warn!("runners: this machine's switches set by {by}");
     }
     if p.heavy_for_min.is_some_and(|m| m > 24 * 60) {
@@ -628,9 +629,9 @@ pub async fn switch(
             "heavy_for_min: the laptop-only mode lasts at most a day (1440 minutes)",
         ));
     }
-    let q = crate::exec::queue(f)?;
     let now = crate::clock::wall_secs() as u64;
-    q.switches(p, now).await.map_err(owner_error)
+    // the switches are this machine's runner record's: the registry keeps them, then gives the queue its copy
+    super::methods::switch_local(f, p, &by, now).await
 }
 
 /// `jobs/retire`: the queue lets go of what the retired worktrees held.

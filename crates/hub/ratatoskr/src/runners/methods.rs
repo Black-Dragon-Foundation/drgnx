@@ -585,6 +585,20 @@ pub async fn pause(f: &Front, c: &Caller, p: ByName) -> Result<Runner, Error> {
     Ok(r)
 }
 
+/// This machine's switches (`runners/switch`, its caller already checked): the ones P gives kept by the registry in this
+/// machine's record (BY at NOW), then all of them as they stand.
+#[cfg(all(unix, not(target_os = "android")))]
+pub async fn switch_local(
+    f: &Front,
+    p: runstav::methods::runners::SwitchParams,
+    by: &str,
+    now: u64,
+) -> Result<runstav::methods::runners::Switches, Error> {
+    let s = reg!(f).switch(p, by, now).await.map_err(on::map)?;
+    changed(f).await;
+    Ok(s)
+}
+
 /// `runners/resume`: as [`pause`].
 #[cfg(all(unix, not(target_os = "android")))]
 pub async fn resume(f: &Front, c: &Caller, p: ByName) -> Result<Runner, Error> {
@@ -1009,6 +1023,14 @@ mod off {
         Err(no(f))
     }
     pub async fn pause(f: &Front, _: &Caller, _: ByName) -> Result<Runner, Error> {
+        Err(no(f))
+    }
+    pub async fn switch_local(
+        f: &Front,
+        _: runstav::methods::runners::SwitchParams,
+        _: &str,
+        _: u64,
+    ) -> Result<runstav::methods::runners::Switches, Error> {
         Err(no(f))
     }
     pub async fn resume(f: &Front, _: &Caller, _: ByName) -> Result<Runner, Error> {

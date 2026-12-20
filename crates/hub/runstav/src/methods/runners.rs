@@ -1319,7 +1319,7 @@ pub struct MachineLine {
     /// Extra lines under the machine: the filesystem's allocation and its alarm, the guard's and the ladder's state.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub notes: Vec<String>,
-    /// The user switched this machine's jobs off (`runner switch --jobs off`): it takes none.
+    /// The user paused this machine (`runner switch --jobs off`, `runner pause local`): it takes none.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub jobs_off: bool,
 }
@@ -1519,7 +1519,7 @@ pub struct SwitchParams {
 #[serde(deny_unknown_fields)]
 pub struct Switches {
     pub battery_ok: bool,
-    /// This machine takes jobs; false: the user switched it off (`runner switch --jobs off`).
+    /// This machine takes jobs; false: the user paused it (`runner switch --jobs off`, `runner pause local`).
     pub jobs: bool,
     /// The laptop-only mode's end (epoch seconds), when it is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]

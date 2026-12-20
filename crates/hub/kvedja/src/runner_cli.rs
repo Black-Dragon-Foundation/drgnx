@@ -8,6 +8,7 @@
 //!                 [--reserve-mib N] [--reserve-threads N] [--away-reserve-mib N]
 //!                 [--dedicated-reserve-mib N] [--dedicated-reserve-threads N] [--io-pct N]
 //! runner check NAME | bench NAME | unbench NAME
+//! runner pause NAME | resume NAME           (no new job there, health checks wait; `local` is this machine)
 //! runner upgrade NAME   (the hub's own bundle copied and `serve` started from it; every link does this too)
 //! runner trust NAME mine|my-cloud|shared
 //! runner profile NAME [--role dedicated|shared] [--reserve-mib N] [--reserve-threads N] [--away-reserve-mib N]
@@ -267,7 +268,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         Some(other) => return Err(villa::Error::invalid(other.unexpected().to_string())),
         None => {
             return Err(villa::Error::invalid(
-                "runner needs a subcommand (list, add, check, bench, trust, profile, unbench, remove, audit, disk, \
+                "runner needs a subcommand (list, add, check, bench, trust, profile, unbench, pause, resume, remove, audit, disk, \
                  top, telemetry, reclaim, pin, cloud, why, uses, graph, switch)",
             ));
         }
@@ -320,7 +321,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         "telemetry" => &["since", "level", "ids", "step", "json"],
         "reclaim" => &["dry-run"],
         "cloud" => &["hub", "regions", "sizes", "project", "member", "yes"],
-        "check" | "bench" | "upgrade" | "trust" | "unbench" | "pin" | "disk-why" => &[],
+        "check" | "bench" | "upgrade" | "trust" | "unbench" | "pause" | "resume" | "pin"
+        | "disk-why" => &[],
         other => {
             return Err(villa::Error::invalid(format!(
                 "unknown runner subcommand {other:?}"
@@ -488,6 +490,14 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         "unbench" => {
             want(1, "unbench NAME")?;
             Ok(by_name("runners/unbench", &words))
+        }
+        "pause" => {
+            want(1, "pause NAME")?;
+            Ok(by_name("runners/pause", &words))
+        }
+        "resume" => {
+            want(1, "resume NAME")?;
+            Ok(by_name("runners/resume", &words))
         }
         "trust" => {
             want(2, "trust NAME mine|my-cloud|shared")?;
@@ -955,6 +965,16 @@ pub fn format_list_at(list: &Value, now: u64) -> String {
         }
         if let Some(why) = r["no_room"].as_str() {
             for l in wrap(why, 2) {
+                out.push_str(&l);
+                out.push('\n');
+            }
+        }
+        if let Some(by) = r["paused_by"].as_str() {
+            let text = format!(
+                "paused by {by}: no new job (ratatoskr runner resume {})",
+                r["name"].as_str().unwrap_or("")
+            );
+            for l in wrap(&text, 2) {
                 out.push_str(&l);
                 out.push('\n');
             }

@@ -203,7 +203,7 @@ mod redial;
 mod reserve;
 mod store;
 use connect::UpgradeEnds;
-pub use pause::{LocalSwitches, Paused, seed_local};
+pub use pause::{LocalSwitches, Paused, local_record_in, seed_local};
 pub use reserve::{Edit, Reserve, ReserveEdit, ReserveWriter, apply_reserve};
 use reserve::{check_reserve, no_room};
 pub use store::{MemStore, Store, UrdrStore};
@@ -1487,55 +1487,13 @@ impl Registry {
         super::played::seed(&*self.cfg.store, dir).await;
     }
 
+    /// Registered runner NAME's record (this machine's, `local`, is no registered runner: [`Self::local_stored`]).
     async fn record(&self, name: &str) -> Result<Record, RegError> {
-        self.cfg
-            .store
-            .list()
-            .await
-            .map_err(failed)?
+        self.runners()
+            .await?
             .into_iter()
             .find(|r| r.name == name)
             .ok_or_else(|| refused(format!("no runner named {name}")))
-    }
-
-    /// This machine as the runner `local`, in the record every runner has: a machine, with its opt-ins as
-    /// `PROJECT:FEATURE`. It is never stored (the queue holds its opt-ins in `runtime.db`) and never dialled; the list
-    /// shows it through [`Self::view`], so its row is built as any runner's is.
-    async fn local_record(&self) -> Result<Record, RegError> {
-        let features = self.cfg.queue.local_features().await.map_err(owner)?;
-        Ok(Record {
-            name: super::queue::LOCAL.into(),
-            host: super::queue::LOCAL.into(),
-            trust: Trust::Mine,
-            role: Role::Shared,
-            accept: Accept::All,
-            root: String::new(),
-            prefix: String::new(),
-            bundle: String::new(),
-            arch: std::env::consts::ARCH.into(),
-            os: std::env::consts::OS.into(),
-            cores: 0,
-            mem_mib: 0,
-            disk_free_gb: 0,
-            podman: String::new(),
-            linger: false,
-            landlock_abi: 0,
-            features: features
-                .iter()
-                .map(|(f, p)| format!("{p}:{}", f.name()))
-                .collect(),
-            speed: None,
-            image: None,
-            allow_own_account: false,
-            allow_admin: false,
-            io_pct: None,
-            island: None,
-            enabled: BTreeSet::new(),
-            mem_available_mib: None,
-            host_keys: vec![],
-            paused: None,
-            local: LocalSwitches::default(),
-        })
     }
 
     /// The runner as the list shows it.
@@ -1589,7 +1547,7 @@ impl Registry {
                 .filter(|_| jobs == 0)
                 .and_then(|t| no_room(&r.name, r.role, t)),
             stale_bundle: self.stale_bundle(&r.name),
-            paused_by: None,
+            paused_by: r.paused.as_ref().map(|p| p.by.clone()),
             // the queue knows the link, not the registry: the `runners/list` handler fills it in
             link: None,
             presence: load.as_ref().map(|l| match l.mode {
@@ -1607,11 +1565,11 @@ impl Registry {
     /// The runners, by name.
     pub async fn list(&self) -> Result<Vec<wire::Runner>, RegError> {
         let mut out = Vec::new();
-        for r in self.cfg.store.list().await.map_err(failed)? {
+        for r in self.runners().await? {
             out.push(self.view(&r).await?);
         }
         // this machine's own runner is the hub's machine, `local`: shown once, by the machine list, never as a row of
-        // the registered runners
+        // the registered runners (its record is kept with theirs, for what the user set on it)
         Ok(out)
     }
 
@@ -1757,24 +1715,9 @@ impl Registry {
         self: &Arc<Self>,
         p: wire::FeatureParams,
     ) -> Result<wire::Runner, RegError> {
-        // this machine is the runner `local`: its opt-ins are the queue's, kept in `runtime.db`, with no record
+        // this machine is the runner `local`: its opt-ins are kept in its own record, never dialled
         if p.name.as_str() == super::queue::LOCAL {
-            let mut enabled = self.cfg.queue.local_features().await.map_err(owner)?;
-            set_feature(
-                &mut enabled,
-                Trust::Mine,
-                p.project.as_str(),
-                p.feature.as_str(),
-                p.on,
-            )?;
-            if let Some(f) = Feature::parse(p.feature.as_str()) {
-                self.cfg
-                    .queue
-                    .set_local_feature(&ProjectId::from(p.project.as_str()), f, p.on)
-                    .await
-                    .map_err(owner)?;
-            }
-            return self.view(&self.local_record().await?).await;
+            return self.local_feature(p).await;
         }
         self.turn(move |me| async move {
             let mut rec = me.record(p.name.as_str()).await?;

@@ -728,15 +728,19 @@ impl Queue {
             .await?
     }
 
-    /// FEATURE switched ON or off on this machine for PROJECT's jobs; the set after.
-    pub async fn set_local_feature(
+    /// This machine's opt-in features per project are ENABLED now, as its registry record says.
+    pub async fn set_local_features(
         &self,
-        project: &ProjectId,
-        feature: Feature,
-        on: bool,
-    ) -> villa::Result<BTreeSet<(Feature, ProjectId)>> {
-        let project = project.clone();
-        self.ask_owner(move |_, q, st| q.set_local_feature_in(st, &project, feature, on))
+        enabled: BTreeSet<(Feature, ProjectId)>,
+    ) -> villa::Result<()> {
+        self.ask_owner(move |_, q, st| q.set_local_features_in(st, enabled))
+            .await
+    }
+
+    /// Runner NAME paused (ON) or not, as the registry's record says.
+    pub async fn set_paused(&self, name: &str, on: bool) -> villa::Result<()> {
+        let name = name.to_string();
+        self.ask_owner(move |_, q, st| q.set_paused_in(st, &name, on))
             .await
     }
 

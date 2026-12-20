@@ -169,15 +169,16 @@ impl Why {
         }
     }
 
-    /// The wait is for the user's switch: this machine refuses for `runner switch --jobs off` and no other machine's
-    /// refusal ends by itself, so only the user's command ends it. It has no deadline and the job never ends for it.
+    /// The wait is for the user's resume: a machine refuses because the user paused it (`runner pause`) and no other
+    /// machine's refusal ends by itself, so only the user's command ends it. It has no deadline and the job never ends
+    /// for it.
     pub fn awaits_switch(&self) -> bool {
         match self {
             Why::Machines(each) => {
-                each.iter().any(|r| r.reason == WaitReason::JobsOff)
+                each.iter().any(|r| r.reason == WaitReason::PausedByUser)
                     && !each
                         .iter()
-                        .filter(|r| r.reason != WaitReason::JobsOff)
+                        .filter(|r| r.reason != WaitReason::PausedByUser)
                         .any(|r| r.class == Class::Transient)
             }
             _ => false,

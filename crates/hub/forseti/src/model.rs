@@ -710,9 +710,10 @@ pub enum WaitReason {
     Mode,
     /// The machine takes light jobs only now (its light-only mode, until its window opens): a heavy job waits.
     LightOnly,
-    /// The user switched this machine's jobs off (`runner switch --jobs off`): no job runs or is made here until they
-    /// switch it on.
-    JobsOff,
+    /// The user paused the runner (`runner pause NAME`; for this machine also `runner switch --jobs off`): no job runs or
+    /// is made there until they resume it. A record of an older hub names it `JobsOff`.
+    #[serde(alias = "JobsOff")]
+    PausedByUser,
     /// Its runner's health checks got no answer several times in a row (a slow probe, a late tool, no reading), so its
     /// health is not known: WHY, in the words of the last check. Not a failure and not a bench; the next check that
     /// answers ends it.

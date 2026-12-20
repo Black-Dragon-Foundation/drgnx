@@ -682,6 +682,11 @@ impl Queue {
                 off.push(arch_wait(name, why));
                 continue;
             }
+            // the user paused it: nothing is given to it, forced or not, until they resume it
+            if let Some((why, class)) = self.paused_here(st, name) {
+                off.push(refusal(name, why, class, None));
+                continue;
+            }
             if r.r.trust == RunnerTrust::Shared
                 && let Some(why) = &q.shared_why
             {
@@ -818,13 +823,13 @@ impl Queue {
         }
     }
 
-    /// Why this machine takes no job at all: the user switched its jobs off (`runner switch --jobs off`), read at every
-    /// try. It ends when the user runs the command it names, and only then. None: the switch is on.
-    pub(super) fn jobs_off_here(&self) -> Option<(WaitReason, Class)> {
-        (!self.local.jobs_on()).then(|| {
+    /// Why runner NAME takes no job at all: the user paused it (`runner pause NAME`; for this machine also `runner switch
+    /// --jobs off`), read at every try. It ends when the user runs the command it names, and only then. None: not paused.
+    pub(super) fn paused_here(&self, st: &Core, name: &str) -> Option<(WaitReason, Class)> {
+        self.paused_in(st, name).then(|| {
             (
-                WaitReason::JobsOff,
-                Class::NeedsUser("ratatoskr runner switch --jobs on".into()),
+                WaitReason::PausedByUser,
+                Class::NeedsUser(format!("ratatoskr runner resume {name}")),
             )
         })
     }
@@ -844,12 +849,12 @@ impl Queue {
             && (battery_ok || !r.ready.as_ref().is_some_and(|n| n.on_battery))
     }
 
-    /// Why this machine may not take JOB, with how that ends: this machine's jobs switched off
-    /// ([`Self::jobs_off_here`]), a container job without podman here
+    /// Why this machine may not take JOB, with how that ends: this machine paused
+    /// ([`Self::paused_here`]), a container job without podman here
     /// ([`Self::no_podman_here`]), or an image build it can't make (it needs podman here and, built from the tree,
     /// build-net for the project here: [`Self::build_net_refusal`]). None: it may.
     fn local_refusal(&self, st: &Core, job: &Job, forced: bool) -> Option<(WaitReason, Class)> {
-        if let Some(r) = self.jobs_off_here() {
+        if let Some(r) = self.paused_here(st, LOCAL) {
             return Some(r);
         }
         if let Some(r) = Self::no_podman_here(st, &job.spec) {

@@ -139,8 +139,6 @@ pub(super) fn load(c: &urdr::Connection) -> villa::Result<Loaded> {
     let art = super::super::artifact::store::ArtState::load(c)?;
     let boot = Boot {
         allow: super::tables::allow_rows_in(c)?,
-        features: super::tables::feature_rows_in(c)?,
-        switches: super::tables::local_switches_in(c)?,
         attempts: attempts_in(c)?,
     };
     Ok(Loaded {

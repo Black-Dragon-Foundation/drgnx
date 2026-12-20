@@ -1399,12 +1399,8 @@ impl Queue {
         cfg: QueueCfg,
         store: jb::Store,
     ) -> villa::Result<(QueueOwner, mpsc::UnboundedReceiver<LinkEvent>)> {
-        // the user's switches are kept in the store (`runner switch`): this machine's runner hears them first
-        let switches = store.boot_switches();
-        cfg.local.set_jobs_on(switches.jobs_on);
-        cfg.local.set_battery_ok(switches.battery_ok);
-        cfg.local.set_heavy_until(switches.heavy_until);
-        cfg.local.set_max_job_mib(switches.max_job_mib);
+        // the user's switches are this machine's registry record's: CFG's local runner was given them before this open
+        // (`registry::seed_local`)
         let (links, rx) = mpsc::unbounded_channel();
         let (mail, inbox) = saman::owner::Mailbox::new("runners-queue", MAILBOX);
         let ack_pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2023,35 +2019,17 @@ impl Queue {
         st.allow.list(project, class)
     }
 
-    /// FEATURE switched ON or off on this machine for PROJECT's jobs, kept in the job store (`local_feature`); the set
-    /// after.
-    pub(super) fn set_local_feature_in(
+    /// This machine's opt-in features per project are ENABLED now, as its registry record says (the record is the one
+    /// store; this is its copy, written by the registry in the turn that writes the record). A change is a change of this
+    /// machine's state: what it refused for a reason that did not end by itself is offered to it again.
+    pub(super) fn set_local_features_in(
         &self,
         st: &mut Core,
-        project: &ProjectId,
-        feature: Feature,
-        on: bool,
-    ) -> BTreeSet<(Feature, ProjectId)> {
-        let entry = (feature, project.clone());
-        if on {
-            st.local_enabled.insert(entry);
-        } else {
-            st.local_enabled.remove(&entry);
-        }
-        let names: Vec<String> = st
-            .local_enabled
-            .iter()
-            .filter(|(_, p)| p == project)
-            .map(|(f, _)| f.name().to_string())
-            .collect();
-        if let Err(e) = st.store.put_local_features(project.as_str(), &names) {
-            tracing::warn!(
-                "runners: the local features of {}: {}",
-                project.as_str(),
-                e.message()
-            );
-        }
-        st.local_enabled.clone()
+        enabled: BTreeSet<(Feature, ProjectId)>,
+    ) {
+        st.local_enabled = enabled;
+        Self::never_may_end(st, LOCAL);
+        st.ask_place();
     }
 
     /// This machine's opt-in features, per project.
@@ -2086,12 +2064,33 @@ impl Queue {
         }
     }
 
-    /// Runner NAME paused (ON) or not, as the registry's record says.
-    pub(super) fn set_paused_in(&self, _st: &mut Core, _name: &str, _on: bool) {}
+    /// Runner NAME paused (ON) or not, as the registry's record says (the record is the one store; this is its copy,
+    /// written by the registry in the turn that writes the record). This machine's copy is its runner's `jobs_on`.
+    /// A paused runner is offered no job and its health check waits; its running jobs end as they would. Resume makes
+    /// its check due at once and offers it again what it refused for its own state.
+    pub(super) fn set_paused_in(&self, st: &mut Core, name: &str, on: bool) {
+        if name == LOCAL {
+            self.local.set_jobs_on(!on);
+        } else if on {
+            st.paused.insert(name.to_string());
+        } else {
+            st.paused.remove(name);
+        }
+        // this machine's copy is its runner's atomic, which no fingerprint of the state sees
+        st.ask_place();
+        if !on {
+            Self::never_may_end(st, name);
+            self.check_now_in(st, name);
+        }
+    }
 
-    /// Whether runner NAME is paused.
-    pub(super) fn paused_in(&self, _st: &Core, _name: &str) -> bool {
-        false
+    /// Whether runner NAME is paused ([`Self::set_paused_in`]).
+    pub(super) fn paused_in(&self, st: &Core, name: &str) -> bool {
+        if name == LOCAL {
+            !self.local.jobs_on()
+        } else {
+            st.paused.contains(name)
+        }
     }
 
     /// Runner CFG linked over T: its sessions opened, `serve` started on them, the link the queue's (REMOTE is the
@@ -2320,6 +2319,8 @@ impl Queue {
             )));
         }
         st.runners.remove(name);
+        // its record goes with it: a runner added again by the name is not paused
+        st.paused.remove(name);
         // its copies are gone with it; a copy from or to it ends
         let now = crate::clock::wall_secs() as u64;
         self.copies_removed(b, st, name, now);

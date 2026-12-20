@@ -784,9 +784,11 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // bytes in the register
     {
         let (f, data, t) = (front.clone(), paths::data_dir(&env), tree.clone());
+        // this machine's runner record first: a machine the user paused starts no job when the queue opens
+        let local = crate::exec::local_record(&f).await;
         annall::done(
             crate::clock::blocking(move |b| {
-                crate::exec::ensure_open(b, &f);
+                crate::exec::ensure_open(b, &f, local);
                 crate::records::disk::add_sources(&f, &data);
                 crate::hub_disk::start(&f);
                 crate::streams::start(b, &f, &t);

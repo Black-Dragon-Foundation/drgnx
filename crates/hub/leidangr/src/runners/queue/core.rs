@@ -126,9 +126,12 @@ pub(crate) struct Core {
     pub(super) disk: super::disk::DiskRegister,
     /// What each project allows its jobs to pull or run ([`super::allow`]).
     pub(super) allow: crate::runners::allow::Allow,
-    /// This machine's opt-in features per project (`ratatoskr runner feature local FEATURE on --project P`), kept in the
-    /// job store's `local_feature` table ([`Queue::set_local_feature`]).
+    /// This machine's opt-in features per project (`ratatoskr runner feature local FEATURE on --project P`): a copy of its
+    /// registry record's, written by the registry ([`Queue::set_local_features`]).
     pub(super) local_enabled: BTreeSet<(Feature, ProjectId)>,
+    /// The runners the user paused (`runner pause`): a copy of their registry records' pause, written by the registry
+    /// ([`Queue::set_paused`]). This machine's is its runner's `jobs_on`.
+    pub(super) paused: BTreeSet<String>,
     /// The copies in flight, by copy job id: each one's relay of chunks ([`crate::runners::artifact::copy`]). The copy's
     /// state is the artifact store's `Copying` row; the relay is only the stream on the links, and a restart ends it.
     pub(super) relays: BTreeMap<String, crate::runners::artifact::copy::Relay>,
@@ -237,19 +240,8 @@ impl Core {
 
     /// The queue's state over STORE, nothing else known yet; LOGS: the jobs' folders (`<state>/hub/exec`).
     pub(super) fn new(store: jb::Store) -> Core {
-        // the allow-lists and this machine's opt-in features are the store's own rows
+        // the allow-lists are the store's own rows; this machine's opt-ins and the pauses come from the registry's records
         let allow = crate::runners::allow::Allow::from_rows(store.boot_allow());
-        let local_enabled = store
-            .boot_features()
-            .into_iter()
-            .flat_map(|(project, names)| {
-                names
-                    .into_iter()
-                    .filter_map(|n| Feature::parse(&n))
-                    .map(move |f| (f, ProjectId(project.clone())))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
         Core {
             store,
             gate: Default::default(),
@@ -281,7 +273,8 @@ impl Core {
             prefs: Default::default(),
             disk: Default::default(),
             allow,
-            local_enabled,
+            local_enabled: Default::default(),
+            paused: Default::default(),
             relays: Default::default(),
             telemetry: Default::default(),
             local_disk_next: 0,

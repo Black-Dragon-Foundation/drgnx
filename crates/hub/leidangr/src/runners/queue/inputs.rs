@@ -343,8 +343,8 @@ impl Queue {
                 r.r.trust == RunnerTrust::Mine
                     && Self::is_up(st, n)
                     && matches!(r.state, RunnerState::Ready)
-                    // no build or copy is made on a machine whose jobs the user switched off
-                    && (n.as_str() != LOCAL || self.jobs_off_here().is_none())
+                    // no build or copy is made on a machine the user paused
+                    && !self.paused_in(st, n)
             })
             .map(|(n, _)| n.clone())
             .collect();
@@ -456,10 +456,10 @@ impl Queue {
             .filter_map(|j| st.job(&j.id))
             .collect();
         for q in waiting {
-            // no build or copy is made on this machine while the user switched its jobs off
+            // no build or copy is made on a machine while the user paused it
             if let Some(m) = Self::machine_ahead(st, &q, 0)
                 && Self::is_up(st, &m)
-                && (m != LOCAL || self.jobs_off_here().is_none())
+                && !self.paused_in(st, &m)
             {
                 self.ask_inputs(b, st, &q, &m, now, 0);
             }
@@ -1121,9 +1121,9 @@ impl Queue {
                 self.carry(b, st, fx, None, now, out);
                 continue;
             }
-            // a job held here when the user switched this machine's jobs off makes nothing here: its inputs are
-            // ready for the next try, which places it again
-            let waits = if Self::is_up(st, &m) && (m != LOCAL || self.jobs_off_here().is_none()) {
+            // a job held on a machine when the user paused it makes nothing there: its inputs are ready for the next
+            // try, which places it again
+            let waits = if Self::is_up(st, &m) && !self.paused_in(st, &m) {
                 self.make_inputs(b, st, &q, &m, now, out)
             } else {
                 vec![]

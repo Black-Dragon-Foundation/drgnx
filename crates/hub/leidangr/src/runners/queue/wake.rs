@@ -161,7 +161,8 @@ impl Core {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.store.version().hash(&mut h);
         self.on.len().hash(&mut h);
-        self.local_enabled.len().hash(&mut h);
+        self.local_enabled.hash(&mut h);
+        self.paused.hash(&mut h);
         self.prefs.len().hash(&mut h);
         for (name, r) in &self.runners {
             name.hash(&mut h);
@@ -241,7 +242,7 @@ impl Queue {
         }
         out.extend(st.store.next_due().map(|t| (Deadline::StoreDue, t)));
         for (name, r) in &st.runners {
-            let jobs_off = name == LOCAL && !self.local.jobs_on();
+            let jobs_off = self.paused_in(st, name);
             let up = matches!(
                 r.state,
                 RunnerState::Ready

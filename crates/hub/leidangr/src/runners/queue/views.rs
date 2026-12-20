@@ -637,43 +637,27 @@ impl Queue {
     }
 
     /// This machine's switches ([`LocalRunner`]): the ones given in P are set (`heavy_for_min` 0 and `max_job_mib` 0
-    /// clear theirs), then all of them are returned as they stand at NOW. Nothing given only reads. Each is kept in the
-    /// job store too (its `local_switch` row, none at its default), in this one turn that sets it, so a hub restart finds
-    /// it: the store is the truth and the runner's atomics are what admission reads.
+    /// clear theirs), then all of them are returned as they stand at NOW. Nothing given only reads. The registry's record
+    /// of this machine is the one store of them (`Registry::switch` writes it first); the runner's atomics are its copy,
+    /// which admission reads.
     pub(super) fn switches_in(
         &self,
         st: &mut Core,
         p: &runstav::methods::runners::SwitchParams,
         now: u64,
     ) -> runstav::methods::runners::Switches {
-        use super::super::job::tables::Switch;
-        let mut keep = |switch: Switch, value: Option<i64>| {
-            if let Err(e) = st.store.put_local_switch(switch, value) {
-                tracing::warn!("runners: a switch is not kept: {}", e.message());
-            }
-        };
         if let Some(b) = p.battery_ok {
             self.local.set_battery_ok(b);
-            keep(Switch::BatteryOk, b.then_some(1));
         }
         if let Some(m) = p.heavy_for_min {
-            let until = (m > 0).then(|| now + u64::from(m) * 60);
-            self.local.set_heavy_until(until);
-            keep(
-                Switch::HeavyUntil,
-                until.and_then(|u| i64::try_from(u).ok()),
-            );
+            self.local
+                .set_heavy_until((m > 0).then(|| now + u64::from(m) * 60));
         }
         if let Some(m) = p.max_job_mib {
             self.local.set_max_job_mib((m > 0).then_some(m));
-            keep(
-                Switch::MaxJobMib,
-                (m > 0).then(|| i64::try_from(m).ok()).flatten(),
-            );
         }
         if let Some(on) = p.jobs {
             self.local.set_jobs_on(on);
-            keep(Switch::Jobs, (!on).then_some(0));
         }
         let (battery_ok, until, ceiling) = self.local.switches();
         if p.battery_ok.is_some()
@@ -682,6 +666,8 @@ impl Queue {
             || p.jobs.is_some()
         {
             self.send_rules(st);
+            // the switches are the local runner's atomics, which no fingerprint of the state sees
+            st.ask_place();
         }
         // jobs on again is an event of this runner's health: it was not checked while they were off
         if p.jobs == Some(true) {

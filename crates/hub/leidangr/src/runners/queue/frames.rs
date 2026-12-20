@@ -7,9 +7,9 @@ impl Queue {
     /// which may bench it, and of an unproven one its [`Health::Failed`] (no strike: it was in no rotation).
     pub(super) fn health(&self, b: &saman::Blocking, st: &mut Core, name: &str, now: u64) {
         Self::drain_for_upgrade(st, name, now);
-        // this machine's own runner with its jobs off takes no job and refuses every canary: no check, and the one that
-        // is due waits for the switch (`Queue::switches_in` makes it due again)
-        let jobs_off = name == LOCAL && !self.local.jobs_on();
+        // a paused runner takes no job and refuses every canary: no check, and the one that is due waits for the resume
+        // (`Queue::set_paused_in` makes it due again)
+        let jobs_off = self.paused_in(st, name);
         // the runner's own limits as the settings say now (`unknown-checks`, `strikes-to-bench`)
         let limits = st.settings_of(name, None);
         let Some(r) = st.runners.get_mut(name) else {

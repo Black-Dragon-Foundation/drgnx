@@ -161,10 +161,10 @@ pub struct LocalRunner {
     /// keys of the machine `local`.
     sizing_read: std::sync::Mutex<Option<super::queue::SizingRead>>,
     /// The user's live switches here, read at every placement so a change reaches the jobs already waiting:
-    /// `battery_ok`, the laptop-only mode's end (0: none) and the per-job memory ceiling (0: none). `jobs_on` is the
-    /// user's word that this machine takes jobs at all (`runner switch --jobs`): its row in the job store keeps it
-    /// across a hub restart ([`LocalRunner::set_jobs_on`]'s one writer is the queue's `switches_in`). This machine's
-    /// `serve` hears them as `rules` frames.
+    /// `battery_ok`, the laptop-only mode's end (0: none) and the per-job memory ceiling (0: none). `jobs_on` is false
+    /// while the user paused this machine (`runner pause local`, `runner switch --jobs off`). All four are a copy of this
+    /// machine's registry record (the one store): `registry::seed_local` gives them before the queue opens, and the
+    /// registry's writes reach them through the queue's turn. This machine's `serve` hears them as `rules` frames.
     battery_ok: AtomicBool,
     jobs_on: AtomicBool,
     heavy_until: AtomicU64,
@@ -216,7 +216,7 @@ impl LocalRunner {
         (!self.jobs_on()).then(|| runstav::methods::hub::Degraded {
             part: "runners/local".to_string(),
             kind: "jobs-off".to_string(),
-            why: "the user switched this machine's jobs off (`ratatoskr runner switch --jobs on` turns them on)"
+            why: "paused by user: this machine takes no job (`ratatoskr runner resume local` ends it)"
                 .to_string(),
         })
     }

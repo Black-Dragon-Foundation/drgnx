@@ -18,7 +18,15 @@ impl Registry {
     /// Every record linked, as the hub starts. A runner that can't be reached stays recorded (and `unreachable` in
     /// the list); `runners/check` links it again.
     pub async fn connect_all(self: &Arc<Self>) {
-        let recs = match self.cfg.store.list().await {
+        // what the user set on each runner reaches the queue's copy first, as one change: a pause stays a pause
+        if let Err(e) = self
+            .turn(move |me| async move { me.seed_queue().await })
+            .await
+        {
+            tracing::warn!("runners: the records' pauses and opt-ins did not reach the queue: {e}");
+        }
+        // this machine's record is never linked
+        let recs = match self.runners().await {
             Ok(r) => r,
             Err(e) => {
                 tracing::warn!("runners: the registry is unreadable: {e}");

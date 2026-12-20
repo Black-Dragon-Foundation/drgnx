@@ -392,8 +392,17 @@ impl Queue {
         feature: Feature,
         on: bool,
     ) -> BTreeSet<(Feature, ProjectId)> {
-        let project = project.clone();
-        self.hand(move |_, q, st| q.set_local_feature_in(st, &project, feature, on))
+        let entry = (feature, project.clone());
+        self.hand(move |_, q, st| {
+            let mut enabled = st.local_enabled.clone();
+            if on {
+                enabled.insert(entry);
+            } else {
+                enabled.remove(&entry);
+            }
+            q.set_local_features_in(st, enabled.clone());
+            enabled
+        })
     }
 
     pub fn set_paused_on_owner(&self, name: &str, on: bool) {

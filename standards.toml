@@ -737,11 +737,13 @@ db = "jobs.db"
 tables = [
     "job", "job_event", "job_input", "job_units", "job_check", "job_tests", "job_listing", "job_blob",
     "job_unit_pass", "job_unit_manifest", "job_unit_reads", "job_compile_verdict", "attempt", "runner_health", "runner_allow",
-    "local_feature", "local_switch", "disk_fs", "disk_items", "disk_evictions", "graph_event",
+    "disk_fs", "disk_items", "disk_evictions", "graph_event",
     "rq_rows", "rq_history",
 ]
 writers = ["crates/hub/leidangr/src/runners/"]
 migrations = ["crates/hub/leidangr/src/jobs_db.rs"]
+# step 9: this machine's switches and features are its runner record's (the registry); nothing moved
+retired = ["local_switch", "local_feature"]
 version = "the job row's own version, bumped by transition()"
 restart = "queued jobs are kept; running attempts end as lost and are requeued by their rule"
 

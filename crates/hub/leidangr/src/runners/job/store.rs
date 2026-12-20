@@ -281,14 +281,11 @@ pub fn file_beside(exec_root: &Path) -> std::path::PathBuf {
     exec_root.with_file_name("jobs.db")
 }
 
-/// What a start finds in the file and nothing else needs to read again: the allow-lists, the opt-in features, this
-/// machine's switches and the attempts, as the file held them.
+/// What a start finds in the file and nothing else needs to read again: the allow-lists and the attempts, as the file
+/// held them.
 #[derive(Default)]
 pub(super) struct Boot {
     pub allow: Vec<super::tables::AllowRow>,
-    pub features: Vec<(String, Vec<String>)>,
-    /// This machine's switches (`runner switch`; each at its default unless the file has its row).
-    pub switches: super::tables::LocalSwitches,
     pub attempts: Vec<(String, u32, Attempt)>,
 }
 
@@ -920,18 +917,9 @@ impl Store {
         self.units.get(id).cloned()
     }
 
-    /// The allow-lists, features and attempts the file held at the open (read once, before the owner's first message).
+    /// The allow-lists the file held at the open (read once, before the owner's first message).
     pub(in crate::runners) fn boot_allow(&self) -> Vec<super::tables::AllowRow> {
         self.boot.allow.clone()
-    }
-
-    pub(in crate::runners) fn boot_features(&self) -> Vec<(String, Vec<String>)> {
-        self.boot.features.clone()
-    }
-
-    /// This machine's switches when the file was opened (`runner switch`).
-    pub(in crate::runners) fn boot_switches(&self) -> super::tables::LocalSwitches {
-        self.boot.switches
     }
 
     /// Every attempt kept at the open, by job and number.

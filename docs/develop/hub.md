@@ -261,7 +261,7 @@ running: {commit, pid}?, gateway: {port, registrations, providers, keys_held, wa
 says whether container jobs can run here: refused first for a confined `user_u` login, `sleipnir::linux::confined`,
 then without podman, then by `podman info`'s checks; `gateway` is the running hub's: the providers named in `keys_held`, never a key;
 `keys_refused` only from a hub that could not be hardened, above). `exe_mode` (the text's `files run after writing:` line) says how a file the hub writes or copies and then runs is kept from ETXTBSY: `private-table` (the writing on a thread with its own file table), `lock` (where `unshare` is refused, as Docker's default seccomp profile does: a process-wide lock held shared by each write and exclusively by each spawn through draugr; a raw spawn elsewhere is outside it) or `direct` (not Linux). `ratatoskr restart` calls `restart`. `status.degraded` (and `doctor --json`'s `degraded`) is `[{part, kind, why}]`: each part
-that is reduced and still answers, read from the part's own state when asked (`runners/local`: `jobs-off`, the user's switch keeps every
+that is reduced and still answers, read from the part's own state when asked (`runners/local`: `jobs-off`, the user's pause keeps every
 job off it; `search/embed`: `cpu-fallback`); a part that works has no row. A `search/query` answer carries `notices:
 [{kind, detail}]` (`no-model`, `embed-down`, `rerank`, `cpu-fallback`); `jobs/list` and `jobs/status` are an error, not an empty list,
 when the job store cannot be read or the runners are down.
@@ -5287,14 +5287,17 @@ on is said every 5 minutes (`REPEAT_S`); a job that stops waiting leaves it. (`r
 **Switches** (`LocalRunner`, `runners/switch`): `battery_ok`, `heavy_until` (the laptop-only mode; `Limits::light_only_at`)
 and `max_job_mib` (`admit::size_capped`) are atomics read at every admission try (`LocalRunner::limits`), so a change
 reaches jobs already waiting. The method is the user's connection only, except reading. `jobs` (`LocalRunner::jobs_on`,
-default on) keeps every job off this machine: `Queue::local_refusal` refuses it first with `WaitReason::JobsOff` and
-`Class::NeedsUser("ratatoskr runner switch --jobs on")`, no input is built or copied here (`cost_on`'s machines,
-`make_inputs`'s held jobs), and a job whose only other refusals are not transient waits with no deadline
-(`Why::awaits_switch`). Its one writer is `Queue::switches_in`, which keeps each of the four switches (`jobs`,
-`battery-ok`, `heavy-until`, `max-job-mib`) in its `local_switch` row of `jobs.db` (`Store::put_local_switch`; a switch at
-its default has no row), in the turn that sets it. The store is the truth: the local runner's atomics are what admission
-reads. `Queue::over` reads the rows back at the open (`Store::boot_switches`), before the owner starts. The editor's own
-servers (`Queue::serve_in`, never placed) are not jobs for this switch.
+default on) is the pause of the runner `local` (`runners/pause`, "Runners: the registry"): `Queue::local_refusal` refuses
+every job first with `WaitReason::PausedByUser` and `Class::NeedsUser("ratatoskr runner resume local")`, no input is
+built or copied here (`cost_on`'s machines, `make_inputs`'s held jobs), and a job whose only other refusals are not
+transient waits with no deadline (`Why::awaits_switch`). The one store of the four switches (`jobs`, `battery-ok`,
+`heavy-until`, `max-job-mib`) is this machine's registry record (`Record::paused` and `Record::local`, the name `local`),
+written only by `Registry::switch` and `Registry::pause` through `Store::put` in a registry turn; then the queue gets
+its copy (`Queue::switches`, `Queue::set_paused`), and the local runner's atomics are that copy, which admission reads.
+At the hub's start the record is read before the queue opens (`Hooks::local`, `registry::seed_local`), so a paused
+machine starts no job before the registry's start. jobs.db keeps no switch (its step 9 dropped `local_switch` and
+`local_feature`; nothing moved, so a record starts at its defaults). The editor's own servers (`Queue::serve_in`, never
+placed) are not jobs for this switch.
 
 **The graph** (`leidangr::runners::graph`, migration 19 `graph_event`). `graph::build(Facts)` is pure: `Queue::graph_facts`
 reads the queue (running jobs and their slots and reservations, waiting jobs and what each waits on, images, disk items),
@@ -5595,11 +5598,11 @@ it (`Strikes::answered`).
 **A check runs on an event, never on the clock** (the user, 2026-12-13: events, not timers; the hub offered 637 canaries
 a day). `Remote::next_check` is 0 when no check is due. These make one due: a runner's `hello-ok` (every new link, a new
 bundle after an upgrade included), a strike (`Queue::strike_of`), `runner check NAME`, a link that cut a check short, and
-this machine's `runner switch --jobs on`. A pass leaves none due. A check that did not pass (no answer, or a fail) is due
+`runner resume NAME` (for this machine also `runner switch --jobs on`). A pass leaves none due. A check that did not pass (no answer, or a fail) is due
 again after `RETRY_S`: the one timer left, set by that check alone, because a runner that did not answer, or is
 benched, tells nothing when it is well again. `CHECK_WAIT_S` is a one-shot deadline of a check (a peer that does not
-answer sends no event). This machine's own runner with `--jobs off` is never checked and is offered no canary (it
-refuses each one); its due check waits for the switch. The clock skew rides the link's `ping` and `pong` frames, not a
+answer sends no event). A paused runner (`runner pause NAME`; this machine's `--jobs off` is its pause) is never
+checked and is offered no canary (`Queue::paused_in`); its due check waits for the resume. The clock skew rides the link's `ping` and `pong` frames, not a
 canary. `Queue::runner(name)` gives the row (`state`, `strikes`, `last`) and
 `Queue::unbench(name)` is the user's override (the `runners/unbench` method is the registry's).
 
@@ -5668,6 +5671,19 @@ Records are entities of kind `runner` in the graph (`norn::write::runners`, id `
 `("hub", Class::System)` writes them (also kinds `cloud_spend`, `key_sent`, `key_use`, which later tasks fill), and the
 graph's own door is shut to every other class (`write::runners::an_agent_write_of_runner_is_refused`). `Store` is the
 seam: `UrdrStore` in the hub, `MemStore` in tests.
+
+The record is the one store of every runner fact the user sets (`registry/pause.rs`). The hub's own machine has a record
+too, the name `local` (`Record::local`: `battery_ok`, `heavy_until`, `max_job_mib`, and its per-project features in
+`enabled`); it has no host and is never linked, so `Registry::runners` lists the store without it. `Record::paused`
+(`Paused { by, at }`) is the user's pause: `runners/pause` and `runners/resume` (`Registry::pause`, `Registry::resume`;
+the matrix row `runner.switch`) write it through `Store::put` in a registry turn, and then give the queue its
+write-through copy (`Queue::set_paused`: a name in `Core::paused`, or `LocalRunner::jobs_on` for `local`). A second
+pause keeps the first record. A paused runner gets no new job (`WaitReason::PausedByUser`, `Class::NeedsUser("ratatoskr
+runner resume NAME")`), and its health check and canaries wait; running jobs drain. A resume re-offers the waiting jobs
+and makes the health check due. `runners/switch` and `runner feature local` write this machine's record the same way
+(`Registry::switch`, `Registry::local_feature`). `Registry::seed_queue`, at `connect_all`, gives the queue every stored
+pause and this machine's features; the local runner's switches were seeded before the queue opened (`seed_local`).
+`runners/list` names the pauser (`paused_by`). `runner unbench` is for strikes only.
 
 `Registry::add(host, trust, …)`, in order, each step a `sh -c` on the runner over the user's own ssh (the generated
 config, no terminal): `uname -m`, `uname -s`, `$HOME` and, on a Mac, `sysctl.proc_translated` (neither Linux nor
@@ -6663,7 +6679,7 @@ builds and copies start when placement holds the consumer on a machine.
 - **Where a build runs.** A `command` artifact is built on a runner only. An `image` one is built on this machine too
   (`exec`'s `build_image`, through `sleipnir::artifact::image::job_argv`, the builder `sleipnir serve` uses) when podman
   is here and, for a build from the tree, `Queue::build_net_refusal` lets it: this machine's own grant (`runner feature
-  local build-net on --project P`, the job store's `local_feature` table), or the project's one consent for every `mine`
+  local build-net on --project P`, kept in this machine's registry record), or the project's one consent for every `mine`
   machine (`jobs allow P build-net mine`, the `build-net` allow class; placement spec decision 2). A runner is read the
   same way (its `runner feature NAME` grant, or the consent when it is `mine`), and its probe's `build-net-off` (its
   `runner.conf`) refuses it whatever is granted. Otherwise the build waits naming the command, or goes to a runner. A

@@ -362,6 +362,10 @@ pub struct Hooks {
     pub retention: Option<queue::RetentionRead>,
     /// `jobs.sizing` as the settings say now, read at each sizing; none: the defaults.
     pub sizing: Option<queue::SizingRead>,
+    /// This machine's registry record (`local`: its pause and switches, the one store of them), read before the queue
+    /// opens so a paused machine starts no job before the registry's start; none: the defaults.
+    #[cfg(all(unix, not(target_os = "android")))]
+    pub local: Option<crate::runners::registry::Record>,
     /// The OS's word that a file grew ([`LogWatcher`]): a plain local job's log is written by its process, so the feed
     /// hears of it through this; none: such a log is pushed at the job's end only.
     pub log_watch: Option<LogWatcher>,
@@ -480,6 +484,8 @@ impl Default for Hooks {
             manifests_per_key: None,
             retention: None,
             sizing: None,
+            #[cfg(all(unix, not(target_os = "android")))]
+            local: None,
             log_watch: None,
             bundles: None,
             // tests (this crate's and the ones that enable `test-support`) never start the machine's own platform: the
@@ -1091,12 +1097,15 @@ impl Runner {
         if self.inner.get().is_some() || self.down.get().is_some() {
             return;
         }
+        let local = LocalRunner::new(b, hooks.admission, &root);
+        #[cfg(all(unix, not(target_os = "android")))]
+        crate::runners::registry::seed_local(hooks.local.as_ref(), &local);
         let (owner, links) = match Queue::open(
             b,
             QueueCfg {
                 hub_id: "hub".into(),
                 exec_root: root.clone(),
-                local: LocalRunner::new(b, hooks.admission, &root),
+                local,
                 store: crate::runners::job::store::file_beside(&root),
             },
         ) {

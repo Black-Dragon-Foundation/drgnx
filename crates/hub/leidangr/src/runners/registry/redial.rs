@@ -111,7 +111,7 @@ impl Registry {
             round.next_retry = now + STALE_RETRY.as_secs();
             self.retry_stale().await;
         }
-        let Ok(recs) = self.cfg.store.list().await else {
+        let Ok(recs) = self.runners().await else {
             return;
         };
         round

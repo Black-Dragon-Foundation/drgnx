@@ -26,11 +26,34 @@ use std::time::Duration;
 /// Open the runner now (at the hub's start, from the front's folders, store and subscribers), so the jobs a hub before
 /// this one left running are watched again and their ends reach the sessions that started them. The one place the
 /// runner opens: a call before it is answered "not open yet", never opened on first use.
-pub fn ensure_open(b: &saman::Blocking, f: &Front) {
-    if let Err(e) = open(b, f) {
+pub fn ensure_open(b: &saman::Blocking, f: &Front, local: LocalRecord) {
+    if let Err(e) = open(b, f, local) {
         tracing::warn!("jobs not re-attached: {}", e.message);
     }
 }
+
+/// This machine's runner record (its pause and switches), read before the runner opens ([`local_record`]).
+#[cfg(all(unix, not(target_os = "android")))]
+pub type LocalRecord = Option<leidangr::runners::registry::Record>;
+#[cfg(not(all(unix, not(target_os = "android"))))]
+pub type LocalRecord = ();
+
+/// This machine's runner record as the registry keeps it (none: the user set nothing on it, or it can't be read, which
+/// is logged): what the runner's local machine is given before its queue opens.
+#[cfg(all(unix, not(target_os = "android")))]
+pub async fn local_record(f: &Front) -> LocalRecord {
+    let store = leidangr::runners::registry::UrdrStore(f.writer.db.clone());
+    match leidangr::runners::registry::local_record_in(&store).await {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!("runners: this machine's record is unreadable: {e}");
+            None
+        }
+    }
+}
+
+#[cfg(not(all(unix, not(target_os = "android"))))]
+pub async fn local_record(_: &Front) -> LocalRecord {}
 
 /// The queue of every machine (the runner opened at the hub's start, [`ensure_open`]).
 pub fn queue(f: &Front) -> Result<Arc<Queue>, Error> {
@@ -127,7 +150,7 @@ fn runner(f: &Front) -> Result<&Runner, Error> {
 }
 
 /// Opens the runner from the front's folders, store and subscribers ([`ensure_open`]); an open runner is kept.
-fn open<'a>(b: &saman::Blocking, f: &'a Front) -> Result<&'a Runner, Error> {
+fn open<'a>(b: &saman::Blocking, f: &'a Front, local: LocalRecord) -> Result<&'a Runner, Error> {
     let r = &f.core.exec;
     if !r.is_open() {
         let dirs = f
@@ -214,6 +237,13 @@ fn open<'a>(b: &saman::Blocking, f: &'a Front) -> Result<&'a Runner, Error> {
         hooks.sizing = Some(Arc::new(move || {
             settings.current().loaded.values.jobs_sizing.clone()
         }));
+        // this machine's pause and switches are its runner record's: its runner hears them before the queue opens
+        #[cfg(all(unix, not(target_os = "android")))]
+        {
+            hooks.local = local;
+        }
+        #[cfg(not(all(unix, not(target_os = "android"))))]
+        let () = local;
         hooks.history = Some(Arc::new(Histories {
             tools: f.tool_hub.clone(),
         }));

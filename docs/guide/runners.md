@@ -2,9 +2,24 @@
 
 A runner is a machine that runs the hub's jobs: your desktop, a cloud machine, a Mac. You add one with
 `ratatoskr runner add HOST --trust mine` and list them with `ratatoskr runner list`. Your own machine runs light jobs too;
-`ratatoskr runner switch --jobs off` keeps every job off it, and `--jobs on` brings them back ([jobs](jobs.md), "This
-machine's switches").
+it is the runner `local`.
 What runs on them is [jobs](jobs.md): `ratatoskr jobs` shows the live ones and starts your project's checks.
+
+## Pause a runner
+
+```
+ratatoskr runner pause NAME      # no new job goes to NAME; `local` is this machine
+ratatoskr runner resume NAME     # NAME takes jobs again
+```
+
+A paused runner gets no new job and no build or copy of an artifact. The jobs that run on it when you pause it run to
+their end. Its health checks wait too, and `resume` makes the next one due at once. A job that only the paused runner can
+take waits, and `ratatoskr jobs why J` says `NAME: paused by user (ratatoskr runner resume NAME)`. `ratatoskr runner
+list` shows `paused by user: no new job (ratatoskr runner resume NAME)` under the runner. For this machine,
+`runner pause local` is the same as `runner switch --jobs off` ([jobs](jobs.md), "This machine's switches").
+
+The pause is kept in the runner's record with who paused it, so a hub restart keeps it. `runner unbench` is a different
+command: it clears the strikes of a runner that its failed health checks benched.
 
 ## When a job is slowed, shed or frozen
 
@@ -100,8 +115,7 @@ A runner you just added, or one with a new bundle, takes no job until its health
 once, and the list shows `unproven: its health check runs` meanwhile. When the check fails, the list says why
 (`unproven: its health check failed: …`); fix it and run `ratatoskr runner check NAME`, or wait for the next check five
 minutes later. A runner that passed is checked again only on an event: a new link, a failed job that counts as a strike
-against it, `ratatoskr runner check NAME`, or (for this machine's own runner) `runner switch --jobs on`. This machine's
-runner with jobs off is not checked.
+against it, `ratatoskr runner check NAME`, or `ratatoskr runner resume NAME`. A paused runner is not checked.
 
 ## Disk
 

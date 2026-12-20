@@ -60,7 +60,6 @@ fn this_machines_switches_are_kept_in_its_record_and_seed_a_new_hub() {
                         battery_ok: Some(true),
                         max_job_mib: Some(4096),
                         heavy_for_min: Some(90),
-                        ..SwitchParams::default()
                     },
                     "user",
                     NOW,

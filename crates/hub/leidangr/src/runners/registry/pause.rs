@@ -1,10 +1,15 @@
 //! The user's pause of a runner (`runner pause NAME`, `runner resume NAME`) and this machine's own record (`local`): its
 //! pause, its switches (`runner switch`) and its opt-in features (`runner feature local …`). The record is the one store
-//! of what the user set on a runner; the queue holds a copy that the registry writes in the same turn.
+//! of what the user set on a runner; the queue holds a copy (its paused runners, this machine's [`LocalRunner`] atomics and
+//! opt-ins), and the registry writes that copy in the same turn that writes the record. A hub's start gives the copy
+//! from the records: [`seed_local`] before the queue opens, [`Registry::seed_queue`] for the rest.
 
-use super::{Record, RegError, Registry, wire};
+use super::{Record, RegError, Registry, failed, owner, set_feature, wire};
 use crate::runners::local::LocalRunner;
+use crate::runners::queue::LOCAL;
+use runstav::methods::runners::{Role, SwitchParams, Switches, Trust};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// Who paused a runner, and when (unix seconds).
@@ -28,27 +33,217 @@ pub struct LocalSwitches {
     pub max_job_mib: Option<u64>,
 }
 
-/// LOCAL given this machine's record REC (none: the defaults), before its queue opens.
-pub fn seed_local(_rec: Option<&Record>, _local: &LocalRunner) {}
+/// LOCAL given this machine's record REC (none: the defaults), before its queue opens: a paused machine starts no job
+/// in the time before the registry's start reads the records.
+pub fn seed_local(rec: Option<&Record>, local: &LocalRunner) {
+    let (paused, s) = rec.map_or((false, LocalSwitches::default()), |r| {
+        (r.paused.is_some(), r.local)
+    });
+    local.set_jobs_on(!paused);
+    local.set_battery_ok(s.battery_ok);
+    local.set_heavy_until(s.heavy_until);
+    local.set_max_job_mib(s.max_job_mib);
+}
+
+/// This machine's record in STORE (none: the user set nothing on it yet): what [`seed_local`] reads at a hub's start.
+pub async fn local_record_in(store: &dyn super::Store) -> villa::Result<Option<Record>> {
+    let all = store.list().await.map_err(|e| {
+        villa::Error::new(villa::Kind::Io, "the runners' records can't be read").with_detail(e)
+    })?;
+    Ok(all.into_iter().find(|r| r.name == LOCAL))
+}
+
+/// This machine's record before the user set anything on it: the record every runner has, never dialled.
+fn local_default() -> Record {
+    Record {
+        name: LOCAL.into(),
+        host: LOCAL.into(),
+        trust: Trust::Mine,
+        role: Role::Shared,
+        accept: wire::Accept::All,
+        root: String::new(),
+        prefix: String::new(),
+        bundle: String::new(),
+        arch: std::env::consts::ARCH.into(),
+        os: std::env::consts::OS.into(),
+        cores: 0,
+        mem_mib: 0,
+        disk_free_gb: 0,
+        podman: String::new(),
+        linger: false,
+        landlock_abi: 0,
+        features: vec![],
+        speed: None,
+        image: None,
+        allow_own_account: false,
+        allow_admin: false,
+        io_pct: None,
+        island: None,
+        enabled: BTreeSet::new(),
+        mem_available_mib: None,
+        host_keys: vec![],
+        paused: None,
+        local: LocalSwitches::default(),
+    }
+}
 
 impl Registry {
-    /// NAME paused by BY.
-    pub async fn pause(self: &Arc<Self>, _name: &str, _by: &str) -> Result<wire::Runner, RegError> {
-        Err(super::refused("not yet"))
+    /// The records of the runners the hub links: every one but this machine's.
+    pub(super) async fn runners(&self) -> Result<Vec<Record>, RegError> {
+        Ok(self
+            .cfg
+            .store
+            .list()
+            .await
+            .map_err(failed)?
+            .into_iter()
+            .filter(|r| r.name != LOCAL)
+            .collect())
     }
 
-    /// NAME takes jobs again.
-    pub async fn resume(self: &Arc<Self>, _name: &str) -> Result<wire::Runner, RegError> {
-        Err(super::refused("not yet"))
+    /// This machine's record as kept, or its defaults.
+    pub(super) async fn local_stored(&self) -> Result<Record, RegError> {
+        Ok(local_record_in(self.cfg.store.as_ref())
+            .await
+            .map_err(|e| failed(e.to_string()))?
+            .unwrap_or_else(local_default))
     }
 
-    /// This machine's switches: the ones P gives are set by BY at NOW, then all are returned.
+    /// This machine's row: its record's, its opt-ins shown as `PROJECT:FEATURE`.
+    async fn local_view(&self, rec: &Record) -> Result<wire::Runner, RegError> {
+        let mut shown = rec.clone();
+        shown.features = rec
+            .enabled
+            .iter()
+            .map(|(f, p)| format!("{p}:{}", f.name()))
+            .collect();
+        self.view(&shown).await
+    }
+
+    /// NAME paused by BY: kept in its record (a second pause keeps the first one's who and when), then the queue holds it
+    /// off. Its running jobs end as they would.
+    pub async fn pause(self: &Arc<Self>, name: &str, by: &str) -> Result<wire::Runner, RegError> {
+        let (name, by) = (name.to_string(), by.to_string());
+        let at = crate::clock::wall_secs() as u64;
+        self.turn(move |me| async move { me.paused_to(&name, Some(Paused { by, at })).await })
+            .await
+    }
+
+    /// NAME takes jobs again, and its health check is due at once.
+    pub async fn resume(self: &Arc<Self>, name: &str) -> Result<wire::Runner, RegError> {
+        let name = name.to_string();
+        self.turn(move |me| async move { me.paused_to(&name, None).await })
+            .await
+    }
+
+    async fn paused_to(
+        &self,
+        name: &str,
+        paused: Option<Paused>,
+    ) -> Result<wire::Runner, RegError> {
+        let mut rec = if name == LOCAL {
+            self.local_stored().await?
+        } else {
+            self.record(name).await?
+        };
+        if paused.is_none() || rec.paused.is_none() {
+            rec.paused = paused;
+        }
+        self.cfg.store.put(&rec).await.map_err(failed)?;
+        self.cfg
+            .queue
+            .set_paused(name, rec.paused.is_some())
+            .await
+            .map_err(owner)?;
+        if name == LOCAL {
+            self.local_view(&rec).await
+        } else {
+            self.view(&rec).await
+        }
+    }
+
+    /// This machine's switches: the ones P gives are kept in its record (BY at NOW: `jobs` off is its pause), the queue
+    /// given them, then all of them are returned as they stand.
     pub async fn switch(
         self: &Arc<Self>,
-        _p: runstav::methods::runners::SwitchParams,
-        _by: &str,
-        _now: u64,
-    ) -> Result<runstav::methods::runners::Switches, RegError> {
-        Err(super::refused("not yet"))
+        p: SwitchParams,
+        by: &str,
+        now: u64,
+    ) -> Result<Switches, RegError> {
+        let by = by.to_string();
+        self.turn(move |me| async move {
+            let sets = p.battery_ok.is_some()
+                || p.heavy_for_min.is_some()
+                || p.max_job_mib.is_some()
+                || p.jobs.is_some();
+            if sets {
+                let mut rec = me.local_stored().await?;
+                if let Some(b) = p.battery_ok {
+                    rec.local.battery_ok = b;
+                }
+                if let Some(m) = p.heavy_for_min {
+                    rec.local.heavy_until = (m > 0).then(|| now + u64::from(m) * 60);
+                }
+                if let Some(m) = p.max_job_mib {
+                    rec.local.max_job_mib = (m > 0).then_some(m);
+                }
+                match p.jobs {
+                    Some(true) => rec.paused = None,
+                    Some(false) if rec.paused.is_none() => {
+                        rec.paused = Some(Paused { by, at: now });
+                    }
+                    _ => {}
+                }
+                me.cfg.store.put(&rec).await.map_err(failed)?;
+            }
+            me.cfg.queue.switches(p, now).await.map_err(owner)
+        })
+        .await
+    }
+
+    /// FEATURE allowed (or not) on this machine for a project's jobs: kept in its record, then the queue given the set.
+    pub(super) async fn local_feature(
+        self: &Arc<Self>,
+        p: wire::FeatureParams,
+    ) -> Result<wire::Runner, RegError> {
+        self.turn(move |me| async move {
+            let mut rec = me.local_stored().await?;
+            set_feature(
+                &mut rec.enabled,
+                Trust::Mine,
+                p.project.as_str(),
+                p.feature.as_str(),
+                p.on,
+            )?;
+            me.cfg.store.put(&rec).await.map_err(failed)?;
+            me.cfg
+                .queue
+                .set_local_features(rec.enabled.clone())
+                .await
+                .map_err(owner)?;
+            me.local_view(&rec).await
+        })
+        .await
+    }
+
+    /// What the user set on each runner, from the records to the queue's copy, as the hub starts: each paused runner,
+    /// and this machine's opt-ins (its switches were given before the queue opened, [`seed_local`]).
+    pub(super) async fn seed_queue(&self) -> Result<(), RegError> {
+        let all = self.cfg.store.list().await.map_err(failed)?;
+        for rec in all.iter().filter(|r| r.paused.is_some()) {
+            self.cfg
+                .queue
+                .set_paused(&rec.name, true)
+                .await
+                .map_err(owner)?;
+        }
+        if let Some(local) = all.iter().find(|r| r.name == LOCAL) {
+            self.cfg
+                .queue
+                .set_local_features(local.enabled.clone())
+                .await
+                .map_err(owner)?;
+        }
+        Ok(())
     }
 }

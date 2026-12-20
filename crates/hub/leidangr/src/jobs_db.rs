@@ -12,7 +12,7 @@
 //!   `job_blob`, `runners::job::blobs`), `job_event` (the phase history), `job_input`, `job_units`, `attempt`, `job_unit_pass`,
 //!   `job_listing`, `job_unit_manifest`, `job_unit_reads` and `job_compile_verdict` (views written in the transaction that
 //!   ends a job), `job_tests`, `job_check`, `runner_health`,
-//!   `runner_allow`, `local_feature`, `local_switch`; `graph_event` (the resource graph's edges, pruned at 14 days);
+//!   `runner_allow`; `graph_event` (the resource graph's edges, pruned at 14 days);
 //! - the runner artifacts (`leidangr::runners::artifact`): `artifact` (one row per project, key and variant) and
 //!   `artifact_copy` (one row per copy on a machine, its state as one body);
 //! - the queue's history: `rq_history` and `rq_rows` (`leidangr::runners::queue`);
@@ -64,6 +64,11 @@ const STEP_7: &str = RECORDED;
 fn step_8(_b: &saman::Blocking, tx: &urdr::Transaction<'_>) -> urdr::Result<()> {
     renamed::rewrite(tx)
 }
+
+/// 8 to 9 (runner faults, item 4: what the user set on a runner is its registry record's only): this machine's switches
+/// (`local_switch`) and opt-in features (`local_feature`) leave the file. Nothing moves to another store: this machine's
+/// record starts at its defaults, and the user sets again what they had set.
+const STEP_9: &str = "drop table local_switch; drop table local_feature;";
 
 /// The rewrite of [`step_8`]: the JSON columns that can hold a verdict, a requeue, a frozen reason or a wait reason.
 pub(crate) mod renamed {
@@ -176,7 +181,7 @@ const JOB_BLOB: &str = "create table job_blob(digest text primary key, body text
 const PEAK_PAR_COLUMN: &str =
     "alter table rq_history add column peak_par integer not null default 0;";
 
-/// The `local_switch` table: a fresh file has it from its start, an older one from [`STEP_2`].
+/// The `local_switch` table of [`STEP_2`]; [`STEP_9`] drops it, and a fresh file never has it.
 const LOCAL_SWITCH: &str =
     "create table local_switch(name text primary key, value integer not null);";
 
@@ -233,13 +238,12 @@ create table job_check(id text primary key, seq integer not null, rec text not n
  ended text); \
 create table runner_health(name text primary key, body text not null); \
 create table runner_allow(project text not null, class text not null, body text not null, \
- primary key (project, class)); \
-create table local_feature(project text primary key, body text not null);";
+ primary key (project, class));";
 
 /// The whole of jobs.db: the tables above, then the general outbox, version counters and kept commands.
 fn create() -> String {
     format!(
-        "{TABLES}\n{}\n{}\n{}\n{LOCAL_SWITCH}\n{MEM_BASIS_COLUMN}\n{PEAK_PAR_COLUMN}\n{JOB_BLOB}\n{RECORDED}",
+        "{TABLES}\n{}\n{}\n{}\n{MEM_BASIS_COLUMN}\n{PEAK_PAR_COLUMN}\n{JOB_BLOB}\n{RECORDED}",
         urdr::outbox::SCHEMA,
         urdr::version::SCHEMA,
         urdr::req::SCHEMA
@@ -287,6 +291,11 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
         urdr::schema::Step {
             to: 8,
             up: urdr::schema::Up::Rust(step_8),
+            foreign_keys_off: false,
+        },
+        urdr::schema::Step {
+            to: 9,
+            up: urdr::schema::Up::Sql(STEP_9),
             foreign_keys_off: false,
         },
     ],
@@ -385,7 +394,7 @@ mod tests {
                     r.get(0)
                 })
                 .unwrap();
-            assert_eq!(n, "8");
+            assert_eq!(n, "9", "at the newest number");
             let body: String = c
                 .query_row("select body from job where id = 'j1'", [], |r| r.get(0))
                 .unwrap();
