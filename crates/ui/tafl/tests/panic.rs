@@ -1,7 +1,7 @@
 //! Review Focus 2: a formula that panics keeps its old value, its error is readable in place, the frame commits, and
 //! the next write still propagates.
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

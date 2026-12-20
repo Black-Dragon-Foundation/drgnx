@@ -1,9 +1,7 @@
 //! T1 tests of the presenter against nh-recorder (manual clock): damage, viewport, frame callbacks, idle trim.
 //! The harness is `common/mod.rs`.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 use glitnir::geom::Rect;
 use skel::api::{NHSHELL_ACK_CONTENT, ShellBackend, WindowDesc};
 use skel::event::*;

@@ -1,7 +1,7 @@
 //! The api-versioning standard's conformance test: every function of the world is bound, by the generator and by
 //! nothing else (docs/develop/standards/api-versioning.md).
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeSet;
 use std::path::Path;

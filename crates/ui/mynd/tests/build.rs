@@ -2,7 +2,7 @@
 //! cells, and a list builds only the rows in view and one screen of overscan.
 //! test-pattern: open a document on an engine, write its states, sync, and count what was built.
 
-mod common;
+use crate::common;
 
 use std::cell::Cell;
 use std::rc::Rc;

@@ -1,6 +1,6 @@
 //! Backup, refuse, drop and rebuild: one test per row of the failure table (design §4.4 with §9 answer 3).
 
-use crate::common::*;
+use super::common::*;
 use std::path::Path;
 use urdr::schema::{
     Backup, By, Class, Opened, RebuildWhy, RefuseWhy, backup, open, restore, sweep,

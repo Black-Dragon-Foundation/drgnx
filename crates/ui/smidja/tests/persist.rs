@@ -1,6 +1,5 @@
 //! Task 12: the persistence text and the restore state machine (§4.9).
-mod fixture;
-use fixture::*;
+use crate::fixture::*;
 use smidja::layout::SnapNode;
 use smidja::*;
 

@@ -2,7 +2,7 @@
 //! relayout boundary, pixels are rounded edges, lists keep their anchor, and the measure cache keys on what it measures.
 //! test-pattern: open a document, run a frame, read where blocks were placed and what the frame counted.
 
-mod common;
+use crate::common;
 
 use std::cell::Cell;
 use std::rc::Rc;

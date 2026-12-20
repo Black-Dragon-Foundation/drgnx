@@ -2,7 +2,7 @@
 //! direct self-write is refused and an indirect loop stops after 3 runs, each with a notice; and an engine with
 //! resources and reactions does nothing while idle.
 
-mod common;
+use crate::common;
 
 use std::cell::RefCell;
 use std::rc::Rc;

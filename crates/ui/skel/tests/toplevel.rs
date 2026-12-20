@@ -1,9 +1,7 @@
 //! T1 tests of xdg toplevels against nh-recorder: configure sequencing, states, close and decoration negotiation.
 //! The harness is `common/mod.rs`.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 use skel::api::{
     NHSHELL_ACK_CONTENT, NHSHELL_READY_OWED, NHSHELL_WIN_UNDECORATED, ShellBackend, ShellError,
     WindowDesc,

@@ -4,9 +4,7 @@
 //! The descriptor and thread counts of the twenty-cycle tests are the process's, so every test here holds `SERIAL`:
 //! those two exclusively, the others shared.
 
-mod common;
-
-use common::*;
+use crate::common::{self, *};
 use skel::api::*;
 use skel::caps::NhShellCaps;
 use skel::event::*;
@@ -22,7 +20,7 @@ const BTN_LEFT: u32 = 272;
 /// The evdev code of "a".
 const KEY_A: u32 = 30;
 
-mod reconnect {
+mod reconnect_cases {
     use super::*;
     use kvardi::Px;
 

@@ -2,8 +2,7 @@
 //!
 //! The sim steps both origins over 1–3 OS windows, widths 400–3840, and TTY windows; each test also starts from a
 //! TTY at 80×24 and at 120×40. `smidja-fuzz` runs the same checks for a given time.
-mod fixture;
-use fixture::*;
+use crate::fixture::*;
 use smidja::sim::{run, start};
 use smidja::*;
 

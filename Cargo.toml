@@ -223,11 +223,14 @@ lto = "thin"
 panic = "unwind"
 
 # Test builds (cargo test is a dev build): the dependencies carry no debug info (a backtrace through them names no
-# line; the workspace's own crates keep whatever `debug` the profile sets, `line-tables-only` in CI and under the
-# build wrapper, so a panic in workspace code still prints file:line), and the debug info of what is built is kept in
-# `.dwo` files beside the objects instead of being linked into each binary (every test binary links a big lib). The
-# macOS jobs' cargo-config override of the same table (`line-tables-only`, docs/develop/ci.md) takes precedence there
+# line), and the workspace's own crates carry line tables only, in every dev build: a panic prints file:line (the
+# compiler's `Location`, never debug info) and a backtrace names each function, file and line, but a debugger sees no
+# variables or types. Full debug info for a debugger session: `CARGO_PROFILE_DEV_DEBUG=full` (the variable wins over this
+# table; docs/develop/debugging.md). What debug info there is stays in `.dwo` files beside the objects instead of being
+# linked into each binary (every test binary links a big lib). The macOS jobs' cargo-config override of the
+# dependencies' table (`line-tables-only`, docs/develop/ci.md) takes precedence there
 [profile.dev]
+debug = "line-tables-only"
 split-debuginfo = "unpacked"
 [profile.dev.package."*"]
 debug = false

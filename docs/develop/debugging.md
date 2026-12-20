@@ -3,6 +3,15 @@
 drgnx's debugger is a client of the Debug Adapter Protocol (DAP): the hub owns each session through the `vor` crate,
 and Emacs draws the gutter, the toolbar and the views. This page is for contributors; it grows with the feature.
 
+## Debug information of drgnx's own builds
+
+A dev or test build of the workspace gives its own crates line tables only (`[profile.dev] debug = "line-tables-only"`
+in `Cargo.toml`) and the dependencies none. A panic prints its file and line, and a backtrace names each function, file
+and line, but a debugger sees no variables, types or inlined frames. To step through drgnx's own code with variables, build
+with full debug information for that session: `CARGO_PROFILE_DEV_DEBUG=full cargo build` (the variable wins over the
+table). For a dependency, add a local, uncommitted `[profile.dev.package.NAME] debug = true` too (docs/develop/ci.md, "The
+dev profile"). Each change of the setting rebuilds the crates it covers once.
+
 ## vor: the DAP client
 
 `crates/hub/vor/` (Vör) speaks DAP to one adapter over stdio or TCP, on tokio. It knows nothing of drgnx.

@@ -23,7 +23,7 @@ path = "junit.xml"
 # core, so several devices at once put many threads on every core, and a run waits for a core past logi's 10 s bound
 # on the device (`no answer in 10s`). One at a time, a run gets the cores it was made for.
 # The tests that each start a real hub (`ratatoskr::it`: a hub process with its runtime, stores and threads) or a window
-# (`drgnx::frame`: a recorder compositor and the editor) run a few at a time. With 16 test threads and up to 4 runs at
+# (the `frame::` tests of `drgnx::it`: a recorder compositor and the editor) run a few at a time. With 16 test threads and up to 4 runs at
 # once, the machine held 64 of them in a full run, and every wait of a test, every start of a process and every sqlite
 # commit stood still for 30 s (gate `ui-w6-g4`: 118 tests of 10 s or more, trivial ones of 20 s, and the stall file of a
 # hub naming a disk wait). A test waits on an event, so how long it takes is the machine's; fewer of these at once is
@@ -50,7 +50,7 @@ filter = "package(ghostty-vt-sys) & test(=builds_offline)"
 slow-timeout = { period = "60s", terminate-after = 15, grace-period = "10s" }
 
 [[profile.default.overrides]]
-filter = "(package(logi) & binary(gpu)) | binary_id(drgnx::first_frame)"
+filter = "(package(logi) & binary(gpu)) | (binary_id(drgnx::it) & test(/^first_frame::/))"
 test-group = "lavapipe"
 
 [[profile.default.overrides]]
@@ -58,5 +58,5 @@ filter = "binary_id(ratatoskr::it)"
 test-group = "hubs"
 
 [[profile.default.overrides]]
-filter = "binary_id(drgnx::frame)"
+filter = "binary_id(drgnx::it) & test(/^frame::/)"
 test-group = "windows"

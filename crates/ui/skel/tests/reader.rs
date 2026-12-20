@@ -1,9 +1,7 @@
 //! T1 tests of the connection, the capabilities and the reader thread, against nh-recorder.
 //! The harness is `common/mod.rs`.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 use glitnir::geom::Rect;
 use rustix::process::Signal;
 use skel::api::*;

@@ -3,7 +3,7 @@
 //! desktop's check container, whatever the file system there is on another machine). `eitri::nocow_of` says `Some(flag)`
 //! on btrfs and `None` on a file system with no such flag, and the tests say what each file must say there.
 
-use crate::common::*;
+use super::common::*;
 use std::path::{Path, PathBuf};
 use urdr::schema::{By, Class, open};
 

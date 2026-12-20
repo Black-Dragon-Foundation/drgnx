@@ -157,7 +157,8 @@ fn in_theme_child(b: &saman::Blocking, test: &str) -> bool {
         return true;
     }
     let root = theme_dir(b);
-    let name = format!("cursor::{test}");
+    // the test's name in the one test program `it`: this file's module, then its `mod cursor`
+    let name = format!("cursor::cursor::{test}");
     let recorder = stig::var_os("NH_RECORDER");
     let mut env: Vec<(&str, &std::ffi::OsStr)> = vec![
         ("XCURSOR_PATH", root.as_os_str()),

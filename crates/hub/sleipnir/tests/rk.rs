@@ -10,7 +10,7 @@ use forseti::recorded::{LossReason, NoTraceReason, Outcome, Read, ReadKind};
 use sleipnir::helper::recorder::{Recorder, SOCK};
 use sleipnir::linux::jobexec::RecordSpec;
 
-mod support;
+use crate::support;
 
 const SHIM: &str = env!("CARGO_BIN_EXE_drgnx-njosn");
 

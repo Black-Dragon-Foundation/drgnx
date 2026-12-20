@@ -1,6 +1,5 @@
 //! T0 tests of scale scripting: preferred scale events, scale changes between attach and commit, viewports.
-mod common;
-use common::Env;
+use crate::common::Env;
 use serde_json::json;
 use wayland_client::protocol::wl_output::WlOutput;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;

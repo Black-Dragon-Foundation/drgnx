@@ -28,7 +28,7 @@ fails in seconds with the step that did not come.
 A test waits on an event (a frame, an answered `hello`, a change of the hub's bus, a file the test is given), never on
 the speed of the machine, and a wait that only ends a hung run is one named constant of the test file (`HANG`). Where the
 event is not there to wait on, the test fixes the order (a parameter, a held turn) and not a time. The tests that each start a hub (`ratatoskr::it`) or a
-window (`drgnx::frame`) run in nextest test groups (`hubs`, `windows` in `.config/nextest.toml`), a few at a time, so
+window (the `frame::` tests of `drgnx::it`) run in nextest test groups (`hubs`, `windows` in `.config/nextest.toml`), a few at a time, so
 that a full run does not put dozens of hubs on the machine's cores and disk at once.
 
 ## ratatoskr's `it` runs under nextest only
@@ -56,6 +56,49 @@ The lanes name rows by a filter on `it`, never by a `--test` target:
 
 A new test file is a `mod` line in `tests/main.rs`. `xtask/tests/test_targets.rs` fails when the package's targets are
 not `it` and the fleet ones, and when a script, a doc or a source comment names a `--test` target that is a module now.
+
+## One test program per crate
+
+Cargo makes one test program of each file in a package's `tests/` (and of each `tests/NAME/main.rs`), and each program
+links the package and all its dependencies again. So every package with more than three of them has one program, `it`,
+as ratatoskr has: `autotests = false` and one `[[test]]` named `it` at `tests/main.rs`, which has a `mod NAME;` line for
+each `tests/NAME.rs` (and `#[path = "NAME/main.rs"] mod NAME;` for a folder). A test's name is `<file>::<test>`; select a
+file's tests with `cargo nextest run -p PKG --test it -E 'test(/^<file>::/)'`. A helper module that several files shared
+(`common`, `support`, `fixture`, `scene`) is declared once in `tests/main.rs`, and the files reach it as
+`crate::common`.
+
+The rules of the move:
+- nextest runs each test in a process of its own, so a test that sets the process's environment, a signal handler, a
+  subreaper or a process-wide registry, or that counts the process's descriptors or threads, still has the process to
+  itself. `cargo test --test it` runs the tests of one program as threads of one process: run `it` with nextest.
+- A test that starts its own program again by its test name (`raun::proc::rerun_test`, `--exact NAME`) names it with
+  its module: `capture_home::capture::…`, `log::child_writer`, `harness::scripted_hub`.
+- A file that needs a feature is behind `#[cfg(feature = "…")]` on its `mod` line (sleipnir's `rk`, `key_bin`,
+  `bundle_host`), not a `required-features` of its own.
+- A program of its own stays only where it must: a global allocator (tafl's `propagate`), generated bindings that
+  name their module by a path from the crate root (sattr's `nested` and `resources`: `crate::g`), a file that gives a shared helper type its own impl of a
+  trait (five of mynd's files each `impl Present for common::File`), or a program that is built
+  alone and run by its name (sleipnir's fake-runner programs, `test/runners/fleet.sh`; its `fs_matrix`, which the
+  `fsmatrix` stage runs). Its `[[test]]` has the reason in the comment line above it.
+- `.config/nextest.toml` names a module's tests by a filter on `it` (`binary_id(drgnx::it) & test(/^frame::/)`), never
+  by a program that is gone.
+
+`xtask/tests/test_targets.rs` (`every_package_has_one_integration_test_program`) fails for a package that keeps
+autotests with more than three programs, for a file that is neither a module of `it`, a `[[test]]` nor a module that
+a `[[test]]` loads by `#[path]` (ratatoskr's `groups/fleet.rs`), and for a
+`[[test]]` with no reason above it.
+
+## Debug information and the linker
+
+A test build gives the workspace's own crates line tables only (`[profile.dev] debug = "line-tables-only"`), so the
+test programs are smaller and link faster, and a panic or a backtrace still names its function, file and line. For full
+debug information in one session, set `CARGO_PROFILE_DEV_DEBUG=full` (docs/develop/debugging.md).
+`xtask/tests/build_profile.rs` (`a_backtrace_names_its_function_file_and_line`) fails when a change takes the line
+tables away.
+
+On `x86_64-unknown-linux-gnu`, Rust links with `rust-lld` by default (since Rust 1.90), so `.cargo/config.toml` sets no
+linker. Other targets keep their target's default linker. `the_test_program_is_linked_by_lld` reads the `.comment`
+section of its own test program and fails when the program is not linked by LLD.
 
 ## Shapes of stored JSON
 

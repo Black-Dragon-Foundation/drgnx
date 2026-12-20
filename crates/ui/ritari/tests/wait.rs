@@ -1,7 +1,6 @@
 //! T0 tests of `wait`: its reply comes once a popup maps or an input-log entry is there, and at its deadline it fails
 //! naming what never came.
-mod common;
-use common::{send, Env};
+use crate::common::{send, Env};
 use serde_json::json;
 use wayland_client::Proxy;
 use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;

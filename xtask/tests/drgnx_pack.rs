@@ -938,6 +938,46 @@ fn drgnx_dev_profile_has_no_debug_for_dependencies() {
     );
 }
 
+/// [D] pure (the user, 2026-12-20: "line tables only for the workspace's own test builds"): the dev profile gives the
+/// workspace's own crates line tables only, in every build, not only in the stages that set `CARGO_PROFILE_DEV_DEBUG`. A
+/// backtrace still names each function, file and line (`build_profile.rs` proves it); full debug information is one
+/// variable away (docs/develop/debugging.md).
+#[test]
+fn drgnx_dev_profile_gives_the_workspace_line_tables_only() {
+    let root = include_str!("../../Cargo.toml");
+    let at = root.find("[profile.dev]\n").expect("the dev profile table");
+    let table: Vec<&str> = root[at..]
+        .lines()
+        .skip(1)
+        .take_while(|l| !l.starts_with('['))
+        .collect();
+    assert!(
+        table
+            .iter()
+            .any(|l| l.trim() == "debug = \"line-tables-only\""),
+        "{table:?}"
+    );
+}
+
+/// [D] pure (the user, 2026-12-20: "clippy on the changed crates in builder checks"): the type-check of a check whose
+/// `nextest=FILTER` names its packages checks those packages only (`{scope}` from the `nextest` selector, docs/develop/ci.md,
+/// "Build scope"); a gate and a check with no filter check the whole workspace, as before. Every feature in both.
+#[test]
+fn drgnx_clippy_takes_the_scope_of_the_nextest_filter() {
+    let p = pack();
+    let r = p.resolve("clippy").unwrap();
+    assert!(
+        matches!(r.get("scope-from"), Some(forseti::Canon::Str(s)) if s == "nextest"),
+        "clippy has no scope-from \"nextest\""
+    );
+    let run = format!("{:?}", r.get("run"));
+    assert!(
+        run.contains("\"{scope}\"") && !run.contains("\"--workspace\""),
+        "clippy: {run}"
+    );
+    assert!(run.contains("--all-features"), "clippy: {run}");
+}
+
 /// [D] pure (the user, 2026-12-14: "also do the unused units removal in this batch"): the cargo preset names what a pass
 /// removes (the list the job writes, the unit key, the folders), and the two stages that build the whole workspace write
 /// that list through the preset's `used-report` (the pack holds no script of its own): cargo's own report of every unit

@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+autotests = false  # tests/main.rs is the one program of every tests/*.rs
 
 [lib]
 path = "src/lib.rs"
@@ -54,6 +55,11 @@ raun.workspace = true
 skra = { path = "../crates/core/skra", version = "0.1.0" }  # document, stream and writer ids for the fold rows
 tempfile.workspace = true
 vag = { path = "../crates/std/vag", version = "0.1.0" }
+
+# every tests/*.rs as a module of one program: `cargo nextest run -p drgnx --test it -E 'test(/^<file>::/)'`
+[[test]]
+name = "it"
+path = "tests/main.rs"
 
 [lints]
 workspace = true

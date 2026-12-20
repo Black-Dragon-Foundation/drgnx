@@ -2,7 +2,7 @@
 //! for UI state drives a state, a formula, a model collection with a filter, a clock and a frame, with no callback,
 //! observer, dependency list or channel anywhere.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::time::Duration;

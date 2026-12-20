@@ -26,7 +26,8 @@ only those workflows used stay under `.github/ci/` until the local replacements 
 Every stage that builds the workspace in the dev profile (clippy, build, check, nextest, doctest, xtask, and the conformance shards) builds
 one variant of each crate, so a warm folder of the runners' output pool serves them all: the same `CARGO_PROFILE_DEV_DEBUG`
 (`line-tables-only`), the same incremental setting and the same cargo features. The workspace `Cargo.toml` sets
-`[profile.dev.package."*"] debug = false`: the dependencies (`"*"` covers the crates that are not workspace members) carry no
+`[profile.dev] debug = "line-tables-only"` for the workspace's own crates, so a cargo run outside the runners builds
+the same variant, and `[profile.dev.package."*"] debug = false`: the dependencies (`"*"` covers the crates that are not workspace members) carry no
 debug information, and the debug information of the workspace's own crates is kept in `.dwo` files beside the objects
 (`split-debuginfo = "unpacked"`). A package override wins over the stages' `CARGO_PROFILE_DEV_DEBUG`, so the variable
 never gives a dependency debug information back. A backtrace through a dependency names no line, and a debugger cannot step
@@ -93,7 +94,9 @@ changes nothing there (the pack test `drgnx_dev_profile_has_no_debug_for_depende
 ## Build scope
 
 A filter that names its packages builds only those packages (the user, 2026-12-17: a check of one test built 23 crates in
-six minutes). The stage `nextest` and the stage `build` it needs both carry `scope-from = "nextest"`. When the check's
+six minutes). The stage `nextest`, the stage `build` it needs and the stage `clippy` carry `scope-from = "nextest"`, so a
+re-check `clippy nextest=package(a) | package(b)` type-checks a and b only (`--all-features` still holds: clippy has no
+`{scope-features}`). When the check's
 `nextest=FILTER` says which packages it can select, `{scope}` in their `run` is `-p A -p B` and `{scope-features}` holds the
 `scope-features` of those packages only (`cargo -p X --features ratatoskr/test-hooks` fails when `ratatoskr` is not
 selected). Otherwise `{scope}` is `--workspace`.

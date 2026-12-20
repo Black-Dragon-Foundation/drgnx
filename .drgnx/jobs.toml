@@ -181,7 +181,11 @@ key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 prune = true
 # The one type-check: every feature (test-hooks, fake-platform, fuzzing, fleet, ghostty, ...), so code behind a feature
 # that no build or test names is still checked. This line is the only definition: the local tools read it from here.
-run = ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "-j", "{jobs}", "--all-features", "--", "-D", "warnings"]
+# Build scope (docs/develop/ci.md): a check whose `nextest=FILTER` names its packages (`package(a) | package(b)`) checks
+# those packages only (`{scope}` is `-p a -p b`, every feature of each, its own pool folder and stage identity); a gate,
+# a check with no filter and a filter with no package term (`rdeps(x)`) check the workspace.
+scope-from = "nextest"
+run = ["cargo", "clippy", "--locked", "{scope}", "--all-targets", "-j", "{jobs}", "--all-features", "--", "-D", "warnings"]
 parser = "exit"
 caches = ["sccache"]
 # clippy writes metadata, not the code the stages below build: it names its own share of the pool's folders

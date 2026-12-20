@@ -141,7 +141,8 @@ mod git {
             let params =
                 std::ffi::OsString::from(format!("'core.fsmonitor'='{}'", monitor.display()));
             let run = raun::proc::rerun_test(
-                "git::every_command_is_hardened",
+                // the test's name in the one test program `it`: this file's module, then its `mod git`
+                "sync_git::git::every_command_is_hardened",
                 false,
                 &[
                     ("PATH", search.as_os_str()),
