@@ -267,6 +267,17 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
         }
         "recordings.root" => values.recordings_root = de(v)?,
         "records.adopt" => values.records_adopt = de(v)?,
+        "store.group-limit" | "store.work-db-group-limit" => {
+            let n: u64 = de(v)?;
+            if !(1..=4096).contains(&n) {
+                return Err(refused("", "writes, from 1 to 4096"));
+            }
+            if name == "store.group-limit" {
+                values.store_group_limit = n;
+            } else {
+                values.store_work_db_group_limit = n;
+            }
+        }
         "work.only-user-closes" => values.work_only_user_closes = de(v)?,
         "work.loop-records-need-manager" => values.work_loop_records_need_manager = de(v)?,
         "work.integration-branches" => values.work_integration_branches = de(v)?,
@@ -491,6 +502,8 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         "jobs.sizing" => values.jobs_sizing.clone(),
         "recordings.root" => json!(values.recordings_root),
         "records.adopt" => json!(values.records_adopt),
+        "store.group-limit" => json!(values.store_group_limit),
+        "store.work-db-group-limit" => json!(values.store_work_db_group_limit),
         "work.only-user-closes" => json!(values.work_only_user_closes),
         "work.loop-records-need-manager" => json!(values.work_loop_records_need_manager),
         "work.integration-branches" => json!(values.work_integration_branches),

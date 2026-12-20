@@ -1,4 +1,4 @@
-pub use super::fixture::{FILES, Fix, fix, fixed};
+pub use super::fixture::{FILES, Fix, fix, fix_on, fixed};
 use super::*;
 use urdr::graph::link;
 
@@ -2501,4 +2501,63 @@ fn adopt_on_again_imports_the_root_afresh() {
         })
     })
     .unwrap();
+}
+
+/// Records import is background work: `sync_all` waits while work.db's disk is saturated (another store of the disk says
+/// so) and goes on once the disk is calm (`stund::Manual`: no disk speed, no real time).
+#[test]
+fn records_import_waits_for_a_calm_disk() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let clock = stund::Manual::default();
+    let _on = clock.on_this_thread();
+    let provider: Arc<dyn stund::Provider> = Arc::new(clock.clone());
+    let disks = urdr::disk::Disks::new(Some(provider), std::time::Duration::ZERO);
+    saman::block_on_current(async move {
+        let d = disks.clone();
+        let f = crate::clock::blocking(move |b| fix_on(b, Some(d)))
+            .await
+            .unwrap();
+        f.start();
+        f.import(None, false).await;
+        let folder =
+            f.db.graph_writer()
+                .and_then(|w| w.path().parent().map(Path::to_path_buf))
+                .unwrap();
+        let d = disks.clone();
+        let other = crate::clock::blocking(move |b| d.join(b, &folder, "test/other.db"))
+            .await
+            .unwrap()
+            .unwrap();
+        other.report(
+            stund::Instant::ORIGIN + clock.elapsed(),
+            Some((2, urdr::pressure::PressureWhy::BackgroundFull)),
+        );
+        let asleep = clock.sleepers();
+        let done = AtomicBool::new(false);
+        let sync = async {
+            let r = f.mirrors.sync_all(&f.db).await;
+            done.store(true, Ordering::Release);
+            r
+        };
+        let release = async {
+            // the import reached its wait: one more timer on the clock, the wait's own bound
+            let c = clock.clone();
+            saman::spawn_blocking("records-test-wait", move |_b| {
+                skuld::wait_until("the import waits on the saturated disk", 10, || {
+                    (c.sleepers() > asleep).then_some(())
+                })
+            })
+            .await
+            .unwrap();
+            assert!(
+                !done.load(Ordering::Acquire),
+                "a saturated disk holds the import"
+            );
+            // the disk is calm: the wait ends on the disk's reading, and the import goes on
+            other.report(stund::Instant::ORIGIN + clock.elapsed(), None);
+        };
+        let (synced, ()) = tokio::join!(sync, release);
+        synced.unwrap();
+        assert!(done.load(Ordering::Acquire));
+    });
 }

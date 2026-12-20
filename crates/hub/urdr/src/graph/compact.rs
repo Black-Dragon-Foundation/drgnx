@@ -204,7 +204,7 @@ mod tests {
         dir: &tempfile::TempDir,
     ) -> (Writer, WriterHandle, ReadPool, PathBuf) {
         let path = dir.path().join("work.db");
-        let (w, h) = Writer::spawn(b, &path, opts(16, 1), rule()).unwrap();
+        let (w, h) = Writer::spawn(b, &path, opts(16), rule()).unwrap();
         let pool = ReadPool::open(&path, 2);
         (w, h, pool, path)
     }

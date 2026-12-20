@@ -10,8 +10,9 @@
 //! Reads run on the read lane of the file ([`CoordDb::read`]): a [`urdr::Reopen`] that the hub makes once and that
 //! every reader of work.db shares (this store, the front's `WorkDb`, the tools' pool, the backup). The lane opens at the
 //! first read and opens again when the file at the path is another file than the one opened (a removed and re-made
-//! `work.db`): the check runs on each read, so no tick tells it. A read or write that finds the writer not open runs the
-//! writer's tick once itself first, so a work.db made or migrated between two ticks is used at once.
+//! `work.db`): the check runs on each read, so no tick tells it. A read or write that finds the writer not open asks the
+//! writer to look at the file once itself first ([`WriterHandle::open_again`]), so a work.db made or migrated since the
+//! writer's last look is used at once.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -179,12 +180,12 @@ impl CoordDb {
         matches!(s.last_open, Some(OpenOutcome::Ready { .. })) && s.open
     }
 
-    /// The store is open for FOR_WRITE, else the writer's tick (its opening rule again) and a look once more: a
-    /// work.db made or migrated since the last tick is used at once, not at the next tick.  Every write and read goes
+    /// The store is open for FOR_WRITE, else the writer's look at the file (its opening rule again) and a look once
+    /// more: a work.db made or migrated since the writer's last look is used at once.  Every write and read goes
     /// through here, the front's methods and the coordination tools alike.
     async fn gate(&self) -> Result<(), CoordError> {
-        if !self.open_for() {
-            self.graph.tick().await;
+        if !self.open_for() && self.graph.open_again().await {
+            return Ok(());
         }
         if self.open_for() {
             return Ok(());
@@ -386,7 +387,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_file_of_another_schema_is_made_again_and_a_replaced_file_is_opened_at_the_tick() {
+    fn a_file_of_another_schema_is_made_again_and_a_replaced_file_is_opened_at_the_next_look() {
         saman::entry(|b2| {
             saman::block_on_current(async {
                 use urdr::graph::{Writer, WriterOpts};
@@ -400,7 +401,7 @@ pub(crate) mod tests {
                 let rule = hop(move |b| crate::schema::open_rule_with(b, &f2, &install)).await;
                 let (writer, handle) =
                     Writer::spawn(b2, &file, WriterOpts::default(), rule).unwrap();
-                handle.tick().await;
+                assert!(handle.status().open, "the open ran the rule");
                 let h2 = handle.clone();
                 let db = CoordDb::with_graph(h2);
                 assert!(jtasks(&db).await.is_empty(), "the old rows are gone");
@@ -427,7 +428,7 @@ pub(crate) mod tests {
                         .await
                         .is_err()
                 );
-                // A replaced file: opened again at the next tick; the old rows are gone. Its `-wal` and `-shm`
+                // A replaced file: opened again at the writer's next look; the old rows are gone. Its `-wal` and `-shm`
                 // go with it (a WAL left beside a new file would be read into it; connections to the old file never remove
                 // the new one's, as SQLite sees their file moved).
                 let next = dir.path().join("next.db");
@@ -443,13 +444,16 @@ pub(crate) mod tests {
                 make(&next, SCHEMA);
                 job_task(&urdr::open_fixture(&next).unwrap(), "j#2");
                 replace(&next);
-                handle.tick().await;
+                assert!(handle.open_again().await, "the new file is open");
                 assert_eq!(jtasks(&db).await, ["j#2"], "the store follows the new file");
                 // A file of another schema put in place while the hub runs: not opened, with the rule's text (the next
                 // start deletes it).
                 make(&next, 99);
                 replace(&next);
-                handle.tick().await;
+                assert!(
+                    !handle.open_again().await,
+                    "a file of another schema is not opened"
+                );
                 let e = db.write(hub_meta(), |_| Ok(())).await.unwrap_err();
                 assert!(e.to_string().starts_with("work.db is schema 99"), "{e}");
                 saman::spawn_blocking("writer-shutdown", move |_b| writer.shutdown())
@@ -603,7 +607,6 @@ pub(crate) mod tests {
                     rule,
                 )
                 .unwrap();
-                handle.tick().await;
                 assert!(matches!(
                     handle.status().last_open,
                     Some(OpenOutcome::Ready { schema: SCHEMA })

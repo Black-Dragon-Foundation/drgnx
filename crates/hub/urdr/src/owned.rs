@@ -31,6 +31,8 @@ pub struct Owned {
     checkpoints: Arc<AtomicU64>,
     /// SQLite's WAL hook ran since the last [`Owned::committed`]: a commit left frames.
     dirty: Arc<AtomicBool>,
+    /// The file's lease (`<file>.writer`): the caller is its one writer, in this process and in any other.
+    lease: crate::lease::Lease,
 }
 
 /// The read lane of an owned file: reader threads on read-only connections; cheap to clone.
@@ -63,6 +65,8 @@ pub fn open_owned(
     if matches!(spec.mode, Mode::ReadOnly { .. }) {
         return Err(Error::ReadOnly);
     }
+    // one writer of the file: a second one, here or in another process, is refused (`Error::Leased`)
+    let lease = crate::lease::Lease::take(b, &spec.path)?;
     let mut conn = open_store(b, &spec)?;
     // the WAL is checkpointed by the sync thread, never inside a commit and never by the owner (`WAL_SOFT`)
     conn.pragma_update(None, "wal_autocheckpoint", 0)?;
@@ -133,6 +137,7 @@ pub fn open_owned(
             own,
             checkpoints,
             dirty,
+            lease,
         },
     ))
 }
@@ -169,10 +174,11 @@ impl Owned {
     }
 
     /// The upkeep ends: the reader threads and the sync thread end, and their connections close. Blocking. The caller
-    /// closes its own connection.
+    /// closes its own connection first: the file's lease is free once this returns.
     pub fn end(self, b: &saman::Blocking) {
         drop(self.lane);
         self.readers.end(b);
         self.keeper.end(b);
+        drop(self.lease);
     }
 }

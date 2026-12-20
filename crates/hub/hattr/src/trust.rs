@@ -237,6 +237,16 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         "a team's choice about its own record files",
     ),
     (
+        "store.group-limit",
+        D,
+        "how the machine's hub stores commit",
+    ),
+    (
+        "store.work-db-group-limit",
+        D,
+        "how the machine's work.db commits",
+    ),
+    (
         "work.only-user-closes",
         D,
         "decides who may close the user's tasks",

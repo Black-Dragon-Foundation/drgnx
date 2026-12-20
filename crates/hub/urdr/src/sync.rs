@@ -48,17 +48,25 @@ pub(crate) fn checkpoint(conn: &Connection, kind: Kind) -> rusqlite::Result<Repo
     })
 }
 
+/// What the sync thread is asked.
+enum Msg {
+    /// A `PASSIVE` checkpoint (the trigger of the pending frames).
+    Passive,
+    /// A `TRUNCATE` checkpoint, whose answer (whether the log was cut to nothing) goes to the sender.
+    Truncate(tokio::sync::oneshot::Sender<Result<bool>>),
+}
+
 /// A checkpoint asked of the sync thread on TX, unless one is asked and not run yet (PENDING): never waited for.
-fn ask(pending: &AtomicBool, tx: &std::sync::mpsc::Sender<()>) {
+fn ask(pending: &AtomicBool, tx: &std::sync::mpsc::Sender<Msg>) {
     if !pending.swap(true, Ordering::AcqRel) {
-        saman::delivered(tx.send(()), "urdr sync ask");
+        saman::delivered(tx.send(Msg::Passive), "urdr sync ask");
     }
 }
 
 /// The store's sync thread: it owns a connection of its own and runs the WAL's checkpoint, the one flush of a store in
 /// WAL mode with `synchronous=NORMAL`.
 pub(crate) struct Syncer {
-    tx: std::sync::mpsc::Sender<()>,
+    tx: std::sync::mpsc::Sender<Msg>,
     /// A checkpoint is asked and not run yet: a second ask changes nothing.
     pending: Arc<AtomicBool>,
     thread: std::thread::JoinHandle<()>,
@@ -78,26 +86,38 @@ impl Syncer {
         report: Box<dyn Fn(u64, u64) + Send>,
     ) -> Result<Syncer> {
         let conn = crate::open::open_maintenance(path)?;
-        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let (tx, rx) = std::sync::mpsc::channel::<Msg>();
         let pending = Arc::new(AtomicBool::new(false));
         let asked = pending.clone();
         let thread = saman::spawn_thread("urdr-sync", move |b| {
-            while saman::recv(b, &rx).is_ok() {
+            while let Ok(msg) = saman::recv(b, &rx) {
                 if let Some(before) = &before {
                     before();
                 }
                 // PASSIVE: a reader that holds the WAL never makes it wait; what it could not copy stays for the next one.
-                // The log's frames are -1 outside WAL mode.
-                match checkpoint(&conn, Kind::Passive) {
+                // TRUNCATE (asked): everything back, the log cut to nothing. The log's frames are -1 outside WAL mode.
+                let (kind, reply) = match msg {
+                    Msg::Passive => (Kind::Passive, None),
+                    Msg::Truncate(reply) => (Kind::Truncate, Some(reply)),
+                };
+                let ran = checkpoint(&conn, kind);
+                match &ran {
                     Ok(Report { log, done, .. }) => {
-                        if let (Ok(log), Ok(done)) = (u64::try_from(log), u64::try_from(done)) {
+                        if let (Ok(log), Ok(done)) = (u64::try_from(*log), u64::try_from(*done)) {
                             report(log, done);
                         }
                     }
                     Err(e) => tracing::debug!(error = %e, "urdr: a checkpoint did not run"),
                 }
+                // counted before the answer: an asker that has its answer sees its checkpoint in the count
                 counted.fetch_add(1, Ordering::Relaxed);
-                asked.store(false, Ordering::Release);
+                if let Some(reply) = reply {
+                    let answer = ran.map(|r| !r.busy).map_err(Error::from);
+                    saman::delivered(reply.send(answer), "urdr truncate reply");
+                }
+                if kind == Kind::Passive {
+                    asked.store(false, Ordering::Release);
+                }
             }
             drop(conn);
         })
@@ -119,6 +139,12 @@ impl Syncer {
     /// A checkpoint is due: asked of the sync thread, never waited for.
     pub(crate) fn ask(&self) {
         ask(&self.pending, &self.tx);
+    }
+
+    /// A `TRUNCATE` checkpoint: the thread answers REPLY when it has run (a gone thread drops it: the asker hears
+    /// that the store closed).
+    pub(crate) fn truncate(&self, reply: tokio::sync::oneshot::Sender<Result<bool>>) {
+        saman::delivered(self.tx.send(Msg::Truncate(reply)), "urdr truncate ask");
     }
 
     /// The fault drill's way to ask this thread for a checkpoint (test-hooks).

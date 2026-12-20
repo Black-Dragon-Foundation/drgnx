@@ -11,6 +11,7 @@
 pub mod disk;
 pub mod graph;
 mod keeper;
+mod lease;
 mod migrate;
 mod open;
 pub mod outbox;
@@ -20,12 +21,17 @@ pub mod readers;
 mod reopen;
 pub mod req;
 pub mod schema;
+mod serve;
+pub mod state;
 mod sync;
 mod thread;
 pub mod version;
 #[cfg(feature = "test-hooks")]
 pub mod wait;
 mod wal;
+pub mod writes;
+#[cfg(test)]
+mod writes_tests;
 
 use std::fmt;
 
@@ -41,7 +47,9 @@ pub use rusqlite::{Connection, Transaction, params_from_iter};
 /// A store thread's stop, asked without the runtime (the hub's forced end): [`saman::owner::Stopper`].
 pub use saman::owner::Stopper;
 pub use schema::Schema;
+pub use state::StoreState;
 pub use thread::{Handle, Lane, READERS, Store};
+pub use writes::{OnFail, OpenOutcome, OpenRule, Seq, Writes};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -77,6 +85,26 @@ pub enum Error {
         store: String,
         waited: std::time::Duration,
     },
+    /// Another writer of the file (in this process or another) holds its lease (`<file>.writer`): a second writer does
+    /// not open. Nothing was written.
+    Leased(String),
+    /// The write's group was not committed (TEXT: why; BUSY: the database was busy or locked): nothing of it was
+    /// written, and a retry may succeed.
+    Group {
+        text: String,
+        busy: bool,
+    },
+    /// The store ended after a group failed (`OnFail::EndStore`): what failed. Nothing of that group was written; the
+    /// owner opens the store again.
+    Ended(String),
+    /// Another file, or none, stood at the store's path when the write's group began: it was not written. The store
+    /// opened the new file; a retry writes there.
+    Replaced,
+    /// The store's queue is full: a write that never waits (a post, a handed-over write) was refused.
+    Full,
+    /// The owner's opening rule says the file is not ready (its text): nothing was written; the next group runs the rule
+    /// again.
+    NotReady(String),
 }
 
 impl fmt::Display for Error {
@@ -101,6 +129,20 @@ impl fmt::Display for Error {
                 "{store} is held by another connection: the open waited {} ms for it",
                 waited.as_millis()
             ),
+            Error::Leased(path) => write!(
+                f,
+                "{path} has a writer that has not ended: a second one does not open"
+            ),
+            Error::Group { text, .. } => {
+                write!(f, "the write was not committed ({text}); retry")
+            }
+            Error::Ended(what) => write!(f, "the store ended: {what}"),
+            Error::Replaced => write!(
+                f,
+                "another file stood at the store's path: the write was not written; retry"
+            ),
+            Error::Full => write!(f, "the store's queue is full"),
+            Error::NotReady(text) => f.write_str(text),
         }
     }
 }
@@ -141,7 +183,7 @@ pub use rusqlite::Error as SqliteError;
 
 /// Whether `e` is SQLite saying the database is busy or locked (another writer held it past the busy timeout).
 pub fn is_busy(e: &Error) -> bool {
-    matches!(e, Error::Busy { .. })
+    matches!(e, Error::Busy { .. } | Error::Group { busy: true, .. })
         || matches!(
             e,
             Error::Sqlite(rusqlite::Error::SqliteFailure(f, _))

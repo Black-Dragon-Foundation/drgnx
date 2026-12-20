@@ -191,16 +191,13 @@ pub(crate) async fn repo_of(
         .map_err(|e| e.to_string())
 }
 
-/// F in one request of WRITER after its `tx` row from META; a writer that is not open runs its tick (the opening
-/// rule again) first, as the coordination store does.
+/// F in one request of WRITER after its `tx` row from META; a store that is not open runs its opening rule again at the
+/// start of the write's group.
 async fn write<R, F>(writer: &WriterHandle, meta: TxMeta, f: F) -> Result<Written<R>, Error>
 where
     R: Serialize + DeserializeOwned + Send + 'static,
     F: for<'t, 'c> FnOnce(&'t mut Tx<'c>) -> Result<R, WriteError> + Send + 'static,
 {
-    if !writer.status().open {
-        writer.tick().await;
-    }
     writer.write(meta, f).await.map_err(fail)
 }
 

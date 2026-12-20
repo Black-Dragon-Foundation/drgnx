@@ -100,6 +100,11 @@ impl Probe {
 }
 
 pub fn fix(b: &saman::Blocking) -> Fix {
+    fix_on(b, None)
+}
+
+/// [`fix`] with work.db's store on DISKS (none: a private one), for a test that holds its disk.
+pub fn fix_on(b: &saman::Blocking, disks: Option<urdr::disk::Disks>) -> Fix {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("org");
     for (rel, text) in FILES {
@@ -107,7 +112,14 @@ pub fn fix(b: &saman::Blocking) -> Fix {
         eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
         eitri::fs::write(b, p, text).unwrap();
     }
-    let db = CoordDb::spawn(b, dir.path().join(urdr::graph::WORK_DB));
+    let db = CoordDb::spawn_with(
+        b,
+        dir.path().join(urdr::graph::WORK_DB),
+        urdr::graph::WriterOpts {
+            disks,
+            ..urdr::graph::WriterOpts::default()
+        },
+    );
     let config = dir.path().join("config");
     eitri::fs::create_dir_all(b, &config).unwrap();
     let (_store, runtime) = vitni::runtime_db::open(b, dir.path()).unwrap();

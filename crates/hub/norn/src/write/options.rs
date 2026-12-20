@@ -441,7 +441,6 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let db = crate::store::tests::coord_at(dir.path().join("work.db")).await;
             let w = db.graph_writer().unwrap().clone();
-            w.tick().await;
             let p = params(
                 json!({"changes": [change("option:global:fill-column", Some("80"), Some(3))],
                               "tool": "file:settings.el", "req": "stamp-1"}),

@@ -281,6 +281,8 @@ pub mod deny {
         "search.no-gpu",
         "search.rerank",
         "search.vram-limit",
+        "store.group-limit",
+        "store.work-db-group-limit",
         "streams.mirror-remote",
         "streams.retention-days",
         "work.loop-records-need-manager",

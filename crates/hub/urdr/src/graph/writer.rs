@@ -1,52 +1,59 @@
-//! The store's one writer (Task 1; storage §7): one thread owns the only write connection (WAL, `busy_timeout` 5 s,
-//! `secure_delete=ON`; `synchronous=NORMAL`: a commit makes no flush, only a checkpoint does; work.db's class
-//! is `Source` and its schema names no `Commit::Durable`). Requests arrive over a bounded channel (256) and are
-//! group-committed: up to `max_batch` requests, or what arrives within `max_wait` of the first, in one
-//! `BEGIN IMMEDIATE … COMMIT`, each in its own savepoint. No answer leaves before `COMMIT` returns. Maintenance runs
-//! between batches, outside any transaction.
+//! The graph's writer (Task 1; storage §7; store batch 6, step 6b): work.db's writes run on its `urdr::Store` thread,
+//! the one commit loop of every store (`urdr::serve`). The store opens the file with the owner's opening rule
+//! (norn's schema), runs the writes in groups (the first write and every write queued behind it, up to
+//! [`WriterOpts::max_batch`]; never a wait on a clock) in one `BEGIN IMMEDIATE … COMMIT`, each in its own savepoint
+//! (`OnFail::Isolate`), answers after `COMMIT`, and checkpoints on its sync thread as a member of the hub's disks. What is
+//! the graph's stays here: [`Tx`] (its savepoint, the guard, `TxMeta`, the idempotent `tx.req`), `tx.at` that never goes
+//! back, the start's `VACUUM`, and the publish of each committed write on the bus ([`super::publish`]). The connection is
+//! WAL, `busy_timeout` 5 s, `secure_delete=ON`, `synchronous=NORMAL` (a commit makes no flush, only a checkpoint does;
+//! work.db's class is `Source` and its schema names no `Commit::Durable`).
 
+use std::collections::BTreeMap;
 use std::fmt;
-use std::os::unix::fs::MetadataExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
-use stund::Instant;
-
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
-use saman::owner::ThreadEnd;
-use saman::tree::End;
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError, oneshot};
 
 use super::guard::Guard;
 use super::tx::{Tx, TxMeta};
+use crate::writes::{Done, OnFail, Publish, Seq, Writes};
+pub use crate::writes::{OpenOutcome, OpenRule};
+
+/// The group limit of work.db's store: the `store.work-db-group-limit` setting's default.
+pub const GROUP: usize = 256;
 
 /// How the writer runs.
 #[derive(Clone)]
 pub struct WriterOpts {
-    /// At most this many requests in one transaction (256).
+    /// At most this many requests in one group ([`GROUP`]; the hub reads `store.work-db-group-limit`).
     pub max_batch: usize,
-    /// A batch waits at most this long after its first request (10 ms).
-    pub max_wait: Duration,
     /// The caller's class rules, handed to every [`Tx`] ([`super::guard`]; norn registers drgnx's).
     pub guard: Arc<Guard>,
     /// The hub's change bus: the writer is the owner of the store `records` on it, registers it when the file is open and
     /// publishes each committed write as one change ([`super::publish`]). None: nothing is published.
     pub bus: Option<straumr::Bus>,
+    /// The hub's disks: work.db's store joins them, so its disk's pressure is one state with the hub's other stores
+    /// (none: a private one).
+    pub disks: Option<crate::disk::Disks>,
+    /// What a stall of the store means for the hub (`Health::Service` in the hub: a group that stands still stops the
+    /// hub's work).
+    pub health: saman::beat::Health,
 }
 
 impl Default for WriterOpts {
     fn default() -> Self {
         WriterOpts {
-            max_batch: 256,
-            max_wait: Duration::from_millis(10),
+            max_batch: GROUP,
             guard: Arc::new(Guard::default()),
             bus: None,
+            disks: None,
+            health: saman::beat::Health::Shown,
         }
     }
 }
@@ -56,28 +63,6 @@ impl Default for WriterOpts {
 pub(super) struct Touched {
     pub(super) rows: Vec<(String, i64)>,
 }
-
-/// What the caller's opening rule decided (call 18: `Failed` is never re-tried in this process).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum OpenOutcome {
-    Ready {
-        schema: u32,
-    },
-    /// Re-tried at each [`WriterHandle::tick`]; writes answer [`WriteError::NotReady`] with the text.
-    NotReady(String),
-    /// Never re-tried until the process restarts; writes answer [`WriteError::NotReady`] with the reason.
-    Failed(String),
-}
-
-/// The caller's opening rule, so the generic writer knows no schema (norn's is `migrate7::open_rule`). It runs on
-/// the writer thread with the write connection and the file's path, before the first request, again at each tick
-/// while `NotReady`, and again after the file at the path was replaced (`(dev, inode)` changed). The writer makes a
-/// missing file (0600, WAL, the options' `synchronous`, `secure_delete=ON`) before it calls the rule, so the rule sees
-/// an empty database for a new file. The rule gets the writer thread's [`saman::Blocking`] token: it may block (the
-/// schema manager reads and writes the file).
-pub type OpenRule =
-    Arc<dyn Fn(&saman::Blocking, &mut Connection, &Path) -> OpenOutcome + Send + Sync>;
 
 /// Why a write was not done.
 #[derive(Clone, Debug, PartialEq)]
@@ -135,6 +120,19 @@ impl From<rusqlite::Error> for WriteError {
     }
 }
 
+/// What the store's refusal of a write means for the graph's caller.
+fn store_error(e: crate::Error) -> WriteError {
+    match e {
+        // the group's `COMMIT` failed, or another file stood at the path: nothing of it was written
+        crate::Error::Group { text, .. } => WriteError::Retryable(text),
+        crate::Error::Replaced => WriteError::Retryable(e.to_string()),
+        // the opening rule's text: "not ready" now, or failed for good (the store ended)
+        crate::Error::NotReady(text) | crate::Error::Ended(text) => WriteError::NotReady(text),
+        crate::Error::Closed => WriteError::Closed,
+        other => WriteError::Sql(other.to_string()),
+    }
+}
+
 /// A committed write's answer: its tx, the closure's value, and whether it was replayed from a stored answer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Written<R> {
@@ -187,64 +185,79 @@ pub struct GaveBack {
     pub ms: f64,
 }
 
-/// Owns the writer thread; [`Writer::shutdown`] ends it and waits (a drop without it only reports and asks the thread to
-/// end), and pending requests answer [`WriteError::Closed`].
+/// Owns work.db's store; [`Writer::shutdown`] ends its thread and waits (a drop without it only reports and asks the
+/// thread to end), and pending requests answer [`WriteError::Closed`].
 pub struct Writer {
-    /// The thread and its end: the ask, the thread's own end signal, the join.
-    thread: ThreadEnd,
-    /// The thread's heartbeat (see [`Writer::beat`]).
-    beat: Arc<saman::beat::Beat>,
+    store: crate::Store,
 }
 
-/// A cheap, cloneable way to send writes to the writer thread.
+/// A cheap, cloneable way to send writes to work.db's store.
 #[derive(Clone)]
 pub struct WriterHandle {
     path: Arc<PathBuf>,
-    tx: mpsc::Sender<Msg>,
-    /// The channel's bound: a write holds a permit until the writer thread takes it off the channel.
-    permits: Arc<Semaphore>,
-    status: Arc<Mutex<WriterStatus>>,
-    /// The posts the full queue refused ([`WriterHandle::post`]).
-    dropped: Arc<AtomicU64>,
+    store: crate::Handle,
+    shared: Arc<Shared>,
+    guard: Arc<Guard>,
+    clock: Option<Clock>,
+    /// A write without a `req` that changed no row is no version (only with a bus: what it would publish is nothing).
+    detect_noop: bool,
 }
 
 /// A clock answering unix seconds.
 pub type Clock = Arc<dyn Fn() -> f64 + Send + Sync>;
 
-/// A hook the writer thread runs with its own blocking token.
-pub type ThreadHook = Arc<dyn Fn(&saman::Blocking) + Send + Sync>;
+/// A hook the store thread runs.
+pub type ThreadHook = Arc<dyn Fn() + Send + Sync>;
 
-/// Test seams of the writer thread ([`Writer::spawn_with_hooks`]); the binary runs with none.
+/// Test seams of the writer ([`Writer::spawn_with_hooks`]); the binary runs with none.
 #[derive(Clone, Default)]
 pub struct Hooks {
     /// Replaces the system clock for `tx.at`.
     pub clock: Option<Clock>,
-    /// Runs on the writer thread right before a batch's `COMMIT`, with the batch's request count.
+    /// Runs on the store thread right before a group's `COMMIT`, with the group's request count.
     pub before_commit: Option<Arc<dyn Fn(usize) + Send + Sync>>,
-    /// Runs on the writer thread right after `COMMIT` returned, before any answer is sent, with the thread's token.
+    /// Runs on the store thread right after `COMMIT` returned, before any answer is sent.
     pub after_commit: Option<ThreadHook>,
-    /// Runs on the writer thread when a checkpoint or the start's `VACUUM` is about to begin, with the beat's state as
-    /// it is then.
+    /// Runs on the store thread when the start's `VACUUM` is about to begin.
     pub before_maintain: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Replaces [`VACUUM_FREE_MIN`]: the free bytes from which a start gives the space back.
     pub vacuum_free_min: Option<u64>,
 }
 
-/// The bounded channel's size.
-const QUEUE: usize = 256;
+/// What one write did, kept by its write number until its group's publish hook reads it: the store thread is the one
+/// writer and the one reader (a write's body, then the hook of the same group), so the entry lives from the body to the
+/// `COMMIT` after it. A group that did not commit leaves its entries, and the next commit drops them.
+#[derive(Clone, Copy, Debug)]
+struct Note {
+    tx: i64,
+    ok: bool,
+    replay: bool,
+    noop: bool,
+    text: bool,
+}
+
+/// What the store thread keeps for the graph between a write's body and its group's commit, and the status it shows.
+struct Shared {
+    status: Mutex<WriterStatus>,
+    notes: Mutex<BTreeMap<Seq, Note>>,
+    /// The last `tx.at` given out (or read from the file at open): `at` never goes back.
+    last_at: Mutex<f64>,
+    /// The start's `VACUUM` ran (or had nothing to do): never again on a serving store.
+    started: AtomicBool,
+}
+
 /// A start runs `VACUUM` when the file holds at least this many free bytes and they are a fifth of the file or more: the
 /// space goes back before the writer serves, never while it serves. Deleted text is not in the free pages: it was zeroed
 /// when it was deleted (`secure_delete=ON`).
 pub const VACUUM_FREE_MIN: u64 = 256 << 20;
-/// SQLite's busy timeout on the write connection.
-const BUSY: Duration = Duration::from_secs(5);
 /// A stored answer above this many bytes is kept as [`TRUNCATED`] (call 3).
 const ANSWER_MAX: usize = 64 * 1024;
 /// What `tx.answer` holds for an answer over [`ANSWER_MAX`].
 const TRUNCATED: &str = r#"{"truncated":true}"#;
 
 impl Writer {
-    /// Start the writer thread on PATH; it opens the file and runs OPEN before the first request.
+    /// Open work.db's store on PATH: its lease, the file, OPEN (and the start's `VACUUM`), its sync thread; then its
+    /// thread serves. Blocking: the open runs on the caller (the hub's `open_store`, a test's own thread).
     pub fn spawn(
         b: &saman::Blocking,
         path: impl Into<PathBuf>,
@@ -267,104 +280,302 @@ impl Writer {
     }
 
     /// A handle that asks the thread to stop, and says when it has, with no runtime ([`crate::Stopper`]): the hub's
-    /// forced end. The stop is queued behind the writes already queued.
+    /// forced end. The writes already queued are written first.
     pub fn stopper(&self) -> crate::Stopper {
-        self.thread.stopper()
+        self.store.stopper()
     }
 
-    /// The thread's heartbeat: `Busy` with label `request` while a batch runs, `Idle` between batches, `Dead` when the
-    /// thread panics. The hub's control thread reads it (`saman::beat`).
+    /// The thread's heartbeat: `Busy` with label `request` while a group runs, `Slow` with `commit` during its `COMMIT`,
+    /// `Idle` between groups, `Dead` when the thread panics. The hub's control thread reads it (`saman::beat`).
     pub fn beat(&self) -> Arc<saman::beat::Beat> {
-        self.beat.clone()
+        self.store.beat()
     }
 
-    /// Stop the thread and wait for it, which closes the connection. Blocking: not for an async worker.
-    pub fn shutdown(mut self) {
-        if self.thread.end_unbounded() == End::Panicked {
-            tracing::warn!("the urdr writer thread panicked outside a request");
-        }
+    /// Stop the thread and wait for it, which closes every connection of the file and frees its lease. Blocking: not for
+    /// an async worker.
+    pub fn shutdown(self) {
+        self.store.shutdown();
     }
 }
 
 fn spawn(
-    b2: &saman::Blocking,
+    b: &saman::Blocking,
     path: PathBuf,
     opts: WriterOpts,
     rule: OpenRule,
     hooks: Hooks,
 ) -> crate::Result<(Writer, WriterHandle)> {
-    let status = Arc::new(Mutex::new(WriterStatus {
-        open: false,
-        schema: 0,
-        batches: 0,
-        writes: 0,
-        texts: 0,
-        replays: 0,
-        last_commit_ms: None,
-        last_open: None,
-        gave_back: None,
-    }));
-    let (tx, rx) = mpsc::channel::<Msg>();
-    let (ready_tx, ready_rx) = mpsc::channel::<()>();
-    let mut state = State {
-        path: path.clone(),
-        opts,
-        rule,
-        hooks,
-        conn: None,
-        outcome: None,
-        id: None,
-        last_at: 0.0,
-        status: status.clone(),
-        touched: Arc::default(),
-        hooked: false,
+    let shared = Arc::new(Shared {
+        status: Mutex::new(WriterStatus {
+            open: false,
+            schema: 0,
+            batches: 0,
+            writes: 0,
+            texts: 0,
+            replays: 0,
+            last_commit_ms: None,
+            last_open: None,
+            gave_back: None,
+        }),
+        notes: Mutex::new(BTreeMap::new()),
+        last_at: Mutex::new(0.0),
+        started: AtomicBool::new(false),
+    });
+    let writes = Writes {
+        on_fail: OnFail::Isolate,
+        group: opts.max_batch.max(1),
+        publish: Some(publisher(
+            opts.bus.clone(),
+            shared.clone(),
+            hooks.after_commit.clone(),
+        )),
+        open: Some(graph_rule(rule, opts.bus.clone(), &hooks, shared.clone())),
+        ..Writes::default()
     };
-    // the hub sets the writer's health once it is started (`Health::Service`)
-    let beat = crate::thread::beat_of("urdr-writer", saman::beat::Health::Shown);
-    let mine = beat.clone();
-    let asker = tx.clone();
-    let thread = ThreadEnd::start(
-        "urdr-writer",
-        move || {
-            // a thread that ended is no one to stop
-            saman::delivered(asker.send(Msg::Stop), "urdr writer stop");
+    #[cfg(any(test, feature = "test-hooks"))]
+    let writes = Writes {
+        before_commit: hooks.before_commit.clone(),
+        ..writes
+    };
+    let spec = crate::StoreSpec {
+        path: path.clone(),
+        mode: crate::Mode::ReadWrite { file_mode: 0o600 },
+        schema: None,
+    };
+    let (store, handle) = crate::Store::spawn_in(
+        b,
+        spec,
+        crate::thread::Opts {
+            disks: opts.disks.as_ref().filter(|_| false),
+            health: opts.health,
+            // the graph reads through the hub's read lane (`urdr::Reopen`): the store's own lane is one thread
+            readers: Some(1),
+            writes,
+            ..crate::thread::Opts::standard()
         },
-        move |b| {
-            // a panic reads as `Dead`
-            let _alive = mine.guard();
-            state.open(b);
-            state.give_back_space(&mine);
-            // the open is whole: `spawn` hands the store out only now (a `VACUUM` holds every reader for its whole run)
-            saman::delivered(ready_tx.send(()), "the writer's open");
-            state.serve(b, rx, &mine);
-            // the connection closes with the state; the thread's end signal comes only after that
-            drop(state);
-        },
-    )
-    .map_err(|e| crate::Error::Io(std::io::Error::other(e.to_string())))?;
-    // the open and the start's give-back are one step of the start: the caller is on a blocking thread (the hub's
-    // `open_store`, a test's own thread), never on a runtime worker. A thread that ended before it said so (a panic) leaves
-    // nothing to wait for
-    if saman::recv(b2, &ready_rx).is_err() {
-        tracing::warn!("the urdr writer thread ended during its open");
-    }
+    )?;
     let handle = WriterHandle {
         path: Arc::new(path),
-        tx: tx.clone(),
-        permits: Arc::new(Semaphore::new(QUEUE)),
-        status,
-        dropped: Arc::default(),
+        store: handle,
+        shared,
+        guard: opts.guard,
+        clock: hooks.clock,
+        detect_noop: opts.bus.is_some(),
     };
-    Ok((Writer { thread, beat }, handle))
+    Ok((Writer { store }, handle))
+}
+
+/// The graph's own opening: the connection's `synchronous` and `secure_delete`, the caller's RULE, then, when the file is
+/// ready, the floor of `tx.at`, the owner's place on the bus and (at the start only) the give-back of free space. Its
+/// answer goes into the status.
+fn graph_rule(
+    rule: OpenRule,
+    bus: Option<straumr::Bus>,
+    hooks: &Hooks,
+    shared: Arc<Shared>,
+) -> OpenRule {
+    let (before_maintain, free_min) = (
+        hooks.before_maintain.clone(),
+        hooks.vacuum_free_min.unwrap_or(VACUUM_FREE_MIN),
+    );
+    Arc::new(
+        move |b: &saman::Blocking, conn: &mut Connection, path: &Path| {
+            let set = conn
+                .pragma_update(None, "synchronous", "NORMAL")
+                .and_then(|()| conn.pragma_update(None, "secure_delete", "ON"));
+            let out = match set {
+                Err(e) => OpenOutcome::NotReady(format!("{}: cannot open: {e}", path.display())),
+                Ok(()) => {
+                    catch_unwind(AssertUnwindSafe(|| rule(b, conn, path))).unwrap_or_else(|p| {
+                        OpenOutcome::Failed(format!(
+                            "the opening rule panicked: {}",
+                            panic_text(&*p)
+                        ))
+                    })
+                }
+            };
+            if let OpenOutcome::Ready { .. } = out {
+                // `at` is read once per open: the file's last time is the floor
+                if let Ok(Some(max)) =
+                    conn.query_row("select max(at) from tx", [], |r| r.get::<_, Option<f64>>(0))
+                {
+                    let mut at = saman::lock(&shared.last_at);
+                    *at = at.max(max);
+                }
+                if let Some(bus) = &bus
+                    && let Some(instance) = super::publish::instance(conn)
+                {
+                    bus.register(
+                        straumr::StoreId::from(super::publish::STORE),
+                        &instance,
+                        super::publish::head(conn),
+                    );
+                }
+                if !shared.started.swap(true, Ordering::SeqCst) {
+                    give_back_space(conn, free_min, before_maintain.as_ref(), &shared);
+                }
+            }
+            let schema = match out {
+                OpenOutcome::Ready { schema } => schema,
+                _ => 0,
+            };
+            let mut s = saman::lock(&shared.status);
+            s.open = matches!(out, OpenOutcome::Ready { .. });
+            s.schema = schema;
+            s.last_open = Some(out.clone());
+            out
+        },
+    )
+}
+
+/// The publish hook of work.db's store: after each group's `COMMIT`, each write that wrote is one change on the bus (the
+/// rows its savepoint kept, named by [`super::publish::named`]), before any answer leaves; and the status counts the group.
+fn publisher(bus: Option<straumr::Bus>, shared: Arc<Shared>, after: Option<ThreadHook>) -> Publish {
+    Arc::new(
+        move |conn: &Connection, done: &[Done], took: std::time::Duration| {
+            if let Some(h) = &after {
+                h();
+            }
+            let (mut writes, mut texts, mut replays) = (0u64, 0u64, 0u64);
+            let mut notes = saman::lock(&shared.notes);
+            for d in done {
+                let Some(n) = notes.remove(&d.seq) else {
+                    continue;
+                };
+                if !n.ok {
+                    continue;
+                }
+                if n.replay {
+                    replays += 1;
+                    continue;
+                }
+                if n.noop {
+                    continue;
+                }
+                writes += 1;
+                texts += u64::from(n.text);
+                if let Some(bus) = &bus {
+                    let touched = Touched {
+                        rows: d
+                            .rows
+                            .iter()
+                            .filter(|(table, _)| super::publish::named(table))
+                            .cloned()
+                            .collect(),
+                    };
+                    // a subscriber never waits: `publish` only appends to the ring
+                    super::publish::transition(bus, conn, n.tx, &touched);
+                }
+            }
+            // what a group that did not commit left: its writes were answered, and none of them wrote
+            if let Some(last) = done.last() {
+                notes.retain(|seq, _| *seq > last.seq);
+            }
+            drop(notes);
+            let mut s = saman::lock(&shared.status);
+            s.batches += 1;
+            s.writes += writes;
+            s.texts += texts;
+            s.replays += replays;
+            s.last_commit_ms = Some(took.as_secs_f64() * 1000.0);
+        },
+    )
+}
+
+/// The space of a file with many free pages goes back to the disk: `VACUUM`, once, at the store's start before it serves
+/// its first request ([`VACUUM_FREE_MIN`]); never on a serving store, where it would hold every queued write. A refusal
+/// (another process's writer, a full disk) leaves the file as it was and is logged: the next start asks again. The
+/// store's beat says `open` while it runs: a slow give-back is a slow open.
+fn give_back_space(
+    conn: &Connection,
+    min: u64,
+    before: Option<&Arc<dyn Fn() + Send + Sync>>,
+    shared: &Shared,
+) {
+    let pages = |name: &str| -> i64 {
+        conn.query_row(&format!("pragma {name}"), [], |r| r.get(0))
+            .unwrap_or(0)
+    };
+    let (free, total, size) = (
+        pages("freelist_count"),
+        pages("page_count"),
+        pages("page_size"),
+    );
+    let free_bytes = u64::try_from(free.saturating_mul(size)).unwrap_or(0);
+    if free_bytes == 0 || free_bytes < min || free.saturating_mul(5) < total {
+        return;
+    }
+    if let Some(h) = before {
+        h();
+    }
+    let began = stund::real::instant();
+    match conn.execute_batch("VACUUM") {
+        Ok(()) => {
+            let ms = began.elapsed().as_secs_f64() * 1000.0;
+            tracing::info!(
+                free_bytes,
+                ms,
+                "the store gave back its free space at its start"
+            );
+            saman::lock(&shared.status).gave_back = Some(GaveBack {
+                bytes: free_bytes,
+                ms,
+            });
+        }
+        Err(e) => tracing::warn!("the start's VACUUM did not run: {e}"),
+    }
 }
 
 impl WriterHandle {
-    /// How many writes wait on the channel now (those in the batch being committed are not counted).
+    /// How many requests wait on the store's queue now (those of the group being committed are not counted).
     pub fn queued(&self) -> usize {
-        QUEUE - self.permits.available_permits()
+        self.store.queued()
     }
 
-    /// Run F in its own savepoint of the next batch, after the `tx` row from META. With `meta.req` set, a repeat of
+    /// The store body of a graph write: the write F with META in its own [`Tx`] (its savepoint inside the store's), what it
+    /// did kept by its write number for the group's publish hook, and its answer. The graph's own refusal is the body's
+    /// value, so the store keeps the group: the `Tx` savepoint has rolled the write back already.
+    fn body<R, F>(&self, meta: TxMeta, f: F) -> crate::serve::Body<Result<Written<R>, WriteError>>
+    where
+        R: Serialize + DeserializeOwned + Send + 'static,
+        F: for<'t, 'c> FnOnce(&'t mut Tx<'c>) -> Result<R, WriteError> + Send + 'static,
+    {
+        let (shared, guard, clock, detect_noop) = (
+            self.shared.clone(),
+            self.guard.clone(),
+            self.clock.clone(),
+            self.detect_noop,
+        );
+        Box::new(move |conn: &mut Connection, seq: Seq| {
+            let mut job = Req {
+                f: Some(f),
+                value: None,
+            };
+            let one = {
+                let mut last_at = saman::lock(&shared.last_at);
+                one(
+                    conn,
+                    &guard,
+                    &mut last_at,
+                    clock.as_ref(),
+                    meta,
+                    &mut job,
+                    detect_noop,
+                )
+            };
+            let note = Note {
+                tx: one.out.as_ref().map_or(0, |(tx, _)| *tx),
+                ok: one.out.is_ok(),
+                replay: one.replay,
+                noop: one.noop,
+                text: one.text,
+            };
+            saman::lock(&shared.notes).insert(seq, note);
+            Ok(job.answer(one.out))
+        })
+    }
+
+    /// Run F in its own savepoint of the next group, after the `tx` row from META. With `meta.req` set, a repeat of
     /// `(actor, req)` answers the first answer (`replayed: true`) and runs nothing. Never runs SQLite on the caller's
     /// thread; never answers before `COMMIT`.
     pub async fn write<R, F>(&self, meta: TxMeta, f: F) -> Result<Written<R>, WriteError>
@@ -372,91 +583,87 @@ impl WriterHandle {
         R: Serialize + DeserializeOwned + Send + 'static,
         F: for<'t, 'c> FnOnce(&'t mut Tx<'c>) -> Result<R, WriteError> + Send + 'static,
     {
-        #[cfg(feature = "test-hooks")]
-        let _waiting = crate::wait::begin();
-        let permit = self
-            .permits
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| WriteError::Closed)?;
-        let (reply, answer) = oneshot::channel();
-        let job = Box::new(Req {
-            f: Some(f),
-            value: None,
-            reply: Some(reply),
-        });
-        self.tx
-            .send(Msg::Write {
-                meta: Box::new(meta),
-                job,
-                _permit: permit,
-            })
-            .map_err(|_| WriteError::Closed)?;
-        answer.await.map_err(|_| WriteError::Closed)?
+        let at = std::panic::Location::caller();
+        match self.store.write_body(at, self.body(meta, f)).await {
+            Ok(answer) => answer,
+            Err(e) => Err(store_error(e)),
+        }
     }
 
     /// Queue F as [`WriterHandle::write`] does, for a record nobody waits for (an event of the hub's own): it returns at
-    /// once, whatever the disk does, and F runs in the next batch with its own savepoint. Never waits for the queue: a
+    /// once, whatever the disk does, and F runs in the next group with its own savepoint. Never waits for the queue: a
     /// full queue refuses the post ([`PostError::Full`]), counted in [`WriterHandle::dropped_posts`], so a storm of
     /// posts never blocks its caller and never grows without bound. Nobody is told whether it was written: a post
-    /// whose closure refuses, or whose batch fails to commit, is lost.
+    /// whose closure refuses, or whose group fails to commit, is lost.
     pub fn post<F>(&self, meta: TxMeta, f: F) -> Result<(), PostError>
     where
         F: for<'t, 'c> FnOnce(&'t mut Tx<'c>) -> Result<(), WriteError> + Send + 'static,
     {
-        let permit = match self.permits.clone().try_acquire_owned() {
-            Ok(p) => p,
-            Err(TryAcquireError::NoPermits) => {
-                self.dropped.fetch_add(1, Ordering::Relaxed);
-                return Err(PostError::Full);
+        let at = std::panic::Location::caller();
+        let body = self.body(meta, f);
+        let body: crate::serve::Body<()> = Box::new(move |conn: &mut Connection, seq: Seq| {
+            if let Err(e) = body(conn, seq)? {
+                tracing::debug!(error = %e, "work.db: a post was not written");
             }
-            Err(TryAcquireError::Closed) => return Err(PostError::Closed),
-        };
-        let job = Box::new(Req::<(), F> {
-            f: Some(f),
-            value: None,
-            reply: None,
+            Ok(())
         });
-        self.tx
-            .send(Msg::Write {
-                meta: Box::new(meta),
-                job,
-                _permit: permit,
-            })
-            .map_err(|_| PostError::Closed)
+        self.store.post_body(at, body).map_err(|e| match e {
+            crate::Error::Full => PostError::Full,
+            _ => PostError::Closed,
+        })
     }
 
     /// How many posts the full queue refused since the writer started.
     pub fn dropped_posts(&self) -> u64 {
-        self.dropped.load(Ordering::Relaxed)
+        self.store.dropped_posts()
     }
 
-    /// `wal_checkpoint(TRUNCATE)` on the writer thread between batches, outside a transaction. Never a `VACUUM`: that
-    /// rewrites the whole file and holds every queued write ([`VACUUM_FREE_MIN`]).
+    /// `wal_checkpoint(TRUNCATE)`, run by the store's sync thread on its own connection (never a `VACUUM`: that rewrites
+    /// the whole file and holds every queued write, [`VACUUM_FREE_MIN`]). A reader that holds the log keeps it from
+    /// cutting the log to nothing.
     pub async fn checkpoint(&self) -> Result<ScrubReport, WriteError> {
-        #[cfg(feature = "test-hooks")]
-        let _waiting = crate::wait::begin();
-        let (reply, answer) = oneshot::channel();
-        self.tx
-            .send(Msg::Checkpoint(reply))
-            .map_err(|_| WriteError::Closed)?;
-        answer.await.map_err(|_| WriteError::Closed)?
-    }
-
-    /// The hub's schema tick: run the opening rule again while `NotReady`, and re-open when the file at the path is
-    /// another file than the one opened.
-    pub async fn tick(&self) {
-        #[cfg(feature = "test-hooks")]
-        let _waiting = crate::wait::begin();
-        let (reply, answer) = oneshot::channel();
-        if self.tx.send(Msg::Tick(reply)).is_ok() && answer.await.is_err() {
-            tracing::debug!("the urdr writer ended before it answered a tick");
-        }
+        let wal_truncated = self
+            .store
+            .checkpoint_truncate()
+            .await
+            .map_err(store_error)?;
+        Ok(ScrubReport {
+            wal_truncated,
+            blocked_by: (!wal_truncated).then_some(Blocker::Readers),
+        })
     }
 
     pub fn status(&self) -> WriterStatus {
-        saman::lock(&self.status).clone()
+        saman::lock(&self.shared.status).clone()
+    }
+
+    /// The store's state now (`ready`, `not-ready` with the rule's text, …).
+    pub fn state(&self) -> crate::StoreState {
+        self.store.state()
+    }
+
+    /// The pressure of work.db's disk, shared by every store on it: a producer of background writes (records import)
+    /// waits on [`crate::pressure::calm`] with it before each step.
+    pub fn pressure_watch(&self) -> crate::pressure::Watch {
+        self.store.pressure_watch()
+    }
+
+    /// How many checkpoints the store's sync thread has run (a fact for `doctor`).
+    pub fn checkpoints(&self) -> u64 {
+        self.store.checkpoints()
+    }
+
+    /// Ask the store to look at its file now, for a caller that learned of a change (a reader that finds the store not
+    /// open, the hub's watch of work.db's folder): one empty group, at whose start the store runs its opening rule again
+    /// when the rule said "not ready", and opens another file put at the path. Answers whether the store takes writes
+    /// now.
+    pub async fn open_again(&self) -> bool {
+        let at = std::panic::Location::caller();
+        let empty: crate::serve::Body<()> = Box::new(|_: &mut Connection, _: Seq| Ok(()));
+        if let Err(e) = self.store.write_body(at, empty).await {
+            tracing::debug!(error = %e, "work.db: the look at the file found it not ready");
+        }
+        self.status().open && self.state() == crate::StoreState::Ready
     }
 
     /// The database file the writer owns.
@@ -465,33 +672,33 @@ impl WriterHandle {
     }
 }
 
-enum Msg {
-    Write {
-        /// Boxed: `TxMeta` makes the variant far larger than the others (clippy `large_enum_variant`).
-        meta: Box<TxMeta>,
-        job: Box<dyn Job>,
-        /// Released when the writer thread takes the request off the channel.
-        _permit: OwnedSemaphorePermit,
-    },
-    Checkpoint(oneshot::Sender<Result<ScrubReport, WriteError>>),
-    Tick(oneshot::Sender<()>),
-    Stop,
-}
-
-/// One request with its type erased: the writer thread runs it, or replays a stored answer into it, then answers.
+/// One request with its type erased: the store thread runs it, or replays a stored answer into it.
 trait Job: Send {
     /// Run the closure in TX and keep its value; with KEYED, also answer the JSON to store in `tx.answer`.
     fn run(&mut self, tx: &mut Tx<'_>, keyed: bool) -> Result<Option<String>, WriteError>;
     /// Take the value from a stored answer (`None`: the column is null).
     fn replay(&mut self, answer: Option<&str>) -> Result<(), WriteError>;
-    /// Send the answer: `(tx, replayed)` with the kept value, or the error.
-    fn finish(self: Box<Self>, out: Result<(i64, bool), WriteError>);
 }
 
 struct Req<R, F> {
     f: Option<F>,
     value: Option<R>,
-    reply: Option<oneshot::Sender<Result<Written<R>, WriteError>>>,
+}
+
+impl<R, F> Req<R, F> {
+    /// The answer: `(tx, replayed)` with the kept value, or the error.
+    fn answer(mut self, out: Result<(i64, bool), WriteError>) -> Result<Written<R>, WriteError> {
+        out.and_then(|(tx, replayed)| {
+            self.value
+                .take()
+                .map(|value| Written {
+                    tx,
+                    value,
+                    replayed,
+                })
+                .ok_or_else(|| WriteError::Sql("a request finished without a value".into()))
+        })
+    }
 }
 
 impl<R, F> Job for Req<R, F>
@@ -543,82 +750,6 @@ where
             }
         }
     }
-
-    fn finish(mut self: Box<Self>, out: Result<(i64, bool), WriteError>) {
-        let answer = out.and_then(|(tx, replayed)| {
-            self.value
-                .take()
-                .map(|value| Written {
-                    tx,
-                    value,
-                    replayed,
-                })
-                .ok_or_else(|| WriteError::Sql("a request finished without a value".into()))
-        });
-        if let Some(reply) = self.reply.take() {
-            saman::delivered(reply.send(answer), "urdr write reply");
-        }
-    }
-}
-
-/// A request taken off the channel for the current batch.
-struct Item {
-    meta: TxMeta,
-    job: Box<dyn Job>,
-}
-
-/// A request run in the open batch, waiting for `COMMIT`.
-struct Ran {
-    job: Box<dyn Job>,
-    out: Result<(i64, bool), WriteError>,
-    /// Answered from a stored answer: if the batch fails, the answer may have been this batch's own.
-    replay: bool,
-    /// It put an entity's text ([`WriterStatus::texts`]).
-    text: bool,
-    /// The rows it touched, for its change on the bus.
-    touched: Touched,
-    /// It changed no row and kept no `tx` row: no version, nothing on the bus.
-    noop: bool,
-}
-
-/// The writer thread's state; only the thread touches it.
-struct State {
-    path: PathBuf,
-    opts: WriterOpts,
-    rule: OpenRule,
-    hooks: Hooks,
-    conn: Option<Connection>,
-    outcome: Option<OpenOutcome>,
-    /// `(dev, inode)` of the file opened.
-    id: Option<(u64, u64)>,
-    /// The last `tx.at` given out (or read from the file at open): `at` never goes back.
-    last_at: f64,
-    status: Arc<Mutex<WriterStatus>>,
-    /// The rows the running request touches, filled by the connection's update hook and taken after each request.
-    touched: Arc<Mutex<Touched>>,
-    /// The open connection's update hook fills `touched`, so an empty `touched` means the write changed no row.
-    hooked: bool,
-}
-
-fn file_id(b: &saman::Blocking, path: &Path) -> Option<(u64, u64)> {
-    eitri::fs::metadata(b, path)
-        .ok()
-        .map(|m| (m.dev(), m.ino()))
-}
-
-/// The write connection: a missing file is made 0600 first; WAL, `synchronous`, `secure_delete=ON`, busy timeout.
-fn open_conn(b: &saman::Blocking, path: &Path) -> Result<Connection, String> {
-    // a taken name is fine: the file exists already
-    eitri::create_new(b, path, 0o600).map_err(|e| e.to_string())?;
-    let s = |e: rusqlite::Error| e.to_string();
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(path, flags).map_err(s)?;
-    conn.busy_timeout(BUSY).map_err(s)?;
-    conn.pragma_update(None, "journal_mode", "wal").map_err(s)?;
-    conn.pragma_update(None, "synchronous", "NORMAL")
-        .map_err(s)?;
-    conn.pragma_update(None, "secure_delete", "ON").map_err(s)?;
-    Ok(conn)
 }
 
 fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
@@ -751,375 +882,6 @@ fn one(
     }
 }
 
-/// Answer every request of a batch that was not committed: what would have been written (and every replay, which
-/// may have come from this batch) is `Retryable`; a request that failed on its own keeps its error.
-fn fail(ran: Vec<Ran>, text: &str) {
-    for r in ran {
-        let out = match r.out {
-            Err(e) if !r.replay => Err(e),
-            _ => Err(WriteError::Retryable(text.to_string())),
-        };
-        r.job.finish(out);
-    }
-}
-
-impl State {
-    fn set_status(&self, f: impl FnOnce(&mut WriterStatus)) {
-        f(&mut saman::lock(&self.status));
-    }
-
-    /// Open the file at the path and run the rule; keep the connection only when it answers `Ready`.
-    fn open(&mut self, b: &saman::Blocking) {
-        self.conn = None;
-        self.hooked = false;
-        let outcome = match open_conn(b, &self.path) {
-            Err(e) => {
-                self.id = None;
-                OpenOutcome::NotReady(format!("{}: cannot open: {e}", self.path.display()))
-            }
-            Ok(mut conn) => {
-                self.id = file_id(b, &self.path);
-                let rule = self.rule.clone();
-                let path = self.path.clone();
-                let out = catch_unwind(AssertUnwindSafe(|| rule(b, &mut conn, &path)))
-                    .unwrap_or_else(|p| {
-                        OpenOutcome::Failed(format!(
-                            "the opening rule panicked: {}",
-                            panic_text(&*p)
-                        ))
-                    });
-                if let OpenOutcome::Ready { .. } = out {
-                    // `at` is read once per open: the file's last time is the floor.
-                    if let Ok(Some(max)) =
-                        conn.query_row("select max(at) from tx", [], |r| r.get::<_, Option<f64>>(0))
-                    {
-                        self.last_at = self.last_at.max(max);
-                    }
-                    self.hooked = self.watch_rows(&mut conn);
-                    self.conn = Some(conn);
-                }
-                out
-            }
-        };
-        let schema = match outcome {
-            OpenOutcome::Ready { schema } => schema,
-            _ => 0,
-        };
-        let open = matches!(outcome, OpenOutcome::Ready { .. });
-        let last = outcome.clone();
-        self.set_status(|s| {
-            s.open = open;
-            s.schema = schema;
-            s.last_open = Some(last);
-        });
-        self.outcome = Some(outcome);
-    }
-
-    /// The file is open: its owner is registered on the bus at the instance and the newest `tx` it holds, and the
-    /// connection reports the rows each write touches ([`super::publish`]). Answers whether it does.
-    fn watch_rows(&self, conn: &mut Connection) -> bool {
-        let Some(bus) = &self.opts.bus else {
-            return false;
-        };
-        let touched = self.touched.clone();
-        let hook = conn.update_hook(Some(
-            move |_: rusqlite::hooks::Action, _: &str, table: &str, rowid: i64| {
-                if super::publish::named(table) {
-                    saman::lock(&touched).rows.push((table.to_string(), rowid));
-                }
-            },
-        ));
-        let hooked = match hook {
-            Ok(()) => true,
-            Err(e) => {
-                tracing::warn!("work.db's writes are not published on the bus: {e}");
-                false
-            }
-        };
-        if let Some(instance) = super::publish::instance(conn) {
-            bus.register(
-                straumr::StoreId::from(super::publish::STORE),
-                &instance,
-                super::publish::head(conn),
-            );
-        }
-        hooked
-    }
-
-    /// The schema tick: re-run the rule while not ready (never after `Failed`), re-open a replaced file.
-    fn tick(&mut self, b: &saman::Blocking) {
-        match &self.outcome {
-            Some(OpenOutcome::Failed(_)) => {}
-            Some(OpenOutcome::Ready { .. }) => {
-                let now = file_id(b, &self.path);
-                if now.is_none() || now != self.id {
-                    self.open(b);
-                }
-            }
-            Some(OpenOutcome::NotReady(_)) | None => self.open(b),
-        }
-    }
-
-    /// Whether writes may run now, else the error every write answers.
-    fn writable(&self) -> Result<(), WriteError> {
-        match (&self.outcome, &self.conn) {
-            (Some(OpenOutcome::Ready { .. }), Some(_)) => Ok(()),
-            (Some(OpenOutcome::NotReady(text) | OpenOutcome::Failed(text)), _) => {
-                Err(WriteError::NotReady(text.clone()))
-            }
-            _ => Err(WriteError::NotReady("the store is not open".into())),
-        }
-    }
-
-    /// The thread's loop: a batch per first write (drained up to `max_batch`, or until `max_wait` after it), and
-    /// ticks and maintenance between batches. A non-write message that arrives mid-batch closes the batch first.
-    fn serve(&mut self, b: &saman::Blocking, rx: mpsc::Receiver<Msg>, beat: &saman::beat::Beat) {
-        let max_batch = self.opts.max_batch.max(1);
-        let mut pending: Option<Msg> = None;
-        loop {
-            let first = match pending.take() {
-                Some(m) => m,
-                None => {
-                    beat.idle();
-                    match saman::recv(b, &rx) {
-                        Ok(m) => m,
-                        Err(_) => return,
-                    }
-                }
-            };
-            // a batch runs: the beat says so until the thread waits for the next one
-            beat.busy(0);
-            match first {
-                Msg::Stop => return,
-                Msg::Tick(reply) => {
-                    self.tick(b);
-                    saman::delivered(reply.send(()), "urdr writer reply");
-                }
-                Msg::Checkpoint(reply) => {
-                    saman::delivered(reply.send(self.checkpoint(beat)), "urdr checkpoint reply");
-                }
-                Msg::Write {
-                    meta,
-                    job,
-                    _permit: permit,
-                } => {
-                    drop(permit);
-                    let mut batch = vec![Item { meta: *meta, job }];
-                    let deadline = Instant::now() + self.opts.max_wait;
-                    while batch.len() < max_batch {
-                        let left = deadline.saturating_duration_since(Instant::now());
-                        let next = if left.is_zero() {
-                            rx.try_recv().map_err(|e| match e {
-                                TryRecvError::Empty => RecvTimeoutError::Timeout,
-                                TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
-                            })
-                        } else {
-                            saman::recv_timeout(b, &rx, left)
-                        };
-                        match next {
-                            Ok(Msg::Write {
-                                meta,
-                                job,
-                                _permit: permit,
-                            }) => {
-                                drop(permit);
-                                batch.push(Item { meta: *meta, job });
-                            }
-                            Ok(other) => {
-                                pending = Some(other);
-                                break;
-                            }
-                            Err(_) => break,
-                        }
-                    }
-                    self.batch(b, batch, beat);
-                }
-            }
-        }
-    }
-
-    /// One `BEGIN IMMEDIATE … COMMIT` over the batch, a savepoint per request; every answer after `COMMIT`.
-    fn batch(&mut self, b: &saman::Blocking, items: Vec<Item>, beat: &saman::beat::Beat) {
-        if let Err(e) = self.writable() {
-            for it in items {
-                it.job.finish(Err(e.clone()));
-            }
-            return;
-        }
-        let guard = self.opts.guard.clone();
-        let clock = self.hooks.clock.clone();
-        let Some(conn) = self.conn.as_mut() else {
-            return;
-        };
-        if let Err(e) = conn.execute_batch("BEGIN IMMEDIATE") {
-            for it in items {
-                it.job.finish(Err(WriteError::Retryable(e.to_string())));
-            }
-            return;
-        }
-        let n = items.len();
-        let mut ran: Vec<Ran> = Vec::with_capacity(n);
-        let mut items = items.into_iter();
-        for Item { meta, mut job } in items.by_ref() {
-            saman::lock(&self.touched).rows.clear();
-            let One {
-                out,
-                replay,
-                noop,
-                text,
-            } = one(
-                conn,
-                &guard,
-                &mut self.last_at,
-                clock.as_ref(),
-                meta,
-                &mut *job,
-                self.hooked,
-            );
-            // what a failed request touched was rolled back with its savepoint: it publishes nothing
-            let touched = match out {
-                Ok((_, false)) if !noop => std::mem::take(&mut *saman::lock(&self.touched)),
-                _ => Touched::default(),
-            };
-            ran.push(Ran {
-                job,
-                out,
-                replay,
-                text,
-                touched,
-                noop,
-            });
-            if conn.is_autocommit() {
-                // SQLite rolled the whole transaction back (a full disk, an I/O error): nothing of the batch stays.
-                for Item { job, .. } in items {
-                    ran.push(Ran {
-                        job,
-                        out: Err(WriteError::Retryable(String::new())),
-                        replay: true,
-                        text: false,
-                        touched: Touched::default(),
-                        noop: false,
-                    });
-                }
-                fail(ran, "SQLite rolled the batch back");
-                return;
-            }
-        }
-        if let Some(h) = &self.hooks.before_commit {
-            h(n);
-        }
-        let started = Instant::now();
-        // the beat says `Slow` for the commit: no stall, however long the disk takes
-        if let Err(e) = crate::thread::commit(conn, beat) {
-            // A failed COMMIT can leave the transaction open (a deferred constraint): end it.
-            crate::thread::rollback(conn);
-            fail(ran, &e.to_string());
-            return;
-        }
-        let ms = started.elapsed().as_secs_f64() * 1000.0;
-        if let Some(h) = &self.hooks.after_commit {
-            h(b);
-        }
-        let writes = ran
-            .iter()
-            .filter(|r| !r.noop && matches!(r.out, Ok((_, false))))
-            .count() as u64;
-        let texts = ran
-            .iter()
-            .filter(|r| r.text && matches!(r.out, Ok((_, false))))
-            .count() as u64;
-        let replays = ran
-            .iter()
-            .filter(|r| matches!(r.out, Ok((_, true))))
-            .count() as u64;
-        self.set_status(|s| {
-            s.batches += 1;
-            s.writes += writes;
-            s.texts += texts;
-            s.replays += replays;
-            s.last_commit_ms = Some(ms);
-        });
-        // the batch is committed: each write that wrote is one change on the bus, before any answer leaves (a subscriber
-        // never waits: `publish` only appends to the ring)
-        if let Some(bus) = &self.opts.bus
-            && let Some(conn) = self.conn.as_ref()
-        {
-            for r in ran.iter().filter(|r| !r.noop) {
-                if let Ok((tx, false)) = r.out {
-                    super::publish::transition(bus, conn, tx, &r.touched);
-                }
-            }
-        }
-        for r in ran {
-            r.job.finish(r.out);
-        }
-    }
-
-    /// `wal_checkpoint(TRUNCATE)`, outside any transaction.
-    fn checkpoint(&mut self, beat: &saman::beat::Beat) -> Result<ScrubReport, WriteError> {
-        self.writable()?;
-        // the checkpoint takes as long as the disk and the readers take: no stall, whatever its age; the serve loop sets
-        // the beat again when the thread takes its next message
-        beat.slow(crate::thread::MAINTAIN);
-        if let Some(h) = &self.hooks.before_maintain {
-            h();
-        }
-        let Some(conn) = self.conn.as_ref() else {
-            return Err(WriteError::NotReady("the store is not open".into()));
-        };
-        // the one place of the checkpoint is `urdr::sync`; this writer has no sync thread of its own yet (it moves onto
-        // `urdr::Store` with store batch 6), so it asks on its own connection
-        let wal_truncated = !crate::sync::checkpoint(conn, crate::sync::Kind::Truncate)?.busy;
-        Ok(ScrubReport {
-            wal_truncated,
-            blocked_by: (!wal_truncated).then_some(Blocker::Readers),
-        })
-    }
-
-    /// The space of a file with many free pages goes back to the disk: `VACUUM`, once, at the writer's start before it
-    /// serves its first request ([`VACUUM_FREE_MIN`]); never on a serving writer, where it would hold every queued write.
-    /// A refusal (another process's writer, a full disk) leaves the file as it was and is logged: the next start asks again.
-    fn give_back_space(&mut self, beat: &saman::beat::Beat) {
-        let Some(conn) = self.conn.as_ref() else {
-            return;
-        };
-        let min = self.hooks.vacuum_free_min.unwrap_or(VACUUM_FREE_MIN);
-        let pages = |name: &str| -> i64 {
-            conn.query_row(&format!("pragma {name}"), [], |r| r.get(0))
-                .unwrap_or(0)
-        };
-        let (free, total, size) = (
-            pages("freelist_count"),
-            pages("page_count"),
-            pages("page_size"),
-        );
-        let free_bytes = u64::try_from(free.saturating_mul(size)).unwrap_or(0);
-        if free_bytes == 0 || free_bytes < min || free.saturating_mul(5) < total {
-            return;
-        }
-        beat.slow(crate::thread::MAINTAIN);
-        if let Some(h) = &self.hooks.before_maintain {
-            h();
-        }
-        let began = stund::real::instant();
-        match conn.execute_batch("VACUUM") {
-            Ok(()) => {
-                let ms = began.elapsed().as_secs_f64() * 1000.0;
-                tracing::info!(
-                    free_bytes,
-                    ms,
-                    "the store gave back its free space at its start"
-                );
-                saman::lock(&self.status).gave_back = Some(GaveBack {
-                    bytes: free_bytes,
-                    ms,
-                });
-            }
-            Err(e) => tracing::warn!("the start's VACUUM did not run: {e}"),
-        }
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1127,6 +889,11 @@ pub(crate) mod tests {
     use crate::graph::tx::Class;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// The store's queue: what a full queue refuses a post at.
+    const QUEUE: usize = crate::thread::QUEUE;
 
     /// What the tests write besides the graph tables: `t` rows carry their tx; `child` → `parent` is a deferred
     /// foreign key, so a violation fails the batch's `COMMIT` itself.
@@ -1150,12 +917,10 @@ pub(crate) mod tests {
         })
     }
 
-    pub(crate) fn opts(max_batch: usize, max_wait_ms: u64) -> WriterOpts {
+    pub(crate) fn opts(max_batch: usize) -> WriterOpts {
         WriterOpts {
             max_batch,
-            max_wait: Duration::from_millis(max_wait_ms),
-            guard: Arc::default(),
-            bus: None,
+            ..WriterOpts::default()
         }
     }
 
@@ -1270,7 +1035,7 @@ pub(crate) mod tests {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
                 let (_g, hooks, at_commit, release) = gate();
-                let (w, h, path) = spawn_at(b, &dir, opts(256, 5), hooks);
+                let (w, h, path) = spawn_at(b, &dir, opts(256), hooks);
                 let post = |v: i64| {
                     h.post(meta(), move |tx: &mut Tx<'_>| {
                         tx.sql().execute(
@@ -1312,7 +1077,7 @@ pub(crate) mod tests {
                 let dir = tempfile::tempdir().unwrap();
                 let (_g, hooks, at_commit, release) = gate();
                 // one request per batch: the held batch takes one off the channel, and the rest wait on it
-                let (w, h, path) = spawn_at(b, &dir, opts(1, 0), hooks);
+                let (w, h, path) = spawn_at(b, &dir, opts(1), hooks);
                 let post = |v: i64| {
                     h.post(meta(), move |tx: &mut Tx<'_>| {
                         tx.sql().execute(
@@ -1384,7 +1149,7 @@ pub(crate) mod tests {
                         out
                     });
                 let path = dir.path().join("work.db");
-                let (w, h) = Writer::spawn(b2, &path, opts(256, 5), hooked).unwrap();
+                let (w, h) = Writer::spawn(b2, &path, opts(256), hooked).unwrap();
                 let write = saman::spawn("urdr-test", {
                     let h = h.clone();
                     async move { h.write(meta(), put(1)).await }
@@ -1401,52 +1166,9 @@ pub(crate) mod tests {
         .unwrap();
     }
 
-    // maintenance (`VACUUM`, the checkpoint) takes as long as the disk takes: the writer's beat reads `Slow` with the
-    // label `maintain` while it runs, and `Busy` again after it
-    #[test]
-    fn the_writers_maintenance_reads_slow_in_its_beat() {
-        saman::entry(|b| {
-            saman::block_on_current(async {
-                let dir = tempfile::tempdir().unwrap();
-                let (held_tx, held) = mpsc::channel::<()>();
-                let (release, released) = mpsc::channel::<()>();
-                let seam = Arc::new(Mutex::new(Some((held_tx, released))));
-                let hooks = Hooks {
-                    before_maintain: Some(Arc::new(move || {
-                        if let Some((held_tx, released)) = saman::lock(&seam).take() {
-                            saman::delivered(held_tx.send(()), "test: the maintenance began");
-                            // a bound on a failure only: the test releases the hook as soon as it has looked
-                            // the writer's own thread: no runtime owns it, so it takes a token of its own
-                            saman::delivered(
-                                saman::entry(|b| {
-                                    saman::recv_timeout(b, &released, Duration::from_secs(30))
-                                })
-                                .unwrap(),
-                                "test: the release",
-                            );
-                        }
-                    })),
-                    ..Hooks::default()
-                };
-                let (w, h, _) = spawn_at(b, &dir, opts(256, 5), hooks);
-                h.write(meta(), put(1)).await.unwrap();
-                let run = saman::spawn("urdr-test", {
-                    let h = h.clone();
-                    async move { h.checkpoint().await }
-                });
-                reached(held).await;
-                let now = w.beat().now();
-                release.send(()).unwrap();
-                let state = (now.state, now.label);
-                run.await.unwrap().unwrap();
-                assert_eq!(state, (saman::beat::State::Slow, "maintain"));
-                // a write after it: the beat is `Busy` for a request again
-                h.write(meta(), put(2)).await.unwrap();
-                stop(w).await;
-            })
-        })
-        .unwrap();
-    }
+    // the checkpoint runs on the store's sync thread, on a connection of its own: the store thread takes writes while it
+    // runs (`urdr`'s sync tests); the start's `VACUUM` is a step of the open, under the beat's `open`
+    // (`a_start_hands_out_no_store_while_it_gives_space_back`)
 
     #[test]
     fn no_answer_before_commit() {
@@ -1454,7 +1176,7 @@ pub(crate) mod tests {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
                 let (_g, hooks, at_commit, release) = gate();
-                let (w, h, path) = spawn_at(b, &dir, opts(256, 5), hooks);
+                let (w, h, path) = spawn_at(b, &dir, opts(256), hooks);
                 let write = saman::spawn("urdr-test", {
                     let h = h.clone();
                     async move { h.write(meta(), put(1)).await }
@@ -1484,7 +1206,7 @@ pub(crate) mod tests {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
                 let (g, hooks, at_commit, release) = gate();
-                let (w, h, path) = spawn_at(b2, &dir, opts(3, 2000), hooks);
+                let (w, h, path) = spawn_at(b2, &dir, opts(3), hooks);
                 // Hold a first batch so the next three share one.
                 let first = saman::spawn("urdr-test", {
                     let h = h.clone();
@@ -1535,7 +1257,7 @@ pub(crate) mod tests {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
                 let (g, hooks, at_commit, release) = gate();
-                let (w, h, path) = spawn_at(b2, &dir, opts(3, 2000), hooks);
+                let (w, h, path) = spawn_at(b2, &dir, opts(3), hooks);
                 let first = saman::spawn("urdr-test", {
                     let h = h.clone();
                     async move { h.write(meta(), put(0)).await }
@@ -1587,7 +1309,7 @@ pub(crate) mod tests {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
             let (g, hooks, at_commit, release) = gate();
-            let (w, h, path) = spawn_at(b, &dir, opts(4, 2000), hooks);
+            let (w, h, path) = spawn_at(b, &dir, opts(4), hooks);
             let first = saman::spawn("urdr-test", {
                 let h = h.clone();
                 async move { h.write(meta(), put(0)).await }
@@ -1636,12 +1358,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn batches_are_bounded_by_size_and_time() {
+    fn batches_are_bounded_by_size() {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
                 let (g, hooks, at_commit, release) = gate();
-                let (w, h, path) = spawn_at(b, &dir, opts(4, 300), hooks);
+                let (w, h, path) = spawn_at(b, &dir, opts(4), hooks);
                 let first = saman::spawn("urdr-test", {
                     let h = h.clone();
                     async move { h.write(meta(), put(0)).await }
@@ -1662,32 +1384,12 @@ pub(crate) mod tests {
                 }
                 // Size: ten queued requests go in batches of at most four.
                 assert_eq!(*saman::lock(&g.sizes), vec![1, 4, 4, 2]);
-                // Time: a lone request waits for company at most max_wait, then commits alone.
+                // A lone request commits alone at once: no wait for company.
                 h.write(meta(), put(11)).await.unwrap();
                 assert_eq!(saman::lock(&g.sizes).last(), Some(&1));
                 assert_eq!(count(&path, "select count(*) from t"), 12);
                 assert_eq!(h.status().batches, 5);
                 assert_eq!(h.status().writes, 12);
-                stop(w).await;
-            })
-        })
-        .unwrap();
-    }
-
-    /// A lone request waits for company for max_wait, then commits alone: a timing test (the elapsed time is the
-    /// assertion).
-    #[ignore = "timing: a lone write waits max_wait for company"]
-    #[test]
-    fn a_lone_write_waits_max_wait_for_company() {
-        saman::entry(|b| {
-            saman::block_on_current(async {
-                let dir = tempfile::tempdir().unwrap();
-                let (w, h, _path) = spawn_at(b, &dir, opts(4, 300), Hooks::default());
-                let started = Instant::now();
-                h.write(meta(), put(1)).await.unwrap();
-                let took = started.elapsed();
-                assert!(took >= Duration::from_millis(300), "{took:?}");
-                assert!(took < Duration::from_secs(5), "{took:?}");
                 stop(w).await;
             })
         })
@@ -1705,7 +1407,7 @@ pub(crate) mod tests {
                     clock: Some(Arc::new(move || saman::lock(&t).remove(0))),
                     ..Hooks::default()
                 };
-                let (w, h, path) = spawn_at(b, &dir, opts(1, 0), hooks);
+                let (w, h, path) = spawn_at(b, &dir, opts(1), hooks);
                 for v in 0..5 {
                     h.write(meta(), put(v)).await.unwrap();
                 }
@@ -1725,7 +1427,7 @@ pub(crate) mod tests {
                     clock: Some(Arc::new(|| 10.0)),
                     ..Hooks::default()
                 };
-                let (w, h, path) = spawn_at(b, &dir, opts(1, 0), hooks);
+                let (w, h, path) = spawn_at(b, &dir, opts(1), hooks);
                 let done = h.write(meta(), put(5)).await.unwrap();
                 let at: f64 = crate::open_readonly(&path)
                     .unwrap()
@@ -1743,7 +1445,7 @@ pub(crate) mod tests {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
-                let (w, h, path) = spawn_at(b, &dir, opts(256, 1), Hooks::default());
+                let (w, h, path) = spawn_at(b, &dir, opts(256), Hooks::default());
                 let first = h.write(keyed("agent:s1", "r-1"), put(1)).await.unwrap();
                 assert!(!first.replayed);
                 let again = h.write(keyed("agent:s1", "r-1"), put(2)).await.unwrap();
@@ -1783,7 +1485,7 @@ pub(crate) mod tests {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
                 let (g, hooks, at_commit, release) = gate();
-                let (w, h, path) = spawn_at(b2, &dir, opts(256, 200), hooks);
+                let (w, h, path) = spawn_at(b2, &dir, opts(256), hooks);
                 let first = saman::spawn("urdr-test", {
                     let h = h.clone();
                     async move { h.write(meta(), put(0)).await }
@@ -1821,7 +1523,7 @@ pub(crate) mod tests {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
-                let (w, h, path) = spawn_at(b, &dir, opts(256, 1), Hooks::default());
+                let (w, h, path) = spawn_at(b, &dir, opts(256), Hooks::default());
                 let big = "x".repeat(70_000);
                 let first = h
                     .write(keyed("agent:s1", "big"), {
@@ -1859,7 +1561,7 @@ pub(crate) mod tests {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
-                let (w, h, _path) = spawn_at(b, &dir, opts(256, 1), Hooks::default());
+                let (w, h, _path) = spawn_at(b, &dir, opts(256), Hooks::default());
                 let me = std::thread::current().id();
                 let seen = Arc::new(Mutex::new(None));
                 let s = seen.clone();
@@ -1883,7 +1585,7 @@ pub(crate) mod tests {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
-                let (w, h, path) = spawn_at(b, &dir, opts(256, 1), Hooks::default());
+                let (w, h, path) = spawn_at(b, &dir, opts(256), Hooks::default());
                 let done = h.write(meta(), put(1)).await.unwrap();
                 let (req, answer): (Option<String>, Option<String>) = crate::open_readonly(&path)
                     .unwrap()
@@ -1929,7 +1631,7 @@ pub(crate) mod tests {
                         out
                     });
                 let bus = straumr::Bus::new(straumr::Limits::default());
-                let mut o = opts(256, 1);
+                let mut o = opts(256);
                 o.bus = Some(bus.clone());
                 let (w, h) =
                     Writer::spawn_with_hooks(b2, &path, o, with_instance, Hooks::default())
@@ -2007,7 +1709,7 @@ pub(crate) mod tests {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
                 let (_g, hooks, at_commit, release) = gate();
-                let (w, h, path) = spawn_at(b, &dir, opts(256, 50), hooks);
+                let (w, h, path) = spawn_at(b, &dir, opts(256), hooks);
                 let first = saman::spawn("urdr-test", {
                     let h = h.clone();
                     async move { h.write(meta(), put(0)).await }
@@ -2074,7 +1776,7 @@ pub(crate) mod tests {
         b: &saman::Blocking,
         dir: &tempfile::TempDir,
     ) -> (PathBuf, u64, i64) {
-        let (w, h, path) = spawn_at(b, dir, opts(256, 5), Hooks::default());
+        let (w, h, path) = spawn_at(b, dir, opts(256), Hooks::default());
         h.write(meta(), fill(200_000)).await.unwrap();
         h.write(meta(), drop_all()).await.unwrap();
         assert_eq!(h.checkpoint().await.unwrap().blocked_by, None);
@@ -2089,7 +1791,7 @@ pub(crate) mod tests {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
-                let (w, h, path) = spawn_at(b, &dir, opts(256, 5), Hooks::default());
+                let (w, h, path) = spawn_at(b, &dir, opts(256), Hooks::default());
                 h.write(meta(), fill(200_000)).await.unwrap();
                 h.checkpoint().await.unwrap();
                 let big = eitri::fs::metadata_async(&path).await.unwrap().len();
@@ -2119,7 +1821,7 @@ pub(crate) mod tests {
                     vacuum_free_min: Some(64 << 10),
                     ..Hooks::default()
                 };
-                let (w, _h, _) = spawn_at(b, &dir, opts(256, 5), hooks);
+                let (w, _h, _) = spawn_at(b, &dir, opts(256), hooks);
                 // the stop is queued behind the thread's start, and joined: the start's work is done when it returns
                 stop(w).await;
                 assert_eq!(count(&path, "pragma freelist_count"), 0);
@@ -2159,7 +1861,7 @@ pub(crate) mod tests {
                 let (out_tx, out_rx) = mpsc::channel();
                 let at = path.clone();
                 let starter = saman::spawn_thread("urdr-test-start", move |b| {
-                    let started = Writer::spawn_with_hooks(b, &at, opts(256, 5), rule(), hooks);
+                    let started = Writer::spawn_with_hooks(b, &at, opts(256), rule(), hooks);
                     saman::delivered(out_tx.send(started), "the test's start");
                 })
                 .unwrap();
@@ -2200,7 +1902,7 @@ pub(crate) mod tests {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
-                let (w, h, _) = spawn_at(b, &dir, opts(256, 5), Hooks::default());
+                let (w, h, _) = spawn_at(b, &dir, opts(256), Hooks::default());
                 assert_eq!(h.status().gave_back, None);
                 stop(w).await;
             })
@@ -2215,7 +1917,7 @@ pub(crate) mod tests {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
                 let (path, big, free) = file_with_free_pages(b, &dir).await;
-                let (w, _h, _) = spawn_at(b, &dir, opts(256, 5), Hooks::default());
+                let (w, _h, _) = spawn_at(b, &dir, opts(256), Hooks::default());
                 stop(w).await;
                 assert_eq!(count(&path, "pragma freelist_count"), free);
                 assert_eq!(eitri::fs::metadata_async(&path).await.unwrap().len(), big);
@@ -2236,8 +1938,7 @@ pub(crate) mod tests {
                         c.fetch_add(1, Ordering::SeqCst);
                         OpenOutcome::Failed("the migration failed: disk full".into())
                     });
-                let (w, h) =
-                    Writer::spawn(b, dir.path().join("work.db"), opts(256, 1), rule).unwrap();
+                let (w, h) = Writer::spawn(b, dir.path().join("work.db"), opts(256), rule).unwrap();
                 let e = h.write(meta(), put(1)).await;
                 assert_eq!(
                     e,
@@ -2246,9 +1947,16 @@ pub(crate) mod tests {
                     ))
                 );
                 for _ in 0..3 {
-                    h.tick().await;
+                    assert!(matches!(
+                        h.write(meta(), put(1)).await,
+                        Err(WriteError::NotReady(_))
+                    ));
                 }
                 assert_eq!(calls.load(Ordering::SeqCst), 1, "Failed is never re-tried");
+                assert!(matches!(
+                    h.state(),
+                    crate::StoreState::Ended(crate::state::End::Failed(_))
+                ));
                 assert!(matches!(h.checkpoint().await, Err(WriteError::NotReady(_))));
                 let st = h.status();
                 assert!(!st.open);
@@ -2265,7 +1973,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn not_ready_is_retried_at_each_tick() {
+    fn not_ready_is_retried_at_each_group() {
         saman::entry(|b2| {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
@@ -2282,21 +1990,21 @@ pub(crate) mod tests {
                     },
                 );
                 let (w, h) =
-                    Writer::spawn(b2, dir.path().join("work.db"), opts(256, 1), rule).unwrap();
+                    Writer::spawn(b2, dir.path().join("work.db"), opts(256), rule).unwrap();
+                // the open ran the rule once; each group while not ready runs it again
+                assert!(!h.status().open);
                 assert_eq!(
                     h.write(meta(), put(1)).await,
                     Err(WriteError::NotReady("not yet".into()))
                 );
-                h.tick().await;
-                assert!(!h.status().open);
-                h.tick().await;
+                assert_eq!(calls.load(Ordering::SeqCst), 2);
+                assert_eq!(h.write(meta(), put(1)).await.unwrap().value, 1);
                 assert!(h.status().open);
                 assert_eq!(h.status().schema, 7);
                 assert_eq!(calls.load(Ordering::SeqCst), 3);
-                // Ready and unchanged: the tick runs nothing.
-                h.tick().await;
+                // Ready and unchanged: a group runs no rule.
+                assert_eq!(h.write(meta(), put(2)).await.unwrap().value, 2);
                 assert_eq!(calls.load(Ordering::SeqCst), 3);
-                assert_eq!(h.write(meta(), put(1)).await.unwrap().value, 1);
                 stop(w).await;
             })
         })
@@ -2309,7 +2017,7 @@ pub(crate) mod tests {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
-                let (w, h, _path) = spawn_at(b, &dir, opts(256, 1), Hooks::default());
+                let (w, h, _path) = spawn_at(b, &dir, opts(256), Hooks::default());
                 h.write(meta(), put(1)).await.unwrap();
                 drop(w);
                 let e = h.write(meta(), put(2)).await;
@@ -2320,11 +2028,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_replaced_file_is_opened_again_at_the_tick() {
+    fn a_replaced_file_is_opened_again_at_the_next_group() {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
-                let (w, h, path) = spawn_at(b, &dir, opts(256, 1), Hooks::default());
+                let (w, h, path) = spawn_at(b, &dir, opts(256), Hooks::default());
                 h.write(meta(), put(1)).await.unwrap();
                 // Moved aside together, as `restore-pre7` does: a WAL never meets another file's database.
                 for suffix in ["", "-wal", "-shm"] {
@@ -2339,7 +2047,11 @@ pub(crate) mod tests {
                         .unwrap();
                     }
                 }
-                h.tick().await;
+                // the group that sees the new file is refused (its write was meant for the old one), and opens it
+                assert!(matches!(
+                    h.write(meta(), put(9)).await,
+                    Err(WriteError::Retryable(_))
+                ));
                 assert!(h.status().open);
                 h.write(meta(), put(2)).await.unwrap();
                 assert_eq!(
@@ -2353,12 +2065,50 @@ pub(crate) mod tests {
         .unwrap();
     }
 
+    /// work.db's store is a store of the hub's kind: a member of the disks it is given (another store's saturated disk is
+    /// its pressure too), with a sync thread of its own (a scrub is a checkpoint of that thread, counted there).
+    #[test]
+    fn work_db_has_a_sync_thread_and_is_a_disks_member() {
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let disks = crate::disk::Disks::new(None, Duration::ZERO);
+                let o = WriterOpts {
+                    disks: Some(disks.clone()),
+                    ..opts(256)
+                };
+                let (w, h, _path) = spawn_at(b, &dir, o, Hooks::default());
+                let other = disks.join(b, dir.path(), "test/other.db").unwrap();
+                other.report(
+                    stund::Instant::now(),
+                    Some((2, crate::pressure::PressureWhy::BackgroundFull)),
+                );
+                assert!(
+                    matches!(
+                        h.pressure_watch().borrow().pressure,
+                        crate::pressure::Pressure::Saturated { .. }
+                    ),
+                    "work.db's store hears its disk"
+                );
+                h.write(meta(), put(1)).await.unwrap();
+                let before = h.checkpoints();
+                assert!(h.checkpoint().await.unwrap().wal_truncated);
+                assert!(
+                    h.checkpoints() > before,
+                    "the scrub ran on the store's sync thread"
+                );
+                stop(w).await;
+            })
+        })
+        .unwrap();
+    }
+
     #[test]
     fn a_stopped_writer_answers_closed() {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
-                let (w, h, _path) = spawn_at(b, &dir, opts(256, 1), Hooks::default());
+                let (w, h, _path) = spawn_at(b, &dir, opts(256), Hooks::default());
                 stop(w).await;
                 assert_eq!(h.write(meta(), put(1)).await, Err(WriteError::Closed));
                 assert_eq!(h.checkpoint().await, Err(WriteError::Closed));
@@ -2383,7 +2133,7 @@ pub(crate) mod tests {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
-                let mut o = opts(256, 5);
+                let mut o = opts(256);
                 o.bus = Some(straumr::Bus::new(Default::default()));
                 let (w, h, path) = spawn_at(b, &dir, o, Hooks::default());
                 h.write(meta(), |tx: &mut Tx<'_>| {
@@ -2436,7 +2186,7 @@ pub(crate) mod tests {
             saman::block_on_current(async {
                 for seed in 1..=24u64 {
                     let dir = tempfile::tempdir().unwrap();
-                    let (w, h, path) = spawn_at(b, &dir, opts(8, 20), Hooks::default());
+                    let (w, h, path) = spawn_at(b, &dir, opts(8), Hooks::default());
                     let mut rng = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
                     let n = 1 + next(&mut rng) % 40;
                     let mut ok = Vec::new();
@@ -2545,16 +2295,19 @@ mod crash {
                 // the child: one keyed write; the after-COMMIT hook kills this process before any answer is sent
                 saman::block_on_current(async {
                     let hooks = Hooks {
-                        after_commit: Some(Arc::new(|b: &saman::Blocking| {
-                            let killed = draugr::run(
-                                b,
-                                spec(
-                                    "/bin/sh",
-                                    &["-c", &format!("kill -KILL {}", std::process::id())],
-                                    Vec::new(),
-                                ),
-                                Duration::from_secs(30),
-                            );
+                        after_commit: Some(Arc::new(|| {
+                            // the store's own thread: no runtime owns it, so it takes a token of its own
+                            let killed = saman::entry(|b| {
+                                draugr::run(
+                                    b,
+                                    spec(
+                                        "/bin/sh",
+                                        &["-c", &format!("kill -KILL {}", std::process::id())],
+                                        Vec::new(),
+                                    ),
+                                    Duration::from_secs(30),
+                                )
+                            });
                             drop(killed);
                             // Not killed: exit plainly, so the parent's signal check fails instead of hanging.
                             std::process::exit(3);
@@ -2564,7 +2317,7 @@ mod crash {
                     let (_w, h) = Writer::spawn_with_hooks(
                         b,
                         PathBuf::from(dir).join("work.db"),
-                        opts(256, 1),
+                        opts(256),
                         rule(),
                         hooks,
                     )
@@ -2599,7 +2352,7 @@ mod crash {
             let path = dir.path().join("work.db");
             assert_eq!(count(&path), 1, "the write committed");
             saman::block_on_current(async {
-                let (w, h) = Writer::spawn(b, &path, opts(256, 1), rule()).unwrap();
+                let (w, h) = Writer::spawn(b, &path, opts(256), rule()).unwrap();
                 let again = h
                     .write(keyed("agent:s1", "r-1"), |tx: &mut Tx<'_>| {
                         first(tx, "second")
