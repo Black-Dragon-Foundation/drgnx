@@ -23,6 +23,8 @@
 //! - **Restart.** Nothing is stored: a restart starts every disk `normal` and unseen, and the stores register again.
 
 mod disks;
+#[cfg(feature = "test-hooks")]
+pub(crate) mod hold;
 mod known;
 mod ticker;
 

@@ -84,10 +84,15 @@ pub fn open_owned(
     let readers = Readers::start(&spec.path, READERS)?;
     let (report_tx, reports) = std::sync::mpsc::channel::<(u64, u64)>();
     let checkpoints = Arc::new(AtomicU64::new(0));
+    // the fault drill's hold of these disks' sync threads (test-hooks)
+    #[cfg(feature = "test-hooks")]
+    let before = disks.held_before(None);
+    #[cfg(not(feature = "test-hooks"))]
+    let before = None;
     let syncer = Syncer::start(
         &spec.path,
         Arc::clone(&checkpoints),
-        None,
+        before,
         Box::new(move |log, done| {
             // the owner's next commit takes the report in; a gone owner needs none
             if report_tx.send((log, done)).is_err() {
@@ -95,6 +100,8 @@ pub fn open_owned(
             }
         }),
     )?;
+    #[cfg(feature = "test-hooks")]
+    disks.hold_asks(syncer.asker());
     let name = name_of(&spec.path);
     let folder = spec
         .path

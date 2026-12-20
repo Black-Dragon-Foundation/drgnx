@@ -182,15 +182,15 @@ fn a_control_thread_panic_ends_the_process_with_70() {
     .unwrap();
 }
 
-/// An outside agent's bridge on the hub, its stdio as lines.
-struct Bridge {
+/// An outside agent's bridge on the hub, its stdio as lines (the fault drill uses it too, `drill_fsync`).
+pub(crate) struct Bridge {
     child: draugr::StdChild,
     stdin: std::process::ChildStdin,
     lines: Receiver<Value>,
 }
 
 impl Bridge {
-    fn start(b2: &saman::Blocking, root: &Root) -> Bridge {
+    pub(crate) fn start(b2: &saman::Blocking, root: &Root) -> Bridge {
         let mut child = Command::new(BIN)
             .args(["mcp-bridge", "--outside", "--kind", "test"])
             .env_clear()
@@ -218,13 +218,13 @@ impl Bridge {
         }
     }
 
-    fn send(&mut self, v: Value) {
+    pub(crate) fn send(&mut self, v: Value) {
         writeln!(self.stdin, "{v}").unwrap();
         self.stdin.flush().unwrap();
     }
 
     /// The answer with ID, within WITHIN; the lines before it are dropped.
-    fn answer(
+    pub(crate) fn answer(
         &mut self,
         b: &saman::Blocking,
         id: u64,
@@ -240,7 +240,7 @@ impl Bridge {
         }
     }
 
-    fn handshake(&mut self, b: &saman::Blocking) -> Vec<String> {
+    pub(crate) fn handshake(&mut self, b: &saman::Blocking) -> Vec<String> {
         self.send(
             json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": "2025-06-18", "capabilities": {},
@@ -269,7 +269,7 @@ impl Drop for Bridge {
     }
 }
 
-fn tool_text(answer: &Value) -> String {
+pub(crate) fn tool_text(answer: &Value) -> String {
     answer["result"]["content"][0]["text"]
         .as_str()
         .unwrap_or_default()

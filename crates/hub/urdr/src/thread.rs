@@ -438,6 +438,19 @@ impl Store {
             readers.unwrap_or_else(|| spec.mode.readers()),
         )?);
         let reads = readers.as_ref().map(|r| r.tx.clone());
+        // the store's place on its disk (the device of the file's folder): a store opened with no `Disks` is alone on a
+        // private one
+        let private;
+        let disks = match disks {
+            Some(d) => d,
+            None => {
+                private = Disks::new(stund::current_provider(), limits.hold);
+                &private
+            }
+        };
+        // the fault drill's hold of these disks' sync threads (test-hooks)
+        #[cfg(feature = "test-hooks")]
+        let before = disks.held_before(before);
         let syncer = if writable {
             let counted = Arc::new(std::sync::atomic::AtomicU64::new(0));
             Some((
@@ -475,16 +488,10 @@ impl Store {
         let (pressure_tx, own) = watch::channel(Reading::UNSEEN);
         let sink = Arc::new(std::sync::OnceLock::new());
         let held = crate::readers::Log::new(name.as_str().into());
-        // the store's place on its disk (the device of the file's folder): a store opened with no `Disks` is alone on a
-        // private one
-        let private;
-        let disks = match disks {
-            Some(d) => d,
-            None => {
-                private = Disks::new(stund::current_provider(), limits.hold);
-                &private
-            }
-        };
+        #[cfg(feature = "test-hooks")]
+        if let Some(s) = &syncer {
+            disks.hold_asks(s.asker());
+        }
         let folder = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -1570,6 +1577,69 @@ mod lane_tests {
                     .await
                     .unwrap();
             })
+        })
+        .unwrap();
+    }
+
+    /// The fault drill's hold of a `Disks` value: every sync thread of its stores is asked and waits in the hold, the
+    /// stores still write and read, a store of another `Disks` is not held, and the end of the hold lets each checkpoint
+    /// run.
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn the_disks_hold_holds_every_sync_thread_of_its_stores_and_no_other() {
+        saman::entry(|b| {
+            // one folder for each store: the schema names the file
+            let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
+            let spec = |i: usize| StoreSpec {
+                path: dirs[i].path().join("l.db"),
+                mode: Mode::ReadWrite { file_mode: 0o600 },
+                schema: Some(&LANES),
+            };
+            let (disks, other) = (Disks::default(), Disks::default());
+            let (s1, h1) = Store::spawn_on(b, spec(0), &disks).unwrap();
+            let (s2, h2) = Store::spawn_on(b, spec(1), &disks).unwrap();
+            let (s3, h3) = Store::spawn_on(b, spec(2), &other).unwrap();
+            assert_eq!(
+                disks.hold_sync(true, true),
+                2,
+                "both stores' sync threads are asked"
+            );
+            skuld::wait_until("both sync threads wait in the hold", 10, || {
+                (disks.held_syncs() == 2).then_some(())
+            });
+            assert_eq!(other.held_syncs(), 0);
+            saman::block_on_current(async {
+                for h in [&h1, &h2, &h3] {
+                    stund::real::timeout(
+                        ANSWER,
+                        h.write(|c| Ok(c.execute("insert into t values (1)", [])?)),
+                    )
+                    .await
+                    .expect("a write waited for the held sync thread")
+                    .unwrap();
+                    let n = stund::real::timeout(
+                        ANSWER,
+                        h.read(|c| {
+                            Ok(c.query_row("select count(*) from t", [], |r| r.get::<_, i64>(0))?)
+                        }),
+                    )
+                    .await
+                    .expect("a read waited for the held sync thread")
+                    .unwrap();
+                    assert_eq!(n, 1);
+                }
+            });
+            let before = (h1.checkpoints(), h2.checkpoints());
+            assert_eq!(disks.hold_sync(false, false), 0);
+            skuld::wait_until("the held checkpoints run", 10, || {
+                (disks.held_syncs() == 0
+                    && h1.checkpoints() > before.0
+                    && h2.checkpoints() > before.1)
+                    .then_some(())
+            });
+            for s in [s1, s2, s3] {
+                s.shutdown();
+            }
         })
         .unwrap();
     }
