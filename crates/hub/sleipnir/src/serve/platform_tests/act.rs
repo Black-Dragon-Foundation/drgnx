@@ -296,3 +296,54 @@ fn a_serve_restart_keeps_a_frozen_job_frozen() {
     })
     .unwrap();
 }
+
+/// [D] (5.3.5) A job the controller shed is not acted on again while it ends: its record's `killed` makes it protected,
+/// so a pressure that stays over the shed target kills it once, and its record counts one act.
+#[test]
+fn a_shed_job_is_never_shed_again_while_it_ends() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _, dir) =
+            running_j1(b, d.path(), MachineRole::Shared, false, false);
+        // the work slice stalls on memory over the away shed target, and goes on stalling while the killed job ends
+        for _ in 0..8 {
+            window(b, (&mut s, &out), &clock, &calls, |r| {
+                r.mem_full_work_us += 600_000
+            });
+        }
+        assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
+        let rec = Control::read(b, &dir);
+        assert!(rec.killed && rec.acted == 1, "{rec:?}");
+    })
+    .unwrap();
+}
+
+/// [D] The sampler's free for jobs is the controller's one figure: each push tells the telemetry thread the last `state`
+/// frame's `free_for_jobs_mib`, the figure the hub shows.
+#[test]
+fn the_telemetry_free_for_jobs_is_the_sent_frames() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _, _dir) =
+            running_j1(b, d.path(), MachineRole::Shared, false, false);
+        window(b, (&mut s, &out), &clock, &calls, |_| {});
+        let sent = s.link.sent_frame().expect("a state frame was sent");
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.telemetry = Some(tx);
+        s.telemetry_pushed = None;
+        s.telemetry_push();
+        let free: Vec<Option<i64>> = rx
+            .try_iter()
+            .filter_map(|c| match c {
+                super::super::telemetry::Cmd::Targets(_, free) => Some(free),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(free, vec![Some(sent.free_for_jobs_mib)]);
+    })
+    .unwrap();
+}

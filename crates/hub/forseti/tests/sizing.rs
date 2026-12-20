@@ -62,6 +62,26 @@ fn cold(at: u64, peak: u64, jobs: u32, units: &[(&str, u64)]) -> HistRow {
     )
 }
 
+/// [D] (allocator design 5.7) The 9 dead `jobs.sizing` keys that the old grant still read are gone from the settings: no
+/// code can read them, and the figures that stay are fixed in their one owner.
+#[test]
+fn the_sizing_settings_have_no_dead_fields() {
+    let v = serde_json::to_value(SizingSettings::default()).unwrap();
+    let dead = [
+        "cap_margin",
+        "reserve_margin",
+        "warm_reserve",
+        "hold_margin",
+        "hold_floor_mib",
+        "probe_start_mib",
+        "unit_mib",
+        "light_cap_mib",
+        "oom_bump",
+    ];
+    let left: Vec<&str> = dead.into_iter().filter(|k| v.get(k).is_some()).collect();
+    assert!(left.is_empty(), "still in the settings: {left:?}");
+}
+
 /// [D] (the proof run ipf11: a jobserver job's `parallel` reached no history) The most compilers a cold run ran at once
 /// are a floor of the key's useful parallelism: 8 compilers against 5 cores' worth of CPU time give 8 × 1.25.
 #[test]
