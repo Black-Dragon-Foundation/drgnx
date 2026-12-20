@@ -3,7 +3,7 @@
 //! canvas whose shapes present objects and which redraws only when what it read changed.
 //! test-pattern: open a document, run a frame, then move, scroll or write and read the commits and the counters.
 
-mod common;
+use crate::common;
 
 use std::cell::Cell;
 use std::rc::Rc;

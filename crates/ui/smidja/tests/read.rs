@@ -1,8 +1,7 @@
 //! `smidja` as functions over data: an intent is one transaction whose changes, written to a store, give the data the
 //! intent made, and the crate keeps no state of its own. test-pattern: plain cases over a `Draft` that stands for the
 //! store; the scan reads the crate's own sources.
-mod fixture;
-use fixture::*;
+use crate::fixture::*;
 use smidja::read::apply;
 use smidja::*;
 

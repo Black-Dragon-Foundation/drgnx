@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+autotests = false  # tests/main.rs is the one program of the test files; `propagate` is a [[test]] below
 
 [dependencies]
 villa.workspace = true
@@ -25,6 +26,15 @@ stund = { workspace = true, features = ["test-hooks"] }
 proptest.workspace = true
 trybuild.workspace = true
 vag = { path = "../../std/vag", version = "0.1.0" }
+
+# every tests/*.rs not named below, as modules of one program: `cargo nextest run -p tafl --test it -E 'test(/^<file>::/)'`
+[[test]]
+name = "it"
+path = "tests/main.rs"
+
+# a global allocator that counts the allocations of a propagation: a global allocator is the whole program's
+[[test]]
+name = "propagate"
 
 # The measured gates (spec §17): each writes a vag::Report and exits 1 on a missed bar
 [[bench]]

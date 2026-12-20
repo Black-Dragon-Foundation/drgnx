@@ -1,6 +1,6 @@
 //! T0 tests of the recorder's input and drag additions: drag and drop both ways, popup grabs and their order, touch, pinch.
-mod common;
-use common::{send, Env};
+use crate::common::{self};
+use crate::common::{send, Env};
 use serde_json::{json, Value};
 use std::io::Read;
 use std::os::fd::AsFd;

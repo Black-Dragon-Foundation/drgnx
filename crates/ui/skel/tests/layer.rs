@@ -3,9 +3,7 @@
 //! viewporter, per-window pacing and the nine-slice shadow.
 //! test-pattern: real compositor (`ritari`), one recorder per test.
 
-mod common;
-
-use common::{Recorder, number, sync};
+use crate::common::{Recorder, number, sync};
 use glitnir::geom::Rect;
 use glitnir::layer::{LayerId, LayerKind};
 use glitnir::shadow::{NineSlice, ShadowSpec};

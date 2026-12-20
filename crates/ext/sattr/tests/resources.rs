@@ -13,8 +13,7 @@ use wasmtime::{Engine, Store};
 use wit_component::{ComponentEncoder, StringEncoding, embed_component_metadata};
 use wit_parser::{Resolve, UnresolvedPackageGroup};
 
-#[allow(dead_code)]
-mod common;
+use crate::common;
 #[path = "common/guest.rs"]
 mod guest;
 

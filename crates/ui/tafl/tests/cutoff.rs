@@ -1,6 +1,6 @@
 //! Early cutoff: a formula whose new value equals its old one leaves its dependents clean.
 
-mod common;
+use crate::common;
 
 use std::cell::Cell;
 use std::rc::Rc;

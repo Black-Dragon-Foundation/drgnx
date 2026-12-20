@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+autotests = false  # tests/main.rs is the one program of every tests/*.rs
 
 [dependencies]
 stig.workspace = true
@@ -23,6 +24,11 @@ stund = { path = "../stund", version = "0.1.0", features = ["test-hooks"] }
 skuld = { path = "../skuld", version = "0.1.0" }
 tempfile.workspace = true
 trybuild.workspace = true  # tests/ui.rs: a blocking call without the token does not compile
+
+# every tests/*.rs as a module of one program: `cargo nextest run -p draugr --test it -E 'test(/^<file>::/)'`
+[[test]]
+name = "it"
+path = "tests/main.rs"
 
 [lints]
 workspace = true

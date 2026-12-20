@@ -1,6 +1,5 @@
 //! Task 1: the data and the declarations.
-mod fixture;
-use fixture::*;
+use crate::fixture::*;
 use smidja::*;
 
 #[test]

@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+autotests = false  # tests/main.rs is the one program of every tests/*.rs
 
 [features]
 # block_on_paused, for tests on a paused clock (tokio's test-util)
@@ -32,6 +33,11 @@ tokio = { workspace = true, features = ["taskdump"] }
 stund = { workspace = true, features = ["test-hooks"] }
 trybuild.workspace = true
 annall = { workspace = true, features = ["test-support"] }  # the conformance test's log capture (annall depends on saman: a dev-dependency cycle)
+
+# every tests/*.rs as a module of one program: `cargo nextest run -p saman --test it -E 'test(/^<file>::/)'`
+[[test]]
+name = "it"
+path = "tests/main.rs"
 
 [lints]
 workspace = true

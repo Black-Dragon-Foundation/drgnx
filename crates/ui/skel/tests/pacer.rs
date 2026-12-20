@@ -4,9 +4,7 @@
 //! commits that are not counted (5), an ack in the middle of a wait (6) and readiness without any compositor event (7).
 //! The harness is `common/mod.rs`.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 use glitnir::geom::Rect;
 use kvardi::Px;
 use skel::api::{

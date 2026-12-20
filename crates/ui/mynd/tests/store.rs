@@ -6,7 +6,7 @@
 //! test-pattern: documents from files in the sandbox's HOME; edit from an extension thread and the UI thread (or save
 //! between edits), then read the text, the versions, the view's version and rows, the file and a restart's text.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

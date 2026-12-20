@@ -4,7 +4,7 @@
 //!
 //! test-pattern: pure (D) over real files in the sandbox's temp HOME; the editor and the Luau host are the real ones.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::io::Write;

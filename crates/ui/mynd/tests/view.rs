@@ -4,7 +4,7 @@
 //! test-pattern: documents from files in the sandbox's HOME; open a view, run a frame, edit or move a cursor, run a
 //! frame again and read the commits, the counters and what the view drew.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::time::Duration;

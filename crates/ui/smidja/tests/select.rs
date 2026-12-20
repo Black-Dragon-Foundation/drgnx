@@ -1,6 +1,5 @@
 //! Task 3: `select`, `show_context`, `navigate`, the left following (§4.3, §4.7, §7.3).
-mod fixture;
-use fixture::*;
+use crate::fixture::*;
 use smidja::*;
 
 fn sel(wb: &Draft, w: WinId) -> Option<String> {

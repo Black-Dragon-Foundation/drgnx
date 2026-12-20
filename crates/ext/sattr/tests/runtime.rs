@@ -3,7 +3,7 @@
 //! guests (guest.rs). Every claim here is a claim about the editor behind the API, so each goes through the code an
 //! extension really reaches.
 
-mod common;
+use crate::common;
 #[path = "common/guest.rs"]
 mod guest;
 

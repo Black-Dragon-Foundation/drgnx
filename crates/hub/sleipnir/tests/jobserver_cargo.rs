@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use sleipnir::linux::jobserver::{FLAGS, INSIDE, Pool};
 
-mod support;
+use crate::support;
 
 const CRATES: usize = 6;
 

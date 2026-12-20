@@ -1,6 +1,5 @@
 //! T0 tests of snapshots: the surface tree composited by Smithay's pixman renderer.
-mod common;
-use common::Env;
+use crate::common::Env;
 use serde_json::json;
 use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
 

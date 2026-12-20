@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+autotests = false  # tests/main.rs is the one program of the test files; the fake runners' programs are [[test]]s below
 
 [features]
 default = ["runner"]
@@ -83,32 +84,26 @@ name = "drgnx-njosn"
 path = "src/bin/drgnx-njosn.rs"
 required-features = ["linux"]
 
-# the recorder with real processes: the shim against a stand-in helper and against the real recorder
+# every tests/*.rs not named below, as modules of one program (a file that needs a feature is behind its `cfg` there):
+# `cargo nextest run -p sleipnir --test it -E 'test(/^<file>::/)'`. The programs below are their own: each is built
+# alone and run by its name, inside a fake runner or by a stage of its own.
 [[test]]
-name = "rk"
-required-features = ["linux"]
-
-# `drgnx-key` run on its own against a stand-in helper
-[[test]]
-name = "key_bin"
-required-features = ["std-owners"]
+name = "it"
+path = "tests/main.rs"
 
 # the job helper's rows inside a fake runner: its keys, its socket, its disk watch, drgnx-key in a container
 [[test]]
 name = "runner_host_helper"
 required-features = ["runner", "test-hooks"]
 
-# the static bundle in an image of another libc (CI's container lane, with the bundle built)
-[[test]]
-name = "bundle_host"
-required-features = ["linux"]
-
-# the pool's rules on one mounted file system of each type (the runner's `fs-matrix` feature)
+# the pool's rules on one mounted file system of each type (the runner's `fs-matrix` feature); the `fsmatrix` stage runs
+# it by name and nextest's default filter leaves it out by name (.config/nextest.toml)
 [[test]]
 name = "fs_matrix"
 required-features = ["linux"]
 
-# run inside a fake runner (tests/runner_host.rs)
+# run inside a fake runner (tests/runner_host.rs): test/runners/fleet.sh builds this program alone, without the
+# default features, and runs it in every runner
 [[test]]
 name = "runner_host"
 required-features = ["linux"]

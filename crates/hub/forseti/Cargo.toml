@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+autotests = false  # tests/main.rs is the one program of every tests/*.rs
 
 # Pure: serde only, so it builds for every target (Android's included) and jobq takes no runtime with it.
 [dependencies]
@@ -18,6 +19,11 @@ proptest.workspace = true
 serde_json.workspace = true
 skuld = { path = "../skuld", version = "0.1.0" }
 saman.workspace = true  # the tests' token, for skuld's orders
+
+# every tests/*.rs as a module of one program: `cargo nextest run -p forseti --test it -E 'test(/^<file>::/)'`
+[[test]]
+name = "it"
+path = "tests/main.rs"
 
 [lints]
 workspace = true

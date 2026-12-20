@@ -91,7 +91,8 @@ mod capture {
             // `capture()` reads HOME from the environment of its process, and a process never changes its own: it runs
             // in a child of this binary whose environment has this HOME (and no `GIT_CONFIG_GLOBAL`, no XDG config dir)
             let run = raun::proc::rerun_test(
-                "capture::a_globally_ignored_file_never_enters_the_overlay",
+                // the test's name in the one test program `it`: this file's module, then its `mod capture`
+                "capture_home::capture::a_globally_ignored_file_never_enters_the_overlay",
                 false,
                 &[(stig::HOME_VAR, home.as_os_str()), (REPO, repo.as_os_str())],
             )

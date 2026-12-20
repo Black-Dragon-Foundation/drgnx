@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+autotests = false  # tests/main.rs is the one program of every tests/*.rs
 
 [[bin]]
 name = "domr"
@@ -38,6 +39,11 @@ annall.workspace = true
 villa.workspace = true
 stofn = { path = "../stofn", version = "0.1.0" }
 skra = { path = "../../core/skra", version = "0.1.0" }   # the `journal` step: the editor's own journal, written as the editor writes it
+
+# every tests/*.rs as a module of one program: `cargo nextest run -p domr --test it -E 'test(/^<file>::/)'`
+[[test]]
+name = "it"
+path = "tests/main.rs"
 
 [lints]
 workspace = true

@@ -716,8 +716,9 @@ the lock's protected paths (`las::PROTECTED_RO`: `.claude`, `.envrc`, `mise.toml
 
 Git runs here as everywhere in sleipnir: hardened, with no global config. The user's `core.excludesFile` is still
 honoured: it is read as data from their global config files (and the repository's) with `git config --file`, and
-passed to `ls-files`. Files the user ignores never enter the overlay. `capture::a_globally_ignored_file_never_enters_the_overlay`
-(`tests/capture_home.rs`, alone in its binary since it sets `HOME`) checks this through the real `~/.gitconfig` lookup.
+passed to `ls-files`. Files the user ignores never enter the overlay. `capture_home::capture::a_globally_ignored_file_never_enters_the_overlay`
+(`tests/capture_home.rs`; it runs its body in a child of the test program that has its own `HOME`) checks this through
+the real `~/.gitconfig` lookup.
 
 ### The hardened git (`sync::git`)
 
@@ -804,7 +805,8 @@ job-exec started). A job that writes the tree reads its own copy, so its hold en
 
 Locks can't be handed to job-exec: a systemd-run unit inherits no file descriptor. A lock belongs to its open file description, which a
 child forked by another thread shares until it execs: a `try_*` can see a lock held a moment after its holder let it
-go. So the locks' test (`tests/slot_locks.rs`) runs alone in its own binary, where no other thread spawns git.
+go. So the locks' test (`tests/slot_locks.rs`) runs in a process of its own (nextest gives each test one), where no
+other thread spawns git.
 
 `register(reg, paths, key, n, now)` puts the instance's slot (`slot:<id>-<n>`, at `slots/<id>-<n>`) in the disk register
 on lease, and touches it on every use. A slot owns its checkout only: build output is the stage's declared outputs

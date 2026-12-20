@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+autotests = false  # tests/main.rs is the one program of every tests/*.rs and tests/schema/
 
 [features]
 # Test-only surfaces (`graph::tx::Tx::for_test`, the writer's hooks): off in the binary install.sh builds.
@@ -36,6 +37,11 @@ draugr.workspace = true   # the crash test's child
 annall.workspace = true   # the benches print through it
 # the reader's call rule: a closure given to a store's `read` or `write` cannot hold the blocking token (tests/ui.rs)
 trybuild.workspace = true
+
+# every tests/*.rs and tests/schema/ as modules of one program: `cargo nextest run -p urdr --test it -E 'test(/^<file>::/)'`
+[[test]]
+name = "it"
+path = "tests/main.rs"
 
 [lints]
 workspace = true
