@@ -2155,6 +2155,34 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
         );
     }
 
+    // [D] pure (runner faults, item 4: the user wants to pause a runner): `runner pause NAME` and `runner resume NAME` are
+    // one call each, this machine is `local` as for any runner, and the list says who paused a runner and how it resumes
+    #[test]
+    fn runner_pause_and_resume_are_one_call_each_and_the_list_says_who_paused() {
+        for (word, method) in [("pause", "runners/pause"), ("resume", "runners/resume")] {
+            for name in ["desktop", "local"] {
+                assert_eq!(
+                    p(&[word, name]),
+                    Ok(RunnerCommand::Call {
+                        method,
+                        params: json!({"name": name}),
+                    })
+                );
+            }
+            assert!(p(&[word]).is_err(), "{word} needs a name");
+        }
+        let mut r = runner("desktop", "ready");
+        r["paused_by"] = json!("user");
+        let text = format_list(&json!({"runners": [r]}));
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            flat.contains("paused by user: no new job (ratatoskr runner resume desktop)"),
+            "{text}"
+        );
+        let none = format_list(&json!({"runners": [runner("desktop", "ready")]}));
+        assert!(!none.contains("paused"), "{none}");
+    }
+
     // [D] pure
     #[test]
     fn the_arguments_become_the_hubs_calls() {

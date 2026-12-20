@@ -1,0 +1,156 @@
+//! The user's pause of a runner (runner faults, item 4) and this machine's own record: the registry's record is the one
+//! store of every fact the user set on a runner, this machine's (`local`) too; the queue holds a copy that the registry
+//! writes in the same turn. test-pattern: [D] the rig's registry over a memory store.
+
+use super::*;
+use crate::runners::queue::LOCAL;
+use runstav::methods::runners::SwitchParams;
+
+/// The record the store holds for NAME.
+async fn record_of(r: &Rig, name: &str) -> Option<Record> {
+    r.store
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|x| x.name == name)
+}
+
+// [D] the rig (the user, 2026-12-20: "runner pause NAME"): a pause is kept in the runner's record with who paused it, the
+// queue holds the runner off, and the row says it; resume takes both away
+#[test]
+fn a_pause_is_kept_in_the_runners_record_and_resume_takes_it_away() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b).await;
+            r.reg.connect(&r.rec).await.unwrap();
+            until_ready(&r.q).await;
+            let row = r.reg.pause("r1", "user").await;
+            assert!(row.is_ok(), "{row:?}");
+            assert_eq!(row.unwrap().paused_by.as_deref(), Some("user"));
+            let kept = record_of(&r, "r1").await.unwrap();
+            assert_eq!(kept.paused.as_ref().map(|p| p.by.as_str()), Some("user"));
+            assert!(r.q.paused_on_owner("r1"), "the queue holds it off");
+            let row = r.reg.resume("r1").await.unwrap();
+            assert_eq!(row.paused_by, None);
+            assert_eq!(record_of(&r, "r1").await.unwrap().paused, None);
+            assert!(!r.q.paused_on_owner("r1"));
+            assert!(
+                r.reg.pause("nobody", "user").await.is_err(),
+                "a runner that is not there"
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] the rig: this machine's switches are kept in its own record (`local`), never in the job store; the list of runners
+// does not show it; a new hub's local runner seeded from that record has the switches as the user left them, and
+// `runner pause local` is the same fact as `runner switch --jobs off`
+#[test]
+fn this_machines_switches_are_kept_in_its_record_and_seed_a_new_hub() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b).await;
+            let s = r
+                .reg
+                .switch(
+                    SwitchParams {
+                        jobs: Some(false),
+                        battery_ok: Some(true),
+                        max_job_mib: Some(4096),
+                        heavy_for_min: Some(90),
+                        ..SwitchParams::default()
+                    },
+                    "user",
+                    NOW,
+                )
+                .await
+                .unwrap();
+            assert!(!s.jobs && s.battery_ok, "{s:?}");
+            let local = record_of(&r, LOCAL).await.expect("a record for local");
+            assert_eq!(local.paused.as_ref().map(|p| p.by.as_str()), Some("user"));
+            assert!(local.local.battery_ok);
+            assert_eq!(local.local.max_job_mib, Some(4096));
+            assert_eq!(local.local.heavy_until, Some(NOW + 90 * 60));
+            let names: Vec<String> = r
+                .reg
+                .list()
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|x| x.name)
+                .collect();
+            assert_eq!(names, vec!["r1".to_string()], "local is no row of the list");
+            let dir = tempfile::tempdir().unwrap();
+            let fresh = LocalRunner::new(b, Admission::Fixed(1), dir.path());
+            seed_local(Some(&local), &fresh);
+            assert!(!fresh.jobs_on(), "paused after the restart");
+            assert_eq!(
+                fresh.switches(),
+                (true, Some(NOW + 90 * 60), Some(4096)),
+                "as set, after the restart"
+            );
+            let row = r.reg.resume(LOCAL).await.unwrap();
+            assert_eq!(row.name, LOCAL);
+            assert_eq!(record_of(&r, LOCAL).await.unwrap().paused, None);
+            let read = r
+                .reg
+                .switch(SwitchParams::default(), "user", NOW)
+                .await
+                .unwrap();
+            assert!(read.jobs, "resume local is the jobs switch on");
+            r.reg.pause(LOCAL, "user").await.unwrap();
+            let read = r
+                .reg
+                .switch(SwitchParams::default(), "user", NOW)
+                .await
+                .unwrap();
+            assert!(!read.jobs, "pause local is the jobs switch off");
+            let defaults = LocalRunner::new(b, Admission::Fixed(1), dir.path());
+            seed_local(None, &defaults);
+            assert!(defaults.jobs_on(), "no record: the defaults");
+        })
+    })
+    .unwrap();
+}
+
+// [D] (the org hub's step 9, 2026-11-28): this machine is the runner `local`: `runner feature local build-net on
+// --project P` lets it build P's images, and off takes that back; the opt-in is kept in this machine's record
+#[test]
+fn runner_feature_local_switches_this_machines_build_net_per_project() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b).await;
+            let p = |on: bool| -> wire::FeatureParams {
+                serde_json::from_value(serde_json::json!(
+                    {"name": "local", "project": "drgnx", "feature": "build-net", "on": on}
+                ))
+                .unwrap()
+            };
+            let row = r.reg.feature(p(true)).await;
+            assert!(row.is_ok(), "{row:?}");
+            let row = row.unwrap();
+            assert_eq!(row.name, "local");
+            assert!(
+                row.features.contains(&"drgnx:build-net".to_string()),
+                "{row:?}"
+            );
+            let drgnx = ProjectId::from("drgnx");
+            assert!(r.q.local_feature_on_owner(&drgnx, Feature::BuildNet));
+            assert!(!r.q.local_feature_on_owner(&ProjectId::from("other"), Feature::BuildNet));
+            assert!(
+                record_of(&r, LOCAL)
+                    .await
+                    .expect("a record for local")
+                    .enabled
+                    .contains(&(Feature::BuildNet, drgnx.clone())),
+                "kept in the record"
+            );
+            r.reg.feature(p(false)).await.unwrap();
+            assert!(!r.q.local_feature_on_owner(&drgnx, Feature::BuildNet));
+            assert!(record_of(&r, LOCAL).await.unwrap().enabled.is_empty());
+        })
+    })
+    .unwrap();
+}

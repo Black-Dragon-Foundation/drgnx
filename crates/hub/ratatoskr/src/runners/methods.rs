@@ -574,6 +574,27 @@ pub async fn unbench(f: &Front, c: &Caller, p: ByName) -> Result<Runner, Error> 
     Ok(r)
 }
 
+/// `runners/pause`: the user's connection, or an agent's session the matrix's `runner.switch` lets through (never, by
+/// default). The runner's record keeps who paused it; one WARN line names them.
+#[cfg(all(unix, not(target_os = "android")))]
+pub async fn pause(f: &Front, c: &Caller, p: ByName) -> Result<Runner, Error> {
+    let by = super::controls::gate_control(f, c, norn::matrix::Action::RunnerSwitch).await?;
+    tracing::warn!("runners: {} paused by {by}", p.name.as_str());
+    let r = reg!(f).pause(p.name.as_str(), &by).await.map_err(on::map)?;
+    changed(f).await;
+    Ok(r)
+}
+
+/// `runners/resume`: as [`pause`].
+#[cfg(all(unix, not(target_os = "android")))]
+pub async fn resume(f: &Front, c: &Caller, p: ByName) -> Result<Runner, Error> {
+    let by = super::controls::gate_control(f, c, norn::matrix::Action::RunnerSwitch).await?;
+    tracing::warn!("runners: {} resumed by {by}", p.name.as_str());
+    let r = reg!(f).resume(p.name.as_str()).await.map_err(on::map)?;
+    changed(f).await;
+    Ok(r)
+}
+
 #[cfg(all(unix, not(target_os = "android")))]
 pub async fn feature(f: &Front, _: &Caller, p: FeatureParams) -> Result<Runner, Error> {
     let r = reg!(f).feature(p).await.map_err(on::map)?;
@@ -985,6 +1006,12 @@ mod off {
         Err(no(f))
     }
     pub async fn unbench(f: &Front, _: &Caller, _: ByName) -> Result<Runner, Error> {
+        Err(no(f))
+    }
+    pub async fn pause(f: &Front, _: &Caller, _: ByName) -> Result<Runner, Error> {
+        Err(no(f))
+    }
+    pub async fn resume(f: &Front, _: &Caller, _: ByName) -> Result<Runner, Error> {
         Err(no(f))
     }
     pub async fn feature(f: &Front, _: &Caller, _: FeatureParams) -> Result<Runner, Error> {

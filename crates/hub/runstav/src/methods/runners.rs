@@ -419,6 +419,10 @@ pub struct Runner {
     /// it runs the hub's own. `runners/upgrade` tries again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale_bundle: Option<String>,
+    /// Who paused the runner (`runners/pause`): it gets no new job, its running jobs end as they would, and its health
+    /// checks wait until `runners/resume`. Absent: not paused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_by: Option<String>,
     /// How its link is now: always written, `null` until the hub heard the runner and read its clock.
     #[serde(default)]
     pub link: Option<LinkHealth>,
@@ -2450,6 +2454,18 @@ pub(crate) fn methods() -> Vec<Method> {
             size: Small,
             classes: [User, Agent], writes: true,
             doc: "a runner back in rotation, with no strikes; the user's connection, or an agent's session that the matrix row runner.bench lets through (never by default)",
+        ),
+        method!(
+            "runners/pause", RunnersPause(ByName) -> Runner,
+            size: Small,
+            classes: [User, Agent], writes: true,
+            doc: "a runner paused (local: this machine): no new job is placed there, its running jobs end as they would, and its health checks wait; kept in its runner record, so a hub restart keeps it; the user's connection, or an agent's session that the matrix row runner.switch lets through (never by default)",
+        ),
+        method!(
+            "runners/resume", RunnersResume(ByName) -> Runner,
+            size: Small,
+            classes: [User, Agent], writes: true,
+            doc: "a paused runner takes jobs again and its health check is due at once; the user's connection, or an agent's session that the matrix row runner.switch lets through (never by default)",
         ),
         method!(
             "runners/remove", RunnersRemove(RemoveParams) -> Removed,

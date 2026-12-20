@@ -1,0 +1,23 @@
+{"scenario": "runners/pause-and-resume", "requires": ["v1", "test-hooks"], "doc": "[B] runners/pause and runners/resume (the user, 2026-12-20): an agent's connection is not-allowed (the matrix row runner.switch is never for an agent by default); a runner that is not there is refused; the user pauses this machine (`local`), which is its jobs switch off; the pause is kept in this machine's runner record, so a new hub on the same root has it; resume is the switch on again."}
+{"do": "root"}
+{"do": "start", "hub": "h", "args": ["--agent-socket", "s1:j1"]}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "a", "hub": "h", "socket": "agent:s1", "as": "service"}
+{"do": "send", "conn": "a", "json": {"id": 1, "method": "runners/pause", "params": {"name": "local"}}}
+{"do": "expect", "conn": "a", "json": {"id": 1, "error": {"code": "not-allowed"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "runners/pause", "params": {"name": "nobody"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "error": {"code": "invalid-params"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "runners/pause", "params": {"name": "local"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"name": "local", "paused_by": "user"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "runners/switch", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"jobs": false}}, "within_ms": 10000}
+{"do": "kill", "hub": "h", "signal": "TERM"}
+{"do": "expect_exit", "hub": "h", "code": 0, "within_ms": 15000}
+{"do": "start", "hub": "h2", "same_root_as": "h"}
+{"do": "connect", "conn": "c2", "hub": "h2"}
+{"do": "send", "conn": "c2", "json": {"id": 1, "method": "runners/switch", "params": {}}}
+{"do": "expect", "conn": "c2", "json": {"id": 1, "result": {"jobs": false}}, "within_ms": 10000}
+{"do": "send", "conn": "c2", "json": {"id": 2, "method": "runners/resume", "params": {"name": "local"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 2, "result": {"name": "local", "paused_by": "$absent"}}, "within_ms": 10000}
+{"do": "send", "conn": "c2", "json": {"id": 3, "method": "runners/switch", "params": {}}}
+{"do": "expect", "conn": "c2", "json": {"id": 3, "result": {"jobs": true}}, "within_ms": 10000}

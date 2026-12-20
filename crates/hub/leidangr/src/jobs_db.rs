@@ -409,4 +409,53 @@ mod tests {
             assert_eq!(v, forseti::Verdict::Shed);
         })
     }
+
+    /// [D] (runner faults, item 4: what the user set on a runner is the registry record's only) A jobs.db at 8 opens at 9
+    /// without this machine's switch and feature tables; the other rows stay.
+    #[test]
+    fn a_jobs_db_at_8_opens_at_9_without_this_machines_tables() {
+        urdr::schema::testing::with_token(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("jobs.db");
+            eitri::create_new(b, &path, 0o600).unwrap();
+            {
+                let c = urdr::open_scratch(&path).unwrap();
+                c.execute_batch(
+                    "create table if not exists meta(key text primary key, value text not null)",
+                )
+                .unwrap();
+                c.execute_batch(include_str!("../schema/jobs.db/8.sql"))
+                    .unwrap();
+                c.execute("insert into meta(key, value) values ('schema', '8')", [])
+                    .unwrap();
+                c.execute_batch(
+                    "insert into local_switch(name, value) values ('jobs', 0); \
+                     insert into local_feature(project, body) values ('p1', '[\"build-net\"]'); \
+                     insert into runner_health(name, body) values ('r1', '\"Unproven\"');",
+                )
+                .unwrap();
+            }
+            super::make(b, dir.path()).unwrap();
+            let c = urdr::open_scratch(&path).unwrap();
+            let n: String = c
+                .query_row("select value from meta where key = 'schema'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(n, "9");
+            let tables: i64 = c
+                .query_row(
+                    "select count(*) from sqlite_schema where type = 'table' \
+                     and name in ('local_switch', 'local_feature')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(tables, 0, "this machine's tables are gone");
+            let health: i64 = c
+                .query_row("select count(*) from runner_health", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(health, 1, "the other rows stay");
+        })
+    }
 }

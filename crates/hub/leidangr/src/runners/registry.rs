@@ -186,15 +186,24 @@ pub struct Record {
     /// `known_hosts` file is rendered from them; none means the user's own `known_hosts` decides.
     #[serde(default)]
     pub host_keys: Vec<String>,
+    /// Who paused the runner and when (`runner pause`): no new job goes there and its health checks wait. None: not
+    /// paused. The queue holds a copy, written in the turn that writes this ([`Registry::pause`]).
+    #[serde(default)]
+    pub paused: Option<Paused>,
+    /// This machine's switches (`runner switch`): only the record of `local` has others than the defaults.
+    #[serde(default)]
+    pub local: LocalSwitches,
 }
 
 #[cfg(test)]
 mod budgeted;
 mod connect;
+mod pause;
 mod redial;
 mod reserve;
 mod store;
 use connect::UpgradeEnds;
+pub use pause::{LocalSwitches, Paused, seed_local};
 pub use reserve::{Edit, Reserve, ReserveEdit, ReserveWriter, apply_reserve};
 use reserve::{check_reserve, no_room};
 pub use store::{MemStore, Store, UrdrStore};
@@ -1182,6 +1191,8 @@ impl Registry {
                 .iter()
                 .map(|k| format!("{} {}", k.algo, super::cloud::b64(&k.blob)))
                 .collect(),
+            paused: None,
+            local: LocalSwitches::default(),
         };
         let probe = self.probe_serve(&rec).await?;
         rec.linger = probe.linger;
@@ -1522,6 +1533,8 @@ impl Registry {
             enabled: BTreeSet::new(),
             mem_available_mib: None,
             host_keys: vec![],
+            paused: None,
+            local: LocalSwitches::default(),
         })
     }
 
@@ -1576,6 +1589,7 @@ impl Registry {
                 .filter(|_| jobs == 0)
                 .and_then(|t| no_room(&r.name, r.role, t)),
             stale_bundle: self.stale_bundle(&r.name),
+            paused_by: None,
             // the queue knows the link, not the registry: the `runners/list` handler fills it in
             link: None,
             presence: load.as_ref().map(|l| match l.mode {
@@ -2857,42 +2871,6 @@ mod tests {
     }).unwrap();
     }
 
-    // [D] (the org hub's step 9, 2026-11-28): this machine is the runner `local`: `runner feature local build-net on
-    // --project P` lets it build P's images, and off takes that back; no runner record is made for it
-    #[test]
-    fn runner_feature_local_switches_this_machines_build_net_per_project() {
-        saman::entry(|b| {
-            saman::block_on_current(async move {
-                let r = rig(b).await;
-                let p = |on: bool| -> wire::FeatureParams {
-                    serde_json::from_value(serde_json::json!(
-                        {"name": "local", "project": "drgnx", "feature": "build-net", "on": on}
-                    ))
-                    .unwrap()
-                };
-                let row = r.reg.feature(p(true)).await;
-                assert!(row.is_ok(), "{row:?}");
-                let row = row.unwrap();
-                assert_eq!(row.name, "local");
-                assert!(
-                    row.features.contains(&"drgnx:build-net".to_string()),
-                    "{row:?}"
-                );
-                let drgnx = ProjectId::from("drgnx");
-                assert!(r.q.local_feature_on_owner(&drgnx, Feature::BuildNet));
-                assert!(!r.q.local_feature_on_owner(&ProjectId::from("other"), Feature::BuildNet));
-                assert_eq!(
-                    r.store.list().await.unwrap().len(),
-                    1,
-                    "no record for local"
-                );
-                r.reg.feature(p(false)).await.unwrap();
-                assert!(!r.q.local_feature_on_owner(&drgnx, Feature::BuildNet));
-            })
-        })
-        .unwrap();
-    }
-
     // [D] the org hub, 2026-11-28 (`runner add` answered `unreachable` for a runner it had linked): what a link
     // shows once `connect` returns is the link's settled state, its `hello-ok` heard
     #[test]
@@ -2939,6 +2917,7 @@ mod tests {
     mod bundle_files;
     mod finish_add;
     mod hostkey;
+    mod pause;
     mod reserve_moves;
     mod role;
 }

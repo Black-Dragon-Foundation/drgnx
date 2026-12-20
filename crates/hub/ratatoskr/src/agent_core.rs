@@ -328,6 +328,8 @@ pub async fn serve(
             arm!(answer(crate::streams::views::revert_hunk(f, c, p).await))
         }
         Params::RunnersUnbench(p) => arm!(answer(runners::methods::unbench(f, c, p).await)),
+        Params::RunnersPause(p) => arm!(answer(runners::methods::pause(f, c, p).await)),
+        Params::RunnersResume(p) => arm!(answer(runners::methods::resume(f, c, p).await)),
         Params::RunnersFeature(p) => arm!(answer(runners::methods::feature(f, c, p).await)),
         Params::JobsAllow(p) => arm!(answer(runners::methods::allow(f, c, p).await)),
         Params::JobsMove(p) => arm!(answer(runners::methods::job_move(f, c, p).await)),

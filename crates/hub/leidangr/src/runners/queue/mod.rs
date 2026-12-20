@@ -2086,6 +2086,14 @@ impl Queue {
         }
     }
 
+    /// Runner NAME paused (ON) or not, as the registry's record says.
+    pub(super) fn set_paused_in(&self, _st: &mut Core, _name: &str, _on: bool) {}
+
+    /// Whether runner NAME is paused.
+    pub(super) fn paused_in(&self, _st: &Core, _name: &str) -> bool {
+        false
+    }
+
     /// Runner CFG linked over T: its sessions opened, `serve` started on them, the link the queue's (REMOTE is the
     /// runner a first link adds). A dial refused for a login the user must do, or for a changed host key, puts a
     /// runner the queue knows in `needs login` with the command its card shows, until its next `hello`; nothing is

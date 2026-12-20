@@ -474,6 +474,8 @@ params! {
     HistoryProvenance(history::ProvenanceParams),
     HistoryRevertHunk(history::RevertHunkParams),
     RunnersUnbench(runners::ByName),
+    RunnersPause(runners::ByName),
+    RunnersResume(runners::ByName),
     RunnersFeature(runners::FeatureParams),
     RunnersRemove(runners::RemoveParams),
     ExtensionsSearch(extensions::SearchParams),

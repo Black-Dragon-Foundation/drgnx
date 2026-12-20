@@ -1335,6 +1335,8 @@ impl Front {
             | Params::HistoryProvenance(_)
             | Params::HistoryRevertHunk(_)
             | Params::RunnersUnbench(_)
+            | Params::RunnersPause(_)
+            | Params::RunnersResume(_)
             | Params::RunnersFeature(_)
             | Params::JobsAllow(_)
             | Params::JobsMove(_)
