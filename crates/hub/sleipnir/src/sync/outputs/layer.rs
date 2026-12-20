@@ -51,6 +51,9 @@ pub struct Layer {
     pub upper: PathBuf,
     /// The kernel's work folder of the mount.
     pub work: PathBuf,
+    /// A read-only view stacked on a closed layer (P6 B): where its stack is mounted (`lK`'s upper over the folder's
+    /// `data`, [`super::stack`]), the container's lower in place of `data`. None: the job's lower is `data`.
+    pub lower: Option<PathBuf>,
     dir: PathBuf,
 }
 
@@ -93,6 +96,7 @@ impl Layer {
         Layer {
             upper: Path::new(dir).join("upper"),
             work: Path::new(dir).join("work"),
+            lower: None,
             dir: PathBuf::from(dir),
         }
     }
@@ -120,6 +124,18 @@ impl Layer {
     }
 }
 
+impl Lease {
+    /// The folder as the container's mount reads it: the output's name, its lower (the folder's `data`, or a stacked
+    /// view's mount, [`Layer::lower`]) and the layer.
+    pub fn pooled(&self) -> Pooled {
+        Pooled {
+            name: self.output.clone(),
+            path: self.path.clone(),
+            layer: self.layer.clone(),
+        }
+    }
+}
+
 /// A new, empty layer under the pool folder F: the smallest unused name.
 pub(super) fn make(b: &saman::Blocking, f: &Path) -> villa::Result<Layer> {
     let layers = f.join(LAYERS);
@@ -131,6 +147,7 @@ pub(super) fn make(b: &saman::Blocking, f: &Path) -> villa::Result<Layer> {
     let l = Layer {
         upper: dir.join("upper"),
         work: dir.join("work"),
+        lower: None,
         dir,
     };
     for d in [&l.upper, &l.work] {
@@ -249,6 +266,7 @@ impl Pool {
             let l = Layer {
                 upper: sub.join("upper"),
                 work: sub.join("work"),
+                lower: None,
                 dir: sub,
             };
             self.remove_layer(b, &l);
@@ -394,7 +412,11 @@ impl Pool {
         flock(&lock, FlockOperation::LockShared).map_err(|e| io_err("a layer's lock", e))?;
         let id = self.id_of(&f.dir);
         let name = layer.name();
-        if let Err(e) = reg.folder_event(b, &id, None, |_| Event::LayerOpen { id: name, owner }) {
+        if let Err(e) = reg.folder_event(b, &id, None, |_| Event::LayerOpen {
+            id: name,
+            owner,
+            over: None,
+        }) {
             self.remove_layer(b, &layer);
             return Err(e.into());
         }

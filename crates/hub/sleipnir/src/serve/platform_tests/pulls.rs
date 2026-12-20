@@ -247,11 +247,12 @@ fn a_job_folder_is_registered_before_it_is_made() {
     .unwrap();
 }
 
-/// [D] (P6 step A) A follower (a scratch view of share `compiled`) waits, naming the output (`MergeWaiting`), while a folder
-/// of its share holds a good closed layer whose merge is owed: the build it follows is not in the folder yet (the settle's
-/// end reads the offers again).
+/// [D] (P6) A follower (a scratch view of share `compiled`) waits, naming the output (`MergeWaiting`), while a folder of its
+/// share holds a good closed layer whose merge is owed and a writer waits for that merge: no view stacks on the layer then
+/// (writers first, P6 B), and the folder without the layer is not the build it follows (the settle's end reads the offers
+/// again).
 #[test]
-fn a_follower_waits_with_merge_waiting_while_its_shares_folder_waits_for_its_merge() {
+fn a_follower_waits_with_merge_waiting_while_a_writer_waits_for_its_shares_merge() {
     saman::entry(|b| {
         use crate::sync::outputs::{Pool, key_of};
         use forseti::disk::folder::{Event as Ev, Owner};
@@ -296,6 +297,7 @@ fn a_follower_waits_with_merge_waiting_while_its_shares_folder_waits_for_its_mer
         reg.folder_event(b, &id, None, |_| Ev::LayerOpen {
             id: "l1".into(),
             owner,
+            over: None,
         })
         .unwrap();
         reg.folder_event(b, &id, None, |_| Ev::LayerClose {
@@ -306,17 +308,22 @@ fn a_follower_waits_with_merge_waiting_while_its_shares_folder_waits_for_its_mer
         .unwrap();
         drop(reg);
         hello(b, &mut s);
+        // the writer's wait after the hello: a restart forgets a waiting writer
+        crate::sync::register::Register::open(b, &root)
+            .unwrap()
+            .folder_event(b, &id, None, |_| Ev::WriterWaits)
+            .unwrap();
         out.take();
         s.handle(
             b,
-            Frame::Offer {
+            Frame::Job {
                 r: jr(),
+                est: crate::serve::warm_est(follower.mem_mib.min),
                 spec: Box::new(follower),
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                grant_hint: None,
-                sizing: None,
+                head: None,
             },
         );
         let frames = out.take();

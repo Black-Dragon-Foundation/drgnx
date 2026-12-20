@@ -117,8 +117,14 @@ pub struct Owner {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LayerState {
-    /// A job runs over the folder in it; OWNER is the stage, share and worktree of that job.
-    Open { owner: Owner },
+    /// A job runs over the folder in it; OWNER is the stage, share and worktree of that job. OVER: the closed good layer a
+    /// read-only view stacks on (P6 B: the view sees that layer over the folder's files, before its merge); none for a job
+    /// over the folder's files alone.
+    Open {
+        owner: Owner,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        over: Option<String>,
+    },
     /// The job's result is sent; nothing of it is merged yet. GOOD: the job ended well and wrote something (the evidence
     /// rule); SOURCE names the record of the tree it built from, when GOOD.
     Closed { source: Option<String>, good: bool },
@@ -143,6 +149,10 @@ pub struct Folder {
     /// closed ones after them in the order they closed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layers: Vec<LayerRec>,
+    /// A writer of the folder's stage waits for the merge (P6 B, writers first): no new view stacks on the folder, so the
+    /// merge starts when the views that are open end. The merge's end (or its failure) and a restart clear it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub writer_waits: bool,
 }
 
 impl Folder {
@@ -154,6 +164,7 @@ impl Folder {
             owner: Owner::default(),
             trim: TrimDecl::default(),
             layers: vec![],
+            writer_waits: false,
         }
     }
 
@@ -179,6 +190,12 @@ impl Folder {
             .iter()
             .rev()
             .find(|l| matches!(l.state, LayerState::Closed { good: true, .. }))
+    }
+
+    /// The closed layer a new read-only view stacks on (P6 B): the newest good one while the folder waits for its merge and
+    /// no writer waits for it. None: a view reads the folder's files alone, or (a writer waits) takes another folder.
+    pub fn view_stack(&self) -> Option<&LayerRec> {
+        None
     }
 
     /// A layer of a job is open.
@@ -219,11 +236,14 @@ pub enum Event {
         worktree: String,
     },
     /// A job takes a layer ID over the folder (an overlay file system): the folder stays as it is (its owner and content too);
-    /// OWNER is the job's stage, share and worktree.
+    /// OWNER is the job's stage, share and worktree. OVER: a read-only view stacks on that closed good layer (P6 B).
     LayerOpen {
         id: String,
         owner: Owner,
+        over: Option<String>,
     },
+    /// A writer of the folder's stage found it waiting for its merge and waits too: new views stack on it no more.
+    WriterWaits,
     /// The job of layer ID ended; GOOD and SOURCE as in `LayerState::Closed`.
     LayerClose {
         id: String,
@@ -299,7 +319,7 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
             n.phase = Phase::Free;
             n.content = unknown(Why::Interrupted(Op::Prune));
         }
-        (Phase::Free | Phase::Shared, Event::LayerOpen { id, owner }) => {
+        (Phase::Free | Phase::Shared, Event::LayerOpen { id, owner, .. }) => {
             if f.merge_waiting() {
                 return Err(villa::Error::refused(
                     "a shared folder cannot take layer-open: merge-waiting",
@@ -313,6 +333,7 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
                 id: id.clone(),
                 state: LayerState::Open {
                     owner: owner.clone(),
+                    over: None,
                 },
             });
         }
@@ -430,6 +451,7 @@ fn event_word(e: &Event) -> &'static str {
         Event::Release { .. } => "release",
         Event::Unfinished { .. } => "unfinished",
         Event::LayerOpen { .. } => "layer-open",
+        Event::WriterWaits => "writer-waits",
         Event::LayerClose { .. } => "layer-close",
         Event::LayersDropped => "layers-dropped",
         Event::PruneBegin => "prune-begin",

@@ -291,6 +291,7 @@ mod scratch_tests;
 mod seed;
 #[cfg(test)]
 mod share_tests;
+pub mod stack;
 #[cfg(test)]
 mod writable_tests;
 mod writers;

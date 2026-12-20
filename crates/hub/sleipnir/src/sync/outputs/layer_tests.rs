@@ -157,11 +157,12 @@ fn a_release_closes_the_layer_and_the_settle_after_the_result_merges_it() {
     .unwrap();
 }
 
-// [D] (P6 step A) A follower's view (a scratch lease of share `objects`) waits while a folder of its share waits for its
-// merge or its walk: it would read the folder without the build it follows, or an older folder. A follower of another
-// share does not wait. After the settle, no follower waits.
+// [D] (P6) A follower's view (a scratch lease of share `objects`) does not wait while a folder of its share waits for its
+// merge: it stacks on the closed layer (P6 B). It waits while the merge runs or the walk is owed, and while a writer waits
+// for the merge (writers first): it would read the folder without the build it follows, or an older folder. A follower of
+// another share does not wait. After the settle, no follower waits.
 #[test]
-fn a_view_waits_while_a_folder_of_its_share_waits_for_its_merge() {
+fn a_view_waits_only_while_its_shares_merge_runs_or_a_writer_waits_for_it() {
     saman::entry(|b| {
         let root = tempfile::tempdir().unwrap();
         let (mut p, _) = layered(b, root.path());
@@ -169,8 +170,20 @@ fn a_view_waits_while_a_folder_of_its_share_waits_for_its_merge() {
         assert!(!p.view_waits(b, &k, "objects"), "nothing waits yet");
         let (l, tree_y) = at(b, &mut p, &[("a.rs", "2")]);
         put(b, &l.layer.clone().unwrap().upper, "built", "y");
+        let id = l.id.clone();
         p.release_layer(b, l, &tree_y, (true, None)).unwrap();
-        assert!(p.view_waits(b, &k, "objects"), "the merge is owed");
+        assert!(
+            !p.view_waits(b, &k, "objects"),
+            "the merge is owed: a view stacks on the closed layer"
+        );
+        Register::open(b, root.path())
+            .unwrap()
+            .folder_event(b, &id, None, |_| Ev::WriterWaits)
+            .unwrap();
+        assert!(
+            p.view_waits(b, &k, "objects"),
+            "a writer waits for the merge"
+        );
         assert!(!p.view_waits(b, &k, "other"), "another share");
         p.settle_layers(b);
         assert!(p.view_waits(b, &k, "objects"), "the walk is owed");
@@ -485,6 +498,7 @@ fn a_folder_whose_merge_did_not_end_is_never_lent_and_is_trashed_at_start() {
             Ev::LayerOpen {
                 id: "l1".into(),
                 owner: Default::default(),
+                over: None,
             },
             Ev::LayerClose {
                 id: "l1".into(),
@@ -756,4 +770,219 @@ fn a_restart_leaves_a_good_layer_to_merge_and_the_settle_step_merges_it() {
         assert_eq!(phase_of(b, root.path(), &id), Phase::Free);
     })
     .unwrap();
+}
+
+/// A follower's view (a scratch lease of stage `suite`, share `objects`) at the tree of FILES.
+fn view_at(b: &saman::Blocking, p: &mut Pool, files: &[(&str, &str)]) -> Lease {
+    let (src, tree) = source(b, files);
+    p.borrow_all_as(
+        b,
+        &[(key(Role::Author, None), target())],
+        src.path(),
+        ("w", "suite", "objects"),
+        super::LeaseKind::Scratch,
+        &tree,
+    )
+    .unwrap()
+    .remove(0)
+}
+
+/// The closed layer that the open layer ID of folder FID stacks on, as its record says.
+fn over_of(b: &saman::Blocking, root: &Path, fid: &str, id: &str) -> Option<String> {
+    use forseti::disk::folder::LayerState;
+    let rec = Register::open(b, root).unwrap().folder(fid)?;
+    rec.layers
+        .into_iter()
+        .find(|l| l.id == id)
+        .and_then(|l| match l.state {
+            LayerState::Open { over, .. } => over,
+            LayerState::Closed { .. } => None,
+        })
+}
+
+// [D] (P6 B) A follower does not wait for the build's merge: its view stacks on the build's closed layer (the record names
+// it), its container reads the stack mounted over the folder's files, and the merge waits for the view. The view's release
+// unmounts the stack, and then the merge runs.
+#[test]
+fn a_view_stacks_on_the_builds_closed_layer_before_its_merge() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, build) = layered(b, root.path());
+        let (l, ty) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        assert_eq!(l.n, build);
+        let built = l.layer.clone().unwrap();
+        put(b, &built.upper, "built", "y");
+        let (id, f) = (l.id.clone(), folder_of(&p, &l));
+        p.release_layer(b, l, &ty, (true, None)).unwrap();
+        let v = view_at(b, &mut p, &[("a.rs", "2")]);
+        assert_eq!(v.n, build, "the view is over the build's folder");
+        let layer = v.layer.clone().expect("a view is a layer");
+        let lower = f
+            .join("layers")
+            .join(layer.name())
+            .join(super::stack::LOWER);
+        assert_eq!(
+            layer.lower.as_deref(),
+            Some(lower.as_path()),
+            "the view reads the stack"
+        );
+        assert_eq!(v.pooled().path, lower, "the container's lower is the stack");
+        assert_eq!(
+            over_of(b, root.path(), &id, &layer.name()),
+            Some(built.name()),
+            "the record names the layer the view stacks on"
+        );
+        let mark = lower.join(super::stack::TEST_MARK);
+        assert!(
+            eitri::fs::present(b, &mark),
+            "the stack is mounted at the view's lower"
+        );
+        assert_eq!(
+            text(b, &mark),
+            built.upper.display().to_string(),
+            "the stack is over the build's layer"
+        );
+        assert!(
+            p.settle_layers(b).is_empty(),
+            "the view is open: the merge waits"
+        );
+        p.release_scratch(b, v).unwrap();
+        assert!(
+            !eitri::fs::present(b, &mark),
+            "the view's release unmounts its stack"
+        );
+        assert_eq!(
+            p.settle_layers(b).len(),
+            1,
+            "the view closed: the merge runs"
+        );
+        assert_eq!(text(b, &f.join("data/built")), "y");
+    })
+    .unwrap();
+}
+
+// [D] (P6 B, writers first) The stage's next build finds its folder waiting for the merge and no room for another: it waits
+// (`MergeWaiting`), and its wait is on the folder's record, so no new view stacks on the folder and a follower waits for
+// the merge. The merge runs once no layer is open and clears the wait.
+#[test]
+fn a_writer_that_waits_for_the_merge_stops_new_views_on_its_folder() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let mut p = pool(b, root.path(), 1);
+        p.plain_seed = true;
+        let k = key(Role::Author, None);
+        let build = staged(b, &mut p, &k, "w", "compile");
+        done(b, &mut p, build, "w");
+        p.way = Some(Method::Overlay);
+        let (first, ty) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        put(b, &first.layer.clone().unwrap().upper, "one", "1");
+        let id = first.id.clone();
+        p.release_layer(b, first, &ty, (true, None)).unwrap();
+        let (src, tree) = source(b, &[("a.rs", "2")]);
+        let err = p
+            .borrow_all(
+                b,
+                &[(k.clone(), target())],
+                src.path(),
+                ("w", "compile", "objects"),
+                &tree,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                super::BorrowError::Busy(forseti::WaitReason::MergeWaiting { .. })
+            ),
+            "{err:?}"
+        );
+        let waits = |b: &saman::Blocking| {
+            Register::open(b, root.path())
+                .unwrap()
+                .folder(&id)
+                .unwrap()
+                .writer_waits
+        };
+        assert!(waits(b), "the writer's wait is on record");
+        assert!(
+            p.view_waits(b, &k, "objects"),
+            "a follower waits for the merge"
+        );
+        assert_eq!(
+            p.settle_layers(b).len(),
+            1,
+            "no layer is open: the merge runs"
+        );
+        assert!(!waits(b), "the merge cleared the wait");
+    })
+    .unwrap();
+}
+
+// [D] (P6 B) A restart closes a view that no job holds: its stack is unmounted, read from the record before the restart
+// closes it, and the build's layer still waits for its merge, which the settle runs.
+#[test]
+fn a_restart_unmounts_the_stack_of_a_view_no_job_holds() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = layered(b, root.path());
+        let (l, ty) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        put(b, &l.layer.clone().unwrap().upper, "built", "y");
+        let id = l.id.clone();
+        p.release_layer(b, l, &ty, (true, None)).unwrap();
+        let v = view_at(b, &mut p, &[("a.rs", "2")]);
+        let layer = v.layer.clone().unwrap();
+        let lower = layer.lower.clone().expect("the view is stacked");
+        let mark = lower.join(super::stack::TEST_MARK);
+        assert!(eitri::fs::present(b, &mark), "the stack is mounted");
+        drop(v);
+        let mut reg = Register::open(b, root.path()).unwrap();
+        crate::sync::guard::restart(b, &mut reg);
+        assert!(
+            !eitri::fs::present(b, &mark),
+            "the restart unmounts the stack of the view it closes"
+        );
+        let rec = Register::open(b, root.path()).unwrap().folder(&id).unwrap();
+        assert!(
+            !rec.layer_open(),
+            "the view's layer closed: {:?}",
+            rec.layers
+        );
+        assert!(rec.merge_waiting(), "the build's layer waits for its merge");
+        assert_eq!(p.settle_layers(b).len(), 1);
+    })
+    .unwrap();
+}
+
+// [D] (P6 B) The stack is a read-only overlay of the closed layer's upper over the folder's data, mounted in podman's user
+// and mount namespace; a path an option string can't carry is refused.
+#[test]
+fn the_stack_is_a_read_only_overlay_of_the_layer_over_the_data() {
+    let args = super::stack::mount_args(
+        Path::new("/r/pool/p/o1/layers/l2/lower"),
+        Path::new("/r/pool/p/o1/layers/l1/upper"),
+        Path::new("/r/pool/p/o1/data"),
+    )
+    .unwrap();
+    let args: Vec<String> = args
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        args,
+        [
+            "unshare",
+            "mount",
+            "-t",
+            "overlay",
+            "overlay",
+            "-o",
+            "lowerdir=/r/pool/p/o1/layers/l1/upper:/r/pool/p/o1/data,userxattr",
+            "/r/pool/p/o1/layers/l2/lower"
+        ]
+    );
+    for (at, over) in [("/r/a,b", "/u"), ("/a", "/u:x"), ("/a", "/u\\x")] {
+        assert!(
+            super::stack::mount_args(Path::new(at), Path::new(over), Path::new("/d")).is_err(),
+            "{at} {over}"
+        );
+    }
 }
