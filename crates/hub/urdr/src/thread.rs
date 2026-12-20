@@ -285,14 +285,15 @@ pub struct Store {
     beat: Arc<saman::beat::Beat>,
 }
 
-/// A thread's beat named NAME: `Shown` (the thread does not know its place in the hub). The owner that opened the store
-/// and knows its stall stops the hub's work says so: `store.beat().set_health(Health::Service)`.
-pub(crate) fn beat_of(name: &'static str) -> Arc<saman::beat::Beat> {
+/// A thread's beat named NAME, whose stall means HEALTH for the hub: the owner that opens the store knows its place in
+/// the hub (`Health::Service` for a store whose stall stops the hub's work, `Health::Shown` for the others) and gives it
+/// at the open, so the beat says so from the open on.
+pub(crate) fn beat_of(name: &'static str, health: saman::beat::Health) -> Arc<saman::beat::Beat> {
     saman::beat::Beat::new(
         name,
-        &["request", "commit", "maintain"],
+        &["request", "commit", "maintain", "open"],
         BUDGET,
-        saman::beat::Health::Shown,
+        health,
     )
 }
 
@@ -364,13 +365,15 @@ impl Store {
 
     /// [`Store::spawn`] on the disks of DISKS: the store shares its disk's one pressure with every store that DISKS holds
     /// on the same device (the hub makes one `Disks` and opens every store on it). [`Store::spawn`] makes a private
-    /// `Disks`, on which the store is alone.
+    /// `Disks`, on which the store is alone. HEALTH is what a stall of the store means for the hub (its beat's class,
+    /// from the open on): `Health::Service` for a store whose stall stops the hub's work, else `Health::Shown`.
     pub fn spawn_on(
         b: &saman::Blocking,
         spec: StoreSpec,
         disks: &Disks,
+        health: saman::beat::Health,
     ) -> Result<(Store, Handle)> {
-        Store::spawn_in(b, spec, Limits::standard(), None, Some(disks), None)
+        Store::spawn_in(b, spec, Limits::standard(), None, Some(disks), None, health)
     }
 
     /// [`Store::spawn_on`] with READERS threads on the read lane (at least one), for a store whose readers run long and
@@ -388,6 +391,7 @@ impl Store {
             None,
             Some(disks),
             Some(readers.max(1)),
+            saman::beat::Health::Shown,
         )
     }
 
@@ -398,10 +402,19 @@ impl Store {
         limits: Limits,
         before: Option<Before>,
     ) -> Result<(Store, Handle)> {
-        Store::spawn_in(b, spec, limits, before, None, None)
+        Store::spawn_in(
+            b,
+            spec,
+            limits,
+            before,
+            None,
+            None,
+            saman::beat::Health::Shown,
+        )
     }
 
-    /// The one open: DISKS (none: a private one, with LIMITS' hold) say which disk the store joins.
+    /// The one open: DISKS (none: a private one, with LIMITS' hold) say which disk the store joins; HEALTH is the class
+    /// of the store's beat.
     pub(crate) fn spawn_in(
         b: &saman::Blocking,
         spec: StoreSpec,
@@ -409,8 +422,22 @@ impl Store {
         before: Option<Before>,
         disks: Option<&Disks>,
         readers: Option<usize>,
+        health: saman::beat::Health,
     ) -> Result<(Store, Handle)> {
         let writable = !matches!(spec.mode, Mode::ReadOnly { .. });
+        // the store's place on its disk (the device of the file's folder): a store opened with no `Disks` is alone on a
+        // private one
+        let private;
+        let disks = match disks {
+            Some(d) => d,
+            None => {
+                private = Disks::new(stund::current_provider(), limits.hold);
+                &private
+            }
+        };
+        // the drill's slow open (test-hooks)
+        #[cfg(feature = "test-hooks")]
+        disks.wait_open_hold(None);
         let mut conn = open_store(b, &spec)?;
         // the frames in the log after the last commit: SQLite's WAL hook sets it on this thread, and this thread reads it
         let log = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -438,16 +465,6 @@ impl Store {
             readers.unwrap_or_else(|| spec.mode.readers()),
         )?);
         let reads = readers.as_ref().map(|r| r.tx.clone());
-        // the store's place on its disk (the device of the file's folder): a store opened with no `Disks` is alone on a
-        // private one
-        let private;
-        let disks = match disks {
-            Some(d) => d,
-            None => {
-                private = Disks::new(stund::current_provider(), limits.hold);
-                &private
-            }
-        };
         // the fault drill's hold of these disks' sync threads (test-hooks)
         #[cfg(feature = "test-hooks")]
         let before = disks.held_before(before);
@@ -475,7 +492,7 @@ impl Store {
         };
         let running: Running = Arc::default();
         let seen = running.clone();
-        let beat = beat_of(spec.schema.map_or("urdr-store", |s| s.file));
+        let beat = beat_of(spec.schema.map_or("urdr-store", |s| s.file), health);
         let mine = beat.clone();
         let checkpoints = syncer.as_ref().map_or_else(
             || Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -1218,7 +1235,7 @@ mod tests {
                 false
             }))
             .unwrap();
-            let beat = beat_of("urdr-test-commit");
+            let beat = beat_of("urdr-test-commit", saman::beat::Health::Shown);
             beat.busy(0);
             let mine = beat.clone();
             let committing =
@@ -1596,9 +1613,10 @@ mod lane_tests {
                 schema: Some(&LANES),
             };
             let (disks, other) = (Disks::default(), Disks::default());
-            let (s1, h1) = Store::spawn_on(b, spec(0), &disks).unwrap();
-            let (s2, h2) = Store::spawn_on(b, spec(1), &disks).unwrap();
-            let (s3, h3) = Store::spawn_on(b, spec(2), &other).unwrap();
+            let shown = saman::beat::Health::Shown;
+            let (s1, h1) = Store::spawn_on(b, spec(0), &disks, shown).unwrap();
+            let (s2, h2) = Store::spawn_on(b, spec(1), &disks, shown).unwrap();
+            let (s3, h3) = Store::spawn_on(b, spec(2), &other, shown).unwrap();
             assert_eq!(
                 disks.hold_sync(true, true),
                 2,

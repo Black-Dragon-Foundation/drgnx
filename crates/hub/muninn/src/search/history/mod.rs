@@ -313,6 +313,7 @@ impl History {
                 schema: Some(&store::SCHEMA_CHAIN),
             },
             disks,
+            saman::beat::Health::Shown,
         )
         .map_err(db)?;
         let stem = db_path

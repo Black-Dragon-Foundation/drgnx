@@ -105,7 +105,7 @@ impl Reopen {
                 mode: Mode::ReadOnly { readers },
                 schema: None,
             };
-            let (store, handle) = Store::spawn_on(b, spec, &disks)?;
+            let (store, handle) = Store::spawn_on(b, spec, &disks, saman::beat::Health::Shown)?;
             let mut held = saman::lock(&state);
             match &*held {
                 // the lane was closed, or another ask opened it meanwhile: the one already there stays

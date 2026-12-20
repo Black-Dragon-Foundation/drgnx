@@ -480,6 +480,54 @@ fn a_store_thread_past_its_budget_makes_one_dump() {
     .unwrap();
 }
 
+// runtime.db's open at the hub's start held past the store's budget (a slow disk): its beat exists during the open, busy
+// in `open` and a `Service` one, so the watchdog says `degraded` and holds no ping (the hub is not killed)
+#[test]
+fn a_slow_store_at_start_is_degraded_not_killed() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let disks = urdr::disk::Disks::default();
+        disks.hold_open(true);
+        let (at, on) = (dir.path().to_owned(), disks.clone());
+        let opener = saman::spawn_thread("control-test-open", move |b| {
+            vitni::runtime_db::open_on(b, &at, &on)
+        })
+        .unwrap();
+        skuld::wait_until("the open waits in the hold", 10, || {
+            (disks.held_opens() == 1).then_some(())
+        });
+        let beats = disks.held_open_beats();
+        let shown: Vec<_> = beats
+            .iter()
+            .map(|n| (n.name, n.state, n.label, n.health))
+            .collect();
+        assert_eq!(
+            shown,
+            vec![("runtime.db", State::Busy, "open", Health::Service)],
+            "the store's beat is there during its open"
+        );
+        let mut w = Watch::new(Duration::from_secs(30), false);
+        let acts = looks(&mut w, stund::real::instant(), 100, |_| {
+            disks.held_open_beats()
+        });
+        assert_eq!(
+            count(&acts, |a| *a == Act::Degraded("runtime.db")),
+            1,
+            "{acts:?}"
+        );
+        assert_eq!(count(&acts, |a| *a == Act::HoldPing), 0, "{acts:?}");
+        assert_eq!(
+            count(&acts, |a| matches!(a, Act::ForcedEnd(_))),
+            0,
+            "{acts:?}"
+        );
+        disks.hold_open(false);
+        let (store, _h) = saman::join(b, opener).unwrap().unwrap();
+        store.shutdown();
+    })
+    .unwrap();
+}
+
 // the datagrams of sd_notify: to a path, only with a socket named, and a watchdog meant for another pid is none
 // a commit the disk holds is `Slow`, whatever its age: no dump, no notice, no held ping, and the beat names it
 #[test]

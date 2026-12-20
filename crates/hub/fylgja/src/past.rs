@@ -373,6 +373,7 @@ fn open_db(b: &saman::Blocking, path: &Path, disks: &urdr::disk::Disks) -> villa
             schema: Some(&SCHEMA_CHAIN),
         },
         disks,
+        saman::beat::Health::Shown,
     )
     .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
     Ok(Db {

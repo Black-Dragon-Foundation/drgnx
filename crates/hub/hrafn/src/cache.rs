@@ -311,7 +311,7 @@ impl VectorCache {
             mode: Mode::ReadWrite { file_mode: 0o600 },
             schema: Some(&CACHE_SCHEMA),
         };
-        let (store, handle) = Store::spawn_on(b, spec(), disks)?;
+        let (store, handle) = Store::spawn_on(b, spec(), disks, saman::beat::Health::Shown)?;
         // a new file's identity is the store thread's first request (the caller needs no runtime): the file has one
         // writer from its first statement
         let (fp, record) = (fp_hex.to_string(), record_json.to_string());
