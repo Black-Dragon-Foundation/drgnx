@@ -258,7 +258,7 @@ may only lower a count (fewer retries are safer); a higher one is ignored and th
 |---|---|---|
 | `oom-rerun-max` | 3 | the `oom` re-runs of one job (`oom-rerun = "smart"`) |
 | `evict-max` | 2 | the sheds of one job by its runners' controllers (`shed`) and its ends by a crowd's OOM (`contention-oom`); after them no runner sheds it again, and its `oom` ends it at once |
-| `infra-setup-max` | 2 | how many times a job whose attempt could not start (`infra: setup`, for example a slow podman) goes back to the queue before the next such end fails it; no strike for the runner until then |
+| `infra-setup-max` | 2 | how many times a job whose attempt could not start (`infra: setup`, for example a slow podman), or an artifact build that was killed on its runner (`infra: killed`), goes back to the queue before the next such end fails it; no strike for the runner until then |
 | `stall-max` | 1 | how many times an artifact's build runs again after the progress guard stopped it as a stall |
 | `strikes-to-bench` | 2 | the runner's strikes, in a row or within one hour, that bench it |
 | `unknown-checks` | 3 | the health checks in a row that cannot tell, before the runner is held with that reason (never a strike) |

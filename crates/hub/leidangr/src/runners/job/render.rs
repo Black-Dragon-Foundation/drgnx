@@ -37,8 +37,12 @@ fn requeue(r: &Requeue) -> std::borrow::Cow<'static, str> {
     if let Requeue::WaitedFor(name) = r {
         return format!("its runner could not take it now: {name}: it waits there").into();
     }
+    if let Requeue::Killed(why) = r {
+        return format!("its build was killed on its runner (infra: {why}); it runs again").into();
+    }
     let text: &'static str = match r {
         Requeue::WaitedFor(_) => "its runner could not take it now: it waits there",
+        Requeue::Killed(_) => "its build was killed on its runner; it runs again",
         Requeue::RunnerLost => "its runner was lost",
         Requeue::Preempted => "preempted",
         Requeue::Refused => "its runner refused it",

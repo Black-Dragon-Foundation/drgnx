@@ -107,6 +107,10 @@ pub enum Requeue {
     /// under load): it goes back to the queue, no strike for the runner, up to `jobs.sizing.infra-setup-max`
     /// times ([`super::transition::infra_retry`]).
     Setup,
+    /// Its artifact build was killed on the runner's side (the reason it ended with: `killed`, `killed from outside:
+    /// WHO`, `oomd/killed`): it goes back to the queue on the count of [`Requeue::Setup`]
+    /// ([`super::transition::infra_retry`]).
+    Killed(String),
 }
 
 /// Why a job is held before it may be placed.

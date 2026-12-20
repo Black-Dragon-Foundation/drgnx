@@ -103,6 +103,34 @@ pub(super) fn on_clock() -> stund::Manual {
     clock
 }
 
+/// [D] (the runner faults of 2026-12-20: a build the controller killed under load ended `infra: killed`, a kill from
+/// outside) The controller's kill can stop the attempt's unit before job-exec writes its result: the unit's end is then
+/// the controller's reason (`shed`, which the hub requeues), never `killed`.
+#[test]
+fn a_unit_the_controller_killed_ends_shed_not_killed() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, up, dir) =
+            running_j1(b, d.path(), MachineRole::Shared, false, false);
+        for _ in 0..3 {
+            window(b, (&mut s, &out), &clock, &calls, |r| {
+                r.mem_full_work_us += 600_000
+            });
+        }
+        assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
+        // the unit is gone, and job-exec wrote no result
+        saman::lock(&up).clear();
+        s.pump(b, true);
+        let text = eitri::read_string(b, &dir.join(RESULT), eitri::SMALL_FILE).unwrap();
+        let result: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(result["verdict"], "Shed", "{text}");
+        assert!(result["infra"].is_null(), "{text}");
+    })
+    .unwrap();
+}
+
 /// [D] (5.3.5) A job that grows on an away machine until the work slice stalls on memory is shed by the controller
 /// before the kernel's OOM kill: the kill reason `evicted` is written first, then the job is killed.
 #[test]

@@ -43,6 +43,9 @@ struct PumpIn {
     unit_watched: bool,
     /// A look at its unit failed before, and its log says so ([`Live::look_failed`]).
     look_failed: bool,
+    /// The controller killed it (its control record says so, written before the kill): a unit that ends with no result
+    /// then ends `shed`, the controller's own reason, never `killed`.
+    shed: bool,
 }
 
 /// What a pump pass read of one attempt.
@@ -160,6 +163,16 @@ impl Ctx {
                 self.platform.unit_state(b, u)
             });
             match state {
+                // the controller's kill (shed, the one-job kill) can stop the unit before job-exec writes its result:
+                // the end is then the controller's reason, which the hub requeues, not a kill from outside
+                platform::UnitState::Down if !eitri::fs::present(b, dir.join(RESULT)) && p.shed => {
+                    log_line(
+                        b,
+                        dir,
+                        "sleipnir serve: the attempt's unit ended without a result after the controller's kill",
+                    );
+                    self.write_result(b, dir, meta, Verdict::Shed);
+                }
                 platform::UnitState::Down if !eitri::fs::present(b, dir.join(RESULT)) => {
                     log_line(
                         b,
@@ -567,6 +580,7 @@ impl<W: Write + 'static> Serve<W> {
                     check_unit,
                     unit_watched,
                     look_failed: l.look_failed,
+                    shed: l.control.killed,
                     key,
                 })
             })
