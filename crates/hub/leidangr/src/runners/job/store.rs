@@ -946,13 +946,9 @@ impl Store {
             .into_iter()
             .flatten()
             .filter_map(|w| {
-                staged
-                    .get(w)
-                    .cloned()
-                    .or_else(|| self.get(w))
-                    .filter(|j| {
-                        matches!(&j.phase, Phase::Held(Held::Needs(n)) if n.iter().any(|n| n == id))
-                    })
+                staged.get(w).cloned().or_else(|| self.get(w)).filter(
+                    |j| matches!(&j.phase, Phase::Held(h) if h.needs().iter().any(|n| n == id)),
+                )
             })
             .collect()
     }
@@ -965,17 +961,18 @@ impl Store {
             Due::Set(d) => d,
             Due::Keep => was.as_ref().and_then(|e| e.due),
         };
+        // a dependent that waits (held for its needs, or paused with needs left) is in the index of each need
         if let Some(old) = &was
-            && let Phase::Held(Held::Needs(n)) = &old.job.phase
+            && let Phase::Held(h) = &old.job.phase
         {
-            for need in n {
+            for need in h.needs() {
                 if let Some(set) = self.waiting_on.get_mut(need) {
                     set.remove(&j.id);
                 }
             }
         }
-        if let Phase::Held(Held::Needs(n)) = &j.phase {
-            for need in n {
+        if let Phase::Held(h) = &j.phase {
+            for need in h.needs() {
                 self.waiting_on
                     .entry(need.clone())
                     .or_default()

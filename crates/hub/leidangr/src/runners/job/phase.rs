@@ -133,7 +133,10 @@ pub enum Held {
 impl Held {
     /// The jobs that it waits for and that have not ended: of [`Held::Needs`], and of a [`Held::Paused`] dependent.
     pub fn needs(&self) -> &[String] {
-        &[]
+        match self {
+            Held::Needs(n) | Held::Paused { needs: n, .. } => n,
+            Held::StatePath { .. } | Held::Inputs { .. } => &[],
+        }
     }
 }
 

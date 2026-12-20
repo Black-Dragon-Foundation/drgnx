@@ -460,6 +460,29 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
         )),
         (Phase::Stopping { .. }, Event::Stop(_)) => same(),
 
+        // a need that ends while its dependent is paused: the pause stays, with the needs left (a failed need ends it)
+        (Phase::Held(Held::Paused { by, at, needs }), Event::NeedEnded { job: need, verdict })
+            if needs.contains(need) =>
+        {
+            if !passed(verdict) {
+                let text = format!("needed job {need} failed");
+                return Ok(end(
+                    Verdict::Infra(text),
+                    How::Need {
+                        job: need.clone(),
+                        verdict: verdict.clone(),
+                    },
+                ));
+            }
+            Ok((
+                Phase::Held(Held::Paused {
+                    by: by.clone(),
+                    at: *at,
+                    needs: needs.iter().filter(|n| *n != need).cloned().collect(),
+                }),
+                vec![],
+            ))
+        }
         (Phase::Held(Held::Needs(left)), Event::NeedEnded { job: need, verdict }) => {
             if !passed(verdict) {
                 let text = format!("needed job {need} failed");
@@ -640,11 +663,15 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
         (Phase::Held(Held::Paused { .. }) | Phase::Frozen { .. }, Event::Paused { .. }) => same(),
         // a runner that starts again tells its frozen attempts again: a job already frozen stays so
         (Phase::Frozen { .. }, Event::Froze { .. }) => same(),
-        (Phase::Ready { .. }, Event::Paused { by }) => Ok((
+        // a job that waits for other jobs is paused too: it keeps the needs left, and their ends still come to it
+        (Phase::Ready { .. } | Phase::Held(Held::Needs(_)), Event::Paused { by }) => Ok((
             Phase::Held(Held::Paused {
                 by: by.clone(),
                 at: now,
-                needs: vec![],
+                needs: match &job.phase {
+                    Phase::Held(h) => h.needs().to_vec(),
+                    _ => vec![],
+                },
             }),
             vec![],
         )),
@@ -679,6 +706,10 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             job.id,
             super::render::phase(&job.phase)
         ))),
+        // resumed: held for the needs left, else queued
+        (Phase::Held(Held::Paused { needs, .. }), Event::Resumed) if !needs.is_empty() => {
+            Ok((Phase::Held(Held::Needs(needs.clone())), vec![]))
+        }
         (Phase::Held(Held::Paused { .. }), Event::Resumed) => {
             Ok((ready(job, Why::New(None), ctx), vec![]))
         }

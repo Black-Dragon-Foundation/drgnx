@@ -6,7 +6,7 @@ use super::super::attempts::Attempt;
 use super::super::health::Health;
 use super::super::sync::Frozen;
 use super::passes::Listed;
-use super::phase::{Held, Job, Phase};
+use super::phase::{Job, Phase};
 use super::publish::{Outcome, STORE};
 use super::store::{Boot, Entry, JobEvent, Kept, db, decode};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -85,8 +85,8 @@ pub(super) fn load(c: &urdr::Connection) -> villa::Result<Loaded> {
     // the held jobs that wait for each job
     let mut waiting_on: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for e in jobs.values() {
-        if let Phase::Held(Held::Needs(n)) = &e.job.phase {
-            for need in n {
+        if let Phase::Held(h) = &e.job.phase {
+            for need in h.needs() {
                 waiting_on
                     .entry(need.clone())
                     .or_default()

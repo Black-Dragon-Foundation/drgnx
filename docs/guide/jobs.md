@@ -9,7 +9,8 @@ ratatoskr jobs                      # live jobs and machines, refreshed; --once 
 ratatoskr jobs why J                # what job J waits for, and what that waits for
 ratatoskr jobs reads J [--unit U]   # why each unit of J has a record or has none (recorded keys)
 ratatoskr jobs log J [-f]           # J's log (-f: follow it until it ends)
-ratatoskr jobs stop J               # J stopped; one still queued (an artifact's build too) never starts
+ratatoskr jobs stop J               # J stopped; one still queued (an artifact's build too) never starts; one on a
+                                    # runner that can't be heard stays stopping until the runner is back and told, or its grace ends
 ratatoskr jobs --history STAGE      # how long STAGE ran on each machine, its p95 and its highest peak memory
 ratatoskr jobs peaks [J] [--top N] [--cursor C] [--over 3G]   # the biggest processes by memory peak, by command and unit; one page of 200 (N up to 1000); the answer names the --cursor of the next page and how many lines follow
 ratatoskr jobs checks [--limit N]   # the open checks and the last ended ones, one row each, stage by stage
@@ -428,7 +429,9 @@ record (`jobs why J`) and one WARN line of the hub say `user`, or `agent NAME (s
   container with its memory limit, under the memory guard. The runner's own room check is not a soft hold: a runner that has less memory free than the job
   needs (for example "needs 512 MiB; -5551 MiB free") refuses it again, and `--force` says so in its reply.
 - `jobs pause J` holds a queued job (placement skips it; `jobs why J` names who paused it) or freezes a running job's attempt
-  (the cgroup freezer; its time box keeps running). `jobs resume J` queues it again or lets the attempt go on. An ended job,
+  (the cgroup freezer; its time box keeps running). A job that waits for other jobs can be paused too: it keeps the jobs
+  it still waits for, a need that passes while it is paused leaves that list, and a need that fails ends it.
+  `jobs resume J` queues it again (or holds it for the jobs it still waits for) or lets the attempt go on. An ended job,
   or one that starts or is offered, is refused with its state. A runner that predates the `freeze` frame ignores a pause of a
   running job there; the job stays running.
 - `jobs priority J|tag=T urgent|gate|author|background` sets the scheduler priority of a live job, or of every live job of
