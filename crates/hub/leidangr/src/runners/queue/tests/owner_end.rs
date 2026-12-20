@@ -880,6 +880,7 @@ fn check_of(check: &str, job: &str) -> super::super::checks::CheckRec {
         artifacts: vec![],
         submitter: "user".into(),
         pipeline: vec![],
+        refused: None,
     }
 }
 

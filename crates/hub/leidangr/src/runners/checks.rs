@@ -6,7 +6,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use forseti::Role;
-use runstav::methods::runners::{CheckEnded, CheckRole, StageEnded, TestRow, Verdict, WhyStep};
+use runstav::methods::runners::{
+    CheckEnded, CheckRole, Refusal, StageEnded, TestRow, Verdict, WhyStep,
+};
 
 use super::check::{wire_verdict, worst};
 
@@ -82,6 +84,10 @@ pub struct CheckRec {
     /// check an older hub wrote (its asked stages are then all there is).
     #[serde(default)]
     pub pipeline: Vec<String>,
+    /// Why the hub refused the check before it made a job (it then has no stages): its record ends at once, with this
+    /// reason. None: a check that runs.
+    #[serde(default)]
+    pub refused: Option<Refusal>,
 }
 
 /// A job that has waited long enough to be said.
@@ -217,6 +223,7 @@ pub(crate) fn finish(rec: &CheckRec, ends: &BTreeMap<String, JobEnd>) -> CheckEn
         verdict: worst(&verdicts),
         stages,
         artifacts: rec.artifacts.clone(),
+        refused: None,
     }
 }
 

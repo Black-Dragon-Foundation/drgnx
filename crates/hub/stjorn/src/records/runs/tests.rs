@@ -199,6 +199,7 @@ fn end(role: CheckRole) -> CheckEnded {
             stage("nextest", Verdict::Fail, Some((120, 2))),
         ],
         artifacts: vec!["art1".into()],
+        refused: None,
     }
 }
 

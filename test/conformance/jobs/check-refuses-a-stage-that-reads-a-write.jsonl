@@ -1,0 +1,13 @@
+{"scenario": "jobs/check-refuses-a-stage-that-reads-a-write", "requires": ["v1"], "doc": "jobs/check of two stages where one reads a file the other writes (`writes`) is refused before any job is made: an invalid-params error whose data names the check and the typed reason (`kind` reads-a-write, the reader, the writer, the file); the check's record keeps the reason, so jobs/check-state answers it ended, with `refused`."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo/.drgnx && cd $ROOT/repo && git init -q && printf 'version = 4\\n' > Cargo.lock"], "expect_code": 0}
+{"do": "write_file", "path": "$ROOT/repo/.drgnx/jobs.toml", "text": "jobs = 1\nproject = \"fx\"\n\n[toolchains.gcc]\nimage = \"registry.example/fedora:45@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n\n[[stage]]\nname = \"lock\"\ntoolchain = \"gcc\"\nhosts = [\"crates.io:443\"]\nrun = [\"true\"]\nparser = \"exit\"\nwrites = [\"Cargo.lock\"]\n\n[[stage]]\nname = \"reader\"\ntoolchain = \"gcc\"\nrun = [\"true\"]\nparser = \"exit\"\ninputs = [\"Cargo.lock\"]\n"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/repo && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -q -m first"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/project-add", "params": {"path": "$ROOT/repo", "name": "fx"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:pid", "name": "fx"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "jobs/check", "params": {"worktree": "$ROOT/repo", "stages": ["lock", "reader"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "error": {"code": "invalid-params", "data": {"check": "$capture:check", "refused": {"kind": "reads-a-write", "reader": "reader", "writer": "lock", "path": "Cargo.lock"}}}}, "within_ms": 60000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "jobs/check-state", "params": {"check": "$check"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"done": true, "stages": [], "ended": {"verdict": "fail", "refused": {"kind": "reads-a-write", "reader": "reader", "writer": "lock", "path": "Cargo.lock"}}}}, "within_ms": 10000}

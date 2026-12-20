@@ -942,6 +942,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             artifacts,
             submitter: c.sid.clone().unwrap_or_else(|| "user".into()),
             pipeline: found.pack.stages.iter().map(|e| e.name.clone()).collect(),
+            refused: None,
         },
         ends,
     )
