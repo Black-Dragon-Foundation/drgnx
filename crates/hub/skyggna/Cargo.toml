@@ -28,6 +28,7 @@ gleipnir = { path = "../gleipnir", version = "0.1.0" }
 hrafn = { path = "../hrafn", version = "0.1.0" }  # the inline values' grammars (hrafn::structural::language)
 skald = { path = "../skald", version = "0.1.0" }
 huginn = { path = "../../core/huginn", version = "0.1.0", features = ["serde"] }  # etc/debug-adapters.eld, as data
+toml.workspace = true  # etc/debug-adapters.toml
 rodd = { path = "../../core/rodd", version = "0.1.0" }  # the debug row cards' faces and widths
 eitri = { path = "../eitri", version = "0.1.0" }
 stund = { path = "../stund", version = "0.1.0" }

@@ -41,6 +41,7 @@ forseti = { path = "../forseti", version = "0.1.0" }  # the scheduler core: a fo
 hrafn = { path = "../hrafn", version = "0.1.0" }  # the graph's code stores (graph)
 spor = { path = "../spor", version = "0.1.0" }  # the line merge's conflict count (runner::predict)
 huginn = { path = "../../core/huginn", version = "0.1.0", features = ["serde"] }
+toml.workspace = true  # the pack file and the policy files (orch::policy)
 gix-ignore = { workspace = true }
 toml_edit = { workspace = true }
 regex.workspace = true
