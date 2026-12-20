@@ -313,6 +313,9 @@ pub struct RunnerArgs {
     pub render_node: Option<String>,
     /// The folder of the file-system matrix this runner's config names ([`fs_matrix`]).
     pub fs_matrix: Option<PathBuf>,
+    /// The bundle folder the runner's `serve` runs from (`serve::installed_bundle`), for the `installed-bundle`
+    /// feature.
+    pub installed_bundle: Option<PathBuf>,
     /// A job's `/tmp` on disk (a pack's `tmp = "disk"`): this host folder, mounted `rw,Z` at `/tmp` in place of the
     /// default tmpfs, so a big fixture is no memory and no tmpfs quota ([[fedora45-tmp-usrquota]]). A runner only.
     pub tmp: Option<PathBuf>,
@@ -333,6 +336,7 @@ impl RunnerArgs {
             allowed: vec![],
             render_node: None,
             fs_matrix: None,
+            installed_bundle: None,
             tmp: None,
         }
     }
@@ -348,6 +352,7 @@ impl RunnerArgs {
             allowed: vec![],
             render_node: None,
             fs_matrix: None,
+            installed_bundle: None,
             tmp: None,
         }
     }
@@ -650,10 +655,17 @@ pub enum Feature {
     /// it, for the tests of the pool's file-system rules. A runner without the line does not offer it, so no such job
     /// is placed there.
     FsMatrix,
+    /// The bundle folder the runner's `serve` runs from (the installed release's, `<root>/bin/<version>/`),
+    /// bind-mounted read-only at [`INSTALLED_BUNDLE_INSIDE`] with `DRGNX_TEST_INSTALLED_BUNDLE` naming it: the install
+    /// gate starts the last release's `serve` from it. The runner's own, like the matrix: no project opt-in.
+    InstalledBundle,
 }
 
 /// Where the file-system matrix is inside a job that asked for it.
 pub const FS_MATRIX_INSIDE: &str = "/fs-matrix";
+
+/// Where the runner's installed bundle is inside a job that asked for it.
+pub const INSTALLED_BUNDLE_INSIDE: &str = "/installed-bundle";
 
 impl Feature {
     pub fn parse(s: &str) -> Option<Feature> {
@@ -665,6 +677,7 @@ impl Feature {
             "kvm" => Feature::Kvm,
             "ptrace" => Feature::Ptrace,
             "fs-matrix" => Feature::FsMatrix,
+            "installed-bundle" => Feature::InstalledBundle,
             _ => return None,
         })
     }
@@ -678,6 +691,7 @@ impl Feature {
             Feature::Kvm => "kvm",
             Feature::Ptrace => "ptrace",
             Feature::FsMatrix => "fs-matrix",
+            Feature::InstalledBundle => "installed-bundle",
         }
     }
 }
@@ -692,8 +706,9 @@ pub const SANDBOX_ARGS: [&str; 2] = ["--security-opt=unmask=ALL", "--security-op
 fn feature_args(req: &ContainerReq, ra: &RunnerArgs) -> Result<Vec<OsString>, Refusal> {
     let mut a: Vec<OsString> = vec![];
     for f in &req.features {
-        // the matrix is the runner's own: its config line is the owner's word, no per-project opt-in
-        let own = *f == Feature::FsMatrix && ra.fs_matrix.is_some();
+        // the matrix and the installed bundle are the runner's own: no per-project opt-in
+        let own = (*f == Feature::FsMatrix && ra.fs_matrix.is_some())
+            || (*f == Feature::InstalledBundle && ra.installed_bundle.is_some());
         if !own && !ra.allowed.contains(f) {
             return Err(refuse_job(format!(
                 "this job needs {:?}, which this runner does not allow for its project",
@@ -718,6 +733,17 @@ fn feature_args(req: &ContainerReq, ra: &RunnerArgs) -> Result<Vec<OsString>, Re
                 a.push(format!("{}:{FS_MATRIX_INSIDE}:rw,z", mount_source(dir)?).into());
                 a.push("-e".into());
                 a.push(format!("DRGNX_TEST_FS_MATRIX={FS_MATRIX_INSIDE}").into());
+                continue;
+            }
+            Feature::InstalledBundle => {
+                let dir = ra
+                    .installed_bundle
+                    .as_deref()
+                    .ok_or_else(|| refuse("this runner runs from no bundle folder"))?;
+                a.push("-v".into());
+                a.push(format!("{}:{INSTALLED_BUNDLE_INSIDE}:ro,z", mount_source(dir)?).into());
+                a.push("-e".into());
+                a.push(format!("DRGNX_TEST_INSTALLED_BUNDLE={INSTALLED_BUNDLE_INSIDE}").into());
                 continue;
             }
             Feature::Render => {

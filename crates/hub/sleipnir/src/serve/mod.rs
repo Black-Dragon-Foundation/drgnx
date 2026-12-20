@@ -286,6 +286,15 @@ impl Config {
     }
 }
 
+/// The bundle folder this `serve` runs from, `<ROOT>/bin/<version>/`, read from its binary's path EXE (the one rule for
+/// it: the name a job's record carries, and the folder the `installed-bundle` feature gives); none outside a bundle.
+pub(crate) fn installed_bundle(root: &Path, exe: &Path) -> Option<PathBuf> {
+    let bin = root.join("bin");
+    exe.parent()
+        .filter(|p| p.parent() == Some(bin.as_path()))
+        .map(Path::to_path_buf)
+}
+
 /// A write or removal of a mark that failed: said, never fatal to the attempt it belongs to.
 fn note<T, E: std::fmt::Display>(what: &str, done: Result<T, E>) {
     if let Err(e) = done {
@@ -712,12 +721,8 @@ impl<W: Write + 'static> Serve<W> {
         let mut limits = cfg.limits(base, &sizing)?;
         limits.io_device_mbps = platform.io_device_mbps();
         let exe = cfg.exe_path()?;
-        let bin = cfg.root.join("bin");
-        let bundle = exe
-            .parent()
-            .filter(|p| p.parent() == Some(bin.as_path()))
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
+        let bundle = installed_bundle(&cfg.root, &exe)
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
             .unwrap_or_default();
         let now = Instant::now();
         let root = cfg.root.clone();

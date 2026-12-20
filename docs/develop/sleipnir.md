@@ -592,6 +592,20 @@ both take their files from it, and a test keeps it equal to the `for b in ...` l
 folder `<root>/bin/<version>/` is named by a hash of every file's name and content, in list order, so a change of any one
 file (not `sleipnir` alone) is a new folder, and a runner whose bundle lacks a file of the list is upgraded.
 
+### The install gate
+
+The gate's `bundle` stage (`test/jobs/install-gate.sh`) builds the bundle of both architectures, then runs leidangr's
+row `runners::registry::install_gate` (`#[ignore = "install-gate"]`) over this machine's own. The row copies the bundle
+with the hub's own copy code (`Registry::upgrade_bundle`, so `copy_bundle`) into a temporary runner folder that holds the
+state files the last installed release wrote (`test/runner-state/root/`, scrubbed; `@ROOT@` is the folder), checks that
+every file came whole, starts the copied `sleipnir serve` on it over pipes and fails when its `hello-ok` or probe names a
+state file it cannot read, and starts each helper once (`drgnx-key` with no key socket ends 75, `drgnx-njosn` with no
+recorder runs its command, the relay sidecar says its version). Then it starts the last release's `serve` on the folder
+the new one used: the stage asks for the runner feature `installed-bundle` (the folder the runner's own `serve` runs
+from, `serve::installed_bundle`, mounted read-only at `/installed-bundle`, `DRGNX_TEST_INSTALLED_BUNDLE`), and the row
+fails without it, never skips. `test/runner-state/RELEASE` names the release the
+files came from; the install step takes new files and moves the pin at each install (`test/runner-state/README.md`).
+
 ### Memory peaks (`linux::peaks`)
 
 job-exec samples the job's cgroup tree (`cgroup.procs` of the slice and every folder below it) every 50 ms from a

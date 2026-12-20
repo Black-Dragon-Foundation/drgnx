@@ -344,16 +344,21 @@ cores = [2, 4]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
-# The runner bundle (sleipnir, drgnx-key, drgnx-px) is built for the musl target, as `ratatoskr update --from` and a
-# runner's link need it: a change that breaks that build is red here. The script builds ring's C with zig (in the image)
-# and checks that every binary is static; the crates are `deps-cargo`, so the stage has no network.
+# The runner bundle (sleipnir, drgnx-key, drgnx-njosn, drgnx-px) is built for the musl target of each architecture a
+# release ships, as `ratatoskr update --from` and a runner's link need it: a change that breaks that build is red here.
+# The script builds ring's C with zig (in the image) and checks that every binary is static; the crates are `deps-cargo`,
+# so the stage has no network. Then the install gate (`test/jobs/install-gate.sh`, test/runner-state/README.md): the
+# bundle copied by the hub's copy code over the last release's runner state, its `serve` started on it, each helper once;
+# then the last release's `serve` on the folder the new one used. The last release's bundle is the runner's installed
+# one, the runner feature `installed-bundle` (read-only); the stage is placed only on a runner that offers it.
 [[stage]]
 name = "bundle"
 toolchain = "ci-rust"
 git = "ro"
 preset = "cargo"
 deps = true
-run = ["bash", "xtask/runner-bundle.sh", "--arch", "x86_64"]
+features = ["installed-bundle"]
+run = ["bash", "test/jobs/install-gate.sh"]
 parser = "exit"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 caches = ["sccache"]
@@ -681,9 +686,10 @@ uses = [{ artifact = "workflows-tools", use = "ro" }]
 
 # The gate is `tooling/drgnx-green.sh`'s list. Its `offline` stage is ghostty-vt-sys's `builds_offline`, which the shell's
 # nextest left out and this file's `nextest` runs. `xtask` is the standards scan (`cargo xtask standards`): a tree with an
-# enforced finding is not green, as in the shell's gate.
+# enforced finding is not green, as in the shell's gate. `bundle` is the install gate: an install that the runner bundle
+# would break (a file the copy leaves out, a binary that does not start, a state file the new `serve` cannot read) is red.
 [gate]
-stages = ["fmt", "clippy", "build", "nextest", "conformance-1", "conformance-2", "conformance-3", "deny", "ship", "workflows", "xtask"]
+stages = ["fmt", "clippy", "build", "nextest", "conformance-1", "conformance-2", "conformance-3", "deny", "ship", "workflows", "xtask", "bundle"]
 max-age = { deny = "24h" }
 
 # `conformance` is the three shards together (a word for `jobs check`; `conformance=GLOB` gives the glob to every shard, the
