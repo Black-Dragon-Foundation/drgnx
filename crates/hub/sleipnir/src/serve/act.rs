@@ -10,7 +10,7 @@
 //!   it was for. **Thaw:** the freezer let go; the hub hears `thawed` with the time it was frozen, and the box grows.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use forseti::JobId;
 use forseti::control::{Action, Event, Reason, Signal, State};
@@ -158,7 +158,7 @@ impl<W: Write + 'static> Serve<W> {
             job.0,
             why.words()
         );
-        let first: Box<dyn FnOnce(&saman::Blocking, &Path) + Send> =
+        let first: super::BeforeKill =
             Box::new(move |b, dir| note_err("the control record", rec.write(b, dir)));
         self.kill(None, Some(first), &dir, &job.0, jobexec::EVICTED);
     }

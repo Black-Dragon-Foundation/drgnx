@@ -232,6 +232,7 @@ impl World {
             next: self.queue.first().map(|p| Next {
                 job: JobId("next".into()),
                 est: est_of(p),
+                min_mib: 0,
             }),
             head: self.head.as_ref().map(|p| Head {
                 job: JobId("head".into()),

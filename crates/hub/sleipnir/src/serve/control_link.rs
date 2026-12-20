@@ -521,9 +521,11 @@ impl<W: Write + 'static> Serve<W> {
     /// no rows arms the settle (5.3.3, rule 4). The controller never refuses it: the pull said that it could start a job
     /// now, and the controller's own signals (slow, shed, freeze) guard what comes after.
     pub(super) fn pulled_job(&mut self, r: &JobRef, est: forseti::estimate::KeyEstimate) -> Next {
+        // (the hub's answer to the pull judged its `mem.min` already: the pull said it fits)
         let job = NextJob {
             job: JobId(r.job.clone()),
             est,
+            min_mib: 0,
         };
         let Some((acts, sent)) = self.ctl_step(Event::JobWaiting, Some(job)) else {
             return Next::Go;

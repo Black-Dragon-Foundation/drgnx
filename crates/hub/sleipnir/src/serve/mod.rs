@@ -80,6 +80,9 @@ use std::time::{Duration, UNIX_EPOCH};
 use stund::Instant;
 use work::{Hello, Sample};
 
+/// A write in a job's folder that a kill does first, off the loop (the controller's record of a shed).
+type BeforeKill = Box<dyn FnOnce(&saman::Blocking, &Path) + Send>;
+
 /// `ready` this often.
 pub const READY_EVERY: Duration = Duration::from_secs(2);
 /// `ping` this often.
@@ -1421,7 +1424,7 @@ impl<W: Write + 'static> Serve<W> {
     fn kill(
         &mut self,
         key: Option<calls::AttemptKey>,
-        first: Option<Box<dyn FnOnce(&saman::Blocking, &Path) + Send>>,
+        first: Option<BeforeKill>,
         dir: &Path,
         id: &str,
         reason: &str,

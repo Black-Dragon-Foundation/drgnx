@@ -198,11 +198,13 @@ pub struct Running {
     pub tokens: u32,
 }
 
-/// The job the hub would give next, with its estimate.
+/// The job the hub would give next, with its estimate and the memory it declares at least (its `mem.min`): the start
+/// rule judges it by the one room formula with both, as the runner's admission does ([`admit_room`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Next {
     pub job: JobId,
     pub est: KeyEstimate,
+    pub min_mib: u64,
 }
 
 /// The head of the hub's queue, which waited `head-wait`.

@@ -173,7 +173,10 @@ impl Cx<'_> {
         }
         let free = self.frame_of(State::Fill).free_for_jobs_mib;
         let lacks = |need: u64| (need + self.k.margin(need)) as i64 > free;
-        let next = self.cand().0.is_some_and(|c| lacks(est_mib(c, self.f)));
+        let next = self
+            .cand()
+            .0
+            .is_some_and(|c| lacks(est_mib(c, self.f).max(self.cand_min())));
         let head = n
             .room_head
             .is_some_and(|h| h.takes_room() && lacks(h.need_mib));
@@ -296,12 +299,23 @@ impl Cx<'_> {
         }
     }
 
+    /// The `mem.min` of the job the start rule judges: the next job's (a draining head is judged by its estimate).
+    fn cand_min(&self) -> u64 {
+        match &self.f.head {
+            Some(h) if h.drain_here => 0,
+            _ => self.f.next.as_ref().map_or(0, |x| x.min_mib),
+        }
+    }
+
     /// Whether a job with estimate CAND fits now (5.3.3, rules 2 and 3 and the ceiling), with its MiB and the free figure.
-    /// The one room formula ([`super::fits`]) on the frame this look makes: the runner's admission reads the same frame.
+    /// The one room formula ([`super::fits`]) on the frame this look makes, with the job's `mem.min`: the runner's
+    /// admission reads the same frame and the same minimum, so a job it refused for room never finds the controller in
+    /// `fill`.
     fn fit(&self, cand: &KeyEstimate) -> (bool, u64, i64) {
         let fr = self.frame_of(State::Fill);
-        let fits = super::fits(cand, 0, &fr, fr.free_for_jobs_mib).is_ok();
-        (fits, est_mib(cand, self.f), fr.free_for_jobs_mib)
+        let min = self.cand_min();
+        let fits = super::fits(cand, min, &fr, fr.free_for_jobs_mib).is_ok();
+        (fits, est_mib(cand, self.f).max(min), fr.free_for_jobs_mib)
     }
 
     /// The state frame of this look in STATE.
@@ -343,11 +357,10 @@ impl Cx<'_> {
             end_room(n, acts);
             return false;
         };
-        let Some(cand) = self.cand().0 else {
-            end_room(n, acts);
-            return false;
-        };
-        let (fits, _, free) = self.fit(cand);
+        // the head is judged by its need; a job offered (or a draining head) is judged by the start rule too. A runner
+        // hears the head in `job-waiting` with no offer of it: the head alone opens the room
+        let free = self.frame_of(State::Fill).free_for_jobs_mib;
+        let fits = self.cand().0.is_some_and(|c| self.fit(c).0);
         let lack = (h.need_mib + self.k.margin(h.need_mib)) as i64 - free;
         if fits || lack <= 0 || n.room.as_ref().is_some_and(|r| r.prio != h.prio) {
             // the head fits, or only the ceiling stops it (a freeze frees no room the ceiling counts), or another head

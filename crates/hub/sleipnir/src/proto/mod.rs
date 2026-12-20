@@ -37,7 +37,7 @@ pub use testprogress::{RunningTest, TestProgress};
 /// `for_prio`, the priority of the head a priority freeze was for (the priority-room design, 3 and 4); `hello-ok` and
 /// `probe-result` carry no reservation figures (the machine's `others` and the scheduler mode go, allocator step 8); the
 /// `state` frame's reasons carry `Over` with the mode's target and the signal `mem-some-outside` (step 9, 5.3.2); the
-/// `machine` frame's sizing has no dead keys (step 9).
+/// `machine` frame's sizing has no dead keys and none of the old grant's fields (step 9, spec 5.7).
 pub const PROTO_VERSION: u32 = 14;
 
 #[cfg(test)]

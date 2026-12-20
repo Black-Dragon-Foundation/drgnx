@@ -83,9 +83,9 @@ fn a_pull_before_the_first_job_launches_sees_the_firsts_memory_taken() {
             light: false,
         };
         let fake = super::platform::fake::Fake::new(d.path().join("run"));
-        // the floor of a dedicated machine is 2048 MiB: 2,152 MiB are left for jobs, and the ladder's stop needs less
-        // than 4,096 MiB available
-        *saman::lock(&fake.avail_mib) = 4200;
+        // the floor of a dedicated machine is 2048 MiB: 2,252 MiB are left for jobs, enough for one job's 1,200 MiB with
+        // the cache margin of 1,024 MiB (the one room formula), not for two
+        *saman::lock(&fake.avail_mib) = 4300;
         let out = Out::default();
         let mut s = Serve::with_platform(b, cfg, out.clone(), Box::new(fake)).unwrap();
         s.machine(b, forseti::MachineRole::Dedicated, Default::default());

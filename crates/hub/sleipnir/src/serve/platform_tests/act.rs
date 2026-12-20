@@ -130,8 +130,10 @@ fn a_slow_grower_away_is_shed_before_a_kernel_oom() {
 }
 
 /// [D] (5.3.5, Task 16b) A slowed job's own stall is the intended effect: memory some outside the work slice over the
-/// slow target (a claimant: the others stall), and under the shed target, slows the job (its record says so) and never
-/// moves on to a shed, however long it lasts.
+/// slow target (a claimant: the others stall) slows the job (its record says so); then only the system's file stalls
+/// (it counts the slowed slice too) and nothing outside does: that never moves on to a shed or a freeze, however long it
+/// lasts, and with no claimant left the slow is undone. (Others that stay over the slow target for four windows of
+/// slow do escalate, 5.3.1: `a_slow_grower_away_is_shed_before_a_kernel_oom` and the controller's tests.)
 #[test]
 fn a_slowed_jobs_own_stall_never_escalates() {
     saman::entry(|b| {
@@ -140,23 +142,28 @@ fn a_slowed_jobs_own_stall_never_escalates() {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, calls, _, dir) =
             running_j1(b, d.path(), MachineRole::Shared, false, false);
-        // 10 % of each window outside the work slice (`system.slice`): over the away slow target (5 %); the work slice's
-        // own full stall stays 0, and the system's file (which counts our slowed slice too) is not the signal
-        for _ in 0..10 {
-            window(b, (&mut s, &out), &clock, &calls, |r| {
-                r.mem_some_system_slice_us += 200_000;
-                r.mem_some_system_us += 200_000;
-            });
-        }
+        // 10 % of a window outside the work slice (`system.slice`): over the away slow target (5 %)
+        window(b, (&mut s, &out), &clock, &calls, |r| {
+            r.mem_some_system_slice_us += 200_000;
+            r.mem_some_system_us += 200_000;
+        });
         assert!(
             Control::read(b, &dir).slowed,
             "slowed: {:?}",
             Control::read(b, &dir)
         );
         assert!(s.slowed("j1"));
+        // the slowed job's own stall: the system's file at 40 %, nothing outside the work slice
+        for _ in 0..10 {
+            window(b, (&mut s, &out), &clock, &calls, |r| {
+                r.mem_some_system_us += 800_000;
+            });
+        }
         let c = saman::lock(&calls);
         assert!(c.killed.is_empty(), "never shed: {:?}", c.killed);
         assert!(c.paused.is_empty(), "never frozen: {:?}", c.paused);
+        drop(c);
+        assert!(!s.slowed("j1"), "no claimant: the slow is undone");
     })
     .unwrap();
 }

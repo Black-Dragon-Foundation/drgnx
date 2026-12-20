@@ -63,6 +63,8 @@ enum OfferOut {
         priority: forseti::Priority,
         cores_min: u32,
         est: forseti::estimate::KeyEstimate,
+        /// The job's `mem.min`: the controller judges a job that waits for room with it, as the admission did.
+        mem_min: u64,
     },
     /// Admitted: the attempt's folder and record are made.
     Admitted {
@@ -229,6 +231,7 @@ impl Ctx {
             Err(no) => {
                 return OfferOut::Waited {
                     cores_min: o.spec.cores.min,
+                    mem_min: o.spec.mem_mib.min,
                     r: o.r,
                     no,
                     priority: o.priority,
@@ -415,6 +418,7 @@ impl<W: Write + 'static> Serve<W> {
                 priority,
                 cores_min,
                 est,
+                mem_min,
             } => {
                 // a P1–P2 job waiting for CPU: the running P4–P5 jobs yield at the next `ready`
                 if no.reason == Some(forseti::WaitReason::Threads)
@@ -447,6 +451,7 @@ impl<W: Write + 'static> Serve<W> {
                     self.link.next = Some(forseti::control::Next {
                         job: JobId(r.job.clone()),
                         est,
+                        min_mib: mem_min,
                     });
                 }
                 let pressure = matches!(&no.reason, Some(forseti::WaitReason::Pressure { .. }));
