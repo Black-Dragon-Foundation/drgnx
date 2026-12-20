@@ -42,17 +42,9 @@ fn row(at: u64, peak: u64, verdict: Verdict, sz: RowSizing) -> HistRow {
     }
 }
 
-/// A cached pass: a reused folder at the same epoch, small; it names a unit, so its key warms something.
+/// A cached pass: a reused folder at the same epoch, small.
 fn warm(at: u64, peak: u64) -> HistRow {
-    row(
-        at,
-        peak,
-        Verdict::Pass,
-        RowSizing {
-            units: vec![("cached".into(), 50)],
-            ..Default::default()
-        },
-    )
+    row(at, peak, Verdict::Pass, RowSizing::default())
 }
 
 /// A cold pass with the given units.
@@ -482,7 +474,14 @@ fn an_estimate_has_a_reason_when_it_is_not_known() {
             why: UnknownWhy::NoRows
         }
     );
-    let rows: Vec<HistRow> = (0..4).map(|i| warm(i, 300)).collect();
+    // the key warms something (its rows name a unit), so its same-epoch rows stay warm
+    let rows: Vec<HistRow> = (0..4)
+        .map(|i| {
+            let mut r = warm(i, 300);
+            r.sz.units = vec![("cached".into(), 50)];
+            r
+        })
+        .collect();
     assert!(matches!(
         est(&rows, &s),
         Estimate::Partial {
@@ -790,7 +789,18 @@ proptest! {
                 && !(r.disturbed && !r.sz.censored_mem);
             saw_cold |= was_cold;
             cold_n += usize::from(was_cold);
+            // the first row that names a unit turns the key's earlier same-epoch rows warm again (P3: a key that warms
+            // nothing has only cold rows), so the envelope starts again from that row's classes
+            let first_units = !r.sz.units.is_empty() && rows.iter().all(|o| o.sz.units.is_empty());
             rows.push(r);
+            if first_units {
+                last_envelope = None;
+                cold_n = rows
+                    .iter()
+                    .zip(classify(&rows, &s))
+                    .filter(|(o, c)| *c == Class::Cold && !(o.disturbed && !o.sz.censored_mem))
+                    .count();
+            }
             let e = est(&rows, &s);
             prop_assert_eq!(matches!(e, Estimate::Known { .. }), saw_cold, "a cold row makes a key known: {:?}", e);
             if let Estimate::Known { envelope_mib, cold: win, .. } = &e {
