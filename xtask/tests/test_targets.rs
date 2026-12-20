@@ -3,11 +3,175 @@
 //! integration binary, `it` (the lib's and the bin's unit tests are the other two), and the fleet binaries that only
 //! build with `--features fleet`. These tests keep it so: the manifest names exactly those, and no run, script or doc of
 //! the repository names a `--test` target that is a module of `it` now.
+//!
+//! The same holds for every package of the workspace (docs/develop/testing.md, "One test program per crate"): each test
+//! program links the crate and its dependencies again, so the files of `tests/` are modules of one program, `it`
+//! (`tests/main.rs`). A file that needs a program of its own (a global allocator, a build of its own with other features,
+//! a binary that a fake runner runs by name) is a `[[test]]` with its reason in a comment above it.
 
 use std::path::{Path, PathBuf};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+/// The member folders of the workspace: `workspace.members` of the root manifest (a `*` is every folder there with a
+/// `Cargo.toml`), less `workspace.exclude`.
+fn members(b: &saman::Blocking) -> Vec<PathBuf> {
+    let manifest = eitri::fs::read_to_string(b, root().join("Cargo.toml")).unwrap();
+    let doc: toml::Table = manifest.parse().unwrap();
+    let ws = doc["workspace"].as_table().unwrap();
+    let list = |key: &str| -> Vec<String> {
+        ws.get(key)
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().map(|x| x.as_str().unwrap().to_string()).collect())
+            .unwrap_or_default()
+    };
+    let exclude = list("exclude");
+    let mut out = Vec::new();
+    for m in list("members") {
+        let found: Vec<String> = match m.strip_suffix("/*") {
+            Some(dir) => {
+                let mut v = Vec::new();
+                for e in eitri::fs::read_dir(b, root().join(dir)).unwrap().flatten() {
+                    if eitri::fs::is_file(b, e.path().join("Cargo.toml")) {
+                        v.push(format!("{dir}/{}", e.file_name().to_string_lossy()));
+                    }
+                }
+                v
+            }
+            None => vec![m],
+        };
+        out.extend(
+            found
+                .into_iter()
+                .filter(|f| !exclude.contains(f))
+                .map(PathBuf::from),
+        );
+    }
+    out.sort();
+    out
+}
+
+/// The test programs of the package in DIR (relative to the root) that break the rule, as `DIR: reason` lines.
+fn program_faults(b: &saman::Blocking, dir: &Path) -> Vec<String> {
+    let at = root().join(dir);
+    let tests = at.join("tests");
+    // what cargo finds on its own: `tests/NAME.rs` and `tests/NAME/main.rs`, as (the path, the line of tests/main.rs
+    // that makes it a module)
+    let mut sources: Vec<(String, String)> = Vec::new();
+    if eitri::fs::is_dir(b, &tests) {
+        for e in eitri::fs::read_dir(b, &tests).unwrap().flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            if p.extension().is_some_and(|x| x == "rs") && eitri::fs::is_file(b, &p) {
+                let stem = name.trim_end_matches(".rs").to_string();
+                sources.push((format!("tests/{name}"), format!("mod {stem};")));
+            } else if eitri::fs::is_file(b, p.join("main.rs")) {
+                sources.push((
+                    format!("tests/{name}/main.rs"),
+                    format!("#[path = \"{name}/main.rs\"]"),
+                ));
+            }
+        }
+    }
+    sources.sort();
+    let text = eitri::fs::read_to_string(b, at.join("Cargo.toml")).unwrap();
+    let doc: toml::Table = text.parse().unwrap();
+    let auto = doc["package"]
+        .get("autotests")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let declared: Vec<(String, String)> = doc
+        .get("test")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .map(|t| {
+                    let name = t["name"].as_str().unwrap().to_string();
+                    let path = t
+                        .get("path")
+                        .and_then(|p| p.as_str())
+                        .map_or(format!("tests/{name}.rs"), str::to_string);
+                    (name, path)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let shown = dir.display();
+    let mut faults = Vec::new();
+    if auto {
+        // each file is a program of its own: a few are cheaper than the move; past three, they are modules of `it`
+        let programs = sources.len()
+            + declared
+                .iter()
+                .filter(|(_, p)| !sources.iter().any(|(s, _)| p == s))
+                .count();
+        if programs > 3 {
+            faults.push(format!(
+                "{shown}: {programs} test programs; make tests/main.rs the one program `it` (autotests = false)"
+            ));
+        }
+        return faults;
+    }
+    if sources.is_empty() {
+        return faults;
+    }
+    let main = eitri::fs::read_to_string(b, tests.join("main.rs")).unwrap_or_default();
+    if !declared
+        .iter()
+        .any(|(n, p)| n == "it" && p == "tests/main.rs")
+    {
+        faults.push(format!("{shown}: no [[test]] `it` at tests/main.rs"));
+    }
+    for (path, line) in sources.iter().filter(|(p, _)| p != "tests/main.rs") {
+        let apart = declared.iter().any(|(_, p)| p == path);
+        let module = main.lines().any(|l| l.trim() == line);
+        if !apart && !module {
+            faults.push(format!(
+                "{shown}: {path} is no module of tests/main.rs (`{line}`) and no [[test]]"
+            ));
+        }
+    }
+    // a program of its own says why, in the comment line above its `[[test]]`
+    let lines: Vec<&str> = text.lines().collect();
+    for (i, l) in lines.iter().enumerate() {
+        if l.trim() != "[[test]]" {
+            continue;
+        }
+        let name = lines[i + 1..]
+            .iter()
+            .find_map(|x| x.trim().strip_prefix("name = "))
+            .unwrap_or("")
+            .trim_matches('"');
+        let reason = i > 0 && lines[i - 1].trim_start().starts_with('#');
+        if name != "it" && !reason {
+            faults.push(format!(
+                "{shown}: [[test]] `{name}` has no comment line above it that says why it is a program of its own"
+            ));
+        }
+    }
+    faults
+}
+
+/// [D] pure: every package of the workspace has one integration test program, `it`, and only the `[[test]]`s that say why
+/// beside it; a package that keeps autotests has at most three test files.
+#[test]
+fn every_package_has_one_integration_test_program() {
+    saman::entry(|b| {
+        let ms = members(b);
+        assert!(
+            ms.iter().any(|m| m == Path::new("xtask")),
+            "the members list is read: {ms:?}"
+        );
+        let faults: Vec<String> = ms.iter().flat_map(|m| program_faults(b, m)).collect();
+        assert!(
+            faults.is_empty(),
+            "test programs (docs/develop/testing.md, \"One test program per crate\"):\n{}",
+            faults.join("\n")
+        );
+    })
+    .unwrap();
 }
 
 /// The integration test targets of ratatoskr.
