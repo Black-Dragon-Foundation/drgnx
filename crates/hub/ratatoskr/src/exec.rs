@@ -403,7 +403,7 @@ async fn placement(
         local_only: p.local_only,
         background: p.background,
         writes: p.writes.clone(),
-        priority: p.priority,
+        asked_priority: p.priority,
         send,
         machines_cell,
         image,

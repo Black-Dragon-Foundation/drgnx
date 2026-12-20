@@ -803,10 +803,11 @@ impl ExecSpec {
                 || self.user.no_timebox)
     }
 
-    /// The priority the hub gives it: the user's own choice, else a check's stage's (`jobs/check` resolved it from the
-    /// request, which it authorized: a builder's goes up to `gate`, never `urgent`), else who started it and how.
+    /// The priority the hub gives it when it enters the queue (the job's first `own`; later changes go to `own` only):
+    /// the user's own choice, else a check's stage's (`jobs/check` resolved it from the request, which it authorized: a
+    /// builder's goes up to `gate`, never `urgent`), else who started it and how.
     fn priority(&self) -> forseti::Priority {
-        match self.place.priority {
+        match self.place.asked_priority {
             Some(n) if self.starter == Starter::User || self.place.pack.is_some() => {
                 forseti::Priority::from_number(n)
             }
@@ -1374,7 +1375,7 @@ impl Runner {
         }
     }
 
-    /// Raises queued job ID to priority 1; its row, or none when no queue holds it.
+    /// Raises live job ID to priority 1; its row, or none when no queue holds it live (an ended job is not bumped).
     pub async fn bump(&self, id: &str) -> Option<ExecRow> {
         let i = self.inner.get()?;
         if !i.queue.bump(id).await.ok()? {

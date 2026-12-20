@@ -240,8 +240,6 @@ pub struct JobSpec {
     pub timeout_s: u64,
     pub restartable: bool,
     pub writes_tree: bool,
-    /// A priority the starter asked for; the scheduler decides whether it holds.
-    pub priority: Option<Priority>,
     /// The user's words when an agent starts a job for the user.
     pub for_user: Option<String>,
     pub gate: Option<String>,

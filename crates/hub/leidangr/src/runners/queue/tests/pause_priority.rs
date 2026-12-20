@@ -56,7 +56,7 @@ fn a_bump_and_a_new_priority_in_either_order_leave_one_live_priority() {
             q.submit_on_owner(job("x2", Priority::P3, 64), 100);
             let state = |id: &str| {
                 let id = id.to_string();
-                q.core(move |st| st.job(&id).map(|j| (j.own, j.place.priority)))
+                q.core(move |st| st.job(&id).map(|j| (j.own, j.place.asked_priority)))
             };
             assert!(q.bump_on_owner("x1"));
             assert_eq!(q.reprioritize_on_owner(&["x1"], 5), vec!["x1".to_string()]);

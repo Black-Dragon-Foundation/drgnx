@@ -579,7 +579,6 @@ mod cloud {
             timeout_s: 3600,
             restartable: true,
             writes_tree: false,
-            priority: None,
             for_user: None,
             gate: None,
             expect: Expect::default(),

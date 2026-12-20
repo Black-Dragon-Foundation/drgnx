@@ -572,32 +572,23 @@ impl Queue {
     /// `jobs priority`: the scheduler's priority of every live job in IDS is NUMBER (a running job keeps its attempt; only
     /// the order of the queue changes). The ids that changed.
     pub(super) fn reprioritize_in(&self, st: &mut Core, ids: &[String], number: u8) -> Vec<String> {
-        let to = match number {
-            1 => Priority::P1,
-            2 => Priority::P2,
-            3 => Priority::P3,
-            4 => Priority::P4,
-            _ => Priority::P5,
-        };
-        let mut changed = vec![];
-        for id in ids {
-            let live = st.job(id).is_some_and(|j| j.phase.ended().is_none());
-            if live
-                && st
-                    .store
-                    .edit(id, |j| {
-                        j.own = to;
-                        j.place.priority = Some(number);
-                    })
-                    .is_ok()
-            {
-                changed.push(id.clone());
-            }
+        let to = Priority::from_number(number);
+        ids.iter()
+            .filter(|id| self.set_own_in(st, id, to))
+            .cloned()
+            .collect()
+    }
+
+    /// The one writer of a job's live priority (`own`), for `jobs priority` and a bump alike: live job ID goes to TO,
+    /// and the queue is asked to place again at once (an event; a running job keeps its attempt, the allocator reads the
+    /// new priority). The start's `asked_priority` is never rewritten. False when ID is not a live job of the queue.
+    fn set_own_in(&self, st: &mut Core, id: &str, to: Priority) -> bool {
+        let live = st.job(id).is_some_and(|j| j.phase.ended().is_none());
+        if !live || st.store.edit(id, |j| j.own = to).is_err() {
+            return false;
         }
-        if !changed.is_empty() {
-            st.ask_place();
-        }
-        changed
+        st.ask_place();
+        true
     }
 
     /// The ids of the live jobs of the check tagged TAG.
@@ -610,12 +601,10 @@ impl Queue {
             .collect()
     }
 
-    /// Job ID is bumped to priority 1 (the user's `exec/bump`); false when the queue doesn't hold it.
+    /// Job ID is bumped to priority 1 (the user's `exec/bump`); false when the queue doesn't hold it live (an ended job
+    /// is not bumped: `exec/bump` then answers that no queue holds it).
     pub(super) fn bump_in(&self, st: &mut Core, id: &str) -> bool {
-        if st.job(id).is_none() {
-            return false;
-        }
-        st.store.edit(id, |j| j.own = Priority::P1).is_ok()
+        self.set_own_in(st, id, Priority::P1)
     }
 
     /// What job ID starts from (its `Pending`).

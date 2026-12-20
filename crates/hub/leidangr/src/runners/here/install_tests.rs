@@ -59,7 +59,6 @@ fn canary() -> forseti::JobSpec {
         timeout_s: 60,
         restartable: false,
         writes_tree: false,
-        priority: None,
         for_user: None,
         gate: None,
         expect: Default::default(),
