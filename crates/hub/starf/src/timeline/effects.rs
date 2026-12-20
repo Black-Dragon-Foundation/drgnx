@@ -174,11 +174,10 @@ fn remote_refs(b: &saman::Blocking, store: &Path, commit: &str) -> Vec<String> {
 }
 
 /// The session's jobs that run or wait, each once, named with where it is (`queued`, `on RUNNER`, `here`): the job
-/// layer's view of the job store (`Live::places`), no reading of its own.
+/// layer's view of the job store (`Jobs::places`), no reading of its own.
 async fn jobs(front: &dyn Host, sid: &str) -> Vec<String> {
     front
-        .exec()
-        .live()
+        .jobs()
         .places(sid)
         .into_iter()
         .map(|(id, at)| format!("{id} ({at})"))

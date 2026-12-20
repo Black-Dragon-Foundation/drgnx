@@ -93,9 +93,13 @@ const LISTING_TIMEBOX_S: u64 = 300;
 /// The file in the listing's tree the groups command's output goes to (its log keeps its errors).
 const LISTING_OUT: &str = ".drgnx-groups.json";
 
-/// The runs in EVIDENCE made with this machine's env stamp STAMP, here (`vordr::gates::current`).
-fn here(stamp: &str, evidence: &[vordr::evidence::Evidence]) -> Vec<vordr::evidence::Evidence> {
-    vordr::gates::current(evidence, stamp, &crate::exec::local_platform())
+/// The runs in EVIDENCE made with this machine's env stamp STAMP, here on PLATFORM (`vordr::gates::current`).
+fn here(
+    stamp: &str,
+    platform: &str,
+    evidence: &[vordr::evidence::Evidence],
+) -> Vec<vordr::evidence::Evidence> {
+    vordr::gates::current(evidence, stamp, platform)
 }
 
 /// The listing's tree for COMMIT beside the line's tree DIR.
@@ -166,7 +170,7 @@ async fn listing(
     let wt = listing_tree(dir, commit);
     let running = saman::lock(&front.groups().running).get(tree).cloned();
     if let Some(id) = running {
-        let Some(done) = front.exec().done(&id).await else {
+        let Some(done) = front.jobs().done(&id).await else {
             return Ok(Err(Gate::Wait(
                 "the batch's groups are being listed".into(),
             )));
@@ -187,7 +191,7 @@ async fn listing(
                 return Ok(Ok(g));
             }
             Err(class) => {
-                let said = super::gates::log_head(front.exec(), &id).await;
+                let said = front.jobs().log_head(&id).await;
                 let hold = {
                     let mut ends = saman::lock(&front.groups().ends);
                     let e = ends.entry(tree.to_owned()).or_default();
@@ -333,8 +337,8 @@ pub async fn gate(
         return Ok(Gate::Pass);
     }
     // a group counts a run made with this machine's toolchain, here (the stamp runs the tools, off the worker)
-    let stamp = crate::exec::env_stamp_ready().await;
-    let evidence = here(&stamp, &evidence);
+    let (stamp, platform) = (front.jobs().env_stamp().await, front.jobs().platform());
+    let evidence = here(&stamp, &platform, &evidence);
     // a row that failed, then passed on the same tree holds the batch: flakes are fixed at the cause
     let flakes = vordr::gates::flake_holds(pack, &evidence);
     if !flakes.is_empty() {
@@ -470,8 +474,11 @@ async fn reruns(
         })
         .await
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let stamp = crate::exec::env_stamp_ready().await;
-    let evidence: Vec<_> = evidence.iter().map(|e| here(&stamp, e)).collect();
+    let (stamp, platform) = (front.jobs().env_stamp().await, front.jobs().platform());
+    let evidence: Vec<_> = evidence
+        .iter()
+        .map(|e| here(&stamp, &platform, e))
+        .collect();
     let mut rows: Vec<Option<Vec<String>>> = Vec::new();
     // a one-member batch's tip alone is the batch's tree: its red groups run there once more first (a pass then is a
     // flake, which holds at the next look; a second fail is the tip's red)

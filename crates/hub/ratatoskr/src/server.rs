@@ -653,7 +653,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // a job's end wakes the session that started it
     long.spawn(
         "wake:run",
-        crate::agents::wake::run(front.clone(), front.core.exec.subscribe()),
+        crate::agents::wake::run(front.clone(), front.job_ends()),
     );
     // the job store's commits tell the cells of the sessions whose jobs they moved
     long.spawn(
@@ -665,7 +665,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     front.core.exec.settling();
     long.spawn(
         "orch:evidence",
-        crate::orch::evidence::run(front.clone(), front.core.exec.subscribe()),
+        crate::orch::evidence::run(front.clone(), front.job_ends()),
     );
     // `RATATOSKR_SEED_SCENE=1` (test-hooks): one plan run for the look scenes, once, into a fresh store
     #[cfg(feature = "test-hooks")]

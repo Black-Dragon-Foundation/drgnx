@@ -2,19 +2,16 @@
 //! prompts the session that started a job when the job ends, with its summary.  The session between the job's start
 //! and its end spends no model request; one idle past `agents-close-idle-after` is closed and resumed here.
 
-use crate::exec::JobEvent;
 use crate::host::Host;
 use runstav::methods::exec::{ExecDone, ExecStatus};
 use std::sync::Arc;
+use stjorn::host::{EndsGap, JobEnds};
 
 /// What the woken agent reads: the job, how it ended, the parsed summary and where the whole log is.
 /// What the session's prompt for JOB's end is keyed by.
 pub fn wake_key(job: &str) -> String {
     format!("wake:{job}")
 }
-
-// the text lives with the job's end, in `leidangr`
-pub use crate::exec::ends::wake_text;
 
 pub fn now() -> f64 {
     crate::clock::wall_secs()
@@ -60,7 +57,12 @@ pub async fn deliver(front: &dyn Host, done: &ExecDone) {
     };
     match front
         .agent_hub()
-        .wake(front, &sid, wake_text(done), wake_key(&done.id))
+        .wake(
+            front,
+            &sid,
+            front.jobs().wake_text(done),
+            wake_key(&done.id),
+        )
         .await
     {
         Ok(()) => tracing::info!(sid, job = done.id, "wake: delivered to the session's cell"),
@@ -89,7 +91,7 @@ pub async fn recover(front: &dyn Host) {
         })
     };
     for job in rows {
-        let Some(done) = front.exec().done(&job).await else {
+        let Some(done) = front.jobs().done(&job).await else {
             drop_row(job).await;
             continue;
         };
@@ -106,7 +108,7 @@ pub async fn recover(front: &dyn Host) {
         deliver(front, &done).await;
     }
     // a job that ended with no row on file: the hub died between its result and the row
-    let listed = match front.exec().list(None, false).await {
+    let listed = match front.jobs().list(None, false).await {
         Ok(rows) => rows,
         Err(e) => {
             // the jobs cannot be read: the sweep is not done, and the log says so (the next start sweeps again)
@@ -131,7 +133,7 @@ pub async fn recover(front: &dyn Host) {
             }
             Err(_) => true,
         };
-        let Some(done) = front.exec().done(&r.id).await else {
+        let Some(done) = front.jobs().done(&r.id).await else {
             continue;
         };
         if held {
@@ -172,7 +174,7 @@ pub async fn watch(front: Arc<dyn Host>, mut changes: straumr::Subscription) {
         // a change or a resync alike: the jobs are read from the store, which is the truth
         changes.next().await;
         let mut now: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-        let running = match front.exec().list(None, true).await {
+        let running = match front.jobs().list(None, true).await {
             Ok(rows) => rows,
             Err(e) => {
                 // an unreadable store is no "no jobs": what was told stays told until a read succeeds
@@ -199,12 +201,12 @@ pub async fn watch(front: Arc<dyn Host>, mut changes: straumr::Subscription) {
     }
 }
 
-/// Until the hub ends: a job's end is a prompt to its starter.  EVENTS was subscribed before
+/// Until the hub ends: a job's end is a prompt to its starter.  ENDS was subscribed before
 /// the jobs of a hub before this one were watched again, so none of their ends is missed.
-pub async fn run(front: Arc<dyn Host>, mut events: tokio::sync::broadcast::Receiver<JobEvent>) {
+pub async fn run(front: Arc<dyn Host>, mut ends: Box<dyn JobEnds>) {
     loop {
-        match events.recv().await {
-            Ok(JobEvent::Done(done)) => {
+        match ends.next().await {
+            Ok(done) => {
                 front.manager().job_ended(&done);
                 tracing::info!(job = done.id, session = ?done.session, "wake: a job ended");
                 if done.session.is_some() {
@@ -216,14 +218,13 @@ pub async fn run(front: Arc<dyn Host>, mut events: tokio::sync::broadcast::Recei
                     });
                 }
             }
-            Ok(_) => {}
             // the receiver fell behind: the job store is the truth, and the owner catches up from it (data-flow design
             // §8.7): every job end with no wake row is filed and delivered, as after a restart
-            Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+            Err(EndsGap::Lagged(n)) => {
                 tracing::warn!("{n} job events missed: catching up from the job store");
                 recover(front.as_ref()).await;
             }
-            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            Err(EndsGap::Closed) => return,
         }
     }
 }

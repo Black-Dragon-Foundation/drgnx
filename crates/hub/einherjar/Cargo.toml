@@ -27,7 +27,6 @@ las = { path = "../las", version = "0.1.0" }  # the agent CLIs' lock
 spegill = { path = "../spegill", version = "0.1.0" }  # recording a run
 kanna = { path = "../kanna", version = "0.1.0" }  # the browser core (the web door)
 dromi = { path = "../dromi", version = "0.1.0" }  # the sandbox a session launches in
-leidangr = { path = "../leidangr", version = "0.1.0" }  # the jobs a turn waits on
 stjorn = { path = "../stjorn", version = "0.1.0" }
 starf = { path = "../starf", version = "0.1.0" }
 fylgja = { path = "../fylgja", version = "0.1.0" }  # what goes with a session: identity, trust, grants, the queue, transcripts

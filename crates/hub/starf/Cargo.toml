@@ -20,7 +20,6 @@ eykt = { path = "../eykt", version = "0.1.0" }
 vitni = { path = "../vitni", version = "0.1.0" }  # the writer of work.db (coord)
 hattr = { path = "../hattr", version = "0.1.0" }
 kall = { path = "../kall", version = "0.1.0" }
-leidangr = { path = "../leidangr", version = "0.1.0" }  # the machines' queue (runners::queue)
 stjorn = { path = "../stjorn", version = "0.1.0" }
 runstav = { path = "../runstav", version = "0.1.0" }
 urdr = { path = "../urdr", version = "0.1.0" }

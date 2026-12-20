@@ -401,6 +401,12 @@ struct TurnUse {
     cost: Option<f64>,
 }
 
+/// The jobs session SID started that wait or run, by id, as JOBS reads them from the job store: the one derivation of
+/// what a session waits on (a session keeps no list of its own).
+pub(crate) fn running_ids(jobs: &dyn stjorn::host::Jobs, sid: &str) -> Vec<String> {
+    jobs.running(sid).into_iter().map(|j| j.id).collect()
+}
+
 /// A session the hub holds.
 pub struct Session {
     pub id: String,
@@ -458,8 +464,6 @@ pub struct Session {
     next_request: AtomicU64,
     /// The Always grants the user gave this session ([`super::grants`]).
     grants: super::grants::Ledger,
-    /// The hub's running jobs: a session whose turn ends while one of its own runs waits for it.
-    live: Arc<crate::exec::Live>,
     /// Waits refused since the turn began (a running job's `job_result`/`job_log`, a sleep loop).
     wait_refusals: AtomicU32,
     /// The session's cell: its row, its watch, the process serving it ([`cell`]).  This object is a process of it.
@@ -1058,12 +1062,11 @@ impl Session {
 
     /// The jobs the session itself started (`exec/start`), as items of its background list.
     fn own_jobs(&self) -> Vec<runstav::methods::agents::BackgroundItem> {
-        self.live
-            .jobs(&self.id)
+        self.front()
+            .map(|f| f.jobs().running(&self.id))
+            .unwrap_or_default()
             .into_iter()
-            .map(|(id, label, started)| {
-                background::job_item(&id, &label, (started * 1000.0) as u64)
-            })
+            .map(|j| background::job_item(&j.id, &j.label, (j.started * 1000.0) as u64))
             .collect()
     }
 
@@ -1072,7 +1075,7 @@ impl Session {
     /// nothing is sent.
     pub async fn background_cancel(&self, front: &dyn Host, item: &str) -> Result<(), Error> {
         use background::Route;
-        let own = self.live.ids(&self.id).iter().any(|j| j == item);
+        let own = self.job_ids().iter().any(|j| j == item);
         let found = if own {
             self.own_jobs().into_iter().find(|i| i.id == item)
         } else {
@@ -1091,7 +1094,7 @@ impl Session {
             Route::ToolCall(id) => self.conn.cancel_tool_call(&self.acp, &id).await,
             Route::Subagent(id) => self.conn.cancel_child(&SessionId::new(id)),
             Route::Job(id) => {
-                return front.exec().stop(&id).await.map(drop);
+                return front.jobs().stop(&id).await.map(drop);
             }
         };
         sent.map_err(|e| match e {
@@ -1104,6 +1107,8 @@ impl Session {
 
     pub fn snapshot(&self) -> Snapshot {
         let identity = self.identities.get(&self.id);
+        // the jobs it started, read from the hub before any lock of the session is taken
+        let jobs = self.job_ids();
         // the row first, then the State (the lock order)
         let row = self.cell.row();
         let st = lock(&self.state);
@@ -1149,7 +1154,7 @@ impl Session {
             provider: self.provider.clone(),
             parent: self.parent.clone(),
             about: self.about.clone(),
-            waiting_on: Some(self.live.ids(&self.id).join(","))
+            waiting_on: Some(jobs.join(","))
                 .filter(|j| status == SessionStatus::Waiting && !j.is_empty()),
             hooked: self.hooked.clone(),
             panel: self.panel.snapshot(),
@@ -1599,6 +1604,8 @@ impl Session {
 
     /// What the supervisor reads of this session.
     pub fn observe(&self) -> crate::supervisor::Obs {
+        // the jobs it started, read from the hub before any lock of the session is taken
+        let jobs = self.job_ids();
         let row = self.cell.row();
         let st = lock(&self.state);
         let core = st.core();
@@ -1618,7 +1625,7 @@ impl Session {
                 .as_ref()
                 .and_then(|u| Some(u.used? / u.size.filter(|s| *s > 0.0)?)),
             context_tokens: st.usage.as_ref().and_then(|u| u.used),
-            jobs: self.live.ids(&self.id),
+            jobs,
             held: core.wheel().is_some(),
         }
     }
@@ -1905,7 +1912,15 @@ impl Session {
 
     /// A job this session started runs: when its turn ends the session waits for it (no model request).
     pub fn has_jobs(&self) -> bool {
-        !self.live.ids(&self.id).is_empty()
+        !self.job_ids().is_empty()
+    }
+
+    /// The jobs this session started that wait or run, by id: the hub's job store as the jobs port reads it (none
+    /// before the hub is bound).
+    fn job_ids(&self) -> Vec<String> {
+        self.front()
+            .map(|f| running_ids(f.jobs(), &self.id))
+            .unwrap_or_default()
     }
 
     /// Closed on purpose (idle on a job, a swap that never came): the agent's process is gone, a wake or a send

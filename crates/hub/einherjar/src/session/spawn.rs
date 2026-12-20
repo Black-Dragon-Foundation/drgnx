@@ -276,11 +276,12 @@ pub(super) async fn spawn_spec(
             .agents_session_memory
             .clone();
         let (own_sid, own_spec) = (sid.to_owned(), spec.clone());
+        let units = front.session_units();
         let scoped = crate::clock::blocking(move |b| {
-            crate::exec::unit::systemd_user(b).then(|| {
+            (units.systemd_user)(b).then(|| {
                 (
-                    crate::exec::unit::session_scope(b, own_spec, &own_sid, &memory),
-                    crate::exec::unit::session_unit_name(&own_sid),
+                    (units.scope)(b, own_spec, &own_sid, &memory),
+                    (units.unit_name)(&own_sid),
                 )
             })
         })
@@ -1612,7 +1613,6 @@ pub(super) fn assemble(
         net: Mutex::new(l.net),
         next_request: AtomicU64::new(1),
         grants: super::super::grants::Ledger::default(),
-        live: front.exec().live(),
         wait_refusals: AtomicU32::new(0),
         state: Mutex::new(State::with_core(cell.core())),
         cell,
