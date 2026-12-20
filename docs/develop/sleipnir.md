@@ -1234,7 +1234,7 @@ attempt ends.
     lower directory (the kernel answers `EXDEV`, no redirect is made, so the tool copies, as on any overlay). Each job sees the
     lower as it was when its layer opened.
 - **The file-system matrix** (`tests/fs_matrix.rs`, stage `fsmatrix`). One mounted ext4, xfs and btrfs
-  (`tooling/fs-matrix-setup.sh`) run the same life of a folder: the probe finds each one's clone (xfs and btrfs) and overlay, and
+  (`test/runners/fs-matrix-setup.sh DIR`) run the same life of a folder: the probe finds each one's clone (xfs and btrfs) and overlay, and
   on each the second stage runs as a layer over the build folder, which the settle after the result merges and walks. The folder with the mounts is the runner's own word: `fs-matrix = "PATH"` under `[features]` of its
   `runner.conf`. The runner then offers the `fs-matrix` feature (a job that asks is placed only on a runner that offers it), and the job gets the folder read-write at `/fs-matrix` with
   `DRGNX_TEST_FS_MATRIX` naming it (`-v PATH:/fs-matrix:rw,z`: the `z` relabel opens every folder, so an ext4 mount

@@ -290,8 +290,10 @@ own grant, `ratatoskr runner feature NAME build-net on --project P` (`runner fea
 A machine's owner may keep its builds off the network whatever you allow: `build-net = "off"` under `[features]` of its
 `runner.conf`. Without a way to build, an image build waits saying which command allows it.
 
-A machine whose owner mounted the file-system matrix (`tooling/fs-matrix-setup.sh` in the source tree) offers it to the
-tests of the output pool with `fs-matrix = "PATH"` under `[features]` of its `runner.conf`; a stage that asks for the
+A machine whose owner mounted the file-system matrix offers it to the tests of the output pool with
+`fs-matrix = "PATH"` under `[features]` of its `runner.conf`. `test/runners/fs-matrix-setup.sh DIR` in the source tree
+makes the mounts in a folder of your own (it asks sudo for each mount unit and prints the command first) and prints that
+line, with `PATH` set to `DIR/mnt`; `--status` says what is there, `--remove` takes all of it away. A stage that asks for the
 `fs-matrix` feature is placed only on such a machine. An ext4 mount must have no `lost+found` folder: the runner mounts
 the matrix with podman's `z` relabel, which cannot open that root-owned folder (the setup removes it; `--status` says
 whether it is there).

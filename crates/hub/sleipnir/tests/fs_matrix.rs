@@ -1,7 +1,7 @@
 //! The pool's file-system rules on one mounted file system of each type (ext4, xfs, btrfs), by what the file system
 //! does, never by its name: the probe's clone and overlay facts, and a layer over an idle folder wherever an overlay mounts.
 //!
-//! The mounts come from `tooling/fs-matrix-setup.sh`; a job that asks for the runner's `fs-matrix` feature gets their
+//! The mounts come from `test/runners/fs-matrix-setup.sh`; a job that asks for the runner's `fs-matrix` feature gets their
 //! folder in `DRGNX_TEST_FS_MATRIX` (the runner's own word, `fs-matrix = "PATH"` in its `runner.conf`). A test that does
 //! not find its mount fails and names it: this file is run by the stage that asks for the feature, never skipped.
 #![cfg(target_os = "linux")]
@@ -15,12 +15,12 @@ use std::path::{Path, PathBuf};
 /// The folder of file system KIND, or a failure that names what is missing.
 fn mount(b: &saman::Blocking, kind: &str) -> PathBuf {
     let base = stig::var("DRGNX_TEST_FS_MATRIX").unwrap_or_else(|| {
-        panic!("DRGNX_TEST_FS_MATRIX is not set: run this with the runner's `fs-matrix` feature (tooling/fs-matrix-setup.sh)")
+        panic!("DRGNX_TEST_FS_MATRIX is not set: run this with the runner's `fs-matrix` feature (test/runners/fs-matrix-setup.sh)")
     });
     let dir = Path::new(&base).join(kind);
     assert!(
         eitri::fs::present(b, &dir),
-        "the {kind} mount {} is missing: tooling/fs-matrix-setup.sh makes it",
+        "the {kind} mount {} is missing: test/runners/fs-matrix-setup.sh makes it",
         dir.display()
     );
     dir

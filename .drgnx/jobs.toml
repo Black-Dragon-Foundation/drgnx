@@ -530,7 +530,7 @@ uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # The pool's rules on one mounted file system of each type (`crates/hub/sleipnir/tests/fs_matrix.rs`). The mounts are the
-# runner's own (`tooling/fs-matrix-setup.sh`; `fs-matrix = "PATH"` under `[features]` of its `runner.conf`): only a runner
+# runner's own (`test/runners/fs-matrix-setup.sh`; `fs-matrix = "PATH"` under `[features]` of its `runner.conf`): only a runner
 # that offers the `fs-matrix` feature takes this stage, and `sandbox` lets the overlay probe mount in a user namespace. In
 # no gate: a machine without the mounts has no matrix to run.
 [[stage]]
