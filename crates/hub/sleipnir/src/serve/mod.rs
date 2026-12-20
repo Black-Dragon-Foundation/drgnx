@@ -2213,7 +2213,6 @@ pub(crate) fn tests_spec() -> forseti::JobSpec {
         timeout_s: 60,
         restartable: true,
         writes_tree: false,
-        priority: None,
         for_user: None,
         gate: None,
         expect: Expect::default(),

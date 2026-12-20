@@ -64,7 +64,7 @@ fn a_stages_priority_is_the_checks_and_an_agents_command_has_none_of_its_own() {
     let (agent, user) = (Starter::Session("s1".into()), Starter::User);
     let with = |starter: Starter, pack: bool, n: Option<u8>| {
         let mut s = spec(starter, d.path(), "true", Duration::from_secs(30));
-        s.place.priority = n;
+        s.place.asked_priority = n;
         s.place.pack = pack.then(crate::runners::check::PackJob::default);
         s.priority()
     };

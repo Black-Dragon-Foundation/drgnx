@@ -52,7 +52,6 @@ fn spec(trust: JobTrust, keys: &[&str]) -> JobSpec {
         timeout_s: 60,
         restartable: false,
         writes_tree: false,
-        priority: None,
         for_user: None,
         gate: None,
         expect: Expect::default(),

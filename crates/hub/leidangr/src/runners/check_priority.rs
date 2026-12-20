@@ -48,7 +48,7 @@ pub fn stamp(
     worktree: &std::path::Path,
     tag: Option<&str>,
 ) {
-    place.priority = Some(priority.number());
+    place.asked_priority = Some(priority.number());
     place.worktree = Some(worktree.display().to_string());
     place.tag = tag.map(str::to_string);
 }
@@ -129,7 +129,7 @@ mod tests {
         );
         assert_eq!(
             (
-                place.priority,
+                place.asked_priority,
                 place.worktree.as_deref(),
                 place.tag.as_deref()
             ),
@@ -141,7 +141,7 @@ mod tests {
             std::path::Path::new("/w"),
             None,
         );
-        assert_eq!((place.priority, place.tag), (Some(5), None));
+        assert_eq!((place.asked_priority, place.tag), (Some(5), None));
     }
 
     /// [D] pure: a pipeline's word goes to its stages; a stage's own word beats it.

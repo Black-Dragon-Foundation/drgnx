@@ -1,4 +1,4 @@
-{"scenario": "runners/health-ended-names-the-runner-the-verdict-and-the-reason", "requires": ["v1", "test-hooks"], "doc": "[B] a runner's health check that ends is told to a subscribed user connection as the event runners/health-ended: the runner's name, the verdict (pass, unknown or fail) and the reason in words. The runner here refuses the canary with text and no typed reason (a bundle that lacks a helper) and answers the ping with a clock far off the hub's, so the check ends at once with `fail` and a reason (it needs no 120 s wait for an answer that never comes). `ratatoskr update` waits on this event for each upgraded runner's canary."}
+{"scenario": "runners/health-ended-names-the-runner-the-verdict-and-the-reason", "requires": ["v1", "test-hooks"], "doc": "[B] a runner's health check that ends is told to a subscribed user connection as the event runners/health-ended: the runner's name, the verdict (pass, unknown or fail) and the reason in words. The runner here refuses the canary with text and no typed reason (a bundle that lacks a helper) and answers the ping with a clock far off the hub's, so the check ends at once with `fail` and a reason (it needs no 120 s wait for an answer that never comes). `ratatoskr update` waits on this event for each upgraded runner's canary. The runner answers with the protocol version of the hub's own `hello`: a fixed number goes stale at the next raise, and a runner of another version gets no health check (`OldProtocol`), so no `probe` comes."}
 {"do": "root"}
 {"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "role": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
 {"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
@@ -6,8 +6,8 @@
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "subscribe"}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": true}}
 {"do": "runner_accept", "runner": "r1", "within_ms": 15000}
-{"do": "expect", "conn": "r1", "json": {"t": "hello", "hub_id": "hub"}, "within_ms": 10000}
-{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": 12, "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
+{"do": "expect", "conn": "r1", "json": {"t": "hello", "version": "$capture:proto", "hub_id": "hub"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": "$proto", "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
 {"do": "expect", "conn": "r1", "json": {"t": "probe"}, "within_ms": 10000}
 {"do": "send", "conn": "r1", "json": {"t": "probe-result", "facts": {"arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100}, "missing": [], "features": [], "mem_available_mib": 4096}}
 {"do": "expect", "conn": "r1", "json": {"t": "ping", "at": "$capture:at", "ms": "$capture:ms"}, "within_ms": 10000}

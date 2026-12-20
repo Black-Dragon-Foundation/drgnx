@@ -5035,8 +5035,17 @@ name, so `pins` stay empty). `exec/start` lost `check_machine` and the agents' s
 `machine` names `auto` (the default), `local` or a runner the queue knows (else `invalid-params`); `priority` (1–5) is
 honoured on the user's connections only (a session's is `invalid-params`); `job_start` takes `JobStartParams`,
 `exec/start`'s fields without `priority`, so an agent's request that names one is refused as an unknown field.
-`exec/bump {id}` (classes `[User]`) sets a queued job's priority to 1. `ExecRow` gained `machine`, `attempt`,
+`exec/bump {id}` (classes `[User]`) sets a live job's priority to 1; an ended job is not bumped, and the answer says
+that no queue holds it. `ExecRow` gained `machine`, `attempt`,
 `waiting` and `priority`.
+
+A job has one live priority, its `own` in the job store. The start's request is kept apart, as it was asked
+(`Placement::asked_priority`: `exec/start`'s `priority` on the user's connections, or a check's stage word): it sets the
+first `own` when the job enters the queue (`ExecSpec::priority`), and nothing writes it again. `exec/bump` and
+`jobs/priority {job|tag, priority}` (`ratatoskr jobs priority J|tag=T urgent|gate|author|background`) go through the
+queue's one writer, and so does a check that joins a job in flight and raises it to its own stage's priority: the one writer of `own` (`set_own_in`, in the owner thread): it changes a live job only, and asks the queue to
+place again at once (an event, no wait for the tick). A queued job moves in the order; a running one keeps its attempt,
+and the allocator reads the new priority. `exec/get`'s `priority` is `own`.
 
 The queue's state is one `Core` (`runners/queue/core.rs`). It holds the job store and everything the queue keeps beside
 it, and the owner thread below is the only thing that touches it: it is a local of the thread's loop, with no lock and no

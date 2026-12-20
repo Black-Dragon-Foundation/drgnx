@@ -44,6 +44,39 @@ fn a_new_priority_is_the_jobs_rank_and_an_unknown_id_changes_nothing() {
     .unwrap();
 }
 
+// [D] pure: a bump and a new priority, in either order, leave the job one live priority (`own`, the last one set); the
+// check's first request is kept as it was asked, never rewritten as a second copy
+#[test]
+fn a_bump_and_a_new_priority_in_either_order_leave_one_live_priority() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            q.submit_on_owner(job("x1", Priority::P3, 64), 100);
+            q.submit_on_owner(job("x2", Priority::P3, 64), 100);
+            let state = |id: &str| {
+                let id = id.to_string();
+                q.core(move |st| st.job(&id).map(|j| (j.own, j.place.asked_priority)))
+            };
+            assert!(q.bump_on_owner("x1"));
+            assert_eq!(q.reprioritize_on_owner(&["x1"], 5), vec!["x1".to_string()]);
+            assert_eq!(
+                state("x1"),
+                Some((Priority::P5, None)),
+                "bump, then priority 5"
+            );
+            assert_eq!(q.reprioritize_on_owner(&["x2"], 4), vec!["x2".to_string()]);
+            assert!(q.bump_on_owner("x2"));
+            assert_eq!(
+                state("x2"),
+                Some((Priority::P1, None)),
+                "priority 4, then bump"
+            );
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: --force of a held job is refused, naming what it waits for (it passes soft holds only)
 #[test]
 fn force_of_a_held_job_says_what_it_waits_for() {
