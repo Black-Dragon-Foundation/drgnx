@@ -504,19 +504,34 @@ impl Queue {
         }
     }
 
-    /// Runner NAME said a state that lets more in (more free memory or disk, the stop over): only the refusals that depend
-    /// on the room end: no room for the memory, the disk need and the disk's stop floor. Every other
-    /// refusal ends with its own event (a finish there, a core more free, a new link, and a disk report for the disk's
-    /// state, [`Queue::disk_may_end`]): a memory rise says nothing of them.
-    fn room_may_end(st: &mut Core, name: &str) {
+    /// Runner NAME said a state that lets more in (more free memory or disk, the stop over), with FREE_MIB free for jobs
+    /// and its DISK: only the refusals that depend on the room may end, and each only when the new state covers it: no
+    /// room for the memory when FREE_MIB covers its need, the disk need when the disk covers it with its reserve above
+    /// the stop floor, the stop floor when the disk is back at it. A rise that stays below a held job's need keeps it
+    /// held (the NoRoom loop, 2026-12-20: every jitter of free memory gave back jobs that need far more, each refused
+    /// again about once a second). Every other refusal ends with its own event (a finish there, a core more free, a new
+    /// link, and a disk report for the disk's state, [`Queue::disk_may_end`]): a memory rise says nothing of them.
+    fn room_may_end(
+        st: &mut Core,
+        name: &str,
+        free_mib: i64,
+        disk: Option<forseti::attempt::DiskRoom>,
+    ) {
         if let Some(r) = st.runners.get_mut(name) {
-            r.busy_held.retain(|_, why| {
-                !matches!(
-                    why,
-                    WaitReason::NoRoom { .. }
-                        | WaitReason::DiskNeed { .. }
-                        | WaitReason::DiskFloorStop { .. }
-                )
+            r.busy_held.retain(|_, why| match why {
+                WaitReason::NoRoom { need_mib, .. } => {
+                    free_mib < i64::try_from(*need_mib).unwrap_or(i64::MAX)
+                }
+                WaitReason::DiskNeed {
+                    need_mib,
+                    reserved_mib,
+                    ..
+                } => disk.is_none_or(|d| {
+                    forseti::disk::hold::disk_hold(d.free_mib, *need_mib, *reserved_mib, d.stop_mib)
+                        .is_some()
+                }),
+                WaitReason::DiskFloorStop { .. } => disk.is_none_or(|d| d.free_mib < d.stop_mib),
+                _ => true,
             });
         }
     }
@@ -844,6 +859,7 @@ impl Queue {
                 if battery_moved {
                     Self::never_may_end(st, runner);
                 }
+                let free_now = frame.free_for_jobs_mib;
                 if let Some(r) = st.runners.get_mut(runner) {
                     r.version = version;
                     if !filling {
@@ -867,7 +883,7 @@ impl Queue {
                     });
                 }
                 if more {
-                    Self::room_may_end(st, runner);
+                    Self::room_may_end(st, runner, free_now, disk);
                 }
                 return;
             }
