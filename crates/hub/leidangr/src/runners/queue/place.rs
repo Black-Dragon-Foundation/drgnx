@@ -407,8 +407,10 @@ impl Queue {
             st.drain_head = None;
         }
         let mut can: BTreeSet<String> = BTreeSet::new();
+        // each runner's room head: the first waiting job of the highest priority that it could take, with its need there
+        let mut room: BTreeMap<String, forseti::control::RoomHead> = BTreeMap::new();
         let mut finish: Vec<(String, f64)> = vec![];
-        for (job, _) in waiting {
+        for (job, prio) in waiting {
             let Some(q) = st.job(&job.id.0) else { continue };
             let (cands, off) = self.candidates(st, job, &q, None);
             let send = q.place.send.forseti(self.local_takes_jobs(st));
@@ -426,6 +428,16 @@ impl Queue {
                     continue;
                 }
                 can.insert(c.name.clone());
+                if room.get(&c.name).is_none_or(|h| *prio > h.prio) {
+                    let est = st.estimate_on(&job.spec, q.place.sizing.as_ref(), &c.name, 0);
+                    room.insert(
+                        c.name.clone(),
+                        forseti::control::RoomHead {
+                            prio: *prio,
+                            need_mib: est.mem_p95_mib.unwrap_or(0).max(job.spec.mem_mib.min),
+                        },
+                    );
+                }
                 if head.is_some_and(|h| h.id == job.id) {
                     let e = forseti::finish_with(job, c, now, &st.learned, None).expected_s;
                     finish.push((c.name.clone(), e));
@@ -466,9 +478,13 @@ impl Queue {
             let Some(rr) = st.runners.get_mut(&name) else {
                 continue;
             };
-            if rr.waiting_told != Some(yes) {
-                rr.session.send(Frame::JobWaiting { yes, head: None });
-                rr.waiting_told = Some(yes);
+            let told_room = (yes, room.get(&name).copied());
+            if rr.waiting_told != Some(told_room) {
+                rr.session.send(Frame::JobWaiting {
+                    yes,
+                    head: told_room.1,
+                });
+                rr.waiting_told = Some(told_room);
             }
             if rr.head_told != told {
                 rr.session.send(Frame::NoJob { head: told.clone() });

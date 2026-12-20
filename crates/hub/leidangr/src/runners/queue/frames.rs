@@ -1019,6 +1019,7 @@ impl Queue {
                 pct,
                 box_left_s,
                 by,
+                for_prio,
                 ..
             } => {
                 if st.attempts.frame_ok(runner, &r) == Some(false) {
@@ -1028,11 +1029,7 @@ impl Queue {
                             now.saturating_add(box_left_s),
                         ),
                         None => (
-                            crate::runners::job::phase::FrozenWhy::Control {
-                                need_mib,
-                                signal,
-                                pct,
-                            },
+                            frozen_why(need_mib, signal, pct, for_prio),
                             now.saturating_add(box_left_s)
                                 .saturating_add(st.settings_of(runner, None).freeze_max_s),
                         ),
@@ -2780,12 +2777,26 @@ fn reported_of(z: &sleipnir::proto::FrozenInfo) -> jb::Reported {
     jb::Reported {
         why: match &z.by {
             Some(by) => jb::phase::FrozenWhy::User { by: by.clone() },
-            None => jb::phase::FrozenWhy::Control {
-                need_mib: z.need_mib,
-                signal: z.signal,
-                pct: z.pct,
-            },
+            None => frozen_why(z.need_mib, z.signal, z.pct, z.for_prio),
         },
         box_left_s: z.box_left_s,
+    }
+}
+
+/// Why the runner's controller froze an attempt: for a waiting job of priority FOR_PRIO (a priority freeze), else for
+/// SIGNAL at PCT percent; NEED_MIB is the job's need.
+fn frozen_why(
+    need_mib: u64,
+    signal: Option<forseti::control::Signal>,
+    pct: u32,
+    for_prio: Option<forseti::Priority>,
+) -> jb::phase::FrozenWhy {
+    match for_prio {
+        Some(for_prio) => jb::phase::FrozenWhy::Priority { need_mib, for_prio },
+        None => jb::phase::FrozenWhy::Control {
+            need_mib,
+            signal,
+            pct,
+        },
     }
 }

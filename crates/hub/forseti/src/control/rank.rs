@@ -1,7 +1,7 @@
 //! Which job to act on (the allocator design, 5.3.5): lowest priority first, then the youngest, then the one acted on
 //! fewer times. A job near its end waits unless it is the only one; a protected job is never named by a kill.
 
-use crate::model::JobId;
+use crate::model::{JobId, Priority};
 
 use super::{Facts, Knobs, Running};
 
@@ -24,6 +24,44 @@ pub(super) fn order<'a>(f: &'a Facts, k: &Knobs, skip: &[JobId], kill: bool) -> 
         .filter(|r| !(kill && r.est.protected))
         .filter(|r| alone || !near_end(r, k))
         .collect();
+    sort(&mut v);
+    v
+}
+
+/// The candidates of the priority room for a head of PRIO (the priority-room design, 4): running jobs of a lower
+/// priority, not frozen, not protected, not near their end (even alone) and not in SKIP (their freeze cooldown), in the
+/// order to act.
+pub(super) fn room<'a>(
+    f: &'a Facts,
+    k: &Knobs,
+    prio: Priority,
+    skip: &[JobId],
+) -> Vec<&'a Running> {
+    let mut v: Vec<&Running> = f
+        .running
+        .iter()
+        .filter(|r| r.frozen_since_ms.is_none() && r.priority < prio)
+        .filter(|r| !r.est.protected && !near_end(r, k) && !skip.contains(&r.job))
+        .collect();
+    sort(&mut v);
+    v
+}
+
+/// The priority-frozen jobs of F in the reverse of the order to act: the one frozen last thaws first (the priority-room
+/// design, 5).
+pub(super) fn thaw_order(f: &Facts) -> Vec<&Running> {
+    let mut v: Vec<&Running> = f
+        .running
+        .iter()
+        .filter(|r| r.frozen_since_ms.is_some() && r.frozen_for.is_some())
+        .collect();
+    sort(&mut v);
+    v.reverse();
+    v
+}
+
+/// The order to act: lowest priority first, then the youngest, then the one acted on fewer times.
+fn sort(v: &mut [&Running]) {
     v.sort_by(|a, b| {
         b.priority
             .number()
@@ -31,5 +69,4 @@ pub(super) fn order<'a>(f: &'a Facts, k: &Knobs, skip: &[JobId], kill: bool) -> 
             .then(a.elapsed_s.total_cmp(&b.elapsed_s))
             .then(a.acted.cmp(&b.acted))
     });
-    v
 }

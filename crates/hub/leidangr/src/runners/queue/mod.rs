@@ -673,9 +673,9 @@ struct Remote {
     /// The pull that stands (the free-for-jobs figure it said): kept until a job answers it, or a `state` that is not `fill`
     /// ends it. The hub gives a job only to a runner that pulls; the runner is the one that decides it can start one.
     pull: Option<i64>,
-    /// What the runner was last told of waiting jobs (`job-waiting`): sent again only when it changes, and after each
-    /// `hello-ok`.
-    waiting_told: Option<bool>,
+    /// What the runner was last told of waiting jobs (`job-waiting`: whether one waits that it could take, and its room
+    /// head): sent again only when it changes, and after each `hello-ok`.
+    waiting_told: Option<(bool, Option<forseti::control::RoomHead>)>,
     /// The head the runner was last told (`no-job` or `job`): sent again only when it changes.
     head_told: Option<forseti::control::Head>,
     /// The input keys its attempts synced, newest last (at most [`SYNCED_KEPT`]): their bytes are there.

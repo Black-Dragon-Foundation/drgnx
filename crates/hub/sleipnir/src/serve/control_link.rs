@@ -11,8 +11,8 @@ use std::path::Path;
 use forseti::JobId;
 use forseti::attempt::{DiskRoom, Version, epoch};
 use forseti::control::{
-    Action, Ctl, Event, Facts, Next as NextJob, Pressure, Running, Signal, StateFrame, Targets,
-    WINDOW_MS, step,
+    Action, Ctl, Event, Facts, Next as NextJob, Pressure, RoomHead, Running, Signal, StateFrame,
+    Targets, WINDOW_MS, step,
 };
 
 use super::{Next, Serve, now_ms};
@@ -200,6 +200,9 @@ pub(super) struct Link {
     head: Option<forseti::control::Head>,
     /// The hub's word that a job waits which this runner could take.
     waiting: bool,
+    /// The hub's room head (`job-waiting`) heard before the first look, when there is no controller to take it: the
+    /// event owed to the controller, delivered once at its first look and then gone (the head lives in `Ctl`).
+    head_owed: Option<Option<RoomHead>>,
 }
 
 impl Link {
@@ -235,6 +238,7 @@ impl Link {
             pulled: None,
             head: None,
             waiting: false,
+            head_owed: None,
         }
     }
 
@@ -354,7 +358,8 @@ impl<W: Write + 'static> Serve<W> {
                         .control
                         .frozen_since_ms
                         .map(|s| now.saturating_sub(wall.saturating_sub(s))),
-                    frozen_for: None,
+                    // a priority freeze: the record says for which head (the priority-room design, 6)
+                    frozen_for: l.control.frozen_since_ms.and(l.control.for_prio),
                     tokens: 1,
                 }
             })
@@ -531,13 +536,28 @@ impl<W: Write + 'static> Serve<W> {
             .map_or(Next::Go, |(_, n)| n)
     }
 
-    /// The hub says whether a job waits that this runner could take: the controller reads it (the bounded re-read).
-    pub(super) fn job_waiting(&mut self, yes: bool) -> Next {
-        if self.link.waiting == yes {
+    /// The hub says whether a job waits that this runner could take (the controller reads it for the bounded re-read),
+    /// and HEAD, the first waiting job of the highest priority with its need: a change of the head is the controller's
+    /// `Event::Head` (the priority-room design, 4), which writes it into the controller's state. Before the first look
+    /// there is no controller: the head is handed to it at that look.
+    pub(super) fn job_waiting(&mut self, yes: bool, head: Option<RoomHead>) -> Next {
+        let was = self.link.ctl.as_ref().map(|c| c.room_head);
+        if was.is_none() {
+            self.link.waiting = yes;
+            self.link.head_owed = Some(head);
             return Next::Go;
         }
+        if was == Some(head) {
+            if self.link.waiting == yes {
+                return Next::Go;
+            }
+            self.link.waiting = yes;
+            return self
+                .ctl_step(Event::JobWaiting, None)
+                .map_or(Next::Go, |(_, n)| n);
+        }
         self.link.waiting = yes;
-        self.ctl_step(Event::JobWaiting, None)
+        self.ctl_step(Event::Head(head), None)
             .map_or(Next::Go, |(_, n)| n)
     }
 
@@ -714,7 +734,16 @@ impl<W: Write + 'static> Serve<W> {
             // a look inside a window moves no stage; it runs the start rule again on the new memory
             Event::JobWaiting
         };
-        self.ctl_step(e, None).map_or(Next::Go, |(_, n)| n)
+        if self.ctl_step(e, None).map_or(Next::Go, |(_, n)| n) == Next::Stop {
+            return Next::Stop;
+        }
+        // the room head the hub told before this first look: its event, now that the controller exists
+        match self.link.head_owed.take() {
+            Some(head) => self
+                .ctl_step(Event::Head(head), None)
+                .map_or(Next::Go, |(_, n)| n),
+            None => Next::Go,
+        }
     }
 
     /// The hub's live switches for a light runner, from the next admission on: jobs may start on battery, the

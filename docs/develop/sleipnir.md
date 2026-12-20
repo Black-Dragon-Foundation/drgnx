@@ -1459,7 +1459,7 @@ does not parse.
 | `probe` / `probe-result` | hub → runner / back | the facts (`linux::probe::Facts`; `key_facts` are the machine facts a traced stage may name, empty where none are read), what is missing, why container caps don't hold (`check_limits`), the features, the memory available now |
 | `state` | runner → hub | the controller's word, on change only (protocol 11; replaces `ready` and `room`): `version` (the runner's start epoch, then a counter that only grows, restarts included; the epoch is kept in `<root>/state-epoch`), `frame` (`forseti::control::StateFrame`: the state with its typed reason, `free_for_jobs_mib`, mode, role, ceiling, the need of our jobs and the terms of the free memory: `avail`, `floor`, `reserve`, `owed`), `running` (the attempts started), `slots`, `images`, `on_battery` and `disk`. A look that changes none of it sends nothing |
 | `pull` | runner → hub | the controller is in `fill` and asks for a job (protocol 11; replaces `offer`'s start): the `version` of its last state and its `free_for_jobs_mib`. It stands until a `job` answers it or a state that is not `fill` ends it (both sides end it at the same frames). When the answer of a job is out (`admit` or `refuse`) and the controller is still in `fill`, the runner pulls again |
-| `job` / `no-job` / `job-waiting` | hub → runner | `job` answers a pull: the spec, its priority, the frozen input key, the expected time, the estimate of the key and the head (when it is for this runner to drain for); `no-job` carries the head only (`drain_here` on the one runner chosen after `head-wait`, none otherwise); `job-waiting` says `yes` when a queued job could run here, on change and after each `hello-ok` |
+| `job` / `no-job` / `job-waiting` | hub → runner | `job` answers a pull: the spec, its priority, the frozen input key, the expected time, the estimate of the key and the head (when it is for this runner to drain for); `no-job` carries the head only (`drain_here` on the one runner chosen after `head-wait`, none otherwise); `job-waiting` says `yes` when a queued job could run here, with `head` (`prio`, `need_mib`: the first waiting job of the highest priority that could run here; absent when none waits), on change and after each `hello-ok` |
 | `admit` / `refuse` | runner → hub | the grant of the job that was admitted (its folder and record exist); why not (text, and `forseti`'s `WaitReason`): the checks that no pull can know (output folders, slot family, the lock, the disk). The controller never refuses a `job` |
 | `rules` | hub → runner | the hub's live switches for a light runner (the hub's own machine, `Config.light`): `battery_ok`, `heavy_until` (the laptop-only mode's end) and `max_job_mib`; sent after `hello-ok` and at every change, from the next admission on. Any other runner ignores it |
 | `sync-have` / `sync-need` / `blob` / `bundle` / `origin-fetch` | both | the repository's mirror id, the commit, tree and overlay manifest (paths as raw bytes); the missing blobs and commit, and the mirror's ref tips; a blob's chunk at its offset of its total; a bundle chunk at its offset, each with the bundle's hash; a fetch from the project's origin (with `cred`: through the key of that name, sent before it) |
@@ -1978,6 +1978,21 @@ priority, youngest, acted on least; never a protected job, the health canary or 
   job may freeze again doubles with each freeze. The runner thaws the job itself and sends `thawed` (`frozen_ms`). A
   freeze longer than `freeze-max` gets the one-job kill.
 - **The one-job kill** (present, no swap): the kill with the reason `evicted`, of the rank's first.
+
+**The priority room** (`docs/specs/drgnx/2026-12-20-priority-room-design.md`). `job-waiting` carries the runner's room
+head: the first waiting job of the highest priority that the runner could take, with its priority and its need there
+(`mem_p95`, at least the job's declared minimum). A change of the head is the controller's `Event::Head`, the one writer
+of `Ctl::room_head`; the head is not stored, and the hub sends it again after each `hello-ok` (a head heard before the
+first look is handed to the controller at that look). For an `urgent` or `gate` head (P1, P2), on a machine with swap,
+when the start rule fails only on room (no hold target over) and the candidates can free what the head lacks (`Σ need ≥
+head need + cache margin − free for jobs`), the controller slows the first candidate (a running job of a lower priority,
+not protected, not near its end, not in its freeze cooldown; lowest priority, then youngest), and one window later, if
+the head still does not fit, freezes candidates in rank order until their need covers the lack (`Action::Freeze` with
+`for_prio`; the `control` record's `for_prio`, `froze.for_prio`, and in the hello list `FrozenInfo.for_prio`). It never
+kills for priority. The room ends, and its slowed jobs are unslowed, when the head fits (the controller pulls it), goes,
+changes, takes no room, or a hold target is over. A priority-frozen job thaws, in the reverse of the rank while the thaw
+rule holds, when no head of its freeze's priority or higher waits; at `freeze-max` it thaws whatever the memory, and its
+cooldown starts. The hub shows it as `FrozenWhy::Priority` ("frozen by its runner for a waiting P1 job").
 
 Each act is written first in the attempt's `control` record (`jobexec::Control`), then done, and a paused or killed job
 is marked `disturbed`. No slice has `MemoryLow` (the kernel reclaims a job's page cache first, and a cap is a fixed

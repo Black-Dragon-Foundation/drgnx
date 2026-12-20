@@ -5152,7 +5152,10 @@ by the runner's own start rule (`forseti::control::fits`: free above the job's e
 ceiling), so the first job of the order that fits gets the pull (`Queue::pull_refusal`; its words are `NoRoom` with the
 need and the free figure, or the reason of a state that is not `fill`). The controller never refuses a `job`; it only
 learns of it (a job with no rows arms the settle). A runner hears `job-waiting` (`yes` when a waiting job passes the
-placement filter for it) on change and after each `hello-ok`. The head (the first waiting job of the highest effective
+placement filter for it, and `head`: the first waiting job of the highest effective priority that passes it, with its
+need there, `Queue::tell_runners`) on change and after each `hello-ok`; its controller makes room from lower-priority
+jobs for an urgent or gate head (the priority room, `docs/develop/sleipnir.md`), and the store shows a job it froze so as
+`FrozenWhy::Priority`. The head (the first waiting job of the highest effective
 priority) that no pull served for `head-wait` (three windows, 6 s; the one timer of this, `Deadline::HeadWait`) drains
 on ONE runner, the one where it finishes earliest (`forseti::finish_with`): only that runner hears `no-job` with
 `head.drain_here`; every other runner keeps its pulls (`Queue::tell_runners`). A runner's `admit` is answered with

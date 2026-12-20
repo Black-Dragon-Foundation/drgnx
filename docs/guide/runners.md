@@ -27,6 +27,12 @@ that started last:
 
 A job never moves to another runner while it is frozen. A health check job of the hub is never slowed, shed or frozen.
 
+An `urgent` or `gate` job (P1 or P2) that waits for memory on a runner gets room from the running jobs of a lower
+priority there: the runner slows the lowest, youngest of them, and if the job still does not fit after one window, it
+freezes them (only with swap) until there is room. It never stops a job for priority. A job near its end, a protected
+job and a job that was just thawed are left alone. When the urgent job starts, ends or no longer waits, the frozen jobs
+go on (`jobs why J` says `frozen by its runner for a waiting P1 job` while they wait).
+
 While you are present on a shared machine, the runner's jobs get the least CPU and disk time (weight 1 of the runner
 slice): your programs go first. When you are away, or on a dedicated machine, the weight is 100 again. A change of mode
 changes only these weights; it sets no memory limit and stops no job.

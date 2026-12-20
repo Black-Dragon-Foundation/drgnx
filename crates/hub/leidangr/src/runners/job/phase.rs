@@ -304,6 +304,13 @@ pub enum FrozenWhy {
     },
     /// BY paused the running attempt (`jobs pause`): only `jobs resume` lets it go on, never the calm of the memory.
     User { by: String },
+    /// The runner's controller froze it to make room for a waiting job of priority FOR_PRIO (the priority-room design):
+    /// it needed NEED_MIB. It thaws when that job no longer waits and the memory allows it, or at `freeze-max`; it is
+    /// never killed for priority.
+    Priority {
+        need_mib: u64,
+        for_prio: forseti::Priority,
+    },
 }
 
 impl FrozenWhy {
@@ -324,6 +331,10 @@ impl FrozenWhy {
                 signal: None,
                 ..
             } => format!("frozen by its runner for memory; it needs {need_mib} MiB"),
+            FrozenWhy::Priority { need_mib, for_prio } => format!(
+                "frozen by its runner for a waiting P{} job; it needs {need_mib} MiB",
+                for_prio.number()
+            ),
         }
     }
 }

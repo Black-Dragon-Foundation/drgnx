@@ -1353,7 +1353,9 @@ impl Store {
                 Event::Evicted(_) if j.phase.ended().is_none() => j.evictions += 1,
                 // the attempt the runner's controller froze: a fail of it runs once more
                 Event::Froze {
-                    why: super::phase::FrozenWhy::Control { .. },
+                    why:
+                        super::phase::FrozenWhy::Control { .. }
+                        | super::phase::FrozenWhy::Priority { .. },
                     ..
                 } => j.frozen_attempt = Some(j.attempt),
                 // a fail after a freeze that goes back to the queue is counted in the same transaction: once per job

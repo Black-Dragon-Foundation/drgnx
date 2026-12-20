@@ -76,9 +76,11 @@ impl<W: Write + 'static> Serve<W> {
             Action::Unslow { job } => self.slow_job(job, None),
             Action::Shed { job } | Action::KillPresent { job } => self.shed(job),
             Action::Freeze {
-                job, reclaim_mib, ..
+                job,
+                reclaim_mib,
+                for_prio,
             } => {
-                self.freeze(job, *reclaim_mib, why, need_of(job));
+                self.freeze(job, *reclaim_mib, why, *for_prio, need_of(job));
             }
             Action::Thaw { job } => self.thaw(job),
             Action::ArmReRead { at_ms } => self.link.reread_at = Some(*at_ms),
@@ -144,9 +146,17 @@ impl<W: Write + 'static> Serve<W> {
         self.kill(None, None, &dir, &job.0, jobexec::EVICTED);
     }
 
-    /// Freezes JOB for WHY: the record first (its freeze from now, its need NEED_MIB), then the freezer; once the freeze
-    /// took, the pool's reclaim of RECLAIM_MIB and the hub's `froze`.
-    fn freeze(&mut self, job: &JobId, reclaim_mib: u64, why: FreezeWhy, need_mib: u64) {
+    /// Freezes JOB for WHY (FOR_PRIO: a priority freeze, for a waiting head of that priority): the record first (its
+    /// freeze from now, its need NEED_MIB, what it is for), then the freezer; once the freeze took, the pool's reclaim of
+    /// RECLAIM_MIB and the hub's `froze`.
+    fn freeze(
+        &mut self,
+        job: &JobId,
+        reclaim_mib: u64,
+        why: FreezeWhy,
+        for_prio: Option<forseti::Priority>,
+        need_mib: u64,
+    ) {
         let Some((r, dir)) = self.acted_on(job) else {
             return;
         };
@@ -158,6 +168,7 @@ impl<W: Write + 'static> Serve<W> {
             c.signal = why.signal;
             c.pct = why.pct;
             c.need_mib = need_mib;
+            c.for_prio = for_prio;
         }) else {
             return;
         };
@@ -185,7 +196,7 @@ impl<W: Write + 'static> Serve<W> {
                         since_ms,
                         box_left_s,
                         by: None,
-                        for_prio: None,
+                        for_prio,
                     })
                 }
                 Err(e) => {
@@ -209,6 +220,7 @@ impl<W: Write + 'static> Serve<W> {
                 frozen_ms = now.saturating_sub(since);
                 c.frozen_ms += frozen_ms;
             }
+            c.for_prio = None;
         }) else {
             return;
         };
