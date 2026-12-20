@@ -914,8 +914,13 @@ fn a_pressure_event_makes_the_runner_send_a_state() {
             hub.next_within(b, Duration::from_secs(3), state).is_none(),
             "an idle runner with a trigger sends no state on a timer"
         );
-        // 20 % of a window stalled, over the hold target: the event's look says it
-        saman::lock(&calls).read.mem_some_system_us = 400_000;
+        // 20 % of a window stalled outside the work slice, over the hold target: the event's look says it (the system's
+        // file alone is no signal, Task 16b; the trigger stays on it)
+        {
+            let mut c = saman::lock(&calls);
+            c.read.mem_some_system_us = 400_000;
+            c.read.mem_some_system_slice_us = 400_000;
+        }
         let fired = saman::lock(&wake).as_ref().map(|w| w());
         assert_eq!(fired, Some(true), "serve armed the trigger");
         hub.next(b, "the state after the pressure event", state);

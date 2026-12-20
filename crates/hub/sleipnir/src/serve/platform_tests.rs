@@ -178,6 +178,7 @@ fn start_on<W: Write>(
         pressure,
         ..Fake::new(runtime)
     };
+    saman::lock(&calls).avail = Some(fake.avail_mib.clone());
     let mut cfg = Config {
         root: d.join("root"),
         prefix: "t".into(),
@@ -1351,6 +1352,12 @@ fn the_hello_runs_a_cleanup() {
         assert_eq!(saman::lock(&calls).cleanups, 1);
     })
     .unwrap();
+}
+
+/// The fake machine's available memory is MIB from now on (`Fake::avail_mib`; the calls' `read` holds no memory figure).
+fn set_avail(calls: &Shared<Calls>, mib: u64) {
+    let avail = saman::lock(calls).avail.clone().expect("a test's serve");
+    *saman::lock(&avail) = mib;
 }
 
 fn offer(b: &saman::Blocking, s: &mut Serve<Out>) {

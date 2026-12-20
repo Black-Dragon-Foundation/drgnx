@@ -96,6 +96,8 @@ fn a_pull_before_the_first_job_launches_sees_the_firsts_memory_taken() {
                 hub_id: "hubA".into(),
             },
         );
+        // an offer is judged on the state frame the hub heard: the first look sends it (Task 15)
+        s.ready(b);
         out.take();
         offer(&mut s, b, "j1");
         let first = out.take();

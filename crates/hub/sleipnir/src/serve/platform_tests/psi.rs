@@ -60,9 +60,14 @@ fn a_job_refused_for_pressure_makes_the_runner_read_until_the_figure_is_under_it
         s.ready(b);
         out.take();
         let idle_wait = s.next_wait();
-        // 20 % of a 2 s window stalled: over the hold target of memory some of the system
+        // 20 % of a 2 s window stalled outside the work slice: over the hold target of memory some (the system's file
+        // alone is no signal, Task 16b)
         clock.advance(Duration::from_secs(2));
-        saman::lock(&calls).read.mem_some_system_us = 400_000;
+        {
+            let mut c = saman::lock(&calls);
+            c.read.mem_some_system_us = 400_000;
+            c.read.mem_some_system_slice_us = 400_000;
+        }
         s.ready(b);
         let frames = out.take();
         // the controller holds for the pressure and says so; a runner that holds pulls no job

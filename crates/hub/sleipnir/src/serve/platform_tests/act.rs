@@ -42,10 +42,27 @@ pub(super) fn running_j1(
     hello(b, &mut s);
     s.ready(b);
     out.take();
-    offer(b, &mut s);
+    // a key with history: a key with none counts half the machine's ceiling when a person is at it (the controller's
+    // estimate), which the fake's memory does not hold
+    s.handle(
+        b,
+        Frame::Job {
+            r: jr(),
+            spec: Box::new(crate::serve::tests_spec()),
+            priority: forseti::Priority::P3,
+            expected: None,
+            input_key: String::new(),
+            head: None,
+            est: forseti::estimate::KeyEstimate {
+                mem_p95_mib: Some(1024),
+                ..Default::default()
+            },
+        },
+    );
+    let answer = out.take();
     assert!(
-        matches!(out.take().first(), Some(Frame::Admit { .. })),
-        "admitted"
+        answer.iter().any(|f| matches!(f, Frame::Admit { .. })),
+        "admitted: {answer:?}"
     );
     s.handle(
         b,
@@ -112,8 +129,9 @@ fn a_slow_grower_away_is_shed_before_a_kernel_oom() {
     .unwrap();
 }
 
-/// [D] (5.3.5) A slowed job's own stall is the intended effect: memory some of the system over the slow target, and
-/// under the shed target, slows the job (its record says so) and never moves on to a shed, however long it lasts.
+/// [D] (5.3.5, Task 16b) A slowed job's own stall is the intended effect: memory some outside the work slice over the
+/// slow target (a claimant: the others stall), and under the shed target, slows the job (its record says so) and never
+/// moves on to a shed, however long it lasts.
 #[test]
 fn a_slowed_jobs_own_stall_never_escalates() {
     saman::entry(|b| {
@@ -122,10 +140,12 @@ fn a_slowed_jobs_own_stall_never_escalates() {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, calls, _, dir) =
             running_j1(b, d.path(), MachineRole::Shared, false, false);
-        // 10 % of each window: over the away slow target (5 %); the work slice's own full stall stays 0
+        // 10 % of each window outside the work slice (`system.slice`): over the away slow target (5 %); the work slice's
+        // own full stall stays 0, and the system's file (which counts our slowed slice too) is not the signal
         for _ in 0..10 {
             window(b, (&mut s, &out), &clock, &calls, |r| {
-                r.mem_some_system_us += 200_000
+                r.mem_some_system_slice_us += 200_000;
+                r.mem_some_system_us += 200_000;
             });
         }
         assert!(

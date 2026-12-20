@@ -23,7 +23,7 @@ fn other_programs_count_only_through_avail() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, calls, _) = serve(b, d.path());
-        saman::lock(&calls).read.avail_mib = 20_000;
+        set_avail(&calls, 20_000);
         hello(b, &mut s);
         s.ready(b);
         out.take();
@@ -33,7 +33,7 @@ fn other_programs_count_only_through_avail() {
             "admitted"
         );
         // another program takes 4 GiB
-        saman::lock(&calls).read.avail_mib = 16_000;
+        set_avail(&calls, 16_000);
         s.ready(b);
         let frames = out.take();
         let last = states(&frames);
@@ -55,7 +55,7 @@ fn admission_follows_the_state_frame() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, calls, _) = serve(b, d.path());
-        saman::lock(&calls).read.avail_mib = 6000;
+        set_avail(&calls, 6000);
         hello(b, &mut s);
         s.ready(b);
         let frames = out.take();

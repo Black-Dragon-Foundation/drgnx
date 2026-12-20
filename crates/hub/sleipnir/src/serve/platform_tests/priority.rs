@@ -27,10 +27,9 @@ fn an_urgent_head_on_a_full_machine_freezes_starts_and_thaws() {
         let _clock = clock.on_this_thread();
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, calls, _, dir) = running_j1(b, d.path(), MachineRole::Shared, false, true);
+        set_avail(&calls, 10_000);
         {
             let mut c = saman::lock(&calls);
-            c.read.mem_total_mib = 32_768;
-            c.read.avail_mib = 10_000;
             c.job_reads.insert(
                 "j1".into(),
                 JobRead {
@@ -67,7 +66,7 @@ fn an_urgent_head_on_a_full_machine_freezes_starts_and_thaws() {
             "priority never kills"
         );
         // the freeze reclaimed `j1`'s memory: the head fits, and the runner pulls it
-        saman::lock(&calls).read.avail_mib = 20_000;
+        set_avail(&calls, 20_000);
         let told = window(b, (&mut s, &out), &clock, &calls, |_| {});
         assert!(
             told.iter().any(|f| matches!(f, Frame::Pull { .. })),
