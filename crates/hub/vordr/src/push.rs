@@ -172,11 +172,12 @@ mod tests {
     #[test]
     fn a_push_gate_with_no_tiers_refuses_and_no_push_gate_passes() {
         assert_eq!(judge(&pack(vec![]), &[], "T", "e"), Push::NoTiers);
+        // the TOML pack's key is `push_tiers` (C8): the problem names it as the user writes it
         assert!(
             pack(vec![])
                 .problems()
                 .iter()
-                .any(|p| p.contains("push-tiers"))
+                .any(|p| p.contains("`push_tiers`"))
         );
         let off = Pack {
             rules: vec![],
