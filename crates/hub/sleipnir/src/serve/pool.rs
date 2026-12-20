@@ -44,6 +44,9 @@ pub(crate) enum Order {
     JobWeight { slice: String, cpu: u32 },
     /// A job slice's IO weight.
     JobIo { slice: String, io: u32 },
+    /// The controller's slow of a job (the allocator design, 5.3.5): its slice's `MemoryHigh` at MIB (its use then) and
+    /// its CPU weight at 1; none lifts both (`MemoryHigh` off, the weight back to the start).
+    JobSlow { slice: String, mib: Option<u64> },
 }
 
 impl Order {
@@ -62,6 +65,16 @@ impl Order {
             Order::JobIo { slice, io } => (
                 Unit::Named(slice.clone()),
                 vec![("IOWeight", io.to_string())],
+            ),
+            Order::JobSlow { slice, mib } => (
+                Unit::Named(slice.clone()),
+                match mib {
+                    Some(m) => vec![("MemoryHigh", format!("{m}M")), ("CPUWeight", "1".into())],
+                    None => vec![
+                        ("MemoryHigh", "infinity".into()),
+                        ("CPUWeight", WEIGHT_START.to_string()),
+                    ],
+                },
             ),
         }
     }
@@ -442,4 +455,25 @@ impl<W: Write + 'static> Serve<W> {
             },
         );
     }
+
+    /// Asks the kernel to reclaim MIB of frozen job ID's memory (`memory.reclaim` of its container's cgroup; the
+    /// allocator design, 5.3.5), on the control class. A reclaim that fails is said; the freeze stands.
+    pub(super) fn pool_reclaim(&mut self, id: &str, mib: u64) {
+        let (platform, job) = (self.platform.clone(), id.to_string());
+        self.call(
+            &calls::CONTROL,
+            "pool-reclaim",
+            None,
+            move |b| platform.reclaim(b, &job, RECLAIM_FILE, mib),
+            move |_s, _b, done| {
+                if let Err(e) = done.and_then(|d| d) {
+                    annall::eline!("sleipnir serve: the reclaim: {e}");
+                }
+                Next::Go
+            },
+        );
+    }
 }
+
+/// The cgroup file of a frozen job's reclaim: the pool names it and orders the write ([`Serve::pool_reclaim`]).
+pub(crate) const RECLAIM_FILE: &str = "memory.reclaim";

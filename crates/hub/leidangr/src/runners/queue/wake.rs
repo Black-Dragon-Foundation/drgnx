@@ -131,9 +131,11 @@ pub(super) enum Deadline {
     Retention,
 }
 
-/// How long the head of the queue waits for a pull before one runner drains for it (`head-wait`: three pressure windows
-/// of 2 s), seconds.
-pub(super) const HEAD_WAIT_S: u64 = 3 * forseti::control::WINDOW_MS / 1000;
+/// How long the head of the queue waits for a pull before one runner drains for it (`head-wait-windows` pressure windows
+/// of 2 s, of this machine's settings S), seconds.
+pub(super) fn head_wait_s(s: &forseti::SizingSettings) -> u64 {
+    u64::from(s.head_wait_windows) * forseti::control::WINDOW_MS / 1000
+}
 
 /// The wall maximum is looked at on this grid (seconds): an attempt that is heard from moves its deadline at each frame,
 /// and the deadline moves the owner's published value only when it crosses a step.
@@ -269,7 +271,10 @@ impl Queue {
         if let Some((_, since)) = &st.head_since
             && st.drain_head.is_none()
         {
-            out.push((Deadline::HeadWait, since + HEAD_WAIT_S));
+            out.push((
+                Deadline::HeadWait,
+                since + head_wait_s(&st.settings_of(LOCAL, None)),
+            ));
         }
         for began in st.drain_since.values() {
             out.push((Deadline::Drain, began + forseti::drain::DRAIN_EVICT_P5_S));

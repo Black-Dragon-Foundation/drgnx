@@ -1,22 +1,16 @@
-//! test-pattern: property (P) and pure (D) over the sizing core: random run histories, ladder traces, `oom` re-runs and
-//! trigger sets; every time is a number the test gives, nothing sleeps. `job_sizing_replays_the_switch_proof_run` replays
-//! the five faults of the switch's proof run (2026-12-06): a dedicated machine of 30 GiB and 24 cores.
+//! test-pattern: property (P) and pure (D) over the sizing core: random run histories and `oom` re-runs; every time is
+//! a number the test gives, nothing sleeps. `job_sizing_replays_the_switch_proof_run` replays the faults of the switch's
+//! proof run (2026-12-06) that the sizing core owns: a dedicated machine of 30 GiB and 24 cores.
 
 use forseti::estimate::{
     Class, Estimate, PartialWhy, Rows, UnknownWhy, classify, keep, window_of as of,
 };
 use forseti::grant::{SizeCtx, SizeWhy, size};
 use forseti::history::{HistRow, Predicted, Reuse, RowSizing};
-use forseti::ladder::{Ladder, LadderIn, LadderJob, Psi3, Signals, step};
 use forseti::rerun::{OomEnd, OomGrant, Rerun, next};
-use forseti::safety::{Action, Level};
 use forseti::sizing::{RerunMode, SizingSettings, WarmReserve};
-use forseti::trigger::{Bar, Signal, Trigger, Triggers, Window};
 use forseti::warm::{WarmMode, mode, predict};
-use forseti::{
-    Expected, Grant, JobId, Limits, MachineRole, MachineState, Priority, Psi, Range, RunningJob,
-    Verdict, WaitReason,
-};
+use forseti::{Grant, Range, Verdict, WaitReason};
 use proptest::prelude::*;
 
 const DAY: u64 = 86_400;
@@ -437,93 +431,7 @@ fn job_sizing_replays_the_switch_proof_run() {
     );
     assert!(60 * DAY > s.keep_for_s, "the clock passes keep-for");
 
-    // F2: the four running jobs at a memory-fact pressure and a PSI `some` of 30 % (avg60 4.6 %)
-    let lim = Limits::for_role(MachineRole::Dedicated, 30_720, 24);
-    let jobs = vec![
-        lj("build", Priority::P4, 100, 2048, 14_000, true),
-        lj("clippy", Priority::P4, 120, 2048, 3000, false),
-        lj("xtask", Priority::P4, 130, 512, 800, false),
-        lj("fetch", Priority::P4, 140, 256, 200, false),
-    ];
-    let psi_only = Signals {
-        some: Psi3 {
-            avg10: 30.0,
-            avg60: 4.6,
-            avg300: 1.0,
-        },
-        ..Default::default()
-    };
-    let mut quiet = machine(10_000, 1000);
-    quiet.psi.mem_some10 = 30.0;
-    let (_, out) = step(
-        &Ladder::default(),
-        &LadderIn {
-            m: &quiet,
-            limits: &lim,
-            s: &s,
-            signals: psi_only,
-            jobs: &jobs,
-            now: 1000,
-        },
-    );
-    assert!(
-        !out.stop_admitting,
-        "PSI some alone, with memory to spare, stops no admission"
-    );
-    assert_eq!(out.act, None, "PSI some alone evicts nothing");
-    // memory facts: MemAvailable under floor + 1 GiB; one step per settle, and never the fetch job
-    // (each eviction gives its memory back; a pause gives none)
-    let mut avail = 2500u64;
-    let mut jobs = jobs;
-    let mut state = Ladder::default();
-    let mut acts = vec![];
-    for t in 1000..1040u64 {
-        let m = machine(avail, t);
-        let (next_state, out) = step(
-            &state,
-            &LadderIn {
-                m: &m,
-                limits: &lim,
-                s: &s,
-                signals: Signals::default(),
-                jobs: &jobs,
-                now: t,
-            },
-        );
-        state = next_state;
-        if let Some((a, _)) = out.act {
-            match &a {
-                Action::Pause(id) => jobs
-                    .iter_mut()
-                    .filter(|j| j.job.id == *id)
-                    .for_each(|j| j.paused = true),
-                Action::Evict(id) | Action::Kill(id) => {
-                    avail += jobs
-                        .iter()
-                        .find(|j| j.job.id == *id)
-                        .map_or(0, |j| j.job.current_mib);
-                    jobs.retain(|j| j.job.id != *id);
-                }
-                Action::StopAdmitting => {}
-            }
-            acts.push((t, a));
-        }
-    }
-    assert_eq!(
-        acts.len(),
-        2,
-        "one pause, then one eviction, then it is calm: {acts:?}"
-    );
-    assert!(matches!(acts[0].1, Action::Pause(_)), "{acts:?}");
-    assert!(
-        matches!(acts[1].1, Action::Evict(ref id) if id.0 == "build"),
-        "{acts:?}"
-    );
-    assert!(
-        acts[1].0 - acts[0].0 >= s.danger_settle_s,
-        "one step per settle: {acts:?}"
-    );
-    assert_eq!(jobs.len(), 3, "the fetch job and the others still run");
+    // F2 (the ladder's steps under a memory fact) is the controller's now: `tests/control_props.rs`
 
     // F4: a stage with no `cores` on an idle 24-core machine gets more than one core
     let e = est(&[], &s);
@@ -553,56 +461,6 @@ fn job_sizing_replays_the_switch_proof_run() {
     assert!(fits(got.jobs as usize + 1) > 22_528, "{got:?}");
     assert_eq!(got.jobs, 6);
     assert!(matches!(got.why, SizeWhy::Need { .. }));
-}
-
-fn lj(id: &str, p: Priority, started: u64, reserve: u64, current: u64, long: bool) -> LadderJob {
-    LadderJob {
-        job: RunningJob {
-            id: JobId(id.into()),
-            priority: p,
-            started,
-            reserve_mib: reserve,
-            current_mib: current,
-            cores: 4,
-            expected: Expected {
-                minutes: 3.0,
-                cpu: 1.0,
-                mem_p95_mib: Some(reserve),
-                io_p95_mbps: None,
-            },
-            restartable: true,
-            evicted_once: false,
-            long_build: long,
-        },
-        grew_mib: current / 2,
-        evictions: 0,
-        paused: false,
-        user_paused: false,
-    }
-}
-
-fn machine(avail: u64, now: u64) -> MachineState {
-    MachineState {
-        name: "m".into(),
-        role: MachineRole::Dedicated,
-        now,
-        boot_id: "b".into(),
-        mem_total_mib: 30_720,
-        mem_available_mib: avail,
-        psi: Psi::default(),
-        disk_free_gb: 500,
-        disk_total_gb: 1000,
-        disk_unused_gib: 0,
-        disk_health: Default::default(),
-        on_ac: true,
-        last_start: None,
-        last_start_small: false,
-        running: vec![],
-        features: vec![],
-        reachable: true,
-        others: vec![],
-        island: None,
-    }
 }
 
 // ---- the estimate
@@ -987,60 +845,6 @@ proptest! {
         prop_assert_eq!(mode(&rows, &s) == WarmMode::Warm, expect_warm);
     }
 
-    /// The ladder: the level state follows the level on the same tick; at most one step per settle window; PSI `some`
-    /// alone never evicts; every victim frees a share of the deficit when such a job exists.
-    #[test]
-    fn the_ladder_acts_one_step_per_window(
-        trace in prop::collection::vec((500u64..12_000, 0f64..60.0, 0f64..90.0, 1u64..6), 1..80),
-        workstation in any::<bool>(),
-    ) {
-        let s = SizingSettings::default();
-        let profile = if workstation { MachineRole::Shared } else { MachineRole::Dedicated };
-        let lim = Limits::for_role(profile, 30_720, 24);
-        let jobs = vec![
-            lj("a", Priority::P4, 10, 1000, 6000, true),
-            lj("b", Priority::P3, 20, 1000, 2000, false),
-            lj("c", Priority::P5, 30, 500, 100, false),
-        ];
-        let mut state = Ladder::default();
-        let mut now = 1000u64;
-        let mut last_act: Option<u64> = None;
-        for (avail, some, full, dt) in trace {
-            now += dt;
-            let mut m = machine(avail, now);
-            m.role = profile;
-            m.psi.mem_some10 = some;
-            let sig = Signals {
-                some: Psi3 { avg10: some, avg60: some / 2.0, avg300: some / 4.0 },
-                full: Psi3 { avg10: full, avg60: full / 2.0, avg300: full / 4.0 },
-                ..Default::default()
-            };
-            let (n, out) = step(&state, &LadderIn { m: &m, limits: &lim, s: &s, signals: sig, jobs: &jobs, now });
-            state = n;
-            let base = if profile == MachineRole::Shared {
-                lim.reserve_user_mib + lim.floor_mib
-            } else {
-                lim.floor_mib
-            };
-            prop_assert_eq!(
-                out.stop_admitting,
-                out.level >= Level::Tight && avail < base + forseti::ladder::TIGHT_HEADROOM_MIB
-            );
-            prop_assert_eq!(out.shrink_pool, out.level >= Level::Pressure);
-            if let Some((a, _)) = &out.act {
-                if let Some(t) = last_act {
-                    prop_assert!(now - t >= s.danger_settle_s.min(s.settle_s), "{} then {}", t, now);
-                }
-                last_act = Some(now);
-                let _ = a;
-            }
-            let base = if workstation { lim.reserve_user_mib + lim.floor_mib } else { lim.floor_mib };
-            if avail >= base + 2048 && full < 50.0 {
-                prop_assert!(out.act.is_none(), "PSI some alone never evicts: {:?}", out);
-            }
-        }
-    }
-
     /// The `oom` re-run: no two attempts have the same cap and jobs; each re-run has a larger cap, or the same cap
     /// and fewer jobs; the count never passes the mode's maximum; every job ends.
     #[test]
@@ -1081,46 +885,6 @@ proptest! {
             }
         }
         prop_assert!(reruns <= allowed);
-    }
-
-    /// A trigger set with an evicting trigger at `for = 0` falls back to the defaults with a notice; a signal never
-    /// causes a level above its `up-to`.
-    #[test]
-    fn a_trigger_set_resolves_or_falls_back(
-        up in prop::collection::vec(0u8..5, 5),
-        fors in prop::collection::vec(0u64..30, 5),
-    ) {
-        let lv = |n: u8| match n { 0 => None, 1 => Some(Level::Tight), 2 => Some(Level::Pressure), _ => Some(Level::Danger) };
-        let t = |i: usize| Trigger { bar: Bar::Builtin, window: Window::Avg10, for_s: fors[i], up_to: lv(up[i]), settle_s: None };
-        let set = Triggers { mem_available: t(0), mem_fall: t(1), psi_full: t(2), psi_some: t(3), app_psi: t(4) };
-        let bad = Signal::ALL.iter().any(|sg| { let tr = set.get(*sg); tr.up_to.is_some_and(|l| l >= Level::Pressure) && tr.for_s == 0 });
-        let (got, notice) = set.resolve();
-        if bad {
-            prop_assert_eq!(&got, &Triggers::default());
-            prop_assert!(notice.is_some());
-        } else {
-            prop_assert_eq!(&got, &set);
-            prop_assert!(notice.is_none());
-        }
-        // PSI some with any up-to never causes a higher level
-        let lim = Limits::for_role(MachineRole::Dedicated, 30_720, 24);
-        let s = SizingSettings { triggers: got.clone(), ..Default::default() };
-        let m = machine(20_000, 5000);
-        let sig = Signals { some: Psi3 { avg10: 80.0, avg60: 80.0, avg300: 80.0 }, ..Default::default() };
-        let mut mm = m.clone();
-        mm.psi.mem_some10 = 80.0;
-        let jobs = vec![lj("a", Priority::P4, 10, 1000, 6000, true)];
-        let mut state = Ladder::default();
-        for t in 0..20u64 {
-            mm.now = 5000 + t;
-            let (n, out) = step(&state, &LadderIn { m: &mm, limits: &lim, s: &s, signals: sig, jobs: &jobs, now: 5000 + t });
-            state = n;
-            match got.psi_some.up_to {
-                Some(cap) if out.cause == Some(Signal::PsiSome) => prop_assert!(out.level <= cap),
-                None => prop_assert!(out.cause != Some(Signal::PsiSome)),
-                Some(_) => {}
-            }
-        }
     }
 }
 

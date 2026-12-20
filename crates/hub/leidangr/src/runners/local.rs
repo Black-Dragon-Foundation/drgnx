@@ -10,9 +10,8 @@
 //! box) never come here: they start at once and count only in the memory the probe reads.
 //!
 //! The laptop is a light runner (§4.8, [`local_limits`]): the workstation profile with light jobs only, 2 GiB kept for
-//! its user and the app gate; its ladder ([`LocalRunner::ladder`]) evicts our newest job when the machine is in
-//! danger, and its disk guard is a runner's ([`LocalRunner::disk_pass`]: the same register, `plan` and `apply`, in
-//! process, over the hub's job folder).
+//! its user and the app gate; its disk guard is a runner's ([`LocalRunner::disk_pass`]: the same register, `plan` and
+//! `apply`, in process, over the hub's job folder).
 
 use forseti::disk::{DiskReport, DiskRules, Evicted, Pins};
 use forseti::{
@@ -35,122 +34,6 @@ const MEASURE_BUDGET: std::time::Duration = std::time::Duration::from_millis(200
 /// in-process `serve` takes too.
 pub fn local_limits(mem_total_mib: u64, cores: u32) -> Limits {
     Limits::for_role(MachineRole::Shared, mem_total_mib, cores).light_runner()
-}
-
-/// The ladder on M under LIMITS (the workstation's: no pauses) from STATE: the new state, and the ids of our jobs to
-/// stop and requeue now ([`forseti::ladder::step`]: one step, then a settle).
-pub fn ladder_on(
-    state: &forseti::Ladder,
-    m: &MachineState,
-    limits: &Limits,
-    s: &forseti::SizingSettings,
-    now: u64,
-) -> (forseti::Ladder, Vec<String>, forseti::StepOut) {
-    let jobs: Vec<forseti::LadderJob> = m
-        .running
-        .iter()
-        .map(|rj| forseti::LadderJob {
-            job: rj.clone(),
-            grew_mib: rj.current_mib.saturating_sub(rj.reserve_mib),
-            evictions: 0,
-            paused: false,
-            user_paused: false,
-        })
-        .collect();
-    let psi3 = |v: f64| forseti::Psi3 {
-        avg10: v,
-        avg60: v,
-        avg300: v,
-    };
-    let signals = forseti::Signals {
-        some: psi3(m.psi.mem_some10),
-        full: forseti::Psi3::default(),
-        app_some: m.psi.app_mem_some10.map(psi3),
-        fall_mib_s: 0.0,
-        platform: None,
-        over_high_s: None,
-    };
-    let (next, out) = forseti::ladder::step(
-        state,
-        &forseti::LadderIn {
-            m,
-            limits,
-            s,
-            signals,
-            jobs: &jobs,
-            now,
-        },
-    );
-    let ids = out
-        .act
-        .iter()
-        .filter_map(|(a, _)| match a {
-            forseti::Action::Kill(id) | forseti::Action::Evict(id) => Some(id.0.clone()),
-            _ => None,
-        })
-        .collect();
-    (next, ids, out)
-}
-
-/// What this machine's ladder decided at one look: the jobs to stop and requeue, the jobs it proposes to freeze for other
-/// programs' load (the job store's writer decides, [`ladder_freezes`]), and the machine as it read it (available memory
-/// and the floor the thaw rule reads), none when it read nothing.
-#[derive(Debug, Default)]
-pub struct LocalLadder {
-    pub evict: Vec<String>,
-    pub freeze: Vec<(String, crate::runners::job::phase::FrozenWhy)>,
-    pub reading: Option<(u64, u64)>,
-}
-
-/// The ids of our jobs the ladder step OUT proposes to freeze for other programs' memory load: the store's writer decides
-/// the freeze (`Event::Froze`), and its effect freezes the job's unit here.
-pub fn ladder_freezes(out: &forseti::StepOut) -> Vec<String> {
-    ladder_froze(out).into_iter().map(|(id, _)| id).collect()
-}
-
-/// [`ladder_freezes`], each with the typed reason the job store keeps (the numbers the ladder read).
-pub fn ladder_froze(
-    out: &forseti::StepOut,
-) -> Vec<(String, crate::runners::job::phase::FrozenWhy)> {
-    out.act
-        .iter()
-        .filter_map(|(a, why)| match (a, why) {
-            (
-                forseti::Action::Pause(id),
-                forseti::LadderWhy::ExternalLoad {
-                    available_mib,
-                    floor_mib,
-                    ours_mib,
-                    others_mib,
-                },
-            ) => Some((
-                id.0.clone(),
-                crate::runners::job::phase::FrozenWhy::ExternalLoad {
-                    available_mib: *available_mib,
-                    floor_mib: *floor_mib,
-                    ours_mib: *ours_mib,
-                    others_mib: *others_mib,
-                },
-            )),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The memory ladder's state as `jobs --once` shows it under the machine: its level and how many of our jobs run.
-pub fn ladder_text(level: forseti::Level, running: usize) -> String {
-    let level = match level {
-        forseti::Level::Normal => "normal",
-        forseti::Level::Tight => "tight",
-        forseti::Level::Pressure => "pressure",
-        forseti::Level::Danger => "danger",
-    };
-    let jobs = match running {
-        0 => "no jobs running".to_string(),
-        1 => "1 job running".to_string(),
-        n => format!("{n} jobs running"),
-    };
-    format!("memory ladder: {level}, {jobs}")
 }
 
 /// One disk pass over REG at NOW: the plan for DF's reading and PINS, carried out with the pins' active items as what
@@ -260,10 +143,6 @@ pub struct LocalRunner {
     root: PathBuf,
     /// Where the power supplies are read from when the probe is down (`/sys`).
     sys_root: PathBuf,
-    /// The ladder's state: what it did last and how long it waits ([`forseti::ladder::step`]).
-    ladder_state: std::sync::Mutex<forseti::Ladder>,
-    /// The machine's job-sizing settings.
-    sizing: forseti::SizingSettings,
     /// The reader of the `jobs.sizing` table, read at every use (never kept): this machine's reserve for the user is the
     /// keys of the machine `local` ([`LocalRunner::reserved`]).
     sizing_read: std::sync::Mutex<Option<super::queue::SizingRead>>,
@@ -472,8 +351,6 @@ impl LocalRunner {
             warned: AtomicBool::new(false),
             root: folder.to_path_buf(),
             sys_root: PathBuf::from("/sys"),
-            ladder_state: std::sync::Mutex::new(forseti::Ladder::default()),
-            sizing: forseti::SizingSettings::default(),
             sizing_read: std::sync::Mutex::new(None),
             battery_ok: AtomicBool::new(false),
             jobs_on: AtomicBool::new(true),
@@ -484,43 +361,6 @@ impl LocalRunner {
             #[cfg(test)]
             released: Default::default(),
         }
-    }
-
-    /// The ladder here at NOW with RUNNING (the queue's jobs here, the last started at LAST): the jobs to stop and
-    /// requeue (`Ticked::evict`). Only a machine admitted live has one; by count there is nothing to read.
-    pub fn ladder(
-        &self,
-        b: &saman::Blocking,
-        running: &[RunningJob],
-        last: LastStart,
-        now: u64,
-    ) -> LocalLadder {
-        #[cfg(target_os = "linux")]
-        if let (Admission::Live, Some(p)) = (self.admission, &self.probe) {
-            let cores = p.cpus_usable(b).map(|c| c.len() as u32).unwrap_or(1);
-            let Ok(mem) = p.memory(b) else {
-                return LocalLadder::default();
-            };
-            let limits = self.limits(mem.total_mib, cores);
-            let Ok(mut m) = p.machine(b, now, &limits) else {
-                return LocalLadder::default();
-            };
-            m.running = running.to_vec();
-            m.last_start = last.at;
-            let mut state = saman::lock(&self.ladder_state);
-            let (next, ids, out) = ladder_on(&state, &m, &limits, &self.sizing, now);
-            *state = next;
-            return LocalLadder {
-                evict: ids,
-                freeze: ladder_froze(&out),
-                reading: Some((
-                    m.mem_available_mib,
-                    limits.reserve_user_mib + limits.floor_mib,
-                )),
-            };
-        }
-        let _only_when_used_elsewhere = (&running, &last, &now, &self.ladder_state);
-        LocalLadder::default()
     }
 
     /// The disk guard here at NOW with PINS: the register over the jobs' folder reconciled and sized, a pass, and the
@@ -749,30 +589,6 @@ impl LocalRunner {
             m.last_start_small = last.small;
             let b = forseti::budget(&m, &limits);
             return Some((m, b));
-        }
-        let _only_when_used_elsewhere = (&running, &last, &now);
-        None
-    }
-
-    /// The memory ladder's state on this machine now (what it did last) and what a tick reads of the machine (its
-    /// level and trigger), with RUNNING the queue's jobs here; none when it admits by count or the probe can't read it.
-    pub fn ladder_state(
-        &self,
-        b: &saman::Blocking,
-        running: &[RunningJob],
-        last: LastStart,
-        now: u64,
-    ) -> Option<(forseti::Ladder, forseti::StepOut)> {
-        #[cfg(target_os = "linux")]
-        if let (Admission::Live, Some(p)) = (self.admission, &self.probe) {
-            let cores = p.cpus_usable(b).map(|c| c.len() as u32).unwrap_or(1);
-            let limits = self.limits(p.memory(b).ok()?.total_mib, cores);
-            let mut m = p.machine(b, now, &limits).ok()?;
-            m.running = running.to_vec();
-            m.last_start = last.at;
-            let state = saman::lock(&self.ladder_state).clone();
-            let out = ladder_on(&state, &m, &limits, &self.sizing, now).2;
-            return Some((state, out));
         }
         let _only_when_used_elsewhere = (&running, &last, &now);
         None
@@ -1256,23 +1072,6 @@ mod tests {
         .unwrap();
     }
 
-    /// [D] pure (Task 33): the ladder's line names its level and the jobs it guards
-    #[test]
-    fn the_ladder_line_names_the_level_and_the_jobs() {
-        assert_eq!(
-            ladder_text(forseti::Level::Normal, 2),
-            "memory ladder: normal, 2 jobs running"
-        );
-        assert_eq!(
-            ladder_text(forseti::Level::Danger, 1),
-            "memory ladder: danger, 1 job running"
-        );
-        assert_eq!(
-            ladder_text(forseti::Level::Tight, 0),
-            "memory ladder: tight, no jobs running"
-        );
-    }
-
     /// [D] pure (Task 33): `battery_ok` lets a job start on battery and the run is flagged; a run on mains, or one the
     /// default would have paused, never is
     #[test]
@@ -1385,10 +1184,10 @@ mod tests {
         .unwrap();
     }
 
-    /// [D] pure: the laptop keeps 2 GiB for its user (a job that would take it waits), and the app gate holds every
-    /// job while the user's apps are under pressure.
+    /// [D] pure: the laptop keeps 2 GiB for its user (a job that would take it waits). (The pressures hold through the
+    /// controller's targets, not admission: allocator design, 5.3.)
     #[test]
-    fn the_laptop_keeps_2_gb_and_holds_on_app_pressure() {
+    fn the_laptop_keeps_2_gb_for_its_user() {
         let limits = local_limits(32768, 16);
         assert_eq!(limits.reserve_user_mib, 2048);
         let mut m = laptop(1000);
@@ -1400,73 +1199,6 @@ mod tests {
             admit_on(&job(), Priority::P3, &unknown(), &m, &limits),
             Err(WaitReason::NoRoom { .. })
         ));
-        let mut apps = laptop(1000);
-        apps.psi.app_mem_some10 = Some(3.0);
-        assert!(matches!(
-            admit_on(&job(), Priority::P3, &unknown(), &apps, &limits),
-            Err(WaitReason::Pressure { .. })
-        ));
-    }
-
-    /// [D] pure (old Task 28 L1): tight holds and stops nothing; in danger (below the user's 2 GiB and the floor, or
-    /// the apps above 5 %) our newest job is stopped and requeued, again only after 5 s.
-    #[test]
-    fn the_local_runner_runs_the_ladder() {
-        let limits = local_limits(32768, 16);
-        let mut m = laptop(1000);
-        let mut old = running("old");
-        old.started = 10;
-        // both use more than they reserved: only such a job is stopped, never one within its reservation (the user's
-        // ruling, 2026-12-14)
-        old.current_mib = 2000;
-        let mut new = running("new");
-        new.started = 20;
-        new.current_mib = 2000;
-        m.running = vec![old, new];
-        let s = forseti::SizingSettings::default();
-        let at =
-            |st: &forseti::Ladder, m: &MachineState, now: u64| ladder_on(st, m, &limits, &s, now);
-        let none = forseti::Ladder::default();
-        assert!(at(&none, &m, 1000).1.is_empty(), "normal");
-        m.mem_available_mib = 2048 + 1536 + 1000;
-        assert!(at(&none, &m, 1000).1.is_empty(), "tight stops nothing");
-        // in danger the first reading is held (no single sample stops a job); a second, a second later, stops the newest
-        m.mem_available_mib = 2048 + 1536 - 1;
-        let (st, ids, _) = at(&none, &m, 1000);
-        assert!(ids.is_empty(), "one sample stops nothing");
-        let (st, ids, _) = at(&st, &m, 1001);
-        assert_eq!(ids, vec!["new".to_string()]);
-        let (_, ids, _) = at(&st, &m, 1002);
-        assert!(ids.is_empty(), "not again within the settle");
-        let (_, ids, _) = at(&st, &m, 1003 + s.danger_settle_s.max(5));
-        assert_eq!(ids, vec!["new".to_string()], "again after the settle");
-        let mut apps = laptop(1000);
-        apps.running = m.running.clone();
-        apps.psi.app_mem_some10 = Some(6.0);
-        let (st, _, _) = at(&none, &apps, 2000);
-        assert_eq!(at(&st, &apps, 2001).1, vec!["new".to_string()]);
-    }
-
-    /// [D] pure (the user's ruling, 2026-12-14: our jobs give way): the memory is short and none of our jobs is above its
-    /// reservation: the ladder here stops none of them and proposes to freeze the one that uses most, which the job
-    /// store's writer decides and its effect carries out on the unit.
-    #[test]
-    fn the_local_ladder_proposes_a_freeze_for_a_job_within_its_reserve() {
-        let limits = local_limits(32768, 16);
-        let mut m = laptop(1000);
-        let mut a = running("a");
-        a.started = 10;
-        a.current_mib = 300;
-        let mut b = running("b");
-        b.started = 20;
-        b.current_mib = 100;
-        m.running = vec![a, b];
-        m.mem_available_mib = 2048 + 1536 - 1;
-        let s = forseti::SizingSettings::default();
-        let (st, _, _) = ladder_on(&forseti::Ladder::default(), &m, &limits, &s, 1000);
-        let (_, ids, out) = ladder_on(&st, &m, &limits, &s, 1001);
-        assert!(ids.is_empty(), "no job within its reservation is stopped");
-        assert_eq!(ladder_freezes(&out), vec!["a".to_string()], "{out:?}");
     }
 
     /// [D] deletion safety: the laptop's pass below `clean_below` removes an idle build dir past its age and never one in

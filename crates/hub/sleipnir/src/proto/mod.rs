@@ -27,7 +27,10 @@ pub use testprogress::{RunningTest, TestProgress};
 /// would take them as queued pins, which a quota takes); `probe-result`'s facts carry `net`, the host's interfaces
 /// (runner networking design §4.3). 7: the `room` frame (runners repair batch 3). 8: the `room` carries the disk (`disk`, `disk_waits`), and the `disk` report is the whole item set (`items`, no `gone`), each item with its exclusive and shared bytes, family and sizing (batch 4). 10: the `disk-policy` frame has no `folder_cap` (the folder cap and the trim at release are gone, output-folder review step 5).
 /// 11: `hello-ok` carries `ceiling_mib`, the machine's one ceiling for a job (allocator design 5.3.7); the `state` frame (the controller's state, `free for jobs`, the mode and the role; on change only) replaces `ready` and `room`, and the `offer` carries the key's estimate in place of its sizing basis (5.2, 5.3).
-pub const PROTO_VERSION: u32 = 11;
+/// 12: `froze` carries the controller's figures (`need_mib`, `signal`, `pct`, `since_ms`) in place of the ladder's, and a
+/// hello's frozen attempt the same; the `thawed` frame says the controller let a frozen job go on, with its frozen time
+/// (allocator design 5.3.5).
+pub const PROTO_VERSION: u32 = 12;
 
 #[cfg(test)]
 mod shape;
@@ -298,21 +301,25 @@ mod tests {
             },
             Frame::Froze {
                 r: r(),
-                available_mib: 1500,
-                floor_mib: 2048,
-                ours_mib: 4000,
-                others_mib: 20_000,
+                need_mib: 6000,
+                signal: Some(forseti::control::Signal::MemSomeUser),
+                pct: 3,
+                since_ms: 1_700_000_000_000,
                 box_left_s: 3000,
                 by: None,
             },
             Frame::Froze {
                 r: r(),
-                available_mib: 0,
-                floor_mib: 0,
-                ours_mib: 0,
-                others_mib: 0,
+                need_mib: 0,
+                signal: None,
+                pct: 0,
+                since_ms: 0,
                 box_left_s: 3000,
                 by: Some("user".into()),
+            },
+            Frame::Thawed {
+                r: r(),
+                frozen_ms: 120_000,
             },
             Frame::Freeze {
                 r: r(),

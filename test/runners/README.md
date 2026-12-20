@@ -124,7 +124,7 @@ the next request is never heard.
 `ratatoskr`'s `tests/fleet_drills.rs` holds the drills: rows that break the hub's link to a runner mid-job (a
 master told `-O stop`, the connection frozen 3 minutes under a keyed job with a network grant, `serve` stopped 5
 minutes, the hub restarted with and without the editor, a changed host key, linger turned off between two `hello`s) or
-let the runner's own guards stop a job (disk below the floor, the memory ladder), and four jobs over one link's three
+let the runner's own guards stop a job (disk below the floor), and four jobs over one link's three
 sessions. Each proves its outcome from state: the job's attempts in the hub's `runtime.db`, the queue's rows, the
 runner's own log and attempt record, no key bytes on the runner, the job's proxy's answers. `drills.sh` runs every row
 5 times on a fleet of 2 runners with `--max-sessions 3`, through the heavy slot (`test` shares the relay sidecar

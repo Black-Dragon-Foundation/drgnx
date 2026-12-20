@@ -89,9 +89,13 @@ impl<W: std::io::Write + 'static> Serve<W> {
         }
         // timer: a deadline the design sets (5.3.3): the settle after a start of a job with no history rows ends at a time;
         // no event says that it passed
-        for at in [self.link.settle_at, self.link.window_at]
-            .into_iter()
-            .flatten()
+        for at in [
+            self.link.settle_at,
+            self.link.window_at,
+            self.link.reread_at,
+        ]
+        .into_iter()
+        .flatten()
         {
             wait = wait.min(Duration::from_millis(
                 at.saturating_sub(super::control_link::ctl_ms()),
@@ -103,13 +107,6 @@ impl<W: std::io::Write + 'static> Serve<W> {
         // (the same for a pressure over its limit: no event says that it fell, and the look that finds it under ends the
         // wait: the install proof of 2026-12-16)
         if self.link.room_waiting() {
-            wait = wait.min(left(READY_EVERY, self.last_ready));
-        }
-        // timer: no-event-source: a job frozen for other programs' load goes on when the hub sees the memory calm again, in a
-        // `ready` read after the settle; the calm is no event (a pressure trigger fires when pressure rises, never when it
-        // falls), so while the runner holds such a freeze it reads the host on the beat. Without it the hub waited for a read that
-        // never came (audit fault 4)
-        if !self.load_frozen.is_empty() {
             wait = wait.min(left(READY_EVERY, self.last_ready));
         }
         // the measured use of a started attempt: a timer only where no pressure trigger exists

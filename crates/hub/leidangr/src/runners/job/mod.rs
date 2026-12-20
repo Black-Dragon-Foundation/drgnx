@@ -32,8 +32,8 @@ pub use store::{
     WRITER_ACK_BOUND, WRITER_AGE_MAX, WRITER_DEPTH_MAX, answered,
 };
 pub use transition::{
-    Ctx, Effect, Event, EvictRun, OomRun, Reported, STOP_WAIT_S, WAIT_LIMIT_S, infra_retry, passed,
-    transition,
+    Ctx, Effect, Event, EvictRun, OomRun, Reported, STOP_WAIT_S, WAIT_LIMIT_S, freeze_rerun,
+    infra_retry, passed, transition,
 };
 pub use writer::{RowOp, WriterCall, WriterEnd, WriterState};
 

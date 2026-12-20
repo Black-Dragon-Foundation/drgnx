@@ -119,10 +119,8 @@ fn the_kept_freeze_needs_only_its_identity() {
             "deadline",
             "since",
             "why",
-            "why.ExternalLoad.available_mib",
-            "why.ExternalLoad.floor_mib",
-            "why.ExternalLoad.others_mib",
-            "why.ExternalLoad.ours_mib",
+            "why.Control.need_mib",
+            "why.Control.pct",
             "why.User.by",
         ],
     );

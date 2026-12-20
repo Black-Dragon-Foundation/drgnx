@@ -21,7 +21,6 @@ mod link_health;
 mod live_facts;
 mod live_update;
 mod local_child;
-mod local_freeze;
 mod local_kill;
 mod local_runner;
 mod local_wait;

@@ -505,7 +505,7 @@ impl Queue {
     }
 
     /// Runner NAME said a state that lets more in (more free memory or disk, the stop over): only the refusals that depend
-    /// on the room end: no room for the memory, the ladder's stop, the disk need and the disk's stop floor. Every other
+    /// on the room end: no room for the memory, the disk need and the disk's stop floor. Every other
     /// refusal ends with its own event (a finish there, a core more free, a new link, and a disk report for the disk's
     /// state, [`Queue::disk_may_end`]): a memory rise says nothing of them.
     fn room_may_end(st: &mut Core, name: &str) {
@@ -514,7 +514,6 @@ impl Queue {
                 !matches!(
                     why,
                     WaitReason::NoRoom { .. }
-                        | WaitReason::LadderStop
                         | WaitReason::DiskNeed { .. }
                         | WaitReason::DiskFloorStop { .. }
                 )
@@ -870,8 +869,6 @@ impl Queue {
                 if more {
                     Self::room_may_end(st, runner);
                 }
-                // the memory this runner says it has may let a job frozen on it go on
-                self.thaw_frozen(b, st, runner, now, out);
                 return;
             }
             // the runner's controller is in `fill` and asks for a job: it stands until a job answers it (a pull of an older
@@ -995,35 +992,52 @@ impl Queue {
                 Self::put_attempts(st, &job);
                 return;
             }
-            // the runner's ladder froze the attempt at once (a safety step, no round trip) and says so: a fact the job store's
-            // one writer records as the phase `Frozen`; an attempt the hub does not hold as running there changes nothing
+            // the runner's controller froze the attempt (allocator design, 5.3.5), or a user's pause took, and the runner says
+            // so: a fact the job store's one writer records as the phase `Frozen`; an attempt the hub does not hold as running
+            // there changes nothing. A controller's freeze has a backstop deadline of the box and `freeze-max`: the runner
+            // ends a freeze past `freeze-max` itself, and the deadline ends the job only when the runner never says more.
             Frame::Froze {
                 r,
-                available_mib,
-                floor_mib,
-                ours_mib,
-                others_mib,
+                need_mib,
+                signal,
+                pct,
                 box_left_s,
                 by,
+                ..
             } => {
                 if st.attempts.frame_ok(runner, &r) == Some(false) {
-                    let why = match by {
-                        Some(by) => crate::runners::job::phase::FrozenWhy::User { by },
-                        None => crate::runners::job::phase::FrozenWhy::ExternalLoad {
-                            available_mib,
-                            floor_mib,
-                            ours_mib,
-                            others_mib,
-                        },
+                    let (why, deadline) = match by {
+                        Some(by) => (
+                            crate::runners::job::phase::FrozenWhy::User { by },
+                            now.saturating_add(box_left_s),
+                        ),
+                        None => (
+                            crate::runners::job::phase::FrozenWhy::Control {
+                                need_mib,
+                                signal,
+                                pct,
+                            },
+                            now.saturating_add(box_left_s)
+                                .saturating_add(st.settings_of(runner, None).freeze_max_s),
+                        ),
                     };
-                    let fx = st.apply(
-                        &r.job,
-                        jb::Event::Froze {
-                            why,
-                            deadline: now.saturating_add(box_left_s),
-                        },
-                        now,
-                    );
+                    let fx = st.apply(&r.job, jb::Event::Froze { why, deadline }, now);
+                    self.carry(b, st, fx, None, now, out);
+                }
+                return;
+            }
+            // the runner's controller let the frozen attempt go on: the job runs, and its time box grows by the frozen time
+            // (frozen time is not run time)
+            Frame::Thawed { r, frozen_ms } => {
+                if st.attempts.frame_ok(runner, &r) == Some(false) {
+                    let box_s = st
+                        .attempts
+                        .attempt(&r.job, r.attempt)
+                        .map_or(0, |a| a.box_s);
+                    if box_s > 0 {
+                        st.attempts.boxed(&r, box_s + frozen_ms / 1000);
+                    }
+                    let fx = st.apply(&r.job, jb::Event::Thawed, now);
                     self.carry(b, st, fx, None, now, out);
                 }
                 return;
@@ -2248,6 +2262,8 @@ impl Queue {
             ),
             mode: basis.settings.oom_rerun,
             max: basis.settings.oom_rerun_max,
+            // shed `evict-max` times: the runner never sheds it again, so its `oom` is the machine's limit
+            protected: basis.settings.evict_max > 0 && j.evictions >= basis.settings.evict_max,
         })
     }
 
@@ -2478,7 +2494,8 @@ impl Queue {
                             .is_some_and(|j| jb::infra_retry(&j, &verdict, max))
                         {
                             Self::check_due(st, r, now);
-                        } else {
+                        } else if !st.job(&job).is_some_and(|j| jb::freeze_rerun(&j, &verdict)) {
+                            // (a fail after the runner froze the attempt counts as no fail: allocator design, 5.3.5)
                             Self::strike_of(st, r, &verdict, now);
                         }
                     }
@@ -2731,11 +2748,10 @@ fn reported_of(z: &sleipnir::proto::FrozenInfo) -> jb::Reported {
     jb::Reported {
         why: match &z.by {
             Some(by) => jb::phase::FrozenWhy::User { by: by.clone() },
-            None => jb::phase::FrozenWhy::ExternalLoad {
-                available_mib: z.available_mib,
-                floor_mib: z.floor_mib,
-                ours_mib: z.ours_mib,
-                others_mib: z.others_mib,
+            None => jb::phase::FrozenWhy::Control {
+                need_mib: z.need_mib,
+                signal: z.signal,
+                pct: z.pct,
             },
         },
         box_left_s: z.box_left_s,

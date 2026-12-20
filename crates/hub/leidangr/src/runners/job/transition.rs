@@ -31,6 +31,21 @@ pub fn infra_retry(job: &Job, verdict: &Verdict, max: u32) -> bool {
         && matches!(verdict, Verdict::Infra(why) if why == forseti::classify::infra::SETUP)
 }
 
+/// Whether VERDICT is the end of an attempt of JOB that runs once more because the runner's controller froze that attempt
+/// (allocator design, 5.3.5): a freeze can break what a job waits on (a peer's time-out, a lock's lease), so a fail after
+/// one says nothing sure of the job. The rerun is once per job, exempt from the retry limits, and counts as no fail. The
+/// one rule that the transition and the store's count read.
+pub fn freeze_rerun(job: &Job, verdict: &Verdict) -> bool {
+    job.spec.restartable
+        && !matches!(job.kind, Kind::Server | Kind::Canary)
+        && job.frozen_attempt == Some(job.attempt)
+        && job.freeze_reruns == 0
+        && matches!(
+            verdict,
+            Verdict::Red | Verdict::Crash | Verdict::Timeout | Verdict::Suspect(_)
+        )
+}
+
 /// What a transition needs besides the job and the event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ctx {
@@ -65,6 +80,9 @@ pub struct OomRun {
     pub mode: forseti::RerunMode,
     /// `oom-rerun-max`.
     pub max: u32,
+    /// The job is protected (shed `evict-max` times): the runner did not shed it before the kernel's OOM, so the machine
+    /// can not give it what it needs, and its `oom` ends it at once (allocator design, 5.3.5).
+    pub protected: bool,
 }
 
 /// An attempt its runner's memory ladder evicted: the rule that decides between another run and the end.
@@ -358,7 +376,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             _ => String::new(),
         };
         let detail = format!(
-            "evicted {times} by its runner's memory ladder (evict-max {}); {}{paused}",
+            "shed {times} by its runner for memory (evict-max {}); {}{paused}",
             run.max, run.state
         );
         end_with(
@@ -686,10 +704,10 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             job.id,
             super::render::phase(&job.phase)
         ))),
-        // an attempt frozen for other programs' load (job-sizing design §5.5): the fact that it is (its runner froze it at
-        // once, or the hub's own ladder proposed it, and the unit's freeze then follows as an effect), the store's decision
-        // to let it go on, and the deadline of its time box, which counts while it is frozen. A server and a canary have
-        // no time box to end them by, so they never freeze.
+        // an attempt its runner's controller froze (allocator design, 5.3.5): the fact that it is, the runner's word that it
+        // let it go on (`thawed`), and the hub's backstop deadline (the time box and `freeze-max` past the freeze), which
+        // ends it only when the runner never says more. A server and a canary have no time box to end them by, so they never
+        // freeze.
         (
             Phase::Running {
                 site,
@@ -722,10 +740,15 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 site: site.clone(),
                 attempt: *frozen,
             },
-            vec![Effect::Thaw {
-                site: site.clone(),
-                attempt: *frozen,
-            }],
+            // a runner's controller thawed the job itself and says so: only a job frozen here needs the hub's thaw
+            if *site == Site::Local {
+                vec![Effect::Thaw {
+                    site: site.clone(),
+                    attempt: *frozen,
+                }]
+            } else {
+                vec![]
+            },
         )),
         (
             Phase::Frozen {
@@ -737,10 +760,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             },
             Event::Clock,
         ) if now >= *deadline => {
-            let detail = format!(
-                "its time box ended while it was frozen for other programs' memory load ({})",
-                why.text()
-            );
+            let detail = format!("its time box ended while it was frozen ({})", why.text());
             let (ended, mut fx) = end_with(
                 Verdict::Infra(forseti::classify::infra::EXTERNAL_LOAD.into()),
                 How::Ran(site.clone()),
@@ -817,6 +837,16 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             if matches!(job.kind, Kind::Server | Kind::Canary) {
                 return Ok(end(Verdict::Oom, How::Ran(site)));
             }
+            if run.protected {
+                return Ok(end(
+                    Verdict::Oom,
+                    How::Oom(forseti::OomEnd::NeedsMoreThanTheMachine {
+                        need_mib: run.want_mib,
+                        ceiling_mib: run.ceiling_mib,
+                        jobs: run.grant.jobs,
+                    }),
+                ));
+            }
             let mut prior = job.oom_grants.clone();
             prior.push(run.grant);
             Ok(
@@ -850,7 +880,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             && !matches!(job.kind, Kind::Server | Kind::Canary)
             && job.evictions.saturating_add(1) <= run.max =>
         {
-            Ok(requeue(Requeue::Ladder))
+            Ok(requeue(Requeue::Shed))
         }
         (
             Phase::Running { site, .. } | Phase::Starting { site, .. } | Phase::Frozen { site, .. },
@@ -862,6 +892,23 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
         (Phase::Stopping { stop, .. }, Event::Evicted(_)) => {
             Ok(end(Verdict::Cancelled, How::Cancelled(stop.clone())))
         }
+        // an attempt that failed after the runner's controller froze it: once per job it runs again, no fail counted
+        (
+            Phase::Running {
+                site: Site::Runner(_),
+                ..
+            }
+            | Phase::Starting {
+                site: Site::Runner(_),
+                ..
+            }
+            | Phase::Frozen {
+                site: Site::Runner(_),
+                ..
+            }
+            | Phase::Detached { .. },
+            Event::Verdict { verdict, .. },
+        ) if freeze_rerun(job, verdict) => Ok(requeue(Requeue::AfterFreeze)),
         // an artifact's build the progress guard stopped as `stall`: the attempt is forgotten and the build runs once more
         (
             Phase::Running {

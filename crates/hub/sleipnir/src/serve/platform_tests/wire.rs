@@ -320,65 +320,6 @@ fn the_hubs_cancel_of_a_refused_job_ends_its_wait_and_the_timer() {
     .unwrap();
 }
 
-/// [D] (hub isolation, item 25; proof run 10j2: one job at its limit stopped the ladder's admissions, every offer was
-/// refused many times a second and the health canary with them) An offer refused for the ladder's stop says so with its
-/// typed reason, so the hub holds it off the runner; the hub's health canary is never refused for it. Driven by hand:
-/// no clock.
-#[test]
-fn the_ladders_stop_refuses_with_its_reason_never_the_canary() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let (mut s, out, _, _) = serve(b, d.path());
-        s.handle(
-            b,
-            Frame::Hello {
-                version: PROTO_VERSION,
-                hub_id: "hubA".into(),
-            },
-        );
-        out.take();
-        let offer = |job: &str, canary: bool| {
-            let mut spec = crate::serve::tests_spec();
-            if canary {
-                spec.kind = forseti::Kind::Canary;
-            }
-            let mut r = jr();
-            r.job = job.into();
-            Frame::Job {
-                r,
-                spec: Box::new(spec),
-                priority: forseti::Priority::P3,
-                expected: None,
-                input_key: String::new(),
-                head: None,
-                est: Default::default(),
-            }
-        };
-        let stopped = |f: &Frame| {
-            matches!(
-                f,
-                Frame::Refuse {
-                    reason: Some(forseti::WaitReason::LadderStop),
-                    ..
-                }
-            )
-        };
-        s.stop_admitting = true;
-        s.handle(b, offer("j1", false));
-        let sent = out.take();
-        assert!(sent.iter().any(stopped), "{sent:?}");
-        // the canary is no job of the runner's work: it is admitted while the ladder stops the rest
-        s.handle(b, offer("c1", true));
-        let sent = out.take();
-        assert!(!sent.iter().any(stopped), "{sent:?}");
-        assert!(
-            sent.iter().any(|f| matches!(f, Frame::Admit { .. })),
-            "{sent:?}"
-        );
-    })
-    .unwrap();
-}
-
 /// [D] (hub isolation, item 19) A `serve` that has no file watches says why in each `pong`, and one that has them says
 /// nothing: the hub shows the runner as one that looks every `TICK`.
 #[test]

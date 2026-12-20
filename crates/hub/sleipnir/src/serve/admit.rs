@@ -174,7 +174,7 @@ mod tests {
     fn lp(p: &Probe) -> LinuxPlatform {
         LinuxPlatform::from_probe(p.clone())
     }
-    use forseti::{Expect, JobTrust, Kind, Lane, MachineRole, PsiLimits, Range, Weight};
+    use forseti::{Expect, JobTrust, Kind, Lane, MachineRole, Range, Weight};
     use std::path::{Path, PathBuf};
     use std::sync::mpsc;
     use std::time::Duration;
@@ -283,12 +283,7 @@ mod tests {
             reserve_user_mib: 0,
             reserve_user_threads: 0,
             cores_usable: 8,
-            psi: PsiLimits {
-                mem_some10: 10.0,
-                cpu_some10: 40.0,
-                io_full10: 10.0,
-                app_mem_some10: None,
-            },
+            io_full_pct: 10.0,
             // no disk floor here: these rows are about memory and the lock
             disk: forseti::disk::DiskRules {
                 stop_below_gb: 0,

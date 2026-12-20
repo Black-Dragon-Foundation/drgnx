@@ -9,7 +9,7 @@ use crate::sizing::SizingSettings;
 
 use super::{
     Action, Cooldown, Ctl, Event, Facts, Knobs, Reason, Signal, StageTargets, State, StateFrame,
-    Targets, WINDOW_MS, cache_margin, est_mib, free_for_jobs, freeze, mode_of, rank, tokens,
+    Targets, WINDOW_MS, est_mib, free_for_jobs, freeze, mode_of, rank, tokens,
 };
 use crate::ceiling::Mode;
 
@@ -151,7 +151,7 @@ impl Cx<'_> {
     fn thaw(&self, n: &mut Ctl, acts: &mut Vec<Action>, pressure_under: bool) -> bool {
         let f = self.f;
         let Some(j) = f.running.iter().find(|j| {
-            j.frozen_since_ms.is_some() && freeze::may_thaw(j, f.avail_mib, pressure_under)
+            j.frozen_since_ms.is_some() && freeze::may_thaw(j, f.avail_mib, pressure_under, &self.k)
         }) else {
             return false;
         };
@@ -404,7 +404,7 @@ impl Cx<'_> {
         let (free, terms) = free_for_jobs(f, self.s);
         let need: u64 = f.running.iter().map(|r| r.need_mib).sum();
         let fits =
-            free > (e + cache_margin(e)) as i64 && need + terms.owed_mib + e <= f.ceiling_mib;
+            free > (e + self.k.margin(e)) as i64 && need + terms.owed_mib + e <= f.ceiling_mib;
         if !fits {
             n.state = State::Hold(match drain {
                 Some(head) => Reason::Drain { head },

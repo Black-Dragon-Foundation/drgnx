@@ -114,8 +114,7 @@ When no machine can take a job because of a missing device, `jobs why` names eac
 
 A stuck job's stop leaves a report, `<hub state>/reports/<time>-<job>.txt`, and sends one notice that names the job, the
 rule and the report. Under this machine the view also shows the output pool (each output folder with its size and how
-long it has been idle: `output pool/…: 2048 MiB, idle 3d`), the memory ladder (`memory ladder: normal, 2 jobs
-running`) and, when the machine's probe fails, that jobs are then admitted by count with the laptop's own rules kept
+long it has been idle: `output pool/…: 2048 MiB, idle 3d`) and, when the machine's probe fails, that jobs are then admitted by count with the laptop's own rules kept
 (light jobs only, no jobs on battery, the per-job ceiling). `jobs why J` says when a job started on battery because
 `battery_ok` allowed it.
 
@@ -204,20 +203,28 @@ cap-margin = 1.2        # the cap is the need times this
 warm-reserve = "auto"   # "cold", "typical" or "auto": a key earns the smaller warm figure after `warm-hits` hits
 oom-rerun = "smart"     # "off", "once" or "smart"; `oom-rerun-max = 3` bounds smart
 probes = 1              # stages with no cold run, at a time, on one machine
-settle = "15s"          # the wait after a pause or an eviction; `danger-settle = "2s"` after a memory fact
+freeze-max = "10m"      # the longest freeze before the one-job kill
 
-[jobs.sizing.triggers.psi-full]   # each signal: value, window, for, up-to ("off", "tight", "pressure" or "danger")
-value = "50%"
-window = "avg10"
-for = "10s"
-up-to = "pressure"
+[jobs.sizing.control.away]        # the runner's controller: dedicated, away or present
+slow = { mem-some-system = 5.0 }  # each stage (hold, slow, shed, freeze): signal = percent
 ```
+
+What a runner does when a machine's memory gets short ([runners](runners.md), "When a job is slowed, shed or frozen")
+comes from these keys:
+
+| Key | Default | What it sets |
+|---|---|---|
+| `control` | the design's table | per machine kind (`dedicated`, `away`, `present`), the targets of each stage (`hold`, `slow`, `shed`, `freeze`: signal names such as `mem-some-system` with a percent) and `runner-weight` |
+| `freeze-max` | `10m` | the longest freeze before the runner stops the job |
+| `near-end` | 0.9 | a job past this share of its usual time is acted on only when no other job runs |
+| `cache-margin-mib` | 1024 | the memory over a job's need kept for the file cache (a frozen job goes on only with this much more free) |
+| `head-wait-windows` | 3 | the windows (2 s each) the head of the queue waits before one runner drains for it |
+| `owed-share` | 1.0 | the share of the young jobs' growth still to come that a runner keeps back from new jobs |
 
 `jobs why J` shows the sizing of a job's key: `estimate: known from this machine: envelope 17000 MiB over the last 3 cold
 runs …` (or `unknown`, `partial`, and a source on another machine or tree-size bucket), the `need` at one job and at the
 `{jobs}` of its last run, the `probe` line while it has no cold run, the `warm mode` with each warm run as a hit or a
-miss, and one `oom re-run` line for each attempt that ended `oom`. Under this machine, `jobs` shows the ladder's trigger
-and its last step (`ladder: pressure by psi-full; last step: evicted a job 10 s ago, settling for 15 s`).
+miss, and one `oom re-run` line for each attempt that ended `oom`.
 
 A project's own `.drgnx/settings.toml` may set `jobs.sizing` too, but only to make the rules safer; a lower `cap-margin`,
 for one, is ignored and the hub's log names it.
@@ -230,7 +237,7 @@ may only lower a count (fewer retries are safer); a higher one is ignored and th
 | Key | Default | What it bounds |
 |---|---|---|
 | `oom-rerun-max` | 3 | the `oom` re-runs of one job (`oom-rerun = "smart"`) |
-| `evict-max` | 2 | the evictions of one job by its runners' memory ladders (`shed`) and by a crowd's OOM (`contention-oom`) before it ends |
+| `evict-max` | 2 | the sheds of one job by its runners' controllers (`shed`) and its ends by a crowd's OOM (`contention-oom`); after them no runner sheds it again, and its `oom` ends it at once |
 | `infra-setup-max` | 2 | how many times a job whose attempt could not start (`infra: setup`, for example a slow podman) goes back to the queue before the next such end fails it; no strike for the runner until then |
 | `stall-max` | 1 | how many times an artifact's build runs again after the progress guard stopped it as a stall |
 | `strikes-to-bench` | 2 | the runner's strikes, in a row or within one hour, that bench it |

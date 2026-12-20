@@ -1,5 +1,5 @@
 //! An offer's admission (serve frame loop design, item 2): the owner checks what it keeps (the
-//! id, the slot holders, the ladder's stop), and the folder's and the machine's reads, the
+//! id, the slot holders), and the folder's and the machine's reads, the
 //! admission lock and the attempt's folder run on the `serve-admit` class, one at a time and in order. A full class
 //! refuses the offer at once, saying so: the hub offers it again.
 
@@ -44,8 +44,6 @@ struct OfferIn {
     est: forseti::estimate::KeyEstimate,
     /// The running jobs that read a slot of the offer's family, with their input keys.
     holders: Vec<(String, String)>,
-    /// The ladder stops admissions.
-    stop: bool,
     island: Option<forseti::Island>,
     /// Our started attempts' records and folders.
     started: Vec<(Meta, PathBuf)>,
@@ -125,7 +123,7 @@ impl Ctx {
     }
 
     /// The work of offer O, in the order the checks have always run: the slot family's holders, the same offer again,
-    /// the output pool, the ladder's stop, the disk, then the admission under the machine's lock.
+    /// the output pool, the disk, then the admission under the machine's lock.
     fn offer(&self, b: &saman::Blocking, o: OfferIn) -> OfferOut {
         let family = SlotFamily::of(&o.spec).id();
         if !o.input_key.is_empty() {
@@ -168,15 +166,6 @@ impl Ctx {
             let why =
                 format!("every build folder of its `{output}` output is held by running jobs");
             return refuse(o.r, why, Some(forseti::WaitReason::OutputBusy { output }));
-        }
-        // the hub's health canary is never refused for it: its end is the runner's proof, and the runner frozen by one job
-        // could never prove itself (proof run 10j2)
-        if o.stop && o.spec.kind != forseti::Kind::Canary {
-            return refuse(
-                o.r,
-                "the runner's memory ladder stops admissions",
-                Some(forseti::WaitReason::LadderStop),
-            );
         }
         // the one floor is the policy's stop floor: admission reads the measured free space, and no pass that runs holds a job
         let mut limits = self.limits;
@@ -364,7 +353,6 @@ impl<W: Write + 'static> Serve<W> {
             input_key,
             est,
             holders,
-            stop: self.stop_admitting,
             island: self.island_state(),
             started: self
                 .live
@@ -413,17 +401,6 @@ impl<W: Write + 'static> Serve<W> {
                 // refused after the controller let it start (the disk, an output folder): nothing started, so its settle ends
                 if let Frame::Refuse { r, .. } = &f {
                     self.link.unstart(&r.job);
-                }
-                // refused for the ladder's stop: the room says it is stopped (the next read finds it) and, when the
-                // stop is over, says that too
-                if matches!(
-                    &f,
-                    Frame::Refuse {
-                        reason: Some(forseti::WaitReason::LadderStop),
-                        ..
-                    }
-                ) {
-                    self.ready_due = true;
                 }
                 self.send(&f)
             }

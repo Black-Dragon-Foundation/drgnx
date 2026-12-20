@@ -135,11 +135,10 @@ fn resume_thaws_a_user_freeze_and_refuses_a_load_freeze() {
         attempt: 1,
         since: 200,
         deadline: 900,
-        why: FrozenWhy::ExternalLoad {
-            available_mib: 1,
-            floor_mib: 2,
-            ours_mib: 3,
-            others_mib: 4,
+        why: FrozenWhy::Control {
+            need_mib: 1,
+            signal: None,
+            pct: 0,
         },
     };
     assert!(transition(&j, &Event::Resumed, &ctx(400)).is_err());

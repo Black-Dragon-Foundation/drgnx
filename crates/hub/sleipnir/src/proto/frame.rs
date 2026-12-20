@@ -125,21 +125,21 @@ pub struct AttemptInfo {
     pub frozen: Option<FrozenInfo>,
 }
 
-/// Why and how a runner holds an attempt frozen ([`AttemptInfo::frozen`]): the numbers of [`Frame::Froze`], and what is
+/// Why and how a runner holds an attempt frozen ([`AttemptInfo::frozen`]): the figures of [`Frame::Froze`], and what is
 /// left of its time box.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FrozenInfo {
-    /// Who paused it (`jobs pause`); none: the ladder froze it for other programs' load.
+    /// Who paused it (`jobs pause`); none: the runner's controller froze it.
     #[serde(default)]
     pub by: Option<String>,
     #[serde(default)]
-    pub available_mib: u64,
+    pub need_mib: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal: Option<forseti::control::Signal>,
     #[serde(default)]
-    pub floor_mib: u64,
+    pub pct: u32,
     #[serde(default)]
-    pub ours_mib: u64,
-    #[serde(default)]
-    pub others_mib: u64,
+    pub since_ms: u64,
     /// Seconds of its time box left, as at the report.
     #[serde(default)]
     pub box_left_s: u64,
@@ -684,30 +684,42 @@ pub enum Frame {
     Cancel {
         r: JobRef,
     },
-    /// runner → hub: the ladder froze the attempt for other programs' memory load (the cgroup freezer, at once, with no
-    /// round trip: a safety step) and these are the numbers it read. The hub's job store records it as a fact; BOX_LEFT_S
-    /// is what the attempt's time box has left (the hub's deadline is its clock plus this: the clocks need not agree).
+    /// runner → hub: the runner's controller froze the attempt (the cgroup freezer, at once, with no round trip: a safety
+    /// step) while the user is present, for the pressure SIGNAL at PCT percent; NEED_MIB is the job's need then, SINCE_MS
+    /// the freeze's start (the runner's wall clock, ms). The hub's job store records it as a fact. The runner's controller
+    /// thaws it ([`Frame::Thawed`]), or kills it past `freeze-max`. BOX_LEFT_S is what the attempt's time box has left:
+    /// frozen time is not run time, so the hub's deadline for a frozen attempt is its clock plus `freeze-max` plus this.
     Froze {
         r: JobRef,
-        available_mib: u64,
-        floor_mib: u64,
-        ours_mib: u64,
-        others_mib: u64,
+        #[serde(default)]
+        need_mib: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signal: Option<forseti::control::Signal>,
+        #[serde(default)]
+        pct: u32,
+        #[serde(default)]
+        since_ms: u64,
         box_left_s: u64,
-        /// Who paused it (`jobs pause`), when the freeze is the user's and not the ladder's (the numbers above are then 0): the
-        /// answer to a `freeze` frame. An older runner never sends it.
+        /// Who paused it (`jobs pause`), when the freeze is the user's and not the controller's (the figures above are then
+        /// 0): the answer to a `freeze` frame.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<String>,
     },
-    /// hub → runner: freeze the attempt for BY (`jobs pause`): the cgroup freezer, as the ladder's freeze is; the runner
-    /// answers with `froze` and BY, and thaws it only for the hub's `thaw`. An attempt the runner does not hold running
-    /// changes nothing. A runner that does not know this frame ignores it: the hub's job stays `running`.
+    /// runner → hub: the runner's controller thawed the attempt it froze; it was frozen FROZEN_MS in all. Frozen time is
+    /// not run time: the hub adds it to the attempt's time box.
+    Thawed {
+        r: JobRef,
+        frozen_ms: u64,
+    },
+    /// hub → runner: freeze the attempt for BY (`jobs pause`): the cgroup freezer, as the controller's freeze is; the
+    /// runner answers with `froze` and BY, and thaws it only for the hub's `thaw`. An attempt the runner does not hold
+    /// running changes nothing. A runner that does not know this frame ignores it: the hub's job stays `running`.
     Freeze {
         r: JobRef,
         by: String,
     },
-    /// hub → runner: let the frozen attempt go on. Only the hub's job store decides it ([`Frame::Froze`] is a fact, the
-    /// thaw is a transition): the runner never thaws a job it froze for the load by itself.
+    /// hub → runner: let the attempt the user paused (`jobs resume`) go on. The controller's own freezes are the runner's:
+    /// a `thaw` for one of them changes nothing.
     Thaw {
         r: JobRef,
     },
@@ -1004,6 +1016,7 @@ impl Frame {
             | Frame::Finished { r, .. }
             | Frame::Cancel { r }
             | Frame::Froze { r, .. }
+            | Frame::Thawed { r, .. }
             | Frame::Freeze { r, .. }
             | Frame::Thaw { r }
             | Frame::Fetch { r, .. }

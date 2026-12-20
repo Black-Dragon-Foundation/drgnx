@@ -58,7 +58,7 @@ jobs, features, and `others`, the other schedulers' reservations.
 none keeps the role's value). A memory reserve above 0 is at least `MIN_RESERVE_MIB` = 1 GiB;
 0 keeps the floor alone. The memory is taken from `admit::budget`; the threads come out of `cores_usable`, which admission
 and the jobserver pool count (at least one core stays).
-| PSI limits (`avg10`) | memory `some` 10 %, CPU 40 %, IO `full` 10 % | memory 2 %, the user's apps 2 %, CPU 20 %, IO 5 % |
+| IO limit (`io_full_pct`, `avg10`) | IO `full` 10 % | IO `full` 5 % |
 | CPU overcommit | up to 1.5 × while the jobs are mostly idle | none |
 | on battery | runs | no jobs |
 | disk (`Limits::disk`) | §4.8's `DiskRules::standard()`, below | the same |
@@ -226,9 +226,8 @@ carves its share at start.
   4. memory: `budget ≥ mem_min` (`NoRoom`);
   5. CPU: `budget ≥` the job's expected CPU (its `cores.min` with no history), plus `(overcommit − 1) × cores_usable`
      while the running jobs use less than half their grants on average (`Threads`);
-  6. the PSI limits, each reading strictly below its limit (`Pressure` naming `memory`, `app memory`, `cpu` or `io`).
-     The app gate (the user's apps' memory `some`, 2 % on a workstation) holds every job; the IO gate holds only an
-     `io_heavy` job;
+  6. the IO gate: an `io_heavy` job waits while IO `full` is at its limit (`Pressure` naming `io`). The memory and CPU
+     pressures are the controller's hold targets (`control`), not admission's;
   7. the disk: `disk::hold::disk_hold(free, need, reserved, stop)`, the stop floor free after the job's need and the
      running jobs' unused need (`DiskFloorStop` when free space is under the floor, `DiskNeed` with the numbers when the
      need does not fit above it). It reads the measured free space only: no disk pass holds a job. The runner's policy
@@ -289,7 +288,7 @@ a timer or a count of runs.
   half of the expected time, and two young jobs then held 18 GB while they used 0.5 GB, runner finding F8). The cap
   (`MemoryMax`, the grant) does not change: the hold is a view of the budget, never a limit. One window remains: a job
   that grows faster than job-exec's look (every 1 s, in 64 MiB steps) can use more than it holds for one look. The
-  memory ladder covers it: the grow rule (`GROW_AT_PCT`, 85% of the cap) raises the cap, the budget counts the real
+  controller covers it: the grow rule (`GROW_AT_PCT`, 85% of the cap) raises the cap, the budget counts the real
   `MemAvailable`, and the `oom` re-run follows a kill. `memory.high` is not used for this: a throttle at the hold
   livelocked a job (proof 10j2), because a throttled job cannot tell its peak. The peak is a fact of the attempt's job-exec: it writes `mem-peak` (MiB) in the attempt's folder each time
   its peak grew by 64 MiB (an event on growth, no clock), and `serve` reads it at every machine read (`work::running_of`),
@@ -310,7 +309,7 @@ a timer or a count of runs.
   `OomRerunsUsed` when the mode's count is used. The job store carries it out (`Event::Oom`, `Requeue::Oom`,
   `Job::oom_grants`): its own counter, apart from `Job::attempt`.
 - **The settings** are `sizing::SizingSettings` (`jobs.sizing.*`), with `only_safer` for a repository's file. The
-  triggers are `trigger::Triggers`. The hub reads the user's table (and the machine's keys under it) and puts the
+  controller's targets are `control::Targets` (`jobs.sizing.control`). The hub reads the user's table (and the machine's keys under it) and puts the
   project's own table, kept in the job's `Placement::sizing`, over it through `only_safer`: a higher `cap-margin` or
   `oom-bump`, more `cold-runs`, a longer `settle` and fewer `probes` hold; any other change is refused by name in the
   hub's log (`leidangr::runners::sizing_table::resolve`).
@@ -318,9 +317,9 @@ a timer or a count of runs.
   reserves its whole cap, not `mem_min`, and waits until the budget holds it. A job below the heavy bar (a light one)
   reserves its `mem_max`. Both cost room until one cold run is in the history; the alternative, a small first reservation,
   made the first run of a build end `oom` at a cap taught to nobody.
-- **Paused jobs resume at once when a `serve` starts**: an attempt whose `disturbed` mark says `paused` (an earlier
-  `serve` left it frozen) is unpaused at the start, not one per calm tick: a frozen job never waits for a ladder that
-  is gone. The one-per-tick resume is for jobs this `serve` paused.
+- **A frozen job keeps its freeze when a `serve` starts**: the attempt's `control` record says the freeze stands, and
+  the new controller thaws it by its own rule. An attempt whose `disturbed` mark says `paused` with no freeze in its
+  record and no user's mark is unpaused at the start.
 - **The ceiling** is one function, `ceiling::machine(mem_total, floor, role, s)` =
   `min(max_job_mib, mem_total − floor − largest_reserve_mib(role, s))`. The largest reserve of the role is the one that
   enters it (shared: the larger of `reserve-mib` and `away-reserve-mib`; dedicated: `dedicated-reserve-mib`), so a
@@ -332,7 +331,7 @@ a timer or a count of runs.
   lower; with no figure, an automatic job has no ceiling and the re-run asks what the estimate wants.
 - **`why`** (`forseti::why`) words the sizing for `jobs why`: the estimate's state and source, the need at one job and
   at the run's `{jobs}`, the grant and why, the probe slot, the warm mode with its record (each prediction a hit or a
-  miss), the ladder's trigger and last step (in the machine block), and each `oom` attempt with its end.
+  miss), and each `oom` attempt with its end.
 - **The jobserver** (`jobserver::tokens(&PoolInput)`): the smaller of the CPU and the memory the machine can give the
   pool, where the memory counts the biggest unit peaks (`PoolInput::units`), less the cores a waiting P1-P2 job needs, at
   least 1. `sleipnir` keeps the fifos (`Derived::jobserver` jobs take part), one for each job.
@@ -395,11 +394,6 @@ each admission).
 - **`count_others(rs, boot_id, alive, own_scheduler, now)`**: Σ `max(reserve, current)` over the reservations of
   other schedulers that are on this boot, whose process is alive (pid and start time, so a reused pid isn't taken
   for it) and that haven't expired. A job written twice counts once.
-- **`ladder_actor(own, own_slice_mib, others)`**: at ladder level 2 or higher only the scheduler whose slice holds
-  the most memory acts; a tie goes to the name first in order. **`ladder_acts(own, ours, others)`** is the call a
-  scheduler makes: every scheduler, its own included, counted by the same rule, Σ `max(reserve, current)` with a job
-  written twice counted once (its own counted by use alone lost to any young job of another's, so two hubs on one
-  runner each stood down at danger).
 
 `admitted_reservations_never_exceed_the_budget` (a property) and `admissions_in_every_order_stay_in_the_budget` ([A],
 every interleaving of two schedulers' admissions under the lock) check that what both reserve stays within one
@@ -430,22 +424,6 @@ version is not older than the last (`Remote::version`). `DiskRoom` is what a run
 `attempt_props.rs` runs random sequences of admissions, launches, ends, link loss, runner and hub restarts with the hub's
 frames in any order: the runner holds no more than it has, no phase goes back, a sweep twice is a sweep once, and a hub
 that has not heard its list of attempts ends none.
-
-## The ladder and other programs' load (`ladder`)
-
-`ladder::step` is one tick of the memory ladder (pure). Three rules came from the proof runs of 2026-12-14, where the ladder
-evicted a build twice with 24 GB available:
-- A fall of `MemAvailable` (`Signal::MemFall`) asks danger only when the memory is short (under the floor plus
-  `FALL_HEADROOM_MIB`) or the system's memory `some` is over its bar.
-- On a dedicated machine and on a workstation only a job above its reservation is a victim (an eviction, on a
-  workstation a kill). With none above, the step is `Action::Pause` of the
-  job that uses most, for `LadderWhy::ExternalLoad {available_mib, floor_mib, ours_mib, others_mib}`.
-  `split_load(m)` gives ours (the running jobs' used memory) and the others' (total less available less ours).
-- `StepOut.detail` is a `CauseDetail`: the signal with the numbers it read. `why::ladder_line` shows its `text()`.
-`moves(frozen, runners)` is the hub's rule for a job frozen for the load: the first runner with room for its reservation,
-each runner's room taken by the jobs sent to it. `thaw_due(since, now, settle_s, available_mib, floor_mib)` is the hub's rule
-for letting a frozen job go on: the settle has passed and the memory available is at least the floor plus
-`TIGHT_HEADROOM_MIB`. `grant::size_for` makes the attempt after `evict-max` evictions a probe.
 
 ## The controller (`control`)
 
@@ -483,8 +461,8 @@ head), calls `step` on each event and does the `Action`s through the pool. Times
 - **No pressure file** (`psi` false): only the platform's memory signal holds and slows; nothing is shed, frozen or
   killed.
 Tests: `control/tests.rs` (rules), `tests/control_props.rs` (the invariants of 6.2 over random traces), `sim::control_run`
-(the desktop mix). Until the settings table carries `near-end`, `owed-share` and `freeze-max`, `Knobs::of` holds the
-pinned defaults.
+(the desktop mix). `Knobs::of` reads `near-end`, `owed-share`, `cache-margin-mib`, `head-wait-windows` and `freeze-max`
+from the settings; `jobs.sizing.control` is the targets table.
 
 ## Memory safety (`safety`)
 
@@ -498,20 +476,7 @@ and reads the PSI files every second.
   target` at once, then brings `MemoryMax` down by at most one step toward `target + 512 MiB`. The step is
   `STEP_MIB`, 1 GiB per tick: the oomd spike found nothing against it (lowering `MemoryMax` past use gives a kernel
   OOM within the tick, which classifies cleanly).
-- **The ladder** is `ladder::step(&LadderIn) -> StepOut` (pure; `serve` and `LocalRunner` both call it, each keeping its
-  own `Ladder` state). The levels are normal, tight, pressure and danger. Each signal (`trigger::Signal`: `mem-available`,
-  `mem-fall`, `psi-full`, `psi-some`, `app-psi`) has a trigger (bar, window, `for`, highest level, own `settle`) that is a
-  setting per machine; a fact must hold for `FACT_FOR_S` before it counts. At tight and above the machine stops admitting,
-  but only while `MemAvailable` is under the floor plus `TIGHT_HEADROOM_MIB`: pressure alone, with memory to spare, never
-  stops an offer (it may still order a victim); at pressure and above its pool shrinks to its floor (`StepOut::stop_admitting`, `shrink_pool`). The ladder then does
-  *one* step and waits: a dedicated machine first pauses one unpaused long build, then evicts one job (`ladder::victim`: a
-  job must free `free-share` of the deficit; then the job above its reservation, the lowest priority, the most growth,
-  the fewest earlier evictions, the least wall time, the newest start); a workstation kills one. The wait is `settle`
-  (15 s), or `danger-settle` (2 s; 5 s on a workstation) when the cause is a memory fact. The first read after a restart
-  settles once; a memory-fact danger passes through it. `ladder_acts` keeps one actor per machine.
-- **The throttle** (the oomd spike): a slice over `MemoryHigh` for `over_high_s`, or its memory `full avg10` above 50 %
-  for 10 s, is the `psi-full` signal's and the over-high reading's trigger of the same step, so the throttle and the
-  ladder never evict in the same window.
+- **Pressure** is the controller's (`control`, above): the memory ladder and its triggers are gone.
 
 `cap_never_exceeds_the_static_ceiling` (a property) runs the cap tick after tick from the ceiling: `MemoryHigh`
 never passes it, `MemoryMax` never by more than 512 MiB, and `MemoryMax` never comes down more than a step.
@@ -522,12 +487,12 @@ never passes it, `MemoryMax` never by more than 512 MiB, and `MemoryMax` never c
 
 1. we evicted it: `Evicted`. The hub does not end such a job at once: it counts the eviction on the job (`Job::evictions`,
    in the store, so a restart keeps it; `Basis::evictions` is that count) and sends it back to the queue
-   (`Requeue::Ladder`, "its runner's memory ladder evicted it" in `jobs why`) with no end, so the jobs that need it keep
+   (`Requeue::Shed`, "its runner shed it for memory" in `jobs why`) with no end, so the jobs that need it keep
    waiting. The eviction that reaches `evict-max` (2 by default), and any eviction of a job that may not run again
    (`restartable` off), ends it `evicted`; the end names the count, `evict-max` and what the machine had at its last
    report (`jobs why`). A host build (an image: `podman build` run by job-exec) is stopped by job-exec when it sees the
-   kill reason, never by `podman kill`. The ladder does not pick an attempt again once its kill reason is written;
-2. a reason written before our kill (`kill_reason`: the disk guard, the ladder, a setup refusal, a key not
+   kill reason, never by `podman kill`. After `evict-max` the job is protected: the controller never sheds it again;
+2. a reason written before our kill (`kill_reason`: the disk guard, a setup refusal, a key not
    delivered): `Infra(reason)`;
 3. the job slice's `oom_kill` grew: `Oom` (re-run once at × 1.5);
 4. an oomd line that killed or marked it (`oomd_line_matches`: systemd 259 logs "Killed …", 262 "Marked … for

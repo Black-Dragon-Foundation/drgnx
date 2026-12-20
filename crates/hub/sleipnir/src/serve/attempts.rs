@@ -152,6 +152,9 @@ pub struct Found {
     pub age_s: u64,
     /// The freeze the folder's marks say it is under ([`frozen_of`]).
     pub frozen: Option<crate::proto::FrozenInfo>,
+    /// The controller's record of a running attempt ([`jobexec::Control`](crate::linux::jobexec::Control)): what a
+    /// `serve` that starts again takes up (a slow, a freeze).
+    pub control: crate::linux::jobexec::Control,
 }
 
 impl Found {
@@ -182,28 +185,28 @@ impl Found {
     }
 }
 
-/// The freeze the marks in DIR say the attempt is under: the user's (`jobs pause`, with who) or the ladder's for other
-/// programs' load (with its numbers). A mark is removed when the attempt goes on, so one that stands is a freeze that stands.
-/// The seconds of the time box left are what its record says from its start.
+/// The freeze the folder DIR says the attempt is under: the user's (`jobs pause`, its mark with who) or the controller's
+/// (its record, [`jobexec::Control`](crate::linux::jobexec::Control), with the figures of the freeze). A mark is removed
+/// and the record's freeze ended when the attempt goes on, so one that stands is a freeze that stands. The seconds of the
+/// time box left are what its record says from its start, with the controller's frozen time left out (a user's pause
+/// keeps the box running, as before).
 pub fn frozen_of(b: &saman::Blocking, dir: &Path, meta: &Meta) -> Option<crate::proto::FrozenInfo> {
     use crate::linux::jobexec;
     let by = eitri::fs::read_to_string(b, dir.join(jobexec::FROZEN_BY_USER)).ok();
-    let load = jobexec::frozen_load_numbers(b, dir);
-    if by.is_none() && load.is_none() {
+    let ctl = jobexec::Control::read(b, dir);
+    if by.is_none() && ctl.frozen_since_ms.is_none() {
         return None;
     }
     let now = super::now_s();
     let started = meta.started().unwrap_or(now);
-    let [available_mib, floor_mib, ours_mib, others_mib] = load.unwrap_or_default();
+    let frozen_s = ctl.frozen_total_ms(jobexec::wall_ms()) / 1000;
     Some(crate::proto::FrozenInfo {
         by,
-        available_mib,
-        floor_mib,
-        ours_mib,
-        others_mib,
-        box_left_s: meta
-            .spec
-            .timeout_s
+        need_mib: ctl.need_mib,
+        signal: ctl.signal,
+        pct: ctl.pct,
+        since_ms: ctl.frozen_since_ms.unwrap_or(0),
+        box_left_s: (meta.spec.timeout_s + frozen_s)
             .saturating_sub(now.saturating_sub(started))
             .max(1),
     })
@@ -302,8 +305,14 @@ fn scan_with(
             let frozen = (state == AttemptState::Running)
                 .then(|| frozen_of(b2, &dir, &meta))
                 .flatten();
+            let control = if state == AttemptState::Running {
+                crate::linux::jobexec::Control::read(b2, &dir)
+            } else {
+                Default::default()
+            };
             Some(Found {
                 frozen,
+                control,
                 state,
                 log_len: eitri::fs::metadata(b2, dir.join(LOG))
                     .map(|m| m.len())

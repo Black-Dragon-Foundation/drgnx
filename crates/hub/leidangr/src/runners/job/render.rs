@@ -46,7 +46,10 @@ fn requeue(r: &Requeue) -> std::borrow::Cow<'static, str> {
         Requeue::Moved => "moved by you",
         Requeue::Evicted => "evicted for a whole-machine run",
         Requeue::Oom => "ended `oom`: it runs again with more memory or fewer jobs",
-        Requeue::Ladder => "its runner's memory ladder evicted it; it runs again",
+        Requeue::Shed => "its runner shed it for memory; it runs again",
+        Requeue::AfterFreeze => {
+            "its attempt failed after its runner froze it; it runs once more (no fail counted)"
+        }
         Requeue::Stalled => {
             "its attempt stalled (no progress for its stall limit); it runs once more"
         }

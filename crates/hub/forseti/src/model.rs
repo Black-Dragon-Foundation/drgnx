@@ -648,9 +648,6 @@ pub enum WaitReason {
         need_mib: u64,
         free_mib: i64,
     },
-    /// Its runner's memory ladder stops admissions (it is at `tight` or above). Held off that runner like
-    /// [`WaitReason::NoRoom`] until its `room` frame says the stop is over; the health canary is never refused for it.
-    LadderStop,
     HeadProtection(JobId),
     State {
         dir: PathBuf,
@@ -865,17 +862,6 @@ fn pressure_name<'de, D: Deserializer<'de>>(d: D) -> Result<PressureName, D::Err
         .ok_or_else(|| serde::de::Error::custom(format!("unknown pressure name {s:?}")))
 }
 
-/// PSI limits for admission, `avg10` in percent: admission needs each reading below its limit.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PsiLimits {
-    pub mem_some10: f64,
-    pub cpu_some10: f64,
-    /// IO `full`: only jobs marked `io_heavy` wait on it. The runner's `--io-pct` sets it ([`Limits::with_io_pct`]).
-    pub io_full10: f64,
-    /// The user's apps' memory `some`, on machines that read it apart: the app gate, which holds every job.
-    pub app_mem_some10: Option<f64>,
-}
-
 /// The memory a light runner keeps for its user, MiB ([`Limits::light_runner`]).
 pub const LIGHT_RESERVE_MIB: u64 = 2048;
 
@@ -894,7 +880,10 @@ pub struct Limits {
     /// Threads kept for the person at the machine (already taken out of `cores_usable`).
     pub reserve_user_threads: u32,
     pub cores_usable: u32,
-    pub psi: PsiLimits,
+    /// The IO steps' limit, IO `full avg10` in percent: over it the lowest-priority `io_heavy` job is capped
+    /// ([`crate::io::steps`]). The runner's `--io-pct` sets it ([`Limits::with_io_pct`]). The controller's memory and CPU
+    /// targets are the sizing settings' `control` table, never a limit here.
+    pub io_full_pct: f64,
     /// The disk rules (§4.8): admission keeps `stop_below_gb` free after the job's need.
     #[serde(default)]
     pub disk: crate::disk::DiskRules,
@@ -930,10 +919,9 @@ fn default_start_gap_s() -> u64 {
 impl Limits {
     /// The design's values for a role (runners design §6.5, jobq §5.4):
     ///
-    /// - `dedicated`: floor 2 GiB, no user reserve, every core, PSI limits memory 10 %, CPU 40 %, IO full 10 %,
-    ///   overcommit 1.5;
-    /// - `shared`: floor 1.5 GiB, the user's 4 GiB and 4 threads, PSI limits memory 2 %, the user's apps 2 %,
-    ///   CPU 20 %, IO full 5 %, no overcommit, no jobs on battery.
+    /// - `dedicated`: floor 2 GiB, no user reserve, every core, the IO steps at IO full 10 %, overcommit 1.5;
+    /// - `shared`: floor 1.5 GiB, the user's 4 GiB and 4 threads, the IO steps at IO full 5 %, no overcommit, no jobs
+    ///   on battery.
     ///
     /// Both take §4.8's disk rules ([`crate::disk::DiskRules::standard`]) and every job. `mem_total_mib` isn't read
     /// by F1's values.
@@ -945,12 +933,7 @@ impl Limits {
                 reserve_user_mib: 0,
                 reserve_user_threads: 0,
                 cores_usable: cores.max(1),
-                psi: PsiLimits {
-                    mem_some10: 10.0,
-                    cpu_some10: 40.0,
-                    io_full10: 10.0,
-                    app_mem_some10: None,
-                },
+                io_full_pct: 10.0,
                 disk: crate::disk::DiskRules::standard(),
                 light_only: false,
                 overcommit: 1.5,
@@ -968,12 +951,7 @@ impl Limits {
                 // what is taken out of the cores, so that the reserve can be set again from them ([`Limits::with_reserve`])
                 reserve_user_threads: cores.max(1) - cores.saturating_sub(4).max(1),
                 cores_usable: cores.saturating_sub(4).max(1),
-                psi: PsiLimits {
-                    mem_some10: 2.0,
-                    cpu_some10: 20.0,
-                    io_full10: 5.0,
-                    app_mem_some10: Some(2.0),
-                },
+                io_full_pct: 5.0,
                 disk: crate::disk::DiskRules::standard(),
                 light_only: false,
                 overcommit: 1.0,
@@ -1056,19 +1034,13 @@ impl Limits {
         Ok(out)
     }
 
-    /// These limits for a job started with `jobs start --force`: its soft holds are passed (the battery rule, the
-    /// pressure limits, the gap between starts). The hard limits stay: memory, cores, the disk floor and the light-only
-    /// mode. The job still runs in its container, under its memory limit and the memory guard.
+    /// These limits for a job started with `jobs start --force`: its soft holds are passed (the battery rule, the gap
+    /// between starts). The hard limits stay: memory, cores, the disk floor and the light-only mode. The job still runs
+    /// in its container, under its memory limit and the controller.
     pub fn forced(self) -> Limits {
         Limits {
             no_jobs_on_battery: false,
             start_gap_s: 0,
-            psi: PsiLimits {
-                mem_some10: f64::INFINITY,
-                cpu_some10: f64::INFINITY,
-                io_full10: f64::INFINITY,
-                app_mem_some10: None,
-            },
             ..self
         }
     }
@@ -1085,7 +1057,7 @@ impl Limits {
             )));
         }
         let mut l = self;
-        l.psi.io_full10 = p;
+        l.io_full_pct = p;
         Ok(l)
     }
 
@@ -1097,12 +1069,7 @@ impl Limits {
             reserve_user_mib: 0,
             reserve_user_threads: 0,
             cores_usable: n.max(1),
-            psi: PsiLimits {
-                mem_some10: 100.0,
-                cpu_some10: 100.0,
-                io_full10: 100.0,
-                app_mem_some10: None,
-            },
+            io_full_pct: 100.0,
             disk: crate::disk::DiskRules::standard(),
             light_only: false,
             overcommit: 1.0,
@@ -1140,7 +1107,7 @@ mod tests {
         assert_eq!(w.cores_usable, 12);
         assert!(w.no_jobs_on_battery);
         assert_eq!(w.overcommit, 1.0);
-        assert_eq!(w.psi.app_mem_some10, Some(2.0));
+        assert_eq!(w.io_full_pct, 5.0);
 
         let f = Limits::fixed_slots(4);
         assert_eq!(f.fixed_slots, Some(4));

@@ -49,9 +49,9 @@ fn the_machine_block_names_this_machine_once() {
     .unwrap();
 }
 
-/// [D] pure (Task 33): the local machine's block shows the output pool under it, and the memory ladder's state
+/// [D] pure (Task 33): the local machine's block shows the output pool under it
 #[test]
-fn the_machine_block_shows_the_pool_and_the_ladder() {
+fn the_machine_block_shows_the_pool() {
     saman::entry(|b| {
         saman::entry(|_| {
             use forseti::disk::{DiskItem, DiskReport, ItemKind};

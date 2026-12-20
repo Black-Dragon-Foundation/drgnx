@@ -6,18 +6,26 @@ A runner is a machine that runs the hub's jobs: your desktop, a cloud machine, a
 machine's switches").
 What runs on them is [jobs](jobs.md): `ratatoskr jobs` shows the live ones and starts your project's checks.
 
-## When other programs use the memory
+## When a job is slowed, shed or frozen
 
-A runner may have other programs on it: yours, or another agent's. drgnx counts them apart: the
-`runners/list` answer has a `load` for each runner (what ratatoskr jobs use, what the rest of the machine uses, and the jobs
-it froze). When the memory
-is short because of other programs, drgnx never ends a job that stays within the memory it reserved. It stops giving that
-runner new jobs and freezes the largest one (on your own machine too). The job goes on when the memory is calm again, a
-short time after, and the hub decides that. A frozen job counts against its own time limit; if the limit ends while it is
-frozen (also when the link to its runner is down), it ends `infra: external-load`, which is not a failure of the job and
-not a strike for the runner. If another runner
-has room and may take the job, the job moves there at once. A job the machine evicted twice runs next with its whole memory
-cap reserved, and waits until that much is free.
+A runner may have other programs on it: yours, or another agent's. The `runners/list` answer has a `load` for each runner
+(what ratatoskr jobs need and the jobs it froze). Each runner watches the pressure on its machine (the time its programs
+wait for memory, CPU and disk) and keeps it under the targets of the setting `jobs.sizing.control`
+([settings](settings.md)). The targets depend on the machine: a dedicated machine, a shared machine you are away from, and
+a shared machine you use now (present). Over a target, the runner does one thing at a time, to the job of lowest priority
+that started last:
+
+- **Hold:** it takes no new job.
+- **Slow:** it limits the job's memory to what it uses now and gives it the least CPU. The job goes on, more slowly.
+- **Shed** (dedicated, or you are away): it stops the job, which goes back to the queue (`shed`; `jobs why J` says so).
+  After `evict-max` sheds (2) no runner sheds that job again.
+- **Freeze** (you are present and the machine has swap): it freezes the job and gives back its memory. The job goes on by
+  itself when the pressure is low again and the memory has room for it. A frozen job's time does not count against its
+  time limit. If the job fails after a freeze, it runs once more, and that run is not counted as a fail or a retry. A job
+  frozen longer than `freeze-max` (10 minutes) is stopped.
+- **Kill** (you are present and there is no swap): it stops one job, as for a shed.
+
+A job never moves to another runner while it is frozen. A health check job of the hub is never slowed, shed or frozen.
 
 ## The host key
 

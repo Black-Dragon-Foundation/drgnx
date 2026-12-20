@@ -198,6 +198,7 @@ fn start_on<W: Write>(
     Ok((s, calls))
 }
 
+mod act;
 mod backlog;
 mod cleanup_pass;
 mod copies;
@@ -1438,14 +1439,17 @@ fn offer(b: &saman::Blocking, s: &mut Serve<Out>) {
     );
 }
 
-/// [D] A platform with its own memory-pressure event (a Mac's) sets the ladder: at warn no offer is admitted; at
-/// critical a workstation's running attempt is evicted (requeued, no strike), never killed as the runner's fault.
+/// [D] A platform with its own memory-pressure event (a Mac's) is the controller's pressure: at warn the controller holds
+/// (its `state` says so and it pulls no job), and at normal it holds no more.
 #[test]
-fn the_platforms_pressure_event_sets_the_ladder() {
+fn the_platforms_pressure_event_holds_the_offers() {
     saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(std::time::Duration::from_secs(3600));
+        let _clock = clock.on_this_thread();
         let d = tempfile::tempdir().unwrap();
         let pressure = Arc::new(Mutex::new(Some(Level::Normal)));
-        let (mut s, out, calls, _) = serve_with(b, d.path(), MachineRole::Shared, pressure.clone());
+        let (mut s, out, _, _) = serve_with(b, d.path(), MachineRole::Shared, pressure.clone());
         s.handle(
             b,
             Frame::Hello {
@@ -1453,103 +1457,57 @@ fn the_platforms_pressure_event_sets_the_ladder() {
                 hub_id: "hubA".into(),
             },
         );
-        *saman::lock(&pressure) = Some(Level::Tight);
-        s.ready(b);
         out.take();
-        offer(b, &mut s);
+        *saman::lock(&pressure) = Some(Level::Tight);
+        clock.advance(std::time::Duration::from_secs(2));
+        s.ready(b);
         let frames = out.take();
         assert!(
-            matches!(frames.first(), Some(Frame::Refuse { .. })),
+            wire::states(&frames)
+                .last()
+                .is_some_and(|(_, _, holds)| *holds),
+            "{frames:?}"
+        );
+        assert!(
+            !frames.iter().any(|f| matches!(f, Frame::Pull { .. })),
             "{frames:?}"
         );
         *saman::lock(&pressure) = Some(Level::Normal);
+        clock.advance(std::time::Duration::from_secs(2));
         s.ready(b);
-        out.take();
-        offer(b, &mut s);
-        assert!(matches!(out.take().first(), Some(Frame::Admit { .. })));
-        s.handle(
-            b,
-            Frame::Start {
-                r: jr(),
-                image: Some("img".into()),
-                env: vec![],
-                net_hosts: vec![],
-                net: vec![],
-                pins: vec![],
-                parser: String::new(),
-            },
-        );
-        saman::lock(&calls).used_mib = Some(30_000); // above its reserve: only such a job is a victim
-        *saman::lock(&pressure) = Some(Level::Danger);
-        s.ready(b);
-        assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
-        let dir = attempts::dir(&d.path().join("root"), "j1", 1);
-        assert_eq!(
-            crate::linux::jobexec::read_kill_reason(b, &dir).as_deref(),
-            Some(crate::linux::jobexec::EVICTED)
+        let frames = out.take();
+        let last = frames.iter().rev().find_map(|f| match f {
+            Frame::State { frame, .. } => Some(frame.state.clone()),
+            _ => None,
+        });
+        assert!(
+            last.is_some_and(|st| !matches!(
+                st,
+                forseti::control::State::Hold(forseti::control::Reason::Over { .. })
+            )),
+            "{frames:?}"
         );
     })
     .unwrap();
 }
 
-/// [D] The ladder stops an attempt once (the switch proof of 2026-12-12: three "evicted" lines of one build in 4 s, and
-/// every pick a `podman kill` on the control class, where the calls of a loaded machine piled up to its bound of 64): an
-/// attempt whose kill reason is written is on its way out, so the next tick of the ladder at danger does not pick it again.
+/// [D] The controller never acts on the hub's health canary (the fault of 2026-12-08: "the canary `true` ended
+/// evicted" on the desktop, under pressure from other load): over the shed target a running canary, this hub's only
+/// attempt, is neither shed nor killed. It frees nothing, and its end would fail the runner's health check.
 #[test]
-fn the_ladder_picks_an_attempt_once_while_it_is_on_its_way_out() {
+fn the_controller_never_sheds_a_health_canary() {
     saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(std::time::Duration::from_secs(3600));
+        let _clock = clock.on_this_thread();
         let d = tempfile::tempdir().unwrap();
-        let pressure = Arc::new(Mutex::new(Some(Level::Normal)));
-        let (mut s, out, calls, _) = serve_with(b, d.path(), MachineRole::Shared, pressure.clone());
-        s.handle(
+        let (mut s, out, calls, _) = serve_with(
             b,
-            Frame::Hello {
-                version: PROTO_VERSION,
-                hub_id: "hubA".into(),
-            },
+            d.path(),
+            MachineRole::Dedicated,
+            Arc::new(Mutex::new(None)),
         );
-        s.ready(b);
-        out.take();
-        offer(b, &mut s);
-        assert!(matches!(out.take().first(), Some(Frame::Admit { .. })));
-        s.handle(
-            b,
-            Frame::Start {
-                r: jr(),
-                image: Some("img".into()),
-                env: vec![],
-                net_hosts: vec![],
-                net: vec![],
-                pins: vec![],
-                parser: String::new(),
-            },
-        );
-        saman::lock(&calls).used_mib = Some(30_000);
-        *saman::lock(&pressure) = Some(Level::Danger);
-        s.ready(b);
-        assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
-        // the settle is over: the ladder may act again, and the attempt has not ended yet
-        s.ladder_state = Default::default();
-        s.ready(b);
-        assert_eq!(
-            saman::lock(&calls).killed,
-            vec!["j1".to_string()],
-            "the attempt is stopping: no second kill of it"
-        );
-    })
-    .unwrap();
-}
-
-/// [D] The memory ladder never weighs the hub's health canary (the fault of 2026-12-08: "the canary `true` ended
-/// evicted" on the desktop, under pressure from other load): at danger a running canary, this hub's only attempt, is
-/// neither evicted nor killed. It frees nothing, and its end would fail the runner's health check.
-#[test]
-fn the_ladder_never_evicts_a_health_canary() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let pressure = Arc::new(Mutex::new(Some(Level::Normal)));
-        let (mut s, out, calls, _) =
-            serve_with(b, d.path(), MachineRole::Dedicated, pressure.clone());
+        saman::lock(&calls).psi_trigger = true;
         s.handle(
             b,
             Frame::Hello {
@@ -1587,10 +1545,16 @@ fn the_ladder_never_evicts_a_health_canary() {
                 parser: String::new(),
             },
         );
-        *saman::lock(&pressure) = Some(Level::Danger);
-        s.ready(b);
-        assert_eq!(saman::lock(&calls).killed, Vec::<String>::new());
         let dir = attempts::dir(&d.path().join("root"), "j1", 1);
+        // the fake's job-exec wrote its result at launch; a running canary has none yet
+        eitri::fs::remove_file(b, dir.join(RESULT)).unwrap();
+        // 30 % of each window the work slice stalls on memory: over the dedicated shed target (20 %)
+        for _ in 0..4 {
+            clock.advance(std::time::Duration::from_secs(2));
+            saman::lock(&calls).read.mem_full_work_us += 600_000;
+            s.ready(b);
+        }
+        assert_eq!(saman::lock(&calls).killed, Vec::<String>::new());
         assert_eq!(crate::linux::jobexec::read_kill_reason(b, &dir), None);
     })
     .unwrap();
@@ -1722,35 +1686,9 @@ fn a_restart_restores_the_work_slices_cpus() {
     .unwrap();
 }
 
-/// [D] (mem-guard.sh's resume) The ladder lets paused jobs go on one per tick, the oldest paused first (not the first
-/// by name), after three calm ticks; while the pressure holds nothing resumes.
-#[test]
-fn the_ladder_resumes_one_paused_job_per_tick_oldest_first() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let pressure = Arc::new(Mutex::new(Some(Level::Pressure)));
-        let (mut s, _, calls, _) =
-            serve_with(b, d.path(), MachineRole::Dedicated, pressure.clone());
-        s.paused = vec!["zed".into(), "amy".into()];
-        s.ready(b);
-        s.ready(b);
-        s.ready(b);
-        assert!(saman::lock(&calls).unpaused.is_empty(), "under pressure");
-        *saman::lock(&pressure) = Some(Level::Normal);
-        s.ready(b);
-        s.ready(b);
-        assert!(saman::lock(&calls).unpaused.is_empty(), "two calm ticks");
-        s.ready(b);
-        assert_eq!(saman::lock(&calls).unpaused, ["zed"]);
-        s.ready(b);
-        assert_eq!(saman::lock(&calls).unpaused, ["zed", "amy"]);
-        assert!(s.paused.is_empty());
-    })
-    .unwrap();
-}
-
-/// [D] A `serve` that stops lets what it paused go on, and a `serve` that starts lets go on what an earlier one left
-/// paused (its attempt's `disturbed` mark says `paused`): a frozen job never waits for a ladder that is gone.
+/// [D] A `serve` that stops lets no freeze go (the records and marks say them), and a `serve` that starts lets go on what
+/// an earlier one left paused (its attempt's `disturbed` mark says `paused`) with no record of a controller's freeze and no
+/// mark of the user's: such a job never waits for nothing.
 #[test]
 fn serve_start_resumes_what_was_paused() {
     saman::entry(|b| {
@@ -1777,16 +1715,14 @@ fn serve_start_resumes_what_was_paused() {
                 parser: String::new(),
             },
         );
-        // still running: no result yet, its unit up; the ladder had paused it, then this serve was killed
+        // still running: no result yet, its unit up; it was paused with no record, then this serve was killed
         let dir = attempts::dir(&d.path().join("root"), "j1", 1);
         eitri::fs::remove_file(b, dir.join(crate::linux::result::RESULT)).unwrap();
         crate::linux::jobexec::disturbed(b, &dir, "paused").unwrap();
-        s.paused = vec!["j9".into()];
         s.end(b);
-        assert_eq!(
-            saman::lock(&calls).unpaused,
-            ["j9"],
-            "a stop lets its pauses go"
+        assert!(
+            saman::lock(&calls).unpaused.is_empty(),
+            "a stop lets nothing go"
         );
         let (_s2, _, calls2, _) = serve_up(
             b,

@@ -1,0 +1,298 @@
+//! test-pattern: pure (D): `serve` against the fake platform on a manual clock; the pressure counters, the swap and the
+//! presence are values the test gives. The controller's acts as `serve` does them (allocator design, 5.3.5): slow, shed,
+//! freeze and its thaw, the one-job kill, and the `control` record that a restart reads.
+
+use super::*;
+use crate::linux::jobexec::{self, Control};
+use crate::linux::probe::PressureRead;
+use crate::serve::presence::{Seen, Session};
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// A person at the machine: an active session at a seat.
+fn here() -> Seen {
+    Seen {
+        sessions: vec![Session {
+            id: "1".into(),
+            seat: Some("seat0".into()),
+            active: true,
+            ..Default::default()
+        }],
+    }
+}
+
+/// A `serve` of ROLE (PRESENT: a person is at it; SWAP: it has swap) on the manual clock, with attempt `j1` running and
+/// the base of the pressure windows read. The attempt's folder comes back with it.
+fn running_j1(
+    b: &saman::Blocking,
+    d: &Path,
+    role: MachineRole,
+    present: bool,
+    swap: bool,
+) -> (Serve<Out>, Out, Shared<Calls>, Up, PathBuf) {
+    let (mut s, out, calls, up) = serve_with(b, d, role, Arc::new(Mutex::new(None)));
+    {
+        let mut c = saman::lock(&calls);
+        c.psi_trigger = true;
+        c.swap = swap;
+    }
+    if present {
+        s.presence.apply(&here());
+    }
+    hello(b, &mut s);
+    s.ready(b);
+    out.take();
+    offer(b, &mut s);
+    assert!(
+        matches!(out.take().first(), Some(Frame::Admit { .. })),
+        "admitted"
+    );
+    s.handle(
+        b,
+        Frame::Start {
+            r: jr(),
+            image: Some("img".into()),
+            env: vec![],
+            net_hosts: vec![],
+            net: vec![],
+            pins: vec![],
+            parser: String::new(),
+        },
+    );
+    let dir = attempts::dir(&d.join("root"), "j1", 1);
+    // the fake's job-exec wrote its result at launch; a running attempt has none yet
+    eitri::fs::remove_file(b, dir.join(RESULT)).unwrap();
+    out.take();
+    (s, out, calls, up, dir)
+}
+
+/// One 2 s window: the counters grow by GROW, then `serve` looks.
+fn window(
+    b: &saman::Blocking,
+    (s, out): (&mut Serve<Out>, &Out),
+    clock: &stund::Manual,
+    calls: &Shared<Calls>,
+    grow: impl Fn(&mut PressureRead),
+) -> Vec<Frame> {
+    clock.advance(Duration::from_secs(2));
+    grow(&mut saman::lock(calls).read);
+    s.ready(b);
+    out.take()
+}
+
+fn on_clock() -> stund::Manual {
+    let clock = stund::Manual::default();
+    clock.advance(Duration::from_secs(3600));
+    clock
+}
+
+/// [D] (5.3.5) A job that grows on an away machine until the work slice stalls on memory is shed by the controller
+/// before the kernel's OOM kill: the kill reason `evicted` is written first, then the job is killed.
+#[test]
+fn a_slow_grower_away_is_shed_before_a_kernel_oom() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _, dir) =
+            running_j1(b, d.path(), MachineRole::Shared, false, false);
+        // 30 % of each window the work slice stalls on memory: over the away shed target (10 %)
+        for _ in 0..3 {
+            window(b, (&mut s, &out), &clock, &calls, |r| {
+                r.mem_full_work_us += 600_000
+            });
+        }
+        assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
+        assert_eq!(
+            jobexec::read_kill_reason(b, &dir).as_deref(),
+            Some(jobexec::EVICTED)
+        );
+        assert!(saman::lock(&calls).paused.is_empty(), "away never freezes");
+    })
+    .unwrap();
+}
+
+/// [D] (5.3.5) A slowed job's own stall is the intended effect: memory some of the system over the slow target, and
+/// under the shed target, slows the job (its record says so) and never moves on to a shed, however long it lasts.
+#[test]
+fn a_slowed_jobs_own_stall_never_escalates() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _, dir) =
+            running_j1(b, d.path(), MachineRole::Shared, false, false);
+        // 10 % of each window: over the away slow target (5 %); the work slice's own full stall stays 0
+        for _ in 0..10 {
+            window(b, (&mut s, &out), &clock, &calls, |r| {
+                r.mem_some_system_us += 200_000
+            });
+        }
+        assert!(
+            Control::read(b, &dir).slowed,
+            "slowed: {:?}",
+            Control::read(b, &dir)
+        );
+        assert!(s.slowed("j1"));
+        let c = saman::lock(&calls);
+        assert!(c.killed.is_empty(), "never shed: {:?}", c.killed);
+        assert!(c.paused.is_empty(), "never frozen: {:?}", c.paused);
+    })
+    .unwrap();
+}
+
+/// [D] (5.3.5) A machine with a person at it never sheds: over the present freeze target, with swap, the controller
+/// freezes the job (the freezer, then `memory.reclaim` of its need), writes its record and tells the hub in a `froze`.
+#[test]
+fn present_never_sheds() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _, dir) = running_j1(b, d.path(), MachineRole::Shared, true, true);
+        let mut told = vec![];
+        // 5 % of each window the user's session stalls on memory: over the present freeze target (2 %)
+        for _ in 0..3 {
+            told.extend(window(b, (&mut s, &out), &clock, &calls, |r| {
+                r.mem_some_user_us[0] += 100_000
+            }));
+        }
+        {
+            let c = saman::lock(&calls);
+            assert_eq!(c.paused, vec!["j1".to_string()]);
+            assert_eq!(c.reclaimed, vec![("j1".to_string(), 10)]);
+            assert!(c.killed.is_empty(), "never shed: {:?}", c.killed);
+        }
+        assert_eq!(jobexec::read_kill_reason(b, &dir), None);
+        let rec = Control::read(b, &dir);
+        assert!(rec.frozen_since_ms.is_some() && rec.freezes == 1, "{rec:?}");
+        assert!(
+            told.iter().any(|f| matches!(
+                f,
+                Frame::Froze { r, by: None, signal: Some(forseti::control::Signal::MemSomeUser), .. } if *r == jr()
+            )),
+            "{told:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] (5.3.5) With a person at the machine and no swap a freeze would hold the memory: the controller kills one job,
+/// the lowest and youngest, with the reason `evicted`; it freezes nothing.
+#[test]
+fn present_without_swap_kills_one_lowest_youngest() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _, dir) = running_j1(b, d.path(), MachineRole::Shared, true, false);
+        for _ in 0..3 {
+            window(b, (&mut s, &out), &clock, &calls, |r| {
+                r.mem_some_user_us[0] += 100_000
+            });
+        }
+        let c = saman::lock(&calls);
+        assert_eq!(c.killed, vec!["j1".to_string()]);
+        assert!(c.paused.is_empty(), "no swap: no freeze");
+        drop(c);
+        assert_eq!(
+            jobexec::read_kill_reason(b, &dir).as_deref(),
+            Some(jobexec::EVICTED)
+        );
+    })
+    .unwrap();
+}
+
+/// [D] (5.3.5) The runner thaws its own freeze: once every pressure is under its hold target and the memory has room
+/// for the job's need, the job goes on, its record keeps the frozen time and the hub gets `thawed`.
+#[test]
+fn a_frozen_job_thaws_itself_when_the_pressure_falls() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _, dir) = running_j1(b, d.path(), MachineRole::Shared, true, true);
+        for _ in 0..3 {
+            window(b, (&mut s, &out), &clock, &calls, |r| {
+                r.mem_some_user_us[0] += 100_000
+            });
+        }
+        assert_eq!(saman::lock(&calls).paused, vec!["j1".to_string()]);
+        // the pressure falls: the counters stop growing
+        let mut told = vec![];
+        for _ in 0..3 {
+            told.extend(window(b, (&mut s, &out), &clock, &calls, |_| {}));
+        }
+        assert_eq!(saman::lock(&calls).unpaused, vec!["j1".to_string()]);
+        let rec = Control::read(b, &dir);
+        assert!(
+            rec.frozen_since_ms.is_none() && rec.frozen_ms > 0,
+            "{rec:?}"
+        );
+        assert!(
+            told.iter().any(|f| matches!(
+                f,
+                Frame::Thawed { r, frozen_ms } if *r == jr() && *frozen_ms == rec.frozen_ms
+            )),
+            "{told:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] (5.3.5) A restart of `serve` keeps the controller's freeze: the end lets nothing go, and the new `serve` reads the
+/// attempt's `control` record: it lists the job frozen with the controller's figures in its hello and does not unpause it.
+#[test]
+fn a_serve_restart_keeps_a_frozen_job_frozen() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, up, _dir) =
+            running_j1(b, d.path(), MachineRole::Shared, true, true);
+        for _ in 0..3 {
+            window(b, (&mut s, &out), &clock, &calls, |r| {
+                r.mem_some_user_us[0] += 100_000
+            });
+        }
+        assert_eq!(saman::lock(&calls).paused, vec!["j1".to_string()]);
+        s.end(b);
+        assert!(saman::lock(&calls).unpaused.is_empty(), "the end lets nothing go");
+        let (mut s2, out2, calls2, _) = serve_up(
+            b,
+            d.path(),
+            MachineRole::Shared,
+            Arc::new(Mutex::new(None)),
+            None,
+            None,
+            up,
+        );
+        {
+            // the job needs more than the memory has: the new controller's own rule keeps it frozen too
+            let mut c = saman::lock(&calls2);
+            c.psi_trigger = true;
+            c.swap = true;
+            c.used_mib = Some(20_000);
+        }
+        s2.presence.apply(&here());
+        hello(b, &mut s2);
+        let listed: Vec<_> = out2
+            .take()
+            .into_iter()
+            .filter_map(|f| match f {
+                Frame::HelloOk { attempts, .. } => Some(attempts),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert!(
+            matches!(listed.as_slice(), [a] if a.r == jr() && a.frozen.as_ref().is_some_and(|z| z.by.is_none() && z.signal == Some(forseti::control::Signal::MemSomeUser))),
+            "{listed:?}"
+        );
+        assert!(
+            saman::lock(&calls2).unpaused.is_empty(),
+            "the start leaves the controller's freeze"
+        );
+    })
+    .unwrap();
+}

@@ -269,26 +269,33 @@ pub struct StateFrame {
     pub terms: FreeTerms,
 }
 
-/// The values the settings table will carry (`near-end`, `owed-share`, `freeze-max`); until the sizing settings hold
-/// them, these are the pinned defaults. One place to change.
+/// The controller's knobs of the sizing settings (`near-end`, `owed-share`, `freeze-max`, `cache-margin-mib`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Knobs {
     pub near_end: f64,
     pub owed_share: f64,
     pub freeze_max_s: u64,
+    pub cache_margin_mib: u64,
 }
 
 impl Knobs {
-    pub(crate) fn of(_s: &SizingSettings) -> Knobs {
+    pub(crate) fn of(s: &SizingSettings) -> Knobs {
         Knobs {
-            near_end: 0.9,
-            owed_share: 1.0,
-            freeze_max_s: 600,
+            near_end: s.near_end,
+            owed_share: s.owed_share,
+            freeze_max_s: s.freeze_max_s,
+            cache_margin_mib: s.cache_margin_mib,
         }
+    }
+
+    /// The room a cache needs on top of an estimate of MEM_P95_MIB: `max(cache-margin-mib, ceil(mem_p95 / 10))`.
+    pub(crate) fn margin(&self, mem_p95_mib: u64) -> u64 {
+        mem_p95_mib.div_ceil(10).max(self.cache_margin_mib)
     }
 }
 
-/// The room a cache needs on top of a job's estimate: `max(1024, ceil(mem_p95 / 10))`.
+/// The room a cache needs on top of a job's estimate with the default settings: `max(1024, ceil(mem_p95 / 10))` (the
+/// hub's placement hint, [`fits`]; the controller reads `cache-margin-mib`).
 pub fn cache_margin(mem_p95_mib: u64) -> u64 {
     mem_p95_mib.div_ceil(10).max(1024)
 }

@@ -1,10 +1,10 @@
 //! The settings of job sizing (`jobs.sizing.*`, the design `2026-12-06-job-sizing` §5.9): one value type for the
-//! estimate ([`crate::estimate`]), the grant ([`crate::grant`]), the ladder ([`crate::ladder`]) and the `oom` re-run
+//! estimate ([`crate::estimate`]), the grant ([`crate::grant`]), the controller ([`crate::control`]) and the `oom` re-run
 //! ([`crate::rerun`]). Every figure here is a default that the first month of rows calibrates.
 
 use serde::{Deserialize, Serialize};
 
-use crate::trigger::Triggers;
+use crate::control::Targets;
 
 /// What a run predicted warm reserves (`warm-reserve`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,8 +93,9 @@ pub struct SizingSettings {
     pub danger_settle_s: u64,
     /// A victim must free this share of the deficit, percent.
     pub free_share_pct: u64,
-    /// Evictions of one job by its runners' memory ladders: the hub ends a job `evicted` at the one that reaches it (the
-    /// store counts them, [`Basis::evictions`](crate::grant::Basis)).
+    /// Sheds of one job by its runners' controllers and its contention OOMs: past it the job is protected (never shed
+    /// again; its `oom` needs more than the machine), and one more eviction ends it `evicted` (the store counts them,
+    /// [`Basis::evictions`](crate::grant::Basis)).
     pub evict_max: u32,
     /// How many times a job whose attempt ended `infra: setup` goes back to the queue before the next such end fails it
     /// (`infra-setup-max`).
@@ -125,7 +126,18 @@ pub struct SizingSettings {
     /// How far a job's own memory limit stays under the work slice's, MiB (`runaway-margin-mib`, a machine's own key): a
     /// runaway job hits its own limit first, and the kernel ends it alone.
     pub runaway_margin_mib: u64,
-    pub triggers: Triggers,
+    /// The controller's pressure targets per role and mode (`[jobs.sizing.machine.NAME.control]`, the design's 5.3.2).
+    pub control: Targets,
+    /// A job at `elapsed ≥ near-end × wall_p50` is near its end: the controller acts on it only when no other job runs.
+    pub near_end: f64,
+    /// The room a cache needs on top of a job's estimate, at least, MiB (`cache-margin-mib`).
+    pub cache_margin_mib: u64,
+    /// How many windows the head of the queue waits before the hub drains one runner for it (`head-wait-windows`).
+    pub head_wait_windows: u32,
+    /// The share of the young jobs' growth still to come that `free for jobs` keeps back (`owed-share`).
+    pub owed_share: f64,
+    /// A job frozen longer than this, seconds, gets the one-job kill and a rerun (`freeze-max`).
+    pub freeze_max_s: u64,
 }
 
 impl Default for SizingSettings {
@@ -165,7 +177,12 @@ impl Default for SizingSettings {
             dedicated_reserve_threads: 0,
             max_job_mib: None,
             runaway_margin_mib: 256,
-            triggers: Triggers::default(),
+            control: Targets::default(),
+            near_end: 0.9,
+            cache_margin_mib: 1024,
+            head_wait_windows: 3,
+            owed_share: 1.0,
+            freeze_max_s: 600,
         }
     }
 }
@@ -286,6 +303,31 @@ impl SizingSettings {
             "runaway-margin-mib",
             repo.runaway_margin_mib == self.runaway_margin_mib,
             &mut |_| {},
+        );
+        // the controller's targets are the machine's own; of its knobs a project may only make the rules safer: a larger
+        // share of the growth to come kept back, a shorter freeze before the one-job kill, a later near end, a larger cache
+        // margin and a shorter wait of the head
+        take("control", repo.control == self.control, &mut |_| {});
+        let (share, freeze_max) = (repo.owed_share, repo.freeze_max_s);
+        take("owed-share", share >= self.owed_share, &mut |o| {
+            o.owed_share = share
+        });
+        take("freeze-max", freeze_max <= self.freeze_max_s, &mut |o| {
+            o.freeze_max_s = freeze_max
+        });
+        let (near, cache, head) = (repo.near_end, repo.cache_margin_mib, repo.head_wait_windows);
+        take("near-end", near >= self.near_end, &mut |o| {
+            o.near_end = near
+        });
+        take(
+            "cache-margin-mib",
+            cache >= self.cache_margin_mib,
+            &mut |o| o.cache_margin_mib = cache,
+        );
+        take(
+            "head-wait-windows",
+            head <= self.head_wait_windows,
+            &mut |o| o.head_wait_windows = head,
         );
         (out, refused)
     }

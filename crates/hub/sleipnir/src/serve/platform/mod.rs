@@ -275,10 +275,21 @@ pub trait Platform: Send + Sync {
     /// written before names. A job with no container of its own (a host job: an image build) is stopped by job-exec, which
     /// sees the reason at once and stops the job's slice: nothing here.
     fn kill(&self, b: &saman::Blocking, dir: &Path, id: &str) -> villa::Result<()>;
-    /// Pauses job ID (the ladder's long builds).
+    /// Freezes job ID (the cgroup freezer): the controller's freeze, and the user's `jobs pause`.
     fn pause(&self, b: &saman::Blocking, id: &str) -> villa::Result<()>;
-    /// Lets a paused job ID go on.
+    /// Lets a frozen job ID go on.
     fn unpause(&self, b: &saman::Blocking, id: &str) -> villa::Result<()>;
+    /// Asks the kernel to reclaim MIB MiB of frozen job ID's memory by a write of its cgroup FILE (the pool's order,
+    /// `memory.reclaim`): to swap, as the job is frozen. A platform with no such file does nothing.
+    fn reclaim(
+        &self,
+        _b: &saman::Blocking,
+        _id: &str,
+        _file: &str,
+        _mib: u64,
+    ) -> villa::Result<()> {
+        Ok(())
+    }
     /// What job ID's CPU weight is set on; none: no weights on this platform.
     fn weight_unit(&self, b: &saman::Blocking, id: &str) -> Option<String>;
     /// Sets PROPS on UNIT for this boot ([`pool::Order`] is the only caller: the pool writes every cgroup property); a
@@ -309,9 +320,8 @@ pub trait Platform: Send + Sync {
         root: &Path,
         owner: &cleanup::Owner,
     ) -> Box<dyn FnOnce(&saman::Blocking) + Send>;
-    /// The ladder's level from the kernel's own memory-pressure event (a Mac's), when the platform has one: it sets
-    /// the ladder in place of PSI, and a kill it calls for is an eviction (the user's own load, not the runner's fault).
-    /// None: the ladder reads the machine (`forseti::ladder_level`).
+    /// The kernel's own memory-pressure level (a Mac's event), when the platform has one: the controller's look reads it
+    /// in place of PSI. None: the look reads the machine's PSI.
     fn pressure(&self) -> Option<forseti::safety::Level> {
         None
     }

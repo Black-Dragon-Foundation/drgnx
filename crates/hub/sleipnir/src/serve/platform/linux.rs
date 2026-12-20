@@ -973,6 +973,12 @@ impl Platform for LinuxPlatform {
         resize::unpause(b, &self.container(id))
     }
 
+    fn reclaim(&self, b: &saman::Blocking, id: &str, file: &str, mib: u64) -> villa::Result<()> {
+        let file = resize::container_cgroup(b, &self.container(id))?.join(file);
+        eitri::write_in_place(b, &file, format!("{mib}M").as_bytes())
+            .map_err(|e| villa::Error::io(format!("{}: {e}", file.display())))
+    }
+
     fn weight_unit(&self, b: &saman::Blocking, id: &str) -> Option<String> {
         self.slice_of(b, id).ok()
     }

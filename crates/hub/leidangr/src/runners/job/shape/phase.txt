@@ -308,10 +308,8 @@ Frozen.deadline
 Frozen.since
 Frozen.site
 Frozen.why
-Frozen.why.ExternalLoad.available_mib
-Frozen.why.ExternalLoad.floor_mib
-Frozen.why.ExternalLoad.others_mib
-Frozen.why.ExternalLoad.ours_mib
+Frozen.why.Control.need_mib
+Frozen.why.Control.pct
 Frozen.why.User.by
 Held.Inputs.machine
 Held.Inputs.waits

@@ -190,9 +190,10 @@ impl Probe {
             mem_some10: some("memory")?,
             cpu_some10: some("cpu")?,
             io_full10: self.pressure(b, "io")?.full.map(|f| f.avg10).unwrap_or(0.0),
-            app_mem_some10: match limits.psi.app_mem_some10 {
-                Some(_) => self.app_pressure(b)?.map(|p| p.some.avg10),
-                None => None,
+            // the user's apps are read apart on a shared machine, where a person works
+            app_mem_some10: match limits.role {
+                forseti::MachineRole::Shared => self.app_pressure(b)?.map(|p| p.some.avg10),
+                forseti::MachineRole::Dedicated => None,
             },
         };
         let others = self

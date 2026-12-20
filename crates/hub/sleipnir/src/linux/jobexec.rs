@@ -191,32 +191,66 @@ pub fn kill_reason(b: &saman::Blocking, dir: &Path, reason: &str) -> io::Result<
     write_atomic(b, dir, KILL_REASON, reason.as_bytes())
 }
 
-/// The mark the ladder leaves in the attempt's folder when it freezes the job for other programs' memory load. The job's
-/// time box keeps running while it is frozen; if the box ends it, the verdict is `infra: external-load`, not `timeout`.
-pub const FROZEN_FOR_LOAD: &str = "frozen-for-load";
+/// The record of what the runner's controller did to the attempt (the allocator design, 5.3.5), in its folder: the one
+/// store of the attempt's slow and freeze state. `serve` is its one writer, and writes it before the act (a slow, a
+/// freeze) and after a thaw; a `serve` that starts again reads it back, and job-exec reads the frozen time from it.
+pub const CONTROL: &str = "control";
 
-/// Marks the attempt in DIR frozen for other programs' load ([`FROZEN_FOR_LOAD`]); its content is the numbers the ladder read
-/// (available, floor, ours, others, MiB), so a hello after a restart reports them ([`frozen_load_numbers`]).
-pub fn frozen_for_load(b: &saman::Blocking, dir: &Path, numbers: [u64; 4]) -> io::Result<()> {
-    let [a, f, o, t] = numbers;
-    write_atomic(
-        b,
-        dir,
-        FROZEN_FOR_LOAD,
-        format!("{a} {f} {o} {t}").as_bytes(),
-    )
+/// The controller's record of one attempt ([`CONTROL`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Control {
+    /// How many times the controller froze it: the cooldown after the next thaw doubles with each.
+    pub freezes: u32,
+    /// How many times the controller acted on it (slowed or froze it): a job acted on before goes later in the rank.
+    pub acted: u32,
+    /// Its `memory.high` is held at its use and its CPU weight at 1.
+    pub slowed: bool,
+    /// Frozen since this time (the wall clock, ms); none: not frozen now.
+    pub frozen_since_ms: Option<u64>,
+    /// The time of its freezes that ended, ms.
+    pub frozen_ms: u64,
+    /// The pressure the freeze was for, and its value then (percent): what the hub is told again after a restart.
+    pub signal: Option<forseti::control::Signal>,
+    pub pct: u32,
+    /// The job's need at the freeze, MiB.
+    pub need_mib: u64,
+    /// The controller killed it (a shed or the one-job kill): it is never acted on again while it ends.
+    pub killed: bool,
 }
 
-/// The numbers [`frozen_for_load`] wrote: none when the attempt is not marked; zeros when the mark has none (an older one).
-pub fn frozen_load_numbers(b: &saman::Blocking, dir: &Path) -> Option<[u64; 4]> {
-    let text = eitri::fs::read_to_string(b, dir.join(FROZEN_FOR_LOAD)).ok()?;
-    let mut n = text.split_whitespace().map(|w| w.parse().unwrap_or(0));
-    Some([
-        n.next().unwrap_or(0),
-        n.next().unwrap_or(0),
-        n.next().unwrap_or(0),
-        n.next().unwrap_or(0),
-    ])
+impl Control {
+    /// The record in DIR; an attempt with none (or one that does not read) has had nothing done to it.
+    pub fn read(b: &saman::Blocking, dir: &Path) -> Control {
+        eitri::fs::read_to_string(b, dir.join(CONTROL))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    }
+
+    /// Writes the record in DIR (atomically: job-exec reads it while the job runs).
+    pub fn write(&self, b: &saman::Blocking, dir: &Path) -> io::Result<()> {
+        let text = serde_json::to_string(self).map_err(io::Error::other)?;
+        write_atomic(b, dir, CONTROL, text.as_bytes())
+    }
+
+    /// All the time it was frozen at NOW_MS (the wall clock): the freezes that ended and the one that stands.
+    pub fn frozen_total_ms(&self, now_ms: u64) -> u64 {
+        self.frozen_ms + self.frozen_since_ms.map_or(0, |s| now_ms.saturating_sub(s))
+    }
+}
+
+/// The time box of a job with a limit of TIMEOUT_S seconds whose record is CTL, at NOW_MS: frozen time is not run time,
+/// so the box grows by all the time it was frozen (the allocator design, 5.3.5).
+pub fn time_box(timeout_s: u64, ctl: &Control, now_ms: u64) -> Duration {
+    Duration::from_secs(timeout_s.max(1)) + Duration::from_millis(ctl.frozen_total_ms(now_ms))
+}
+
+/// The wall clock, ms since the epoch.
+pub fn wall_ms() -> u64 {
+    stund::wall()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// The mark the runner leaves in the attempt's folder when the user's `jobs pause` froze it (its content: who paused it). A
@@ -620,6 +654,8 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
     };
     let period = Duration::from_secs(period);
     let mut next = period;
+    // the frozen time of the last thaw the guard was started again for
+    let mut thawed_ms = Control::read(b, dir).frozen_ms;
     // the setup ends here: the command starts (or never will)
     rows.push(phases::row(name::SETUP, &setup_lap));
     let command_lap = stund::Lap::start();
@@ -711,12 +747,23 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
                         seen.oom_kill = true;
                         break;
                     }
-                    if t0.elapsed() >= Duration::from_secs(spec.timeout_s.max(1)) {
+                    // frozen time is not run time: the controller's record says how long the job was frozen, and the
+                    // box and the progress guard leave that time out (a write of the record wakes this wait)
+                    let ctl = Control::read(b, dir);
+                    let boxed = time_box(spec.timeout_s, &ctl, wall_ms());
+                    if t0.elapsed() >= boxed {
                         seen.timed_out = true;
                         break;
                     }
                     let at = t0.elapsed();
-                    if at >= next {
+                    if ctl.frozen_since_ms.is_none() && ctl.frozen_ms != thawed_ms {
+                        // a thaw: the guard starts again from now, so the frozen time is no stall
+                        thawed_ms = ctl.frozen_ms;
+                        last = progress::read(b, at, slice_dir, &logs, &last);
+                        tracker = Tracker::new(last);
+                        next = at + period;
+                    }
+                    if ctl.frozen_since_ms.is_none() && at >= next {
                         next = at + period;
                         last = progress::read(b, at, slice_dir, &logs, &last);
                         let stopped = tracker.see(last, &limits);
@@ -750,7 +797,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
                     let at = t0.elapsed();
                     let within = jobwait::PEAK_EVERY
                         .min(next.saturating_sub(at))
-                        .min(Duration::from_secs(spec.timeout_s.max(1)).saturating_sub(at));
+                        .min(boxed.saturating_sub(at));
                     match &wait {
                         Some(w) => {
                             w.until(b, within);
@@ -996,10 +1043,6 @@ fn judge_run(
             (None, None) if key_missed => Some(format!("infra: {}", infra::KEY_NOT_DELIVERED)),
             // the recorder of a traced job ended before the job: its recording is gone
             (None, None) if seen.recorder_gone => Some(format!("infra: {}", infra::RECORDER)),
-            // frozen for another program's load until its time box ran out: the machine's end, never the job's `timeout`
-            (None, None) if seen.timed_out && eitri::fs::present(b, dir.join(FROZEN_FOR_LOAD)) => {
-                Some(format!("infra: {}", infra::EXTERNAL_LOAD))
-            }
             _ => None,
         },
         oom_kill_grew: oom,
@@ -1553,33 +1596,36 @@ mod tests {
         .unwrap();
     }
 
-    /// [D] pure (design §5.5, "Other programs' load"): a job the ladder froze for another program's memory load, whose
-    /// time box then ran out, ends `infra: external-load`: the machine's, never a `timeout` of the job's own, and never red.
-    /// A job that was not frozen keeps its `timeout`.
+    /// [D] (the allocator design, 5.3.5, "Frozen time is not run time"): a job with a 600 s limit, frozen 120 s by the
+    /// controller, has a box of 720 s; while it is frozen the box grows with the freeze. The record `serve` writes is what
+    /// job-exec reads, through the file in the attempt's folder.
     #[test]
-    fn a_frozen_jobs_time_box_ends_external_load_not_timeout() {
+    fn frozen_time_is_not_run_time() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
-            let log = d.path().join("a3f.1.log");
-            eitri::replace_file(b, std::path::Path::new(&log), "ok 1 a\n".as_bytes()).unwrap();
-            let s = spec(&log);
-            let st = CgroupStat::default();
-            let boxed = Seen {
-                timed_out: true,
-                ..Default::default()
-            };
-            let run = |b: &saman::Blocking| {
-                judge_run(b, d.path(), &s, &boxed, &st, &st, Duration::from_secs(9))
-            };
-            assert_eq!(run(b).verdict, Verdict::Timeout);
-            frozen_for_load(b, d.path(), [0; 4]).unwrap();
-            let r = run(b);
             assert_eq!(
-                (r.verdict, r.infra.as_deref()),
-                (
-                    Verdict::Infra("external-load".into()),
-                    Some("infra: external-load")
-                )
+                time_box(600, &Control::read(b, d.path()), 1_000_000),
+                Duration::from_secs(600),
+                "a job never frozen has its own box"
+            );
+            let thawed = Control {
+                freezes: 1,
+                acted: 1,
+                frozen_ms: 120_000,
+                ..Control::default()
+            };
+            thawed.write(b, d.path()).unwrap();
+            let read = Control::read(b, d.path());
+            assert_eq!(read, thawed);
+            assert_eq!(time_box(600, &read, 1_000_000), Duration::from_secs(720));
+            let frozen = Control {
+                frozen_since_ms: Some(1_000_000),
+                ..thawed
+            };
+            assert_eq!(
+                time_box(600, &frozen, 1_030_000),
+                Duration::from_secs(750),
+                "a freeze that stands counts up to now"
             );
         })
         .unwrap();

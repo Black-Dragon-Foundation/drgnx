@@ -1,12 +1,10 @@
 //! The sizing lines of `jobs why` (job-sizing design §10): what a key's estimate is and where it came from, the need,
-//! the grant and why, the probe slot, the warm mode with its record, the ladder's trigger and last step, and the `oom`
-//! attempts. Pure text of the facts the caller gives; nothing here reads a store.
+//! the grant and why, the probe slot, the warm mode with its record, and the `oom` attempts. Pure text of the facts the
+//! caller gives; nothing here reads a store.
 
 use crate::estimate::{Estimate, PartialWhy, Source, UnknownWhy};
 use crate::grant::{SizeWhy, Sized, need};
-use crate::ladder::{Ladder, Step, StepOut};
 use crate::rerun::{OomEnd, OomGrant};
-use crate::safety::Level;
 use crate::warm::{Prediction, WarmMode};
 
 /// How many MiB, in words: `4096 MiB`.
@@ -147,43 +145,6 @@ pub fn warm_lines(mode: &WarmMode, record: &[Prediction]) -> Vec<String> {
         .collect()
 }
 
-fn level_word(l: Level) -> &'static str {
-    match l {
-        Level::Normal => "normal",
-        Level::Tight => "tight",
-        Level::Pressure => "pressure",
-        Level::Danger => "danger",
-    }
-}
-
-/// The ladder's trigger now (OUT's cause) and its last step (STATE's, at NOW). None when it is normal and has done
-/// nothing.
-pub fn ladder_line(out: &StepOut, state: &Ladder, now: u64) -> Option<String> {
-    let mut parts = vec![];
-    if out.level != Level::Normal {
-        // the signal with the numbers it read, never the level alone
-        let by = match (&out.detail, out.cause) {
-            (Some(d), _) => format!(" by {}", d.text()),
-            (None, Some(s)) => format!(" by {}", s.name()),
-            (None, None) => String::new(),
-        };
-        parts.push(format!("{}{by}", level_word(out.level)));
-    }
-    if let Some((step, at, wait)) = state.settling {
-        let step = match step {
-            Step::Pause => "paused a build",
-            Step::Evict => "evicted a job",
-            Step::Kill => "killed a job",
-            Step::Restart => "started (it settles once)",
-        };
-        parts.push(format!(
-            "last step: {step} {} s ago, settling for {wait} s",
-            now.saturating_sub(at)
-        ));
-    }
-    (!parts.is_empty()).then(|| format!("ladder: {}", parts.join("; ")))
-}
-
 /// The `oom` attempts of a job: each grant it ran with, and how it ended when it did.
 pub fn oom_lines(grants: &[OomGrant], end: Option<&OomEnd>) -> Vec<String> {
     let mut out: Vec<String> = grants
@@ -222,8 +183,6 @@ mod tests {
     use super::*;
     use crate::estimate::ColdSample;
     use crate::model::Grant;
-    use crate::safety::Level;
-    use crate::trigger::Signal;
 
     fn known(source: Source) -> Estimate {
         Estimate::Known {
@@ -381,39 +340,6 @@ mod tests {
         assert_eq!(
             warm_lines(&WarmMode::Warm, &[])[0],
             "warm mode: earned (its last warm predictions were all hits)"
-        );
-    }
-
-    // [D] pure (design §10): the ladder's trigger now and its last step; nothing to say when it is normal and idle
-    #[test]
-    fn the_ladder_line_names_the_trigger_and_the_last_step() {
-        let out = |level, cause| StepOut {
-            level,
-            cause,
-            stop_admitting: true,
-            shrink_pool: true,
-            act: None,
-            detail: None,
-        };
-        let idle = Ladder::default();
-        assert_eq!(ladder_line(&out(Level::Normal, None), &idle, 100), None);
-        assert_eq!(
-            ladder_line(&out(Level::Tight, Some(Signal::MemAvailable)), &idle, 100).as_deref(),
-            Some("ladder: tight by mem-available")
-        );
-        let after = Ladder {
-            settling: Some((Step::Evict, 90, 15)),
-            ..Ladder::default()
-        };
-        assert_eq!(
-            ladder_line(&out(Level::Pressure, Some(Signal::PsiFull)), &after, 100).as_deref(),
-            Some(
-                "ladder: pressure by psi-full; last step: evicted a job 10 s ago, settling for 15 s"
-            )
-        );
-        assert_eq!(
-            ladder_line(&out(Level::Normal, None), &after, 100).as_deref(),
-            Some("ladder: last step: evicted a job 10 s ago, settling for 15 s")
         );
     }
 

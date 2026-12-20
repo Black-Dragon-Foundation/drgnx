@@ -443,6 +443,7 @@ mod tests {
         };
         Found {
             frozen: None,
+            control: Default::default(),
             dir: PathBuf::from(format!("/r/jobs/{hub}-{job}.1")),
             meta: Meta {
                 hub_id: hub.into(),

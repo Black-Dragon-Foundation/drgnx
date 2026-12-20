@@ -5116,7 +5116,7 @@ only driver: it alone decides when a pass runs, and an idle queue with a proven 
   `exec:queue-clock` sleeps to that one deadline and sends `Msg::Due`; with none it sets no timer. The local disk pass (10 min)
   has no deadline of its own: it runs in the first pass after it is due.
 - *Memory of the jobs here:* no event tells it (`memory.current` does not notify), so while a job runs here the task
-  `exec:queue-sample` sends `Msg::Sample` every 2 s: the machine's ladder and the use count. It is the one interval left,
+  `exec:queue-sample` sends `Msg::Sample` every 2 s: the machine's state and the use count. It is the one interval left,
   listed by the `no-poll` scanner under leidangr's `state_later`; the plan's batch 8 (a PSI trigger and the cgroup's memory
   events) replaces it.
 - *Copies:* a pass reads the jobs as the store holds them (`Store::live_arcs`: pointers) and copies no body (the test counts
@@ -5718,31 +5718,29 @@ A runner's `state` carries the need of our jobs (`frame.need_mib`); the queue ke
 runner has reported; conformance row `runners/list-carries-the-memory-load-and-the-frozen-jobs`). `frozen` is read from
 the job store, never from the frame.
 
-**The frozen state is the job store's** (`Phase::Frozen {site, attempt, since, deadline, why: FrozenWhy::ExternalLoad
-{available_mib, floor_mib, ours_mib, others_mib}}`; `job::transition` is its one writer). The freezer follows the store as an
-effect:
-- A runner freezes the attempt at once when its ladder says so (a safety step: no round trip) and reports the fact with a
-  `froze` frame (the four numbers and `box_left_s`). The queue applies `Event::Froze` for the job's current attempt; a
-  frame for another attempt changes nothing. The deadline is the hub's now plus `box_left_s`.
-- A job on this machine: the ladder (`LocalRunner::ladder`) only proposes; `freeze_here` applies `Event::Froze`, and
-  `Effect::Freeze` freezes the unit (`exec::freeze`, `sleipnir::linux::unit::freeze`; the job layer carries it out as
-  `Outcome::Freeze`).
-- **Thaw.** The store decides it (`Event::Thawed`, effect `Thaw`: a `thaw` frame to a runner, the unit's thaw here). The
-  rule is `forseti::ladder::thaw_due`: the settle (`danger_settle_s`) has passed since `since`, and the memory available is at
-  least the floor plus `TIGHT_HEADROOM_MIB`. Its one wake source for a job on a runner is that runner's `state` (the
-  State handler, `queue::frozen::thaw_frozen`; a fresh reading, never a stored one from before the freeze; a job end also
-  sends one), and for a job of this machine the ladder's own look at the queue's tick (`place.rs tick_in`, `thaw_here`).
-  No timer of its own. The runner never thaws a load freeze by itself (its calm ticks skip it).
-- **Link down.** The job stays frozen. Its deadline is its time box, copied from the runner: the runner's job-exec ends it
-  `infra: external-load` (`judge_run`) and the result waits for the link as a fact, like every result; a job of this
-  machine ends at the store's `Clock` deadline. This is not a second writer: only `transition` moves the state, and a result
-  for a job the store already moved is refused.
-- After a hub restart a frozen attempt on a runner is `Detached` like a running one; one on this machine whose unit
-  lives is frozen again, and one whose machine started again goes back to the queue as a new attempt (`Requeue::Rebooted`).
+**The frozen state is the job store's** (`Phase::Frozen {site, attempt, since, deadline, why: FrozenWhy::Control
+{need_mib, signal, pct}}`; `job::transition` is its one writer). The runner's controller decides the freeze and the thaw
+(allocator design, 5.3.5); the store records the facts:
+- A runner freezes the attempt (a safety step: no round trip) and reports the fact with a `froze` frame (`need_mib`, the
+  `signal` and its `pct`, `since_ms`, `box_left_s`). The queue applies `Event::Froze` for the job's current attempt; a
+  frame for another attempt changes nothing. The store notes the attempt (`Job::frozen_attempt`). The deadline is a
+  backstop: the hub's now plus `box_left_s` plus the runner's `freeze-max` (the runner kills a freeze past `freeze-max`
+  itself).
+- **Thaw.** The runner thaws the job and sends `thawed` (`frozen_ms`). The queue grows the attempt's time box by the
+  frozen time (`Attempts::boxed`: frozen time is not run time) and applies `Event::Thawed`. The hub never thaws a
+  controller's freeze; its `thaw` frame is only the user's `jobs resume`.
+- **A fail after a freeze** (`transition::freeze_rerun`): a red, crash, timeout or suspect verdict of the attempt that
+  was frozen requeues the job once (`Requeue::AfterFreeze`), with no strike and no count against the retry limits
+  (`Job::freeze_reruns`).
+- **Link down.** The job stays frozen; the result waits for the link as a fact, like every result. This is not a second
+  writer: only `transition` moves the state, and a result for a job the store already moved is refused.
+- After a hub restart a frozen attempt on a runner is `Detached` like a running one, and the runner's `hello-ok` list
+  makes it `Frozen` again.
 
 The hub keeps no figure of what a runner holds, so it moves no frozen job to another runner: a job frozen on a runner
-stays there until it is thawed, and ends `infra: external-load` at its time limit (never `timeout`, never a strike). The attempt after `evict-max` evictions is a probe
-(`size_for`), and the job ends `evicted` only if the probe is evicted too (`job::transition`).
+stays there until it is thawed. A shed (verdict `shed`) requeues the job (`Requeue::Shed`) against `evict-max`; after
+`evict-max` sheds the job is protected (no runner sheds it again), and its `oom` ends it at once with
+`needs more than the machine` (`OomRun::protected`).
 
 ### Runners: the host key
 
@@ -5872,9 +5870,7 @@ report, its items, the pins it was sent and the user's pins.
   own disk (the exec folder's file system) over them as machine `hub`: each item is asked `live` first and removed only
   through the source's `remove`, never by path.
 - **The laptop** (`local`). `local_limits`: the workstation profile with light jobs only (`light_only`: a heavy job
-  waits with `Mode`), 2 GiB kept for its user and the app gate. Every tick its ladder (`LocalRunner::ladder`,
-  `forseti::ladder_level` and `ladder_actions`) may stop our newest job in danger; the job is requeued through
-  `Ticked::evict`, as the user's own load (never `infra: killed`). Every ten minutes `LocalRunner::disk_pass` runs the
+  waits with `Mode`) and 2 GiB kept for its user. Every ten minutes `LocalRunner::disk_pass` runs the
   runner's guard in process over the exec folder (the same `Register`, `plan` and `apply`) and its report goes into
   the register as machine `local`. Only a machine admitted live does either.
 
@@ -5906,8 +5902,7 @@ all debug runs keep at most 4 GB, and a project's own cap is its child key `disk
 
 Tests: `runners::disk::` [D] (reports, reclaim orders, pins, every eviction recorded, a source item removed only
 through its source after `live`, a report-only item never ordered); `runners::queue::tests::disk_pins` [D] (pins at a
-commit, an entry and an end; a report makes no order); `runners::local::` [D] (light jobs only, the 2 GiB and the
-app gate, the ladder, the local pass never removing what is in use); `runner_cli::runner_disk_prints_classes_sizes_and_states`
+commit, an entry and an end; a report makes no order); `runners::local::` [D] (light jobs only, the 2 GiB, the local pass never removing what is in use); `runner_cli::runner_disk_prints_classes_sizes_and_states`
 [D]; conformance `runners/disk-user-only` [B]; `fleet_drills::drill::fleet_guard_evicts_an_idle_build_dir_on_order` [C].
 
 ## Streams (`ratatoskr::streams`)

@@ -2,7 +2,7 @@
 
 use crate::model::JobId;
 
-use super::{Ctl, Knobs, Running, WINDOW_MS, cache_margin};
+use super::{Ctl, Knobs, Running, WINDOW_MS};
 
 /// The cooldown after a thaw, in windows: 2 for the first freeze of a job, doubled at each one after.
 pub(super) fn cooldown_windows(freezes: u32) -> u64 {
@@ -21,8 +21,8 @@ pub(super) fn cooldown_until(freezes: u32, now_ms: u64) -> u64 {
 
 /// Whether the frozen job J may thaw: the user's pressure is under its hold targets AND the memory left is more than
 /// the job's need plus its cache margin.
-pub(super) fn may_thaw(j: &Running, avail_left_mib: u64, pressure_under: bool) -> bool {
-    pressure_under && avail_left_mib > j.need_mib + cache_margin(j.est.mem_p95_mib.unwrap_or(0))
+pub(super) fn may_thaw(j: &Running, avail_left_mib: u64, pressure_under: bool, k: &Knobs) -> bool {
+    pressure_under && avail_left_mib > j.need_mib + k.margin(j.est.mem_p95_mib.unwrap_or(0))
 }
 
 /// Whether J was frozen longer than `freeze-max` at NOW_MS.

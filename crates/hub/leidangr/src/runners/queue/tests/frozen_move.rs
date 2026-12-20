@@ -1,6 +1,6 @@
-//! test-pattern: pure (D): links fed by hand; the runners' frames are the test's. Job-sizing design §5.5, "Other programs'
-//! load": a runner's `froze` is a fact the job store records as the phase `Frozen` (its one writer), the thaw is the
-//! store's decision on the runner's `ready`, and a job frozen on a runner that has no room goes to one that has.
+//! test-pattern: pure (D): links fed by hand; the runners' frames are the test's. Allocator design, 5.3.5: a runner's
+//! `froze` is a fact the job store records as the phase `Frozen` (its one writer), the runner's `thawed` runs it again
+//! with its box grown by the frozen time, and the hub never thaws a controller's freeze.
 
 use super::disk_pins::frames_heard;
 use super::*;
@@ -26,22 +26,14 @@ fn ready_avail(q: &Queue, runner: &str, free_mib: i64, avail: u64, now: u64) {
     });
 }
 
-/// [`ready_avail`]'s `state` with the room as it was: only the available memory changes.
-fn ready_alone(q: &Queue, runner: &str, avail: u64, now: u64) {
-    say_state(q, runner, now, false, None, |s| {
-        s.avail_mib = avail;
-        s.need_mib = 3000;
-    });
-}
-
-/// Runner `r1` froze attempt R for the load, its time box having 3000 s left.
+/// Runner `r1`'s controller froze attempt R for the memory of the system, its time box having 3000 s left.
 fn froze(q: &Queue, r: &JobRef, now: u64) {
     let f = Frame::Froze {
         r: r.clone(),
-        available_mib: 1500,
-        floor_mib: 2048,
-        ours_mib: 3000,
-        others_mib: 20_000,
+        need_mib: 3000,
+        signal: Some(forseti::control::Signal::MemSomeSystem),
+        pct: 12,
+        since_ms: now * 1000,
         box_left_s: 3000,
         by: None,
     };
@@ -104,12 +96,12 @@ fn a_froze_frame_makes_the_job_frozen_in_the_store() {
                     site: Site::Runner("r1".into()),
                     attempt: 1,
                     since: 105,
-                    deadline: 3105,
-                    why: FrozenWhy::ExternalLoad {
-                        available_mib: 1500,
-                        floor_mib: 2048,
-                        ours_mib: 3000,
-                        others_mib: 20_000
+                    // the box left and `freeze-max`: the hub's backstop
+                    deadline: 105 + 3000 + forseti::SizingSettings::default().freeze_max_s,
+                    why: FrozenWhy::Control {
+                        need_mib: 3000,
+                        signal: Some(forseti::control::Signal::MemSomeSystem),
+                        pct: 12,
                     }
                 }
             );
@@ -164,11 +156,11 @@ fn a_frozen_job_stays_while_no_runner_has_room() {
     .unwrap();
 }
 
-// [D] pure: the thaw is the store's decision and has one wake source: the runner's `ready` once the settle has passed and
-// the memory is calm. Before the settle, or while the memory is short, the job stays frozen; then it is running again and
-// the runner is told with a `thaw` frame (the runner never thaws a job it froze for the load by itself)
+// [D] pure (allocator design, 5.3.5): the hub never thaws a controller's freeze: a calm `state` leaves the job frozen and
+// sends no `thaw`. The runner's `thawed` runs the job again, and the hub's time box of the attempt grows by the frozen time
+// (frozen time is not run time)
 #[test]
-fn a_frozen_job_thaws_on_a_calm_ready_after_the_settle_and_the_runner_is_told() {
+fn a_thawed_frame_runs_the_job_again_and_grows_its_box() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
@@ -178,19 +170,27 @@ fn a_frozen_job_thaws_on_a_calm_ready_after_the_settle_and_the_runner_is_told() 
             ready(&q, "r1", 8000, &[], &[], 100);
             q.core(|st| st.runners.get_mut("r1").unwrap().next_check = 0);
             let r = started_x1(&q);
+            let box_s = |q: &Queue, r: &JobRef| {
+                let (job, n) = (r.job.clone(), r.attempt);
+                q.core(move |st| st.attempts.attempt(&job, n).map_or(0, |a| a.box_s))
+            };
+            let before = box_s(&q, &r);
             froze(&q, &r, 105);
-            let settle = forseti::SizingSettings::default().danger_settle_s;
-            ready_avail(&q, "r1", 100, 20_000, 106);
+            ready_avail(&q, "r1", 100, 20_000, 2000);
+            q.settle(b);
             assert!(
                 matches!(phase(&q, "x1"), Phase::Frozen { .. }),
-                "before the settle it stays"
+                "the hub thaws nothing"
             );
-            ready_avail(&q, "r1", 100, 1500, 105 + settle);
-            assert!(
-                matches!(phase(&q, "x1"), Phase::Frozen { .. }),
-                "while the memory is short it stays"
+            frame(
+                &q,
+                "r1",
+                Frame::Thawed {
+                    r: r.clone(),
+                    frozen_ms: 120_000,
+                },
+                2100,
             );
-            ready_avail(&q, "r1", 100, 20_000, 106 + settle);
             q.settle(b);
             assert_eq!(
                 phase(&q, "x1"),
@@ -198,40 +198,15 @@ fn a_frozen_job_thaws_on_a_calm_ready_after_the_settle_and_the_runner_is_told() 
                     site: Site::Runner("r1".into()),
                     attempt: 1
                 }
+            );
+            assert!(before > 0, "the offer kept its box");
+            assert_eq!(
+                box_s(&q, &r),
+                before + 120,
+                "the box grows by the frozen time"
             );
             let told = frames_heard(&q, "r1", &mut heard, 7, "thaw").await;
-            assert_eq!(told.len(), 1, "one thaw frame: {told:?}");
-        })
-    })
-    .unwrap();
-}
-
-// [D] pure (the wiring whose loss leaves a frozen job waiting for ever): the thaw is also decided when a newer room comes.
-// The last `ready` read the memory calm before the settle had passed; no `ready` comes after it, only the runner's room
-// when the settle is over: the job is running again then
-#[test]
-fn a_newer_room_thaws_a_frozen_job_whose_settle_has_passed() {
-    saman::entry(|b| {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let (q, _rx) = test_queue(b, dir.path(), None, true);
-            let r = x1_on_r1(&q);
-            froze(&q, &r, 105);
-            let settle = forseti::SizingSettings::default().danger_settle_s;
-            ready_alone(&q, "r1", 20_000, 106);
-            assert!(
-                matches!(phase(&q, "x1"), Phase::Frozen { .. }),
-                "before the settle it stays"
-            );
-            settle_room(&q, "r1", 4000, 106 + settle);
-            q.settle(b);
-            assert_eq!(
-                phase(&q, "x1"),
-                Phase::Running {
-                    site: Site::Runner("r1".into()),
-                    attempt: 1
-                }
-            );
+            assert!(told.is_empty(), "no thaw frame: {told:?}");
         })
     })
     .unwrap();

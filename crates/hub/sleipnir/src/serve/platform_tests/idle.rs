@@ -479,12 +479,11 @@ fn a_good_end_clears_the_failure_count() {
     .unwrap();
 }
 
-/// [D] (audit fault 4) A runner that holds a load freeze reads the host on the beat: the calm that lets the hub thaw the job is
-/// no event (a pressure trigger fires when pressure rises, never when it falls), so without the beat the hub's look (a `ready`
-/// after the settle) never came. An idle runner waits for its ping; with a freeze held it waits no longer than `READY_EVERY`,
-/// and again for its ping once the hub's `thaw` let the job go.
+/// [D] (the allocator design, 5.3.4; audit fault 4) While the controller acts it arms one bounded re-read: the calm that
+/// lets it thaw a job is no event (a pressure trigger fires when pressure rises, never when it falls). An idle runner waits
+/// for its ping; with a re-read armed it wakes at it, and waits for its ping again once the re-read is disarmed. No beat.
 #[test]
-fn a_runner_holding_a_load_freeze_reads_the_host_on_the_beat_until_the_thaw() {
+fn an_armed_re_read_is_the_one_wake_of_an_acting_controller() {
     saman::entry(|b| {
         let clock = stund::Manual::default();
         clock.advance(Duration::from_secs(3600));
@@ -492,16 +491,16 @@ fn a_runner_holding_a_load_freeze_reads_the_host_on_the_beat_until_the_thaw() {
         let d = tempfile::tempdir().unwrap();
         let mut s = idle(b, d.path());
         assert!(s.next_wait() > super::super::READY_EVERY, "idle: no beat");
-        s.load_frozen.push("j1".into());
+        s.link.reread_at = Some(super::super::control_link::ctl_ms() + 1000);
         assert!(
-            s.next_wait() <= super::super::READY_EVERY,
-            "a held load freeze beats: {:?}",
+            s.next_wait() <= Duration::from_secs(1),
+            "the re-read wakes: {:?}",
             s.next_wait()
         );
-        s.load_frozen.clear();
+        s.link.reread_at = None;
         assert!(
             s.next_wait() > super::super::READY_EVERY,
-            "no freeze, no beat"
+            "no re-read, no wake"
         );
     })
     .unwrap();

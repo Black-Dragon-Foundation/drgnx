@@ -87,7 +87,6 @@ pub(super) fn running_of(
                 expected: m.expected.unwrap_or_else(|| admit::unknown(&m.spec)),
                 restartable: m.spec.restartable,
                 evicted_once: false,
-                // the ladder pauses builds and evicts the rest
                 long_build: m.spec.kind == Kind::Build,
             }
         })

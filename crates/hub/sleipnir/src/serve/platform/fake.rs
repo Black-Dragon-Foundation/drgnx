@@ -41,10 +41,12 @@ pub struct Calls {
     pub props: Vec<(String, Vec<(String, String)>)>,
     /// The limits each launched job started with, in order: the job and each property with its value.
     pub start_limits: Vec<(String, Vec<(String, String)>)>,
-    /// The jobs the ladder paused and let go on, in order.
+    /// The jobs frozen (the controller's freeze, the user's pause), in order.
     pub paused: Vec<String>,
-    /// The jobs the ladder let go on.
+    /// The jobs let go on after a freeze.
     pub unpaused: Vec<String>,
+    /// Each reclaim asked of a frozen job: the job and the MiB.
+    pub reclaimed: Vec<(String, u64)>,
     /// The cleanup passes started.
     pub cleanups: usize,
     /// The thread each cleanup pass ran on, by name.
@@ -443,6 +445,12 @@ impl Platform for Fake {
     }
     fn unpause(&self, _b: &saman::Blocking, id: &str) -> villa::Result<()> {
         saman::lock(&self.calls).unpaused.push(id.to_string());
+        Ok(())
+    }
+    fn reclaim(&self, _b: &saman::Blocking, id: &str, _file: &str, mib: u64) -> villa::Result<()> {
+        saman::lock(&self.calls)
+            .reclaimed
+            .push((id.to_string(), mib));
         Ok(())
     }
     fn weight_unit(&self, _b: &saman::Blocking, _id: &str) -> Option<String> {

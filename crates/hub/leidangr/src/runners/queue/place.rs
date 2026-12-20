@@ -7,28 +7,14 @@ impl Queue {
         self.watch.gate.clone()
     }
 
-    /// What the jobs that run here use now, from their slices, and what this machine's ladder decides on it (the jobs to
-    /// stop and requeue, the jobs to freeze, the jobs to let go on): the owner reads it on the interval of the sample,
-    /// only while a job runs here ([`super::wake::Clock::sampling`]). Admission's budget and eviction read the use.
-    pub(super) fn sample_in(&self, b: &saman::Blocking, st: &mut Core, now: u64) -> Ticked {
-        let mut t = Ticked::default();
+    /// What the jobs that run here use now, from their slices: the owner reads it on the interval of the sample, only
+    /// while a job runs here ([`super::wake::Clock::sampling`]). Admission's budget and eviction read the use.
+    pub(super) fn sample_in(&self, b: &saman::Blocking, st: &mut Core, _now: u64) -> Ticked {
+        let t = Ticked::default();
         let key = st.wake_key();
         self.count_local_use(b, st);
         let live = st.store.live_arcs();
-        let all: Vec<Job> = live.iter().map(|j| Self::forseti_job(j)).collect();
-        let eff = Self::effective_in(st, &all);
-        // this machine's ladder: in danger our newest job here stops and is requeued (the user's own load)
-        // and a job within its reservation is frozen, never stopped, for other programs' load (the user's ruling,
-        // 2026-12-14: our jobs give way); the job store decides it, and a job it holds frozen is not weighed again
-        let frozen_here = Self::frozen_here(st);
-        let running: Vec<_> = st
-            .local_running(&eff)
-            .into_iter()
-            .filter(|r| !frozen_here.contains(&r.id.0))
-            .collect();
-        let looked = self.local.ladder(b, &running, st.last_local_start, now);
-        self.apply_local_ladder(b, st, looked, now, &mut t);
-        // what the ladder ended or froze, and the memory the jobs use now, may let a waiting job in
+        // the memory the jobs use now may let a waiting job in
         let waits = live.iter().any(|j| j.phase.queued());
         if waits || !t.evict.is_empty() || !t.outcomes.is_empty() || st.wake_key() != key {
             st.wake = st.wake.or(super::wake::Wake::BOTH);
@@ -449,7 +435,7 @@ impl Queue {
         // one runner drains for the head after head-wait
         if st.drain_head.is_none()
             && let Some((id, since)) = &st.head_since
-            && now >= since + super::wake::HEAD_WAIT_S
+            && now >= since + super::wake::head_wait_s(&st.settings_of(LOCAL, None))
             && let Some((name, _)) = finish
                 .iter()
                 .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)))

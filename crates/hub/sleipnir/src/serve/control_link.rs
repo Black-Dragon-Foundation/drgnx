@@ -1,8 +1,8 @@
 //! The controller in `serve` (the allocator design, 5.1, 5.3): `serve` keeps one [`forseti::control::Ctl`], builds
 //! [`Facts`] from one look at the machine, runs the pure [`step`] for each event and does the actions. This file owns the
 //! look's PSI windows (a pressure is the growth of a `total` counter over a window of at least 2 s, never `avg10`), the
-//! facts, the version of the `state` frame, and the dispatch of the actions that this part of the work does (the frame
-//! and the settle timer; the other actions come with the tasks that own them).
+//! facts, the version of the `state` frame, and the dispatch of the actions: the frame and the settle timer here, the acts
+//! on jobs in [`super::act`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -180,6 +180,8 @@ pub(super) struct Link {
     armed_by: Option<String>,
     /// The end of the window that a state of one window holds for (a start, a change of mode): a deadline of the design.
     pub(super) window_at: Option<u64>,
+    /// The bounded re-read the controller armed while it acts (5.3.4): a look is due then, as no event may come first.
+    pub(super) reread_at: Option<u64>,
     /// The jobs refused for a reason of the machine, until admitted or withdrawn.
     waits: BTreeSet<String>,
     /// Of those, the ones refused for the work disk: the disk check reads the free space for them.
@@ -224,6 +226,7 @@ impl Link {
             settle_at: None,
             armed_by: None,
             window_at: None,
+            reread_at: None,
             waits: BTreeSet::new(),
             disk_waits: BTreeSet::new(),
             pressure_waits: BTreeSet::new(),
@@ -316,6 +319,7 @@ impl<W: Write + 'static> Serve<W> {
     /// admitted one that has not launched counts with no use: its estimate is `owed`), and NEXT, the job the hub offers.
     fn facts(&self, last: &Last, next: Option<NextJob>) -> Facts {
         let now = ctl_ms();
+        let wall = now_ms();
         let running = self
             .live
             .values()
@@ -335,12 +339,28 @@ impl<W: Write + 'static> Serve<W> {
                         |j| j.need_mib,
                     ),
                     current_mib: read.map_or(0, |j| j.current_mib),
-                    est: l.meta.est,
-                    elapsed_s: started
-                        .map_or(0.0, |s| now_ms().saturating_sub(s * 1000) as f64 / 1000.0),
-                    acted: 0,
-                    slowed: false,
-                    frozen_since_ms: None,
+                    // the health canary is never acted on: its end is the runner's proof; a job the controller
+                    // killed is not acted on again while it ends
+                    est: forseti::estimate::KeyEstimate {
+                        protected: l.meta.est.protected
+                            || l.meta.spec.kind == forseti::Kind::Canary
+                            || l.control.killed,
+                        ..l.meta.est
+                    },
+                    // frozen time is not run time: the rank's age leaves it out
+                    elapsed_s: started.map_or(0.0, |s| {
+                        let run_ms = wall
+                            .saturating_sub(s * 1000)
+                            .saturating_sub(l.control.frozen_total_ms(wall));
+                        run_ms as f64 / 1000.0
+                    }),
+                    acted: l.control.acted,
+                    slowed: l.control.slowed,
+                    // the record's freeze is on the wall clock; the controller's clock is monotonic
+                    frozen_since_ms: l
+                        .control
+                        .frozen_since_ms
+                        .map(|s| now.saturating_sub(wall.saturating_sub(s))),
                     tokens: 1,
                 }
             })
@@ -416,7 +436,15 @@ impl<W: Write + 'static> Serve<W> {
             ) => self.link.window_at.or(Some(facts.now_ms + WINDOW_MS)),
             _ => None,
         };
+        let why = super::act::FreezeWhy::of(&ctl.state);
         self.link.ctl = Some(ctl);
+        let need_of = |j: &JobId| {
+            facts
+                .running
+                .iter()
+                .find(|r| r.job == *j)
+                .map_or(0, |r| r.need_mib)
+        };
         let mut out = Next::Go;
         let mut sent = false;
         for a in &acts {
@@ -428,7 +456,7 @@ impl<W: Write + 'static> Serve<W> {
                     }
                 }
                 Action::ArmSettle { at_ms } => self.link.settle_at = Some(*at_ms),
-                _ => {}
+                a => self.act(a, why, need_of),
             }
         }
         // the facts that ride beside the frame (the slots, the images, the battery and the disk) are the hub's too: a change
@@ -615,6 +643,10 @@ impl<W: Write + 'static> Serve<W> {
             self.link.window_at = None;
             self.ready_due = true;
         }
+        if self.link.reread_at.is_some_and(|at| ctl_ms() >= at) {
+            self.link.reread_at = None;
+            self.ready_due = true;
+        }
         if self.link.settle_at.is_some_and(|at| ctl_ms() >= at) {
             self.link.settle_at = None;
             return self
@@ -681,6 +713,59 @@ impl<W: Write + 'static> Serve<W> {
             Event::JobWaiting
         };
         self.ctl_step(e, None).map_or(Next::Go, |(_, n)| n)
+    }
+
+    /// The hub's live switches for a light runner, from the next admission on: jobs may start on battery, the
+    /// laptop-only mode ends at HEAVY_UNTIL, the per-job memory ceiling. Any other runner keeps its own rules.
+    pub(super) fn rules(
+        &mut self,
+        battery_ok: bool,
+        heavy_until: Option<u64>,
+        max_job_mib: Option<u64>,
+    ) -> Next {
+        if !self.cfg.light {
+            annall::eline!("sleipnir serve: rules are a light runner's: ignored here");
+            return Next::Go;
+        }
+        let next = self
+            .limits
+            .with_battery_ok(battery_ok)
+            .with_heavy_until(heavy_until)
+            .with_max_job_mib(max_job_mib);
+        match next {
+            Ok(l) => self.limits = l,
+            Err(e) => annall::eline!("sleipnir serve: rules refused: {e}"),
+        }
+        Next::Go
+    }
+
+    /// The hub's `machine` frame: the machine's ROLE and its resolved SIZING table (the hub sends it before its `hello` and
+    /// at each change). The limits for the role, the reserves and the ceiling are read here (a few `/proc` reads, once
+    /// per change) and are the new state in one step (limits, sizing, the control targets). After the hello, the pool
+    /// writes the work slice's `memory.max` once and the hub is told the ceiling when it changed; before it, `hello-ok`
+    /// carries the ceiling. `serve` is the one reader of the keys.
+    pub(super) fn machine(
+        &mut self,
+        b: &saman::Blocking,
+        role: forseti::MachineRole,
+        sizing: forseti::SizingSettings,
+    ) -> Next {
+        let (limits, ceiling) = match self.ctx().limits_for(b, role, &sizing) {
+            Ok(l) => l,
+            Err(e) => {
+                annall::eline!("sleipnir serve: the machine frame is refused: {e}");
+                return Next::Go;
+            }
+        };
+        self.limits = limits;
+        self.link.targets = sizing.control.clone();
+        self.sizing = sizing;
+        if !self.hello || ceiling == 0 || ceiling == self.ceiling_told {
+            return Next::Go;
+        }
+        self.ceiling_told = ceiling;
+        self.pool_write(super::pool::Order::WorkMax { mib: ceiling }, |_| {});
+        self.send(&crate::proto::Frame::Ceiling { mib: ceiling })
     }
 
     /// The pressure triggers to arm at the start (the watchers of the targets): none armed means the loop reads on its

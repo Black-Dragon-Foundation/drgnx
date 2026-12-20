@@ -1351,6 +1351,17 @@ impl Store {
                 Event::Oom(run) if j.phase.ended().is_none() => j.oom_grants.push(run.grant),
                 // each eviction of its attempts is counted in the transaction that sends it back, or ends it
                 Event::Evicted(_) if j.phase.ended().is_none() => j.evictions += 1,
+                // the attempt the runner's controller froze: a fail of it runs once more
+                Event::Froze {
+                    why: super::phase::FrozenWhy::Control { .. },
+                    ..
+                } => j.frozen_attempt = Some(j.attempt),
+                // a fail after a freeze that goes back to the queue is counted in the same transaction: once per job
+                Event::Verdict { verdict, .. }
+                    if phase.queued() && transition::freeze_rerun(&j, verdict) =>
+                {
+                    j.freeze_reruns += 1
+                }
                 // a stalled attempt of an artifact's build that goes back to the queue is counted in the same
                 // transaction: a build runs once more for a stall, never again
                 Event::Verdict { verdict, .. }

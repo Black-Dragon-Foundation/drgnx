@@ -20,7 +20,7 @@ use super::redact::{self, Redactor};
 use super::returned;
 use super::sync::{self, Frozen, SyncPlan};
 // the sibling modules the split-off files name as `super::…`
-use super::{check, checks, disk, graph, local, telemetry, unitcache, waits};
+use super::{check, checks, disk, graph, telemetry, unitcache, waits};
 use crate::exec::Starter;
 use forseti::{
     Accept, Candidate, Drr, Expect, Expected, HistRow, Job, JobId, JobSpec, JobState, JobTrust,
@@ -621,6 +621,8 @@ fn new_job(b2: &saman::Blocking, s: &Submit, now: u64) -> QJob {
         evictions: 0,
         stalls: 0,
         infra_requeues: 0,
+        frozen_attempt: None,
+        freeze_reruns: 0,
         lends: vec![],
         attempt: 0,
         phase: Phase::Held(Held::Needs(vec![])),

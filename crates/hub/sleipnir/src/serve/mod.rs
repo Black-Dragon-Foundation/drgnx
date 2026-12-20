@@ -18,6 +18,7 @@
 //! One owner, no waits on the machine: one thread reads frames, the loop handles them, the events of `serve`'s own
 //! threads and ticks, and every call that may block runs on a blocking class and comes back as an event ([`calls`]).
 
+mod act;
 mod admission;
 pub mod admit;
 #[cfg(test)]
@@ -33,7 +34,6 @@ mod control_link;
 mod copies;
 pub mod disk;
 mod frame_loop;
-mod ladder_link;
 mod launch;
 #[cfg(test)]
 mod loop_tests;
@@ -355,6 +355,9 @@ struct Live {
     look_failed: bool,
     /// What it had of parallelism while it ran, for its result (a job in the jobserver); in memory only.
     parallel: parallel::Parallel,
+    /// The controller's record of it: a write-through copy of the file [`jobexec::CONTROL`] in its folder, which
+    /// [`Serve::control_record`] writes first (the one writer); a `serve` that starts again reads the file.
+    control: jobexec::Control,
 }
 
 /// Says `Cleaned` to the loop when a cleanup thread ends, by return or by unwind (the audit, C20).
@@ -437,6 +440,7 @@ impl Live {
             seen: (None, 0, false, 0),
             look_failed: false,
             parallel: Default::default(),
+            control: jobexec::Control::default(),
         }
     }
 }
@@ -542,27 +546,18 @@ pub struct Serve<W: Write + 'static> {
     owed_attach: BTreeMap<(String, u32), (JobRef, u64)>,
     hello: bool,
     last_start: forseti::LastStart,
-    stop_admitting: bool,
-    /// The ladder's state: what it did last and for how long it waits, and how long each signal has held its bar.
-    ladder_state: forseti::Ladder,
-    /// The machine's job-sizing settings (the ladder's triggers and settle times among them).
+    /// The machine's job-sizing settings (the controller's targets and knobs among them).
     sizing: forseti::SizingSettings,
     /// The ceiling the hub was last told (`hello-ok`'s, then each [`Frame::Ceiling`]), MiB; 0: none yet.
     ceiling_told: u64,
-    /// The last `MemAvailable` read and when: the fall of memory is read from two reads.
-    last_avail: Option<(Instant, u64)>,
     /// What the jobserver keeps of each job that takes part, by job, from its admission to its end ([`pool::Entry`]).
     pool_jobs: BTreeMap<String, pool::Entry>,
     /// The offers that wait for the one being admitted, oldest first: each is weighed against what runs here when its turn
     /// comes ([`Serve::offers_go`]), so a burst never counts one old copy of the running jobs.
     offers_wait: std::collections::VecDeque<admission::OfferAsk>,
-    /// The jobs the ladder paused, the oldest first, until the pressure is gone.
+    /// The jobs the user's `jobs pause` froze (the hub's `freeze`): only the hub's `thaw` lets such a job go. The
+    /// controller's own freezes are in each attempt's record ([`jobexec::Control`]).
     paused: Vec<String>,
-    /// The ones of `paused` frozen for other programs' load: only the hub's `thaw` lets such a job go (the job store is the
-    /// one writer of that state), never the calm ticks below.
-    load_frozen: Vec<String>,
-    /// The calm ticks counted toward the next resume.
-    resume: forseti::Resume,
     /// The CPU weights set on job slices (the others are at systemd's default).
     weights: BTreeMap<String, u32>,
     /// The `IOWeight` set on each unit (set once per change).
@@ -669,22 +664,18 @@ fn take_root(b: &saman::Blocking, root: &Path, hub: &str) -> villa::Result<std::
     }
 }
 
-/// A `serve` that ends lets the jobs it paused go on (here, in order: the loop is gone), and leaves a call that hangs
-/// on its thread.
+/// A `serve` that ends leaves a call that hangs on its thread. The jobs its controller slowed or froze stay so: their
+/// records say it, and the next `serve` takes them up ([`attempts::Found::control`]).
 impl<W: Write + 'static> Drop for Serve<W> {
-    /// A drop makes no token: the jobs paused go on at [`Serve::end`], and here only when the thread unwinds from a
-    /// panic.
     fn drop(&mut self) {
         self.events = None;
-        saman::unwinding(|b| self.resume_all(b, false));
         self.calls.shut();
     }
 }
 
 impl<W: Write + 'static> Serve<W> {
-    /// The end of the serve: the jobs it paused go on (a call that hangs stays on its thread).
+    /// The end of the serve (a call that hangs stays on its thread).
     pub fn end(mut self, b: &saman::Blocking) {
-        self.resume_all(b, false);
         self.net_stop(b);
     }
 
@@ -750,20 +741,11 @@ impl<W: Write + 'static> Serve<W> {
             owed_attach: BTreeMap::new(),
             hello: false,
             last_start: forseti::LastStart::default(),
-            stop_admitting: false,
-            // a new `serve` waits one settle before its first step: it has not yet seen what the last one did
-            ladder_state: forseti::Ladder::restart(
-                now_s(),
-                forseti::SizingSettings::default().settle_s,
-            ),
             sizing,
             ceiling_told: 0,
-            last_avail: None,
             pool_jobs: BTreeMap::new(),
             offers_wait: std::collections::VecDeque::new(),
             paused: Vec::new(),
-            load_frozen: Vec::new(),
-            resume: forseti::Resume::default(),
             weights: BTreeMap::new(),
             io_weights: BTreeMap::new(),
             p12_waiting: false,
@@ -809,8 +791,8 @@ impl<W: Write + 'static> Serve<W> {
             s.platform.island_check(b, i)?;
         }
         s.load_running(b);
-        // a ladder that is gone pauses nothing more: what an earlier `serve` left paused goes on
-        s.resume_all(b, true);
+        // what an earlier `serve` left paused with no record of the controller's and no mark of the user's goes on
+        s.resume_left(b);
         // a timing job that ended while no `serve` ran (killed, a restart) gave nothing back: the work slice's CPUs
         // come back here, before anything else starts
         s.island_sync();
@@ -880,11 +862,15 @@ impl<W: Write + 'static> Serve<W> {
                 if f.frozen.as_ref().is_some_and(|z| z.by.is_some())
                     && !self.paused.contains(&f.meta.r.job)
                 {
-                    let id = f.meta.r.job.clone();
-                    self.paused.push(id.clone());
-                    self.load_frozen.push(id);
+                    self.paused.push(f.meta.r.job.clone());
                 }
-                self.live.entry(key).or_insert(Live::new(f.dir, f.meta));
+                // what the controller did to it (slowed, frozen) stands across the restart: the record says it, and the
+                // controller's start rebuilds its state from the facts that carry it
+                let control = f.control;
+                self.live
+                    .entry(key)
+                    .or_insert(Live::new(f.dir, f.meta))
+                    .control = control;
             }
         }
     }
@@ -1072,11 +1058,10 @@ impl<W: Write + 'static> Serve<W> {
             Frame::UnitsPlan { r, argv, skip } => self.units_plan(&r, argv, skip),
             Frame::Attach { r, log_offset } => self.attach(&r, log_offset),
             Frame::Cancel { r } => self.cancel(&r),
-            // the job store's decision that a job this runner froze for other programs' load goes on (a thaw for an attempt
-            // that is not the live one, or not frozen, changes nothing)
+            // `jobs resume` of a job the user paused (a thaw for an attempt that is not the live one, or not paused by the
+            // user, changes nothing: the controller's freezes are its own)
             Frame::Thaw { r } => {
-                if self.live.values().any(|l| l.meta.r == r) && self.load_frozen.contains(&r.job) {
-                    self.load_frozen.retain(|j| *j != r.job);
+                if self.live.values().any(|l| l.meta.r == r) && self.paused.contains(&r.job) {
                     self.paused.retain(|j| *j != r.job);
                     self.unpause(b2, &r.job);
                 }
@@ -1085,7 +1070,7 @@ impl<W: Write + 'static> Serve<W> {
             // `jobs pause` of a running job: the hub's freeze, held until the hub's `thaw`
             Frame::Freeze { r, by } => {
                 if self.live.values().any(|l| l.meta.r == r) {
-                    self.pause(&r.job, None, Some(by));
+                    self.pause(&r.job, by);
                 }
                 Next::Go
             }
@@ -1259,8 +1244,8 @@ impl<W: Write + 'static> Serve<W> {
             .collect()
     }
 
-    /// `ready`: the machine read on its class ([`work::Ctx::sample`]), then the ladder, the jobserver, the
-    /// weights and the IO steps of that read, and the frame. One read at a time.
+    /// `ready`: the machine read on its class ([`work::Ctx::sample`]), then the jobserver, the weights and the IO steps
+    /// of that read, and the controller with its frame. One read at a time.
     fn ready(&mut self, _b: &saman::Blocking) -> Next {
         if self.running("ready") {
             // the read in flight took its lists before the event that asks this one (a job's end), so it can not say what
@@ -1298,9 +1283,8 @@ impl<W: Write + 'static> Serve<W> {
             }
         };
         m.running = s.running;
-        // an admitted attempt that has not launched holds its reserve from its admission: the budget the hub hears
-        // counts it, but the ladder and the grows (they work on `m`) never see it, so none is paused or evicted before
-        // it starts
+        // an admitted attempt that has not launched holds its reserve from its admission: the budget counts it, but the
+        // pool and the weights (they work on `m`) never see it before it starts
         let waiting: Vec<Meta> = self
             .live
             .values()
@@ -1311,7 +1295,6 @@ impl<W: Write + 'static> Serve<W> {
         held.running
             .extend(work::running_of(&waiting, |_| None, |_| None));
         let b = forseti::budget(&held, &self.limits);
-        self.ladder(b2, &m, s.pressure);
         self.pool_tick(&m, &b);
         self.weigh(&m.running, &s.units);
         self.io_tick(b2, &m, &s.units);
@@ -1334,40 +1317,27 @@ impl<W: Write + 'static> Serve<W> {
         }
     }
 
-    /// Lets every job go on that is paused: what this `serve` paused, and (at its start) what an earlier one left
-    /// paused, which its attempt's `disturbed` mark says.
-    ///
-    /// A job the user froze (`jobs pause`) is not one of them: the ladder's pause ends with the ladder, but the user's
-    /// freeze is the hub's job store's, and only its `thaw` lets the job go.
-    fn resume_all(&mut self, b: &saman::Blocking, left: bool) {
-        let mut kept = std::mem::take(&mut self.load_frozen);
-        kept.retain(|id| self.by_user(b, id));
-        self.load_frozen = kept;
-        for id in std::mem::take(&mut self.paused) {
-            if self.by_user(b, &id) {
-                self.paused.push(id);
-            } else {
-                self.unpause(b, &id);
-            }
-        }
-        if left {
-            let ids: Vec<String> = self
-                .live
-                .values()
-                .filter(|l| {
-                    eitri::read_string(
-                        b,
-                        std::path::Path::new(&l.dir.join(jobexec::DISTURBED)),
-                        eitri::SMALL_FILE,
-                    )
-                    .is_ok_and(|s| s.trim() == "paused")
-                })
-                .map(|l| l.meta.r.job.clone())
-                .filter(|id| !self.by_user(b, id))
-                .collect();
-            for id in ids {
-                self.unpause(b, &id);
-            }
+    /// At the start: a job an earlier `serve` left paused (its attempt's `disturbed` mark says so) goes on, unless the
+    /// controller's record says it froze it (this controller takes the freeze up) or the user paused it (only the hub's
+    /// `thaw` lets it go).
+    fn resume_left(&mut self, b: &saman::Blocking) {
+        let ids: Vec<String> = self
+            .live
+            .values()
+            .filter(|l| {
+                eitri::read_string(
+                    b,
+                    std::path::Path::new(&l.dir.join(jobexec::DISTURBED)),
+                    eitri::SMALL_FILE,
+                )
+                .is_ok_and(|s| s.trim() == "paused")
+                    && jobexec::Control::read(b, &l.dir).frozen_since_ms.is_none()
+            })
+            .map(|l| l.meta.r.job.clone())
+            .filter(|id| !self.by_user(b, id))
+            .collect();
+        for id in ids {
+            self.unpause(b, &id);
         }
     }
 
@@ -1379,51 +1349,20 @@ impl<W: Write + 'static> Serve<W> {
             .is_some_and(|l| eitri::fs::present(b, l.dir.join(jobexec::FROZEN_BY_USER)))
     }
 
-    /// A job let go on is no longer frozen for another program's load: its mark ([`jobexec::FROZEN_FOR_LOAD`]) goes, so a
-    /// later end of its time box is a `timeout` again.
+    /// A job the user let go on (`jobs resume`) is no longer paused: its mark ([`jobexec::FROZEN_BY_USER`]) goes.
     fn unfreeze_mark(&self, b: &saman::Blocking, id: &str) {
         if let Some(l) = self.live.values().find(|l| l.meta.r.job == id) {
-            for name in [jobexec::FROZEN_FOR_LOAD, jobexec::FROZEN_BY_USER] {
-                let mark = l.dir.join(name);
-                if eitri::fs::present(b, &mark) {
-                    note("frozen mark", eitri::fs::remove_file(b, &mark));
-                }
+            let mark = l.dir.join(jobexec::FROZEN_BY_USER);
+            if eitri::fs::present(b, &mark) {
+                note("frozen mark", eitri::fs::remove_file(b, &mark));
             }
         }
     }
 
-    /// Lets job ID go on after a pause, on the control class (the ladder's resume).
-    fn unpause_call(&mut self, id: &str) {
-        let (platform, job) = (self.platform.clone(), id.to_string());
-        self.call(
-            &calls::CONTROL,
-            "unpause",
-            None,
-            move |b| platform.unpause(b, &job),
-            {
-                let id = id.to_string();
-                move |s, b, done| {
-                    match done.and_then(|u| u) {
-                        Ok(()) => {
-                            s.unfreeze_mark(b, &id);
-                            s.mark(&id, "resumed", "")
-                        }
-                        Err(e) => annall::eline!("sleipnir serve: {e}"),
-                    }
-                    Next::Go
-                }
-            },
-        );
-    }
-
-    /// Pauses job ID once, marking its attempt disturbed first (on the control class; it counts as paused from now,
-    /// and not when the pause fails).
-    ///
-    /// LOAD: the numbers of a freeze for other programs' load (available memory, the floor, ours, the others'). Such a job
-    /// is told to the hub as a fact (`froze`, with what is left of its time box) once the freeze took, and is let go only
-    /// by the hub's `thaw`. BY: the user's `jobs pause` (the hub's `freeze` frame): held the same way, and `froze` names BY
-    /// with no numbers.
-    fn pause(&mut self, id: &str, load: Option<(u64, u64, u64, u64)>, by: Option<String>) {
+    /// The user's `jobs pause` (the hub's `freeze` frame) of job ID: marks its attempt disturbed and paused by BY, then
+    /// freezes it (on the control class; it counts as paused from now, and not when the freeze fails). The hub is told
+    /// with `froze` and BY once the freeze took; only the hub's `thaw` lets it go.
+    fn pause(&mut self, id: &str, by: String) {
         let Some(l) = self.live.values().find(|l| l.meta.r.job == id) else {
             return;
         };
@@ -1441,9 +1380,6 @@ impl<W: Write + 'static> Serve<W> {
         );
         let by_mark = by.clone();
         self.paused.push(id.to_string());
-        if load.is_some() || by.is_some() {
-            self.load_frozen.push(id.to_string());
-        }
         let id = id.to_string();
         self.call(
             &calls::CONTROL,
@@ -1451,43 +1387,29 @@ impl<W: Write + 'static> Serve<W> {
             None,
             move |b| {
                 note("paused mark", jobexec::disturbed(b, &dir, "paused"));
-                if let Some(by) = &by_mark {
-                    note("frozen by the user", jobexec::frozen_by_user(b, &dir, by));
-                }
+                note(
+                    "frozen by the user",
+                    jobexec::frozen_by_user(b, &dir, &by_mark),
+                );
                 platform.pause(b, &job)
             },
             move |s, _b, done| {
                 match done.and_then(|p| p) {
                     Ok(()) => {
-                        annall::eline!("sleipnir serve: the ladder pauses {id}");
-                        s.mark(&id, "paused", "memory pressure");
-                        if let Some(by) = by {
-                            return s.send(&Frame::Froze {
-                                r,
-                                available_mib: 0,
-                                floor_mib: 0,
-                                ours_mib: 0,
-                                others_mib: 0,
-                                box_left_s,
-                                by: Some(by),
-                            });
-                        }
-                        if let Some((available_mib, floor_mib, ours_mib, others_mib)) = load {
-                            return s.send(&Frame::Froze {
-                                r,
-                                available_mib,
-                                floor_mib,
-                                ours_mib,
-                                others_mib,
-                                box_left_s,
-                                by: None,
-                            });
-                        }
+                        s.mark(&id, "paused", &by);
+                        return s.send(&Frame::Froze {
+                            r,
+                            need_mib: 0,
+                            signal: None,
+                            pct: 0,
+                            since_ms: 0,
+                            box_left_s,
+                            by: Some(by),
+                        });
                     }
                     Err(e) => {
                         annall::eline!("sleipnir serve: {e}");
                         s.paused.retain(|p| *p != id);
-                        s.load_frozen.retain(|p| *p != id);
                     }
                 }
                 Next::Go
@@ -1499,8 +1421,10 @@ impl<W: Write + 'static> Serve<W> {
     /// ([`resize::weights`]); a weight is set only when it changes (on the control class; UNITS: what each job's
     /// weights are set on).
     fn weigh(&mut self, ours: &[RunningJob], units: &BTreeMap<String, String>) {
+        // a job the controller slowed keeps its weight of 1 until it lets it go
         let running: Vec<(String, forseti::Priority)> = ours
             .iter()
+            .filter(|r| !self.slowed(&r.id.0))
             .filter_map(|r| Some((units.get(&r.id.0)?.clone(), r.priority)))
             .collect();
         let want = resize::weights(&running, std::mem::take(&mut self.p12_waiting));
@@ -1600,7 +1524,7 @@ impl<W: Write + 'static> Serve<W> {
         self.io_capped.retain(|j| jobs.iter().any(|x| x.id == *j));
         let steps = forseti::io::steps(
             m.psi.io_full10,
-            self.limits.psi.io_full10,
+            self.limits.io_full_pct,
             &self.io_capped,
             &jobs,
         );

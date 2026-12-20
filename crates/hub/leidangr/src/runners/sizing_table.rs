@@ -2,8 +2,7 @@
 //! hands it) decoded into [`forseti::SizingSettings`], per machine. `forseti` is pure and takes no JSON, so the decode
 //! lives here, beside the queue that asks for it.
 
-use forseti::safety::Level;
-use forseti::trigger::{Bar, Signal, Trigger, Window};
+use forseti::control::Targets;
 use forseti::{RerunMode, SizingSettings, WarmReserve};
 use serde_json::Value;
 
@@ -52,44 +51,27 @@ fn number(v: &Value) -> Result<f64, String> {
     v.as_f64().ok_or_else(|| "a number".to_string())
 }
 
-fn level_of(v: &Value) -> Result<Option<Level>, String> {
-    match v.as_str() {
-        Some("off") => Ok(None),
-        Some("tight") => Ok(Some(Level::Tight)),
-        Some("pressure") => Ok(Some(Level::Pressure)),
-        Some("danger") => Ok(Some(Level::Danger)),
-        _ => Err("\"off\", \"tight\", \"pressure\" or \"danger\"".into()),
+/// Puts the keys of table OVER into BASE, table by table: a key OVER leaves out keeps BASE's value.
+fn merge(base: &mut Value, over: &Value) {
+    match (base, over) {
+        (Value::Object(b), Value::Object(o)) => {
+            for (k, v) in o {
+                merge(b.entry(k.clone()).or_insert(Value::Null), v);
+            }
+        }
+        (b, o) => *b = o.clone(),
     }
 }
 
-/// The keys of TABLE put over trigger T.
-fn trigger_from(t: &mut Trigger, table: &Value) -> Result<(), String> {
-    let obj = table.as_object().ok_or("a table")?;
-    for (k, v) in obj {
-        let at = |e: String| format!("{k}: {e}");
-        match k.as_str() {
-            "value" => {
-                t.bar = match v.as_str() {
-                    Some("builtin") => Bar::Builtin,
-                    Some("admission") => Bar::Admission,
-                    _ => Bar::Percent(percent(v).map_err(at)?),
-                }
-            }
-            "window" => {
-                t.window = match v.as_str() {
-                    Some("avg10") => Window::Avg10,
-                    Some("avg60") => Window::Avg60,
-                    Some("avg300") => Window::Avg300,
-                    _ => return Err(at("\"avg10\", \"avg60\" or \"avg300\"".into())),
-                }
-            }
-            "for" => t.for_s = span_s(v).map_err(at)?,
-            "up-to" => t.up_to = level_of(v).map_err(at)?,
-            "settle" => t.settle_s = Some(span_s(v).map_err(at)?),
-            other => return Err(format!("{other}: not a trigger setting")),
-        }
+/// The controller's targets of TABLE (`[jobs.sizing.control]`: `dedicated`, `away` and `present`, each with its stages
+/// `hold`, `slow`, `shed` and `freeze` of signal names and percents, and `runner-weight`) put over BASE.
+fn control_from(base: &Targets, table: &Value) -> Result<Targets, String> {
+    if !table.is_object() {
+        return Err("a table".into());
     }
-    Ok(())
+    let mut v = serde_json::to_value(base).map_err(|e| e.to_string())?;
+    merge(&mut v, table);
+    serde_json::from_value(v).map_err(|e| e.to_string())
 }
 
 /// BASE with the keys of the `jobs.sizing` table V put over it (the keys of §5.9; `machine` is [`for_machine`]'s). An
@@ -148,17 +130,12 @@ fn from_value(base: &SizingSettings, v: &Value) -> Result<SizingSettings, String
             "dedicated-reserve-threads" => s.dedicated_reserve_threads = count(v).map_err(at)?,
             "max-job-mib" => s.max_job_mib = Some(whole(v).map_err(at)?.max(1)),
             "runaway-margin-mib" => s.runaway_margin_mib = whole(v).map_err(at)?,
-            "triggers" => {
-                let table = v.as_object().ok_or_else(|| at("a table".into()))?;
-                for (name, t) in table {
-                    let signal = Signal::ALL
-                        .into_iter()
-                        .find(|sig| sig.name() == name)
-                        .ok_or_else(|| at(format!("{name}: not a signal")))?;
-                    trigger_from(s.triggers.of_mut(signal), t)
-                        .map_err(|e| at(format!("{name}.{e}")))?;
-                }
-            }
+            "control" => s.control = control_from(&s.control, v).map_err(at)?,
+            "near-end" => s.near_end = number(v).map_err(at)?,
+            "cache-margin-mib" => s.cache_margin_mib = whole(v).map_err(at)?,
+            "head-wait-windows" => s.head_wait_windows = count(v).map_err(at)?.max(1),
+            "owed-share" => s.owed_share = number(v).map_err(at)?,
+            "freeze-max" => s.freeze_max_s = span_s(v).map_err(at)?,
             "machine" => {}
             other => return Err(format!("jobs.sizing.{other}: not a sizing setting")),
         }
@@ -237,8 +214,9 @@ mod tests {
             "keep-for": "7d",
             "heavy-share": "30%",
             "oom-rerun": "once",
-            "triggers": {"psi-full": {"value": "40%", "for": "20s", "up-to": "pressure"}},
-            "machine": {"desktop": {"probes": 2, "triggers": {"psi-some": {"value": "30%", "window": "avg60", "for": "30s", "up-to": "pressure"}}}},
+            "control": {"away": {"slow": {"mem-some-system": 7.0}}},
+            "freeze-max": "15m",
+            "machine": {"desktop": {"probes": 2, "control": {"dedicated": {"shed": {"mem-full-work": 30.0}}}}},
         });
         let user = for_machine(&v, "laptop").unwrap();
         assert_eq!(user.cap_margin, 1.3);
@@ -249,11 +227,26 @@ mod tests {
             user.probes, 4,
             "the default: an upper bound of the probes that fit"
         );
-        assert_eq!(user.triggers.psi_full.for_s, 20);
+        use forseti::control::Signal;
+        assert_eq!(user.control.away.slow[&Signal::MemSomeSystem], 7.0);
+        assert_eq!(
+            user.control.away.hold,
+            Targets::default().away.hold,
+            "a stage the table leaves out keeps the design's"
+        );
+        assert_eq!(user.freeze_max_s, 900);
         let desk = for_machine(&v, "desktop").unwrap();
         assert_eq!(desk.probes, 2);
         assert_eq!(desk.cap_margin, 1.3);
-        assert_eq!(desk.triggers.psi_some.for_s, 30);
+        assert_eq!(desk.control.dedicated.shed[&Signal::MemFullWork], 30.0);
+        assert_eq!(
+            desk.control.away.slow[&Signal::MemSomeSystem],
+            7.0,
+            "the user's table holds under the machine's"
+        );
+        let e =
+            for_machine(&json!({"control": {"away": {"slow": {"mem-sum": 1}}}}), "x").unwrap_err();
+        assert!(e.to_string().contains("control"), "{e}");
         assert_eq!(
             for_machine(&Value::Null, "x").unwrap(),
             SizingSettings::default()

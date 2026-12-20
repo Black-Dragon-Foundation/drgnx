@@ -27,7 +27,6 @@ pub mod grant;
 pub mod history;
 pub mod io;
 pub mod jobserver;
-pub mod ladder;
 pub mod learn;
 pub mod model;
 pub mod outputs;
@@ -46,7 +45,6 @@ pub mod sizing;
 pub mod split;
 pub mod stage;
 pub mod toolcheck;
-pub mod trigger;
 pub mod warm;
 pub mod why;
 
@@ -66,12 +64,10 @@ pub use artifact::{
 pub use caches::{CacheSpec, Sharing, StatsSpec};
 pub use dialect::{Dialect, DialectSpec};
 pub use history::{Predicted, RowSizing};
-pub use ladder::{Ladder, LadderIn, LadderJob, LadderWhy, Psi3, Signals, StepOut};
 pub use outputs::{OutputDecl, OutputsMode, Point, PruneDecl, Reuse, TrimDecl};
 pub use rerun::{OomEnd, OomGrant, Rerun};
 pub use row::{Row, RowClass, RowVerdict};
 pub use sizing::{RerunMode, SizingSettings, WarmReserve};
-pub use trigger::{Signal, Triggers};
 pub use warm::{WarmMode, predict};
 // `backfill::Reservation` stays in its module: at the root it would shadow the two schedulers' `Reservation`.
 pub use backfill::{Need, backfill_ok, budget_at, expected_end, reservation};
@@ -89,8 +85,5 @@ pub use place::{
     why_here,
 };
 pub use priority::{check_no_cycle, effective_priorities, ordered_priority, promote, queue_order};
-pub use reserve::{count_others, ladder_actor, ladder_acts};
-pub use safety::{
-    Action, CALM_TICKS, CapOrder, CapWrite, Level, Resume, calm, cap_step, cap_target,
-    static_ceiling,
-};
+pub use reserve::count_others;
+pub use safety::{CapOrder, CapWrite, Level, cap_step, cap_target, static_ceiling};

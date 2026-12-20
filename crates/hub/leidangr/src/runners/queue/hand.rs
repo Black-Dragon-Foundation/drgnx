@@ -553,22 +553,6 @@ impl Queue {
         self.hand(move |_, _, st| f(st))
     }
 
-    /// What this machine's ladder decided (LOOKED, made by the test: the real one reads the machine) at NOW, applied as a
-    /// tick applies it; what it did to the jobs.
-    #[cfg(test)]
-    pub(super) fn local_ladder_on_owner(
-        &self,
-        looked: crate::runners::local::LocalLadder,
-        now: u64,
-    ) -> Ticked {
-        self.sync_clock(now);
-        self.hand(move |b, q, st| {
-            let mut t = Ticked::default();
-            q.apply_local_ladder(b, st, looked, now, &mut t);
-            t
-        })
-    }
-
     /// The job store's writer takes no batch until the guard is dropped (a test holds it to look at an owner whose disk is
     /// slow).
     #[cfg(test)]

@@ -8,11 +8,10 @@ use super::transition::{Effect, Event, transition};
 use forseti::Verdict;
 
 fn why() -> FrozenWhy {
-    FrozenWhy::ExternalLoad {
-        available_mib: 1500,
-        floor_mib: 2048,
-        ours_mib: 4000,
-        others_mib: 20_000,
+    FrozenWhy::Control {
+        need_mib: 4000,
+        signal: Some(forseti::control::Signal::MemSomeSystem),
+        pct: 12,
     }
 }
 
@@ -114,7 +113,8 @@ fn only_a_running_command_freezes() {
     assert!(transition(&running_on(runner()), &Event::Thawed, &ctx(300)).is_err());
 }
 
-// [D] pure: the thaw is the store's decision; the effect lets the attempt go on (a `thaw` frame to the runner)
+// [D] pure (allocator design, 5.3.5): a runner's controller thaws the job itself and says so (`thawed`): the job runs
+// again and the hub sends nothing; a job frozen here is let go by the store's effect
 #[test]
 fn a_thaw_puts_the_attempt_back_to_running_and_says_where() {
     for site in [runner(), Site::Local] {
@@ -128,7 +128,11 @@ fn a_thaw_puts_the_attempt_back_to_running_and_says_where() {
                 attempt: 1
             }
         );
-        assert_eq!(fx, vec![Effect::Thaw { site, attempt: 1 }]);
+        if site == Site::Local {
+            assert_eq!(fx, vec![Effect::Thaw { site, attempt: 1 }]);
+        } else {
+            assert_eq!(fx, vec![], "the runner thawed it already");
+        }
     }
 }
 
@@ -251,11 +255,10 @@ fn a_frozen_job_whose_link_is_lost_is_detached_and_frozen_again_by_the_runners_l
     );
     let mut j = running_on(runner());
     j.phase = p;
-    let load = FrozenWhy::ExternalLoad {
-        available_mib: 100,
-        floor_mib: 500,
-        ours_mib: 50,
-        others_mib: 900,
+    let load = FrozenWhy::Control {
+        need_mib: 50,
+        signal: None,
+        pct: 0,
     };
     let still = Event::Reattached {
         frozen: Some(super::transition::Reported {
@@ -321,7 +324,7 @@ fn a_reboot_sends_a_frozen_job_back_to_the_queue() {
 #[test]
 fn the_reason_names_the_numbers_it_was_read_at() {
     let t = why().text();
-    for n in ["1500", "2048", "4000", "20000"] {
+    for n in ["4000", "12%", "memory"] {
         assert!(t.contains(n), "{t}");
     }
 }
@@ -381,6 +384,7 @@ fn a_frozen_attempt_that_ends_oom_is_handled_as_a_running_one() {
         ceiling_mib: 1000,
         mode: forseti::RerunMode::Off,
         max: 0,
+        protected: false,
     };
     let (p, _) = transition(&j, &Event::Oom(run), &ctx(300)).unwrap();
     assert!(ended(&p).is_some(), "{p:?}");

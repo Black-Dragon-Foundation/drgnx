@@ -313,11 +313,10 @@ impl Run {
                 self.apply(
                     id,
                     Event::Froze {
-                        why: super::phase::FrozenWhy::ExternalLoad {
-                            available_mib: 1500,
-                            floor_mib: 2048,
-                            ours_mib: 4000,
-                            others_mib: 20_000,
+                        why: super::phase::FrozenWhy::Control {
+                            need_mib: 4000,
+                            signal: None,
+                            pct: 0,
                         },
                         deadline,
                     },

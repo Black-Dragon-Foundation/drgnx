@@ -13,7 +13,6 @@ fn reasons() -> Vec<forseti::WaitReason> {
         forseti::WaitReason::DiskReadOnly,
         forseti::WaitReason::DiskAlloc,
         forseti::WaitReason::HeadProtection(forseti::JobId("x9".into())),
-        forseti::WaitReason::LadderStop,
         forseti::WaitReason::NoRoom {
             need_mib: 22528,
             free_mib: 100,

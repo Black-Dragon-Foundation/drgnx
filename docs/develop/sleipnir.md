@@ -200,9 +200,9 @@ first SIGKILLs the runner user's processes whose marker names this hub and an at
 
 **Machine-wide pressure** (`darwin::pressure`): a Mac has no PSI, so `DarwinPlatform::pressure` answers the
 kernel's own event instead (a `DISPATCH_SOURCE_TYPE_MEMORYPRESSURE` source, the level read once at start; no polling),
-and `serve`'s ladder takes it in place of `forseti::ladder_level`: *warn* is `tight` (no offer admitted), *critical*
-is `danger`, where a kill the ladder calls for becomes an eviction (requeued, no strike: the pressure is the user's
-own load). Linux's platform answers none and keeps PSI (`the_platforms_pressure_event_sets_the_ladder`).
+and the controller's look takes it in place of PSI, as memory `some` of the system: *warn* is 3 %, *pressure* 6 % and
+*critical* 20 %, so the controller's targets hold, slow, shed and freeze on it as on Linux. Linux's platform answers
+none and keeps PSI (`the_platforms_pressure_event_holds_the_offers`).
 
 ## The podman argv
 
@@ -353,7 +353,7 @@ containers sit beside it in the job slice at 1000.
 - **The folder.** `offsets.json` records where each state dir's `check.log` stood at the start (only this attempt's
   part is read). A scheduler that kills a job writes the reason first (`kill_reason(dir, reason)`; `evicted` for an
   eviction), and the reason names the verdict. `result.json` is written by rename.
-- **A kill reason stops the job.** When a reason appears while the command runs (the scheduler's ladder, a cancel,
+- **A kill reason stops the job.** When a reason appears while the command runs (the controller's shed, a cancel,
   the helper's disk watch), job-exec ends the command, writes the verdict the reason names and stops the job slice.
 - **The helper.** A spec with `helper` (`HelperSpec { root, keys, hub_allow, container }`; every runner job has one)
   gets `sleipnir job-helper` started after the swap check and before the command, inside job-exec's own service, and
@@ -427,8 +427,8 @@ reclaim, and `memory.low` is set on no slice. What is left of live resizing:
   platform before the job starts, so a job never runs unguarded; the job slice is made with no memory property of its own.
 - **CPU weight.** `weights(running, waiting_p12)`: while P1–P2 jobs wait for CPU, the running P4–P5 job slices get
   `CPUWeight=20`; once they no longer wait, 100 again.
-- **Pause.** At the ladder's pressure level a dedicated machine pauses its lowest-priority long builds (`podman
-  pause`, the cgroup freezer) and lets them go on once the pressure is gone; a workstation never pauses.
+- **Slow.** The controller's slow of a job is one pool order (`Order::JobSlow`): the slice's `MemoryHigh` at its use and
+  `CPUWeight=1`; the unslow lifts both. The priority weights leave a slowed job alone.
 
 A runner in `fill` asks for a job with a `pull` (the version of its last `state` and its free-for-jobs figure); the hub
 answers with a `job` (the first job of its order that fits), or with `no-job`. `job-waiting` tells the runner when a
@@ -438,7 +438,6 @@ controller there drains for it (`Reason::Drain`), and every other runner keeps p
 `job` (it learns of it); the runner's `refuse` is only for what no pull can know: an output folder in use, the slot
 family, the lock or the disk. CPU weights follow the jobs: a P1–P2 job that waits for CPU since the last `ready` makes
 the P4–P5 jobs yield at the next one.
-Builds count as long builds for the ladder.
 
 ## The job helper (`helper`)
 
@@ -612,7 +611,7 @@ for a spike between two looks. `memory.peak` stays in the result as `peak_with_c
 reads it. On a Mac the peak is the most of the sum of the job's processes' physical footprint (the watchdog's scan, which
 also writes the attempt's `mem-now` file, the job's current use for `ready`), with the largest child's `ru_maxrss` as a
 floor: physical footprint has no page cache, so a row from either OS means the same. The same figure is the job's current
-use that the ladder (`AboveReserve`) and admission (`held_beyond_use`) read, so a job with a big cache is never "over its
+use that the controller (`current_mib`) and admission (`held_beyond_use`) read, so a job with a big cache is never "over its
 reserve" by its cache.
 
 `step { index, of, exit, signal, tail }` is there for an attempt that did not pass: the step that ended it, the exit or
@@ -1393,6 +1392,9 @@ Version 9: the attempts a runner lists in `hello-ok` carry `frozen` (`FrozenInfo
 freeze, and the seconds of the time box left), read from the marks in the attempt's folder.
 Version 11: `hello-ok` carries `ceiling_mib`, the machine's one ceiling for a job (`forseti::ceiling::machine`, computed by
 `serve` from `MemTotal`, the floor, the role and the settings, and kept as it is by the hub).
+Version 12: `froze` and a listed attempt's `frozen` carry the controller's figures (`need_mib`, the `signal` over its
+target and its `pct`, `since_ms`) in place of the ladder's load numbers; the new frame `thawed` (runner to hub) says the
+controller let a frozen job go on, with `frozen_ms`, the time it was frozen.
 
 **The host's network facts** (`proto::net`, `linux::netfacts`; runner networking design §4.3). `probe-result`'s `Facts`
 has `net`: one `NetFact` per interface that is no loopback: its name, kind (`ethernet`, `wireguard`, `tun`, `bridge`,
@@ -1784,17 +1786,20 @@ emptied. The hub stores btrfs readings in `disk_fs` (30 days) and `disk_eviction
   would climb to a repository above it. `serve` refuses to start otherwise, naming the work tree.
 - **An island needs cpuset.** `Probe::island_cpuset` reads the manager's `cgroup.controllers`; without `cpuset`
   `serve` refuses `--island` and says to add it to `Delegate=` (never a timing job on the whole machine).
-- **The ladder takes one step, then settles.** `serve::ladder_link` reads the machine each tick (`MemAvailable`, its fall,
-  the PSI files, the user's apps) and calls `forseti::ladder::step` with the jobs it runs; it keeps the `Ladder`
-  state (the level, the held facts, the settle) in `Serve`. The level state applies at once (no admissions at tight and
-  above; the pool at its floor at pressure and above); then one pause or one eviction (a workstation: one kill), and
-  the next step only after the settle. A trigger and its settle are settings per machine (`jobs.sizing.*`).
-  An evicted job above its reservation leaves a censored row, so its next attempt reserves more. The hub's health
-  canary (`forseti::Kind::Canary`) is never one of the jobs it weighs: it frees nothing, and its end would fail the
-  runner's health check (`the_ladder_never_evicts_a_health_canary`).
-- **The ladder resumes one job per tick.** A paused job goes on after 3 calm ticks in a row (the ladder at Normal and
-  memory pressure under half its limit, `forseti::calm`), the oldest pause first (`forseti::Resume`). Everything paused
-  also resumes when `serve` starts (an attempt whose `disturbed` file says `paused`) and when it stops (`Drop`).
+- **The controller acts on one job at a time** (allocator design, 5.3.5; `serve::act`). `forseti::control::step` gives
+  the acts and `serve` does them: a slow (`Order::JobSlow`), a shed (the kill with the reason `evicted`, verdict
+  `shed`), a freeze (the cgroup freezer, then `memory.reclaim` of the job's need) and its thaw, and the one-job kill
+  of a present runner with no swap. Each attempt's record of what was done to it is the file `control` in its folder
+  (`jobexec::Control`: the freezes, the acts, the slow, the freeze that stands and the frozen time), written before the
+  act; `serve` keeps a write-through copy, and its one writer is `serve`. The hub's health canary is never acted on
+  (`the_controller_never_sheds_a_health_canary`).
+- **A restart keeps the acts.** A `serve` that stops lets nothing go; one that starts reads each running attempt's
+  `control` record, so the controller's start rebuilds the slowed and frozen jobs from it, never from the cgroups. An
+  attempt that an earlier `serve` left paused (its `disturbed` file says `paused`) with no freeze in its record and no
+  mark of the user's goes on.
+- **Frozen time is not run time.** job-exec reads the record at each wake: the time box grows by the frozen time
+  (`jobexec::time_box`), the progress guard skips while the job is frozen and starts again at a thaw, and the hub's box
+  grows by the `frozen_ms` of `thawed`.
 - **`tmp = "disk"`** (a scheduling-only stage field) mounts the attempt's own `tmp` folder at `/tmp` (`rw,Z`) in place
   of the memory tmpfs. **`host` stages** run with no container (`Plan::Host`: argv, env and cwd expanded with the
   host's paths), in their own scope under the same guard; the hub places them only on `mine` runners whose project
@@ -1856,8 +1861,7 @@ started ran in. The hub counts a start warm where both are there.
 it reads the machine with the others' live reservations, decides, sizes the grant (`forseti::size`) and writes the
 reservation (`drgnx-<hub id>`, job `<id>-<attempt>`) before it lets go, so two schedulers never fit into the same
 memory. The answer is `admit {grant}` or `refuse {why, reason}`. An offer whose folder exists is answered again from
-it when it is the same placement (hub and nonce), and refused otherwise. While the memory ladder is above normal, no
-offer is admitted. `forseti`'s 10 s gap between starts counts from this hub's latest start in the folder, so it
+it when it is the same placement (hub and nonce), and refused otherwise. `forseti`'s 10 s gap between starts counts from this hub's latest start in the folder, so it
 holds across `serve` processes. An offer whose slot (`SlotFamily` of its project, the hub's worktree and its trust) a
 running job reads at another input key is refused: a slot moves only between jobs (a job that writes the tree reads
 its own copy). This check sees this hub's jobs only; the slot's read locks (`slot::hold`, at `start`) are what keep a
@@ -1913,50 +1917,48 @@ over its limit (16 MiB for the patch, 256 MiB for the outputs) is sent `kept`, w
 result is written as `infra: killed`. `cancel` moves the record to `Cancelling` and writes the kill reason, then kills the container, so
 job-exec writes the verdict, which `serve` reports as `Cancelled`.
 
-**The ladder** runs at every `ready` on the runner's slice tree: `tight` stops admissions (an offer is refused with the
-typed reason `WaitReason::LadderStop`; the runner's `room` frame says `stopped` and, after the `ready` where the stop is over,
-says it is not; the hub's health canary is never refused for it). The
-stop needs the pressure AND a short memory (`MemAvailable` under the floor plus `TIGHT_HEADROOM_MIB`): a high pressure
-with plenty of memory leaves the level at `tight` or above but does not stop admissions, so one job of ours that stalls
-on its own cap no longer stops a machine with 25 GB available (proof run 10j2). At `pressure` and
-`danger` the scheduler holding the most memory (`forseti::ladder_acts`: every scheduler, ours included, counted by
-Σ `max(reserve, current)`) evicts (dedicated) or kills our newest (workstation), writing `evicted` or `infra: killed` before it kills the container. On a dedicated
-runner it pauses the lowest-priority long builds at `pressure` and lets them go on below it; a paused or evicted job
-is marked `disturbed` first.
+**The controller's acts** (allocator design, 5.3.5; `serve::act`, `forseti::control`). The controller holds new starts
+while a pressure is over its hold target, then acts on one job at a time, the rank's first (`rank::order`: lowest
+priority, youngest, acted on least; never a protected job, the health canary or one near its end):
 
-**Other programs' load** (job-sizing design §5.5). `forseti::ladder::step` evicts (on a workstation, kills) a job only when
-it is above its reservation; with none above, the memory is short for another program's sake, and it freezes the job that uses most
-(`Action::Pause`, `podman pause`, the cgroup freezer) with the reason `LadderWhy::ExternalLoad`. The runner marks the
-attempt (`frozen-for-load`, `jobexec::frozen_for_load`): its time box keeps running, and if the box ends while it is
-frozen, `judge_run` ends it `infra: external-load`, never `timeout` (the mark goes when the job is let go on,
-`Serve::unfreeze_mark`). The runner freezes at once and tells the hub with a `froze` frame (`r`, `available_mib`,
-`floor_mib`, `ours_mib`, `others_mib`, `box_left_s`); it lets the job go only on the hub's `thaw {r}` frame (`Serve::load_frozen`:
-the calm-tick resume skips such a job). The job store decides the thaw (hub.md, "other programs' load"). No slice has `MemoryLow` (the kernel reclaims a job's page cache first, and a cap is a fixed guard). A fall of `MemAvailable` asks danger only when the memory is short
-or the system's memory `some` is over its bar. Every `state` carries `need_mib` (our jobs' need; the others' load is not said yet); the hub shows them with the jobs its store holds frozen as `load`
-in `runners/list`, and moves a frozen job
-to another runner that has room when that runner's `ready` arrives (`queue::frozen::move_frozen`, one
-cancel and a requeue that tries it first, with no pin).
+- **Slow:** `MemoryHigh` at the job's use and `CPUWeight=1` (`Order::JobSlow`); a slowed job's own stall is the
+  intended effect and never moves the controller on.
+- **Shed** (dedicated and away): the kill with the reason `evicted`; the verdict is `shed`, and the hub requeues the job
+  against `evict-max`. After `evict-max` sheds the job is protected: no runner sheds it again, and its `oom` ends it
+  `needs more than the machine` at once.
+- **Freeze** (present, with swap): the cgroup freezer (`podman pause`), then `memory.reclaim` of the job's need, and a
+  `froze` frame (`need_mib`, `signal`, `pct`, `since_ms`, `box_left_s`). The thaw needs every pressure under its hold
+  target and the memory available over the job's need and the cache margin (`cache-margin-mib`); the cooldown before a
+  job may freeze again doubles with each freeze. The runner thaws the job itself and sends `thawed` (`frozen_ms`). A
+  freeze longer than `freeze-max` gets the one-job kill.
+- **The one-job kill** (present, no swap): the kill with the reason `evicted`, of the rank's first.
 
-The user's `jobs pause` of a running job is a `freeze` frame (hub to runner: `r`, `by`): the runner freezes the attempt as the
-ladder does and answers `froze` with `by` set and no load numbers; only the hub's `thaw` (`jobs resume`) lets it go. A runner
-that does not know `freeze` ignores it and the job stays `running` on the hub.
+Each act is written first in the attempt's `control` record (`jobexec::Control`), then done, and a paused or killed job
+is marked `disturbed`. No slice has `MemoryLow` (the kernel reclaims a job's page cache first, and a cap is a fixed
+guard). While it acts, the controller arms one bounded re-read (`Link::reread_at`): the calm that lets it thaw is no
+event. Every `state` carries `need_mib` (our jobs' need); the hub shows them with the jobs its store holds frozen as
+`load` in `runners/list`.
 
-**The restart story of a freeze (one rule).** Whether an attempt is frozen is the runner's fact: the marks `frozen-by-user` (with who) and
-`frozen-for-load` (with the ladder's numbers) in its folder stand while the cgroup is frozen and go when it is let go. The hub's
-`Phase::Frozen` is the mirror: set by `froze`, ended by `thaw`, `resume` or the time box. After any loss of the hub's knowledge,
-the runner's `hello-ok` list decides (`AttemptInfo::frozen`, `Event::Reattached { frozen }`); no frame tells it again.
+The user's `jobs pause` of a running job is a `freeze` frame (hub to runner: `r`, `by`): the runner freezes the attempt
+and answers `froze` with `by` set; only the hub's `thaw` (`jobs resume`) lets it go. A runner that does not know `freeze`
+ignores it and the job stays `running` on the hub.
 
-| Event | User pause (`jobs pause`) | Load freeze (the ladder) |
+**The restart story of a freeze (one rule).** Whether an attempt is frozen is the runner's fact: the mark
+`frozen-by-user` (with who) and the `control` record's freeze in its folder stand while the cgroup is frozen and go when
+it is let go. The hub's `Phase::Frozen` is the mirror: set by `froze`, ended by `thawed`, `resume` or the hub's backstop
+deadline. After any loss of the hub's knowledge, the runner's `hello-ok` list decides (`AttemptInfo::frozen`,
+`Event::Reattached { frozen }`); no frame tells it again.
+
+| Event | User pause (`jobs pause`) | The controller's freeze |
 |---|---|---|
 | Link lost (hub sees `Detached`) | the phase keeps its start and its time box's end (`Detached::kept`); the runner holds the freeze | the same |
-| Hub restart (a new link, a new hello) | the list says `frozen` with `by`: the job is `Frozen` again, its box as the hub kept it (or the runner's `box_left_s`) | the list says `frozen` with the numbers: the same |
-| Serve restart (the runner's process) | the freeze stands (`resume_all` skips it); the list says `frozen` | `resume_all` lets it go: the list says nothing, the job is `Running` |
-| Its time box ends | the clock ends it at the deadline (`due_of`) | the same, `infra: external-load` |
-| The ladder picks it as victim | never below the last level; at it, `evicted` ("evicted while paused by X") | evicted or requeued as a running attempt |
-| Calm memory | nothing: only `jobs resume` | the hub's thaw after the settle, on a `ready`; the runner reads the host on the beat while it holds the freeze (`wait.rs`) |
+| Hub restart (a new link, a new hello) | the list says `frozen` with `by`: the job is `Frozen` again | the list says `frozen` with the figures: the same |
+| Serve restart (the runner's process) | the freeze stands; the list says `frozen` | the freeze stands: the new controller reads the record and thaws it by its own rule |
+| Its time box | runs on: the clock ends it at the deadline (`due_of`) | stops while frozen: the box grows by the frozen time on both sides; the hub's deadline is a backstop (the box left and `freeze-max`) |
+| Calm memory | nothing: only `jobs resume` | the runner's thaw, then `thawed` |
+| A fail after it | the job's own | the job runs once more, exempt from the retry limits and no fail (`transition::freeze_rerun`) |
 
-After the ladder, `ready` grows the jobs near their caps and sets the CPU weights (live
-resizing, above).
+After the controller, `ready` sets the CPU weights (live resizing, above).
 
 **The cleanup**, at start, at every hello, at every job end and at every `done` (the hub's drop ends in a `done`), removes
 only what is this hub's (`serve::cleanup::plan`, pure). It has no timer: every leak has an event, and a runner that

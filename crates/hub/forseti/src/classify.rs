@@ -26,8 +26,8 @@ pub mod infra {
     /// The progress guard stopped the job for the `stall` rule: no new output, no CPU and no disk IO for the stall limit
     /// (`sleipnir::linux::progress`; its `verdict_text` is this text). An artifact build that ends so is run once more.
     pub const STUCK_STALL: &str = "stuck (stall)";
-    /// The ladder froze the job for another program's memory load and the job's own time limit ran out while it was
-    /// frozen: the machine's, never the job's, and no strike for the runner.
+    /// The job was frozen (by the user or by its runner's controller) when the hub's deadline of the freeze passed: the
+    /// machine's, never the job's, and no strike for the runner.
     pub const EXTERNAL_LOAD: &str = "external-load";
 }
 

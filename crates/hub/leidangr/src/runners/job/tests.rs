@@ -591,6 +591,7 @@ fn oom(
         ceiling_mib,
         mode,
         max,
+        protected: false,
     }
 }
 
@@ -946,7 +947,7 @@ fn an_attempt_the_ladder_evicted_goes_back_to_the_queue_and_holds_no_end() {
             matches!(
                 phase(&s, "xa"),
                 Phase::Ready {
-                    why: Why::New(Some(super::phase::Requeue::Ladder)),
+                    why: Why::New(Some(super::phase::Requeue::Shed)),
                     ..
                 }
             ),
@@ -958,7 +959,7 @@ fn an_attempt_the_ladder_evicted_goes_back_to_the_queue_and_holds_no_end() {
             "an eviction is no end, so no job that needs it is told one: {fx:?}"
         );
         assert!(
-            render::phase(&phase(&s, "xa")).contains("memory ladder"),
+            render::phase(&phase(&s, "xa")).contains("shed it for memory"),
             "`jobs why` names the cause"
         );
         // the count is the job's, in the store: a restarted hub reads it
@@ -983,7 +984,7 @@ fn an_attempt_the_ladder_evicted_goes_back_to_the_queue_and_holds_no_end() {
             matches!(
                 phase(&s, "xa"),
                 Phase::Ready {
-                    why: Why::New(Some(super::phase::Requeue::Ladder)),
+                    why: Why::New(Some(super::phase::Requeue::Shed)),
                     ..
                 }
             ),
@@ -1284,6 +1285,103 @@ fn a_stop_takes_a_starting_job() {
                 ..
             }
         ));
+    })
+    .unwrap();
+}
+
+fn red() -> Event {
+    Event::Verdict {
+        verdict: Verdict::Red,
+        failure: None,
+        cache: None,
+        phases: vec![],
+    }
+}
+
+// [D] pure (allocator design, 5.3.5): a fail of the attempt a runner's controller froze runs the job once more, with its
+// own reason and counted as no fail (a restart keeps the count); a second fail, of an attempt not frozen, ends it red
+#[test]
+fn a_fail_after_a_freeze_reruns_once_exempt() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        let mut j = job("xz", &[]);
+        j.spec.restartable = true;
+        s.submit(j, &ctx(100)).unwrap();
+        running_on(&mut s, "xz", "r1", 101);
+        let why = super::phase::FrozenWhy::Control {
+            need_mib: 4000,
+            signal: Some(forseti::control::Signal::MemSomeUser),
+            pct: 5,
+        };
+        s.apply(
+            "xz",
+            Event::Froze {
+                why,
+                deadline: 5000,
+            },
+            &ctx(110),
+        )
+        .unwrap();
+        s.apply("xz", Event::Thawed, &ctx(170)).unwrap();
+        let fx = s.apply("xz", red(), &ctx(200)).unwrap();
+        assert!(
+            matches!(
+                phase(&s, "xz"),
+                Phase::Ready {
+                    why: Why::New(Some(super::phase::Requeue::AfterFreeze)),
+                    ..
+                }
+            ),
+            "{:?}",
+            phase(&s, "xz")
+        );
+        assert!(
+            fx.iter().all(|(_, e)| !matches!(e, Effect::Ended(_))),
+            "{fx:?}"
+        );
+        let mut s = reload(b, t.path());
+        assert_eq!(s.get("xz").unwrap().freeze_reruns, 1);
+        s.apply(
+            "xz",
+            super::testkit::placed(Site::Runner("r1".into()), 2, 210),
+            &ctx(210),
+        )
+        .unwrap();
+        s.apply("xz", Event::Accepted, &ctx(211)).unwrap();
+        s.apply("xz", red(), &ctx(300)).unwrap();
+        assert!(
+            matches!(phase(&s, "xz").ended(), Some(e) if e.verdict == Verdict::Red),
+            "{:?}",
+            phase(&s, "xz")
+        );
+    })
+    .unwrap();
+}
+
+// [D] pure (allocator design, 5.3.5): the `oom` of a protected job (past `evict-max` sheds) ends it at once as needing
+// more than the machine, with no re-run, whatever the re-run mode allows
+#[test]
+fn a_protected_oom_needs_more_than_the_machine() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(job("xo", &[]), &ctx(100)).unwrap();
+        running_on(&mut s, "xo", "r1", 101);
+        let mut run = oom(4096, 8, forseti::RerunMode::Smart, 3, 20_000);
+        run.protected = true;
+        s.apply("xo", Event::Oom(run), &ctx(110)).unwrap();
+        assert!(
+            matches!(
+                phase(&s, "xo").ended(),
+                Some(End {
+                    how: How::Oom(forseti::OomEnd::NeedsMoreThanTheMachine { .. }),
+                    ..
+                })
+            ),
+            "{:?}",
+            phase(&s, "xo")
+        );
     })
     .unwrap();
 }

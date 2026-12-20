@@ -579,7 +579,11 @@ fn a_local_job_counts_what_its_slice_uses() {
         .unwrap();
         let (q, _rx) = test_queue(b, dir.path(), None, false);
         q.read_local_use(Box::new(move |b, id| {
-            super::super::local::slice_used_mib(b, &manager, &crate::exec::unit::job_slice_name(id))
+            crate::runners::local::slice_used_mib(
+                b,
+                &manager,
+                &crate::exec::unit::job_slice_name(id),
+            )
         }));
         q.submit_on_owner(here_job("x1", Priority::P3, 4096), 100);
         assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
@@ -739,7 +743,7 @@ fn whole_machine_drains_and_waits_for_p1_p2() {
                     exec_root: dir.path().to_path_buf(),
                     local: LocalRunner::new(
                         b,
-                        super::super::local::Admission::Fixed(4),
+                        crate::runners::local::Admission::Fixed(4),
                         dir.path(),
                     ),
                     store: dir.path().join("jobs.db"),
@@ -800,7 +804,7 @@ fn drain_queue(b: &saman::Blocking, dir: &std::path::Path) -> TestQueue {
         QueueCfg {
             hub_id: "h".into(),
             exec_root: dir.to_path_buf(),
-            local: LocalRunner::new(b, super::super::local::Admission::Fixed(4), dir),
+            local: LocalRunner::new(b, crate::runners::local::Admission::Fixed(4), dir),
             store: dir.join("jobs.db"),
         },
     )

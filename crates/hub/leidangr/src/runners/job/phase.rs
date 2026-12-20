@@ -54,7 +54,6 @@ impl Refusal {
             && matches!(
                 self.reason,
                 WaitReason::NoRoom { .. }
-                    | WaitReason::LadderStop
                     | WaitReason::HeadProtection(_)
                     | WaitReason::IslandBusy
                     | WaitReason::DrainWaits
@@ -87,9 +86,12 @@ pub enum Requeue {
     /// Its attempt ended `oom` and the re-run rule gives a strictly larger next attempt ([`forseti::rerun`]); counted
     /// apart from evictions and from the attempt count.
     Oom,
-    /// Its runner's memory ladder evicted it ([`forseti::Verdict::Shed`]): the machine was short of memory, not the job
-    /// at fault. It runs again when the machine takes it; the jobs that need it go on waiting.
-    Ladder,
+    /// Its runner's controller shed it ([`forseti::Verdict::Shed`]): the machine was short of memory, not the job at
+    /// fault. It runs again when the machine takes it; the jobs that need it go on waiting.
+    Shed,
+    /// Its attempt failed after the controller froze it: it runs once more, exempt from the retry limits and counted as
+    /// no fail (allocator design, 5.3.5; [`super::transition::freeze_rerun`]).
+    AfterFreeze,
     /// The progress guard stopped its attempt as `stuck (stall)` (no new output, CPU or IO for the stall limit: a download
     /// that stands still): an artifact build runs once more, as a peer that stalls once may not the second time
     /// ([`super::transition::stall_retry`]).
@@ -291,12 +293,13 @@ pub use sleipnir::linux::cachestats::CacheStats;
 /// Why an attempt is frozen: a typed reason with the numbers it was read at (never free text that may be missing).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FrozenWhy {
-    /// The memory of the machine is short for other programs' sake: none of our jobs is above its reservation.
-    ExternalLoad {
-        available_mib: u64,
-        floor_mib: u64,
-        ours_mib: u64,
-        others_mib: u64,
+    /// The runner's controller froze it (allocator design, 5.3.5): SIGNAL was over its target at PCT percent (none: the
+    /// memory alone), and the job needed NEED_MIB. The runner thaws it when the pressure and the memory allow; a freeze
+    /// longer than `freeze-max` ends in the one-job kill and a rerun.
+    Control {
+        need_mib: u64,
+        signal: Option<forseti::control::Signal>,
+        pct: u32,
     },
     /// BY paused the running attempt (`jobs pause`): only `jobs resume` lets it go on, never the calm of the memory.
     User { by: String },
@@ -307,14 +310,19 @@ impl FrozenWhy {
     pub fn text(&self) -> String {
         match self {
             FrozenWhy::User { by } => format!("paused by {by}"),
-            FrozenWhy::ExternalLoad {
-                available_mib,
-                floor_mib,
-                ours_mib,
-                others_mib,
+            FrozenWhy::Control {
+                need_mib,
+                signal: Some(s),
+                pct,
             } => format!(
-                "other programs' load: {available_mib} MiB of memory available (the floor is {floor_mib} MiB); our jobs use {ours_mib} MiB and the rest of the machine {others_mib} MiB"
+                "frozen by its runner: {} at {pct}%; it needs {need_mib} MiB",
+                s.pressure_name()
             ),
+            FrozenWhy::Control {
+                need_mib,
+                signal: None,
+                ..
+            } => format!("frozen by its runner for memory; it needs {need_mib} MiB"),
         }
     }
 }
@@ -507,8 +515,8 @@ pub struct Job {
     /// an attempt nor resets the count (job-sizing design §5.6). Not the attempt counter: that is `attempt`.
     #[serde(default)]
     pub oom_grants: Vec<forseti::OomGrant>,
-    /// How many attempts its runners' memory ladders evicted: with `evict-max` it ends the job, and a restart keeps the
-    /// count, so a job never runs on after it.
+    /// How many attempts its runners shed: at `evict-max` the job is protected (no runner sheds it again, and its `oom`
+    /// ends it), one more ends the job, and a restart keeps the count.
     #[serde(default)]
     pub evictions: u32,
     /// How many attempts the progress guard stopped as `stuck (stall)` and the job ran again for
@@ -520,6 +528,13 @@ pub struct Job {
     /// `jobs.sizing.infra-setup-max` times, and the next such end fails it typed.
     #[serde(default)]
     pub infra_requeues: u32,
+    /// The attempt the runner's controller last froze (its `froze`); a fail of that attempt runs once more
+    /// ([`super::transition::freeze_rerun`]).
+    #[serde(default)]
+    pub frozen_attempt: Option<u32>,
+    /// How many times the job ran again after a fail that followed a freeze: once at most.
+    #[serde(default)]
+    pub freeze_reruns: u32,
     /// What each attempt's runner said it did for the job's outputs, by attempt number ([`Event::Lent`]): the fact `jobs why`
     /// shows. Kept with the job, in the transaction of the attempt's end, so it outlives the attempt's own record.
     #[serde(default)]

@@ -816,7 +816,7 @@ impl Queue {
         lines.extend(why::oom_lines(&q.oom_grants, end));
         if q.evictions > 0 {
             lines.push(format!(
-                "evictions: {} by its runners' memory ladders; the job ends at {} (evict-max)",
+                "evictions: {} (shed by its runners); after {} (evict-max) no runner sheds it again",
                 q.evictions, basis.settings.evict_max
             ));
         }
@@ -954,17 +954,6 @@ impl Queue {
                 .island
                 .as_ref()
                 .and_then(|i| i.busy.as_ref().map(|j| j.0.clone()));
-        }
-        if let Some((state, out)) = self
-            .local
-            .ladder_state(b2, &running, st.last_local_start, now)
-        {
-            local
-                .notes
-                .push(super::local::ladder_text(out.level, running.len()));
-            local
-                .notes
-                .extend(forseti::why::ladder_line(&out, &state, now));
         }
         local.notes.extend(st.guards.values().cloned());
         // the in-process runner is registered as `local` (runners::here): what runs on it is this machine's too, so it

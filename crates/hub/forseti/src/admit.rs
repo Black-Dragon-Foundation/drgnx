@@ -180,13 +180,9 @@ pub fn admit_with_need(
     if cpu < need_cpu {
         return Err(WaitReason::Threads);
     }
-    pressure("memory", m.psi.mem_some10, limits.psi.mem_some10)?;
-    if let (Some(value), Some(limit)) = (m.psi.app_mem_some10, limits.psi.app_mem_some10) {
-        pressure("app memory", value, limit)?;
-    }
-    pressure("cpu", m.psi.cpu_some10, limits.psi.cpu_some10)?;
+    // memory and CPU pressure are the controller's (`crate::control`); IO stays a hold of `io_heavy` jobs
     if job.spec.derived.io_heavy {
-        pressure("io", m.psi.io_full10, limits.psi.io_full10)?;
+        pressure("io", m.psi.io_full10, limits.io_full_pct)?;
     }
     disk_and_io(job, exp, m, limits)
 }
@@ -451,12 +447,11 @@ mod tests {
     }
 
     #[test]
-    fn a_forced_job_passes_the_battery_and_the_pressure_but_not_the_memory() {
+    fn a_forced_job_passes_the_battery_but_not_the_memory() {
         // [D] pure (`jobs start --force`): the soft holds are passed, the hard limits stay
         let j = job("j", Priority::P3, 0);
         let mut m = machine(MachineRole::Shared);
         m.on_ac = false;
-        m.psi.mem_some10 = 50.0;
         let ws = Limits::for_role(MachineRole::Shared, 32768, 16);
         let b = budget(&m, &ws);
         assert!(admit(&j, Priority::P3, &known(1.0, 512), &m, &b, &ws).is_err());
@@ -508,58 +503,6 @@ mod tests {
         assert_eq!(
             admit(&j, Priority::P3, &known(10.0, 512), &m, &b, &ded),
             Err(WaitReason::Threads)
-        );
-    }
-
-    #[test]
-    fn psi_limits_per_limits() {
-        // [D] pure: each reading below its limit, or a Pressure naming it (IO: for an IO-heavy job).
-        let mut j = job("j", Priority::P3, 0);
-        j.spec.derived.io_heavy = true;
-        let exp = known(1.0, 512);
-        let check = |role: MachineRole, set: &dyn Fn(&mut MachineState)| {
-            let lim = Limits::for_role(role, 32768, 16);
-            let mut m = machine(role);
-            set(&mut m);
-            let b = budget(&m, &lim);
-            admit(&j, Priority::P3, &exp, &m, &b, &lim)
-        };
-        let what = |r: Result<(), WaitReason>| match r {
-            Err(WaitReason::Pressure { what, .. }) => Some(what),
-            _ => None,
-        };
-        assert_eq!(
-            check(MachineRole::Dedicated, &|m| m.psi.mem_some10 = 9.9),
-            Ok(())
-        );
-        assert_eq!(
-            what(check(MachineRole::Dedicated, &|m| m.psi.mem_some10 = 10.0)),
-            Some("memory")
-        );
-        assert_eq!(
-            what(check(MachineRole::Dedicated, &|m| m.psi.cpu_some10 = 40.0)),
-            Some("cpu")
-        );
-        assert_eq!(
-            what(check(MachineRole::Dedicated, &|m| m.psi.io_full10 = 10.0)),
-            Some("io")
-        );
-        assert_eq!(
-            check(MachineRole::Dedicated, &|m| m.psi.app_mem_some10 =
-                Some(50.0)),
-            Ok(())
-        );
-        assert_eq!(
-            what(check(MachineRole::Shared, &|m| m.psi.mem_some10 = 2.0)),
-            Some("memory")
-        );
-        assert_eq!(
-            what(check(MachineRole::Shared, &|m| m.psi.app_mem_some10 = Some(2.0))),
-            Some("app memory")
-        );
-        assert_eq!(
-            check(MachineRole::Shared, &|m| m.psi.app_mem_some10 = Some(0.5)),
-            Ok(())
         );
     }
 
@@ -687,7 +630,7 @@ mod tests {
         let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16)
             .with_io_pct(Some(35.0))
             .unwrap();
-        assert_eq!(lim.psi.io_full10, 35.0);
+        assert_eq!(lim.io_full_pct, 35.0);
         let mut j = job("h", Priority::P3, 0);
         j.spec.derived.io_heavy = true;
         let mut m = machine(MachineRole::Dedicated);
@@ -756,37 +699,6 @@ mod tests {
             admit(&heavy, Priority::P3, &known(1.0, 512), &m, &b, &lifted),
             Ok(())
         );
-    }
-
-    #[test]
-    fn app_pressure_holds_every_job_on_a_workstation() {
-        // [D] pure: the user's apps' memory pressure at the workstation's 2 % holds light and heavy jobs alike
-        let lim = Limits::for_role(MachineRole::Shared, 32768, 16);
-        let mut m = machine(MachineRole::Shared);
-        let mut heavy = job("h", Priority::P1, 0);
-        heavy.spec.weight = crate::model::Weight::Heavy;
-        let light = job("l", Priority::P1, 0);
-        for app in [1.9, 2.0] {
-            m.psi.app_mem_some10 = Some(app);
-            let b = budget(&m, &lim);
-            for j in [&light, &heavy] {
-                let r = admit(j, Priority::P1, &known(1.0, 512), &m, &b, &lim);
-                if app < 2.0 {
-                    assert_eq!(r, Ok(()), "{app}");
-                } else {
-                    assert!(
-                        matches!(
-                            r,
-                            Err(WaitReason::Pressure {
-                                what: "app memory",
-                                ..
-                            })
-                        ),
-                        "{app}: {r:?}"
-                    );
-                }
-            }
-        }
     }
 
     #[test]
