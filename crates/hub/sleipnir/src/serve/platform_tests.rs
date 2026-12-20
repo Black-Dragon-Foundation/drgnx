@@ -205,12 +205,12 @@ mod disk_owners;
 mod disk_pass;
 mod idle;
 mod net_watch;
-mod offers;
 mod one_writer;
 mod parallel_record;
 mod pool_per_job;
 mod pool_sizing;
 mod psi;
+mod pulls;
 mod ready;
 mod record;
 mod returned;
@@ -587,13 +587,13 @@ fn serve_tweaked(
 fn heavy_offer() -> Frame {
     let mut spec = super::tests_spec();
     spec.weight = forseti::Weight::Heavy;
-    Frame::Offer {
+    Frame::Job {
         r: jr(),
         spec: Box::new(spec),
         priority: forseti::Priority::P3,
         expected: None,
         input_key: String::new(),
-        grant_hint: None,
+        head: None,
         est: Default::default(),
     }
 }
@@ -743,13 +743,13 @@ fn an_attempt_runs_through_the_platform() {
         out.take();
         s.handle(
             b,
-            Frame::Offer {
+            Frame::Job {
                 r: jr(),
                 spec: Box::new(super::tests_spec()),
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                grant_hint: None,
+                head: None,
                 est: Default::default(),
             },
         );
@@ -821,13 +821,13 @@ fn spec_with_target() -> forseti::JobSpec {
 fn offer_and_start(b: &saman::Blocking, s: &mut Serve<Out>, out: &Out, spec: &forseti::JobSpec) {
     s.handle(
         b,
-        Frame::Offer {
+        Frame::Job {
             r: jr(),
             spec: Box::new(spec.clone()),
             priority: forseti::Priority::P3,
             expected: None,
             input_key: String::new(),
-            grant_hint: None,
+            head: None,
             est: Default::default(),
         },
     );
@@ -936,13 +936,13 @@ fn a_busy_pool_at_the_start_is_a_private_outputs_fact_in_the_result() {
         drop(first);
         s.handle(
             b,
-            Frame::Offer {
+            Frame::Job {
                 r: jr(),
                 spec: Box::new(spec.clone()),
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                grant_hint: None,
+                head: None,
                 est: Default::default(),
             },
         );
@@ -1063,13 +1063,13 @@ fn a_cancel_for_a_listed_attempt_kills_its_unit() {
         hello(b, &mut s);
         s.handle(
             b,
-            Frame::Offer {
+            Frame::Job {
                 r: jr(),
                 spec: Box::new(super::tests_spec()),
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                grant_hint: None,
+                head: None,
                 est: Default::default(),
             },
         );
@@ -1142,13 +1142,13 @@ fn a_log_chunk_carries_the_runners_read_time() {
         out.take();
         s.handle(
             b,
-            Frame::Offer {
+            Frame::Job {
                 r: jr(),
                 spec: Box::new(super::tests_spec()),
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                grant_hint: None,
+                head: None,
                 est: Default::default(),
             },
         );
@@ -1252,13 +1252,13 @@ fn offered_with_units(
     out.take();
     s.handle(
         b,
-        Frame::Offer {
+        Frame::Job {
             r: jr(),
             spec: Box::new(super::tests_spec()),
             priority: forseti::Priority::P3,
             expected: None,
             input_key: String::new(),
-            grant_hint: None,
+            head: None,
             est: Default::default(),
         },
     );
@@ -1426,13 +1426,13 @@ fn the_hello_runs_a_cleanup() {
 fn offer(b: &saman::Blocking, s: &mut Serve<Out>) {
     s.handle(
         b,
-        Frame::Offer {
+        Frame::Job {
             r: jr(),
             spec: Box::new(super::tests_spec()),
             priority: forseti::Priority::P3,
             expected: None,
             input_key: String::new(),
-            grant_hint: None,
+            head: None,
             est: Default::default(),
         },
     );
@@ -1564,13 +1564,13 @@ fn the_ladder_never_evicts_a_health_canary() {
         spec.command = vec!["true".into()];
         s.handle(
             b,
-            Frame::Offer {
+            Frame::Job {
                 r: jr(),
                 spec: Box::new(spec),
                 priority: forseti::Priority::P1,
                 expected: None,
                 input_key: String::new(),
-                grant_hint: None,
+                head: None,
                 est: Default::default(),
             },
         );
@@ -1606,13 +1606,13 @@ fn offer_timing(b: &saman::Blocking, s: &mut Serve<Out>, id: &str) -> JobRef {
     spec.lane = forseti::Lane::Timing { pinned: Some(0) };
     s.handle(
         b,
-        Frame::Offer {
+        Frame::Job {
             r: r.clone(),
             spec: Box::new(spec),
             priority: forseti::Priority::P3,
             expected: None,
             input_key: String::new(),
-            grant_hint: None,
+            head: None,
             est: super::warm_est(512),
         },
     );
@@ -2609,13 +2609,13 @@ fn an_offer_waits_with_output_busy_while_every_pool_folder_is_held() {
         let send = |s: &mut Serve<Out>, spec: &forseti::JobSpec| {
             s.handle(
                 b,
-                Frame::Offer {
+                Frame::Job {
                     r: jr(),
                     spec: Box::new(spec.clone()),
                     priority: forseti::Priority::P3,
                     expected: None,
                     input_key: String::new(),
-                    grant_hint: None,
+                    head: None,
                     est: Default::default(),
                 },
             );

@@ -82,7 +82,7 @@ impl LinkWake {
                 | Frame::Ping { .. }
                 | Frame::Pong { .. }
                 | Frame::Unknown => LinkWake::Never,
-                Frame::State { .. } => LinkWake::ByKey,
+                Frame::State { .. } | Frame::Pull { .. } => LinkWake::ByKey,
                 _ => LinkWake::Always,
             },
             LinkEvent::LogGap { .. } | LinkEvent::Lost { .. } | LinkEvent::Bye { .. } => {
@@ -123,13 +123,17 @@ pub(super) enum Deadline {
     CheckWait,
     /// The gap between two canaries is over.
     CanaryGap,
-    /// A runner's gap between starts is over.
-    RunnerGap,
+    /// The head of the queue has waited `head-wait`: one runner drains for it.
+    HeadWait,
     /// A drain of a machine passes a bound.
     Drain,
     /// The store's retention runs (daily).
     Retention,
 }
+
+/// How long the head of the queue waits for a pull before one runner drains for it (`head-wait`: three pressure windows
+/// of 2 s), seconds.
+pub(super) const HEAD_WAIT_S: u64 = 3 * forseti::control::WINDOW_MS / 1000;
 
 /// The wall maximum is looked at on this grid (seconds): an attempt that is heard from moves its deadline at each frame,
 /// and the deadline moves the owner's published value only when it crosses a step.
@@ -164,36 +168,28 @@ impl Core {
             r.hello_link.hash(&mut h);
             r.next_check.hash(&mut h);
             r.check.is_some().hash(&mut h);
-            r.gap_until.hash(&mut h);
             r.upgrade.is_some().hash(&mut h);
             r.enabled.len().hash(&mut h);
             r.features.len().hash(&mut h);
             r.linger.hash(&mut h);
-            match &r.room {
-                Some(room) => format!(
-                    "{:?}",
-                    (
-                        room.free_mib,
-                        room.stopped,
-                        &room.held,
-                        &room.waits,
-                        &room.disk,
-                        &room.disk_waits,
-                        &room.wanted
-                    )
-                )
-                .hash(&mut h),
-                None => 0u8.hash(&mut h),
-            }
+            // the pull that stands is what a placement gives a job to
+            r.pull.hash(&mut h);
             match &r.ready {
                 Some(rd) => {
+                    // what a waiting job's words say of the runner (its state with its reason, its free memory) and what
+                    // a hold of the runner's is lifted by (its disk)
+                    format!(
+                        "{:?}",
+                        (&rd.state.state, rd.state.free_for_jobs_mib, &rd.disk)
+                    )
+                    .hash(&mut h);
                     rd.slots.hash(&mut h);
                     rd.images.hash(&mut h);
                     rd.on_battery.hash(&mut h);
                 }
                 None => 0u8.hash(&mut h),
             }
-            for held in [&r.probe_held, &r.pressure_held, &r.busy_held, &r.never_held] {
+            for held in [&r.busy_held, &r.never_held] {
                 held.keys().for_each(|k| k.hash(&mut h));
                 held.len().hash(&mut h);
             }
@@ -267,9 +263,13 @@ impl Queue {
                 }
                 None => {}
             }
-            if r.gap_until > now {
-                out.push((Deadline::RunnerGap, r.gap_until));
-            }
+        }
+        // the head's age limit: a deadline of the design (`head-wait`, three windows); no event says that a job has waited
+        // long enough
+        if let Some((_, since)) = &st.head_since
+            && st.drain_head.is_none()
+        {
+            out.push((Deadline::HeadWait, since + HEAD_WAIT_S));
         }
         for began in st.drain_since.values() {
             out.push((Deadline::Drain, began + forseti::drain::DRAIN_EVICT_P5_S));

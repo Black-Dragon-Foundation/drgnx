@@ -211,13 +211,13 @@ fn r(job: &str) -> JobRef {
 }
 
 fn offer(job: &str) -> Frame {
-    Frame::Offer {
+    Frame::Job {
         r: r(job),
         spec: Box::new(super::tests_spec()),
         priority: forseti::Priority::P3,
         expected: None,
         input_key: String::new(),
-        grant_hint: None,
+        head: None,
         est: super::warm_est(512),
     }
 }
@@ -716,13 +716,13 @@ fn a_committed_artifact_is_heard_while_the_books_of_its_end_are_held() {
             keep: None,
             image: None,
         });
-        hub.send(&Frame::Offer {
+        hub.send(&Frame::Job {
             r: r("j1"),
             spec: Box::new(spec),
             priority: forseti::Priority::P3,
             expected: None,
             input_key: String::new(),
-            grant_hint: None,
+            head: None,
             est: super::warm_est(512),
         });
         hub.next(b, "the admit", |f| {
@@ -779,13 +779,13 @@ fn a_job_ends_while_two_artifact_commits_are_held() {
                     image: None,
                 });
             }
-            hub.send(&Frame::Offer {
+            hub.send(&Frame::Job {
                 r: r(job),
                 spec: Box::new(spec),
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                grant_hint: None,
+                head: None,
                 est: super::warm_est(512),
             });
             hub.next(b, "the admit", |f| {

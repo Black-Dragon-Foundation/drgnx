@@ -1,0 +1,11 @@
+{"scenario": "runners/job-waiting-on-change", "requires": ["v1", "test-hooks"], "doc": "[B] A runner hears `job-waiting` (allocator design 5.3.7): the hub tells it whether a queued job could run on it, once at its first look after the `hello-ok` and then only when that changes. No job is queued here, so the first word is `yes: false`. A `pull` of the runner (its controller in `fill`) is taken by the hub and answered by no frame while no job waits."}
+{"do": "root"}
+{"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "role": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
+{"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
+{"do": "runner_accept", "runner": "r1", "within_ms": 15000}
+{"do": "expect", "conn": "r1", "json": {"t": "hello", "hub_id": "hub"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": 11, "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": [], "ceiling_mib": 0}}
+{"do": "expect", "conn": "r1", "json": {"t": "named", "attempts": []}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "state", "version": {"epoch": 1, "counter": 1}, "frame": {"state": "fill", "free_for_jobs_mib": 5000, "mode": "away", "role": "dedicated", "ceiling_mib": 0, "need_mib": 0, "terms": {"avail_mib": 7000, "floor_mib": 0, "reserve_mib": 0, "owed_mib": 0}}}}
+{"do": "send", "conn": "r1", "json": {"t": "pull", "version": {"epoch": 1, "counter": 1}, "free_for_jobs_mib": 5000}}
+{"do": "expect", "conn": "r1", "json": {"t": "job-waiting", "yes": false}, "within_ms": 10000}

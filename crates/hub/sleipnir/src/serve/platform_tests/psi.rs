@@ -64,36 +64,33 @@ fn a_job_refused_for_pressure_makes_the_runner_read_until_the_figure_is_under_it
         clock.advance(Duration::from_secs(2));
         saman::lock(&calls).read.mem_some_system_us = 400_000;
         s.ready(b);
-        out.take();
-        s.handle(
-            b,
-            Frame::Offer {
-                r: jr(),
-                spec: Box::new(super::super::tests_spec()),
-                priority: forseti::Priority::P3,
-                expected: None,
-                input_key: String::new(),
-                grant_hint: None,
-                est: Default::default(),
-            },
-        );
         let frames = out.take();
+        // the controller holds for the pressure and says so; a runner that holds pulls no job
         assert!(
             frames.iter().any(|f| matches!(
                 f,
-                Frame::Refuse {
-                    reason: Some(forseti::WaitReason::Pressure { what: "memory", .. }),
+                Frame::State {
+                    frame: forseti::control::StateFrame {
+                        state: forseti::control::State::Hold(forseti::control::Reason::Over { .. }),
+                        ..
+                    },
                     ..
                 }
             )),
             "{frames:?}"
         );
-        // the figure is over its limit: a read is owed on the beat, not at the ping
+        assert!(
+            !frames.iter().any(|f| matches!(f, Frame::Pull { .. })),
+            "{frames:?}"
+        );
+        // the hub says a job waits that this runner could take: while the controller holds, a read is owed on the beat,
+        // not at the ping
+        s.handle(b, Frame::JobWaiting { yes: true });
         s.ready(b);
         out.take();
         assert!(
             s.next_wait() <= super::super::READY_EVERY && idle_wait > super::super::READY_EVERY,
-            "no read is owed to a refused job: waits {:?} (idle {idle_wait:?})",
+            "a read is owed while a job waits and the controller holds: waits {:?} (idle {idle_wait:?})",
             s.next_wait()
         );
         // the pressure falls with no event (the counter stops growing); the beat's look finds it and tells the hub

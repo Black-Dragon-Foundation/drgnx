@@ -234,6 +234,7 @@ async fn a_rows_job_on_r1(
         },
         100,
     );
+    settle_room(&q, "r1", 8000, 100);
     let listed: Vec<String> = ["t1", "t2", "t3"].map(String::from).to_vec();
     let mut spec = blank_spec("x1");
     spec.command = vec!["run".into(), ROWS.into()];
@@ -891,8 +892,9 @@ fn p5_upkeep_on_a_runner_is_requeued_for_the_drain() {
                 s.place.machine = Machine::Runner("r1".into());
                 q.submit_on_owner(s, 100);
             }
-            q.tick(100);
-            for id in ["p5", "w"] {
+            for id in ["w", "p5"] {
+                // one pull, one job: the runner pulls again after it admitted the first
+                q.tick(100);
                 let r = current(&q, id);
                 admitted(&q, "r1", &r, 64, 101);
                 started(&q, "r1", &r, 102);

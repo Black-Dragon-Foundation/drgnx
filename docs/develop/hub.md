@@ -5106,9 +5106,9 @@ only driver: it alone decides when a pass runs, and an idle queue with a proven 
   holds what the batch asked; only the owner thread writes it, and a pass clears it. A new or rebuilt state asks for one
   pass, and the restore message asks for one. There is no pass before the restore.
 - *What asks:* a submit, a restore, a `Tick` (the job layer: a job ended, a start went out), a `Due`, and a link event by the
-  kind of frame (`LinkWake`): `Logged`, `Clock` and the frames that carry nothing placement reads never; a `ready` or a `room`
-  frame only when `Core::wake_key` (a hash of the store's version and of each runner's state, link, room content, slots,
-  images, battery and holds) changed across it; every other event always. An ask over the state (`Core::around`) asks when
+  kind of frame (`LinkWake`): `Logged`, `Clock` and the frames that carry nothing placement reads never; a `state` or a `pull`
+  frame only when `Core::wake_key` (a hash of the store's version and of each runner's state, link, standing pull, free
+  figure, disk, slots, images, battery and holds) changed across it; every other event always. An ask over the state (`Core::around`) asks when
   that key or the store's write count changed.
 - *Time:* `Queue::deadlines_in` gives each time the state waits for, typed (`Deadline`: a grace, a wall maximum, an ask's wait,
   a stored job's time, a health check, a check's wait, a canary gap, a runner's gap, a drain, the day's retention), and
@@ -5138,30 +5138,26 @@ runner (trust, pin, features, state, the project's send mode, the `machines` cel
 machine's jobs are switched off, `SendMode::forseti`). `Pick::Local` asks the local
 runner's admission: admitted, the job starts (`Ticked.starts`; the job layer holds a `Slot` until it ends, and dropping
 it frees the room); refused, the pick is made again without this machine, so the job may still go to a runner.
-`Pick::Runner` offers it there (a new attempt, a random nonce, `Placed` into the attempt state machine, an `offer`
-frame); `Pick::Wait` is the job's `Waits(Why::Machines(…))` in the job store: every machine with its refusal, its
-class (`Transient`, `NeedsUser(command)`, `Never`) and when it was last heard from. (Protocol 11: the runner's `ready` and
-`room` frames are one `state` frame, the controller's word; where this page says `ready` or `room`, read `state`. The hub
-keeps its `ReadyNow` and `RoomView` views built from it until the pull replaces the offer; `others_mib` is 0 for now.) A runner's last `ready` is its budget
-(free memory and CPU, with every attempt it admitted counted from its admission) and the slots and images it holds. The
-runner is the one admitter of memory: the hub does not pass a runner by for want of room and does not subtract an offer
-from the budget. A runner that has no room refuses (`NoRoom` with its own numbers), and its `room` frame that follows says
-so with the need it sized the job at; the hub offers a job to a runner only where the runner's last `room` covers it
-(`Runner::room`, `RoomView::offerable_job`), so there is no hold to clear and no offer loop. A runner's `admit` is answered with `start`; a `refuse` puts the job back with the runner's
-reason. A `refuse` for the gap between starts (`WaitReason::Gap { secs }`) is a timed wait on that runner: the queue
-keeps `gap_until` (now + secs) on it, and until then it is a machine kept off before placement (`Gap`, `Transient`), so
-the job is offered nothing there at every tick, waits saying when the next start is, and is offered again when the gap
-ends. The `gap_until` hold is in memory only, by design: a hub restart forgets it, and the runner then says the gap
-once more (one extra `refuse`, no more). A `refuse` for full probe slots (`WaitReason::Probe`) is held per job and
-runner (`Remote::probe_held`): the job is a machine kept off for that runner (`Probe`, `Transient`) until the runner's
-probe count can change, which is a `finished` frame from that runner, its `hello-ok` or the loss of its link. Nothing
-else clears it: no timer and no tick. The queue ticks on every link event, so without the hold each `refuse` made a
-new tick that offered the same job again (one store write per offer). The frames of one link arrive in order, so a
-probe that ended before the `refuse` was read can't be missed: its `finished` is read after it, and clears the hold. A
-`refuse` for want of memory (`WaitReason::NoRoom`) is held by the runner's `room` frame, which follows it and is read after it (until then, by the refusal itself, see below); the room frame says it (version, free memory, the refused job's need), and a job is offered again only by a newer room that covers its need (proof run 10i: 90 offers of one
-artifact in a minute, each taking an attempt number). A refusal for busy threads, slot family, island or output folders (`Threads`, `State`, `IslandBusy`, `OutputBusy`), for a full admission (`Busy`) or for any other reason a runner names that has no hold of its own (a drain, a disk that is read-only or has no space to allocate, a head's protection, and the refusals for room and for the ladder's stop, which hold from the refusal itself because their `room` frame follows it: the proof run ipf12 saw one job offered and refused many times in a second, `runners::queue::tests::refused_hold::`) is held per job and runner (`Remote::busy_held`) until a `finished` frame there, a newer `room` that lets more in (more free memory or disk, the stop over, less held) for the refusals that depend on the room (`NoRoom`, `LadderStop`, `DiskNeed`, `DiskFloorStop`; no other reason ends on a memory rise), a `disk` report that says the disk's state is over for `DiskReadOnly` (no read-only filesystem) and `DiskAlloc` (4 GiB or more unallocated), its `hello-ok` or link loss, or a `ready` that reads a core more free (a full admission also ends at the runner's next `admit`): the runner sends no room with these refusals, and an offer at once again was a loop at the speed of the link (`runners::queue::tests::busy_hold::`). A refusal for a pressure over a limit (`WaitReason::Pressure`) is held (`Remote::pressure_held`) until a `ready` reads it under the limit, a job ends there or its link is new. A refusal for the machine's own state (`WaitReason::OnBattery`, `state_refusal`) is held per job and runner in `never_held`, as a refusal that never ends by itself is, but its class stays `Transient`: the job waits saying so, and the next offer waits for the event that changes the state (a `ready` that says another battery, a new link, a change of the machine's switches), never for a tick (proof run ipf5: 9029 offers in 3.5 minutes, `runners::queue::tests::state_hold::`). An offer refused with any wait (`reason` set: before any
+`Pick::Runner` gives it there (a new attempt, a random nonce, `Placed` into the attempt state machine, a `job`
+frame that answers the runner's `pull`); `Pick::Wait` is the job's `Waits(Why::Machines(…))` in the job store: every
+machine with its refusal, its class (`Transient`, `NeedsUser(command)`, `Never`) and when it was last heard from. A
+runner tells its machine in one `state` frame (protocol 11), the word of its controller. **Pull, not offer** (allocator design 5.3.7): the hub gives a job
+only to a runner whose controller is in `fill` and has said so with a `pull` (the version of its last state, and its
+free-for-jobs figure). The pull stands, in `Remote::pull`, until a job answers it or a `state` that is not `fill` ends it
+(a pull of a version older than the last state is not taken). The hub keeps no figure of what a runner holds: the last
+`state` is a hint (`ReadyNow`, with the controller's frame and its disk) and no permanent decision reads it. In each
+tick the jobs are placed in the queue's order; a runner is a candidate only if it has a standing pull that the job fits
+by the runner's own start rule (`forseti::control::fits`: free above the job's estimate and its cache margin, and the
+ceiling), so the first job of the order that fits gets the pull (`Queue::pull_refusal`; its words are `NoRoom` with the
+need and the free figure, or the reason of a state that is not `fill`). The controller never refuses a `job`; it only
+learns of it (a job with no rows arms the settle). A runner hears `job-waiting` (`yes` when a waiting job passes the
+placement filter for it) on change and after each `hello-ok`. The head (the first waiting job of the highest effective
+priority) that no pull served for `head-wait` (three windows, 6 s; the one timer of this, `Deadline::HeadWait`) drains
+on ONE runner, the one where it finishes earliest (`forseti::finish_with`): only that runner hears `no-job` with
+`head.drain_here`; every other runner keeps its pulls (`Queue::tell_runners`). A runner's `admit` is answered with
+`start`; a `refuse` puts the job back with the runner's reason, for a check that no pull can know (see below). A refusal for busy threads, slot family, island or output folders (`Threads`, `State`, `IslandBusy`, `OutputBusy`), for a full admission (`Busy`), for the lock or the disk, or for any other reason a runner names after it started the job is held per job and runner (`Remote::busy_held`) until a `finished` frame there, a newer `state` that lets more in or that fills again, a `disk` report that says the disk's state is over for `DiskReadOnly` and `DiskAlloc` (4 GiB or more unallocated), its `hello-ok` or link loss (a full admission also ends at the runner's next `admit`): a job at once again was a loop at the speed of the link (the proof run ipf12 saw one job offered and refused many times in a second; `runners::queue::tests::busy_hold::`). A refusal for the machine's own state (`WaitReason::OnBattery`, `state_refusal`) is held per job and runner in `never_held`, as a refusal that never ends by itself is, but its class stays `Transient`: the job waits saying so, and the next job to that runner waits for the event that changes the state (a `state` that says another battery, a new link, a change of the machine's switches), never for a tick (proof run ipf5: 9029 offers in 3.5 minutes, `runners::queue::tests::state_hold::`). A job refused with any wait (`reason` set: before any
 admission) was no start: the attempt goes back as `Requeue::Waited` and the job keeps its attempt number, so the next
-offer is the same number (`runners::queue::tests::mem_hold::`). `started` is written to the `attempt` table at once and the job's phase becomes `running` (so a restart never
+attempt is the same number (`runners::queue::tests::refused_hold::`). `started` is written to the `attempt` table at once and the job's phase becomes `running` (so a restart never
 reads `offered` for a job that ran); `finished`, a lost link, a `hello` and a preemption go
 through the attempt state machine, whose verdicts, losses and late results become `Outcome`s: the job layer writes the
 verdict as the job's `exit` (or `why`) and ends it as a job here ends. The session's `Route` writes a runner's log
@@ -5172,7 +5168,7 @@ frames to `<id>/log` for the current attempt and `<id>/log.<n>` for a late one; 
 and the queue takes it (adding a runner it doesn't know yet). A dial refused for a login the user must do, or for a
 changed host key, puts the runner in `needs login` with the command its card shows (`ssh HOST true`); a lost link
 leaves that state as it is, and nothing is placed there until the runner's next `hello`. A Mac runner whose last
-`ready` said `on_battery` and whose link is then lost is `sleeping` (its lid closed), not `unreachable`: no strike,
+`state` said `on_battery` and whose link is then lost is `sleeping` (its lid closed), not `unreachable`: no strike,
 its attempts detached for the grace, redialed like an unreachable one (`a_mac_on_battery_that_goes_quiet_is_sleeping`,
 `a_mac_on_mains_that_goes_quiet_is_unreachable`).
 
@@ -5342,17 +5338,18 @@ images its attempts ran in. Every candidate's estimate reads the job's history o
 and `rq_history` (oldest first) and `Queue::restore_kept` puts the rows back and learns again in the same order, so
 placement is what it was; with no history it is the static rule's.
 
-**Backfill** (`forseti::backfill`, jobq §5.6). At each tick the head (the first queued job of the highest effective
-priority) reserves, when it fits none of the machines that may take it now, the one where it can start soonest
-(`forseti::reservation`): from this machine's probe and budget (live admission only: one admitting by count has no
-budget to reserve) and each runner's last `ready`, with the expected ends of what the queue runs there (a runner's job
-counts from its `started`, holding its grant, for the time its placement expected). While it holds, a job a machine
-would take waits as "room is kept for job H" there (`admit::head_protection`) unless it ends before the head's start,
-and may still go to another machine; the reservation goes once the head is placed, and is made again every tick.
+**The head** (allocator design 5.3.7; it replaces the backfill reservation of jobq §5.6). At each tick the head (the
+first queued job of the highest effective priority) is the job that no pull gave a job to. It keeps its age
+(`Core::head_since`). When it has waited `head-wait` (three windows, `Deadline::HeadWait`), the hub chooses ONE runner
+that may take it, the one where it finishes earliest (`forseti::finish_with`; `Core::drain_head`), and tells only that
+runner, in a `no-job` frame with `drain_here`; that runner's controller drains for it, and every other runner keeps its
+pulls, so no machine holds room for a head that another machine can start sooner. The choice ends when the head is
+placed or leaves the queue. The in-process `local` machine's own admission (`LocalRunner`) has no head protection
+any more: the head's drain reaches runners only, until the hub's own machine goes on `serve` (Task 15).
 
 Tests: `runners::attempts::tests::union_with_latest_attempt_winning`,
 `exec::summary::tests::summary_shows_the_split`, `runners::queue::tests::a_requeue_runs_only_the_rows_without_a_result`,
-`learned_placement_comes_back_after_a_restart`, `the_head_reserves_a_runner_and_a_short_job_backfills_it`,
+`learned_placement_comes_back_after_a_restart`, `the_head_drains_on_one_runner_only`,
 `a_timed_bundle_teaches_the_link_and_placement_counts_the_transfer`, `a_runner_with_the_jobs_slot_and_image_wins_a_tie`,
 `a_run_here_is_this_machines_history`, `exec::tests::rows_reach_the_queue_and_a_run_here_runs_them_all` [D];
 `tests/runners_orders.rs`
@@ -5716,8 +5713,8 @@ of rotation, its reason on a line of its own. `runner remove` without `--yes` on
 
 ### Runners: other programs' load
 
-A runner's `ready` carries `ours_mib` and `others_mib` (sleipnir proto, `serde(default)`); the queue keeps them in the
-runner's `ReadyNow` and `runners/list` shows them as the row's `load {ours_mib, others_mib, frozen}` (absent until the
+A runner's `state` carries the need of our jobs (`frame.need_mib`); the queue keeps it as `ours_mib` in the runner's
+`ReadyNow` (`others_mib` is 0: the controller counts other programs only through the memory available) and `runners/list` shows them as the row's `load {ours_mib, others_mib, frozen}` (absent until the
 runner has reported; conformance row `runners/list-carries-the-memory-load-and-the-frozen-jobs`). `frozen` is read from
 the job store, never from the frame.
 
@@ -5732,8 +5729,8 @@ effect:
   `Outcome::Freeze`).
 - **Thaw.** The store decides it (`Event::Thawed`, effect `Thaw`: a `thaw` frame to a runner, the unit's thaw here). The
   rule is `forseti::ladder::thaw_due`: the settle (`danger_settle_s`) has passed since `since`, and the memory available is at
-  least the floor plus `TIGHT_HEADROOM_MIB`. Its one wake source for a job on a runner is that runner's `ready` (the
-  Ready handler, `queue::frozen::thaw_frozen`; a fresh reading, never a stored one from before the freeze; a job end also
+  least the floor plus `TIGHT_HEADROOM_MIB`. Its one wake source for a job on a runner is that runner's `state` (the
+  State handler, `queue::frozen::thaw_frozen`; a fresh reading, never a stored one from before the freeze; a job end also
   sends one), and for a job of this machine the ladder's own look at the queue's tick (`place.rs tick_in`, `thaw_here`).
   No timer of its own. The runner never thaws a load freeze by itself (its calm ticks skip it).
 - **Link down.** The job stays frozen. Its deadline is its time box, copied from the runner: the runner's job-exec ends it
@@ -5743,12 +5740,8 @@ effect:
 - After a hub restart a frozen attempt on a runner is `Detached` like a running one; one on this machine whose unit
   lives is frozen again, and one whose machine started again goes back to the queue as a new attempt (`Requeue::Rebooted`).
 
-On a runner's `ready`, `queue::frozen::move_frozen` looks at every job the store holds frozen on that runner: if another
-runner has room for its reservation (`forseti::ladder::moves`) and may take it (`refusal_on`), the attempt there is
-cancelled (`attempts::MOVED_FROZEN`) and the job goes back to the queue with that runner as the next attempt's first try
-(`Placement::try_first`: a preference for that one attempt, never the job's `machine`, so the user's placement stands and a
-runner that is down or full leaves the job free to go where it may). A job that stays ends `infra:
-external-load` at its time limit (never `timeout`, never a strike). The attempt after `evict-max` evictions is a probe
+The hub keeps no figure of what a runner holds, so it moves no frozen job to another runner: a job frozen on a runner
+stays there until it is thawed, and ends `infra: external-load` at its time limit (never `timeout`, never a strike). The attempt after `evict-max` evictions is a probe
 (`size_for`), and the job ends `evicted` only if the probe is evicted too (`job::transition`).
 
 ### Runners: the host key

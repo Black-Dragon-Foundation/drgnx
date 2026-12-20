@@ -92,14 +92,14 @@ impl Queue {
             );
             st.refresh_routes(&id);
             if let Some(rr) = st.runners.get(name) {
-                rr.session.send(Frame::Offer {
+                rr.session.send(Frame::Job {
                     r,
                     spec: Box::new(spec),
                     priority: Priority::P1,
                     input_key: String::new(),
-                    grant_hint: None,
                     expected: None,
                     est: Default::default(),
+                    head: None,
                 });
             }
             Self::started_ack(st, &canary_job, &jb::Site::Runner(name.into()));
@@ -496,27 +496,18 @@ impl Queue {
         }
     }
 
-    /// Runner NAME's probe count can change now (an attempt finished there, or its link is new): the jobs it refused
-    /// for full probe slots are offered to it again.
-    fn probe_may_end(st: &mut Core, name: &str) {
-        if let Some(r) = st.runners.get_mut(name) {
-            r.probe_held.clear();
-        }
-    }
-
-    /// What runner NAME holds that its refusals named may have changed (an attempt finished there, its link is new, or it
-    /// said a newer room): the jobs it refused for its busy threads, slot family, island, output folders or admission are
-    /// offered to it again.
+    /// What runner NAME holds that its refusals named may have changed (an attempt finished there, or its link is new):
+    /// the jobs it refused for its busy threads, slot family, island, output folders or admission are given to it again.
     fn busy_may_end(st: &mut Core, name: &str) {
         if let Some(r) = st.runners.get_mut(name) {
             r.busy_held.clear();
         }
     }
 
-    /// Runner NAME said a room that lets more in (more free memory or disk, the stop over, less held): only the refusals
-    /// that depend on the room end: no room for the memory, the ladder's stop, the disk need and the disk's stop floor.
-    /// Every other refusal ends with its own event (a finish there, a core more free, a new link, and a disk report for
-    /// the disk's state, [`Queue::disk_may_end`]): a memory rise says nothing of them.
+    /// Runner NAME said a state that lets more in (more free memory or disk, the stop over): only the refusals that depend
+    /// on the room end: no room for the memory, the ladder's stop, the disk need and the disk's stop floor. Every other
+    /// refusal ends with its own event (a finish there, a core more free, a new link, and a disk report for the disk's
+    /// state, [`Queue::disk_may_end`]): a memory rise says nothing of them.
     fn room_may_end(st: &mut Core, name: &str) {
         if let Some(r) = st.runners.get_mut(name) {
             r.busy_held.retain(|_, why| {
@@ -547,23 +538,26 @@ impl Queue {
         }
     }
 
-    /// Runner NAME answered another offer (it admitted one, or refused one): the jobs it refused because its admission had
-    /// no place for the offer ([`WaitReason::Busy`]) are offered to it again; the other busy refusals stay.
+    /// Runner NAME answered another job (it admitted one, or refused one): the jobs it refused because its admission had
+    /// no place for the job ([`WaitReason::Busy`]) are given to it again; the other busy refusals stay.
     fn busy_answered(st: &mut Core, name: &str) {
         if let Some(r) = st.runners.get_mut(name) {
             r.busy_held.retain(|_, why| *why != WaitReason::Busy);
         }
     }
 
-    /// An attempt finished on runner NAME, or its link is new: the jobs it refused for a pressure are offered to it again.
-    fn mem_may_end(st: &mut Core, name: &str) {
+    /// Runner NAME's link is new or lost: its pull and what it was told (a waiting job, the head) belonged to that link. A
+    /// new link's `serve` pulls again at its first state, and hears `job-waiting` and the head again at the next pass.
+    fn link_ended(st: &mut Core, name: &str) {
         if let Some(r) = st.runners.get_mut(name) {
-            r.pressure_held.clear();
+            r.pull = None;
+            r.waiting_told = None;
+            r.head_told = None;
         }
     }
 
     /// Runner NAME's state changed (a new link, its battery, its switches): what it refused for a reason that does not end
-    /// by itself ([`Class::Never`]) is offered to it again.
+    /// by itself ([`Class::Never`]) is given to it again.
     pub(super) fn never_may_end(st: &mut Core, name: &str) {
         if let Some(r) = st.runners.get_mut(name) {
             r.never_held.clear();
@@ -593,10 +587,9 @@ impl Queue {
         out: &mut Vec<Outcome>,
     ) {
         st.telemetry.lost(runner);
-        Self::probe_may_end(st, runner);
         Self::busy_may_end(st, runner);
-        Self::mem_may_end(st, runner);
         Self::never_may_end(st, runner);
+        Self::link_ended(st, runner);
         let to_bench = st.settings_of(runner, None).strikes_to_bench;
         // a copy from it ends; one to it waits for its next link
         self.relays_lost(b, st, runner, now);
@@ -685,10 +678,10 @@ impl Queue {
             } => {
                 let health = st.store.health(runner);
                 let unknown_checks = st.settings_of(runner, None).unknown_checks;
-                Self::probe_may_end(st, runner);
                 Self::busy_may_end(st, runner);
-                Self::mem_may_end(st, runner);
                 Self::never_may_end(st, runner);
+                // a new link: the runner's state, its pull and what it was told are the old link's
+                Self::link_ended(st, runner);
                 if let Some(r) = st.runners.get_mut(runner) {
                     // a benched runner stays out of rotation until a check passes or the user unbenches it; an
                     // unproven one until its check passes. A new link is an event of the runner's health: its check is
@@ -716,10 +709,6 @@ impl Queue {
                 }
                 // a copy to it asks again what it has
                 self.relays_relinked(b, st, runner, now);
-                // a new link's serve holds no head: the next tick tells it again
-                if st.head_told.as_ref().is_some_and(|(m, ..)| m == runner) {
-                    st.head_told = None;
-                }
                 // and hears what to keep on its disk
                 Self::send_pins(st, runner);
                 // and what the hub holds there: a running attempt it does not name is the runner's to hold and end, never
@@ -763,73 +752,14 @@ impl Queue {
             Frame::Refuse { r, why, reason } => {
                 let current = st.attempts.frame_ok(runner, &r) == Some(false);
                 let job = r.job.clone();
-                // the gap between starts is a wait on that machine: nothing is offered to it before the gap is over
-                if let Some(WaitReason::Gap { secs }) = reason
-                    && current
-                    && let Some(rr) = st.runners.get_mut(runner)
-                {
-                    rr.gap_until = now.saturating_add(secs);
-                }
-                // its probe slots are full: this job waits for a probe to end there, or for a new link, never for a tick
-                if let Some(held @ WaitReason::Probe { .. }) = &reason
-                    && current
-                    && let Some(rr) = st.runners.get_mut(runner)
-                {
-                    rr.probe_held.insert(job.clone(), held.clone());
-                }
-                // it has no room (or no disk) for this job now: the refusal's own need is kept in the room view (until the
-                // pull replaces the view, the next task), and the job is offered again only where a newer state covers it
-                // ([`forseti::attempt::RoomView::offerable`]), never for a tick or a loop of offers (proof run 10i: 90
-                // offers in a minute, up to 10 a second)
-                if current
-                    && !is_canary(&job)
-                    && let Some(room) = st.runners.get_mut(runner).and_then(|rr| rr.room.as_mut())
-                {
-                    let row = |need_mib: u64| forseti::attempt::WaitRow {
-                        job: job.clone(),
-                        need_mib,
-                    };
-                    match &reason {
-                        Some(WaitReason::NoRoom { need_mib, .. }) => {
-                            room.waits.retain(|w| w.job != job);
-                            room.waits.push(row(*need_mib));
-                        }
-                        Some(WaitReason::DiskNeed {
-                            need_mib,
-                            reserved_mib,
-                            ..
-                        }) => {
-                            room.disk_waits.retain(|w| w.job != job);
-                            room.disk_waits
-                                .push(row(need_mib.saturating_add(*reserved_mib)));
-                        }
-                        _ => {}
-                    }
-                }
-                // (its pressure over a limit: held until a `ready` reads the figure under it, or a job ends there)
-                if let Some(held @ WaitReason::Pressure { .. }) = &reason
-                    && current
-                    && !is_canary(&job)
-                    && let Some(rr) = st.runners.get_mut(runner)
-                {
-                    rr.pressure_held.insert(job.clone(), held.clone());
-                }
-                // its threads, slot family, island or an output folder are in use, or its admission had no place for the
-                // offer: nothing is offered to it for this job until an attempt finishes there, a newer room, a core more
-                // free, or (a full admission) another answer: no room frame follows these refusals, and an offer again at
-                // once is a loop at the speed of the link (the concurrency audit, C3). So is every other reason a runner
-                // names (a drain, a disk that is read-only or has no space to allocate, a head's protection, and the
-                // refusals for room, which a room frame ends but only after this pass: the proof run ipf12 offered one job
-                // many times a second, each offer refused, "waited 0 s"): the only refusals with a hold of their own are
-                // the gap, a full probe slot, a pressure, and the ones that never end by themselves or end with the
-                // machine's own state
+                // the runner started this job and found a check that no pull can know (its threads, slot family, island or
+                // an output folder are in use, its lock or its disk say no, or its admission had no place for the job):
+                // nothing is given to it for this job until an attempt finishes there, a newer state that has more room,
+                // a core more free, or (a full admission) another answer: no state frame follows these refusals, and a
+                // job again at once is a loop at the speed of the link (the concurrency audit, C3; proof run ipf12: one job
+                // many times a second, each refused, "waited 0 s"). The refusals that never end by themselves or end with
+                // the machine's own state have a hold of their own, below
                 if let Some(held) = &reason
-                    && !matches!(
-                        held,
-                        WaitReason::Gap { .. }
-                            | WaitReason::Probe { .. }
-                            | WaitReason::Pressure { .. }
-                    )
                     && !state_refusal(held)
                     && current
                     && !is_canary(&job)
@@ -880,13 +810,11 @@ impl Queue {
                 return;
             }
             // how far the current attempt's tests are, and that it used CPU: live facts, never a job's state
-            // what a job may take there and what it holds, as the runner counts it: taken when its version is newer than the
-            // last (an older one, from before a hello or a restart, changes nothing). A room that lets more in, or ends its
-            // stop, may make a waiting job offerable: the queue places again. One that lets less in does not.
-            // the runner's controller told its state (the allocator design, 5.3.9): a hint, sent on change only, taken when its
-            // version is newer than the last (an older one, from before a hello or a restart, changes nothing). A state that
-            // lets more in, or ends a hold, may make a waiting job offerable: the queue places again. One that lets less
-            // in does not. The room and the ready views are made from it until the pull replaces them (the next task).
+            // the runner's controller told its state (the allocator design, 5.3.9): a hint, sent on change only, taken when
+            // its version is newer than the last (an older one, from before a hello or a restart, changes nothing). The hub
+            // gives no job from it, and takes no permanent decision from it: a job goes only to a runner that pulls. A state
+            // that is not `fill` ends the standing pull (the runner pulls again when it fills); a state that lets more in
+            // may make a refused job givable again.
             Frame::State {
                 version,
                 frame,
@@ -896,103 +824,38 @@ impl Queue {
                 disk,
                 ..
             } => {
-                // a hold for a pressure is no stop: the refusals for it are held by `pressure_held`, and a forced job is
-                // offered past it; every other hold, a shed and a freeze stop the offers
-                let stopped = matches!(
-                    frame.state,
-                    forseti::control::State::Hold(
-                        forseti::control::Reason::NoFit { .. }
-                            | forseti::control::Reason::Settle
-                            | forseti::control::Reason::Drain { .. }
-                            | forseti::control::Reason::ModeChange
-                            | forseti::control::Reason::ContentionOom
-                    ) | forseti::control::State::Shed { .. }
-                        | forseti::control::State::Freeze { .. }
-                );
-                let held_over = matches!(
-                    frame.state,
-                    forseti::control::State::Hold(forseti::control::Reason::Over { .. })
-                );
-                // what the hub kept of its refusals stays while the need is above what the state says is free
-                let was = st.runners.get(runner).and_then(|r| r.room.as_ref());
-                let free = frame.free_for_jobs_mib;
-                let waits = was.map_or_else(Vec::new, |w| {
-                    w.waits
-                        .iter()
-                        .filter(|x| i64::try_from(x.need_mib).is_ok_and(|n| n > free))
-                        .cloned()
-                        .collect()
-                });
-                let disk_waits = was.map_or_else(Vec::new, |w| {
-                    w.disk_waits
-                        .iter()
-                        .filter(|x| {
-                            disk.is_none_or(|d| d.free_mib < d.stop_mib.saturating_add(x.need_mib))
-                        })
-                        .cloned()
-                        .collect()
-                });
-                let view = forseti::attempt::RoomView {
-                    version,
-                    free_mib: free,
-                    stopped,
-                    held: vec![],
-                    waits,
-                    disk,
-                    disk_waits,
-                    wanted: vec![],
+                use forseti::control::State;
+                let Some(rr) = st.runners.get(runner) else {
+                    return;
                 };
-                let more = match st.runners.get(runner).and_then(|r| r.room.as_ref()) {
-                    None => true,
-                    Some(was) => {
-                        view.free_mib > was.free_mib
-                            || (was.stopped && !view.stopped)
-                            || view.disk.map(|d| d.free_mib) > was.disk.map(|d| d.free_mib)
-                    }
-                };
-                if st
-                    .runners
-                    .get(runner)
-                    .and_then(|r| r.room.as_ref())
-                    .is_some_and(|was| was.version >= view.version)
-                {
+                if rr.ready.is_some() && rr.version >= version {
                     return;
                 }
-                if !held_over && let Some(r) = st.runners.get_mut(runner) {
-                    // no pressure holds the runner now: what it refused for one is offered again
-                    r.pressure_held.clear();
-                }
-                let was_stopped = st
-                    .runners
-                    .get(runner)
-                    .and_then(|r| r.room.as_ref())
-                    .is_some_and(|was| was.stopped);
-                if was_stopped
-                    && !stopped
-                    && let Some(r) = st.runners.get_mut(runner)
-                {
-                    // a runner that fills again may take what it refused for threads or other busy reasons
-                    r.busy_held.clear();
-                }
-                if st
-                    .runners
-                    .get(runner)
-                    .and_then(|r| r.ready.as_ref())
-                    .is_some_and(|was| was.on_battery != on_battery)
-                {
+                let filling = matches!(frame.state, State::Fill);
+                let (more, was_filling, battery_moved) = match rr.ready.as_ref() {
+                    None => (true, false, false),
+                    Some(was) => (
+                        frame.free_for_jobs_mib > was.state.free_for_jobs_mib
+                            || (filling && !matches!(was.state.state, State::Fill))
+                            || disk.map(|d| d.free_mib) > was.disk.map(|d| d.free_mib),
+                        matches!(was.state.state, State::Fill),
+                        was.on_battery != on_battery,
+                    ),
+                };
+                if battery_moved {
                     Self::never_may_end(st, runner);
                 }
                 if let Some(r) = st.runners.get_mut(runner) {
-                    let mem = view.free_mib;
-                    r.room = Some(view);
+                    r.version = version;
+                    if !filling {
+                        r.pull = None;
+                    } else if !was_filling {
+                        // a runner that fills again may take what it refused for threads or other busy reasons
+                        r.busy_held.clear();
+                    }
                     r.ready = Some(ReadyNow {
                         // a state frame has no read time: the hub's arrival time stands for it
                         sampled_ms: Some(now.saturating_mul(1000)),
-                        budget: forseti::Budget {
-                            mem_mib: mem,
-                            // the CPU is the controller's word: a runner that holds on it says so in its state
-                            cpu: f64::from(u32::MAX),
-                        },
                         available_mib: frame.terms.avail_mib,
                         slots,
                         images,
@@ -1000,15 +863,29 @@ impl Queue {
                         ours_mib: frame.need_mib,
                         others_mib: 0,
                         mode: frame.mode,
+                        state: frame,
+                        disk,
                     });
                 }
                 if more {
                     Self::room_may_end(st, runner);
                 }
-                // the memory this runner says it has may let a job frozen on it go on, and another runner that has room
-                // takes a job another froze for other programs' load
+                // the memory this runner says it has may let a job frozen on it go on
                 self.thaw_frozen(b, st, runner, now, out);
-                self.move_frozen(b, st, now, out);
+                return;
+            }
+            // the runner's controller is in `fill` and asks for a job: it stands until a job answers it (a pull of an older
+            // state than the last one taken is not taken). The queue places again: the first job of its order that fits
+            // goes to this runner.
+            Frame::Pull {
+                version,
+                free_for_jobs_mib,
+            } => {
+                if let Some(r) = st.runners.get_mut(runner)
+                    && r.version <= version
+                {
+                    r.pull = Some(free_for_jobs_mib);
+                }
                 return;
             }
             Frame::Tests { r, progress } => {
@@ -1172,14 +1049,10 @@ impl Queue {
             Frame::Finished { r, result } => {
                 let job = r.job.clone();
                 let mut steps = super::kinds::Steps::begin("finished");
-                // a probe may have ended there: what it refused for full probe slots is offered again; so is what it
-                // refused while its disk guard freed space (the job's end is an event that guard passes run on)
-                Self::probe_may_end(st, runner);
-                // and so may its threads, slot family, island and output folders
+                // a job ended there: what it refused for its threads, slot family, island, output folders, probe slots or
+                // while its disk guard freed space (the job's end is an event that guard passes run on) is given again
                 Self::busy_may_end(st, runner);
-                // and its memory is free: what it refused for room is offered again
-                Self::mem_may_end(st, runner);
-                steps.step("held offers ended");
+                steps.step("held jobs ended");
                 self.end_redaction(st, runner, &r);
                 steps.step("redaction ended");
                 let late = st.attempts.frame_ok(runner, &r) == Some(true)
@@ -2340,7 +2213,7 @@ impl Queue {
         {
             Some(now) => format!(
                 "at its last report the machine had {} MiB of memory available and {} MiB free for jobs",
-                now.available_mib, now.budget.mem_mib
+                now.available_mib, now.state.free_for_jobs_mib
             ),
             None => "the machine had reported no memory yet".to_string(),
         };

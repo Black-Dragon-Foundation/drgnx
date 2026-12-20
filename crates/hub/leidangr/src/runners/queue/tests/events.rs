@@ -3,7 +3,7 @@
 //! ([`Queue::batch_end`]: the pass the batch's messages asked for, none when they asked for none).
 
 use super::*;
-use forseti::attempt::{RoomView, Version};
+use forseti::attempt::Version;
 
 /// When the retention is next due on a queue whose store was never pruned: a day from the epoch (the test clock starts there).
 const RETENTION: u64 = 24 * 3600;
@@ -46,12 +46,6 @@ fn ready_with(
     });
 }
 
-/// The room runner `r1` last said, as the hub took it.
-fn room_of(q: &Queue) -> RoomView {
-    q.core(|st| st.runners.get("r1").and_then(|r| r.room.clone()))
-        .expect("the hello's room was taken")
-}
-
 // [D] pure: a `ready` that changes only what a view reads (the memory figure, the time of its sample) asks for no pass; one
 // that changes a slot, an image or the battery asks for one
 #[test]
@@ -88,23 +82,16 @@ fn a_room_frame_that_changes_nothing_causes_no_pass() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let q = settled(b, dir.path(), true);
-            let room = room_of(&q);
-            let newer = |counter: u64, free_mib: i64| RoomView {
-                version: Version {
-                    epoch: room.version.epoch,
-                    counter: room.version.counter + counter,
-                },
-                free_mib,
-                ..room.clone()
-            };
-            send_room(&q, "r1", newer(1, room.free_mib), 101);
+            // a newer state with the same content, and the pull that follows it, change nothing
+            say_state(&q, "r1", 101, true, None, |_| {});
             assert!(
                 q.batch_end(101).is_none(),
-                "a newer room with the same content changes nothing"
+                "a newer state with the same content changes nothing"
             );
-            send_room(&q, "r1", RoomView::default(), 102);
-            assert!(q.batch_end(102).is_none(), "an older room is not taken");
-            send_room(&q, "r1", newer(2, room.free_mib + 500), 103);
+            let old = state_frame_at(Version::default(), &Said::default(), vec![]);
+            frame(&q, "r1", old, 102);
+            assert!(q.batch_end(102).is_none(), "an older state is not taken");
+            say_state(&q, "r1", 103, false, None, |s| s.free_mib += 500);
             assert!(q.batch_end(103).is_some(), "more room may place a job");
         })
     })
@@ -227,14 +214,6 @@ fn the_deadline_is_the_least_of_what_the_state_waits_for() {
             let q = settled(b, dir.path(), false);
             q.core(|st| st.runners.get_mut("r1").unwrap().next_check = 900);
             assert_eq!(q.next_due_on_owner(100), Some(900), "a health check due");
-            q.core(|st| st.runners.get_mut("r1").unwrap().gap_until = 700);
-            assert_eq!(q.next_due_on_owner(100), Some(700), "a gap between starts");
-            q.core(|st| st.runners.get_mut("r1").unwrap().gap_until = 50);
-            assert_eq!(
-                q.next_due_on_owner(100),
-                Some(900),
-                "a gap that is over is no deadline"
-            );
             q.core(|st| st.runners.get_mut("r1").unwrap().next_check = 0);
             assert_eq!(q.next_due_on_owner(100), Some(RETENTION));
         })
@@ -263,23 +242,29 @@ fn a_check_due_on_a_runner_that_is_down_is_no_deadline() {
     .unwrap();
 }
 
-// [D] pure: the clock reaching a deadline is a pass with a placement: a job that waits for a gap goes when the gap is over
+// [D] pure: the clock reaching a deadline is a pass: a head that no pull serves (it needs more than r1 has) has a
+// deadline of `head-wait` after it came, and the pass at that time chooses r1 to drain for it
 #[test]
-fn a_due_pass_places_a_job_that_waited_for_a_gap() {
+fn a_due_pass_chooses_the_runner_that_drains_for_a_head_that_waited() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let q = settled(b, dir.path(), true);
-            q.core(|st| st.runners.get_mut("r1").unwrap().gap_until = 130);
-            q.submit_on_owner(job("x1", Priority::P3, 64), 101);
+            q.submit_on_owner(job("x1", Priority::P1, 9000), 101);
             q.batch_end(101);
-            assert_eq!(q.row_on_owner("x1").unwrap().machine, None, "in the gap");
-            assert_eq!(q.next_due_on_owner(101), Some(130));
-            q.due(130);
             assert_eq!(
-                q.row_on_owner("x1").unwrap().machine.as_deref(),
-                Some("r1"),
-                "placed when the gap was over"
+                q.row_on_owner("x1").unwrap().machine,
+                None,
+                "no pull fits it"
+            );
+            assert_eq!(q.core(|st| st.drain_head.clone()), None, "not yet");
+            let due = q.next_due_on_owner(101).expect("the head's deadline");
+            assert_eq!(due, 101 + 6);
+            q.due(due);
+            assert_eq!(
+                q.core(|st| st.drain_head.clone()),
+                Some(("r1".to_string(), JobId("x1".into()))),
+                "r1 drains for the head"
             );
         })
     })

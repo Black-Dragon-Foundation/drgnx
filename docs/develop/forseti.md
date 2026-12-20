@@ -173,8 +173,10 @@ thread: every size is bytes, every time epoch seconds, and a test gives both.
 `Verdict` is how a job ended; `Verdict::Infra` carries a named reason without its `infra: ` prefix (the `Display`
 adds it). `WaitReason` is why a job waits; the runners added `Trust`, `Pinned`, `NeedsLogin`, `NeedsKeys`,
 `CloudCap`, `Benched`, `Mode`, `Features`, `Matrix`, `AwaitingConfirm` and `NoRunner` to jobq's. `Busy` is a runner whose
-admission has no place for an offer: the hub holds the job off that runner until the runner's next `admit`, `finished`
-or newer `room` (`docs/develop/sleipnir.md`, "Changes between versions", for its wire name).
+admission has no place for a job: the hub holds the job off that runner until the runner's next `admit`, `finished` or
+newer `state` (`docs/develop/sleipnir.md`, "Changes between versions", for its wire name). A runner has no `room` view
+in the hub any more: the hub gives a job only for a `pull` (`control::fits` is its placement hint), and `attempt` keeps
+the attempt's own state, `Version` and `DiskRoom`.
 
 ## Priority (`priority`)
 
@@ -274,9 +276,9 @@ a timer or a count of runs.
   sample at jobs ≤ n)`. `grant::size(est, ctx, settings)` picks the largest `{jobs}` whose `need × cap-margin` fits
   the room, reserves `need`, caps at `need × cap-margin`, and gives the cores (the CPU share, or the key's parallelism
   when that is less). A heavy job with no cold row is a *probe*: it reserves its whole cap and takes one of the
-  machine's `probes` slots (`WaitReason::Probe`); the runner refuses an offer when they are full, and the hub then keeps
-  that job off that runner until a `finished` frame, a `hello-ok` or a lost link of the runner (the queue's
-  `Remote::probe_held`, docs/develop/hub.md). `grant::size_for(basis, key, spec, m, limits, budget, probes)` builds the
+  machine's `probes` slots (`WaitReason::Probe`); the runner refuses a job when they are full, and the hub then keeps
+  that job off that runner until a `finished` frame, a `hello-ok` or a lost link of the runner (`Remote::busy_held`,
+  docs/develop/hub.md). `grant::size_for(basis, key, spec, m, limits, budget, probes)` builds the
   context from a runner's own machine and the hub's `Basis` (the offer frame's `sizing`).
 - **What a running job holds follows its use** (`grant::held_mib`): one rule for a probe and for every other job. A job
   starts at its grant (a probe at its ceiling), and from the first peak told the budget counts `peak × hold-margin`
@@ -421,15 +423,13 @@ memory); a launched one whose unit is gone, or that has its result, ended and ke
 deadline; run twice it gives the same. The reservation files of `linux::reserve` are a projection of the records (rebuilt
 at the start by removing every file of ours that no attempt holding memory names).
 
-`RoomOut` is what a runner says of its room (pure): a `RoomView { version, free_mib, stopped, held, waits }` on each
-change (a step of free memory, the stop, what is held, a refused job whose need now fits) and at each refusal for room
-(`refused`, with the need the runner sized the job at). `Version` is `(epoch, counter)`: the epoch is the runner's start
-and never goes back (`epoch(now, stored)`), so a restarted runner's room is newer than any of its last life. The hub
-keeps one `RoomView` per runner, replaced whole by a newer version (`RoomView::take`), and offers a job where
-`offerable_job(job, minimum)` says it fits. `props.rs`' sibling `attempt_props.rs` runs random sequences of admissions,
-refusals, launches, ends, link loss, runner and hub restarts with the hub's frames in any order: the runner holds no
-more than it has, no phase goes back, a sweep twice is a sweep once, the hub never takes an older room, a hub that has
-not heard its list of attempts ends none, and a refused job is offered no more by its minimum than by the need said.
+`Version` is `(epoch, counter)`: the epoch is the runner's start and never goes back (`epoch(now, stored)`), so a
+restarted runner's `state` and `pull` are newer than any of its last life. The hub takes a `state` or a `pull` only if its
+version is not older than the last (`Remote::version`). `DiskRoom` is what a runner's disk has for jobs, and
+`DiskRoom::hold(need_mib)` is the hub's hint that a job does not fit it (above the stop floor). `props.rs`' sibling
+`attempt_props.rs` runs random sequences of admissions, launches, ends, link loss, runner and hub restarts with the hub's
+frames in any order: the runner holds no more than it has, no phase goes back, a sweep twice is a sweep once, and a hub
+that has not heard its list of attempts ends none.
 
 ## The ladder and other programs' load (`ladder`)
 

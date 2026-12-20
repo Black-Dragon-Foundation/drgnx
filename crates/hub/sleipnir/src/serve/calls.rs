@@ -124,7 +124,7 @@ pub(super) fn attempt_of(f: &Frame) -> Option<AttemptKey> {
         | Frame::ImportBegin { copy, .. }
         | Frame::ImportChunk { copy, .. }
         | Frame::CopyCancel { copy } => return Some(copy_key(copy)),
-        Frame::Offer { r, .. }
+        Frame::Job { r, .. }
         | Frame::SyncHave { r, .. }
         | Frame::Blob { r, .. }
         | Frame::Bundle { r, .. }

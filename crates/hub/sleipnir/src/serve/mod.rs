@@ -1003,15 +1003,23 @@ impl<W: Write + 'static> Serve<W> {
             f @ (Frame::TelemetryWatch { .. }
             | Frame::TelemetryUnwatch { .. }
             | Frame::TelemetryRange { .. }) => self.telemetry_frame(f),
-            Frame::Offer {
+            Frame::Job {
                 r,
                 spec,
                 priority,
                 expected,
                 input_key,
                 est,
-                ..
-            } => self.offer(r, *spec, priority, expected, input_key, est),
+                head,
+            } => {
+                // the pull it answers is spent; the head it carries is the drain rule's input
+                self.pull_answered();
+                self.head_told(head.map(|h| *h));
+                self.offer(r, *spec, priority, expected, input_key, est)
+            }
+            // the hub has no job for the pull: the pull stands; the frame only tells the head
+            Frame::NoJob { head } => self.head_told_step(head),
+            Frame::JobWaiting { yes } => self.job_waiting(yes),
             Frame::SyncHave {
                 r,
                 repo,
@@ -1081,8 +1089,6 @@ impl<W: Write + 'static> Serve<W> {
                 }
                 Next::Go
             }
-            // the hub's head reservation was a grow's room; no job grows, so the frame holds nothing
-            Frame::Head { .. } => Next::Go,
             Frame::Rules {
                 battery_ok,
                 heavy_until,
@@ -2069,7 +2075,7 @@ impl<W: Write + 'static> Serve<W> {
         }
         let now = now_s();
         self.heartbeat.contact = now;
-        let offer = matches!(f, Frame::Offer { .. });
+        let offer = matches!(f, Frame::Job { .. });
         if offer {
             self.heartbeat.offer = now;
         }

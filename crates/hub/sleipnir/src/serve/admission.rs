@@ -339,27 +339,14 @@ impl<W: Write + 'static> Serve<W> {
             est,
         }) = self.offers_wait.pop_front()
         else {
-            return Next::Go;
+            // no job is in flight: the job the last answer was for used up the pull, so a runner in `fill` pulls again
+            return self.fill_pull();
         };
-        // the controller's start rule first (5.3.3), on the last look and the attempts that hold memory here; the lock's own
-        // checks follow in the call
+        // the job answers a pull of this runner's controller, which said it could start one: the controller learns of it (a
+        // job with no rows arms the settle) and refuses nothing; the lock's own checks follow in the call
         self.link.defer = true;
-        let (sent, no) = self.start_check(&r, &spec, est);
-        if sent == Next::Stop {
+        if self.pulled_job(&r, est) == Next::Stop {
             return Next::Stop;
-        }
-        if let Some(no) = no {
-            let waited = OfferOut::Waited {
-                cores_min: spec.cores.min,
-                r,
-                no,
-                priority,
-                est,
-            };
-            if self.offered(waited) == Next::Stop {
-                return Next::Stop;
-            }
-            return self.offers_go();
         }
         // a slot instance moves to new inputs only once no running job reads it at others (a writer reads its own
         // copy); with the family at its limit and every instance read at other inputs, the job waits and holds nothing

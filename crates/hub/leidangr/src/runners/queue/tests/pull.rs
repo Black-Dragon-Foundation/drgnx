@@ -1,0 +1,219 @@
+//! A runner in `fill` pulls and the hub answers with a job (allocator design 5.3.7): a job goes only to a runner that
+//! pulls and that it fits, the hub keeps no figure of what a runner holds, `job-waiting` goes on change, and the head
+//! drains on one runner only. test-pattern: [D] pure, the queue fed by hand on the virtual clock.
+
+use super::*;
+
+type Heard = tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>;
+
+/// The frames that RUNNER was sent up to now, as JSON: read up to a `ping` sent after them (one session sends in order).
+async fn heard(q: &Queue, runner: &str, lines: &mut Heard, mark: u64) -> Vec<Value> {
+    let name = runner.to_string();
+    assert!(q.core(move |st| {
+        st.runners[&name]
+            .session
+            .send(Frame::Ping { at: mark, ms: 0 })
+    }));
+    let mut all = vec![];
+    while let Some(line) = lines.next_line().await.unwrap() {
+        let Ok(f) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if f["t"] == "ping" && f["at"] == mark {
+            return all;
+        }
+        all.push(f);
+    }
+    panic!("the link to {runner} ended");
+}
+
+/// The frames of kind T among FRAMES.
+fn of(frames: &[Value], t: &str) -> Vec<Value> {
+    frames.iter().filter(|f| f["t"] == t).cloned().collect()
+}
+
+fn machine(q: &Queue, id: &str) -> Option<String> {
+    q.row_on_owner(id).unwrap().machine
+}
+
+// [D] pure: a pull gets the first job of the queue's order that fits it: the first one (priority 1) needs more than the
+// runner says is free, so the second one, behind it, takes the pull
+#[test]
+fn a_pull_gets_the_first_job_that_fits() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello_free(&q, "r1", true, 3000, 100);
+            q.submit_on_owner(job("big", Priority::P1, 9000), 100);
+            q.submit_on_owner(job("small", Priority::P3, 64), 100);
+            q.tick(100);
+            assert_eq!(machine(&q, "big"), None, "9 GiB is not free there");
+            assert_eq!(machine(&q, "small").as_deref(), Some("r1"));
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: the pull stands until a job comes: a job that arrives later gets it, with no new state and no new pull
+#[test]
+fn a_standing_pull_gets_a_job_on_arrival() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            q.tick(100);
+            q.tick(150);
+            q.submit_on_owner(job("x1", Priority::P3, 64), 200);
+            assert_eq!(placed(&q, 200).as_deref(), Some("r1"));
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: a pull is used up by its job: the next job waits until the runner pulls again (after it admitted the first)
+#[test]
+fn a_pull_is_used_up_by_its_job() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            q.submit_on_owner(job("x1", Priority::P2, 64), 100);
+            q.submit_on_owner(job("x2", Priority::P4, 64), 100);
+            q.tick(100);
+            assert_eq!(machine(&q, "x1").as_deref(), Some("r1"));
+            assert_eq!(machine(&q, "x2"), None, "one pull, one job");
+            let r = current(&q, "x1");
+            admitted(&q, "r1", &r, 64, 101);
+            q.tick(101);
+            assert_eq!(machine(&q, "x2").as_deref(), Some("r1"), "it pulled again");
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: the hub keeps no permanent decision from a state: a runner that holds for a pressure, or says little free,
+// gets no job meanwhile, and the next state that fills with room gets it, with nothing else needed
+#[test]
+fn the_hub_takes_no_permanent_decision_from_a_state_frame() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            // a job runs there; a state that says less than nothing is free and holds ends, requeues, evicts and moves
+            // nothing
+            q.submit_on_owner(job("x0", Priority::P3, 64), 100);
+            q.tick(100);
+            let r = current(&q, "x0");
+            admitted(&q, "r1", &r, 64, 100);
+            started(&q, "r1", &r, 100);
+            let before = q.row_on_owner("x0").unwrap();
+            say_state(&q, "r1", 101, false, None, |s| {
+                s.over = true;
+                s.free_mib = -512;
+            });
+            q.tick(101);
+            let after = q.row_on_owner("x0").unwrap();
+            assert_eq!(after.machine, before.machine, "{after:?}");
+            assert_eq!(after.attempt, before.attempt, "{after:?}");
+            say_state(&q, "r1", 101, false, None, |s| s.free_mib = 8000);
+            say_state(&q, "r1", 101, false, None, |s| s.over = true);
+            q.submit_on_owner(job("x1", Priority::P3, 500), 101);
+            assert_eq!(placed(&q, 101), None, "its controller holds");
+            say_state(&q, "r1", 102, false, None, |s| {
+                s.over = false;
+                s.free_mib = 100;
+            });
+            assert_eq!(
+                placed(&q, 102),
+                None,
+                "100 MiB free is less than the job needs"
+            );
+            say_state(&q, "r1", 103, false, None, |s| s.free_mib = 8000);
+            assert_eq!(
+                placed(&q, 103).as_deref(),
+                Some("r1"),
+                "{:?}",
+                q.row_on_owner("x1").unwrap().waiting
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: `job-waiting` goes to a runner on change only: none waits at its first look, one waits that it could take, and
+// none again when the job is placed; a tick that changes nothing sends nothing
+#[test]
+fn job_waiting_is_sent_on_change() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (mut lines, _answer) = add_heard(&q, "r1");
+            hello(&q, "r1", true, 100);
+            q.tick(100);
+            let f = heard(&q, "r1", &mut lines, 1).await;
+            assert_eq!(of(&f, "job-waiting").len(), 1, "{f:?}");
+            assert_eq!(of(&f, "job-waiting")[0]["yes"], false);
+            q.submit_on_owner(job("x1", Priority::P3, 9000), 101);
+            q.tick(101);
+            q.tick(102);
+            let f = heard(&q, "r1", &mut lines, 2).await;
+            assert_eq!(of(&f, "job-waiting").len(), 1, "{f:?}");
+            assert_eq!(of(&f, "job-waiting")[0]["yes"], true);
+            say_state(&q, "r1", 103, false, None, |s| s.free_mib = 20_000);
+            q.tick(103);
+            assert_eq!(machine(&q, "x1").as_deref(), Some("r1"));
+            let f = heard(&q, "r1", &mut lines, 3).await;
+            assert_eq!(of(&f, "job").len(), 1, "{f:?}");
+            assert_eq!(of(&f, "job-waiting").len(), 1, "{f:?}");
+            assert_eq!(of(&f, "job-waiting")[0]["yes"], false);
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: the head that no pull serves drains on ONE runner after `head-wait` (6 s): the one that finishes it first (a
+// tie: the first name); only that runner hears `no-job` with the head, and when the head is placed it hears it end
+#[test]
+fn the_head_drains_on_one_runner_only() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (mut one, _a1) = add_heard(&q, "r1");
+            let (mut two, _a2) = add_heard(&q, "r2");
+            hello_free(&q, "r1", true, 1000, 100);
+            hello_free(&q, "r2", true, 1000, 100);
+            q.submit_on_owner(job("x1", Priority::P1, 3500), 100);
+            q.tick(100);
+            q.tick(105);
+            let f = heard(&q, "r1", &mut one, 1).await;
+            assert!(of(&f, "no-job").is_empty(), "head-wait is 6 s: {f:?}");
+            q.tick(106);
+            let f1 = heard(&q, "r1", &mut one, 2).await;
+            let f2 = heard(&q, "r2", &mut two, 2).await;
+            let told = of(&f1, "no-job");
+            assert_eq!(told.len(), 1, "{f1:?}");
+            assert_eq!(told[0]["head"]["job"], "x1");
+            assert_eq!(told[0]["head"]["drain_here"], true);
+            assert!(of(&f2, "no-job").is_empty(), "r2 keeps its pulls: {f2:?}");
+            // the head is placed (r1 says it has room now): r1 hears that no head waits
+            say_state(&q, "r1", 107, false, None, |s| s.free_mib = 20_000);
+            q.tick(107);
+            assert_eq!(machine(&q, "x1").as_deref(), Some("r1"));
+            let f1 = heard(&q, "r1", &mut one, 3).await;
+            let told = of(&f1, "no-job");
+            assert_eq!(told.len(), 1, "{f1:?}");
+            assert!(told[0]["head"].is_null(), "{told:?}");
+        })
+    })
+    .unwrap();
+}

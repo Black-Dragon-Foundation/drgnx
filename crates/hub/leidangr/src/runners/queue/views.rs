@@ -526,11 +526,10 @@ impl Queue {
         }
         for (id, o) in &st.on {
             let until = (o.expected_s > 0.0).then(|| o.since + o.expected_s as u64);
-            by_machine.entry(o.machine.clone()).or_default().push((
-                id.clone(),
-                st.held_mib(id, o),
-                until,
-            ));
+            by_machine
+                .entry(o.machine.clone())
+                .or_default()
+                .push((id.clone(), o.need_mib, until));
         }
         let mut f = Facts::default();
         let live = st.store.live_arcs();
@@ -973,7 +972,7 @@ impl Queue {
         if let Some(r) = st.runners.get(LOCAL) {
             let on: Vec<(&String, &OnMachine)> =
                 st.on.iter().filter(|(_, o)| o.machine == LOCAL).collect();
-            local.reserved_mib += on.iter().map(|(id, o)| st.held_mib(id, o)).sum::<u64>();
+            local.reserved_mib += on.iter().map(|(_, o)| o.need_mib).sum::<u64>();
             local.running += on.len() as u32;
             if local.free_mib == 0 {
                 local.free_mib = r.ready.as_ref().map_or(0, |rd| rd.available_mib);
@@ -986,7 +985,7 @@ impl Queue {
             lines.push(MachineLine {
                 name: name.clone(),
                 free_mib: r.ready.as_ref().map_or(0, |rd| rd.available_mib),
-                reserved_mib: on.iter().map(|(id, o)| st.held_mib(id, o)).sum(),
+                reserved_mib: on.iter().map(|(_, o)| o.need_mib).sum(),
                 running: on.len() as u32,
                 psi: None,
                 island: None,

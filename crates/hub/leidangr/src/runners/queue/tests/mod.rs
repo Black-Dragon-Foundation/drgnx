@@ -10,7 +10,6 @@ mod disk_policy;
 mod events;
 mod events_props;
 mod frozen_move;
-mod head_room;
 mod health_relink;
 mod health_unknown;
 mod hist_rows;
@@ -28,7 +27,6 @@ mod local_runner;
 mod local_wait;
 mod log_copy;
 mod machine_block;
-mod mem_hold;
 mod net_view;
 mod never_hold;
 mod old_protocol;
@@ -39,7 +37,7 @@ mod pause_priority;
 mod pin_card;
 mod priority_locks;
 mod priority_order;
-mod probe_hold;
+mod pull;
 mod pure;
 mod refused_hold;
 mod retention;
@@ -218,15 +216,21 @@ fn frame(q: &Queue, runner: &str, f: Frame, now: u64) -> Vec<Outcome> {
             );
         });
     }
+    // a runner whose job ended fills again and pulls
+    let ended = matches!(f, Frame::Finished { .. });
     let link = link_of(q, runner);
-    q.on_link(
+    let out = q.on_link(
         LinkEvent::Frame {
             runner: runner.into(),
             link,
             frame: f,
         },
         now,
-    )
+    );
+    if ended {
+        pull_now(q, runner, now);
+    }
+    out
 }
 
 /// The number of runner RUNNER's current link (0: the queue has no runner of that name).
@@ -293,25 +297,37 @@ fn say_state(
     });
     if let Some(f) = sent {
         frame(q, runner, f, now);
+        pull_now(q, runner, now);
     }
 }
 
-/// Runner RUNNER says room ROOM at NOW, at the version the room has (what the runner says after it goes on from there).
-fn send_room(q: &Queue, runner: &str, room: forseti::attempt::RoomView, now: u64) {
-    let name = runner.to_string();
-    let running = q.core(move |st| st.attempts.held(&name));
-    let f = SAYS.with(|s| {
-        let mut s = s.borrow_mut();
-        let e = s.entry(says_key(q, runner)).or_default();
-        let mut said = e.said.clone().unwrap_or_default();
-        said.free_mib = room.free_mib;
-        said.stopped = room.stopped;
-        said.disk = room.disk;
-        e.counter = e.counter.max(room.version.counter);
-        e.said = Some(said.clone());
-        state_frame_at(room.version, &said, running)
+/// Runner RUNNER, its controller in `fill`, asks for a job at NOW (its `pull`: the version of its last state and what it
+/// said is free for jobs). A runner that holds, sheds or freezes pulls nothing.
+fn pull_now(q: &Queue, runner: &str, now: u64) {
+    let pull = SAYS.with(|s| {
+        let s = s.borrow();
+        let e = s.get(&says_key(q, runner))?;
+        let said = e.said.as_ref().filter(|x| !x.over && !x.stopped)?;
+        Some(Frame::Pull {
+            version: forseti::attempt::Version {
+                epoch: 1 + e.generation,
+                counter: e.counter,
+            },
+            free_for_jobs_mib: said.free_mib,
+        })
     });
-    frame(q, runner, f, now);
+    if let Some(f) = pull {
+        frame(q, runner, f, now);
+    }
+}
+
+/// The queue ticks at NOW and runner RUNNER, which admits each job it is given at once, pulls again, N times: N jobs of the
+/// queue's order may go to it in one instant (one pull gives one job).
+fn tick_pulling(q: &Queue, runner: &str, now: u64, n: usize) {
+    for _ in 0..n {
+        q.tick(now);
+        pull_now(q, runner, now);
+    }
 }
 
 /// Runner RUNNER reads its machine at NOW: FREE_MIB free for jobs, STOPPED if its ladder stops admissions. It says its
@@ -326,19 +342,15 @@ fn read_room(q: &Queue, runner: &str, free_mib: i64, stopped: bool, now: u64) {
 }
 
 /// Runner RUNNER holds RESERVE_MIB for JOB from NOW (the admission): the controller's free memory is the same, so
-/// its state says nothing new.
+/// its state says nothing new; it fills still and pulls again.
 fn hold_room(q: &Queue, runner: &str, _job: &str, _reserve_mib: u64, now: u64) {
     say_state(q, runner, now, false, None, |_| {});
+    pull_now(q, runner, now);
 }
 
 /// Runner RUNNER's room is FREE_MIB at NOW (see [`read_room`]).
 fn settle_room(q: &Queue, runner: &str, free_mib: i64, now: u64) {
     read_room(q, runner, free_mib, false, now);
-}
-
-/// Runner RUNNER refuses a job for room at NOW, its admission counting FREE_MIB: the state that follows the refusal.
-fn refuse_room(q: &Queue, runner: &str, _job: &str, _need_mib: u64, free_mib: i64, now: u64) {
-    say_state(q, runner, now, true, None, |s| s.free_mib = free_mib);
 }
 
 /// [`ready`] as a truthful runner sends it: its state with the slots and images it holds warm, and the attempts it said
@@ -1089,48 +1101,6 @@ fn placed(q: &Queue, now: u64) -> Option<String> {
     q.row_on_owner("x1").unwrap().machine
 }
 
-// [D] pure: a runner that refuses an offer for the gap between starts (`Gap { secs }`) is a timed wait on that
-// machine: no start is offered to it before the gap is over (one offer, not one at every tick), the job waits saying
-// when the next start is, and it is offered again when the gap ends; a refusal never ends the job
-#[test]
-fn a_gap_refusal_holds_the_runner_until_the_gap_is_over() {
-    saman::entry(|b| {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let (q, _rx) = test_queue(b, dir.path(), None, true);
-            add(&q, "r1", 600);
-            hello(&q, "r1", true, 100);
-            ready(&q, "r1", 8000, &[], &[], 100);
-            q.submit_on_owner(job("x1", Priority::P3, 64), 100);
-            assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
-            let r = current(&q, "x1");
-            frame(
-                &q,
-                "r1",
-                Frame::Refuse {
-                    r,
-                    why: "Gap { secs: 10 }".into(),
-                    reason: Some(forseti::WaitReason::Gap { secs: 10 }),
-                },
-                101,
-            );
-            for now in 101..111 {
-                ready(&q, "r1", 8000, &[], &[], now);
-                assert_eq!(placed(&q, now), None, "{now}: no offer inside the gap");
-            }
-            let why = q.row_on_owner("x1").unwrap().waiting.unwrap();
-            assert!(why.contains("the next start is in"), "{why}");
-            ready(&q, "r1", 8000, &[], &[], 111);
-            assert_eq!(
-                placed(&q, 111).as_deref(),
-                Some("r1"),
-                "offered again when the gap is over"
-            );
-        })
-    })
-    .unwrap();
-}
-
 // [D] pure: a job whose tree is in no registered project never goes to a runner, even one that is free while this
 // machine is busy: it waits saying why; the same job of a registered project goes
 #[test]
@@ -1399,7 +1369,7 @@ fn a_locked_cache_makes_the_second_job_wait_as_state() {
                 with("x4", forseti::Sharing::Locked, forseti::Role::Author),
                 101,
             );
-            q.tick(101);
+            tick_pulling(&q, "r1", 101, 3);
             let why = q.row_on_owner("x2").unwrap().waiting.unwrap_or_default();
             assert!(
                 q.row_on_owner("x2").unwrap().machine.is_none()
@@ -1772,7 +1742,10 @@ async fn listed_plan_on(
     let id = s.id.clone();
     let id = id.as_str();
     q.submit_on_owner(s, 100);
-    q.tick(100);
+    // the runner pulls (the jobs before this one used up the pull it had); a job that died and was queued again is
+    // ahead of this one and takes the first pull
+    pull_now(q, runner, 100);
+    tick_pulling(q, runner, 100, 3);
     let r = current(q, id);
     admitted(q, runner, &r, 64, 100);
     started(q, runner, &r, 100);
@@ -2859,8 +2832,8 @@ fn a_job_that_dies_part_way_records_no_unit() {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, true);
             let (mut heard, _answer) = add_heard(&q, "r1");
-            hello(&q, "r1", true, 100);
-            ready(&q, "r1", 8000, &[], &[], 100);
+            // room enough for the jobs after an `Oom` taught their key a bigger need
+            hello_free(&q, "r1", true, 60_000, 100);
             let text = "u1 u1\nu2 u2\n";
             let rows =
                 json!([{"name": "u1::t", "verdict": "pass"}, {"name": "u2::t", "verdict": "pass"}]);

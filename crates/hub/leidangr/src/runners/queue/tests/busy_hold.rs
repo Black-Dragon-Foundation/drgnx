@@ -22,6 +22,8 @@ fn busy_reasons() -> Vec<forseti::WaitReason> {
 
 /// Job x1 offered to r1, which refuses it with REASON and sends nothing else: each tick and `ready` after makes no offer.
 fn busy_refused(q: &Queue, reason: &forseti::WaitReason) {
+    // the runner pulls (a job that ran before it may have used up the pull of its hello)
+    pull_now(q, "r1", 100);
     q.submit_on_owner(job("x1", Priority::P3, 64), 100);
     assert_eq!(placed(q, 100).as_deref(), Some("r1"));
     let r = current(q, "x1");
@@ -90,7 +92,8 @@ fn a_busy_refusal_ends_when_the_runner_reads_a_core_more_free() {
                 assert_eq!(
                     placed(&q, 107).as_deref(),
                     Some("r1"),
-                    "{reason:?}: offered again after a core came free"
+                    "{reason:?}: offered again after a core came free: {:?}",
+                    q.row_on_owner("x1").unwrap().waiting
                 );
             })
         })

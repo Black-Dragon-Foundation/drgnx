@@ -24,13 +24,13 @@ fn the_peaks_of_an_admitted_job_stay_until_it_ends() {
         r.job = "j2".into();
         s.handle(
             b,
-            Frame::Offer {
+            Frame::Job {
                 r,
                 spec: Box::new(spec),
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                grant_hint: None,
+                head: None,
                 est: crate::serve::warm_est(512),
             },
         );

@@ -278,8 +278,6 @@ impl Queue {
                     expected_s: room.expected_s,
                     need_mib: room.reserve_mib,
                     cores: room.cores,
-                    priority: room.priority,
-                    restartable: j.spec.restartable,
                     warm: false,
                 },
             );

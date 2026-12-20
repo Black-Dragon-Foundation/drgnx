@@ -281,14 +281,16 @@ impl Queue {
         if m == LOCAL && rd.on_battery && !battery_ok {
             return cant(WaitReason::OnBattery);
         }
-        // its memory is the runner's word (its last room), the one admitter's; its CPU is its last `ready`'s
-        let room = st.runners.get(m).and_then(|r| r.room.as_ref());
-        if let Some(why) = Self::room_refusal(room, "", b.mem_mib.min, u64::from(b.disk_gib) * 1024)
-        {
+        // its memory and disk are the runner's word (its last state), as a hint
+        if let Some(why) = Self::hint_refusal(Some(rd), u64::from(b.disk_gib) * 1024) {
             return cant(why);
         }
-        if rd.budget.cpu < f64::from(b.cores.min) {
-            return cant(WaitReason::Threads);
+        let free = rd.state.free_for_jobs_mib;
+        if free < b.mem_mib.min as i64 {
+            return cant(WaitReason::NoRoom {
+                need_mib: b.mem_mib.min,
+                free_mib: free,
+            });
         }
         None
     }

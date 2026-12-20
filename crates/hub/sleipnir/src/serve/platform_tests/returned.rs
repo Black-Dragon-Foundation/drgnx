@@ -48,13 +48,13 @@ fn an_ends_returned_chunks_wait_for_the_writer_at_the_mark_and_finished_follows_
         saman::recv(b, &entered).unwrap();
         s.handle(
             b,
-            Frame::Offer {
+            Frame::Job {
                 r: jr(),
                 spec: Box::new(super::super::tests_spec()),
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                grant_hint: None,
+                head: None,
                 est: Default::default(),
             },
         );

@@ -305,10 +305,37 @@ pub(crate) fn mode_of(f: &Facts) -> Mode {
 /// What a job with estimate EST takes on this machine: its `mem_p95`; with no rows, `cache_margin(0)` away and on a
 /// dedicated machine, `ceiling / 2` present.
 pub fn est_mib(est: &KeyEstimate, f: &Facts) -> u64 {
+    est_in(est, mode_of(f), f.ceiling_mib)
+}
+
+/// [`est_mib`] for a machine in MODE with CEILING_MIB.
+fn est_in(est: &KeyEstimate, mode: Mode, ceiling_mib: u64) -> u64 {
     match est.mem_p95_mib {
         Some(m) => m,
-        None if mode_of(f) == Mode::Present => f.ceiling_mib / 2,
+        None if mode == Mode::Present => ceiling_mib / 2,
         None => cache_margin(0),
+    }
+}
+
+/// Whether a job with estimate EST, which declares at least MIN_MIB, fits a runner whose controller said FRAME, when its
+/// pull said FREE_MIB MiB free for jobs: the memory terms of the start rule (5.3.3, rules 2 and 3 and the ceiling). The
+/// hub reads it as a placement hint, so it answers a pull with a job that the runner's controller would start; the
+/// controller's own pull is what lets a job in, and the hub takes no decision from this figure. Err: the MiB the job
+/// needs, with its cache margin.
+pub fn fits(est: &KeyEstimate, min_mib: u64, frame: &StateFrame, free_mib: i64) -> Result<(), u64> {
+    let mode = if frame.role == MachineRole::Dedicated {
+        Mode::Away
+    } else {
+        frame.mode
+    };
+    let e = est_in(est, mode, frame.ceiling_mib).max(min_mib);
+    let need = e + cache_margin(e);
+    let roomy =
+        frame.ceiling_mib == 0 || frame.need_mib + frame.terms.owed_mib + e <= frame.ceiling_mib;
+    if free_mib > need as i64 && roomy {
+        Ok(())
+    } else {
+        Err(need)
     }
 }
 

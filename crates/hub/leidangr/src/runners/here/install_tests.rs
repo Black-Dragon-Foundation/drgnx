@@ -238,12 +238,12 @@ fn install_over_the_state_of_the_previous_release() {
             attempt: 1,
             nonce: Nonce([7; 16]),
         };
-        to.write(&Frame::Offer {
+        to.write(&Frame::Job {
             r: r.clone(),
             spec: Box::new(canary()),
             priority: forseti::Priority::P3,
             input_key: String::new(),
-            grant_hint: None,
+            head: None,
             expected: None,
             est: Default::default(),
         })

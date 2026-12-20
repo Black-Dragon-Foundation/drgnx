@@ -430,10 +430,14 @@ reclaim, and `memory.low` is set on no slice. What is left of live resizing:
 - **Pause.** At the ladder's pressure level a dedicated machine pauses its lowest-priority long builds (`podman
   pause`, the cgroup freezer) and lets them go on once the pressure is gone; a workstation never pauses.
 
-The hub's head reservation reaches the runner it is on as a `head` frame (the head's start and need; `at` 0 once it
-holds there no more; the queue sends it after a tick when it changed, and again after a hello,
-`runners::queue::tests::the_heads_runner_hears_its_reservation`). CPU weights
-follow the offers: a P1–P2 offer refused for CPU since the last `ready` makes the P4–P5 jobs yield at the next one.
+A runner in `fill` asks for a job with a `pull` (the version of its last `state` and its free-for-jobs figure); the hub
+answers with a `job` (the first job of its order that fits), or with `no-job`. `job-waiting` tells the runner when a
+queued job could run on it, on change and after each `hello-ok`. The head of the queue that waited `head-wait` (6 s)
+reaches ONE runner, chosen by the hub by the earliest finish, as `no-job` or `job` with `head.drain_here`; the
+controller there drains for it (`Reason::Drain`), and every other runner keeps pulling. The controller never refuses a
+`job` (it learns of it); the runner's `refuse` is only for what no pull can know: an output folder in use, the slot
+family, the lock or the disk. CPU weights follow the jobs: a P1–P2 job that waits for CPU since the last `ready` makes
+the P4–P5 jobs yield at the next one.
 Builds count as long builds for the ladder.
 
 ## The job helper (`helper`)
@@ -1429,9 +1433,10 @@ does not parse.
 | `logged` | hub → runner | `{r, upto}`: the hub's copy of the attempt's log now ends at `upto` (the runner's offsets). The ack of the log's flow control: the runner sends an attempt's log only while the bytes sent past the last ack are under 4 MiB (`outbox::CREDIT_WINDOW`), and an `attach` (at the length of the hub's own copy) sets sent and acked to that length, so a restarted hub or `serve` starts with a whole window. The outbox queues events in order and keeps only the newest `ready`, and one `ping` stamped when it is written (`outbox::Slots`) |
 | `probe` / `probe-result` | hub → runner / back | the facts (`linux::probe::Facts`; `key_facts` are the machine facts a traced stage may name, empty where none are read), what is missing, why container caps don't hold (`check_limits`), the features, the memory available now |
 | `state` | runner → hub | the controller's word, on change only (protocol 11; replaces `ready` and `room`): `version` (the runner's start epoch, then a counter that only grows, restarts included; the epoch is kept in `<root>/state-epoch`), `frame` (`forseti::control::StateFrame`: the state with its typed reason, `free_for_jobs_mib`, mode, role, ceiling, the need of our jobs and the terms of the free memory: `avail`, `floor`, `reserve`, `owed`), `running` (the attempts started), `slots`, `images`, `on_battery` and `disk`. A look that changes none of it sends nothing |
-| `offer` / `admit` / `refuse` | hub → runner / back | the job spec, its priority, the frozen input key, the grant hint and expected time; the grant; why not (text, and `forseti`'s `WaitReason`) |
+| `pull` | runner → hub | the controller is in `fill` and asks for a job (protocol 11; replaces `offer`'s start): the `version` of its last state and its `free_for_jobs_mib`. It stands until a `job` answers it or a state that is not `fill` ends it (both sides end it at the same frames). When the answer of a job is out (`admit` or `refuse`) and the controller is still in `fill`, the runner pulls again |
+| `job` / `no-job` / `job-waiting` | hub → runner | `job` answers a pull: the spec, its priority, the frozen input key, the expected time, the estimate of the key and the head (when it is for this runner to drain for); `no-job` carries the head only (`drain_here` on the one runner chosen after `head-wait`, none otherwise); `job-waiting` says `yes` when a queued job could run here, on change and after each `hello-ok` |
+| `admit` / `refuse` | runner → hub | the grant of the job that was admitted (its folder and record exist); why not (text, and `forseti`'s `WaitReason`): the checks that no pull can know (output folders, slot family, the lock, the disk). The controller never refuses a `job` |
 | `rules` | hub → runner | the hub's live switches for a light runner (the hub's own machine, `Config.light`): `battery_ok`, `heavy_until` (the laptop-only mode's end) and `max_job_mib`; sent after `hello-ok` and at every change, from the next admission on. Any other runner ignores it |
-| `head` | hub → runner | the queue's head is reserved here: its start (`at`, 0 when no longer) and its memory and CPU need, which a grow here leaves |
 | `sync-have` / `sync-need` / `blob` / `bundle` / `origin-fetch` | both | the repository's mirror id, the commit, tree and overlay manifest (paths as raw bytes); the missing blobs and commit, and the mirror's ref tips; a blob's chunk at its offset of its total; a bundle chunk at its offset, each with the bundle's hash; a fetch from the project's origin (with `cred`: through the key of that name, sent before it) |
 | `start` / `started` | hub → runner / back | the image, plain variables, the allowed hosts, the pinned names (`pins`, `[[name, address]]`, none from an older hub), the row parser; the unit |
 | `units-ask` / `units` / `units-plan` | hub → runner / back / hub → runner | a stage that keeps pass records per unit: before `start` the hub sends the stage's units command (empty: nothing to list); at the start of the job the runner runs it in the job's container and answers its output as `NAME DIR DEP…` lines (or an `err`); the hub keys the units, asks its records, and answers the command to run in its place, `skip` (every unit has a record: nothing runs, the attempt passes without its row expectations), or none (run the job as it is). A runner that does not know `units-ask` runs the job whole |

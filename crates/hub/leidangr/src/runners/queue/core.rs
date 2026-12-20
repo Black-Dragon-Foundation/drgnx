@@ -117,11 +117,13 @@ pub(crate) struct Core {
     pub(super) learned: Learned,
     /// The jobs on runners, as backfill counts them.
     pub(super) on: BTreeMap<String, OnMachine>,
-    /// This tick's head reservation (`forseti::backfill`): the head of the highest waiting priority that fits no
-    /// machine now, and where and when it is to start.
-    pub(super) reservation: Option<forseti::backfill::Reservation>,
-    /// The runner last told it holds the head (its `head` frame), with the head's start and memory need.
-    pub(super) head_told: Option<(String, u64, u64)>,
+    /// The head of the queue's order (the first queued job of the highest effective priority) that no pull gave a job
+    /// yet, and since when (the queue's clock, seconds): after `head-wait` the hub chooses one runner to drain for it
+    /// ([`Core::drain_head`]). None: no head waits.
+    pub(super) head_since: Option<(JobId, u64)>,
+    /// The runner chosen to drain for the head, and the head: only that runner is told `drain_here`; every other runner
+    /// keeps its pulls. Written by the placement pass only.
+    pub(super) drain_head: Option<(String, JobId)>,
     /// The machine each session's next jobs go to, as the user moved the session (`machines/move`); kept in
     /// `asession.machine` and restored with the rest ([`Kept`]).
     pub(super) prefs: BTreeMap<String, Machine>,
@@ -281,8 +283,8 @@ impl Core {
             history: Default::default(),
             learned: Default::default(),
             on: Default::default(),
-            reservation: None,
-            head_told: None,
+            head_since: None,
+            drain_head: None,
             prefs: Default::default(),
             disk: Default::default(),
             allow,
@@ -622,16 +624,6 @@ impl Core {
             .into_iter()
             .partition(|r| r.machine == machine);
         forseti::expected(&here, &other, 1.0, None)
-    }
-
-    /// What job ID, offered to or running on its machine as O, holds there, MiB: the runner's own word (its last `room`'s
-    /// `held`), and what it needed when it was offered until the runner has said.
-    pub(super) fn held_mib(&self, id: &str, o: &OnMachine) -> u64 {
-        self.runners
-            .get(&o.machine)
-            .and_then(|r| r.room.as_ref())
-            .and_then(|v| v.held_by(id))
-            .unwrap_or(o.need_mib)
     }
 
     /// The `machine` frame of machine NAME in ROLE: the role and the machine's own `jobs.sizing` settings as they stand

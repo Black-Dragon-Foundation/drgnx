@@ -72,7 +72,8 @@ fn a_refused_offer_is_not_sent_again_until_the_runner_reads_a_core_more_free() {
                 assert_eq!(
                     placed(&q, 107).as_deref(),
                     Some("r1"),
-                    "{reason:?}: offered again after a core came free"
+                    "{reason:?}: offered again after a core came free: {:?}",
+                    q.row_on_owner("x1").unwrap().waiting
                 );
             })
         })

@@ -909,10 +909,10 @@ impl Queue {
             r.skew = None;
             r.heard_at = None;
             r.ready = None;
-            r.room = None;
-            r.gap_until = 0;
-            r.probe_held.clear();
-            r.pressure_held.clear();
+            r.version = Default::default();
+            r.pull = None;
+            r.waiting_told = None;
+            r.head_told = None;
             r.busy_held.clear();
             r.never_held.clear();
             fresh.runners.insert(name, r);

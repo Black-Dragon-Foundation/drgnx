@@ -291,12 +291,12 @@ impl Link {
     /// Offers R running SCRIPT; returns once it is admitted. (Admission counts the gap since the last start, so a
     /// row that starts two jobs at once admits both first.)
     fn offer(&mut self, r: &JobRef, script: &str) {
-        self.send(&Frame::Offer {
+        self.send(&Frame::Job {
             r: r.clone(),
             spec: Box::new(spec(script)),
             priority: Priority::P3,
             input_key: String::new(),
-            grant_hint: None,
+            head: None,
             expected: None,
             est: Default::default(),
         });

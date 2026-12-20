@@ -30,13 +30,13 @@ fn start_job(
     };
     s.handle(
         b,
-        Frame::Offer {
+        Frame::Job {
             r: r.clone(),
             spec: Box::new(spec),
             priority,
             expected: None,
             input_key: String::new(),
-            grant_hint: None,
+            head: None,
             est: crate::serve::warm_est(512),
         },
     );

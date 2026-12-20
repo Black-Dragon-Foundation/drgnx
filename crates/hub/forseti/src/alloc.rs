@@ -119,22 +119,6 @@ pub fn room_mib(budget_mib: i64, held_mib: u64) -> u64 {
         .saturating_add(held_mib)
 }
 
-/// The pool's memory room MEM_MIB after the jobs that wait for room (NEEDS, MiB each, from the room's refusals). A waiting job
-/// is work the machine does not run: the running jobs give memory back for it, smallest need first, as many as the room
-/// covers; a need the room cannot cover whole is left out (no giving back for a job that still could not start).
-pub fn after_waiting(mem_mib: u64, needs: &[u64]) -> u64 {
-    let mut sorted = needs.to_vec();
-    sorted.sort_unstable();
-    let mut left = mem_mib;
-    for need in sorted {
-        match left.checked_sub(need) {
-            Some(rest) => left = rest,
-            None => break,
-        }
-    }
-    left
-}
-
 /// The memory cap of a pool job that may hold TOKENS tokens: its base grant, plus the biggest UNITS (`grant::top_sum`) for
 /// the tokens beyond its first, never over HARD (the machine's room) and never under the base. One number for the pool
 /// and the cap: the cap is raised before the tokens reach the job, so a burst of processes never passes it.

@@ -4,18 +4,15 @@
 
 use super::super::place::offer_spec;
 use super::canary_hold::ready_battery;
-use super::mem_hold::ready_cpu;
 use super::*;
 
 /// An agent's session, as the hub names it in a record.
 const AGENT: &str = "agent w1 (session s7)";
 
-/// A `ready` of r1 at NOW that keeps the hold of REASON: on battery, and a CPU pressure of 54 over a limit of 40.
-fn ready_keeping(q: &Queue, reason: &forseti::WaitReason, now: u64) {
-    match reason {
-        forseti::WaitReason::Pressure { .. } => ready_cpu(q, 54.0, now),
-        _ => ready_battery(q, "r1", true, now),
-    }
+/// A `ready` of r1 at NOW that keeps the hold of REASON: on battery. (A pressure is the controller's hold now: a runner
+/// that holds pulls no job, forced or not, and refuses none for it.)
+fn ready_keeping(q: &Queue, _reason: &forseti::WaitReason, now: u64) {
+    ready_battery(q, "r1", true, now);
 }
 
 /// Job x1 offered to r1 (on battery), which refuses it for REASON; the ticks after make no offer.
@@ -101,6 +98,7 @@ fn a_forced_job_is_offered_past_a_battery_hold() {
             refused_for(&q, &forseti::WaitReason::OnBattery);
             assert_eq!(q.force_job_on_owner("x1", AGENT), Ok(()));
             ready_battery(&q, "r1", true, 105);
+            pull_now(&q, "r1", 105);
             assert_eq!(placed(&q, 105).as_deref(), Some("r1"));
             assert_eq!(place_of(&q), (None, Some(AGENT.to_string())));
         })
@@ -108,17 +106,11 @@ fn a_forced_job_is_offered_past_a_battery_hold() {
     .unwrap();
 }
 
-// [D] pure: the same for the probe slots that are full and for a pressure over a limit
+// [D] pure: the same for the probe slots that are full
 #[test]
-fn a_forced_job_is_offered_past_a_probe_hold_and_a_pressure_hold() {
-    for reason in [
-        forseti::WaitReason::Probe { key: "k".into() },
-        forseti::WaitReason::Pressure {
-            what: "cpu",
-            value: 54.0,
-            limit: 40.0,
-        },
-    ] {
+fn a_forced_job_is_offered_past_a_probe_hold() {
+    {
+        let reason = forseti::WaitReason::Probe { key: "k".into() };
         saman::entry(|b| {
             saman::block_on_current(async move {
                 let dir = tempfile::tempdir().unwrap();
@@ -128,6 +120,7 @@ fn a_forced_job_is_offered_past_a_probe_hold_and_a_pressure_hold() {
                 refused_for(&q, &reason);
                 assert_eq!(q.force_job_on_owner("x1", "user"), Ok(()));
                 ready_keeping(&q, &reason, 105);
+                pull_now(&q, "r1", 105);
                 assert_eq!(
                     placed(&q, 105).as_deref(),
                     Some("r1"),

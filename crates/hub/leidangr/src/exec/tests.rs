@@ -169,7 +169,7 @@ fn a_runner_is_told_the_jobs_folder_inside_its_tree() {
 /// already holds. The deadline only bounds a failure.
 async fn ended(r: &Runner, id: &str) -> ExecRow {
     let mut events = r.subscribe();
-    stund::real::timeout(Duration::from_secs(30), async {
+    let got = stund::real::timeout(Duration::from_secs(30), async {
         loop {
             let row = r.get(id).await.expect("the job");
             if !matches!(row.status, ExecStatus::Running | ExecStatus::Queued)
@@ -183,8 +183,12 @@ async fn ended(r: &Runner, id: &str) -> ExecRow {
             }
         }
     })
-    .await
-    .unwrap_or_else(|_| panic!("job {id} never ended"))
+    .await;
+    // the job's row says where it stopped
+    let Ok(row) = got else {
+        panic!("job {id} never ended: {:?}", r.get(id).await)
+    };
+    row
 }
 
 /// Job `id`'s end as the job store keeps it and `jobs why` renders it.

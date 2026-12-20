@@ -79,43 +79,44 @@ fn the_state_frame_is_sent_on_change_only() {
     .unwrap();
 }
 
-/// [D] (a warm key starts on its warm history) A key whose estimate says 3000 MiB is counted at that figure, not at the
-/// job's declared minimum: the start rule takes the job when the room covers the estimate and its margin, and refuses
-/// when it does not.
+/// [D] (a warm key starts on its warm history) A job that answers a pull is never refused by the controller: the pull
+/// was the controller's word that it can start one (the hub placed it by `forseti::control::fits`), so even a key that
+/// needs 40 GiB on a 16 GiB machine is admitted, and the state after it says what the machine has left. A key whose
+/// estimate says 3000 MiB is counted at that figure, not at the job's declared minimum.
 #[test]
-fn a_warm_run_starts_on_warm_history() {
+fn a_job_that_answers_a_pull_is_never_refused_for_memory() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, _, _) = serve(b, d.path());
         hello(b, &mut s);
         out.take();
-        let offer = |mem_p95: u64| Frame::Offer {
+        let offer = |mem_p95: u64| Frame::Job {
             r: jr(),
             spec: Box::new(crate::serve::tests_spec()),
             priority: forseti::Priority::P3,
             expected: None,
             input_key: String::new(),
-            grant_hint: None,
+            head: None,
             est: forseti::estimate::KeyEstimate {
                 mem_p95_mib: Some(mem_p95),
                 ..Default::default()
             },
         };
-        // the machine has 16 GiB: a key that needs 40 GiB does not fit, one that needs 3 GiB does
+        // the machine has 16 GiB: a key that needs 40 GiB would not fit a pull. The one that refuses it is the admission
+        // lock (the check only the lock can make, over the machine's real memory), never the controller: the state after
+        // it holds only because the figure the controller read is under the key's need
         s.handle(b, offer(40_000));
         let sent = out.take();
         assert!(
-            sent.iter().any(|f| matches!(
-                f,
-                Frame::Refuse {
+            matches!(
+                sent.first(),
+                Some(Frame::Refuse {
                     reason: Some(forseti::WaitReason::NoRoom { .. }),
                     ..
-                }
-            )),
+                })
+            ),
             "{sent:?}"
         );
-        s.handle(b, Frame::Cancel { r: jr() });
-        out.take();
         s.handle(b, offer(3_000));
         let sent = out.take();
         assert!(

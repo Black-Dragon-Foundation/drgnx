@@ -319,12 +319,18 @@ mod tests {
                 by: "user".into(),
             },
             Frame::Thaw { r: r() },
-            Frame::Offer {
+            Frame::Pull {
+                version: forseti::attempt::Version {
+                    epoch: 3,
+                    counter: 9,
+                },
+                free_for_jobs_mib: 4096,
+            },
+            Frame::Job {
                 r: r(),
                 spec: Box::new(spec()),
                 priority: Priority::P3,
                 input_key: "k1".into(),
-                grant_hint: Some(grant),
                 est: forseti::estimate::KeyEstimate {
                     mem_p95_mib: Some(700),
                     wall_p50_s: Some(60.0),
@@ -339,7 +345,14 @@ mod tests {
                     mem_p95_mib: Some(700),
                     io_p95_mbps: None,
                 }),
+                head: Some(Box::new(forseti::control::Head {
+                    job: forseti::JobId("h1".into()),
+                    est: forseti::estimate::KeyEstimate::default(),
+                    drain_here: true,
+                })),
             },
+            Frame::NoJob { head: None },
+            Frame::JobWaiting { yes: true },
             Frame::Admit { r: r(), grant },
             Frame::Refuse {
                 r: r(),

@@ -675,6 +675,8 @@ fn a_build_goes_with_the_highest_priority_of_the_consumers_that_wait_for_it() {
             // the P3 consumer starts the build; the P2 one joins it a tick later
             q.submit_on_owner(a, 100);
             q.tick(100);
+            // the runner pulled again after the build was admitted
+            pull_now(&q, "r1", 101);
             q.submit_on_owner(high, 101);
             q.tick(101);
             let build = forseti::JobId(building(&q, 'c', v, "r1"));
@@ -1251,11 +1253,12 @@ fn a_build_short_of_memory_here_is_made_on_another_and_copied() {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, true);
             local_runner(&q, &[]);
-            ready(&q, LOCAL, 300, &[], &[], 100);
+            // room for the consumer (a job with no history counts 1 GiB and the 1 GiB cache margin), not for the build
+            ready(&q, LOCAL, 2100, &[], &[], 100);
             up(&q, "r1");
             let s = build_needs(
                 consumer("x1", 'm', "command", Machine::Runner(LOCAL.into())),
-                512,
+                4000,
             );
             let v = variant_of(&s, "command");
             q.submit_on_owner(s, 100);

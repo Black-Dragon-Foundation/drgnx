@@ -1,10 +1,8 @@
 //! test-pattern: pure (D) and property (P): a job never asks for more memory than the machine can ever free for jobs, so
 //! no job waits for ever on an idle machine (proof ipf12, 2026-12-17: the artifact `hub-grammars`, an automatic stage with
 //! no history, asked a probe of 27,121 MiB = total less floor and reserve, while the OS and the user's programs kept the
-//! free memory for jobs at 24,335 MiB: it waited for ever, and every job behind it). And the waiting jobs count in the pool's
-//! room (`alloc::after_waiting`).
+//! free memory for jobs at 24,335 MiB: it waited for ever, and every job behind it).
 
-use forseti::alloc::after_waiting;
 use forseti::ceiling::AUTO;
 use forseti::estimate::{Estimate, Rows, window_of as of};
 use forseti::grant::{SizeCtx, size};
@@ -131,30 +129,5 @@ proptest! {
             }
             Err(other) => prop_assert!(false, "{other:?}"),
         }
-    }
-}
-
-/// [D] pure (ipf12 F5): the jobs that wait for room make the running jobs give memory back, smallest need first, as many as
-/// the room covers; a need the room cannot cover whole is left out.
-#[test]
-fn waiting_jobs_take_their_need_out_of_the_pool_room() {
-    assert_eq!(after_waiting(14_000, &[]), 14_000);
-    assert_eq!(after_waiting(14_000, &[11_387]), 2_613);
-    // two waiting: the smaller first; the second would not fit after it
-    assert_eq!(after_waiting(14_000, &[11_387, 9_000]), 5_000);
-    // a need beyond the room is left out: no giving back for a job that still could not start
-    assert_eq!(after_waiting(14_000, &[30_000]), 14_000);
-}
-
-proptest! {
-    /// [P] The room after the waiting jobs is never more than before, and never less than before less all their needs.
-    #[test]
-    fn the_room_after_waiting_jobs_is_between_the_two_bounds(
-        mem in 0u64..100_000,
-        needs in proptest::collection::vec(1u64..60_000, 0..6),
-    ) {
-        let after = after_waiting(mem, &needs);
-        prop_assert!(after <= mem);
-        prop_assert!(after >= mem.saturating_sub(needs.iter().sum::<u64>()));
     }
 }

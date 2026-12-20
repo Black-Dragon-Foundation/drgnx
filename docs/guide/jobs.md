@@ -80,6 +80,10 @@ snapshot, whatever you edit meanwhile.
   every five minutes while it lasts; a job that waits ten minutes is also said so, once. The hub keeps each job's waits
   (14 days) and `jobs why J` lists them: `waited 12 min for: …`. Waits of one kind that follow each other (a job offered and sent back
   again and again) are one line: `waited 3 s for: … (37 times)`.
+- A runner asks for its jobs: a runner whose controller has room says so (a `pull`), and the hub gives it the first job
+  in the queue's order that fits. A job that no runner can take yet waits with the words of the runner's state: `no room`
+  with the need and what is free, or the reason its controller holds (a pressure, a settle, a mode change). The job that
+  waited longest (the head) is drained for on one runner only, after 6 s.
 - No stage words: the project file's `default-pipeline` runs. A file without one asks you to name the stages.
 - A stage ended because what it needs (an artifact, another stage) failed shows `setup rc=1` first in `summary.txt`, and
   the stages after it `rc=no-result`.

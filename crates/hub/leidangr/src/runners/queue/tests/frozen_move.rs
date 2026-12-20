@@ -144,38 +144,6 @@ fn a_froze_frame_for_another_attempt_changes_nothing() {
     .unwrap();
 }
 
-// [D] pure: a job frozen on r1 goes to r2 when r2 reports room: the job's attempt on r1 ends as moved (no strike) and the
-// job is placed on r2
-#[test]
-fn a_frozen_job_moves_when_another_runner_reports_room() {
-    saman::entry(|b| {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let (q, _rx) = test_queue(b, dir.path(), None, true);
-            let r = x1_on_r1(&q);
-            froze(&q, &r, 105);
-            // r2 joins with room, and says so in its `ready`
-            add(&q, "r2", 600);
-            hello(&q, "r2", true, 110);
-            ready(&q, "r2", 8000, &[], &[], 110);
-            q.tick(111);
-            let row = q.row_on_owner("x1").unwrap();
-            assert_eq!(row.machine.as_deref(), Some("r2"), "{row:?}");
-            assert_eq!(
-                q.core(|st| st.attempts.held("r1")),
-                vec![],
-                "r1 holds nothing of it any more"
-            );
-            assert!(
-                !matches!(phase(&q, "x1"), Phase::Frozen { .. }),
-                "{:?}",
-                phase(&q, "x1")
-            );
-        })
-    })
-    .unwrap();
-}
-
 // [D] pure: a job frozen on r1 stays while no other runner has room for its reservation
 #[test]
 fn a_frozen_job_stays_while_no_runner_has_room() {
@@ -263,81 +231,6 @@ fn a_newer_room_thaws_a_frozen_job_whose_settle_has_passed() {
                     site: Site::Runner("r1".into()),
                     attempt: 1
                 }
-            );
-        })
-    })
-    .unwrap();
-}
-
-// [D] pure (the same wiring): a job frozen on r1 goes to r2 when r2's room comes, though r2's `ready` came first and its
-// room was not told yet
-#[test]
-fn a_newer_room_moves_a_frozen_job_to_the_runner_it_covers() {
-    saman::entry(|b| {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let (q, _rx) = test_queue(b, dir.path(), None, true);
-            let r = x1_on_r1(&q);
-            froze(&q, &r, 105);
-            add(&q, "r2", 600);
-            let f = Frame::HelloOk {
-                version: PROTO_VERSION,
-                bundle: String::new(),
-                hub_id: "h".into(),
-                runner_id: String::new(),
-                boot_id: String::new(),
-                linger: true,
-                attempts: vec![],
-                missing: vec![],
-                ceiling_mib: 0,
-            };
-            frame(&q, "r2", f, 110);
-            ready_alone(&q, "r2", 20_000, 110);
-            q.tick(111);
-            assert_eq!(
-                q.row_on_owner("x1").unwrap().machine.as_deref(),
-                Some("r1"),
-                "r2 has told no room: the job stays"
-            );
-            settle_room(&q, "r2", 8000, 112);
-            q.tick(113);
-            let row = q.row_on_owner("x1").unwrap();
-            assert_eq!(row.machine.as_deref(), Some("r2"), "{row:?}");
-        })
-    })
-    .unwrap();
-}
-
-// [D] pure (audit finding 6): the runner a frozen job moves to is a preference for that one attempt, never the job's pin. The
-// job's own placement stays as its starter gave it: when the runner it moved to is lost, the job goes where it may, the
-// machine it left among them
-#[test]
-fn the_runner_a_frozen_job_moves_to_is_no_pin_and_its_loss_lets_the_job_go_back() {
-    saman::entry(|b| {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let (q, _rx) = test_queue(b, dir.path(), None, true);
-            let r = x1_on_r1(&q);
-            froze(&q, &r, 105);
-            // r2's link ends its jobs with it (no linger): its loss requeues the attempt at once
-            add(&q, "r2", 600);
-            hello(&q, "r2", false, 110);
-            ready(&q, "r2", 8000, &[], &[], 110);
-            q.tick(111);
-            let row = q.row_on_owner("x1").unwrap();
-            assert_eq!(row.machine.as_deref(), Some("r2"), "{row:?}");
-            let placed = q.job_on_owner("x1").unwrap().place;
-            assert_eq!(placed.machine, Machine::Auto, "the move pinned the job");
-            assert!(!placed.by_user, "the move is no choice of the user's");
-            let r2 = current(&q, "x1");
-            started(&q, "r2", &r2, 112);
-            lost(&q, "r2", 120);
-            q.tick(121);
-            let row = q.row_on_owner("x1").unwrap();
-            assert_eq!(
-                row.machine.as_deref(),
-                Some("r1"),
-                "the job can run on the machine it left: {row:?}"
             );
         })
     })

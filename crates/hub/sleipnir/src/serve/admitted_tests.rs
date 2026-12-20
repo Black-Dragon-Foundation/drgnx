@@ -45,7 +45,7 @@ fn offer(s: &mut Serve<Out>, b: &saman::Blocking, job: &str) {
     };
     s.handle(
         b,
-        Frame::Offer {
+        Frame::Job {
             r: JobRef {
                 job: job.into(),
                 attempt: 1,
@@ -55,18 +55,18 @@ fn offer(s: &mut Serve<Out>, b: &saman::Blocking, job: &str) {
             priority: forseti::Priority::P3,
             expected: None,
             input_key: String::new(),
-            grant_hint: None,
-            est: Default::default(),
+            head: None,
+            est: super::warm_est(NEED_MIB),
         },
     );
 }
 
 /// [D] (the desktop's "-1261 MiB free for jobs", 2026-12-15) a machine with room for one job (2,152 MiB over its floor
-/// for jobs of 1,200 MiB; at 4,096 MiB available or more the ladder does not stop admissions) admits the first offer;
-/// the second one, offered before the first has launched, is refused as `NoRoom` against what the first holds. Without
-/// the first's grant counted, both were admitted and their grants together passed the budget at launch.
+/// for jobs of 1,200 MiB; at 4,096 MiB available or more the ladder does not stop admissions) admits the first job; its
+/// state, before the job has launched, says less than a second job needs is free for jobs, so no pull of it asks for
+/// one. Without the first's memory counted, the pull still said 2,152 MiB and both were admitted.
 #[test]
-fn a_second_offer_before_the_first_launches_sees_the_firsts_memory_taken() {
+fn a_pull_before_the_first_job_launches_sees_the_firsts_memory_taken() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let cfg = crate::serve::Config {
@@ -104,17 +104,19 @@ fn a_second_offer_before_the_first_launches_sees_the_firsts_memory_taken() {
             matches!(first.first(), Some(Frame::Admit { .. })),
             "{first:?}"
         );
-        offer(&mut s, b, "j2");
-        let second = out.take();
+        // the controller's word after the first job: it holds (a second job of this size does not fit what is left with
+        // the cache margin), so no pull of it asks the hub for one. The runner refuses nothing of this kind.
+        let state = first.iter().rev().find_map(|f| match f {
+            Frame::State { frame, .. } => Some(frame.state.clone()),
+            _ => None,
+        });
         assert!(
-            matches!(
-                second.first(),
-                Some(Frame::Refuse {
-                    reason: Some(forseti::WaitReason::NoRoom { .. }),
-                    ..
-                })
-            ),
-            "{second:?}"
+            matches!(state, Some(forseti::control::State::Hold(_))),
+            "the state after the first job holds: {first:?}"
+        );
+        assert!(
+            !first.iter().any(|f| matches!(f, Frame::Pull { .. })),
+            "{first:?}"
         );
     })
     .unwrap();
@@ -309,7 +311,7 @@ fn a_forced_offer_is_admitted_on_battery_and_an_ordinary_one_is_not() {
             spec.derived.forced = forced;
             s.handle(
                 b,
-                Frame::Offer {
+                Frame::Job {
                     r: JobRef {
                         job: job.into(),
                         attempt: 1,
@@ -319,7 +321,7 @@ fn a_forced_offer_is_admitted_on_battery_and_an_ordinary_one_is_not() {
                     priority: forseti::Priority::P3,
                     expected: None,
                     input_key: String::new(),
-                    grant_hint: None,
+                    head: None,
                     est: super::warm_est(512),
                 },
             );
@@ -399,7 +401,7 @@ fn a_canary_is_refused_naming_a_bundle_helper_that_is_missing() {
             spec.kind = forseti::Kind::Canary;
             s.handle(
                 b,
-                Frame::Offer {
+                Frame::Job {
                     r: JobRef {
                         job: job.into(),
                         attempt: 1,
@@ -409,7 +411,7 @@ fn a_canary_is_refused_naming_a_bundle_helper_that_is_missing() {
                     priority: forseti::Priority::P1,
                     expected: None,
                     input_key: String::new(),
-                    grant_hint: None,
+                    head: None,
                     est: super::warm_est(512),
                 },
             );

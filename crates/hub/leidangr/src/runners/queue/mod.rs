@@ -663,12 +663,19 @@ struct Remote {
     /// What its last `hello` said of linger: without it the runner's jobs end with its login, so an attempt there gets
     /// no grace.
     linger: bool,
-    /// Its last `ready`: its slots and images, its load and its CPU; its memory is the room below.
+    /// Its last `state` (the controller's frame, with its slots, images, battery and disk): a placement hint only, replaced
+    /// whole by a newer one and gone with its link. No permanent decision reads it.
     ready: Option<ReadyNow>,
-    /// The last `room` the hub took from it (the runner's own count of what a job may take, what it holds, whether it
-    /// admits). Replaced whole by a newer one, never changed by a delta, and gone with its link. The hub offers a job
-    /// only where this covers the job's need.
-    room: Option<forseti::attempt::RoomView>,
+    /// The version of that `state`: the hub takes a state or a pull only if its version is not older.
+    version: forseti::attempt::Version,
+    /// The pull that stands (the free-for-jobs figure it said): kept until a job answers it, or a `state` that is not `fill`
+    /// ends it. The hub gives a job only to a runner that pulls; the runner is the one that decides it can start one.
+    pull: Option<i64>,
+    /// What the runner was last told of waiting jobs (`job-waiting`): sent again only when it changes, and after each
+    /// `hello-ok`.
+    waiting_told: Option<bool>,
+    /// The head the runner was last told (`no-job` or `job`): sent again only when it changes.
+    head_told: Option<forseti::control::Head>,
     /// The input keys its attempts synced, newest last (at most [`SYNCED_KEPT`]): their bytes are there.
     synced: Vec<String>,
     /// The features its last probe offered (`probe-result`): what it has as a candidate (none before its first probe).
@@ -684,24 +691,10 @@ struct Remote {
     enabled: BTreeSet<(Feature, ProjectId)>,
     /// `runner upgrade` drains it first: offered no job meanwhile ([`Queue::upgrade_drain`]).
     upgrade: Option<UpgradeDrain>,
-    /// It refused an offer for the gap between starts ([`WaitReason::Gap`]): no start is offered to it before this time
-    /// (seconds since the epoch; 0: none). The runner's own word, kept until it passes; a restart forgets it, and the
-    /// runner says it once more.
-    gap_until: u64,
-    /// The jobs it refused because its probe slots are full ([`WaitReason::Probe`]), each with its reason: none is
-    /// offered to it again until the count of its probes can change, which is an attempt that finished there or a new
-    /// link ([`Queue::probe_may_end`]). Event-driven: no timer clears it.
-    probe_held: BTreeMap<String, WaitReason>,
-    /// The jobs it refused for a pressure over its limit ([`WaitReason::Pressure`]), each with its reason: none is
-    /// offered to it again until a job ends there, its link is new ([`Queue::mem_may_end`]), or a `state` says that no
-    /// pressure holds it. A refusal for room is not here: the room says it
-    /// ([`Runner::room`]). Event-driven: no timer retries it, and no offer loop.
-    pressure_held: BTreeMap<String, WaitReason>,
-    /// The jobs it refused for a reason that its own running jobs end: its threads or its slot family are in use
-    /// ([`WaitReason::Threads`], [`WaitReason::State`]), its island or an output folder is busy ([`WaitReason::IslandBusy`],
-    /// [`WaitReason::OutputBusy`]), or its admission has no place for the offer ([`WaitReason::Busy`]). None is offered
-    /// to it again until an attempt finishes there, its link is new, or it says a newer state that fills again ([`Queue::busy_may_end`]); a `Busy` one also ends when it answers another offer.
-    /// Event-driven: no timer retries it, and no offer loop (the concurrency audit, C3).
+    /// The jobs it refused after it started one for a reason that no pull can know (an output folder, its slot family, its
+    /// threads, its island, its lock, its disk, its admission), each with its reason: none is given to it again until an
+    /// attempt finishes there, its link is new, or it says a newer state that fills again ([`Queue::busy_may_end`]).
+    /// Event-driven: no timer retries it, and no loop of jobs and refusals (the concurrency audit, C3).
     busy_held: BTreeMap<String, WaitReason>,
     /// The jobs it refused for a reason that does not end by itself ([`Class::Never`]: its light-only mode, a mode, an
     /// OS), each with its reason: the job is no candidate there, and its `why` says so, until the runner's state
@@ -761,9 +754,12 @@ impl Remote {
 /// How many synced input keys the queue remembers per runner.
 const SYNCED_KEPT: usize = 64;
 
-/// A runner's last `ready`.
+/// A runner's last `state`.
 struct ReadyNow {
-    budget: forseti::Budget,
+    /// The controller's state frame: its state, `free for jobs`, mode, role, ceiling and the terms. A hint.
+    state: forseti::control::StateFrame,
+    /// What its disk has for jobs.
+    disk: Option<forseti::attempt::DiskRoom>,
     /// The memory the runner had available, MiB.
     available_mib: u64,
     slots: Vec<String>,
@@ -788,9 +784,8 @@ pub struct RunnerLoad {
     pub mode: forseti::ceiling::Mode,
 }
 
-/// A job offered to, or running on, a runner, as backfill counts it: since when (its offer, then its start), how long
-/// it is expected to take there, and what it needed when it was offered. What it holds is the runner's word (its `room`'s
-/// `held`), read by [`Core::held_mib`]; the need counts until the runner has said.
+/// A job given to, or running on, a runner, as the machine lines count it: since when (its `job`, then its start), how
+/// long it is expected to take there, and what it needed when it was given.
 #[derive(Clone, Debug)]
 struct OnMachine {
     machine: String,
@@ -798,8 +793,6 @@ struct OnMachine {
     expected_s: f64,
     need_mib: u64,
     cores: u32,
-    priority: Priority,
-    restartable: bool,
     /// Its start was warm (its slot and image there): its history row says so.
     warm: bool,
 }
@@ -1977,11 +1970,11 @@ impl Queue {
                 key_facts: None,
                 enabled: BTreeSet::new(),
                 upgrade: None,
-                gap_until: 0,
-                probe_held: BTreeMap::new(),
-                pressure_held: BTreeMap::new(),
+                version: Default::default(),
+                pull: None,
+                waiting_told: None,
+                head_told: None,
                 busy_held: BTreeMap::new(),
-                room: None,
                 never_held: BTreeMap::new(),
                 hello_link: 0,
                 ceiling_mib: None,

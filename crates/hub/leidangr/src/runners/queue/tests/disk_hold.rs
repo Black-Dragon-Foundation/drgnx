@@ -59,15 +59,6 @@ fn a_disk_refusal_keeps_the_job_off_until_a_room_covers_what_the_runner_said() {
             assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
             let r = current(&q, "x1");
             // the runner: 60 GiB free, but the jobs it admitted reserve 30 GiB of it and this job needs 15 GiB more
-            let mut out = forseti::attempt::RoomOut::new(9, 64);
-            let room = out.refused_disk(
-                "x1",
-                45 * 1024,
-                forseti::attempt::DiskRoom {
-                    free_mib: 60 * 1024,
-                    stop_mib: 20 * 1024,
-                },
-            );
             frame(
                 &q,
                 "r1",
@@ -83,8 +74,6 @@ fn a_disk_refusal_keeps_the_job_off_until_a_room_covers_what_the_runner_said() {
                 },
                 101,
             );
-            send_room(&q, "r1", room, 101);
-            set_disk("r1", 60 * 1024, 20 * 1024);
             for now in 101..106 {
                 ready(&q, "r1", 8001, &[], &[], now);
                 assert_eq!(
@@ -95,20 +84,7 @@ fn a_disk_refusal_keeps_the_job_off_until_a_room_covers_what_the_runner_said() {
             }
             let why = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
             assert!(why.contains("reserved by jobs admitted before it"), "{why}");
-            // a newer room: 90 GiB free covers 45 GiB above the 20 GiB floor
-            let mut more = out.clone();
-            let room = more
-                .changed(
-                    8001,
-                    false,
-                    vec![],
-                    Some(forseti::attempt::DiskRoom {
-                        free_mib: 90 * 1024,
-                        stop_mib: 20 * 1024,
-                    }),
-                )
-                .unwrap();
-            send_room(&q, "r1", room, 106);
+            // a newer state: 90 GiB free covers 45 GiB above the 20 GiB floor
             set_disk("r1", 90 * 1024, 20 * 1024);
             ready(&q, "r1", 8001, &[], &[], 106);
             assert_eq!(placed(&q, 106).as_deref(), Some("r1"));

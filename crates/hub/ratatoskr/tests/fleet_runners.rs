@@ -871,12 +871,12 @@ mod link {
             // 3 MiB and more of log, then a line, then it parks until released
             let script = "head -c 3500000 /dev/zero | tr '\\0' x; echo; echo started; mkfifo /tmp/gate; \
                       read x < /tmp/gate; echo released";
-            a.send(Frame::Offer {
+            a.send(Frame::Job {
                 r: r.clone(),
                 spec: Box::new(spec(script)),
                 priority: Priority::P3,
                 input_key: String::new(),
-                grant_hint: None,
+                head: None,
                 expected: None,
                 est: Default::default(),
             });
@@ -1164,12 +1164,12 @@ mod cache_stats {
                     reader: "cache-json".into(),
                 }),
             }];
-            a.send(Frame::Offer {
+            a.send(Frame::Job {
                 r: r.clone(),
                 spec: Box::new(s),
                 priority: Priority::P3,
                 input_key: String::new(),
-                grant_hint: None,
+                head: None,
                 expected: None,
                 est: Default::default(),
             });
@@ -1241,12 +1241,12 @@ mod progress {
                 echo '        PASS [   0.119s] (4/4) b t::four'";
                 let mut s = spec(script);
                 s.derived.progress = Some("nextest".into());
-                a.send(Frame::Offer {
+                a.send(Frame::Job {
                     r: r.clone(),
                     spec: Box::new(s),
                     priority: Priority::P3,
                     input_key: String::new(),
-                    grant_hint: None,
+                    head: None,
                     expected: None,
                     est: Default::default(),
                 });

@@ -141,7 +141,7 @@ async fn fake_serve(rx: tokio::io::DuplexStream, mut tx: tokio::io::DuplexStream
                 features: vec![],
                 mem_available_mib: 8192,
             }],
-            Frame::Offer { r, .. } => vec![Frame::Admit {
+            Frame::Job { r, .. } => vec![Frame::Admit {
                 r,
                 grant: forseti::Grant {
                     cores: 1,

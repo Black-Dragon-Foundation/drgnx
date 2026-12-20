@@ -58,8 +58,16 @@ async fn heard_now(q: &Queue, runner: &str, lines: &mut Heard, mark: u64) -> Vec
             return heard;
         }
         // the link's own `machine`, `hello`, `pins` and `named` are not gated: they are no effect of a job
-        if !["ping", "machine", "hello", "pins", "named"]
-            .contains(&f["t"].as_str().unwrap_or_default())
+        if ![
+            "ping",
+            "machine",
+            "hello",
+            "pins",
+            "named",
+            "job-waiting",
+            "no-job",
+        ]
+        .contains(&f["t"].as_str().unwrap_or_default())
         {
             heard.push(f);
         }
@@ -104,7 +112,7 @@ fn an_effect_made_in_a_turn_waits_for_that_turns_batch() {
             assert!(before.is_empty(), "no frame before the ack: {before:?}");
             hold.release();
             q.settle(b2);
-            let after = bounded("the offer", frames_heard(&q, "r1", &mut heard, 2, "offer")).await;
+            let after = bounded("the offer", frames_heard(&q, "r1", &mut heard, 2, "job")).await;
             assert_eq!(after.len(), 1, "the offer goes once, after the ack");
             assert_eq!(q.held_effects(), 0);
         })
@@ -368,7 +376,7 @@ fn a_job_is_starting_until_its_offer_is_out() {
             );
             hold.release();
             q.settle(b2);
-            let offers = bounded("the offer", frames_heard(&q, "r1", &mut heard, 2, "offer")).await;
+            let offers = bounded("the offer", frames_heard(&q, "r1", &mut heard, 2, "job")).await;
             assert_eq!(offers.len(), 1, "the offer goes once");
             let phase = q.job_on_owner("xo").expect("the job").phase;
             assert!(

@@ -8,12 +8,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
 
+use forseti::JobId;
 use forseti::attempt::{DiskRoom, Version, epoch};
 use forseti::control::{
     Action, Ctl, Event, Facts, Next as NextJob, Pressure, Running, Signal, StateFrame, Targets,
     WINDOW_MS, step,
 };
-use forseti::{JobId, WaitReason};
 
 use super::{Next, Serve, now_ms};
 
@@ -191,6 +191,13 @@ pub(super) struct Link {
     pub(super) defer: bool,
     /// The state a deferred frame stands for (the latest), sent when the answer is out.
     owed: Option<(StateFrame, Last)>,
+    /// The pull that stands at the hub, with the free-for-jobs figure it said: until a `job` answers it, or the state
+    /// leaves `fill` (the hub ends it there, from the state frame). None: no pull stands.
+    pulled: Option<i64>,
+    /// The hub's head, for the drain rule (`job` and `no-job` carry it).
+    head: Option<forseti::control::Head>,
+    /// The hub's word that a job waits which this runner could take.
+    waiting: bool,
 }
 
 impl Link {
@@ -222,6 +229,9 @@ impl Link {
             pressure_waits: BTreeSet::new(),
             defer: false,
             owed: None,
+            pulled: None,
+            head: None,
+            waiting: false,
         }
     }
 
@@ -230,9 +240,16 @@ impl Link {
         !self.disk_waits.is_empty()
     }
 
-    /// A job waits for room: the machine has a reason to be read again, as memory freed outside drgnx says nothing.
+    /// A job waits for room: the machine has a reason to be read again, as memory freed outside drgnx says nothing. A
+    /// job waits when the hub says one does (`job-waiting`) while the controller is not in `fill`: nothing but a read
+    /// ends such a hold when the pressure falls with no event.
     pub(super) fn room_waiting(&self) -> bool {
         !self.waits.is_empty()
+            || (self.waiting
+                && self
+                    .ctl
+                    .as_ref()
+                    .is_some_and(|c| !matches!(c.state, forseti::control::State::Fill)))
     }
 
     /// JOB was refused (for the disk when DISK).
@@ -270,12 +287,16 @@ impl Link {
         }
     }
 
-    /// A hello of the hub: what it wanted for an earlier link it offers again.
+    /// A hello of the hub: what it wanted for an earlier link it gives again; its pull, head and waiting job were the
+    /// old link's, and the new hub hears a pull again at the next state.
     pub(super) fn forget_waits(&mut self) {
         self.waits.clear();
         self.disk_waits.clear();
         self.pressure_waits.clear();
         self.next = None;
+        self.pulled = None;
+        self.head = None;
+        self.waiting = false;
     }
 
     /// A look found no pressure over its hold target: what was refused for a pressure waits no more (the state that says
@@ -286,20 +307,6 @@ impl Link {
             if self.next.as_ref().is_some_and(|n| n.job.0 == j) {
                 self.next = None;
             }
-        }
-    }
-
-    /// Why the controller does not let a job start now: the reason of its state.
-    pub(super) fn why(&self) -> WaitReason {
-        use forseti::control::State;
-        match self.ctl.as_ref().map(|c| &c.state) {
-            Some(
-                State::Hold(r)
-                | State::Slow { reason: r, .. }
-                | State::Shed { reason: r, .. }
-                | State::Freeze { reason: r, .. },
-            ) => r.wait_reason(),
-            _ => WaitReason::Busy,
         }
     }
 }
@@ -351,8 +358,8 @@ impl<W: Write + 'static> Serve<W> {
             pressure: last.pressure.clone(),
             running,
             next,
-            head: None,
-            waiting: !self.offers_wait.is_empty(),
+            head: self.link.head.clone(),
+            waiting: self.link.waiting,
             psi: last.psi,
         }
     }
@@ -433,6 +440,10 @@ impl<W: Write + 'static> Serve<W> {
         {
             out = Next::Stop;
         }
+        // the state frame is out: a runner in `fill` pulls (never for the step of a job that was just given)
+        if !offered && out == Next::Go {
+            out = self.fill_pull();
+        }
         Some((acts, out))
     }
 
@@ -459,51 +470,91 @@ impl<W: Write + 'static> Serve<W> {
         }
     }
 
-    /// The controller's start rule for the offered job R of SPEC with estimate EST, on the last look: none when the job may
-    /// start (a `Pull`), else why not. The health canary is never refused by it (its end is the runner's proof), and a job
-    /// started past its soft holds (`--force`) passes a pressure or a settle, never the memory.
-    pub(super) fn start_check(
-        &mut self,
-        r: &JobRef,
-        spec: &forseti::JobSpec,
-        est: forseti::estimate::KeyEstimate,
-    ) -> (Next, Option<super::admit::Refused>) {
+    /// The job R that the hub gave for a pull, with estimate EST: the controller steps with it as its next job, so a job with
+    /// no rows arms the settle (5.3.3, rule 4). The controller never refuses it: the pull said that it could start a job
+    /// now, and the controller's own signals (slow, shed, freeze) guard what comes after.
+    pub(super) fn pulled_job(&mut self, r: &JobRef, est: forseti::estimate::KeyEstimate) -> Next {
         let job = NextJob {
             job: JobId(r.job.clone()),
             est,
         };
         let Some((acts, sent)) = self.ctl_step(Event::JobWaiting, Some(job)) else {
-            let no = super::admit::Refused {
-                why: "the runner has not read its machine yet".into(),
-                reason: Some(WaitReason::Busy),
-            };
-            return (Next::Go, Some(no));
+            return Next::Go;
         };
         if acts.iter().any(|a| matches!(a, Action::ArmSettle { .. })) {
             self.link.armed_by = Some(r.job.clone());
         }
-        if spec.kind == forseti::Kind::Canary
-            || acts.iter().any(|a| matches!(a, Action::Pull { .. }))
-        {
-            return (sent, None);
+        sent
+    }
+
+    /// A `job` answered the pull: no pull stands now.
+    pub(super) fn pull_answered(&mut self) {
+        self.link.pulled = None;
+    }
+
+    /// The hub's head, from a `job` frame.
+    pub(super) fn head_told(&mut self, head: Option<forseti::control::Head>) {
+        self.link.head = head;
+    }
+
+    /// The hub's head, from a `no-job` frame: a change of the head runs the controller once (the drain rule reads it).
+    pub(super) fn head_told_step(&mut self, head: Option<forseti::control::Head>) -> Next {
+        if self.link.head == head {
+            return Next::Go;
         }
-        let reason = self.link.why();
-        if spec.derived.forced
-            && matches!(reason, WaitReason::Pressure { .. } | WaitReason::Gap { .. })
-        {
-            return (sent, None);
+        self.link.head = head;
+        self.ctl_step(Event::JobWaiting, None)
+            .map_or(Next::Go, |(_, n)| n)
+    }
+
+    /// The hub says whether a job waits that this runner could take: the controller reads it (the bounded re-read).
+    pub(super) fn job_waiting(&mut self, yes: bool) -> Next {
+        if self.link.waiting == yes {
+            return Next::Go;
         }
-        let no = super::admit::Refused {
-            why: format!("{reason:?}"),
-            reason: Some(reason),
+        self.link.waiting = yes;
+        self.ctl_step(Event::JobWaiting, None)
+            .map_or(Next::Go, |(_, n)| n)
+    }
+
+    /// The controller is in `fill` and no job is in flight: the runner pulls, with the free-for-jobs figure of its state
+    /// frame. One pull stands at a time; a new figure replaces it. Out of `fill` no pull stands (the hub ends it at the
+    /// state that says so).
+    pub(super) fn fill_pull(&mut self) -> Next {
+        if self.link.defer || !self.offers_wait.is_empty() || self.running("offer") {
+            return Next::Go;
+        }
+        let Some(c) = self.link.ctl.as_ref() else {
+            return Next::Go;
         };
-        (sent, Some(no))
+        let free = match &c.sent {
+            Some(f)
+                if matches!(c.state, forseti::control::State::Fill)
+                    && c.settle_until_ms.is_none() =>
+            {
+                f.free_for_jobs_mib
+            }
+            _ => {
+                self.link.pulled = None;
+                return Next::Go;
+            }
+        };
+        if self.link.pulled == Some(free) {
+            return Next::Go;
+        }
+        self.link.pulled = Some(free);
+        let version = self.link.version;
+        self.send(&Frame::Pull {
+            version,
+            free_for_jobs_mib: free,
+        })
     }
 
     /// The machine could not be read: no look stands, so an offer is refused, and the hub hears a state that lets nothing
     /// in (never a stale free memory).
     pub(super) fn unread(&mut self) -> Next {
         self.link.last = None;
+        self.link.pulled = None;
         let frame = StateFrame {
             state: forseti::control::State::Hold(forseti::control::Reason::NoFit {
                 need_mib: 0,
@@ -527,6 +578,10 @@ impl<W: Write + 'static> Serve<W> {
         }
         self.link.version = self.link.version.next();
         self.link.side = Some(self.side(last));
+        // the hub ends the standing pull at a state that is not `fill`: this side ends it with the same frame
+        if !matches!(frame.state, forseti::control::State::Fill) {
+            self.link.pulled = None;
+        }
         let running: Vec<JobRef> = self
             .live
             .values()

@@ -414,43 +414,54 @@ pub enum Frame {
     },
 
     // ---- placement
-    /// hub → runner: the job spec, its frozen input key and the hub's grant hint.
-    Offer {
+    /// runner → hub: the runner's controller is in `fill` and asks for a job that fits FREE_FOR_JOBS_MIB (its state's
+    /// figure). A pull stands until the hub answers it with a `job`: the hub keeps it, and gives the first job of its
+    /// order that fits when one arrives (no poll). VERSION is the `state` it goes with: the hub takes a pull only if its
+    /// version is not older than the last state it took, and ends it at a `state` that is not `fill`.
+    Pull {
+        #[serde(default)]
+        version: forseti::attempt::Version,
+        free_for_jobs_mib: i64,
+    },
+    /// hub → runner: the job that answers a pull: its spec, its frozen input key and the estimate. The runner starts it
+    /// (the controller asked for it); HEAD is the queue's head when it waits for this runner.
+    Job {
         r: JobRef,
         spec: Box<JobSpec>,
         priority: Priority,
         #[serde(default)]
         input_key: String,
         #[serde(default)]
-        grant_hint: Option<Grant>,
-        #[serde(default)]
         expected: Option<Expected>,
         /// The estimate of the job's key in the run mode the hub predicts (`forseti::estimate`): an input of the
         /// runner's controller, never a grant.
         est: forseti::estimate::KeyEstimate,
+        #[serde(default)]
+        head: Option<Box<forseti::control::Head>>,
     },
-    /// runner → hub: admitted with this grant, and reserved.
+    /// hub → runner: the queue's head, for the controller's drain rule (`drain_here` on the one runner that drains for
+    /// it; none: no head waits here). Sent when it changes.
+    NoJob {
+        #[serde(default)]
+        head: Option<forseti::control::Head>,
+    },
+    /// hub → runner, on change and after each `hello-ok`: whether a job waits that this runner could take by placement.
+    JobWaiting {
+        #[serde(default)]
+        yes: bool,
+    },
+    /// runner → hub: the attempt is in (its folder and record are made), with the grant its job holds.
     Admit {
         r: JobRef,
         grant: Grant,
     },
-    /// runner → hub: not now, and why.
+    /// runner → hub: the attempt could not start here, and why: a check that no pull can know (its output folders, its
+    /// slot family, its disk, the lock). The hub holds that job off this runner until something there changes.
     Refuse {
         r: JobRef,
         why: String,
         #[serde(default, deserialize_with = "lenient")]
         reason: Option<WaitReason>,
-    },
-
-    /// hub → runner: the queue's head is reserved on this runner, to start at AT (epoch seconds) with MEM_MIB and
-    /// CPU, so a grow here leaves it that room ([`crate::linux::resize::Head`]). AT 0: no head is reserved here now.
-    Head {
-        #[serde(default)]
-        at: u64,
-        #[serde(default)]
-        mem_mib: u64,
-        #[serde(default)]
-        cpu: f64,
     },
 
     /// hub → runner, after `hello-ok` and at every change: the hub's live switches for a light runner (the hub's own
@@ -970,7 +981,7 @@ impl Frame {
     /// The attempt a job frame is about.
     pub fn job(&self) -> Option<&JobRef> {
         match self {
-            Frame::Offer { r, .. }
+            Frame::Job { r, .. }
             | Frame::Admit { r, .. }
             | Frame::Refuse { r, .. }
             | Frame::SyncHave { r, .. }
