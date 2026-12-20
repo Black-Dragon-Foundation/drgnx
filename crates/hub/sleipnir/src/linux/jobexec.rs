@@ -451,16 +451,7 @@ struct Seen {
     /// one source of the row's peak: no cgroup file holds the peak of memory without the page cache (`memory.peak` counts
     /// it, and a build's written files make it many GiB).
     mem_peak: u64,
-    /// The peak the attempt's [`MEM_PEAK`] file says, bytes.
-    peak_told: u64,
 }
-
-/// The file in the attempt's folder that holds the job's peak so far, MiB (written when it grew by [`PEAK_STEP_BYTES`]):
-/// what `serve` reads for a probe's reservation, which follows the probe's peak.
-pub const MEM_PEAK: &str = "mem-peak";
-
-/// The growth of a job's peak that is told in [`MEM_PEAK`]: 64 MiB.
-const PEAK_STEP_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The job helper, running: dropping its stdin ends it.
 struct Helper {
@@ -736,15 +727,6 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
                         .and_then(|d| CgroupStat::read(b, d).ok());
                     if let Some(s) = &looked {
                         seen.mem_peak = seen.mem_peak.max(s.need_bytes());
-                        // a peak that grew by a step is a fact `serve` reads: a probe's reservation follows it. A write on
-                        // a growth, never on a clock: a job that holds its memory writes nothing.
-                        if seen.mem_peak >= seen.peak_told.saturating_add(PEAK_STEP_BYTES) {
-                            seen.peak_told = seen.mem_peak;
-                            let mib = (seen.mem_peak / (1024 * 1024)).to_string();
-                            if let Err(e) = write_atomic(b, dir, MEM_PEAK, mib.as_bytes()) {
-                                annall::eline!("sleipnir job-exec: {MEM_PEAK}: {e}");
-                            }
-                        }
                     }
                     if looked.is_some_and(|s| killed(&s)) {
                         seen.oom_kill = true;

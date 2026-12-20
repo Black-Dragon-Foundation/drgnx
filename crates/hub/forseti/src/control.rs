@@ -104,6 +104,22 @@ pub enum State {
     },
 }
 
+impl State {
+    /// The reason that holds JOB off this machine in this state, if one does: every state but `Fill` holds a job by its
+    /// reason, except the drain for JOB itself (a machine that drains for a head keeps the room for that head; the head
+    /// is judged by the room, never held by its own reservation).
+    pub fn holds(&self, job: &JobId) -> Option<&Reason> {
+        match self {
+            State::Fill => None,
+            State::Hold(Reason::Drain { head }) if head == job => None,
+            State::Hold(reason)
+            | State::Slow { reason, .. }
+            | State::Shed { reason, .. }
+            | State::Freeze { reason, .. } => Some(reason),
+        }
+    }
+}
+
 /// The cooldown of one job after a freeze.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cooldown {
@@ -182,11 +198,13 @@ pub struct Running {
     pub tokens: u32,
 }
 
-/// The job the hub would give next, with its estimate.
+/// The job the hub would give next, with its estimate and the memory it declares at least (its `mem.min`): the start
+/// rule judges it by the one room formula with both, as the runner's admission does ([`admit_room`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Next {
     pub job: JobId,
     pub est: KeyEstimate,
+    pub min_mib: u64,
 }
 
 /// The head of the hub's queue, which waited `head-wait`.

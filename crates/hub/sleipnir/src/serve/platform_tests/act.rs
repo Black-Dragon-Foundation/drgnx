@@ -42,10 +42,27 @@ pub(super) fn running_j1(
     hello(b, &mut s);
     s.ready(b);
     out.take();
-    offer(b, &mut s);
+    // a key with history: a key with none counts half the machine's ceiling when a person is at it (the controller's
+    // estimate), which the fake's memory does not hold
+    s.handle(
+        b,
+        Frame::Job {
+            r: jr(),
+            spec: Box::new(crate::serve::tests_spec()),
+            priority: forseti::Priority::P3,
+            expected: None,
+            input_key: String::new(),
+            head: None,
+            est: forseti::estimate::KeyEstimate {
+                mem_p95_mib: Some(1024),
+                ..Default::default()
+            },
+        },
+    );
+    let answer = out.take();
     assert!(
-        matches!(out.take().first(), Some(Frame::Admit { .. })),
-        "admitted"
+        answer.iter().any(|f| matches!(f, Frame::Admit { .. })),
+        "admitted: {answer:?}"
     );
     s.handle(
         b,
@@ -112,8 +129,11 @@ fn a_slow_grower_away_is_shed_before_a_kernel_oom() {
     .unwrap();
 }
 
-/// [D] (5.3.5) A slowed job's own stall is the intended effect: memory some of the system over the slow target, and
-/// under the shed target, slows the job (its record says so) and never moves on to a shed, however long it lasts.
+/// [D] (5.3.5, Task 16b) A slowed job's own stall is the intended effect: memory some outside the work slice over the
+/// slow target (a claimant: the others stall) slows the job (its record says so); then only the system's file stalls
+/// (it counts the slowed slice too) and nothing outside does: that never moves on to a shed or a freeze, however long it
+/// lasts, and with no claimant left the slow is undone. (Others that stay over the slow target for four windows of
+/// slow do escalate, 5.3.1: `a_slow_grower_away_is_shed_before_a_kernel_oom` and the controller's tests.)
 #[test]
 fn a_slowed_jobs_own_stall_never_escalates() {
     saman::entry(|b| {
@@ -122,21 +142,28 @@ fn a_slowed_jobs_own_stall_never_escalates() {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, calls, _, dir) =
             running_j1(b, d.path(), MachineRole::Shared, false, false);
-        // 10 % of each window: over the away slow target (5 %); the work slice's own full stall stays 0
-        for _ in 0..10 {
-            window(b, (&mut s, &out), &clock, &calls, |r| {
-                r.mem_some_system_us += 200_000
-            });
-        }
+        // 10 % of a window outside the work slice (`system.slice`): over the away slow target (5 %)
+        window(b, (&mut s, &out), &clock, &calls, |r| {
+            r.mem_some_system_slice_us += 200_000;
+            r.mem_some_system_us += 200_000;
+        });
         assert!(
             Control::read(b, &dir).slowed,
             "slowed: {:?}",
             Control::read(b, &dir)
         );
         assert!(s.slowed("j1"));
+        // the slowed job's own stall: the system's file at 40 %, nothing outside the work slice
+        for _ in 0..10 {
+            window(b, (&mut s, &out), &clock, &calls, |r| {
+                r.mem_some_system_us += 800_000;
+            });
+        }
         let c = saman::lock(&calls);
         assert!(c.killed.is_empty(), "never shed: {:?}", c.killed);
         assert!(c.paused.is_empty(), "never frozen: {:?}", c.paused);
+        drop(c);
+        assert!(!s.slowed("j1"), "no claimant: the slow is undone");
     })
     .unwrap();
 }
@@ -293,6 +320,57 @@ fn a_serve_restart_keeps_a_frozen_job_frozen() {
             saman::lock(&calls2).unpaused.is_empty(),
             "the start leaves the controller's freeze"
         );
+    })
+    .unwrap();
+}
+
+/// [D] (5.3.5) A job the controller shed is not acted on again while it ends: its record's `killed` makes it protected,
+/// so a pressure that stays over the shed target kills it once, and its record counts one act.
+#[test]
+fn a_shed_job_is_never_shed_again_while_it_ends() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _, dir) =
+            running_j1(b, d.path(), MachineRole::Shared, false, false);
+        // the work slice stalls on memory over the away shed target, and goes on stalling while the killed job ends
+        for _ in 0..8 {
+            window(b, (&mut s, &out), &clock, &calls, |r| {
+                r.mem_full_work_us += 600_000
+            });
+        }
+        assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
+        let rec = Control::read(b, &dir);
+        assert!(rec.killed && rec.acted == 1, "{rec:?}");
+    })
+    .unwrap();
+}
+
+/// [D] The sampler's free for jobs is the controller's one figure: each push tells the telemetry thread the last `state`
+/// frame's `free_for_jobs_mib`, the figure the hub shows.
+#[test]
+fn the_telemetry_free_for_jobs_is_the_sent_frames() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _, _dir) =
+            running_j1(b, d.path(), MachineRole::Shared, false, false);
+        window(b, (&mut s, &out), &clock, &calls, |_| {});
+        let sent = s.link.sent_frame().expect("a state frame was sent");
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.telemetry = Some(tx);
+        s.telemetry_pushed = None;
+        s.telemetry_push();
+        let free: Vec<Option<i64>> = rx
+            .try_iter()
+            .filter_map(|c| match c {
+                super::super::telemetry::Cmd::Targets(_, free) => Some(free),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(free, vec![Some(sent.free_for_jobs_mib)]);
     })
     .unwrap();
 }

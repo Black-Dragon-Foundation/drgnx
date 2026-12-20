@@ -5,12 +5,10 @@
 
 use forseti::ceiling::{AUTO, hard};
 use forseti::estimate::{Estimate, Rows, window_of as of};
-use forseti::grant::{SizeCtx, SizeWhy, size};
-use forseti::history::{HistRow, Predicted, Reuse, RowSizing};
+use forseti::history::{HistRow, Reuse, RowSizing};
 use forseti::rerun::{OomGrant, Rerun, next};
 use forseti::sizing::SizingSettings;
-use forseti::warm::WarmMode;
-use forseti::{Grant, Range, Verdict};
+use forseti::{Grant, Verdict};
 use proptest::prelude::*;
 
 fn row(at: u64, peak: u64, verdict: Verdict, disturbed: bool, sz: RowSizing) -> HistRow {
@@ -67,32 +65,6 @@ fn est(rows: &[HistRow], s: &SizingSettings) -> Estimate {
     )
 }
 
-/// A job with no stage number: its maximum is `AUTO`; the machine gives jobs 30,000 MiB.
-fn ctx(heavy: bool) -> SizeCtx {
-    SizeCtx {
-        key: "clippy".into(),
-        mem: Range {
-            min: 512,
-            max: AUTO,
-        },
-        cores: Range { min: 1, max: 8 },
-        heavy,
-        unit_mib: None,
-        has_jobs: false,
-        budget_mem_mib: 30_000,
-        budget_cpu: 8.0,
-        waiting_fit: 1,
-        usable_mem_mib: 30_720,
-        max_job_mib: Some(30_000),
-        reachable_mib: u64::MAX,
-        predicted: Predicted::Cold,
-        mode: WarmMode::Cold { hits: 0, needed: 5 },
-        oom_jobs: None,
-        probes_running: 0,
-        probe_start_mib: u64::MAX,
-    }
-}
-
 /// [D] pure: the ceiling of an automatic job is the machine's room; an explicit maximum (a user's own `mem_mib`) still
 /// limits, and never past the machine.
 #[test]
@@ -104,22 +76,15 @@ fn an_auto_ceiling_is_the_machines_room_and_an_explicit_maximum_still_limits() {
     assert_eq!(hard(5120, None), 5120);
 }
 
-/// [D] pure (ipf11): the key's one run ended `oom` at a cap of 4,198 MiB, its peak 4,566. The next grant is above the old
-/// written ceiling of 5,120: the censored row counts as `peak × oom-bump`, the cap is the need × the cap margin, and the
-/// room of the machine is the only ceiling.
+/// [D] pure (ipf11): the key's one run ended `oom` at a cap of 4,198 MiB, its peak 4,566. The need is above the old
+/// written ceiling of 5,120: the censored row counts as `peak × OOM_BUMP`.
 #[test]
-fn a_key_that_ended_oom_at_its_cap_is_granted_past_the_old_written_ceiling() {
+fn a_key_that_ended_oom_at_its_cap_needs_more_than_the_old_written_ceiling() {
     let s = SizingSettings::default();
     let e = est(&[oom(100, 4566)], &s);
-    let need = (4566.0 * s.oom_bump).ceil() as u64;
-    let sized = size(&e, &ctx(true), &s).unwrap();
-    assert!(sized.grant.mem_cap_mib > 5120, "{sized:?}");
-    assert_eq!(
-        sized.grant.mem_cap_mib,
-        (need as f64 * s.cap_margin).ceil() as u64
-    );
-    assert_eq!(sized.grant.reserve_mib, need);
-    assert!(!sized.probe);
+    let need = (4566.0 * forseti::estimate::OOM_BUMP).ceil() as u64;
+    assert!(need > 5120);
+    assert_eq!(forseti::grant::need(&e, 1, forseti::grant::UNIT_MIB), need);
 }
 
 /// [D] pure (ipf11): the `oom` re-run reaches past the old ceiling. After one `oom` at 4,198 the second attempt asks what
@@ -147,24 +112,6 @@ fn an_oom_rerun_reaches_past_the_old_ceiling_up_to_the_machines_room() {
         panic!("a third attempt is allowed while the machine has room");
     };
     assert!(more > cap_mib && more <= room, "{more}");
-}
-
-/// [D] pure: a key with no history. A light job starts at the light cap (one value for every stage), not at a written
-/// maximum; a heavy one is a probe and reserves the machine's whole room.
-#[test]
-fn a_key_with_no_history_is_a_light_start_or_a_probe_at_the_machines_room() {
-    let s = SizingSettings::default();
-    let e = Estimate::Unknown {
-        why: forseti::estimate::UnknownWhy::NoRows,
-    };
-    let light = size(&e, &ctx(false), &s).unwrap();
-    assert_eq!(light.why, SizeWhy::Light);
-    assert!(!light.probe);
-    assert_eq!(light.grant.mem_cap_mib, s.light_cap_mib);
-    let heavy = size(&e, &ctx(true), &s).unwrap();
-    assert!(heavy.probe, "{heavy:?}");
-    assert_eq!(heavy.grant.mem_cap_mib, 30_000);
-    assert_eq!(heavy.grant.reserve_mib, 30_000);
 }
 
 /// [D] pure: a peak measured while the run was disturbed (memory under pressure, paused, squeezed) never lowers the
@@ -196,11 +143,10 @@ fn a_disturbed_run_never_lowers_the_figure() {
 }
 
 proptest! {
-    /// [P] The figure follows the peaks: the grant's cap is never under the cap margin times the biggest undisturbed
-    /// peak of the last `cold-runs` cold runs, whatever order they come in, and restarts (the same rows again) give the
-    /// same figure; it is never above the machine's room.
+    /// [P] The figure follows the peaks: the envelope is never under the biggest undisturbed peak of the last `cold-runs`
+    /// cold runs, whatever order they come in, and restarts (the same rows again) give the same figure.
     #[test]
-    fn the_cap_follows_the_undisturbed_peaks_and_stays_in_the_machines_room(
+    fn the_figure_follows_the_undisturbed_peaks(
         peaks in proptest::collection::vec((600u64..20_000, any::<bool>()), 1..8)
     ) {
         let s = SizingSettings::default();
@@ -218,12 +164,8 @@ proptest! {
             .collect();
         let again = est(&rows, &s);
         prop_assert_eq!(&again, &est(&rows, &s));
-        if let Ok(sized) = size(&again, &ctx(true), &s) {
-            prop_assert!(sized.grant.mem_cap_mib <= 30_000);
-            if let Some(top) = window.iter().max() {
-                let want = ((*top as f64) * s.cap_margin).ceil() as u64;
-                prop_assert!(sized.grant.mem_cap_mib >= want.min(30_000), "{sized:?} {top}");
-            }
+        if let (Some(top), Estimate::Known { envelope_mib, .. }) = (window.iter().max(), &again) {
+            prop_assert!(*envelope_mib >= *top, "{again:?} {top}");
         }
     }
 }

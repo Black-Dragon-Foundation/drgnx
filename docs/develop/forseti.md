@@ -236,10 +236,7 @@ carves its share at start.
 
   `eff` is the job's effective priority; none of F1's checks reads it.
 - **`admit_with_need(job, eff, exp, m, budget, limits, need_mib)`**: `admit` with the memory the job needs now (check 4
-  reads `need_mib`, not `mem_min`); `admit` is it with `mem_min`. The runner passes 0 and sizes the grant after
-  (`grant::size_for`), so the memory is judged once, against the need of the grant.
-- **The grant** is `grant::size` (see "Sizing a job" below): the need, `{jobs}`, the reserve, the cap and the cores
-  come from one function of the estimate and the machine. It replaces `size`, `size_capped`, `oom_rerun` and `jobs_for`.
+  reads `need_mib`, not `mem_min`); `admit` is it with `mem_min`.
 - **`head_protection(job, eff, machine, expected_s, reservation, now)`**: the head's reservation applied to a start
   that `admit` allows: while `backfill_ok` refuses it, the job waits as `WaitReason::HeadProtection(head)`. With no
   reservation nothing is held. (F1's version, a hold after 600 s of waiting, is replaced by backfill.)
@@ -273,38 +270,18 @@ a timer or a count of runs.
   censored (a censored run stopped early), so a class does not change when the prune drops a censored row. The envelope is the biggest sample of the last
   `cold-runs` cold rows; it never falls with age.
 - **The need** (`grant::need(est, n, unit_mib)`): `max(256 MiB + sum of the n biggest unit peaks, the biggest cold
-  sample at jobs ≤ n)`. `grant::size(est, ctx, settings)` picks the largest `{jobs}` whose `need × cap-margin` fits
-  the room, reserves `need`, caps at `need × cap-margin`, and gives the cores (the CPU share, or the key's parallelism
-  when that is less). A heavy job with no cold row is a *probe*: it reserves its whole cap and takes one of the
-  machine's `probes` slots (`WaitReason::Probe`); the runner refuses a job when they are full, and the hub then keeps
-  that job off that runner until a `finished` frame, a `hello-ok` or a lost link of the runner (`Remote::busy_held`,
-  docs/develop/hub.md). `grant::size_for(basis, key, spec, m, limits, budget, probes)` builds the
-  context from a runner's own machine and the hub's `Basis` (the offer frame's `sizing`).
-- **What a running job holds follows its use** (`grant::held_mib`): one rule for a probe and for every other job. A job
-  starts at its grant (a probe at its ceiling), and from the first peak told the budget counts `peak × hold-margin`
-  (`jobs.sizing.hold-margin`, default 1.25), never under `hold-floor` (`jobs.sizing.hold-floor`, 2048 MiB), never under
-  the peak, never over the grant. A key with history counts at least its learned p95 peak (`Expected::mem_p95_mib`) at
-  the margin from its start, so a build that is known to grow is not given away while its first peak is small; a key
-  with a small p95 (a cached `clippy`) holds the floor. There is no age gate (an older rule held the whole grant for
-  half of the expected time, and two young jobs then held 18 GB while they used 0.5 GB, runner finding F8). The cap
-  (`MemoryMax`, the grant) does not change: the hold is a view of the budget, never a limit. One window remains: a job
-  that grows faster than job-exec's look (every 1 s, in 64 MiB steps) can use more than it holds for one look. The
-  controller covers it: the grow rule (`GROW_AT_PCT`, 85% of the cap) raises the cap, the budget counts the real
-  `MemAvailable`, and the `oom` re-run follows a kill. `memory.high` is not used for this: a throttle at the hold
-  livelocked a job (proof 10j2), because a throttled job cannot tell its peak. The peak is a fact of the attempt's job-exec: it writes `mem-peak` (MiB) in the attempt's folder each time
-  its peak grew by 64 MiB (an event on growth, no clock), and `serve` reads it at every machine read (`work::running_of`),
-  so a restart restores the reservation from the folder. `probes` is the upper bound of probes at once; how many run is
-  what the budget lets in. A stage writes no memory number (a `mem` line is refused when it is planned): its spec's
-  `mem_mib.max` is `ceiling::AUTO`, and `ceiling::hard(spec_max, machine_mib)` is the one ceiling, the machine's room (the
-  runner's per-job figure, else its usable memory). The grant, the live grow and the `oom` re-run go up to it and not past
-  it; the figure of a key is its rows (the need, times `cap-margin`). A key with no cold row and not heavy starts at
-  `light-cap` (`jobs.sizing.light-cap`, 1024 MiB); a heavy one is a probe that starts at `probe-start` (`jobs.sizing.probe-start`, 11264 MiB: about the largest single process of a Rust build at `hold-margin`), never over its ceiling, and never at the whole room (a probe must not hold the machine; a miss is raised ahead of the tokens or re-run by its `oom`). Only the attempt after `evict-max` evictions keeps the whole ceiling. A key with no rows of its own reads its siblings first (`forseti::sibling_keys`: the same stage on another tree-size bucket or selection; `Rows::neighbour`), so a tree that grew across a power of two does not start blind. A clean cold run ends an older `oom` row's `peak × oom-bump` guess. The room is never more
-  than `SizeCtx::reachable_mib`: what is free if all our running jobs ended (the memory the OS and the user's programs
-  leave, less the floor and the user's reserve). A demand above it would wait for a room that no end of any job can make
-  (proof ipf12: the machine's total less floor and reserve was 2,786 MiB above it), and every job behind it. A disturbed run (paused,
-  squeezed, evicted) never enters the cold window; a censored one stays, as the lower bound it is.
+  sample at jobs ≤ n)`; `unit_mib` is the pack's unit figure (`Basis::unit_mib`), else `grant::UNIT_MIB` (2048 MiB).
+  The `oom` re-run reads it for the attempt's `{jobs}`. There is no grant function, no probe and no hold (the
+  allocator design, 5.7): the machine's controller admits a job against its one free figure and reads what each running
+  job uses (`work::running_of`: its measured use, never a learned figure). A stage writes no memory number (a `mem`
+  line is refused when it is planned): its spec's `mem_mib.max` is `ceiling::AUTO`, and `ceiling::hard(spec_max,
+  machine_mib)` is the one ceiling, the machine's room. A key with no rows of its own reads its siblings first
+  (`forseti::sibling_keys`: the same stage on another tree-size bucket or selection; `Rows::neighbour`), so a tree that
+  grew across a power of two does not start blind. An `oom` row counts as `peak × estimate::OOM_BUMP` (1.5) until a
+  clean cold run ends the guess. A disturbed run (paused, squeezed, evicted) never enters the cold window; a censored one
+  stays, as the lower bound it is.
 - **The warm mode** (`warm::mode`, `predict`): a key earns the warm figure when its last `warm-hits` warm predictions were
-  all hits; the mode is a function of the rows. `warm-reserve` is `cold`, `typical` or `auto`.
+  all hits; the mode is a function of the rows.
 - **The `oom` re-run** (`rerun::next(mode, max, prior, want_mib, ceiling_mib)`, pure): each re-run is strictly larger than
   every earlier attempt: a larger cap first, then fewer `{jobs}` at the ceiling; else `NeedsMoreThanTheMachine`; and
   `OomRerunsUsed` when the mode's count is used. The job store carries it out (`Event::Oom`, `Requeue::Oom`,
@@ -316,14 +293,9 @@ a timer or a count of runs.
   (`leidangr::runners::sizing_table::resolve`). The keys of the old admission (`cap-margin`, `reserve-margin`,
   `warm-reserve`, `hold-margin`, `hold-floor`, `probe-start`, `unit-mib`, `light-cap`, `oom-bump`, `free-share`,
   `settle`, `danger-settle`) are refused by name (`sizing_table::DEAD_KEYS`; the allocator design, step 9): the
-  machine's controller replaced them. The fields that the estimate, the grant and the hold still read (`cap_margin`,
-  `hold_margin`, `hold_floor_mib`, `probe_start_mib`, `light_cap_mib`, `oom_bump`, `unit_mib`, `warm_reserve`,
-  `reserve_margin`) keep their defaults until the deletions of the design's §5.7 remove them; the names in this section
-  are those fields.
-- **A job with no history is a probe** (decided with the design's accepted doubts): a heavy job whose key has no cold row
-  reserves its whole cap, not `mem_min`, and waits until the budget holds it. A job below the heavy bar (a light one)
-  reserves its `mem_max`. Both cost room until one cold run is in the history; the alternative, a small first reservation,
-  made the first run of a build end `oom` at a cap taught to nobody.
+  machine's controller replaced them, and `SizingSettings` has no field of them (the design's §5.7). The fixed figures
+  that remain are constants: `grant::UNIT_MIB`, `estimate::OOM_BUMP` and `rerun::CAP_MARGIN` (1.2, the `oom` re-run's
+  cap over its want).
 - **A frozen job keeps its freeze when a `serve` starts**: the attempt's `control` record says the freeze stands, and
   the new controller thaws it by its own rule. An attempt whose `disturbed` mark says `paused` with no freeze in its
   record and no user's mark is unpaused at the start.
@@ -337,8 +309,8 @@ a timer or a count of runs.
   a re-run is `ceiling::hard(mem.max, that figure)`: a job's own explicit maximum (a user's `mem_mib`) when that is
   lower; with no figure, an automatic job has no ceiling and the re-run asks what the estimate wants.
 - **`why`** (`forseti::why`) words the sizing for `jobs why`: the estimate's state and source, the need at one job and
-  at the run's `{jobs}`, the grant and why, the probe slot, the warm mode with its record (each prediction a hit or a
-  miss), and each `oom` attempt with its end.
+  at the run's `{jobs}`, the warm mode with its record (each prediction a hit or a miss), and each `oom` attempt with its
+  end.
 - **The jobserver** (`jobserver::tokens(&PoolInput)`): the smaller of the CPU and the memory the machine can give the
   pool, where the memory counts the biggest unit peaks (`PoolInput::units`), less the cores a waiting P1-P2 job needs, at
   least 1. `sleipnir` keeps the fifos (`Derived::jobserver` jobs take part), one for each job.

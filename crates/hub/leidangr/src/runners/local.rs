@@ -13,7 +13,7 @@
 //! ([`LocalRunner::light_only_at`]); its disk guard is a runner's ([`LocalRunner::disk_pass`]: the same register, `plan`
 //! and `apply`, in process, over the hub's job folder).
 
-use forseti::control::{State, StateFrame};
+use forseti::control::StateFrame;
 use forseti::disk::{DiskReport, DiskRules, Evicted, Pins};
 use forseti::estimate::KeyEstimate;
 use forseti::{Grant, JobSpec, MachineRole, WaitReason};
@@ -94,24 +94,22 @@ impl Default for Admission {
     }
 }
 
-/// Whether in-place job SPEC, with estimate EST, may start on this machine now: this machine's `serve` said FRAME last,
-/// and PULLING says whether its pull stands. Its controller must be in `fill`; the room is the one formula
+/// Whether in-place job JOB (its spec SPEC), with estimate EST, may start on this machine now: this machine's `serve`
+/// said FRAME last, and PULLING says whether its pull stands. Its controller must be in `fill`, or drain for JOB itself
+/// ([`forseti::control::State::holds`]: a job is never held by its own reservation); the room is the one formula
 /// ([`forseti::control::admit_room`]) on FRAME, so this admission and the frame never disagree; and the job answers the
 /// pull, as a runner's job does. The grant: the cores of its learned parallelism, a cap of the job's own maximum under
 /// MAX_JOB_MIB (the user's per-job ceiling) and the machine's ceiling, and the memory its estimate counts.
 pub fn in_place(
+    job: &forseti::JobId,
     spec: &JobSpec,
     est: &KeyEstimate,
     frame: &StateFrame,
     pulling: bool,
     max_job_mib: Option<u64>,
 ) -> Result<Grant, WaitReason> {
-    match &frame.state {
-        State::Fill => {}
-        State::Hold(reason)
-        | State::Slow { reason, .. }
-        | State::Shed { reason, .. }
-        | State::Freeze { reason, .. } => return Err(reason.wait_reason(frame.mode)),
+    if let Some(reason) = frame.state.holds(job) {
+        return Err(reason.wait_reason(frame.mode));
     }
     let min = spec.mem_mib.min;
     forseti::control::admit_room(est, min, frame)?;
@@ -396,7 +394,7 @@ mod tests {
     use super::*;
     use crate::runners::queue::blank_spec;
     use forseti::ceiling::Mode;
-    use forseti::control::{FreeTerms, Reason};
+    use forseti::control::{FreeTerms, Reason, State};
     use proptest::prelude::*;
 
     // [D] pure: by count, the machines list shows the count
@@ -465,30 +463,73 @@ mod tests {
             max: 8192,
         };
         let e = est(Some(2000));
+        let x1 = forseti::JobId("x1".into());
         let roomy = frame(20_000, 0, 0, 0);
-        let g = in_place(&spec, &e, &roomy, true, None).expect("room and a pull");
+        let g = in_place(&x1, &spec, &e, &roomy, true, None).expect("room and a pull");
         assert_eq!(g.reserve_mib, 2000);
         assert!(
             matches!(
-                in_place(&spec, &e, &roomy, false, None),
+                in_place(&x1, &spec, &e, &roomy, false, None),
                 Err(WaitReason::NoRoom { .. })
             ),
             "no pull stands"
         );
         assert!(matches!(
-            in_place(&spec, &e, &frame(2500, 0, 0, 0), true, None),
+            in_place(&x1, &spec, &e, &frame(2500, 0, 0, 0), true, None),
             Err(WaitReason::NoRoom { .. })
         ));
         let mut held = roomy.clone();
         held.state = State::Hold(Reason::Settle);
         assert_eq!(
-            in_place(&spec, &e, &held, true, None),
+            in_place(&x1, &spec, &e, &held, true, None),
             Err(Reason::Settle.wait_reason(held.mode))
         );
-        let capped = in_place(&spec, &e, &frame(20_000, 6000, 0, 0), true, Some(16_384)).unwrap();
+        let capped = in_place(
+            &x1,
+            &spec,
+            &e,
+            &frame(20_000, 6000, 0, 0),
+            true,
+            Some(16_384),
+        )
+        .unwrap();
         assert_eq!(
             capped.mem_cap_mib, 6000,
             "the machine's ceiling caps the grant"
+        );
+    }
+
+    // [D] pure (the c42 gate, 2026-12-20: its job waited on "local: room is kept for job X", X itself): a machine that
+    // drains for head X keeps the room for X, and X is judged by the room and the pull, never held by its own
+    // reservation; another job is held by it
+    #[test]
+    fn a_job_is_never_held_by_its_own_reservation() {
+        let mut spec = blank_spec("x1");
+        spec.mem_mib = forseti::Range {
+            min: 1024,
+            max: 8192,
+        };
+        let e = est(Some(2000));
+        let (x1, x2) = (forseti::JobId("x1".into()), forseti::JobId("x2".into()));
+        let mut draining = frame(20_000, 0, 0, 0);
+        draining.state = State::Hold(Reason::Drain { head: x1.clone() });
+        assert!(
+            in_place(&x1, &spec, &e, &draining, true, None).is_ok(),
+            "the head starts in the room kept for it"
+        );
+        let mut full = frame(1000, 0, 0, 0);
+        full.state = draining.state.clone();
+        assert!(
+            matches!(
+                in_place(&x1, &spec, &e, &full, true, None),
+                Err(WaitReason::NoRoom { .. })
+            ),
+            "with no room yet the head waits for room, not for itself"
+        );
+        assert_eq!(
+            in_place(&x2, &spec, &e, &draining, true, None),
+            Err(WaitReason::HeadProtection(x1)),
+            "another job waits for the head"
         );
     }
 
@@ -510,7 +551,7 @@ mod tests {
             let f = frame(free, ceiling, need, owed);
             let e = est(p95);
             prop_assert_eq!(
-                in_place(&spec, &e, &f, true, None).is_ok(),
+                in_place(&forseti::JobId("x1".into()), &spec, &e, &f, true, None).is_ok(),
                 forseti::control::admit_room(&e, min, &f).is_ok()
             );
         }

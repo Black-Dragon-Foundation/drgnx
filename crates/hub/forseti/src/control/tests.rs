@@ -241,6 +241,7 @@ fn a_slow_never_goes_below_memory_current() {
 fn several_starts_in_one_window_settle_by_effect() {
     let mut f = facts(MachineRole::Shared, Mode::Away);
     f.next = Some(Next {
+        min_mib: 0,
         job: id("n"),
         est: est(3000),
     });
@@ -274,6 +275,7 @@ fn no_start_over_the_ceiling() {
     let mut f = facts(MachineRole::Shared, Mode::Present);
     f.ceiling_mib = 4000;
     f.next = Some(Next {
+        min_mib: 0,
         job: id("n"),
         est: est(2000),
     });
@@ -298,6 +300,7 @@ fn no_start_over_the_ceiling() {
 fn one_no_rows_start_per_window() {
     let mut f = facts(MachineRole::Shared, Mode::Away);
     f.next = Some(Next {
+        min_mib: 0,
         job: id("n"),
         est: no_rows(),
     });
@@ -322,6 +325,7 @@ fn one_no_rows_start_per_window() {
 fn a_hold_target_over_stops_a_start() {
     let mut f = facts(MachineRole::Shared, Mode::Away);
     f.next = Some(Next {
+        min_mib: 0,
         job: id("n"),
         est: est(500),
     });
@@ -675,6 +679,7 @@ fn a_throttled_own_job_never_stops_admission() {
     press(&mut f, Signal::MemSomeSystem, 81.0);
     f.pressure.per_job_mem_some.insert(id("a"), 93.0);
     f.next = Some(Next {
+        min_mib: 0,
         job: id("next"),
         est: est(2000),
     });
@@ -741,6 +746,7 @@ fn a_mode_change_writes_weights_and_tokens_only() {
     let mut f = facts(MachineRole::Shared, Mode::Present);
     f.running = vec![job("a", Priority::P3, 500, 500, 600, 10.0)];
     f.next = Some(Next {
+        min_mib: 0,
         job: id("n"),
         est: est(100),
     });
@@ -784,6 +790,7 @@ fn the_re_read_arms_only_while_not_fill_and_a_job_waits() {
     let mut f = facts(MachineRole::Shared, Mode::Away);
     f.waiting = true;
     f.next = Some(Next {
+        min_mib: 0,
         job: id("n"),
         est: est(40_000),
     });
@@ -796,6 +803,24 @@ fn the_re_read_arms_only_while_not_fill_and_a_job_waits() {
     assert_eq!(arms, 1, "not Fill and a job waits: {a:?}");
     assert!(a.contains(&Action::ArmReRead { at_ms: 102_000 }));
     assert_eq!(n.reread_at_ms, Some(102_000));
+    // a look that is no window (a refusal's read): one armed already, none more
+    let (same, a) = run(&n, &f, Event::JobWaiting);
+    assert!(
+        !a.iter().any(|x| matches!(x, Action::ArmReRead { .. })),
+        "{a:?}"
+    );
+    assert_eq!(same.reread_at_ms, Some(102_000));
+    // none armed: that look arms one, or a refused job on an idle runner (no window comes) would wait for ever
+    let unarmed = Ctl {
+        reread_at_ms: None,
+        ..n.clone()
+    };
+    let (armed, a) = run(&unarmed, &f, Event::JobWaiting);
+    assert!(
+        a.iter().any(|x| matches!(x, Action::ArmReRead { .. })),
+        "{a:?}"
+    );
+    assert!(armed.reread_at_ms.is_some());
     // no job waits: disarm
     f.waiting = false;
     let (m, a) = run(&n, &f, Event::Window);
@@ -819,6 +844,7 @@ fn a_job_waiting_event_pulls_at_once_in_fill() {
     let mut f = facts(MachineRole::Shared, Mode::Away);
     f.waiting = true;
     f.next = Some(Next {
+        min_mib: 0,
         job: id("n"),
         est: est(500),
     });
@@ -835,6 +861,7 @@ fn the_draining_head_blocks_other_pulls() {
         drain_here: true,
     });
     f.next = Some(Next {
+        min_mib: 0,
         job: id("small"),
         est: est(500),
     });
@@ -918,6 +945,7 @@ fn without_pressure_files_the_controller_never_sheds() {
     let mut g = facts(MachineRole::Shared, Mode::Away);
     g.psi = false;
     g.next = Some(Next {
+        min_mib: 0,
         job: id("n"),
         est: est(500),
     });
@@ -951,6 +979,7 @@ fn a_dedicated_machine_is_always_away() {
 fn a_contention_oom_holds_one_window() {
     let mut f = facts(MachineRole::Shared, Mode::Away);
     f.next = Some(Next {
+        min_mib: 0,
         job: id("n"),
         est: est(500),
     });
@@ -1014,6 +1043,7 @@ fn room_facts() -> Facts {
         r.est.wall_p95_s = Some(5.0);
     }
     f.next = Some(Next {
+        min_mib: 0,
         job: id("head"),
         est: est(15_000),
     });

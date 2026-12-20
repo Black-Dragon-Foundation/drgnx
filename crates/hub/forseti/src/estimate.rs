@@ -180,7 +180,7 @@ pub enum Source {
 /// One row of the cold window.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ColdSample {
-    /// The row's peak, or `peak × oom-bump` for a censored row.
+    /// The row's peak, or `peak × OOM_BUMP` for a censored row.
     pub sample_mib: u64,
     /// The `{jobs}` of the run (0: none).
     pub jobs: u32,
@@ -243,10 +243,13 @@ fn usable(r: &HistRow) -> bool {
         && !(r.disturbed && !r.sz.censored_mem)
 }
 
-/// A row's sample: its peak, or `peak × oom-bump` when it is censored.
-fn sample(r: &HistRow, s: &SizingSettings) -> u64 {
+/// What a censored peak counts as: `peak × OOM_BUMP` (a fixed figure; the dead key `oom-bump` set it).
+pub const OOM_BUMP: f64 = 1.5;
+
+/// A row's sample: its peak, or `peak × OOM_BUMP` when it is censored.
+fn sample(r: &HistRow) -> u64 {
     if r.sz.censored_mem {
-        up(r.mem_peak_mib as f64 * s.oom_bump)
+        up(r.mem_peak_mib as f64 * OOM_BUMP)
     } else {
         r.mem_peak_mib
     }
@@ -339,7 +342,7 @@ fn known(rows: &[HistRow], s: &SizingSettings, source: Source) -> Option<Estimat
     let window: Vec<ColdSample> = cold_rows
         .iter()
         .map(|r| ColdSample {
-            sample_mib: sample(r, s),
+            sample_mib: sample(r),
             jobs: r.sz.jobs,
             censored: r.sz.censored_mem,
             at: r.at,

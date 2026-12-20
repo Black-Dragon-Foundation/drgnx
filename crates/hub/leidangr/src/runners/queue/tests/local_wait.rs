@@ -10,7 +10,9 @@ fn a_job_that_waits_for_the_machine_reads_nothing() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            // the live admission: an in-place job waits for this machine's serve (a fixed count would start it here, and a
+            // job that runs here is read)
+            let (q, _rx) = live_queue(b, dir.path());
             assert!(
                 !q.core(|st| st.wants_sampling()),
                 "an idle queue reads nothing"

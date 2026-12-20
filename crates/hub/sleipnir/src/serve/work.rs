@@ -34,47 +34,15 @@ pub(super) struct Ctx {
     pub bundle: String,
 }
 
-/// The peak a running attempt's job-exec told, MiB ([`jobexec::MEM_PEAK`] in the attempt's folder under ROOT); none: it told
-/// none yet (a job under its first step), or it is no Linux job.
-pub(super) fn peak_told(b: &saman::Blocking, root: &Path, m: &Meta) -> Option<u64> {
-    let dir = attempts::dir(root, &m.r.job, m.r.attempt);
-    eitri::read_string(
-        b,
-        Path::new(&dir.join(crate::linux::jobexec::MEM_PEAK)),
-        eitri::SMALL_FILE,
-    )
-    .ok()?
-    .trim()
-    .parse()
-    .ok()
-}
-
 /// Our running attempts METAS as `forseti` counts them (an admitted attempt that has not launched yet counts from its
-/// admission, with its whole reserve and no use), with CURRENT their memory in use and PEAK the peak of each so far. A
-/// job reserved its whole grant at its admission; once it has run, what it holds is one rule for every job
-/// ([`forseti::grant::held_mib`]): its peak at the margin, or the key's learned p95 at the margin when that is more. The
-/// memory it does not need frees the budget at every look, and the offer that waited on it is judged again.
-pub(super) fn running_of(
-    metas: &[Meta],
-    current: impl Fn(&str) -> Option<u64>,
-    peak: impl Fn(&Meta) -> Option<u64>,
-) -> Vec<RunningJob> {
+/// admission), with CURRENT their memory in use. What a job holds is the memory the controller counted for it at its
+/// start (its grant's `reserve_mib`): the old hold by peak and cold p95 is gone (allocator design 5.7).
+pub(super) fn running_of(metas: &[Meta], current: impl Fn(&str) -> Option<u64>) -> Vec<RunningJob> {
     metas
         .iter()
         .map(|m| {
             let started = m.started().unwrap_or_else(|| m.admitted());
-            let reserve_mib = if m.probe || m.started().is_some() {
-                // a running job holds what its peak (or its key's history) needs, not what it was sized for
-                // (the grant is unchanged: a view at every look, no second store)
-                forseti::grant::held_mib(
-                    m.grant.reserve_mib,
-                    peak(m).unwrap_or(0),
-                    m.expected.and_then(|e| e.mem_p95_mib),
-                    &m.hold,
-                )
-            } else {
-                m.grant.reserve_mib
-            };
+            let reserve_mib = m.grant.reserve_mib;
             RunningJob {
                 id: JobId(m.r.job.clone()),
                 priority: m.priority,
@@ -197,11 +165,7 @@ impl Ctx {
             .platform
             .machine(b, now_s(), &self.limits)
             .map_err(|e| e.to_string());
-        let running = running_of(
-            started,
-            |id| self.platform.current_mib(b, id),
-            |m| peak_told(b, &self.cfg.root, m),
-        );
+        let running = running_of(started, |id| self.platform.current_mib(b, id));
         let units = running
             .iter()
             .filter_map(|r| Some((r.id.0.clone(), self.platform.weight_unit(b, &r.id.0)?)))

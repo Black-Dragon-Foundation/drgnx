@@ -178,6 +178,7 @@ fn start_on<W: Write>(
         pressure,
         ..Fake::new(runtime)
     };
+    saman::lock(&calls).avail = Some(fake.avail_mib.clone());
     let mut cfg = Config {
         root: d.join("root"),
         prefix: "t".into(),
@@ -388,7 +389,6 @@ fn the_live_ids_name_the_caches_a_running_attempt_mounts() {
             },
             jobs: 1,
             probe: false,
-            hold: Default::default(),
             expected: None,
             est: Default::default(),
             bundle: String::new(),
@@ -417,78 +417,6 @@ fn the_live_ids_name_the_caches_a_running_attempt_mounts() {
         for id in &want {
             assert!(ids.contains(id), "{id} is not kept: {ids:?}");
         }
-    })
-    .unwrap();
-}
-
-/// [D] (proof 10e) a running probe holds its ceiling until its job-exec tells a peak; then its reservation is the peak
-/// times the margin (never under the peak, never over the ceiling). A job that is no probe holds its grant whatever its
-/// peak. A restart reads the same file, so the reservation comes back.
-#[test]
-fn a_running_probes_reservation_follows_the_peak_its_job_exec_told() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let root = d.path().join("root");
-        let meta = |probe: bool| attempts::Meta {
-            hub_id: "hubA".into(),
-            r: jr(),
-            spec: tests_spec(),
-            priority: forseti::Priority::P3,
-            grant: forseti::Grant {
-                cores: 1,
-                mem_cap_mib: 22_528,
-                reserve_mib: 22_528,
-            },
-            jobs: 1,
-            probe,
-            hold: forseti::sizing::HoldRule {
-                margin: 2.0,
-                floor_mib: 2048,
-            },
-            expected: None,
-            est: Default::default(),
-            bundle: String::new(),
-            unit: None,
-            record: forseti::attempt::Attempt::restored("j", 1, 0, 0, Some(5)),
-            input_key: String::new(),
-            slot: None,
-            no_trace: None,
-        };
-        let dir = attempts::dir(&root, "j1", 1);
-        eitri::fs::create_dir_all(b, &dir).unwrap();
-        let reserve = |m: &attempts::Meta| {
-            work::running_of(
-                std::slice::from_ref(m),
-                |_| Some(0),
-                |m| work::peak_told(b, &root, m),
-            )[0]
-            .reserve_mib
-        };
-        assert_eq!(reserve(&meta(true)), 22_528, "no peak told: the ceiling");
-        eitri::replace_file(
-            b,
-            std::path::Path::new(&dir.join(crate::linux::jobexec::MEM_PEAK)),
-            b"4000",
-        )
-        .unwrap();
-        assert_eq!(
-            reserve(&meta(true)),
-            8000,
-            "the peak 4000 at the hub's margin 2.0, not the runner's own 1.25"
-        );
-        // no probe, started long ago (second 5): it follows its peak the same way once past half its time
-        assert_eq!(
-            reserve(&meta(false)),
-            8000,
-            "past half its time: the peak at the margin"
-        );
-        eitri::replace_file(
-            b,
-            std::path::Path::new(&dir.join(crate::linux::jobexec::MEM_PEAK)),
-            b"30000",
-        )
-        .unwrap();
-        assert_eq!(reserve(&meta(true)), 30_000, "never under the peak it told");
     })
     .unwrap();
 }
@@ -1426,6 +1354,12 @@ fn the_hello_runs_a_cleanup() {
     .unwrap();
 }
 
+/// The fake machine's available memory is MIB from now on (`Fake::avail_mib`; the calls' `read` holds no memory figure).
+fn set_avail(calls: &Shared<Calls>, mib: u64) {
+    let avail = saman::lock(calls).avail.clone().expect("a test's serve");
+    *saman::lock(&avail) = mib;
+}
+
 fn offer(b: &saman::Blocking, s: &mut Serve<Out>) {
     s.handle(
         b,
@@ -1921,7 +1855,6 @@ fn a_pass_keeps_an_uncollected_job_folder_and_drops_a_collected_one() {
                 },
                 jobs: 1,
                 probe: false,
-                hold: Default::default(),
                 expected: None,
                 est: Default::default(),
                 bundle: "v1".into(),

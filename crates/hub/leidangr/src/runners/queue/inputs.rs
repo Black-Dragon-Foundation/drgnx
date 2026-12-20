@@ -282,7 +282,7 @@ impl Queue {
             return cant(WaitReason::OnBattery);
         }
         // its memory and disk are the runner's word (its last state), as a hint
-        if let Some(why) = Self::hint_refusal(Some(rd), u64::from(b.disk_gib) * 1024) {
+        if let Some(why) = Self::hint_refusal(Some(rd), None, u64::from(b.disk_gib) * 1024) {
             return cant(why);
         }
         let free = rd.state.free_for_jobs_mib;

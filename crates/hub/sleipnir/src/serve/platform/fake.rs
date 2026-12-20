@@ -99,6 +99,9 @@ pub struct Calls {
     pub dirs: Vec<PathBuf>,
     /// Whether the fake machine runs on battery (its `on_ac` is then false).
     pub on_battery: bool,
+    /// The lock of [`Fake::avail_mib`] itself (the one figure, not a copy), for a test that holds only the calls; set when
+    /// the test's `serve` starts.
+    pub avail: Option<Shared<u64>>,
 }
 
 /// The units the fake says are up, shared with the test.

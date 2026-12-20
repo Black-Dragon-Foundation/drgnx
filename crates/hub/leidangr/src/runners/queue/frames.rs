@@ -1647,14 +1647,14 @@ impl Queue {
             if forseti::split::remaining_rows(&suite.listed, &done).is_empty() {
                 let rows = st.rows.remove(job).unwrap_or_default();
                 let ran = json!({"verdict": "Pass"});
-                let result = merged(&ran, &rows, &j.spec, Some(suite));
+                let mut result = merged(&ran, &rows, &j.spec, Some(suite));
                 let runner = st.attempts.attempt(job, n).map(|a| a.runner.clone());
                 let shared = runner.clone().filter(|r| {
                     st.runners
                         .get(r)
                         .is_some_and(|x| x.r.trust == RunnerTrust::Shared)
                 });
-                let evidence = Self::evidence_of(st, job, &result, runner.as_deref());
+                let evidence = Self::evidence_of(st, job, &mut result, runner.as_deref());
                 if let (true, Some(r)) = (evidence.facts_changed(), runner.as_deref()) {
                     Self::reprobe(st, r);
                 }
@@ -1863,13 +1863,20 @@ impl Queue {
     /// What a finished stage job gives the pass index with its end: each unit it ran that passed, from the plan kept
     /// beside the job and the rows of its RESULT. Nothing for a run that did not go to its end (a timeout, a kill, a
     /// crash, an eviction or an infra stop left rows half written), for a machine that is not the user's (a shared
-    /// runner's word is no pass: MACHINE is where it ran, none for here), and for a job that kept no plan.
+    /// runner's word is no pass: MACHINE is where it ran, none for here), and for a job that kept no plan. The recording
+    /// leaves RESULT here, unread: the job store's thread reads it (the owner reads only its facts).
     pub(super) fn evidence_of(
         st: &Core,
         job: &str,
-        result: &Value,
+        result: &mut Value,
         machine: Option<&str>,
     ) -> jb::Evidence {
+        // moved, not copied: a recording is tree-sized, and the owner answers in 100 ms
+        let raw = result
+            .as_object_mut()
+            .and_then(|o| o.remove("recorded"))
+            .filter(|v| !v.is_null());
+        let result = &*result;
         let none = jb::Evidence::default();
         let Some(j) = st.job(job) else {
             return none;
@@ -1963,18 +1970,26 @@ impl Queue {
             .map(|s| s.tree)
             .unwrap_or_default();
         let pending = if traced {
-            let rec = match result.get("recorded").filter(|v| !v.is_null()) {
-                None => return unrecorded(jb::recorded::NotRecorded::NoRecording),
-                Some(v) => match serde_json::from_value::<forseti::recorded::Recorded>(v.clone()) {
-                    Ok(rec) => rec,
-                    Err(e) => {
-                        tracing::warn!("runners: job {job}: its recording does not read: {e}");
-                        return unrecorded(jb::recorded::NotRecorded::BadRecording);
-                    }
-                },
+            let Some(raw) = raw else {
+                return unrecorded(jb::recorded::NotRecorded::NoRecording);
+            };
+            // the facts are the one part read here (a few words); the store's thread reads the rest
+            let read: Option<Result<std::collections::BTreeMap<String, String>, _>> =
+                raw.get("facts").map(serde::Deserialize::deserialize);
+            let facts = match read {
+                Some(Ok(facts)) => facts,
+                Some(Err(e)) => {
+                    tracing::warn!("runners: job {job}: its recording's facts do not read: {e}");
+                    return unrecorded(jb::recorded::NotRecorded::BadRecording);
+                }
+                None => {
+                    tracing::warn!("runners: job {job}: its recording has no facts");
+                    return unrecorded(jb::recorded::NotRecorded::BadRecording);
+                }
             };
             Some(std::sync::Arc::new(jb::recorded::RecordedInput {
-                rec: std::sync::Arc::new(rec),
+                raw,
+                facts,
                 id: pack.stage_id.clone(),
                 files: files.clone(),
                 passed: passed_tests,
@@ -2323,10 +2338,10 @@ impl Queue {
         let basis = st.basis_on(&j.spec, j.place.sizing.as_ref(), machine, j.evictions);
         let jobs = result["jobs"].as_u64().unwrap_or(1).max(1) as u32;
         let cap_mib = result["grant"]["mem_cap_mib"].as_u64().unwrap_or(0);
-        let want = forseti::grant::need(&basis.estimate, jobs, basis.settings.unit_mib);
+        let want = forseti::grant::need(&basis.estimate, jobs, forseti::grant::UNIT_MIB);
         Some(jb::OomRun {
             grant: forseti::OomGrant { cap_mib, jobs },
-            want_mib: (want as f64 * basis.settings.cap_margin).ceil() as u64,
+            want_mib: (want as f64 * forseti::rerun::CAP_MARGIN).ceil() as u64,
             ceiling_mib: forseti::ceiling::hard(
                 j.spec.mem_mib.max,
                 st.runners.get(machine).and_then(|r| r.ceiling_mib),
@@ -2594,7 +2609,7 @@ impl Queue {
                         steps.step("rows merged");
                     }
                     // the units it ran that passed go with its end, in the store's one transaction
-                    let mut evidence = Self::evidence_of(st, &job, &result, runner.as_deref());
+                    let mut evidence = Self::evidence_of(st, &job, &mut result, runner.as_deref());
                     if let (true, Some(r)) = (evidence.facts_changed(), runner.as_deref()) {
                         Self::reprobe(st, r);
                     }

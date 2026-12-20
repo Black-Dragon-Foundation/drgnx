@@ -105,11 +105,7 @@ impl<W: Write + 'static> Serve<W> {
             None,
             move |b| {
                 let rates = rates_in(b, &ctx.cfg.root);
-                let jobs = work::running_of(
-                    &started,
-                    |id| ctx.platform.current_mib(b, id),
-                    |m| work::peak_told(b, &ctx.cfg.root, m),
-                );
+                let jobs = work::running_of(&started, |id| ctx.platform.current_mib(b, id));
                 let mut targets = Vec::new();
                 let mut slots: BTreeMap<String, Vec<String>> = BTreeMap::new();
                 for m in &started {

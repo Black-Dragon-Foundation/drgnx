@@ -91,7 +91,7 @@ pub(super) fn record(
     let made;
     let recorded = match &ev.pending {
         Some(input) => {
-            made = input.compute();
+            made = input.compute(job);
             &made
         }
         None => &ev.recorded,

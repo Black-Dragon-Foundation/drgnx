@@ -83,9 +83,9 @@ fn a_pull_before_the_first_job_launches_sees_the_firsts_memory_taken() {
             light: false,
         };
         let fake = super::platform::fake::Fake::new(d.path().join("run"));
-        // the floor of a dedicated machine is 2048 MiB: 2,152 MiB are left for jobs, and the ladder's stop needs less
-        // than 4,096 MiB available
-        *saman::lock(&fake.avail_mib) = 4200;
+        // the floor of a dedicated machine is 2048 MiB: 2,252 MiB are left for jobs, enough for one job's 1,200 MiB with
+        // the cache margin of 1,024 MiB (the one room formula), not for two
+        *saman::lock(&fake.avail_mib) = 4300;
         let out = Out::default();
         let mut s = Serve::with_platform(b, cfg, out.clone(), Box::new(fake)).unwrap();
         s.machine(b, forseti::MachineRole::Dedicated, Default::default());
@@ -96,6 +96,8 @@ fn a_pull_before_the_first_job_launches_sees_the_firsts_memory_taken() {
                 hub_id: "hubA".into(),
             },
         );
+        // an offer is judged on the state frame the hub heard: the first look sends it (Task 15)
+        s.ready(b);
         out.take();
         offer(&mut s, b, "j1");
         let first = out.take();
@@ -138,7 +140,6 @@ fn meta_of(started: Option<u64>) -> attempts::Meta {
         },
         jobs: 1,
         probe: false,
-        hold: Default::default(),
         expected: None,
         est: Default::default(),
         bundle: String::new(),
@@ -155,8 +156,7 @@ fn meta_of(started: Option<u64>) -> attempts::Meta {
 #[test]
 fn an_admitted_attempt_that_has_not_launched_counts_with_its_whole_reserve() {
     let meta = meta_of;
-    let running =
-        |m: &attempts::Meta| work::running_of(std::slice::from_ref(m), |_| None, |_| None);
+    let running = |m: &attempts::Meta| work::running_of(std::slice::from_ref(m), |_| None);
     let waiting = running(&meta(None));
     assert_eq!(waiting.len(), 1, "an admitted attempt counts");
     assert_eq!(
@@ -169,46 +169,6 @@ fn an_admitted_attempt_that_has_not_launched_counts_with_its_whole_reserve() {
     );
     let launched = running(&meta(Some(9)));
     assert_eq!((launched[0].reserve_mib, launched[0].started), (700, 9));
-}
-
-/// [D] pure (proof ipf13, F8): a running attempt whose peak is far under its grant holds what the peak needs, young or
-/// not, so the budget takes the next job; one that told no peak holds the grant.
-#[test]
-fn a_running_attempt_far_under_its_grant_gives_the_rest_back_to_the_budget() {
-    let mut big = meta_of(Some(1));
-    big.grant.reserve_mib = 20_000;
-    big.grant.mem_cap_mib = 22_000;
-    let held = |m: &attempts::Meta, peak: Option<u64>| {
-        work::running_of(std::slice::from_ref(m), |_| Some(3000), |_| peak)[0].reserve_mib
-    };
-    assert_eq!(held(&big, Some(4000)), 5000, "peak 4000 at the margin");
-    assert_eq!(held(&big, None), 20_000, "no peak told holds the grant");
-    // an attempt that started just now is held alike: no half-of-its-time gate
-    let mut young = meta_of(Some(u64::MAX / 4));
-    young.grant = big.grant;
-    assert_eq!(held(&young, Some(4000)), 5000, "young holds its peak too");
-}
-
-/// [D] pure (F8): a young attempt of a key whose p95 peak is 8 GB holds that p95 at the margin from its start, though its
-/// first peak is 300 MiB (a cold build begins small and grows); a key with a small p95 holds little.
-#[test]
-fn a_young_attempt_of_a_key_with_history_holds_its_p95_from_its_start() {
-    let mut m = meta_of(Some(u64::MAX / 4));
-    m.grant.reserve_mib = 20_000;
-    m.grant.mem_cap_mib = 22_000;
-    let held = |m: &attempts::Meta, peak: Option<u64>| {
-        work::running_of(std::slice::from_ref(m), |_| Some(300), |_| peak)[0].reserve_mib
-    };
-    let expected = |p95: u64| forseti::Expected {
-        minutes: 10.0,
-        cpu: 1.0,
-        mem_p95_mib: Some(p95),
-        io_p95_mbps: None,
-    };
-    m.expected = Some(expected(8000));
-    assert_eq!(held(&m, Some(300)), 10_000, "8000 at 1.25, from the start");
-    m.expected = Some(expected(500));
-    assert_eq!(held(&m, Some(300)), 2048, "a small p95 holds the floor");
 }
 
 /// [D] pure (the restart story of an attempt's record): what the folder says of an attempt is its record's phase. One that

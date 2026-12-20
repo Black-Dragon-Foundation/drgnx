@@ -101,10 +101,14 @@ pub struct RecordedEvidence {
 }
 
 /// What a traced job's end needs to make its [`RecordedEvidence`]: the recording and the tree, as they are, so that the
-/// work (digests of the compile units, manifest entries) runs on the job store's thread and not on the queue's owner.
+/// work (the read of the recording, digests of the compile units, manifest entries) runs on the job store's thread and
+/// not on the queue's owner. The owner reads only the recording's facts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordedInput {
-    pub rec: Arc<Recorded>,
+    /// The recording as the runner sent it, not yet read (it is tree-sized).
+    pub raw: serde_json::Value,
+    /// The recording's `facts`, the one part the owner reads (for [`RecordedInput::facts_changed`]).
+    pub facts: BTreeMap<String, String>,
     pub id: StageId,
     pub files: Arc<Vec<TreeFile>>,
     pub passed: Vec<(String, u32)>,
@@ -114,16 +118,26 @@ pub struct RecordedInput {
 }
 
 impl RecordedInput {
-    /// The evidence of this input ([`of`]), with the tree id set.
-    pub fn compute(&self) -> RecordedEvidence {
-        let mut out = of(
-            &self.rec,
-            &self.id,
-            &self.files,
-            &self.passed,
-            self.lookup.as_deref(),
-            self.keep,
-        );
+    /// The evidence of this input ([`of`]), with the tree id set; a recording that does not read gives the stage row of
+    /// [`NotRecorded::BadRecording`].
+    pub fn compute(&self, job: &str) -> RecordedEvidence {
+        let mut out = match Recorded::deserialize(&self.raw) {
+            Ok(rec) => of(
+                &rec,
+                &self.id,
+                &self.files,
+                &self.passed,
+                self.lookup.as_deref(),
+                self.keep,
+            ),
+            Err(e) => {
+                tracing::warn!("runners: job {job}: its recording does not read: {e}");
+                RecordedEvidence {
+                    stage: Some(NotRecorded::BadRecording.stats(&self.id.stage)),
+                    ..RecordedEvidence::default()
+                }
+            }
+        };
         out.tree = self.tree.clone();
         out
     }
@@ -131,7 +145,7 @@ impl RecordedInput {
     /// Whether the facts the job measured are not the facts of the lookup before it (cheap: no tree work).
     pub fn facts_changed(&self) -> bool {
         matches!(
-            (self.id.fixed_part(&self.rec.facts), self.lookup.as_deref()),
+            (self.id.fixed_part(&self.facts), self.lookup.as_deref()),
             (Some(f), Some(l)) if f != l
         )
     }

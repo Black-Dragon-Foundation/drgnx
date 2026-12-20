@@ -27,6 +27,29 @@ fn a_paused_job_is_not_placed_until_it_is_resumed() {
     .unwrap();
 }
 
+// [D] pure (the c42 gate, 2026-12-20: its fmt job waited 40 min while `jobs` named a paused build of priority gate as
+// the head): a paused job is never the head and has no place in the order; the next queued job is the head
+#[test]
+fn a_paused_job_is_never_the_head_and_the_next_one_is() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let now = crate::clock::wall_secs() as u64;
+            q.submit_on_owner(job("xp", Priority::P1, 8000), now);
+            q.submit_on_owner(job("xf", Priority::P3, 512), now);
+            q.pause_on_owner("xp", "you", now).unwrap();
+            let lines = q.hand(|_, q, st| q.waiter_lines_in(st));
+            let seen: Vec<(&str, u32, Option<&str>, Option<u64>)> = lines
+                .iter()
+                .map(|l| (l.job.as_str(), l.total, l.head.as_deref(), l.head_need_mib))
+                .collect();
+            assert_eq!(seen, [("xf", 1, Some("xf"), Some(512))], "{lines:?}");
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: a new priority changes the job's rank; an ended or unknown id changes nothing
 #[test]
 fn a_new_priority_is_the_jobs_rank_and_an_unknown_id_changes_nothing() {

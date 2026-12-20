@@ -63,6 +63,8 @@ enum OfferOut {
         priority: forseti::Priority,
         cores_min: u32,
         est: forseti::estimate::KeyEstimate,
+        /// The job's `mem.min`: the controller judges a job that waits for room with it, as the admission did.
+        mem_min: u64,
     },
     /// Admitted: the attempt's folder and record are made.
     Admitted {
@@ -191,11 +193,7 @@ impl Ctx {
                 .div_ceil(crate::sync::guard::GB);
         }
         let metas: Vec<Meta> = o.started.iter().map(|(m, _)| m.clone()).collect();
-        let ours: Vec<RunningJob> = work::running_of(
-            &metas,
-            |id| self.platform.current_mib(b, id),
-            |m| work::peak_told(b, &self.cfg.root, m),
-        );
+        let ours: Vec<RunningJob> = work::running_of(&metas, |id| self.platform.current_mib(b, id));
         let disk_unused_gib = o
             .started
             .iter()
@@ -233,6 +231,7 @@ impl Ctx {
             Err(no) => {
                 return OfferOut::Waited {
                     cores_min: o.spec.cores.min,
+                    mem_min: o.spec.mem_mib.min,
                     r: o.r,
                     no,
                     priority: o.priority,
@@ -241,8 +240,6 @@ impl Ctx {
             }
             Ok(a) => a,
         };
-        // what a running job holds follows this machine's settings
-        let hold = self.sizing.hold();
         let need_mib = o.spec.mem_mib.min;
         let meta = Meta {
             hub_id: self.cfg.hub_id.clone(),
@@ -252,7 +249,6 @@ impl Ctx {
             grant: admitted.grant,
             jobs: admitted.jobs,
             probe: false,
-            hold,
             expected: o.expected,
             est: o.est,
             bundle: self.bundle.clone(),
@@ -422,6 +418,7 @@ impl<W: Write + 'static> Serve<W> {
                 priority,
                 cores_min,
                 est,
+                mem_min,
             } => {
                 // a P1–P2 job waiting for CPU: the running P4–P5 jobs yield at the next `ready`
                 if no.reason == Some(forseti::WaitReason::Threads)
@@ -454,6 +451,7 @@ impl<W: Write + 'static> Serve<W> {
                     self.link.next = Some(forseti::control::Next {
                         job: JobId(r.job.clone()),
                         est,
+                        min_mib: mem_min,
                     });
                 }
                 let pressure = matches!(&no.reason, Some(forseti::WaitReason::Pressure { .. }));
@@ -550,7 +548,6 @@ mod tests {
                 },
                 jobs: 1,
                 probe: false,
-                hold: Default::default(),
                 expected: None,
                 est: Default::default(),
                 bundle: "v1".into(),

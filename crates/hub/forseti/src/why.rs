@@ -1,9 +1,9 @@
 //! The sizing lines of `jobs why` (job-sizing design §10): what a key's estimate is and where it came from, the need,
-//! the grant and why, the probe slot, the warm mode with its record, and the `oom` attempts. Pure text of the facts the
-//! caller gives; nothing here reads a store.
+//! the probe slot, the warm mode with its record, and the `oom` attempts. Pure text of the facts the caller gives;
+//! nothing here reads a store.
 
 use crate::estimate::{Estimate, PartialWhy, Source, UnknownWhy};
-use crate::grant::{SizeWhy, Sized, need};
+use crate::grant::need;
 use crate::rerun::{OomEnd, OomGrant};
 use crate::warm::{Prediction, WarmMode};
 
@@ -79,26 +79,6 @@ pub fn need_line(e: &Estimate, jobs_n: u32, unit_mib: u64) -> String {
     } else {
         format!("need: {} at 1 job", mib(one))
     }
-}
-
-/// The grant a runner gave, `{jobs}` and why.
-pub fn grant_line(s: &Sized) -> String {
-    let why = match &s.why {
-        SizeWhy::Probe => "a probe: no cold run, so it reserves its whole cap".to_string(),
-        SizeWhy::Light => "a light job with no cold run: it reserves its maximum".to_string(),
-        SizeWhy::Need { need_mib } => format!("the need at {} is {}", jobs(s.jobs), mib(*need_mib)),
-        SizeWhy::Warm { warm_mib, need_mib } => format!(
-            "a warm run: the warm figure {} (a cold need is {})",
-            mib(*warm_mib),
-            mib(*need_mib)
-        ),
-    };
-    format!(
-        "grant: cap {}, reserve {}, {{jobs}} = {}: {why}",
-        mib(s.grant.mem_cap_mib),
-        mib(s.grant.reserve_mib),
-        s.jobs
-    )
 }
 
 /// The probe slot: a heavy job whose key has no cold run reserves its whole cap and runs with at most PROBES such jobs
@@ -182,7 +162,6 @@ pub fn oom_lines(grants: &[OomGrant], end: Option<&OomEnd>) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::estimate::ColdSample;
-    use crate::model::Grant;
 
     fn known(source: Source) -> Estimate {
         Estimate::Known {
@@ -256,39 +235,6 @@ mod tests {
             format!("need: {one} MiB at 1 job, {four} MiB at 4 jobs")
         );
         assert_eq!(need_line(&e, 1, 2048), format!("need: {one} MiB at 1 job"));
-    }
-
-    // [D] pure (design §10): the grant's cap, reserve, `{jobs}` and the reason for each kind of grant
-    #[test]
-    fn the_grant_line_says_why_for_each_kind() {
-        let grant = Grant {
-            cores: 4,
-            mem_cap_mib: 12_000,
-            reserve_mib: 10_000,
-        };
-        let line = |why| {
-            grant_line(&Sized {
-                grant,
-                jobs: 4,
-                probe: false,
-                why,
-            })
-        };
-        assert_eq!(
-            line(SizeWhy::Need { need_mib: 10_000 }),
-            "grant: cap 12000 MiB, reserve 10000 MiB, {jobs} = 4: the need at 4 jobs is 10000 MiB"
-        );
-        assert!(
-            line(SizeWhy::Probe).ends_with("a probe: no cold run, so it reserves its whole cap")
-        );
-        assert!(line(SizeWhy::Light).contains("a light job"));
-        assert!(
-            line(SizeWhy::Warm {
-                warm_mib: 3000,
-                need_mib: 10_000
-            })
-            .ends_with("a warm run: the warm figure 3000 MiB (a cold need is 10000 MiB)")
-        );
     }
 
     // [D] pure (design §10): the probe slot is named for a heavy job with no cold run only

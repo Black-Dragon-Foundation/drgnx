@@ -25,7 +25,7 @@ pub struct Budget {
 }
 
 /// The memory a running job of ours holds beyond what it already uses (which `MemAvailable` has lost):
-/// `(reserve − current)⁺` at every age. The reservation is what the job's need says ([`crate::grant::size`]), so its
+/// `(reserve − current)⁺` at every age. The reservation is what the controller counted for the job, so its
 /// unused rest is the room the job may still grow into; counting the whole reservation while young counted the used
 /// part twice.
 pub(crate) fn held_beyond_use(rj: &RunningJob, _now: u64) -> u64 {
@@ -132,8 +132,7 @@ pub fn admit(
     admit_with_need(job, eff, exp, m, budget, limits, job.spec.mem_mib.min)
 }
 
-/// [`admit`] with the memory the job needs given: the reservation of its decision ([`crate::grant::size`], which
-/// waits on the budget itself, so a shell that sized the job passes 0 here).
+/// [`admit`] with the memory the job needs given (a shell whose memory decision is the controller's passes 0 here).
 pub fn admit_with_need(
     job: &Job,
     _eff: Priority,

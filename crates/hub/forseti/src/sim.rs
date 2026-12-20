@@ -253,6 +253,7 @@ pub fn control_run(m: &ControlMachine, jobs: &[ControlJob], horizon_s: u64) -> C
             next: jobs.get(next).map(|j| Next {
                 job: j.job.clone(),
                 est: j.est,
+                min_mib: 0,
             }),
             head: None,
             waiting: next < jobs.len(),

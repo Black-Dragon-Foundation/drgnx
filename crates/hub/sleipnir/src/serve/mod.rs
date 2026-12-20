@@ -80,6 +80,9 @@ use std::time::{Duration, UNIX_EPOCH};
 use stund::Instant;
 use work::{Hello, Sample};
 
+/// A write in a job's folder that a kill does first, off the loop (the controller's record of a shed).
+type BeforeKill = Box<dyn FnOnce(&saman::Blocking, &Path) + Send>;
+
 /// `ready` this often.
 pub const READY_EVERY: Duration = Duration::from_secs(2);
 /// `ping` this often.
@@ -1258,8 +1261,7 @@ impl<W: Write + 'static> Serve<W> {
             .map(|l| l.meta.clone())
             .collect();
         let mut held = m.clone();
-        held.running
-            .extend(work::running_of(&waiting, |_| None, |_| None));
+        held.running.extend(work::running_of(&waiting, |_| None));
         let b = forseti::budget(&held, &self.limits);
         self.weigh(&m.running, &s.units);
         self.io_tick(b2, &m, &s.units);
@@ -1417,12 +1419,12 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     /// Writes REASON in DIR, then kills job ID's command (on the control class, holding attempt KEY when one is
-    /// named; FIRST, when one is named, marks DIR before): job-exec sees it end and writes the verdict the reason
-    /// names.
+    /// named; FIRST, when one is given, writes in DIR before: the controller's record of a shed): job-exec sees it end
+    /// and writes the verdict the reason names.
     fn kill(
         &mut self,
         key: Option<calls::AttemptKey>,
-        first: Option<fn(&saman::Blocking, &Path)>,
+        first: Option<BeforeKill>,
         dir: &Path,
         id: &str,
         reason: &str,
