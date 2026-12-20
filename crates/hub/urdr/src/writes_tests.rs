@@ -27,7 +27,7 @@ async fn hold(h: &Handle) -> std::sync::mpsc::Sender<()> {
     let (held, holding) = std::sync::mpsc::channel::<()>();
     let (release, released) = std::sync::mpsc::channel::<()>();
     let h2 = h.clone();
-    drop(saman::spawn("urdr-test-hold", async move {
+    saman::spawn("urdr-test-hold", async move {
         h2.on_owner()
             .read(move |_| {
                 saman::delivered(held.send(()), "test: the hold started");
@@ -38,7 +38,9 @@ async fn hold(h: &Handle) -> std::sync::mpsc::Sender<()> {
                 Ok(())
             })
             .await
-    }));
+    })
+    // a dropped task is aborted: the hold runs until the test's release, with no one awaiting it
+    .detach("test: the hold ends at its release");
     saman::spawn_blocking("urdr-test", move |b| saman::recv(b, &holding).unwrap())
         .await
         .unwrap();
