@@ -939,8 +939,13 @@ fn hist_row(spec: &JobSpec, machine: &str, result: &Value, now: u64) -> Option<H
             censored_mem: matches!(verdict, Verdict::Oom)
                 || (matches!(verdict, Verdict::Shed) && peak > grant.reserve_mib),
             jobs: result["jobs"].as_u64().unwrap_or(0) as u32,
-            // a start that found its slot and images in place reused a folder; the epoch is the slot's key
-            reuse: if warm {
+            // a start that found its slot and images in place reused a folder; the epoch is the slot's key. A job that
+            // borrows no kept output folder reused nothing, so its run is cold (held-inputs findings, P3: one run makes
+            // its key known, and it is sized by its use, not as a probe)
+            reuse: if warm
+                && !spec.derived.outputs.is_empty()
+                && spec.derived.outputs_mode != forseti::OutputsMode::Scratch
+            {
                 forseti::history::Reuse::SameEpoch
             } else {
                 forseti::history::Reuse::None

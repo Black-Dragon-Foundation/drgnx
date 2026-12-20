@@ -253,7 +253,9 @@ a timer or a count of runs.
 
 - **Rows** (`history::HistRow`, `rq_history`): `oom`, `timeout` and `evicted` runs are kept too. `RowSizing` holds
   `censored_mem` (the true need is above the peak: an `oom` at its cap, or an eviction above the reservation), `jobs`,
-  `reuse` (`none`, `other-epoch`, `same-epoch`), `predicted` (`cold` or `warm`), `warm_figure_mib`, `censored_cpu` and
+  `reuse` (`none`, `other-epoch`, `same-epoch`; `same-epoch` only for a warm start of a job that borrows a kept output
+  folder: a job with no output folder, or a scratch one, reused nothing, so its rows are cold, one run makes its key
+  known, and it is sized by its use, not as a probe; held-inputs findings, P3), `predicted` (`cold` or `warm`), `warm_figure_mib`, `censored_cpu` and
   `units` (the 20 biggest unit peaks). `queue::record_run` is the one writer; it prunes with `estimate::keep` in the same
   call, so the table and the queue's list agree.
 - **The key estimate** (`estimate::of(rows, RunMode, &ShedHistory, evict_max) -> KeyEstimate`, pure; allocator design
