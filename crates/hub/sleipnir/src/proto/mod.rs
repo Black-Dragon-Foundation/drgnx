@@ -32,7 +32,10 @@ pub use testprogress::{RunningTest, TestProgress};
 /// (`need_mib`, `signal`, `pct`, `since_ms`) in place of the ladder's, and a hello's frozen attempt the same; the `thawed`
 /// frame says the controller let a frozen job go on, with its frozen time (allocator design 5.3.5).
 /// 14: `job-waiting` carries the head (`head`: its priority and `mem_p95`), and `froze` and a hello's frozen attempt carry
-/// `for_prio`, the priority of the head a priority freeze was for (the priority-room design, 3 and 4).
+/// `for_prio`, the priority of the head a priority freeze was for (the priority-room design, 3 and 4); `hello-ok` and
+/// `probe-result` carry no reservation figures (the machine's `others` and the scheduler mode go, allocator step 8); the
+/// `state` frame's reasons carry `Over` with the mode's target and the signal `mem-some-outside` (step 9, 5.3.2); the
+/// `machine` frame's sizing has no dead keys (step 9).
 pub const PROTO_VERSION: u32 = 14;
 
 #[cfg(test)]

@@ -121,6 +121,8 @@ fn the_kept_freeze_needs_only_its_identity() {
             "why",
             "why.Control.need_mib",
             "why.Control.pct",
+            "why.Priority.for_prio",
+            "why.Priority.need_mib",
             "why.User.by",
         ],
     );
