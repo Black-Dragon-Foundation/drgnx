@@ -520,6 +520,20 @@ fn a_censored_rows_units_are_no_known_heavy_units() {
     assert_eq!(classify(&pruned, &s)[1], classify(&with, &s)[2]);
 }
 
+/// [D] (B11 finding, 2026-12-20) The estimate names its heavy units by the same rule as the classes: a unit that only a
+/// censored cold row measured is not one of them.
+#[test]
+fn the_estimates_heavy_units_leave_a_censored_rows_units_out() {
+    let s = SizingSettings::default();
+    let clean = cold(10, 9000, 12, &[("ratatoskr", 4000)]);
+    let mut censored = oom(20, 12_000, 12);
+    censored.sz.units = vec![("hrafn".into(), 5000)];
+    match est(&[clean, censored], &s) {
+        Estimate::Known { heavy, .. } => assert_eq!(heavy, vec!["ratatoskr".to_string()]),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn a_neighbour_bucket_and_another_machine_give_a_known_estimate() {
     let s = SizingSettings::default();
