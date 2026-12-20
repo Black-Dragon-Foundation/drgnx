@@ -1075,10 +1075,11 @@ dev = true
 
 [[layer]]
 crate = "eykt"
-may_not_depend = ["ratatoskr", "verk", "vitni", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+may_not_depend = ["ratatoskr", "norn", "verk", "vitni", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
 dev = true
 
-# norn sits under eykt (`eykt::project_of` asks it which project a folder is in): it never depends on a split crate.
+# norn and eykt are apart (the project of a folder is `norn::project::folder`, beside its door): norn never depends on a
+# split crate, and eykt never on norn.
 [[layer]]
 crate = "norn"
 may_not_depend = ["ratatoskr", "verk", "stofn", "eykt", "vitni", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]

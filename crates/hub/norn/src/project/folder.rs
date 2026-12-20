@@ -1,9 +1,11 @@
-//! The project of a folder, asked of norn's table (its door): the one definition of a project is norn's.
+//! The project of a folder, asked of the table through its door: the callers' form of [`Door::identify`] (a minted id,
+//! `None` outside a repository, an error when git cannot answer). It lives beside the door, the one definition of a
+//! project.
 
 use std::path::{Path, PathBuf};
 
-use norn::project::{Door, State, Why};
-use norn::store::CoordDb;
+use super::{Door, State, Why};
+use crate::store::CoordDb;
 
 /// A folder's project as norn's table answers it.
 pub struct Found {
@@ -47,7 +49,7 @@ pub async fn repo_of(db: &CoordDb, dir: &Path) -> villa::Result<Option<Found>> {
 }
 
 /// The answer for WHO, the door's identity of DIR.
-fn found(who: norn::project::Identity, dir: &Path) -> villa::Result<Option<Found>> {
+fn found(who: super::Identity, dir: &Path) -> villa::Result<Option<Found>> {
     // a place the table knows keeps its project while git is slow, but a project's hooks can be guards: never an answer
     // from a git that did not answer
     if let Some(why) = &who.git_error {

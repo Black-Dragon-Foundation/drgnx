@@ -169,23 +169,24 @@ async fn resolve(dirs: Vec<PathBuf>) -> Result<ProjectCache, Error> {
     .map_err(internal)
 }
 
-/// The project of DIR through norn's door (`eykt::project::project_of`), its error as the sentence the callers carry.
+/// The project of DIR through norn's door (`norn::project::folder::project_of`), its error as the sentence the callers
+/// carry.
 pub(crate) async fn project_of(
     db: &norn::store::CoordDb,
     dir: &Path,
-) -> Result<Option<eykt::project::Found>, String> {
-    eykt::project::project_of(db, dir)
+) -> Result<Option<norn::project::folder::Found>, String> {
+    norn::project::folder::project_of(db, dir)
         .await
         .map_err(|e| e.to_string())
 }
 
-/// [`project_of`] for a caller that has no use for a folder that is no repository (`eykt::project::repo_of`): such a
-/// folder is never written to the table.
+/// [`project_of`] for a caller that has no use for a folder that is no repository (`norn::project::folder::repo_of`):
+/// such a folder is never written to the table.
 pub(crate) async fn repo_of(
     db: &norn::store::CoordDb,
     dir: &Path,
-) -> Result<Option<eykt::project::Found>, String> {
-    eykt::project::repo_of(db, dir)
+) -> Result<Option<norn::project::folder::Found>, String> {
+    norn::project::folder::repo_of(db, dir)
         .await
         .map_err(|e| e.to_string())
 }

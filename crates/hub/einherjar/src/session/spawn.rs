@@ -636,7 +636,7 @@ pub(super) async fn session_project(
         return Ok(Some(p));
     }
     // a git that cannot answer refuses the launch: its project's hooks are never left out unseen
-    eykt::project::project_of(front.tools().db(), cwd)
+    norn::project::folder::project_of(front.tools().db(), cwd)
         .await
         .map(|p| p.map(|r| r.id))
         .map_err(|e| internal(e.to_string()))
@@ -837,7 +837,7 @@ pub async fn open_with(
     let cell = SessionCell::new(&sid, life::Row::new(), front.hub_cell().clone());
     // nothing of its start is told to the editors before the start answers
     cell.quiet();
-    let workspace = eykt::project::workspace_of(front.tools().db(), &ident.cwd).await;
+    let workspace = norn::project::folder::workspace_of(front.tools().db(), &ident.cwd).await;
     let (s, done) = assemble(ident, workspace, cell, &profile, l, front, hub.step_bus());
     let first = s.landed(1, None, false).unwrap_or_default();
     // what `asession` records of it, for the cell's snapshot while no process serves it (a close on a job)

@@ -1710,7 +1710,7 @@ impl Session {
                 let p = match ActionCtx::of_session(&self.scopes, &self.id).project {
                     Some(p) => Some(p),
                     None => match self.front() {
-                        Some(f) => eykt::project::project_of(f.tools().db(), &self.cwd)
+                        Some(f) => norn::project::folder::project_of(f.tools().db(), &self.cwd)
                             .await
                             .map_err(|e| e.to_string())?
                             .map(|r| r.id),

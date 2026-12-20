@@ -1747,6 +1747,7 @@ dependencies = [
  "tokio",
  "tracing",
  "urdr",
+ "verk",
  "villa",
  "vitni",
 ]
@@ -1916,7 +1917,6 @@ dependencies = [
  "eitri",
  "gleipnir",
  "libc",
- "norn",
  "rustix",
  "saman",
  "skuld",
@@ -2272,7 +2272,6 @@ dependencies = [
  "inventory",
  "las",
  "minni",
- "norn",
  "runstav",
  "rusqlite",
  "saman",
@@ -2285,6 +2284,7 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "tracing",
  "urdr",
+ "verk",
  "villa",
 ]
 
@@ -4278,7 +4278,6 @@ version = "0.1.0"
 dependencies = [
  "annall",
  "eykt",
- "norn",
  "pulldown-cmark",
  "runstav",
  "saman",
@@ -4413,6 +4412,7 @@ dependencies = [
  "toml_edit",
  "tracing",
  "urdr",
+ "verk",
  "villa",
  "vitni",
  "vordr",
@@ -5075,7 +5075,6 @@ dependencies = [
  "inventory",
  "mimir",
  "proptest",
- "ratatoskr",
  "regex",
  "runstav",
  "saga",
@@ -6114,6 +6113,7 @@ dependencies = [
  "tree-sitter",
  "urdr",
  "vegvisir",
+ "verk",
  "villa",
  "vitni",
  "vor",
@@ -7645,6 +7645,7 @@ dependencies = [
  "tracing",
  "urdr",
  "vegvisir",
+ "verk",
  "villa",
  "vitni",
 ]
@@ -7720,6 +7721,7 @@ dependencies = [
  "toml_edit",
  "tracing",
  "urdr",
+ "verk",
  "villa",
  "vitni",
  "vordr",
@@ -8718,6 +8720,33 @@ dependencies = [
  "stund",
  "tracing",
  "vegvisir",
+]
+
+[[package]]
+name = "verk"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "brokkr",
+ "draugr",
+ "eitri",
+ "hlaup",
+ "mimir",
+ "norn",
+ "ratatoskr",
+ "runstav",
+ "saman",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "stig",
+ "stund",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "urdr",
+ "villa",
+ "vordr",
 ]
 
 [[package]]

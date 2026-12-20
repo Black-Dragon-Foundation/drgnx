@@ -25,6 +25,7 @@ use urdr::graph::entity::{self, Changes, EntityNew, Origin};
 use urdr::graph::{Class, Tx, TxMeta, WriteError};
 
 pub mod binding;
+pub mod folder;
 
 pub use binding::{Binding, Look, Row, Seen, Why};
 
