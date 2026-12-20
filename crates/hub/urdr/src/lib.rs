@@ -35,6 +35,7 @@ mod writes_tests;
 
 use std::fmt;
 
+pub use lease::wait_free as wait_lease_free;
 pub use migrate::new_instance;
 pub use open::{
     Mode, StoreSpec, open_fixture, open_memory, open_probe, open_readonly, open_scratch,
@@ -85,9 +86,13 @@ pub enum Error {
         store: String,
         waited: std::time::Duration,
     },
-    /// Another writer of the file (in this process or another) holds its lease (`<file>.writer`): a second writer does
-    /// not open. Nothing was written.
-    Leased(String),
+    /// A writer in another process holds the file's lease (`<file>.writer`; HOLDER: its PID as the lock file names it,
+    /// empty when it names none): a second writer does not open. Nothing was written. (A holder in this process is
+    /// waited for, never refused.)
+    Leased {
+        file: String,
+        holder: String,
+    },
     /// The write's group was not committed (TEXT: why; BUSY: the database was busy or locked): nothing of it was
     /// written, and a retry may succeed.
     Group {
@@ -129,9 +134,13 @@ impl fmt::Display for Error {
                 "{store} is held by another connection: the open waited {} ms for it",
                 waited.as_millis()
             ),
-            Error::Leased(path) => write!(
+            Error::Leased { file, holder } if holder.is_empty() => write!(
                 f,
-                "{path} has a writer that has not ended: a second one does not open"
+                "{file} has a writer in another process: a second one does not open"
+            ),
+            Error::Leased { file, holder } => write!(
+                f,
+                "{file} has a writer in process {holder}: a second one does not open"
             ),
             Error::Group { text, .. } => {
                 write!(f, "the write was not committed ({text}); retry")

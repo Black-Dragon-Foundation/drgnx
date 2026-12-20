@@ -1,16 +1,25 @@
 //! A file's lease: the exclusive lock of `<file>.writer`, held by the store's thread from before the open of its write
-//! connection until that connection is closed (the lock goes with the descriptor, or with the process). While it is held,
-//! no other writer of the file opens, in this process or another: the lock is the open file's, not the process's. Every
-//! writable store takes it ([`crate::Store`], [`crate::open_owned`]): one writer of a file is a fact of the file, not of
-//! the code.
+//! connection until that connection is closed (the lock goes with the descriptor, or with the process). It is the one
+//! lock of a file's writer: every writable store takes it ([`crate::Store`], [`crate::open_owned`], Hrafn's vector
+//! caches through them), and no other code locks `<file>.writer`.
+//!
+//! The lock file holds the holder's PID: the holder writes it right after it takes the lock and empties the file before
+//! it lets the lock go, so the file is the one record of who holds the lease, with one writer (the holder).
+//!
+//! - A holder in another process: a second writer is refused ([`Error::Leased`], with the PID from the lock file; an
+//!   empty one while a new holder has not written it yet).
+//! - A holder in this process (a store whose thread still ends, as at a hub restart in one process): the second open
+//!   waits for that holder's end. The wait is the kernel's lock itself (`flock`), so the holder's release is the event;
+//!   there is no timer and no poll.
 
 use crate::{Error, Result};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 /// The held lease of one file.
 pub(crate) struct Lease {
-    /// Held, never read: the lock lives as long as this descriptor.
-    _lock: std::fs::File,
+    /// The lock file; the lock lives as long as this descriptor (none once dropped).
+    lock: Option<std::fs::File>,
 }
 
 /// The lock file of the file at PATH: `<absolute path>.writer`.
@@ -21,17 +30,145 @@ pub(crate) fn lock_path(path: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(name))
 }
 
+/// The PID that the lock file F names (empty: nobody, or a holder that has not written it yet).
+fn holder_of(f: &mut std::fs::File) -> String {
+    let mut holder = String::new();
+    // the holder's PID only names who it is; an unreadable lock file names nobody
+    if f.rewind().is_err() || f.read_to_string(&mut holder).is_err() {
+        holder.clear();
+    }
+    holder.trim().to_string()
+}
+
 impl Lease {
-    /// The lease of the file at PATH; [`Error::Leased`] while another writer holds it.
+    /// The lease of the file at PATH. A holder in this process is waited for (until its end); a holder in another
+    /// process is [`Error::Leased`]. Blocking: on a blocking thread only.
     pub(crate) fn take(b: &saman::Blocking, path: &Path) -> Result<Lease> {
-        let lock = lock_path(path)?;
-        let f = eitri::open_lock(b, &lock, 0o600)?;
+        Lease::take_noting(b, path, || {})
+    }
+
+    /// [`Lease::take`]; WAITING runs once before a wait for a holder of this process (the tests' sign of the wait).
+    fn take_noting(b: &saman::Blocking, path: &Path, waiting: impl FnOnce()) -> Result<Lease> {
+        let mut f = eitri::open_lock(b, &lock_path(path)?, 0o600)?;
         match f.try_lock() {
-            Ok(()) => Ok(Lease { _lock: f }),
+            Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => {
-                Err(Error::Leased(path.display().to_string()))
+                let holder = holder_of(&mut f);
+                if holder != std::process::id().to_string() {
+                    return Err(Error::Leased {
+                        file: path.display().to_string(),
+                        holder,
+                    });
+                }
+                // this process holds it: its holder's end is the event (the kernel's lock wakes this wait)
+                waiting();
+                f.lock()?;
             }
-            Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
         }
+        let lease = Lease { lock: Some(f) };
+        lease.write_holder(Some(std::process::id()))?;
+        Ok(lease)
+    }
+
+    /// The lock file holds PID (none: empty), who a refused writer names.
+    fn write_holder(&self, pid: Option<u32>) -> Result<()> {
+        let Some(mut f) = self.lock.as_ref() else {
+            return Ok(());
+        };
+        f.set_len(0)?;
+        f.rewind()?;
+        if let Some(pid) = pid {
+            write!(f, "{pid}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Ends when no writer holds the lease of the file at PATH: the holder's end (its store's, or its process's) is the event,
+/// the kernel's lock wakes this wait; no clock. The lease is not kept: the caller opens its store itself. Blocking: on a
+/// thread of its own, never on a runtime's.
+pub fn wait_free(b: &saman::Blocking, path: &Path) -> Result<()> {
+    let f = eitri::open_lock(b, &lock_path(path)?, 0o600)?;
+    f.lock()?;
+    Ok(())
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        // the file names nobody before the lock goes (a later holder in another process is never taken for this one);
+        // a failed write only leaves this PID, which a holder of another process overwrites when it takes the lock
+        if let Err(e) = self.write_holder(None) {
+            tracing::warn!("urdr: the lock file keeps a released holder's PID: {e}");
+        }
+        drop(self.lock.take());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_holder_in_this_process_is_waited_for_and_one_elsewhere_is_refused() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("x.db");
+            let lock = lock_path(&file).unwrap();
+            let first = Lease::take(b, &file).unwrap();
+            assert_eq!(
+                eitri::read_string(b, &lock, 64).unwrap(),
+                std::process::id().to_string(),
+                "the holder's PID"
+            );
+            // the second open of this process waits for the first's end, then holds the lease
+            let (waits_tx, waits_rx) = std::sync::mpsc::channel();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let second = {
+                let file = file.clone();
+                saman::spawn_thread("urdr-test-lease", move |b| {
+                    let got = Lease::take_noting(b, &file, || {
+                        saman::delivered(waits_tx.send(()), "test: the second open waits");
+                    });
+                    saman::delivered(tx.send(got.is_ok()), "test: the second lease");
+                    got
+                })
+                .unwrap()
+            };
+            saman::recv(b, &waits_rx).unwrap();
+            assert!(
+                rx.try_recv().is_err(),
+                "the second open waits while the first holds"
+            );
+            drop(first);
+            assert!(
+                saman::recv(b, &rx).unwrap(),
+                "the second open holds the lease after the first's end"
+            );
+            drop(saman::join(b, second).unwrap());
+            assert_eq!(
+                eitri::read_string(b, &lock, 64).unwrap(),
+                "",
+                "a released lease names nobody"
+            );
+            // a holder that is no lease of this process (another process's lock, its PID in the file) is refused,
+            // and named; one that has not written its PID yet is refused too
+            let mut other = eitri::open_lock(b, &lock, 0o600).unwrap();
+            other.try_lock().unwrap();
+            for (pid, named) in [("", ""), ("4194305", "4194305")] {
+                other.set_len(0).unwrap();
+                other.rewind().unwrap();
+                write!(other, "{pid}").unwrap();
+                match Lease::take(b, &file) {
+                    Err(Error::Leased { file: f, holder }) => {
+                        assert_eq!(f, file.display().to_string());
+                        assert_eq!(holder, named, "the holder's PID");
+                    }
+                    Err(e) => panic!("{e}"),
+                    Ok(_) => panic!("a holder in another process is refused"),
+                }
+            }
+        })
+        .unwrap();
     }
 }

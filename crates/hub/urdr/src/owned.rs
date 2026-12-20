@@ -65,7 +65,7 @@ pub fn open_owned(
     if matches!(spec.mode, Mode::ReadOnly { .. }) {
         return Err(Error::ReadOnly);
     }
-    // one writer of the file: a second one, here or in another process, is refused (`Error::Leased`)
+    // one writer of the file: one in another process refuses this (`Error::Leased`), one of this process is waited for
     let lease = crate::lease::Lease::take(b, &spec.path)?;
     let mut conn = open_store(b, &spec)?;
     // the WAL is checkpointed by the sync thread, never inside a commit and never by the owner (`WAL_SOFT`)

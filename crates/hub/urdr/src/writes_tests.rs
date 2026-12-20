@@ -217,24 +217,40 @@ fn isolate_answers_each_write_its_own_outcome_and_acks_the_group() {
     .unwrap();
 }
 
-// the lease: a second writer of the file, a store or an owned connection, is refused until the first has ended
+// the lease: a writer of the file in another process (here: a lock that no lease of this process holds) refuses a
+// store and an owned connection; a second store of this process waits for the first one's end
 #[test]
 fn a_second_writer_of_a_file_gets_conflict() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("g.db");
-        let (first, _h) = open(b, &path, Writes::default()).unwrap();
-        let second = open(b, &path, Writes::default());
+        let lock = crate::lease::lock_path(&path).unwrap();
+        let elsewhere = eitri::open_lock(b, &lock, 0o600).unwrap();
+        elsewhere.try_lock().unwrap();
+        let refused = open(b, &path, Writes::default());
         assert!(
-            matches!(second, Err(Error::Leased(_))),
+            matches!(refused, Err(Error::Leased { .. })),
             "{:?}",
-            second.err()
+            refused.err()
         );
         let owned = crate::open_owned(b, spec(&path), &Disks::default());
-        assert!(matches!(owned, Err(Error::Leased(_))), "{:?}", owned.err());
+        assert!(
+            matches!(owned, Err(Error::Leased { .. })),
+            "{:?}",
+            owned.err()
+        );
+        drop(elsewhere);
+        let (first, _h) = open(b, &path, Writes::default()).unwrap();
+        // the wait itself is `lease::tests`; here: the second store of this process opens once the first has ended
+        let second = {
+            let path = path.clone();
+            saman::spawn_thread("urdr-test-second", move |b| {
+                open(b, &path, Writes::default()).map(|(s, _)| s)
+            })
+            .unwrap()
+        };
         first.shutdown();
-        let (again, _h) = open(b, &path, Writes::default()).unwrap();
-        again.shutdown();
+        saman::join(b, second).unwrap().unwrap().shutdown();
     })
     .unwrap();
 }
@@ -319,6 +335,56 @@ fn a_post_into_a_full_queue_is_refused_and_counted() {
             assert_eq!(rows(&h).await.len(), n + 1);
             end(store).await;
         })
+    })
+    .unwrap();
+}
+
+// a store with an opening rule whose folder is not there yet starts `NotReady(Missing)`: its writes are refused (nothing
+// is written), and the first group after the folder is made takes the lease, opens the file and writes
+#[test]
+fn a_store_with_an_opening_rule_waits_for_its_folder() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("later");
+        let path = folder.join("g.db");
+        let rule: crate::writes::OpenRule = Arc::new(|_b, c, _path| {
+            match c.execute_batch("create table if not exists t(x integer);") {
+                Ok(()) => crate::writes::OpenOutcome::Ready { schema: 1 },
+                Err(e) => crate::writes::OpenOutcome::Failed(e.to_string()),
+            }
+        });
+        let writes = Writes {
+            open: Some(rule),
+            ..Writes::default()
+        };
+        let (store, h) = Store::spawn_writes(
+            b,
+            StoreSpec {
+                path: path.clone(),
+                mode: Mode::ReadWrite { file_mode: 0o600 },
+                schema: None,
+            },
+            &Disks::default(),
+            Health::Shown,
+            writes,
+        )
+        .expect("a store whose folder is not there starts");
+        assert_eq!(
+            h.state(),
+            StoreState::NotReady(crate::state::NotReady::Missing)
+        );
+        saman::block_on_current(async {
+            assert!(matches!(h.write(insert(1)).await, Err(Error::NotReady(_))));
+            eitri::fs::create_dir_all(b, &folder).unwrap();
+            h.write(insert(2)).await.unwrap();
+            assert_eq!(h.state(), StoreState::Ready);
+            assert_eq!(rows(&h).await, [2]);
+            assert!(
+                eitri::fs::present(b, crate::lease::lock_path(&path).unwrap()),
+                "the open took the lease"
+            );
+            end(store).await;
+        });
     })
     .unwrap();
 }
