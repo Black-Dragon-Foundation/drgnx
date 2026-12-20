@@ -299,7 +299,7 @@ whether it is there).
 Each runner also offers the bundle it runs from (`<folder>/bin/<version>/`, the release you installed) as the
 `installed-bundle` feature: a stage that asks for it gets that folder read-only at `/installed-bundle`, with
 `DRGNX_TEST_INSTALLED_BUNDLE` naming it. You need not allow it per project, as it is the runner's own. The install gate
-(the `bundle` stage) uses it to start the last release's `serve` on the state the new one wrote.
+(the `install-gate` stage) uses it to start the last release's `serve` on the state the new one wrote.
 
 A runner whose folder is on a file system that can neither clone files nor mount an overlay says so in `runner disk`
 ("jobs on this machine build cold"): put the folder on btrfs, xfs (`reflink=1`) or a file system that overlay mounts in a

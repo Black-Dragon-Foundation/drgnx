@@ -1,4 +1,4 @@
-//! The install gate (`test/jobs/install-gate.sh`, the `bundle` stage of the gate; the runner audit of 2026-12-18, gate
+//! The install gate (`test/jobs/install-gate.sh`, the `install-gate` stage; the runner audit of 2026-12-18, gate
 //! additions 2 and 3): the built runner bundle copied with the hub's own copy code ([`Registry::upgrade_bundle`], so
 //! `copy_bundle`) into a runner folder that holds the state files the last installed release wrote
 //! (`test/runner-state/root/`), the copied `sleipnir serve` started on it over pipes and asked for its `hello-ok` and its

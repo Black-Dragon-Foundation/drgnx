@@ -1,6 +1,6 @@
 # A runner's state from the last installed release
 
-The install gate (the `bundle` stage, `test/jobs/install-gate.sh`) copies the new runner bundle into a runner folder that
+The install gate (the `install-gate` stage, `test/jobs/install-gate.sh`) copies the new runner bundle into a runner folder that
 holds these files, with the hub's own copy code, and starts the copied `sleipnir serve` on it. The stage fails when
 `serve` cannot read a file that the last release wrote. Then it starts the last release's `serve` on the folder that the
 new one used, to prove the other direction: that bundle is the runner's installed one (the runner feature
