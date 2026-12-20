@@ -307,7 +307,11 @@ fn drgnx_fetches_its_crates_advisory_data_models_and_grammar_sources() {
         "deny",
         "xtask",
         "measure",
-        "conformance-bin",
+        // the shards run the build stage's cargo command in a view of its folder (it compiles nothing there), and the
+        // plugin fixtures' build reads the fixtures' own crates
+        "conformance-1",
+        "conformance-2",
+        "conformance-3",
     ] {
         let s = p.entry(name).unwrap();
         assert!(
@@ -319,20 +323,6 @@ fn drgnx_fetches_its_crates_advisory_data_models_and_grammar_sources() {
             "{name} keeps the registry cache"
         );
         assert!(s.hosts.is_empty(), "{name} has a network");
-    }
-    // the shards run no cargo (they use the built artifact `conformance-bin`), so they need no crates, no registry cache
-    // and no network
-    for shard in ["conformance-1", "conformance-2", "conformance-3"] {
-        let s = p.entry(shard).unwrap();
-        assert!(
-            !s.uses.iter().any(|u| u.artifact == "deps-cargo"),
-            "{shard} uses deps-cargo, but it runs no cargo"
-        );
-        assert!(
-            !s.caches.iter().any(|c| c == "cargo-home"),
-            "{shard} keeps the registry cache"
-        );
-        assert!(s.hosts.is_empty(), "{shard} has a network");
     }
     assert!(
         p.entry("fmt")
@@ -579,51 +569,80 @@ fn the_conformance_rows_run_in_three_shards_that_are_one_entry() {
     }
 }
 
-/// [D] pure (proof run ipf6, batch 13: each shard ran its own `cargo build` from another pooled folder, and shard 2 ended
-/// `infra: it ran out of memory` while it compiled the hub): no conformance shard runs cargo. The three shards use the one
-/// artifact `conformance-bin` read-only (the hub, `domr`, their sibling binaries and the plugin fixtures, built once for the
-/// tree), start from no build folder and ask for the memory of a hub and its cases, not of a compiler. The artifact builds
-/// the workspace's binaries and the fixtures once.
+/// The conformance shards' program (`test/jobs/conformance.sh`, which each shard's `run` names).
+const CONFORMANCE_SH: &str = include_str!("../../test/jobs/conformance.sh");
+
+/// [D] pure (held-inputs findings 2026-12-20: the artifact `conformance-bin` compiled the workspace a second time, about
+/// 330 s and 11 GB for each tree, and the shards waited for it up to 996 s in a gate; proof run ipf6: shards that ran
+/// `cargo build` from another pooled folder compiled the hub three times at once): the shards run the binaries that the
+/// `build` stage built, in a scratch view of its folder (`outputs-share` of `build`, `outputs-mode = "scratch"`, after
+/// `build`). The pool views the folder of the share whose source is closest to the shard's tree, which is `build`'s folder
+/// of this tree (0 files differ). The shard's program runs `build`'s own cargo command first: in that view it compiles no
+/// unit, and in any other view cargo compiles what differs, so a shard never runs a binary of another tree. The program
+/// counts the units that were not fresh and prints the count, so the log says whether the view was this tree's build. No
+/// artifact builds the binaries any more.
 #[test]
-fn the_conformance_shards_run_no_cargo_and_start_from_the_one_artifact() {
+fn the_conformance_shards_run_the_build_stages_binaries_in_a_view_of_its_folder() {
     let p = pack();
+    let build = p.entry("build").unwrap();
+    assert!(
+        p.entry("conformance-bin").is_none(),
+        "the artifact conformance-bin is a second compile of the workspace"
+    );
     for shard in SHARDS {
         let e = p.entry(shard).unwrap();
         let run = format!("{:?}", p.resolve(shard).unwrap().get("run"));
-        assert!(!run.contains("cargo"), "{shard} runs cargo: {run}");
-        assert!(run.contains("domr"), "{shard} does not run domr: {run}");
         assert!(
-            e.uses
-                .iter()
-                .any(|u| u.artifact == "conformance-bin" && u.how == "ro"),
-            "{shard} does not use conformance-bin read-only: {:?}",
-            e.uses
+            run.contains("test/jobs/conformance.sh"),
+            "{shard} does not run the shard program: {run}"
         );
         assert!(
-            e.outputs_share.is_empty() && e.caches.is_empty(),
-            "{shard} keeps a build folder or a compiler cache: {e:?}"
+            !e.uses.iter().any(|u| u.artifact == "conformance-bin"),
+            "{shard} uses conformance-bin: {:?}",
+            e.uses
         );
-        let mem = format!("{:?}", p.resolve(shard).unwrap().get("mem"));
-        assert!(
-            !mem.contains("12288") && !mem.contains("8192"),
-            "{shard}: the memory is a compiler's: {mem}"
+        assert_eq!(e.needs, ["build"], "{shard}");
+        assert_eq!(
+            e.outputs_share, build.outputs_share,
+            "{shard} does not view the build stage's folders"
+        );
+        assert_eq!(
+            e.outputs_mode,
+            forseti::OutputsMode::Scratch,
+            "{shard} keeps a folder of its own: its writes would go back to the pool"
         );
     }
-    let a = p.entry("conformance-bin").unwrap();
-    assert_eq!(a.kind.as_deref(), Some("command"));
-    let steps = format!("{:?}", p.resolve("conformance-bin").unwrap().get("steps"));
+    let code: String = CONFORMANCE_SH
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
     for want in [
-        "cargo build",
-        "--workspace",
-        "ratatoskr/test-hooks,ferja/test-hooks",
-        "brokkr/test-support --test host",
-        "plugin-fixtures",
+        // build's own command: in the view of this tree's build it compiles nothing
+        "cargo build --workspace --all-targets",
+        // the units that were not fresh are counted and said
+        ".fresh == false",
+        "not fresh",
+        // the fixtures that the `hooks/*` rows install
+        "--features ratatoskr/test-hooks,ferja/test-hooks,brokkr/test-support --test host",
+        // the rows run from the folder the cargo command used
+        "debug/domr",
+        "debug/ratatoskr",
+        "--shard \"$CONFORMANCE_SHARD\"",
+        "--timings test/conformance/timings.json",
+        "--require-all",
     ] {
         assert!(
-            steps.contains(want),
-            "conformance-bin: no {want} in {steps}"
+            code.contains(want),
+            "conformance.sh lacks {want:?}:\n{code}"
         );
     }
+    let built = code.find("cargo build").unwrap();
+    let rows = code.find("debug/domr").unwrap();
+    assert!(
+        built < rows,
+        "the rows start before the cargo command:\n{code}"
+    );
 }
 
 /// [D] pure (pack fetch Task 11): `.gitlinks` is the `:name`, `:repo` and `:commit` of every grammar of the built-in packs,
@@ -838,7 +857,9 @@ fn drgnx_dev_stages_build_one_variant_of_each_crate() {
         "check",
         "nextest",
         "doctest",
-        "conformance-bin",
+        "conformance-1",
+        "conformance-2",
+        "conformance-3",
         "xtask",
     ] {
         let r = p.resolve(name).unwrap();
@@ -872,9 +893,9 @@ fn drgnx_dev_stages_build_one_variant_of_each_crate() {
             );
         }
     }
-    // the conformance artifact builds with features: it names the same ones as the others
-    let steps = format!("{:?}", p.resolve("conformance-bin").unwrap().get("steps"));
-    assert!(steps.contains("ferja/test-hooks"), "conformance: {steps}");
+    // the conformance shards run cargo with features: they name the same ones as the others
+    let run = format!("{:?}", p.resolve("conformance-1").unwrap().get("run"));
+    assert!(run.contains("ferja/test-hooks"), "conformance: {run}");
     // the one type-check (the user, 2026-12-15: "the typecheck hould be the same on all runners"): clippy checks every
     // feature, and the local tools read this line, so no machine checks a smaller set
     let run = format!("{:?}", p.resolve("clippy").unwrap().get("run"));
@@ -998,7 +1019,18 @@ fn drgnx_splits_clippy_build_and_nextest_per_unit() {
 /// dropped.
 fn command_words(p: &JobPack, name: &str) -> Vec<String> {
     let r = p.resolve(name).unwrap();
-    let text = format!("{:?}", r.get("run").or_else(|| r.get("steps"))).replace("\\n", " ");
+    let mut text = format!("{:?}", r.get("run").or_else(|| r.get("steps"))).replace("\\n", " ");
+    // a program of the tree that the command names (`test/jobs/<stage>.sh`) is part of the command: its words follow
+    if text.contains("test/jobs/conformance.sh") {
+        text.push(' ');
+        text.push_str(
+            &CONFORMANCE_SH
+                .lines()
+                .filter(|l| !l.trim_start().starts_with('#'))
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+    }
     text.split(|c: char| c.is_whitespace() || "\"'[]()".contains(c))
         .map(|w| w.trim_matches(',').to_string())
         .filter(|w| !w.is_empty() && !["Str", "List", "Some"].contains(&w.as_str()))
@@ -1119,13 +1151,12 @@ fn every_cargo_command_that_names_a_target_enables_its_required_features() {
     assert!(named > 0, "the test finds the brokkr host test in the pack");
 }
 
-/// [D] pure (proof run ipf7: `conformance-bin` compiled 675 crates cold in 14 minutes after `build` had passed): an
-/// artifact is a content-keyed build in a folder of its own, which no stage's pooled folder can seed (`outputs-share`
-/// is a stage's), so what it can share with `build` is the compile itself: the same cargo command (the same targets and
-/// `--features`, so the same unit hashes) and the same environment, which makes each crate a hit of the compiler cache
-/// that `build` filled.
+/// [D] pure (proof run ipf7: the old artifact `conformance-bin` compiled 675 crates cold in 14 minutes after `build` had
+/// passed): a conformance shard runs, in its view of `build`'s folder, the same cargo command as `build` (the same targets
+/// and `--features`, so the same unit hashes) in the same environment (the variables that change a compile, the compiler
+/// cache), so each unit is fresh there and cargo compiles nothing.
 #[test]
-fn conformance_bin_compiles_what_build_compiles() {
+fn the_conformance_shards_run_what_build_compiles() {
     let p = pack();
     let build = command_words(&p, "build");
     // the build stage's command without the parallelism word
@@ -1145,17 +1176,40 @@ fn conformance_bin_compiles_what_build_compiles() {
             want.push(w);
         }
     }
-    let have = command_words(&p, "conformance-bin");
-    let found = have
-        .windows(want.len())
-        .any(|win| win.iter().map(String::as_str).eq(want.iter().copied()));
-    assert!(
-        found,
-        "conformance-bin does not run `{}` as build does: {have:?}",
-        want.join(" ")
+    // the shard program's cargo command is `cargo build --workspace --all-targets` with the flags its `run` hands it (the
+    // words of the run before `--`): together they are build's command
+    assert_eq!(
+        &want[..4],
+        ["cargo", "build", "--locked", "--workspace"].as_slice(),
+        "the build stage's command changed: {want:?}"
     );
+    let flags: Vec<&str> = want
+        .iter()
+        .copied()
+        .filter(|w| !["cargo", "build", "--workspace", "--all-targets"].contains(w))
+        .collect();
+    assert!(
+        want.contains(&"--all-targets"),
+        "build builds every target: {want:?}"
+    );
+    assert!(
+        CONFORMANCE_SH.contains("cargo build --workspace --all-targets \"${cargo_flags[@]}\""),
+        "conformance.sh does not run build's cargo command with the flags of its run"
+    );
+    for shard in SHARDS {
+        let run = command_words(&p, shard);
+        let to = run.iter().position(|w| w == "--").unwrap_or(run.len());
+        let found = run[..to]
+            .windows(flags.len())
+            .any(|win| win.iter().map(String::as_str).eq(flags.iter().copied()));
+        assert!(
+            found,
+            "{shard} does not hand the shard program build's flags `{}`: {run:?}",
+            flags.join(" ")
+        );
+    }
     // the variables that change a compile (the cargo home and the offline flag are where the crates are read from, not
-    // what rustc is given: the artifact sets them in its script)
+    // what rustc is given: `deps = true` sets them for both)
     let env = |name: &str, var: &str| {
         let r = p.resolve(name).unwrap();
         format!("{:?}", r.get("env").and_then(|e| e.get(var)))
@@ -1166,38 +1220,51 @@ fn conformance_bin_compiles_what_build_compiles() {
         "GHOSTTY_VT_TARBALLS",
     ] {
         assert_ne!(env("build", var), "None", "build sets {var}");
-        assert_eq!(env("build", var), env("conformance-bin", var), "{var}");
+        for shard in SHARDS {
+            assert_eq!(env("build", var), env(shard, var), "{shard}: {var}");
+        }
     }
-    for name in ["build", "conformance-bin"] {
-        let caches = &p.entry(name).unwrap().caches;
+    for name in ["build", "conformance-1", "conformance-2", "conformance-3"] {
+        let e = p.entry(name).unwrap();
         assert!(
-            caches.iter().any(|c| c == "sccache"),
-            "{name} has no compiler cache"
+            e.caches.iter().any(|c| c == "sccache"),
+            "{name} has no compiler cache (its wrapper is part of a unit's fingerprint)"
+        );
+        assert!(
+            e.uses.iter().any(|u| u.artifact == "ghostty-vt-tarballs"),
+            "{name} lacks the tarballs that ghostty-vt-sys's build script reads"
         );
     }
 }
 
-/// [D] pure (proof run ipf8: the job of `conformance-bin` got one core): an artifact that runs cargo gets the cores the
-/// machine gives, as `build` does: the pack names no `cores` range for it, or a range as wide as a build's (4 and more).
+/// [D] pure (proof run ipf8: the job of the old artifact `conformance-bin` got one core): a stage or an artifact that runs
+/// cargo gets the cores the machine gives, as `build` does: the pack names no `cores` range for it, or a range as wide as a
+/// build's (4 and more).
 #[test]
-fn an_artifact_that_runs_cargo_is_not_held_to_few_cores() {
+fn an_entry_that_runs_cargo_is_not_held_to_few_cores() {
     let p = pack();
     let mut seen = 0;
-    for a in &p.artifacts {
-        let r = p.resolve(&a.name).unwrap();
-        if !command_words(&p, &a.name).iter().any(|w| w == "cargo") {
+    let names: Vec<String> = p
+        .stages
+        .iter()
+        .map(|s| s.name.clone())
+        .chain(p.artifacts.iter().map(|a| a.name.clone()))
+        .collect();
+    for name in names {
+        let r = p.resolve(&name).unwrap();
+        if !command_words(&p, &name).iter().any(|w| w == "cargo") {
             continue;
         }
         seen += 1;
         if let Some(forseti::Canon::List(c)) = r.get("cores") {
             let max = match c.last() {
                 Some(forseti::Canon::Int(n)) => *n,
-                other => panic!("{}: cores {other:?}", a.name),
+                other => panic!("{name}: cores {other:?}"),
             };
-            assert!(max >= 4, "{}: cores {c:?} holds a cargo build down", a.name);
+            assert!(max >= 4, "{name}: cores {c:?} holds a cargo build down");
         }
     }
-    assert!(seen > 0, "conformance-bin runs cargo");
+    assert!(seen > 0, "the pack's stages run cargo");
 }
 
 /// [D] pure (cache audit, A1): the xtask tests read the sources of the hub crates, which are outside the unit's closure, so

@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use forseti::passkey::TreeFile;
-use forseti::{ArtifactKey, ArtifactUse, Role};
+use forseti::{ArtifactUse, Role};
 use leidangr::runners::check::{Planned, Request, TreeFacts, graph, parse_word};
 use leidangr::runners::images::{Registry, TagDigests};
 use leidangr::runners::jobpack::{self, Found, Source};
@@ -311,8 +311,9 @@ fn every_attempt_of_the_pack_starts_in_the_runner() {
         let mut seen = 0;
         // every fault, so one run shows them all
         let mut faults: Vec<String> = vec![];
-        // the key of `conformance-bin` that each conformance shard of a role starts from
-        let mut bins: BTreeMap<String, Vec<ArtifactKey>> = Default::default();
+        // the share that each conformance shard of a role views, and the share the build stage of that role keeps
+        let mut bins: BTreeMap<String, Vec<String>> = Default::default();
+        let mut shares: BTreeMap<String, Vec<String>> = Default::default();
         // the plugin tests of brokkr and stjorn build WASM fixtures: the stages have no network, so the image has the
         // target, and the offline crates (`deps-cargo`) hold the dependencies of every workspace of its own below the tree
         if !include_str!("../../test/container/mise.toml").contains("wasm32-wasip2") {
@@ -349,44 +350,39 @@ fn every_attempt_of_the_pack_starts_in_the_runner() {
                         pl.stage
                     ));
                 }
-                // a conformance shard compiles nothing (proof run ipf6: three shards compiled the hub at once and one ran
-                // out of memory): it starts the binaries of the one artifact `conformance-bin`
+                if pl.stage == "build" {
+                    shares
+                        .entry(format!("{role:?}"))
+                        .or_default()
+                        .push(d.outputs_share.clone());
+                }
+                // a conformance shard runs the binaries of the build stage in a scratch view of its folder (held-inputs
+                // findings 2026-12-20: the artifact `conformance-bin` compiled the workspace a second time); its cargo
+                // command is build's, so it compiles nothing there (proof run ipf6: shards that compiled the hub ran out of
+                // memory)
                 if pl.stage.starts_with("conformance-") {
-                    if pl.argv.join(" ").contains("cargo") {
+                    if !pl.argv.join(" ").contains("test/jobs/conformance.sh") {
                         faults.push(format!(
-                            "stage {} ({role:?}) runs cargo: a shard runs `domr` from the artifact `conformance-bin` and \
-                             builds nothing",
+                            "stage {} ({role:?}) does not run test/jobs/conformance.sh",
                             pl.stage
                         ));
                     }
-                    match pl
-                        .job
-                        .artifacts
-                        .iter()
-                        .find(|u| u.name == "conformance-bin")
-                        .and_then(|u| u.build.as_deref())
-                        .and_then(|s| s.derived.build.as_ref())
-                    {
-                        Some(build) => {
-                            bins.entry(format!("{role:?}"))
-                                .or_default()
-                                .push(build.key.clone());
-                            let steps = format!("{:?}", build.steps);
-                            for want in ["cargo build", "--workspace", "--test host", "plugin-fixtures"]
-                            {
-                                if !steps.contains(want) {
-                                    faults.push(format!(
-                                        "artifact conformance-bin ({role:?}) has no {want:?} in its steps: the rows start \
-                                         every binary of the workspace and the plugin fixtures"
-                                    ));
-                                }
-                            }
-                        }
-                        None => faults.push(format!(
-                            "stage {} ({role:?}) does not use the artifact conformance-bin",
+                    if d.outputs_mode != forseti::OutputsMode::Scratch {
+                        faults.push(format!(
+                            "stage {} ({role:?}) keeps a folder: a shard views the build stage's folder (outputs-mode \
+                             scratch)",
                             pl.stage
-                        )),
+                        ));
                     }
+                    if pl.job.artifacts.iter().any(|u| u.name == "conformance-bin") {
+                        faults.push(format!(
+                            "stage {} ({role:?}) uses the artifact conformance-bin, a second compile of the workspace",
+                            pl.stage
+                        ));
+                    }
+                    bins.entry(format!("{role:?}"))
+                        .or_default()
+                        .push(d.outputs_share.clone());
                 }
                 if d.report.is_some() && pl.job.kind != "test" {
                     faults.push(format!(
@@ -429,22 +425,18 @@ fn every_attempt_of_the_pack_starts_in_the_runner() {
                 }
             }
         }
-        // three shards start from the one artifact: the same key for each, so one build
-        for (role, keys) in &bins {
-            let mut one = keys.clone();
-            one.sort();
-            one.dedup();
-            if keys.len() != 3 || one.len() != 1 {
+        // the three shards of a role view the share of that role's build stage
+        for (role, got) in &bins {
+            let want = shares.get(role).and_then(|s| s.first());
+            if got.len() != 3 || got.iter().any(|s| Some(s) != want || s.is_empty()) {
                 faults.push(format!(
-                    "the conformance shards of {role} use {} builds of conformance-bin for {} shards: three shards \
-                     start from one artifact",
-                    one.len(),
-                    keys.len()
+                    "the conformance shards of {role} view the shares {got:?}, the build stage keeps {want:?}: three \
+                     shards view the build stage's folder"
                 ));
             }
         }
         if bins.is_empty() {
-            faults.push("no conformance shard uses the artifact conformance-bin".into());
+            faults.push("no conformance shard was planned".into());
         }
         assert!(seen > 0, "the planner made no job");
         faults.sort();
