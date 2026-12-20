@@ -6,6 +6,7 @@ use super::layer::{self, End, Why};
 use super::tests::{done, key, pool, source, staged, target};
 use super::{Lease, Pool, Role};
 use crate::sync::register::Register;
+use forseti::disk::folder::{Event as Ev, Phase};
 use forseti::share::Method;
 use std::path::Path;
 
@@ -197,9 +198,10 @@ fn at_stage(
     (l, tree)
 }
 
-// [D] Two layers read one folder: the first to end is dropped (the other still reads the folder), the last is merged.
+// [D] (10.1, 10.5 test 3) Two layers read one folder: the first to close waits (closed, nothing merged: the other still reads
+// the folder), the last-closed good one is merged, the other is removed, no file of it is in the folder.
 #[test]
-fn a_layer_is_dropped_while_another_layer_reads_the_folder() {
+fn the_last_closed_good_layer_merges_and_the_other_is_removed() {
     saman::entry(|b| {
         let root = tempfile::tempdir().unwrap();
         let (mut p, _) = layered(b, root.path());
@@ -209,23 +211,35 @@ fn a_layer_is_dropped_while_another_layer_reads_the_folder() {
         put(b, &first.layer.clone().unwrap().upper, "one", "1");
         put(b, &second.layer.clone().unwrap().upper, "two", "2");
         let f = folder_of(&p, &first);
+        let (first_up, id) = (first.layer.clone().unwrap().upper, first.id.clone());
         let end = p.release_layer(b, first, ("w", &ty), (true, None)).unwrap();
-        assert_eq!(
-            end,
-            End::Discarded {
-                why: Why::ReadByOthers
-            }
-        );
+        assert_eq!(end, End::Closed { good: true });
         assert!(
             !eitri::fs::present(b, f.join("data/one")),
-            "a dropped layer adds nothing"
+            "nothing is merged while a layer is open"
+        );
+        assert_eq!(
+            phase_of(b, root.path(), &id),
+            forseti::disk::folder::Phase::Shared
+        );
+        assert!(
+            eitri::fs::present(b, &first_up),
+            "a closed layer keeps its files until the merge"
         );
         let end = p
             .release_layer(b, second, ("w", &ty), (true, None))
             .unwrap();
         assert!(matches!(end, End::Merged { .. }), "{end:?}");
         assert!(eitri::fs::present(b, f.join("data/two")));
-        assert!(!eitri::fs::present(b, f.join("data/one")));
+        assert!(
+            !eitri::fs::present(b, f.join("data/one")),
+            "the older layer is removed, not merged"
+        );
+        assert!(!eitri::fs::present(b, &first_up));
+        assert_eq!(
+            phase_of(b, root.path(), &id),
+            forseti::disk::folder::Phase::Free
+        );
     })
     .unwrap();
 }
@@ -413,8 +427,20 @@ fn a_folder_whose_merge_did_not_end_is_never_lent_and_is_trashed_at_start() {
             .join(format!("o{build}"));
         let id = p.id_of(&dir);
         let mut reg = Register::open(b, root.path()).unwrap();
-        reg.folder_event(b, &id, None, |_| forseti::disk::folder::Event::MergeBegin)
-            .unwrap();
+        for e in [
+            Ev::LayerOpen {
+                id: "l1".into(),
+                owner: Default::default(),
+            },
+            Ev::LayerClose {
+                id: "l1".into(),
+                source: None,
+                good: true,
+            },
+            Ev::MergeBegin { id: "l1".into() },
+        ] {
+            reg.folder_event(b, &id, None, |_| e).unwrap();
+        }
         let (l, _) = at(b, &mut p, &[("a.rs", "2")]);
         assert_ne!(l.n, build, "the folder that is being merged is not lent");
         drop(l);
@@ -428,6 +454,245 @@ fn a_folder_whose_merge_did_not_end_is_never_lent_and_is_trashed_at_start() {
             !eitri::fs::present(b, dir.join("merging")),
             "no mark file is kept"
         );
+    })
+    .unwrap();
+}
+
+fn layers_of(b: &saman::Blocking, root: &Path, id: &str) -> Vec<(String, bool)> {
+    use forseti::disk::folder::LayerState;
+    Register::open(b, root)
+        .unwrap()
+        .folder(id)
+        .map(|f| {
+            f.layers
+                .iter()
+                .map(|l| (l.id.clone(), matches!(l.state, LayerState::Open { .. })))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+// [D] (10.2) A job over a folder is a layer, the first job of the stage too: the lower is a folder no job writes in place.
+// The record says `Shared` with the layer open, the folder's content is as it was, and the job starts warm.
+#[test]
+fn every_job_of_the_stage_runs_as_a_layer_and_the_second_joins_the_first() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, build) = layered(b, root.path());
+        let (first, _) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        assert_eq!(first.n, build, "the stage's own folder");
+        assert!(first.layer.is_some(), "the first job layers too");
+        assert_eq!(first.borrow, super::Borrow::Warm);
+        let id = first.id.clone();
+        assert_eq!(phase_of(b, root.path(), &id), Phase::Shared);
+        assert_eq!(layers_of(b, root.path(), &id), [("l1".to_string(), true)]);
+        let (second, _) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        assert_eq!(
+            second.n, build,
+            "a second job of the stage is a layer over the same folder, not a new folder"
+        );
+        assert_eq!(second.borrow, super::Borrow::Warm);
+        assert_eq!(layers_of(b, root.path(), &id).len(), 2);
+        assert_eq!(
+            text(b, &folder_of(&p, &first).join("data/built")),
+            "object file"
+        );
+    })
+    .unwrap();
+}
+
+// [D] (10.1) A job that wrote nothing, or one that did not end well, makes no merge: the layers are dropped and the lower is
+// as it was, built.
+#[test]
+fn layers_that_are_not_good_are_dropped_and_the_lower_stays_built() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = layered(b, root.path());
+        let (l, ty) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        let (id, f) = (l.id.clone(), folder_of(&p, &l));
+        let up = l.layer.clone().unwrap().upper;
+        let end = p.release_layer(b, l, ("w", &ty), (true, None)).unwrap();
+        assert!(
+            matches!(end, End::Discarded { .. }),
+            "a job that wrote nothing: {end:?}"
+        );
+        assert_eq!(phase_of(b, root.path(), &id), Phase::Free);
+        assert!(!eitri::fs::present(b, &up));
+        assert_eq!(
+            p.meta_at(b, &f)
+                .manifest
+                .unwrap()
+                .get("a.rs")
+                .map(String::as_str),
+            Some("blob-1"),
+            "the lower is still built from tree X"
+        );
+    })
+    .unwrap();
+}
+
+// [D] (10.5 test 2) A layer that is not good is never merged, and a merge never starts while a layer is open: the first
+// layer closes good while the second is open (nothing merges); the second ends badly, and then the first merges.
+#[test]
+fn a_good_layer_merges_when_the_last_open_layer_ends_badly() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = layered(b, root.path());
+        let (first, ty) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        let (second, _) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        put(b, &first.layer.clone().unwrap().upper, "one", "1");
+        put(b, &second.layer.clone().unwrap().upper, "two", "2");
+        let (id, f) = (first.id.clone(), folder_of(&p, &first));
+        p.release_layer(b, first, ("w", &ty), (true, None)).unwrap();
+        assert!(!eitri::fs::present(b, f.join("data/one")));
+        let end = p
+            .release_layer(b, second, ("w", &ty), (false, None))
+            .unwrap();
+        assert_eq!(
+            end,
+            End::Discarded {
+                why: Why::NotFinished
+            }
+        );
+        assert_eq!(text(b, &f.join("data/one")), "1", "the good layer merged");
+        assert!(
+            !eitri::fs::present(b, f.join("data/two")),
+            "the bad one did not"
+        );
+        assert_eq!(phase_of(b, root.path(), &id), Phase::Free);
+    })
+    .unwrap();
+}
+
+// [D] (10.2, 10.5 test 5; the manager's rule of 2026-12-20) Overlapping jobs do not keep a merge away: once a good layer has
+// closed, the folder takes no new layer. A third job of the stage takes another folder; the merge starts when the layers that
+// were open end.
+#[test]
+fn a_waiting_merge_is_not_starved_by_a_third_job() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, build) = layered(b, root.path());
+        let (first, ty) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        let (second, _) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        put(b, &first.layer.clone().unwrap().upper, "one", "1");
+        put(b, &second.layer.clone().unwrap().upper, "two", "2");
+        let (id, f) = (first.id.clone(), folder_of(&p, &first));
+        p.release_layer(b, first, ("w", &ty), (true, None)).unwrap();
+        let (third, _) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        assert_ne!(
+            third.n, build,
+            "the folder with a good layer closed takes no new layer"
+        );
+        assert_eq!(
+            layers_of(b, root.path(), &id).len(),
+            2,
+            "no layer was added"
+        );
+        let end = p
+            .release_layer(b, second, ("w", &ty), (true, None))
+            .unwrap();
+        assert!(
+            matches!(end, End::Merged { .. }),
+            "the merge begins at the end of the layers that were open: {end:?}"
+        );
+        assert_eq!(text(b, &f.join("data/two")), "2");
+        assert_eq!(phase_of(b, root.path(), &id), Phase::Free);
+        drop(third);
+    })
+    .unwrap();
+}
+
+// [D] (10.2) With no room for a new folder, the job waits and the wait names the merge.
+#[test]
+fn a_job_waits_for_the_merge_and_the_wait_says_so() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let mut p = pool(b, root.path(), 1);
+        p.plain_seed = true;
+        let k = key(Role::Author, None);
+        let build = staged(b, &mut p, &k, "w", "compile");
+        done(b, &mut p, build, "w");
+        p.way = Some(Method::Overlay);
+        let (first, ty) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        put(b, &first.layer.clone().unwrap().upper, "one", "1");
+        let (second, _) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        p.release_layer(b, first, ("w", &ty), (true, None)).unwrap();
+        let (src, tree) = source(b, &[("a.rs", "2")]);
+        let err = p
+            .borrow_all(
+                b,
+                &[(k.clone(), target())],
+                src.path(),
+                ("w", "compile", "objects"),
+                &tree,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                super::BorrowError::Busy(forseti::WaitReason::MergeWaiting { .. })
+            ),
+            "{err:?}"
+        );
+        assert!(p.busy(b, &k, "compile"), "the folder counts as busy");
+        drop(second);
+    })
+    .unwrap();
+}
+
+// [D] (10.3) A restart ends the layers no job holds: an open layer whose lock is gone closes as not good, and the layers of
+// a folder with none good are removed (the lower stays built); the files of a layer that is gone are gone.
+#[test]
+fn a_restart_drops_the_layers_no_job_holds() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = layered(b, root.path());
+        let (l, _) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        let (id, f) = (l.id.clone(), folder_of(&p, &l));
+        put(b, &l.layer.clone().unwrap().upper, "half", "x");
+        drop(l);
+        let mut reg = Register::open(b, root.path()).unwrap();
+        assert!(crate::sync::guard::restart(b, &mut reg) >= 1);
+        let reg = Register::open(b, root.path()).unwrap();
+        let rec = reg.folder(&id).unwrap();
+        assert_eq!(rec.phase, Phase::Free);
+        assert!(rec.layers.is_empty());
+        assert!(rec.content.source().is_some(), "the lower stays built");
+        assert!(
+            !eitri::fs::present(b, f.join("layers/l1")),
+            "the layer files are removed"
+        );
+        assert!(!eitri::fs::present(b, f.join("data/half")));
+    })
+    .unwrap();
+}
+
+// [D] (10.3) A restart that finds a good layer closed and none open leaves the folder waiting for its merge; the settle step
+// runs the merge (and a restart twice is a restart once).
+#[test]
+fn a_restart_leaves_a_good_layer_to_merge_and_the_settle_step_merges_it() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = layered(b, root.path());
+        let (first, ty) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        let (second, _) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        put(b, &first.layer.clone().unwrap().upper, "one", "1");
+        let (id, f) = (first.id.clone(), folder_of(&p, &first));
+        p.release_layer(b, first, ("w", &ty), (true, None)).unwrap();
+        drop(second);
+        let mut reg = Register::open(b, root.path()).unwrap();
+        crate::sync::guard::restart(b, &mut reg);
+        crate::sync::guard::restart(b, &mut reg);
+        let rec = Register::open(b, root.path()).unwrap().folder(&id).unwrap();
+        assert_eq!(rec.phase, Phase::Shared);
+        assert!(rec.merge_waiting());
+        let merged = p.settle_layers(b);
+        assert_eq!(
+            merged.iter().map(|m| m.0.as_str()).collect::<Vec<_>>(),
+            [id.as_str()]
+        );
+        assert_eq!(text(b, &f.join("data/one")), "1");
+        assert_eq!(phase_of(b, root.path(), &id), Phase::Free);
     })
     .unwrap();
 }

@@ -83,6 +83,11 @@ pub enum End {
     Merged {
         entries: u64,
     },
+    /// The job's layer is closed and kept: a layer of another job is still open, so nothing is merged yet (GOOD: the job
+    /// ended well and wrote something).
+    Closed {
+        good: bool,
+    },
     Discarded {
         why: Why,
     },
@@ -273,7 +278,7 @@ impl Pool {
         let f = layer.folder();
         let data = f.join("data");
         // the intent is in the register first: a crash from here on leaves a folder recorded as interrupted
-        if let Err(e) = reg.folder_event(b, id, None, |_| Event::MergeBegin) {
+        if let Err(e) = reg.folder_event(b, id, None, |_| Event::MergeBegin { id: layer.name() }) {
             annall::eline!("the output pool: {id}: the merge is not recorded: {e}");
             self.remove_layer(b, layer);
             return End::Discarded {
@@ -397,7 +402,7 @@ impl Pool {
                 }
                 trash_whole(b, &mut reg, &l.id);
             }
-            End::Discarded { .. } => {
+            End::Discarded { .. } | End::Closed { .. } => {
                 reg.touch(b, &l.id, now)?;
             }
         }

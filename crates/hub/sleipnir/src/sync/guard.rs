@@ -858,7 +858,10 @@ pub fn restart(b: &saman::Blocking, reg: &mut Register) -> usize {
             continue;
         }
         let hold_live = claim_live(b, reg, &id);
-        if let Err(e) = reg.folder_event(b, &id, None, |_| FolderEvent::Restart { hold_live }) {
+        if let Err(e) = reg.folder_event(b, &id, None, |_| FolderEvent::Restart {
+            hold_live,
+            live_layers: vec![],
+        }) {
             tracing::warn!(id, error = %e, "the disk guard: a folder's record could not be restarted");
             continue;
         }

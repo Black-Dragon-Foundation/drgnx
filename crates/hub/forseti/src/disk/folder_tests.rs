@@ -26,6 +26,38 @@ fn release(source: Option<&str>) -> Event {
     }
 }
 
+fn restart(hold_live: bool) -> Event {
+    Event::Restart {
+        hold_live,
+        live_layers: vec![],
+    }
+}
+
+fn open(id: &str) -> Event {
+    Event::LayerOpen {
+        id: id.into(),
+        owner: owner(),
+    }
+}
+
+fn close(id: &str, good: bool) -> Event {
+    Event::LayerClose {
+        id: id.into(),
+        source: good.then(|| format!("s-{id}")),
+        good,
+    }
+}
+
+fn merge(id: &str) -> Event {
+    Event::MergeBegin { id: id.into() }
+}
+
+/// A folder under a merge of its one good layer `l1`.
+fn merging(f: &Folder) -> Folder {
+    let f = step(&step(f, open("l1")), close("l1", true));
+    step(&f, merge("l1"))
+}
+
 fn step(f: &Folder, e: Event) -> Folder {
     transition(f, &e).unwrap_or_else(|err| panic!("{f:?} on {e:?}: {err}"))
 }
@@ -83,7 +115,7 @@ fn a_change_ends_built_or_unknown_with_its_reason() {
             why: Why::Interrupted(Op::Prune)
         }
     );
-    let m = step(&f, Event::MergeBegin);
+    let m = merging(&f);
     assert_eq!(m.phase, Phase::Changing(Op::Merge));
     let end = step(
         &m,
@@ -116,7 +148,7 @@ fn a_lent_or_changing_folder_is_never_planned() {
     for f in [
         step(&free, lend()),
         step(&free, Event::PruneBegin),
-        step(&free, Event::MergeBegin),
+        merging(&free),
     ] {
         assert!(!f.plannable());
         assert!(transition(&f, &Event::Plan).is_err(), "{:?}", f.phase);
@@ -141,7 +173,8 @@ fn an_exit_the_diagram_has_not_is_refused() {
         assert!(transition(&free, &e).is_err(), "{e:?}");
     }
     assert!(transition(&lent, &Event::PruneBegin).is_err());
-    assert!(transition(&lent, &Event::MergeBegin).is_err());
+    assert!(transition(&lent, &merge("l1")).is_err());
+    assert!(transition(&free, &merge("l1")).is_err());
 }
 
 /// [D] The restart table of 6.6: a lent folder with no live job is unknown (crashed), one a job still holds stays lent, a
@@ -150,27 +183,27 @@ fn an_exit_the_diagram_has_not_is_refused() {
 fn restart_follows_its_table_and_is_idempotent() {
     let free = built("s1");
     let lent = step(&free, lend());
-    let dead = step(&lent, Event::Restart { hold_live: false });
+    let dead = step(&lent, restart(false));
     assert_eq!(dead.phase, Phase::Free);
     assert_eq!(dead.content, Content::Unknown { why: Why::Crashed });
-    assert_eq!(step(&lent, Event::Restart { hold_live: true }), lent);
+    assert_eq!(step(&lent, restart(true)), lent);
     let prune = step(&free, Event::PruneBegin);
-    let r = step(&prune, Event::Restart { hold_live: false });
+    let r = step(&prune, restart(false));
     assert_eq!(
         r.content,
         Content::Unknown {
             why: Why::Interrupted(Op::Prune)
         }
     );
-    let merge = step(&free, Event::MergeBegin);
-    let r = step(&merge, Event::Restart { hold_live: false });
+    let merge = merging(&free);
+    let r = step(&merge, restart(false));
     assert_eq!(
         r.content,
         Content::Unknown {
             why: Why::Interrupted(Op::Merge)
         }
     );
-    assert_eq!(step(&free, Event::Restart { hold_live: false }), free);
+    assert_eq!(step(&free, restart(false)), free);
 }
 
 /// [D] (the manager's condition 3) A folder whose source record is lost is unknown with a typed reason, never `Built`.
@@ -186,6 +219,14 @@ fn a_lost_source_makes_the_folder_unknown() {
     assert!(f.content.source().is_none());
 }
 
+fn layer_id() -> impl Strategy<Value = String> {
+    prop_oneof![
+        Just("l1".to_string()),
+        Just("l2".to_string()),
+        Just("l3".to_string())
+    ]
+}
+
 fn event() -> impl Strategy<Value = Event> {
     prop_oneof![
         Just(lend()),
@@ -197,7 +238,10 @@ fn event() -> impl Strategy<Value = Event> {
         Just(Event::PruneBegin),
         Just(Event::PruneEnd),
         Just(Event::PruneFailed),
-        Just(Event::MergeBegin),
+        layer_id().prop_map(|id| merge(&id)),
+        layer_id().prop_map(|id| open(&id)),
+        (layer_id(), any::<bool>()).prop_map(|(id, good)| close(&id, good)),
+        Just(Event::LayersDropped),
         Just(Event::MergeEnd {
             worktree: "w".into(),
             source: Some("m".into())
@@ -211,7 +255,12 @@ fn event() -> impl Strategy<Value = Event> {
         Just(Event::SettleEnd),
         Just(Event::Plan),
         Just(Event::SourceLost),
-        any::<bool>().prop_map(|hold_live| Event::Restart { hold_live }),
+        (any::<bool>(), proptest::collection::vec(layer_id(), 0..3)).prop_map(
+            |(hold_live, live_layers)| Event::Restart {
+                hold_live,
+                live_layers
+            }
+        ),
     ]
 }
 
@@ -239,10 +288,10 @@ proptest! {
                     }
                 }
             }
-            let once = transition(&f, &Event::Restart { hold_live: false }).unwrap();
-            let twice = transition(&once, &Event::Restart { hold_live: false }).unwrap();
+            let once = transition(&f, &restart(false)).unwrap();
+            let twice = transition(&once, &restart(false)).unwrap();
             prop_assert_eq!(&once, &twice);
-            prop_assert!(matches!(once.phase, Phase::Free | Phase::Lent | Phase::Settling));
+            prop_assert!(matches!(once.phase, Phase::Free | Phase::Lent | Phase::Settling | Phase::Shared));
             if f.phase == Phase::Lent {
                 let stop = Event::Unfinished { worktree: "w".into() };
                 prop_assert!(transition(&f, &stop).is_ok());
@@ -262,9 +311,258 @@ fn a_folder_owed_its_walk_is_settling_until_it_ends() {
     assert!(!s.plannable());
     assert!(transition(&s, &lend()).is_err());
     assert!(transition(&s, &Event::PruneBegin).is_err());
-    assert_eq!(step(&s, Event::Restart { hold_live: false }), s);
+    assert_eq!(step(&s, restart(false)), s);
     let e = step(&s, Event::SettleEnd);
     assert_eq!(e, free);
     assert!(transition(&free, &Event::SettleEnd).is_err());
     assert!(transition(&step(&free, lend()), &Event::SettleBegin).is_err());
+}
+
+fn layer_ids(f: &Folder) -> Vec<&str> {
+    f.layers.iter().map(|l| l.id.as_str()).collect()
+}
+
+fn is_open(f: &Folder, id: &str) -> bool {
+    f.layers
+        .iter()
+        .any(|l| l.id == id && matches!(l.state, LayerState::Open { .. }))
+}
+
+/// [D] (10.1) A layer takes a free or a shared folder; the folder's content is not touched; a second layer joins the
+/// first; a layer closes once, and a closed layer goes behind the open ones, in the order they closed.
+#[test]
+fn layers_open_over_a_folder_and_close_in_order() {
+    let free = built("s1");
+    let one = step(&free, open("l1"));
+    assert_eq!(one.phase, Phase::Shared);
+    assert_eq!(one.content, free.content, "a layer changes no content");
+    assert_eq!(one.owner, owner());
+    assert!(!one.plannable());
+    let two = step(&one, open("l2"));
+    assert_eq!(layer_ids(&two), ["l1", "l2"]);
+    assert!(transition(&two, &open("l2")).is_err(), "a layer opens once");
+    let three = step(&two, open("l3"));
+    let closed = step(&three, close("l1", true));
+    assert_eq!(
+        layer_ids(&closed),
+        ["l2", "l3", "l1"],
+        "closed layers go last"
+    );
+    assert!(is_open(&closed, "l2") && !is_open(&closed, "l1"));
+    let later = step(&closed, close("l2", false));
+    assert_eq!(layer_ids(&later), ["l3", "l1", "l2"]);
+    assert!(
+        transition(&later, &close("l2", true)).is_err(),
+        "a closed layer closes once"
+    );
+    assert!(
+        transition(&later, &close("l9", true)).is_err(),
+        "no such layer"
+    );
+    assert!(transition(&free, &close("l1", true)).is_err());
+}
+
+/// [D] (10.1, 10.5 test 2) A merge never starts while a layer is open, never merges a layer that is not good, and merges
+/// only the newest good layer by close order; its end clears the layers and records the job's source.
+#[test]
+fn a_merge_starts_only_for_the_newest_good_closed_layer_when_none_is_open() {
+    let f = step(&step(&built("s1"), open("l1")), open("l2"));
+    let f = step(&f, close("l1", true));
+    assert!(transition(&f, &merge("l1")).is_err(), "l2 is open");
+    let f = step(&f, close("l2", false));
+    assert!(transition(&f, &merge("l2")).is_err(), "l2 is not good");
+    let f = step(&step(&f, open("l3")), close("l3", true));
+    assert!(transition(&f, &merge("l1")).is_err(), "l3 closed after l1");
+    let m = step(&f, merge("l3"));
+    assert_eq!(m.phase, Phase::Changing(Op::Merge));
+    assert_eq!(m.layers.len(), 3, "the layers stay until the merge ends");
+    assert!(!m.plannable());
+    let end = step(
+        &m,
+        Event::MergeEnd {
+            worktree: "w".into(),
+            source: Some("s-l3".into()),
+        },
+    );
+    assert_eq!(end.phase, Phase::Free);
+    assert!(end.layers.is_empty());
+    assert_eq!(
+        end.content,
+        Content::Built {
+            source: "s-l3".into()
+        }
+    );
+    let failed = step(&m, Event::MergeFailed);
+    assert!(failed.layers.is_empty());
+}
+
+/// [D] (10.1) With no layer open and none good, the layers are dropped and the lower is as it was; not while one is open
+/// or one is good.
+#[test]
+fn layers_are_dropped_only_when_none_is_open_and_none_is_good() {
+    let base = built("s1");
+    let f = step(&step(&base, open("l1")), open("l2"));
+    assert!(transition(&f, &Event::LayersDropped).is_err(), "open");
+    let f = step(&f, close("l1", false));
+    assert!(transition(&f, &Event::LayersDropped).is_err(), "l2 is open");
+    let f = step(&f, close("l2", false));
+    let dropped = step(&f, Event::LayersDropped);
+    assert_eq!(
+        dropped, base,
+        "the folder is as it was, free, with no layer"
+    );
+    let good = step(&step(&base, open("l1")), close("l1", true));
+    assert!(
+        transition(&good, &Event::LayersDropped).is_err(),
+        "l1 is good"
+    );
+}
+
+/// [D] (10.2, 10.5 test 5) A folder with a good layer closed takes no new layer, whatever else is open: the merge is not
+/// kept away by jobs that overlap.
+#[test]
+fn a_folder_with_a_good_closed_layer_takes_no_new_layer() {
+    let f = step(&step(&built("s1"), open("l1")), open("l2"));
+    assert!(!f.merge_waiting());
+    let f = step(&f, close("l1", true));
+    assert!(f.merge_waiting());
+    let err = transition(&f, &open("l3")).unwrap_err().to_string();
+    assert!(err.contains("merge-waiting"), "{err}");
+    let bad = step(&step(&built("s1"), open("l1")), close("l1", false));
+    assert!(
+        !bad.merge_waiting(),
+        "a layer that is not good keeps nobody waiting"
+    );
+    assert!(transition(&bad, &open("l2")).is_ok());
+    let m = step(&f, close("l2", false));
+    let m = step(&m, merge("l1"));
+    assert!(!m.merge_waiting(), "a merging folder is not shared");
+}
+
+/// [D] A shared folder is refused every event of another phase: a lend, a walk, a prune, a plan, a release.
+#[test]
+fn a_shared_folder_takes_no_lend_walk_prune_or_plan() {
+    let f = step(&built("s1"), open("l1"));
+    for e in [
+        lend(),
+        release(Some("x")),
+        Event::SettleBegin,
+        Event::PruneBegin,
+        Event::Plan,
+        Event::MergeFailed,
+        Event::PruneEnd,
+    ] {
+        assert!(transition(&f, &e).is_err(), "{e:?}");
+    }
+    assert!(transition(&step(&f, close("l1", true)), &Event::Plan).is_err());
+}
+
+/// [D] (10.3) The restart of a shared folder: an open layer no `job-exec` holds closes as not good, one a `job-exec` holds
+/// stays open; then no layer open and none good: the layers are dropped (the lower stays `Built`); no layer open and one
+/// good: the folder stays shared with its good layer, waiting for the merge. A restart twice is a restart once.
+#[test]
+fn restart_ends_the_layers_no_job_holds() {
+    let base = built("s1");
+    let f = step(&step(&base, open("l1")), open("l2"));
+    let live = Event::Restart {
+        hold_live: false,
+        live_layers: vec!["l2".into()],
+    };
+    let r = step(&f, live.clone());
+    assert!(is_open(&r, "l2") && !is_open(&r, "l1"));
+    assert_eq!(r.phase, Phase::Shared);
+    assert_eq!(step(&r, live), r);
+    let dead = step(&f, restart(false));
+    assert_eq!(dead, base, "no live layer, none good: dropped, as it was");
+    let g = step(&f, close("l1", true));
+    let g = step(&g, restart(false));
+    assert_eq!(g.phase, Phase::Shared, "a good layer waits for its merge");
+    assert!(g.merge_waiting());
+    assert_eq!(layer_ids(&g), ["l1"]);
+    assert_eq!(step(&g, restart(false)), g);
+    assert!(transition(&g, &merge("l1")).is_ok());
+}
+
+/// The folder drained to `Free` by the events a host sends: every open layer closes, then a merge or a drop.
+fn drain(mut f: Folder) -> Folder {
+    for _ in 0..16 {
+        let next = match f.phase {
+            Phase::Free => return f,
+            Phase::Lent => Event::Unfinished {
+                worktree: "w".into(),
+            },
+            Phase::Settling => Event::SettleEnd,
+            Phase::Changing(Op::Prune) => Event::PruneEnd,
+            Phase::Changing(Op::Merge) => Event::MergeEnd {
+                worktree: "w".into(),
+                source: None,
+            },
+            Phase::Shared => {
+                if let Some(l) = f
+                    .layers
+                    .iter()
+                    .find(|l| matches!(l.state, LayerState::Open { .. }))
+                {
+                    close(&l.id, false)
+                } else if let Some(l) = f
+                    .layers
+                    .iter()
+                    .rev()
+                    .find(|l| matches!(l.state, LayerState::Closed { good: true, .. }))
+                {
+                    merge(&l.id)
+                } else {
+                    Event::LayersDropped
+                }
+            }
+        };
+        f = transition(&f, &next).unwrap_or_else(|e| panic!("{f:?} on {next:?}: {e}"));
+    }
+    panic!("the folder did not reach Free: {f:?}");
+}
+
+proptest! {
+    /// [D] (10.5 test 4) Over random events, restarts included: layers exist only under `Shared` and a merge; a good closed
+    /// layer is always merged (the merge of the newest one is accepted once none is open); no layer opens while one waits for
+    /// its merge; the content changes only by an event that carries it; a plan is refused while a layer exists; every folder
+    /// reaches `Free`.
+    #[test]
+    fn random_layer_sequences_reach_the_merge_and_free(events in proptest::collection::vec(event(), 0..60)) {
+        let mut f = Folder::new();
+        for e in events {
+            let before = f.clone();
+            if let Ok(next) = transition(&f, &e) {
+                if matches!(e, Event::LayerOpen { .. } | Event::LayerClose { .. } | Event::LayersDropped | Event::MergeBegin { .. }) {
+                    prop_assert_eq!(&next.content, &before.content, "{:?} on {:?}", before, e);
+                }
+                f = next;
+            } else {
+                prop_assert_eq!(&f, &before);
+                if matches!(e, Event::LayerOpen { .. }) && before.phase == Phase::Shared {
+                    // refused for a reason: a layer of that name exists, or the merge waits
+                    let named = before.layers.iter().any(|l| matches!(&e, Event::LayerOpen { id, .. } if *id == l.id));
+                    prop_assert!(before.merge_waiting() || named, "{:?} on {:?}", before, e);
+                }
+            }
+            prop_assert!(f.layers.is_empty() || matches!(f.phase, Phase::Shared | Phase::Changing(Op::Merge)));
+            if f.phase == Phase::Shared {
+                let none_open = !f.layers.iter().any(|l| matches!(l.state, LayerState::Open { .. }));
+                let newest = f.layers.iter().rev().find(|l| matches!(l.state, LayerState::Closed { good: true, .. }));
+                prop_assert_eq!(f.merge_waiting(), newest.is_some());
+                if none_open && let Some(l) = newest {
+                    prop_assert!(transition(&f, &merge(&l.id)).is_ok(), "a good layer always reaches MergeBegin: {:?}", f);
+                }
+                if f.merge_waiting() {
+                    prop_assert!(transition(&f, &open("l9")).is_err());
+                }
+            }
+            if !f.layers.is_empty() {
+                prop_assert!(transition(&f, &Event::Plan).is_err());
+                prop_assert!(!f.plannable());
+            }
+            let once = transition(&f, &restart(false)).unwrap();
+            prop_assert_eq!(&once, &transition(&once, &restart(false)).unwrap());
+            prop_assert_eq!(drain(f.clone()).phase, Phase::Free);
+        }
+    }
 }

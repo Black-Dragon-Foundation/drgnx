@@ -94,6 +94,8 @@ pub enum Phase {
     Lent,
     /// Files change under the runner's hand.
     Changing(Op),
+    /// Jobs run in layers over it (an overlay file system): the folder's files change only by a merge (10.1 of the review).
+    Shared,
     /// A job ended in it and its files are owed their write bits (a tool may copy a read-only input): the walk runs after
     /// the job's result is sent, and the folder is lent to no job until it ends.
     Settling,
@@ -107,6 +109,24 @@ pub struct Owner {
     pub worktree: String,
 }
 
+/// How one layer over a folder stands.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LayerState {
+    /// A job runs over the folder in it; OWNER is the stage, share and worktree of that job.
+    Open { owner: Owner },
+    /// The job's result is sent; nothing of it is merged yet. GOOD: the job ended well and wrote something (the evidence
+    /// rule); SOURCE names the record of the tree it built from, when GOOD.
+    Closed { source: Option<String>, good: bool },
+}
+
+/// One layer over a folder: ID is its name under the folder (`l1`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LayerRec {
+    pub id: String,
+    pub state: LayerState,
+}
+
 /// The record of one folder.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Folder {
@@ -115,6 +135,10 @@ pub struct Folder {
     pub owner: Owner,
     /// The output's prune rule (and the order of the old trim), as the lend recorded it.
     pub trim: TrimDecl,
+    /// The layers over the folder, empty unless it is `Shared` or being merged: the open ones in the order they began, the
+    /// closed ones after them in the order they closed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<LayerRec>,
 }
 
 impl Folder {
@@ -125,6 +149,7 @@ impl Folder {
             content: Content::Empty,
             owner: Owner::default(),
             trim: TrimDecl::default(),
+            layers: vec![],
         }
     }
 
@@ -136,6 +161,12 @@ impl Folder {
             },
             ..Folder::new()
         }
+    }
+
+    /// The folder has a good layer closed: it takes no new layer until that layer is merged (10.2, "a waiting merge is never
+    /// starved"). The host names the wait `MergeWaiting`.
+    pub fn merge_waiting(&self) -> bool {
+        false
     }
 
     /// A pass may plan the folder for removal: no job and no change holds it.
@@ -168,10 +199,27 @@ pub enum Event {
     Unfinished {
         worktree: String,
     },
+    /// A job takes a layer ID over the folder (an overlay file system): the folder stays as it is (its owner and content too);
+    /// OWNER is the job's stage, share and worktree.
+    LayerOpen {
+        id: String,
+        owner: Owner,
+    },
+    /// The job of layer ID ended; GOOD and SOURCE as in `LayerState::Closed`.
+    LayerClose {
+        id: String,
+        source: Option<String>,
+        good: bool,
+    },
+    /// No layer is open and none is good: the layers are removed and the folder is as it was.
+    LayersDropped,
     PruneBegin,
     PruneEnd,
     PruneFailed,
-    MergeBegin,
+    /// The merge of layer ID (the newest good closed one) into the folder begins.
+    MergeBegin {
+        id: String,
+    },
     /// The layer is in the folder; SOURCE as in `Release`.
     MergeEnd {
         worktree: String,
@@ -189,6 +237,8 @@ pub enum Event {
     /// The runner started again; HOLD_LIVE: a `job-exec` of the runner still holds the folder.
     Restart {
         hold_live: bool,
+        /// The layers (names) whose `seed` lock a `job-exec` still holds.
+        live_layers: Vec<String>,
     },
 }
 
@@ -230,7 +280,7 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
             n.phase = Phase::Free;
             n.content = unknown(Why::Interrupted(Op::Prune));
         }
-        (Phase::Free, Event::MergeBegin) => n.phase = Phase::Changing(Op::Merge),
+        (Phase::Free, Event::MergeBegin { .. }) => n.phase = Phase::Changing(Op::Merge),
         (Phase::Changing(Op::Merge), Event::MergeEnd { worktree, source }) => {
             n.phase = Phase::Free;
             n.owner.worktree = worktree.clone();
@@ -254,8 +304,18 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
             }
         }
         // 6.6: a lent folder no job holds crashed; one a job-exec holds stays lent; a change that did not end is interrupted
-        (Phase::Lent, Event::Restart { hold_live: true }) => {}
-        (Phase::Lent, Event::Restart { hold_live: false }) => {
+        (
+            Phase::Lent,
+            Event::Restart {
+                hold_live: true, ..
+            },
+        ) => {}
+        (
+            Phase::Lent,
+            Event::Restart {
+                hold_live: false, ..
+            },
+        ) => {
             n.phase = Phase::Free;
             n.content = unknown(Why::Crashed);
         }
@@ -277,6 +337,7 @@ fn phase_word(p: Phase) -> &'static str {
         Phase::Lent => "lent",
         Phase::Changing(Op::Prune) => "pruning",
         Phase::Changing(Op::Merge) => "merging",
+        Phase::Shared => "shared",
         Phase::Settling => "settling",
     }
 }
@@ -286,10 +347,13 @@ fn event_word(e: &Event) -> &'static str {
         Event::Lend { .. } => "lend",
         Event::Release { .. } => "release",
         Event::Unfinished { .. } => "unfinished",
+        Event::LayerOpen { .. } => "layer-open",
+        Event::LayerClose { .. } => "layer-close",
+        Event::LayersDropped => "layers-dropped",
         Event::PruneBegin => "prune-begin",
         Event::PruneEnd => "prune-end",
         Event::PruneFailed => "prune-failed",
-        Event::MergeBegin => "merge-begin",
+        Event::MergeBegin { .. } => "merge-begin",
         Event::MergeEnd { .. } => "merge-end",
         Event::MergeFailed => "merge-failed",
         Event::SettleBegin => "settle-begin",

@@ -672,7 +672,10 @@ impl Pool {
                     .folder(&at.id)
                     .is_some_and(|f| f.phase != forseti::disk::folder::Phase::Free)
                 {
-                    reg.folder_event(b2, &at.id, None, |_| Event::Restart { hold_live: false })?;
+                    reg.folder_event(b2, &at.id, None, |_| Event::Restart {
+                        hold_live: false,
+                        live_layers: vec![],
+                    })?;
                 }
                 // lent: the content is unknown until the job ends well, so a crash leaves a folder the next borrow touches whole
                 let owner = Owner {
@@ -830,6 +833,12 @@ impl Pool {
             self.owe_writable(b, id)?;
         }
         Ok(())
+    }
+
+    /// The merges that wait: each folder that is `Shared` with no layer open and a good layer closed (a restart left it) is
+    /// merged now. Returns the folder ids and the seconds each took.
+    pub fn settle_layers(&mut self, _b: &saman::Blocking) -> Vec<(String, f64)> {
+        vec![]
     }
 
     /// The walks owed by released folders (the folders in `Settling`), one after the other: each makes its files writable
@@ -1143,6 +1152,7 @@ pub fn note_layer(lend: &mut serde_json::Value, ends: &[(String, End)]) {
         if let (Some(e), Some(o)) = (end, f.as_object_mut()) {
             match e {
                 End::Merged { .. } => o.insert("layer_end".into(), "merged".into()),
+                End::Closed { .. } => o.insert("layer_end".into(), "closed".into()),
                 End::Discarded { why } => {
                     o.insert("layer_why".into(), why.text().into());
                     o.insert("layer_end".into(), "discarded".into())

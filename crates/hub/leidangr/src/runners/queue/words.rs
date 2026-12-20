@@ -114,6 +114,9 @@ pub fn wait_text(r: &WaitReason) -> String {
             .map(|n| n.text.as_str())
             .collect::<Vec<_>>()
             .join("\n"),
+        WaitReason::MergeWaiting { output } => {
+            format!("the folder of its `{output}` output waits for a merge")
+        }
         WaitReason::OutputBusy { output } => {
             format!("every build folder of its `{output}` output is held by a running job")
         }
