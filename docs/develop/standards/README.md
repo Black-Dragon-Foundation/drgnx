@@ -46,7 +46,7 @@ crate's own dev-dependencies (a test back-edge); the dev-dependencies of its dep
 - A code file has at most 3,000 lines (`[standards/file-size]`, enforced like the other rules in a clean crate): split
   it along its state types.
 - `--changed FILE…` (the pre-commit hook) checks those files and costs what the change costs: the table's checks run
-  only when a changed file feeds them (`standards.toml`, a `Cargo.toml`, a `clippy.toml`, a `REPLACED.md`,
+  only when a changed file feeds them (`standards.toml`, a `Cargo.toml`, a `clippy.toml`,
   `store-map.md`), the scan reads only the crates that hold a changed `.rs` file, and a change of any other file does no
   work. What needs the whole tree (a new `use` of a crate the layers refuse) is the gate's: `cargo xtask standards`
   without `--changed` runs every check on every file. `--commit-msg MSG FILE…` (the commit-msg

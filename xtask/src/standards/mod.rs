@@ -5,8 +5,8 @@
 //!   table, or in a crate marked clean. Findings in crates not yet clean are listed, with a count per crate.
 //! - `standards --write`: writes the generated clippy.toml files, then checks.
 //! - `standards --changed FILE…` (the pre-commit hook): the files' findings only, and costing what the change costs:
-//!   the table's checks run only when a changed file feeds them (`standards.toml`, a `Cargo.toml`, a `clippy.toml`, a
-//!   `REPLACED.md`, `store-map.md`), and the scan reads only the crates that hold a changed `.rs` file. A change of any
+//!   the table's checks run only when a changed file feeds them (`standards.toml`, a `Cargo.toml`, a `clippy.toml`,
+//!   `store-map.md`), and the scan reads only the crates that hold a changed `.rs` file. A change of any
 //!   other file does no work. The rules that need the whole tree (a new `use` of a crate the layers refuse, a file of
 //!   another crate that a change makes wrong) are the gate's: `cargo xtask standards` without `--changed` runs every
 //!   check on every file.
@@ -289,12 +289,11 @@ fn rust_files(
         .map(|m| (m.dir.clone(), m.name.clone()))
         .collect();
     let mut out = Vec::new();
-    let mut skip = Vec::new();
     for m in members
         .iter()
         .filter(|m| only.is_none_or(|o| o.contains(&m.name)))
     {
-        walk(b, &m.dir, &m.name, &dirs, &mut skip, &mut out);
+        walk(b, &m.dir, &m.name, &dirs, &mut out);
     }
     out.sort();
     out
@@ -326,12 +325,7 @@ impl Scope {
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
             matches!(
                 name,
-                "standards.toml"
-                    | "Cargo.toml"
-                    | "Cargo.lock"
-                    | "clippy.toml"
-                    | "REPLACED.md"
-                    | "store-map.md"
+                "standards.toml" | "Cargo.toml" | "Cargo.lock" | "clippy.toml" | "store-map.md"
             )
         };
         Scope {
@@ -358,54 +352,20 @@ fn crates_of(root: &Path, members: &[Member], changed: &[PathBuf]) -> BTreeSet<S
         .collect()
 }
 
-/// What a `REPLACED.md` in a folder switches off (code kept as reference, not compiled): the whole folder, or the
-/// paths (relative to the folder) its `files:` line lists.
-enum Replaced {
-    Whole,
-    Files(Vec<String>),
-}
-
-/// The `REPLACED.md` in DIR, if there is one.
-fn replaced_in(b: &saman::Blocking, dir: &Path) -> Option<Replaced> {
-    let text = eitri::fs::read_to_string(b, dir.join("REPLACED.md")).ok()?;
-    let files = text.lines().find_map(|l| l.strip_prefix("files:"));
-    Some(match files {
-        None => Replaced::Whole,
-        Some(list) => Replaced::Files(
-            list.split('#')
-                .next()
-                .unwrap_or_default()
-                .split_whitespace()
-                .map(str::to_owned)
-                .collect(),
-        ),
-    })
-}
-
-/// DIR's .rs files and subfolders into OUT, but not what a `REPLACED.md` switches off; SKIP collects the paths those
-/// files name.
+/// DIR's .rs files and subfolders into OUT.
 fn walk(
     b: &saman::Blocking,
     dir: &Path,
     krate: &str,
     members: &BTreeMap<PathBuf, String>,
-    skip: &mut Vec<PathBuf>,
     out: &mut Vec<(PathBuf, String)>,
 ) {
-    match replaced_in(b, dir) {
-        Some(Replaced::Whole) => return,
-        Some(Replaced::Files(files)) => skip.extend(files.iter().map(|f| dir.join(f))),
-        None => {}
-    }
     let Ok(entries) = eitri::fs::read_dir(b, dir) else {
         return;
     };
     let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
     entries.sort();
     for p in entries {
-        if skip.iter().any(|s| p.starts_with(s)) {
-            continue;
-        }
         let name = p
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -418,7 +378,7 @@ fn walk(
             {
                 continue;
             }
-            walk(b, &p, krate, members, skip, out);
+            walk(b, &p, krate, members, out);
         } else if name.ends_with(".rs") {
             out.push((p, krate.to_string()));
         }

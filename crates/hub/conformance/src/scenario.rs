@@ -314,8 +314,6 @@ fn run_sleeps(obj: &Map<String, Value>) -> bool {
 }
 
 /// Every `*.jsonl` under `dir`, parsed, in path order.  A file that does not parse is an error naming file and line.
-/// A folder holding a `REPLACED.md` is reference for a replaced part and not loaded: all of it, or only the paths
-/// (relative to the folder) that its `files:` line lists.
 pub(crate) fn load_dir(
     b: &saman::Blocking,
     dir: &std::path::Path,
@@ -323,28 +321,12 @@ pub(crate) fn load_dir(
     fn walk(
         b: &saman::Blocking,
         dir: &std::path::Path,
-        skip: &mut Vec<std::path::PathBuf>,
         out: &mut Vec<std::path::PathBuf>,
     ) -> std::io::Result<()> {
-        if let Ok(text) = eitri::fs::read_to_string(b, dir.join("REPLACED.md")) {
-            match text.lines().find_map(|l| l.strip_prefix("files:")) {
-                None => return Ok(()),
-                Some(list) => skip.extend(
-                    list.split('#')
-                        .next()
-                        .unwrap_or_default()
-                        .split_whitespace()
-                        .map(|f| dir.join(f)),
-                ),
-            }
-        }
         for e in eitri::fs::read_dir(b, dir)? {
             let p = e?.path();
-            if skip.iter().any(|s| p.starts_with(s)) {
-                continue;
-            }
             if eitri::fs::is_dir(b, &p) {
-                walk(b, &p, skip, out)?;
+                walk(b, &p, out)?;
             } else if p.extension().is_some_and(|x| x == "jsonl") {
                 out.push(p);
             }
@@ -352,7 +334,7 @@ pub(crate) fn load_dir(
         Ok(())
     }
     let mut files = Vec::new();
-    walk(b, dir, &mut Vec::new(), &mut files).map_err(|e| format!("{}: {e}", dir.display()))?;
+    walk(b, dir, &mut files).map_err(|e| format!("{}: {e}", dir.display()))?;
     files.sort();
     files
         .iter()
@@ -592,37 +574,6 @@ mod tests {
 {"do": "runner_listen", "runner": "r1", "record": {"name": "r1"}}
 {"do": "runner_accept", "runner": "r1", "within_ms": 15000}
 "#;
-
-    /// A folder holding `REPLACED.md` stays as reference: its cases are not loaded (the whole folder, or the files its
-    /// `files:` line names).
-    #[test]
-    fn load_dir_skips_replaced_folders() {
-        saman::entry(|b| {
-            let dir = tempfile::tempdir().unwrap();
-            let ok = "{\"scenario\": \"t/ok\"}\n";
-            eitri::fs::write(b, dir.path().join("ok.jsonl"), ok).unwrap();
-            let gone = dir.path().join("gone");
-            eitri::fs::create_dir(b, &gone).unwrap();
-            eitri::fs::write(b, gone.join("a.jsonl"), "not json\n").unwrap();
-            eitri::fs::write(b, gone.join("b.jsonl"), "not json\n").unwrap();
-            assert!(
-                load_dir(b, dir.path()).is_err(),
-                "the bad cases are loaded without a REPLACED.md"
-            );
-            eitri::fs::write(b, gone.join("REPLACED.md"), "# Replaced: not compiled\n").unwrap();
-            let loaded = load_dir(b, dir.path()).unwrap();
-            assert_eq!(loaded.len(), 1);
-            eitri::fs::write(
-                b,
-                gone.join("REPLACED.md"),
-                "# Replaced: not compiled\nfiles: a.jsonl   # b.jsonl stays\n",
-            )
-            .unwrap();
-            let e = load_dir(b, dir.path()).unwrap_err();
-            assert!(e.contains("b.jsonl") && !e.contains("a.jsonl"), "{e}");
-        })
-        .unwrap();
-    }
 
     #[test]
     fn every_verb_parses() {
