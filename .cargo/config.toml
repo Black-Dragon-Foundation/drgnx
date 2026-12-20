@@ -6,4 +6,6 @@ xtask = "run -p xtask --"
 # no other unstable tokio API is used. macOS builds are unchanged. A `RUSTFLAGS` in the environment replaces this table;
 # the dump then says "task dump: not built in" and everything else builds as before.
 [target.'cfg(target_os = "linux")']
-rustflags = ["--cfg", "tokio_unstable"]
+# Linux builds also compress the debug sections at the link (zlib; std's backtrace reader decodes zlib only): the test
+# programs are smaller on disk. The table matches only Linux targets, so a wasm build (target_os "wasi") takes neither flag.
+rustflags = ["--cfg", "tokio_unstable", "-C", "link-arg=-Wl,--compress-debug-sections=zlib"]
