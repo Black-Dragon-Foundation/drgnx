@@ -398,6 +398,15 @@ and no `mem` and no `cores`: the runner sizes them from their own runs. Two pipe
 stage to one of your machines goes in your overlay (`ratatoskr jobs pack show` marks what the overlay adds or replaces).
 Run it with `ratatoskr jobs check WORKTREE quick` ([jobs](jobs.md)).
 
+The pack is format 2 and turns recorded keys on (see "Recorded keys" above) for one stage: `nextest`, with
+`facts = ["kernel", "gpu"]` (its sandbox, frame and embedding tests depend on both). It has no declared key
+(`key-ignore`, `key-whole-tree`, ...): a unit's pass record is the files its tests read, so an edit to a document that no
+test of the unit reads keeps the record, and the xtask unit, whose tests read the hub crates' sources and the pack file,
+reruns when one of those files changes. The conformance shards are not traced: one `domr` process serves every group and
+writes no trace tables. The timing rows (`test/timing-rust.txt`) run in the `timing-rust` stage, on the `timing` lane, never
+traced (the recorder's cost would be in their numbers) and in no pipeline; `measure` is untraced for the same reason.
+`clippy`, `build` and the other stages keep their declared keys.
+
 An artifact asks for runner features with `features`, as a stage does. The `hub-grammars` artifact asks for `sandbox`: its
 script loads each grammar in the parse worker's sandbox, which a runner's container allows only with that feature. A runner
 without the feature refuses the build with a typed reason that names the command to grant it

@@ -1,6 +1,6 @@
 # drgnx's own job pack (docs/guide/job-packs.md): what `ratatoskr jobs check` runs on this tree. It names no machine:
 # anything about one machine (the timing island, a runner's name) is in the user's own overlay (`jobs-overlay`).
-jobs = 1
+jobs = 2
 default-pipeline = "quick"
 tools = ["sh"]
 project = "drgnx"
@@ -269,12 +269,11 @@ preset = "cargo"
 deps = true
 units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines", dialect = "args:--filterset=package(={name})", name = "the suite name before ::" }
 split = "units"
-key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
-# the xtask tests walk the sources of the hub crates (`hub_line_limit`, `hub_cap_walker`, `product_names`), which are outside
-# the unit's closure: its key covers the whole tree, else a pass record hides a red in a crate it never listed
-# and no key holds this file (an edit of another stage must not move every key), so the units whose tests read it by path
-# (`xtask`: an `include_str!` of it in its pack tests; a test of xtask finds every such unit) are keyed by the whole tree
-key-whole-tree = ["xtask"]
+# recorded keys (docs/guide/job-packs.md): a unit's pass record is the files its tests read, so no declared key is set here
+# (the xtask unit's tests read the hub crates' sources and this file, outside its closure: its recording holds those reads).
+# The tests' results depend on the kernel (the sandbox rows) and the GPU (the frame and embedding rows), which are no files.
+trace = true
+facts = ["kernel", "gpu"]
 needs = ["build"]
 uses = [
   { artifact = "hub-grammars", use = "ro" },
@@ -398,6 +397,21 @@ deps = true
 lane = "timing"
 # (a job's own variable never starts with DRGNX_, so the script exports the island's name from its argument)
 run = ["sh", "-c", 'export DRGNX_PERF_ISLAND="$0"; exec "$@"', "{island}", "cargo", "xtask", "measure", "records_org_scale"]
+parser = "exit"
+caches = ["sccache"]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never" }
+
+# gleipnir's and the other timing rows (test/timing-rust.txt) run here, never in a traced stage: a traced stage's
+# recorder adds its own cost to every notified call (recorded keys, section 12 Q4). In no pipeline and not in the gate:
+# the rows are report-only.
+[[stage]]
+name = "timing-rust"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+lane = "timing"
+run = ["bash", "test/timing-rust.sh", "--inside"]
 parser = "exit"
 caches = ["sccache"]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never" }

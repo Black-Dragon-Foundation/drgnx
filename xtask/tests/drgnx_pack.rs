@@ -1041,7 +1041,8 @@ fn drgnx_fetches_of_pinned_data_leave_the_image_out_of_their_key() {
 }
 
 /// [D] pure: the stages the shell's result cache split per package split per unit here: clippy, build and nextest, with
-/// clippy and build run whole (feature unification) and the shell's ignore list as `key-ignore`
+/// clippy and build run whole (feature unification) and the shell's ignore list as `key-ignore` (not on `nextest`: it is
+/// traced, and its keys are the files each unit read)
 #[test]
 fn drgnx_splits_clippy_build_and_nextest_per_unit() {
     let p = pack();
@@ -1050,8 +1051,9 @@ fn drgnx_splits_clippy_build_and_nextest_per_unit() {
         assert_eq!(e.split.as_deref(), Some("units"), "{name}");
         let c = p.resolve(name).unwrap();
         for g in ["docs/**", "*.md", "crates/*/*.md"] {
-            assert!(
+            assert_eq!(
                 e.key_ignore.iter().any(|k| k == g),
+                name != "nextest",
                 "{name}: key-ignore {g}"
             );
         }
