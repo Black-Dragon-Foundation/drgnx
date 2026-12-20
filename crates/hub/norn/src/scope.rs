@@ -227,9 +227,10 @@ pub fn for_caller(
     })
 }
 
-// a test file by name (`tests_…`), so the standards read it as test code, as they read `cfg(test)`
+// a test file by name (`…_tests.rs`), so the standards and skuld's writer checks read it as test code, as they read
+// `cfg(test)` (neither counts a `cfg` that names `test-hooks`)
 #[cfg(any(test, feature = "test-hooks"))]
-#[path = "scope/tests_kit.rs"]
+#[path = "scope/kit_tests.rs"]
 pub mod testkit;
 
 #[cfg(test)]
