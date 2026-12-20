@@ -26,10 +26,14 @@ pub(super) struct FreezeWhy {
 }
 
 impl FreezeWhy {
-    /// The pressure of the controller's freeze state STATE.
+    /// The pressure of the controller's freeze or shed state STATE.
     pub(super) fn of(state: &State) -> FreezeWhy {
         match state {
             State::Freeze {
+                reason: Reason::Over { signal, pct, .. },
+                ..
+            }
+            | State::Shed {
                 reason: Reason::Over { signal, pct, .. },
                 ..
             } => FreezeWhy {
@@ -37,6 +41,14 @@ impl FreezeWhy {
                 pct: pct.round() as u32,
             },
             _ => FreezeWhy::default(),
+        }
+    }
+
+    /// The signal and its value, in words, for a log line: `memory pressure 12 %`.
+    fn words(self) -> String {
+        match self.signal {
+            Some(s) => format!("{} pressure {} %", s.pressure_name(), self.pct),
+            None => "no pressure named".to_string(),
         }
     }
 }
@@ -74,7 +86,7 @@ impl<W: Write + 'static> Serve<W> {
                 memory_high_mib,
             } => self.slow_job(job, Some(*memory_high_mib)),
             Action::Unslow { job } => self.slow_job(job, None),
-            Action::Shed { job } | Action::KillPresent { job } => self.shed(job),
+            Action::Shed { job } | Action::KillPresent { job } => self.shed(job, why),
             Action::Freeze {
                 job,
                 reclaim_mib,
@@ -128,9 +140,9 @@ impl<W: Write + 'static> Serve<W> {
         );
     }
 
-    /// Sheds JOB (and the one-job kill of a present runner): the kill with the reason `evicted`; job-exec's verdict is
-    /// `shed`, and the hub requeues it.
-    fn shed(&mut self, job: &JobId) {
+    /// Sheds JOB for WHY (and the one-job kill of a present runner): one log line, then the kill with the reason
+    /// `evicted`; job-exec's verdict is `shed`, and the hub requeues it.
+    fn shed(&mut self, job: &JobId, why: FreezeWhy) {
         let Some((_, dir)) = self.acted_on(job) else {
             return;
         };
@@ -143,6 +155,11 @@ impl<W: Write + 'static> Serve<W> {
         {
             return;
         }
+        annall::eline!(
+            "sleipnir serve: the controller sheds job {}: {}",
+            job.0,
+            why.words()
+        );
         self.kill(None, None, &dir, &job.0, jobexec::EVICTED);
     }
 
@@ -173,6 +190,18 @@ impl<W: Write + 'static> Serve<W> {
             return;
         };
         let box_left_s = self.box_left_s(job, &rec, since_ms);
+        match for_prio {
+            Some(p) => annall::eline!(
+                "sleipnir serve: the controller freezes job {} for a waiting job of priority {}",
+                job.0,
+                p.number()
+            ),
+            None => annall::eline!(
+                "sleipnir serve: the controller freezes job {}: {}",
+                job.0,
+                why.words()
+            ),
+        }
         let (platform, id) = (self.platform.clone(), job.0.clone());
         self.call(
             &calls::CONTROL,

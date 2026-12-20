@@ -215,13 +215,13 @@ pub fn format_top(name: &str, latest: &Latest) -> String {
         return out;
     }
     out.push_str(&format!(
-        "{name}  cpu {:.1}  free {:.0}M  psi {:.1}/{:.1}/{:.1}  room {:.0}M\n",
+        "{name}  cpu {:.1}  avail {:.0}M  psi {:.1}/{:.1}/{:.1}  for jobs {:.0}M\n",
         machine("cpu").unwrap_or(0.0),
         machine("mem_avail_mib").unwrap_or(0.0),
         machine("psi_cpu").unwrap_or(0.0),
         machine("psi_mem").unwrap_or(0.0),
         machine("psi_io").unwrap_or(0.0),
-        machine("headroom_mib").unwrap_or(0.0),
+        machine("free_for_jobs_mib").unwrap_or(0.0),
     ));
     out.push_str(&format!(
         "{:<5} {:<14} {:>5} {:>8} {:>8}\n",
@@ -2543,7 +2543,7 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
                 ("psi_cpu", 1.5),
                 ("psi_mem", 0.0),
                 ("psi_io", 12.0),
-                ("headroom_mib", 1234.0),
+                ("free_for_jobs_mib", 1234.0),
             ],
         );
         put("slot", "s1-0", &[("cpu", 0.3), ("mem_mib", 256.0)]);
@@ -2554,7 +2554,7 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
         );
         let text = format_top("r1", &latest);
         let want = "\
-r1  cpu 1.0  free 7812M  psi 1.5/0.0/12.0  room 1234M
+r1  cpu 1.0  avail 7812M  psi 1.5/0.0/12.0  for jobs 1234M
 level id               cpu  mem MiB io MiB/s
 slot  s1-0             0.3      256      0.0
 job   a3f              1.0     1024      2.5

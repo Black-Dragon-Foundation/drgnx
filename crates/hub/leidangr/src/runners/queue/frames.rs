@@ -1028,11 +1028,24 @@ impl Queue {
                             crate::runners::job::phase::FrozenWhy::User { by },
                             now.saturating_add(box_left_s),
                         ),
-                        None => (
-                            frozen_why(need_mib, signal, pct, for_prio),
-                            now.saturating_add(box_left_s)
-                                .saturating_add(st.settings_of(runner, None).freeze_max_s),
-                        ),
+                        None => {
+                            // a freeze by the controller is one log line and one notice, with its signal and value
+                            let why = match (signal, for_prio) {
+                                (_, Some(p)) => {
+                                    format!("for a waiting job of priority {}", p.number())
+                                }
+                                (Some(s), None) => {
+                                    format!("{} pressure {pct} %", s.pressure_name())
+                                }
+                                (None, None) => "for memory".to_string(),
+                            };
+                            self.tell_controller_act(&r.job, runner, "was frozen", &why);
+                            (
+                                frozen_why(need_mib, signal, pct, for_prio),
+                                now.saturating_add(box_left_s)
+                                    .saturating_add(st.settings_of(runner, None).freeze_max_s),
+                            )
+                        }
                     };
                     let fx = st.apply(&r.job, jb::Event::Froze { why, deadline }, now);
                     self.carry(b, st, fx, None, now, out);
@@ -2229,6 +2242,23 @@ impl Queue {
         self.start(b2, st, runner, r);
     }
 
+    /// One log line and one notice of a controller's act on JOB on RUNNER (a shed, a freeze): WHAT was done, and WHY
+    /// (the signal and its value) (the allocator design, 5.6).
+    fn tell_controller_act(&self, job: &str, runner: &str, what: &str, why: &str) {
+        let text = format!("job {job} on {runner} {what}: {why}");
+        tracing::warn!("runners: {text}");
+        self.keys.tell_event(
+            "notice",
+            json!({
+                "source": "hub",
+                "level": "warning",
+                "key": format!("runners-control-{job}"),
+                "life": "event",
+                "text": text,
+            }),
+        );
+    }
+
     /// What the eviction rule needs for job ID's attempt that ended VERDICT on RUNNER: `evict-max` for its key and
     /// machine, and what the runner last said of its memory (its last `ready`: the machine's ladder state as the hub has
     /// it). None for any other verdict, and for a job the store no longer holds.
@@ -2254,10 +2284,22 @@ impl Queue {
             .and_then(|r| st.runners.get(r))
             .and_then(|r| r.ready.as_ref())
         {
-            Some(now) => format!(
-                "at its last report the machine had {} MiB of memory available and {} MiB free for jobs",
-                now.available_mib, now.state.free_for_jobs_mib
-            ),
+            Some(now) => {
+                // the signal and its value that the controller shed it for (the allocator design, 5.6)
+                let why = match &now.state.state {
+                    forseti::control::State::Shed { reason, .. }
+                    | forseti::control::State::Slow { reason, .. }
+                    | forseti::control::State::Hold(reason) => format!(
+                        "; the controller shed it: {}",
+                        super::wait_text(&reason.wait_reason(now.state.mode))
+                    ),
+                    _ => String::new(),
+                };
+                format!(
+                    "at its last report the machine had {} MiB of memory available and {} MiB free for jobs{why}",
+                    now.available_mib, now.state.free_for_jobs_mib
+                )
+            }
             None => "the machine had reported no memory yet".to_string(),
         };
         Some(jb::EvictRun { max, state })
@@ -2563,6 +2605,15 @@ impl Queue {
                     evidence.phases = jb::phase_rows::of_result(&result);
                     // an eviction by its runner's ladder: the store counts it, and ends the job at `evict-max`
                     evidence.evict = Self::evict_run(st, &job, &verdict, runner.as_deref());
+                    // a shed is one log line and one notice, with what the controller shed it for
+                    if let Some(ev) = &evidence.evict {
+                        self.tell_controller_act(
+                            &job,
+                            runner.as_deref().unwrap_or(LOCAL),
+                            "was shed",
+                            &ev.state,
+                        );
+                    }
                     // what it failed with, from the runner's result (a verdict it says nothing of is filled by the
                     // store's transition)
                     if let Some(j) = st.job(&job) {

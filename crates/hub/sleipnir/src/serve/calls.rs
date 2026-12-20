@@ -31,7 +31,7 @@ fn sent_now() -> stund::Pace {
 /// The probes of the machine and of this runner's folder: the contract, the hello's attempt scan, the inventory and the
 /// disk report. Start values (the proof run measures them).
 pub(super) static PROBE: Class = Class::new("serve-probe", 1, 4);
-/// The machine reads of `ready` (`/proc`, cgroups, the slots), the telemetry headroom, the watchdog's files.
+/// The machine reads of `ready` (`/proc`, cgroups, the slots), the telemetry targets, the watchdog's files.
 pub(super) static SAMPLE: Class = Class::new("serve-sample", 1, 2);
 /// An offer's admission and a grow, in order.
 pub(super) static ADMIT: Class = Class::new("serve-admit", 1, 16);

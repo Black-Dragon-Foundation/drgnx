@@ -323,7 +323,7 @@ const M_NET_TX: u8 = 11;
 const M_DISK_FREE: u8 = 12;
 const M_RESERVED: u8 = 14;
 const M_USED: u8 = 15;
-const M_HEADROOM: u8 = 16;
+const M_FREE_FOR_JOBS: u8 = 16;
 const M_JOBS: u8 = 17;
 const M_GPU_UTIL: u8 = 18;
 const M_GPU_MEM: u8 = 19;
@@ -412,7 +412,7 @@ pub struct Engine {
     store: super::telemetry_store::Store,
     gpu: Option<Box<dyn GpuReader>>,
     targets: Vec<Target>,
-    headroom: Option<i64>,
+    free_for_jobs: Option<i64>,
     taken: u64,
     last_sample: Option<u64>,
     watchers: Vec<Watcher>,
@@ -449,7 +449,7 @@ impl Engine {
             store: super::telemetry_store::Store::at(store),
             gpu,
             targets: vec![],
-            headroom: None,
+            free_for_jobs: None,
             taken: 0,
             last_sample: None,
             watchers: vec![],
@@ -471,8 +471,9 @@ impl Engine {
         self.rates = rates;
     }
 
-    /// What to sample below the machine, and admission's headroom line (`avail − floor − reserved`, MiB) as of now.
-    pub fn set_targets(&mut self, targets: Vec<Target>, headroom_mib: Option<i64>) {
+    /// What to sample below the machine, and the free for jobs of the controller's last `state` frame, MiB (none before
+    /// the first): the figure the hub shows, exactly.
+    pub fn set_targets(&mut self, targets: Vec<Target>, free_for_jobs_mib: Option<i64>) {
         // a target that stays keeps its open files and its last reading; a gone one's files close; a new one starts empty
         let mut old: Vec<Option<Book>> = std::mem::take(&mut self.books)
             .into_iter()
@@ -498,7 +499,7 @@ impl Engine {
         }
         self.books = books;
         self.targets = targets;
-        self.headroom = headroom_mib;
+        self.free_for_jobs = free_for_jobs_mib;
     }
 
     /// Watcher ID wants LEVEL's samples (IDS, none: all) every ASK_MS; the rate it gets.
@@ -720,8 +721,8 @@ impl Engine {
             .filter(|t| t.level == Level::Job)
             .count();
         self.push(Level::Runner, 0, M_JOBS, jobs as f64);
-        if let Some(h) = self.headroom {
-            self.push(Level::Runner, 0, M_HEADROOM, h as f64);
+        if let Some(h) = self.free_for_jobs {
+            self.push(Level::Runner, 0, M_FREE_FOR_JOBS, h as f64);
         }
         if self.rates.gpu {
             let gpu = self.gpu.as_mut().and_then(|g| g.read(b2));
@@ -1174,11 +1175,6 @@ pub fn spawn(
     Ok(tx)
 }
 
-/// Admission's headroom line for MACHINE under LIMITS: the same budget admission decides on, MiB.
-pub fn headroom_mib(m: &forseti::MachineState, limits: &forseti::Limits) -> i64 {
-    forseti::admit::budget(m, limits).mem_mib
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1340,7 +1336,7 @@ mod tests {
             assert!(m["disk_free_gb"] >= 0.0);
             let r = &values(&all, Level::Reservation, "a3f")[1].1;
             assert_eq!((r["reserved_mib"], r["used_mib"]), (4096.0, 1024.0));
-            assert_eq!(m["headroom_mib"], 1234.0);
+            assert_eq!(m["free_for_jobs_mib"], 1234.0);
         })
         .unwrap();
     }
@@ -1499,37 +1495,6 @@ mod tests {
         .unwrap();
     }
 
-    /// [D] pure: the headroom line is admission's own budget.
-    #[test]
-    fn the_headroom_line_matches_admission() {
-        let m = forseti::MachineState {
-            name: "t".into(),
-            role: forseti::MachineRole::Dedicated,
-            now: 0,
-            boot_id: "b".into(),
-            mem_total_mib: 32_768,
-            mem_available_mib: 16_384,
-            psi: Default::default(),
-            disk_free_gb: 500,
-            disk_total_gb: 1000,
-            disk_unused_gib: 0,
-            disk_health: Default::default(),
-            on_ac: true,
-            last_start: None,
-            last_start_small: false,
-            running: vec![],
-            features: vec![],
-            reachable: true,
-            island: None,
-        };
-        let l = forseti::Limits::for_role(forseti::MachineRole::Dedicated, 32_768, 8);
-        assert_eq!(headroom_mib(&m, &l), forseti::admit::budget(&m, &l).mem_mib);
-        assert_eq!(
-            headroom_mib(&m, &l),
-            16_384 - l.floor_mib as i64 - l.reserve_user_mib as i64
-        );
-    }
-
     /// A card that always reads the same.
     struct Fixed(GpuReading);
     impl GpuReader for Fixed {
@@ -1669,7 +1634,7 @@ mod tests {
             (M_DISK_FREE, "disk_free_gb"),
             (M_RESERVED, "reserved_mib"),
             (M_USED, "used_mib"),
-            (M_HEADROOM, "headroom_mib"),
+            (M_FREE_FOR_JOBS, "free_for_jobs_mib"),
             (M_JOBS, "jobs"),
             (M_GPU_UTIL, "gpu_util"),
             (M_GPU_MEM, "gpu_mem_mib"),

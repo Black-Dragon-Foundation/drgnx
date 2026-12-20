@@ -317,7 +317,7 @@ fn a_listing_of_the_live_jobs_copies_no_ended_body() {
 }
 
 // [D] pure (F16): a job that a runner holds is counted on its machine line after the queue reads the store again (a hub
-// update or a rebuild): its room is what its placing kept, so `running` and `reserved` stay true and the queue never
+// update or a rebuild): its room is what its placing kept, so `running` and `need` stay true and the queue never
 // places a second job into room that the first one holds
 #[test]
 fn a_job_on_a_runner_still_counts_on_its_machine_after_a_restart() {
@@ -335,15 +335,15 @@ fn a_job_on_a_runner_still_counts_on_its_machine_after_a_restart() {
             };
             let before = line(&q);
             assert_eq!(before.running, 1, "the job is placed on r1");
-            assert!(before.reserved_mib > 0, "and holds room there");
+            assert!(before.need_mib > 0, "and holds room there");
             // the queue's memory of what is on each machine is lost, as in a new hub process
             q.core(|st| st.on.clear());
             assert_eq!(line(&q).running, 0, "no memory: no job counted");
             q.restart_on_owner(["x1".to_string()].into(), 104);
             let after = line(&q);
             assert_eq!(
-                (after.running, after.reserved_mib),
-                (1, before.reserved_mib),
+                (after.running, after.need_mib),
+                (1, before.need_mib),
                 "the restart counts the job again, with the room it holds"
             );
         })

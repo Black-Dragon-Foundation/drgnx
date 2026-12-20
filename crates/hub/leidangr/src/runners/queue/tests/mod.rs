@@ -929,17 +929,14 @@ fn a_job_needing_a_missing_package_waits_with_the_install_line() {
                 Session::start("m1", idle(), q.route(), q.link_events()),
             );
             hello(&q, "m1", true, 100);
-            assert_eq!(
-                q.available_mib_on_owner("m1"),
-                Some(0),
-                "the hello's state says no available memory"
-            );
+            let avail = |q: &TestQueue| q.free_terms_on_owner("m1").map(|t| t.avail_mib);
+            assert_eq!(avail(&q), Some(0), "the hello's state: no available memory");
             say_state(&q, "m1", 100, false, None, |s| {
                 s.free_mib = 8192;
                 s.avail_mib = 7000;
             });
-            // what the runner list counts the room for jobs from
-            assert_eq!(q.available_mib_on_owner("m1"), Some(7000));
+            // what the runner list says its lack of room from
+            assert_eq!(avail(&q), Some(7000));
             let mut s = job("x1", Priority::P3, 64);
             s.spec.os = Os::Macos;
             s.spec.features = vec!["brew:cmake@3.31".into(), "tool:rust@1.95".into()];

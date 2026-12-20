@@ -1284,16 +1284,25 @@ fn check_checks(p: &ChecksParams) -> Result<(), Error> {
     }
 }
 
-/// One machine's line in `jobs/status`: what `slot-status.sh` showed.
+/// One machine's line in `jobs/status`, from its last `state` frame (the allocator design, 5.6).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_256)]
 pub struct MachineLine {
     pub name: String,
-    pub free_mib: u64,
-    /// Memory the running jobs hold reserved.
-    pub reserved_mib: u64,
+    /// Free for jobs, MiB: the figure of the machine's last `state` frame, exactly (the controller's one formula; below 0
+    /// while the growth owed to young jobs is more than what is left). 0 before its first state.
+    pub free_mib: i64,
+    /// The memory its running jobs need, MiB.
+    pub need_mib: u64,
     pub running: u32,
+    /// The machine's role (`dedicated`, `shared`), its mode (`present`, `away`) and its controller's state in words
+    /// (`filling`, `holding: …`); none before its first state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<MachineControl>,
+    /// The terms of free for jobs (`jobs --wide`); none before its first state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terms: Option<FreeTermsLine>,
     /// Pressure stall, percent (`avg10`): memory, CPU, IO; none for a machine that does not report it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub psi: Option<(f64, f64, f64)>,
@@ -1306,12 +1315,28 @@ pub struct MachineLine {
     /// Extra lines under the machine: the filesystem's allocation and its alarm, the guard's and the ladder's state.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub notes: Vec<String>,
-    /// Set while the machine admits jobs by count because its probe is down or missing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub degraded: Option<super::hub::Degraded>,
     /// The user switched this machine's jobs off (`runner switch --jobs off`): it takes none.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub jobs_off: bool,
+}
+
+/// A machine's role, mode and controller state, in words (`shared`, `away`, `filling`).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MachineControl {
+    pub role: String,
+    pub mode: String,
+    pub state: String,
+}
+
+/// The terms of a machine's free for jobs, MiB: `available − floor − reserve − owed`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FreeTermsLine {
+    pub avail_mib: u64,
+    pub floor_mib: u64,
+    pub reserve_mib: u64,
+    pub owed_mib: u64,
 }
 
 /// A waiting job's place in the queue (`jobs --once`): `3rd of 7, oldest first; the head needs 8000 MiB`.
@@ -1497,6 +1522,10 @@ pub struct Switches {
     pub heavy_until: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_job_mib: Option<u64>,
+    /// This machine's role, its current mode and its controller's state (its own runner's last state frame); none
+    /// before the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<MachineControl>,
 }
 
 /// One step of a wait chain.
@@ -2079,7 +2108,7 @@ pub const TELEMETRY_LIMIT_MAX: u32 = TELEMETRY_POINTS_MAX as u32;
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TelemetryValue {
-    /// `cpu`, `mem_mib`, `psi_mem`, `headroom_mib`, …
+    /// `cpu`, `mem_mib`, `psi_mem`, `free_for_jobs_mib`, …
     pub metric: String,
     pub value: f64,
 }

@@ -61,9 +61,9 @@ pub const METRICS: [&str; 22] = [
     "net_tx_mibs",
     "disk_free_gb",
     "disk_bytes",
-    "reserved_mib", // memory reserved
-    "used_mib",     // memory used of the reservation
-    "headroom_mib", // admission's `avail − floor − reserved`
+    "reserved_mib",      // memory reserved
+    "used_mib",          // memory used of the reservation
+    "free_for_jobs_mib", // the controller's last `state` frame's free for jobs
     "jobs",
     "gpu_util",          // percent
     "gpu_mem_mib",       // memory in use

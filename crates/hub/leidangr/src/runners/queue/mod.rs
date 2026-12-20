@@ -80,8 +80,8 @@ pub use owner::Out;
 pub use tests_feed::{Sink as TestsSink, TestsFeed};
 pub use watch::RECENT_FRAMES;
 pub(super) use words::turned_down_words;
-use words::unreach_class;
 pub use words::wait_text;
+use words::{frame_control, frame_terms, unreach_class};
 
 /// How many messages the owner thread's mailbox holds that took a permit (`Submit`s, `Logged` and `Clock` frames).
 const MAILBOX: usize = 1024;
@@ -2267,9 +2267,13 @@ impl Queue {
         st.on_runner(name) as u32
     }
 
-    /// The memory runner NAME had available at its last ready, MiB: what the runner list counts its room for jobs from.
-    pub(super) fn available_mib_in(&self, st: &mut Core, name: &str) -> Option<u64> {
-        Some(st.runners.get(name)?.ready.as_ref()?.available_mib)
+    /// The terms of runner NAME's free for jobs at its last state: what the runner list says its lack of room from.
+    pub(super) fn free_terms_in(
+        &self,
+        st: &mut Core,
+        name: &str,
+    ) -> Option<forseti::control::FreeTerms> {
+        Some(st.runners.get(name)?.ready.as_ref()?.state.terms)
     }
 
     /// What runner NAME's ladder read at its last ready: what our jobs use there and what the rest of the machine uses

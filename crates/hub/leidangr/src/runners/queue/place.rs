@@ -502,7 +502,7 @@ impl Queue {
             State::Hold(reason)
             | State::Slow { reason, .. }
             | State::Shed { reason, .. }
-            | State::Freeze { reason, .. } => return Some(reason.wait_reason()),
+            | State::Freeze { reason, .. } => return Some(reason.wait_reason(rd.state.mode)),
         }
         if let Some(why) = rd.disk.and_then(|d| d.hold(disk_need_mib)) {
             return Some(why);

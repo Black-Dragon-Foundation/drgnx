@@ -197,13 +197,11 @@ caused for a crowd of jobs, not for this job's own limit, is `contention-oom`: i
 `evict-max` and teaches no cap. A job a runner stopped to make room for another (it was `evicted` before) is `shed`.
 
 The setting `jobs.sizing` is one table (user level; a repository's `.drgnx/settings.toml` may only make the rules
-safer: a higher `cap-margin` or `oom-bump`, more `cold-runs`, a longer `settle`, fewer `probes`). Every key is optional,
-and `[jobs.sizing.machine.NAME]` puts the same keys over the table for one machine:
+safer: more `cold-runs`, fewer `probes`, a higher `owed-share`, a shorter `freeze-max`). Every key is optional, and
+`[jobs.sizing.machine.NAME]` puts the same keys over the table for one machine:
 
 ```toml
 [jobs.sizing]
-cap-margin = 1.2        # the cap is the need times this
-warm-reserve = "auto"   # "cold", "typical" or "auto": a key earns the smaller warm figure after `warm-hits` hits
 oom-rerun = "smart"     # "off", "once" or "smart"; `oom-rerun-max = 3` bounds smart
 probes = 1              # stages with no cold run, at a time, on one machine
 freeze-max = "10m"      # the longest freeze before the one-job kill
@@ -229,8 +227,24 @@ runs …` (or `unknown`, `partial`, and a source on another machine or tree-size
 `{jobs}` of its last run, the `probe` line while it has no cold run, the `warm mode` with each warm run as a hit or a
 miss, and one `oom re-run` line for each attempt that ended `oom`.
 
-A project's own `.drgnx/settings.toml` may set `jobs.sizing` too, but only to make the rules safer; a lower `cap-margin`,
+A project's own `.drgnx/settings.toml` may set `jobs.sizing` too, but only to make the rules safer; a lower `owed-share`,
 for one, is ignored and the hub's log names it.
+
+The keys `cap-margin`, `reserve-margin`, `warm-reserve`, `hold-margin`, `hold-floor`, `probe-start`, `unit-mib`,
+`light-cap`, `oom-bump`, `free-share`, `settle` and `danger-settle` are gone: each machine's controller replaced them. A
+table that still has one is refused with the key's name (`jobs.sizing.cap-margin: the machine's controller replaced this
+key …: remove it`).
+
+**Free for jobs.** Each machine has one number for the memory its jobs may still use: *free for jobs* = available −
+floor − reserve − owed (the growth still to come of its young jobs). The machine's controller computes it, and every view
+shows that number: `ratatoskr jobs`, `runner top`, `runner list` and the `no room` words of `jobs why`. `ratatoskr jobs`
+shows each machine as `desktop: dedicated · away · filling, 3 running · need 24.0 GiB · free for jobs 18.5 GiB`: its role, its
+mode, and what its controller does (`filling`, `holding: …`, `slowing: …`, `shedding job X: …`, `freezing job X: …`).
+`ratatoskr jobs --wide` adds the terms: `free for jobs = available A − floor F − reserve R − owed O MiB`.
+
+When a controller holds, `jobs why J` names the signal, its value and the target of the mode: `mem-some-system pressure
+6.2 % is over the away target 5 %`. A shed or a freeze writes one log line on the runner and sends one notice (`job X was
+shed on desktop: …`, `job X was frozen on desktop: for a waiting job of priority 1`); the job's row says it too.
 
 **Retry counts.** Each count of "how many times again" is one key of this table (drgnx settings are TOML files, not
 YAML). Each is read by the one part that owns the retry, at the moment it decides, so a change applies to the next

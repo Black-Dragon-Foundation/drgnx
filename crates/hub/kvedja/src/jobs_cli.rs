@@ -1,7 +1,8 @@
 //! `ratatoskr jobs …`: the runners' jobs from a terminal (docs/guide/jobs.md; `ratatoskr job` is the plan jobs'). A
 //! client of the running hub, `ensure`d first: every subcommand is one or a few hub calls, so the rules are the hub's.
 //!
-//! - `jobs [--once]`: the live jobs and each machine (free memory, pressure, reservations, the island's holder, the disk).
+//! - `jobs [--once] [--wide]`: the live jobs and each machine (role, mode, controller state, need, free for jobs,
+//!   pressure, the island's holder, the disk); `--wide` adds the terms of free for jobs.
 //! - `jobs reads J [--unit U]`: what a traced job's recording gave for each unit: a record, or why it has none.
 //! - `jobs why J`, `jobs log J [-f]`, `jobs stop J`, `jobs history JOB` (also `jobs --history JOB`).
 //! - `jobs peaks [JOB] [--top N] [--over 3G]`: the biggest processes by memory peak, by command and unit.
@@ -62,6 +63,8 @@ pub struct JobsCommand {
 pub enum Sub {
     Status {
         once: bool,
+        /// `--wide`: each machine's terms of free for jobs too.
+        wide: bool,
     },
     Why {
         id: String,
@@ -308,8 +311,11 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                 allowed(&["history"])?;
                 Sub::History { job }
             } else {
-                allowed(&["once"])?;
-                Sub::Status { once: has("once") }
+                allowed(&["once", "wide"])?;
+                Sub::Status {
+                    once: has("once"),
+                    wide: has("wide"),
+                }
             }
         }
         Some("reads") => {
@@ -910,6 +916,11 @@ fn eta(s: u64) -> String {
 
 /// `jobs`' frame: the live jobs, then the machines.
 pub fn render_status(s: &JobsStatus) -> String {
+    render_status_with(s, false)
+}
+
+/// `jobs`' frame; WIDE (`jobs --wide`) adds each machine's terms of free for jobs.
+pub fn render_status_with(s: &JobsStatus, wide: bool) -> String {
     use runstav::methods::exec::ExecStatus;
     let mut out = String::new();
     if s.jobs.is_empty() {
@@ -990,10 +1001,19 @@ pub fn render_status(s: &JobsStatus) -> String {
         }
     }
     out.push_str("machines\n");
+    let gib = |mib: f64| mib / 1024.0;
     for m in &s.machines {
+        // one line per machine from its last state frame (the allocator design, 5.6): role, mode and state, then the
+        // jobs, their need and the one free figure
+        let control = m.control.as_ref().map_or(String::new(), |c| {
+            format!("{} · {} · {}, ", c.role, c.mode, c.state)
+        });
         let mut line = format!(
-            "  {}: free {} MiB, reserved {} MiB, {} running",
-            m.name, m.free_mib, m.reserved_mib, m.running
+            "  {}: {control}{} running · need {:.1} GiB · free for jobs {:.1} GiB",
+            m.name,
+            m.running,
+            gib(m.need_mib as f64),
+            gib(m.free_mib as f64)
         );
         if let Some((mem, cpu, io)) = m.psi {
             line.push_str(&format!(
@@ -1017,8 +1037,11 @@ pub fn render_status(s: &JobsStatus) -> String {
         }
         line.push('\n');
         out.push_str(&line);
-        if let Some(d) = &m.degraded {
-            out.push_str(&format!("    DEGRADED ({}): {}\n", d.kind, d.why));
+        if let Some(t) = m.terms.filter(|_| wide) {
+            out.push_str(&format!(
+                "    free for jobs = available {} − floor {} − reserve {} − owed {} MiB\n",
+                t.avail_mib, t.floor_mib, t.reserve_mib, t.owed_mib
+            ));
         }
         for n in &m.notes {
             out.push_str(&format!("    {n}\n"));
@@ -1933,9 +1956,10 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
         return 2;
     };
     // a frame that refreshes until interrupted
-    if let Sub::Status { once: false } = &cmd.sub
+    if let Sub::Status { once: false, wide } = &cmd.sub
         && !cmd.json
     {
+        let wide = *wide;
         if let Err(e) = follow_jobs(&mut hub) {
             return fail("the hub", e);
         }
@@ -1948,7 +1972,9 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
                 .call(method, params.clone())
                 .and_then(decode::<JobsStatus>)
             {
-                Ok(s) => annall::out_text(&format!("\x1b[2J\x1b[H{}", render_status(&s))),
+                Ok(s) => {
+                    annall::out_text(&format!("\x1b[2J\x1b[H{}", render_status_with(&s, wide)))
+                }
                 Err(e) => return fail("the hub", e),
             }
             if let Err(e) = hub.changed() {
@@ -2019,9 +2045,9 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
             }
             Err(e) => fail("the hub", e),
         },
-        Sub::Status { .. } => match decode::<JobsStatus>(answer) {
+        Sub::Status { wide, .. } => match decode::<JobsStatus>(answer) {
             Ok(s) => {
-                annall::out_text(&render_status(&s));
+                annall::out_text(&render_status_with(&s, *wide));
                 0
             }
             Err(e) => fail("the hub", e),

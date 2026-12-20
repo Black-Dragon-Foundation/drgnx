@@ -679,6 +679,15 @@ pub enum WaitReason {
         value: f64,
         limit: f64,
     },
+    /// The machine's controller holds: its signal WHAT's pressure is VALUE %, over the TARGET % of the machine's MODE
+    /// (the allocator design, 5.6: `jobs why` names the signal, its value and the target of the mode).
+    Over {
+        #[serde(deserialize_with = "pressure_name")]
+        what: PressureName,
+        value: f64,
+        target: f64,
+        mode: crate::ceiling::Mode,
+    },
     Gap {
         secs: u64,
     },

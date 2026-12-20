@@ -111,7 +111,7 @@ pub fn in_place(
         State::Hold(reason)
         | State::Slow { reason, .. }
         | State::Shed { reason, .. }
-        | State::Freeze { reason, .. } => return Err(reason.wait_reason()),
+        | State::Freeze { reason, .. } => return Err(reason.wait_reason(frame.mode)),
     }
     let min = spec.mem_mib.min;
     forseti::control::admit_room(est, min, frame)?;
@@ -483,7 +483,7 @@ mod tests {
         held.state = State::Hold(Reason::Settle);
         assert_eq!(
             in_place(&spec, &e, &held, true, None),
-            Err(Reason::Settle.wait_reason())
+            Err(Reason::Settle.wait_reason(held.mode))
         );
         let capped = in_place(&spec, &e, &frame(20_000, 6000, 0, 0), true, Some(16_384)).unwrap();
         assert_eq!(

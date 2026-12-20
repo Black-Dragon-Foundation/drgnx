@@ -123,9 +123,10 @@ Do not size a stage by hand: the runner sizes it from what the stage used before
 
 - A stage has **no memory line**. A `mem` line is refused by name when the stage is planned: the limits are automatic.
   The ceiling of a job is the machine's room, and its figure comes from the stage's measured runs (the biggest need the
-  cold runs showed, times `cap-margin`; an `oom` run counts as `peak × oom-bump`, and a run that was disturbed counts
-  for nothing). A stage with no run yet starts at `light-cap` (1024 MiB, a `jobs.sizing` setting), or, if its class is
-  not `light`, as a probe that starts at `probe-start` (11264 MiB, a `jobs.sizing` setting), never over what the machine can give. The same stage on another tree size lends its runs first. An `oom` re-runs at once, larger, up to the
+  cold runs showed, times a margin of 1.2; an `oom` run counts as its peak times 1.5, and a run that was disturbed counts
+  for nothing). A stage with no run yet starts at 1024 MiB, or, if its class is not `light`, as a probe that starts at
+  11264 MiB, never over what the machine can give. These figures are fixed: the machine's controller replaced their
+  `jobs.sizing` keys. The same stage on another tree size lends its runs first. An `oom` re-runs at once, larger, up to the
   machine's room.
 - `cores` is left out for a stage that compiles: the default is one core up to the cores the machine can give, learned down
   from what the stage's runs used. A pack that names a range keeps it. An artifact's build is sized the same way: with no
@@ -267,8 +268,8 @@ each time (a row of a split): the next job would find its units gone. The cargo 
 `check` and `clippy` (`used-units`, the 16-digit unit hash in `debug/deps`, `debug/build`, `debug/.fingerprint`); a
 command of any other `cargo` subcommand runs as it is.
 
-A job that is a **probe** (heavy, with no recorded peak) reserves `probe-start` at first. Every running job, a probe or
-not, then holds what its peak needs: the peak times the hub's `hold-margin`, never under `hold-floor`, and for a key with
+A job that is a **probe** (heavy, with no recorded peak) reserves 11264 MiB at first. Every running job, a probe or
+not, then holds what its peak needs: the peak times 1.25, never under 2048 MiB, and for a key with
 history never under its recorded p95 peak at that margin. The memory it does not hold goes back to the queue at once.
 
 A stage reaches its output folders through its preset (the `cargo` preset sets `CARGO_TARGET_DIR`), or by name with

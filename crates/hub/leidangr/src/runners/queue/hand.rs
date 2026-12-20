@@ -338,9 +338,9 @@ impl Queue {
         self.hand(move |_, q, st| q.runner_jobs_in(st, &name))
     }
 
-    pub fn available_mib_on_owner(&self, name: &str) -> Option<u64> {
+    pub fn free_terms_on_owner(&self, name: &str) -> Option<forseti::control::FreeTerms> {
         let name = name.to_string();
-        self.hand(move |_, q, st| q.available_mib_in(st, &name))
+        self.hand(move |_, q, st| q.free_terms_in(st, &name))
     }
 
     pub fn remove_runner_on_owner(&self, name: &str) -> villa::Result<()> {

@@ -44,13 +44,23 @@ fn machine(name: &str, island: Option<&str>) -> MachineLine {
     MachineLine {
         name: name.into(),
         free_mib: 12288,
-        reserved_mib: 2048,
+        need_mib: 2048,
         running: 1,
+        control: Some(runstav::methods::runners::MachineControl {
+            role: "dedicated".into(),
+            mode: "away".into(),
+            state: "filling".into(),
+        }),
+        terms: Some(runstav::methods::runners::FreeTermsLine {
+            avail_mib: 16_384,
+            floor_mib: 2048,
+            reserve_mib: 0,
+            owed_mib: 2048,
+        }),
         psi: Some((1.0, 12.0, 3.0)),
         island: island.map(String::from),
         disk: vec![("job-folder".into(), 3 << 30), ("cache".into(), 5 << 29)],
         notes: vec![],
-        degraded: None,
         jobs_off: false,
     }
 }
@@ -75,9 +85,33 @@ fn the_empty_frame_says_no_jobs_and_shows_the_machines() {
         render_status(&s),
         "no jobs\n\
              machines\n  \
-             local: free 12288 MiB, reserved 2048 MiB, 1 running, pressure mem 1 cpu 12 io 3 %, island free, \
-             disk job-folder 3.0 GiB, cache 2.5 GiB\n"
+             local: dedicated · away · filling, 1 running · need 2.0 GiB · free for jobs 12.0 GiB, \
+             pressure mem 1 cpu 12 io 3 %, island free, disk job-folder 3.0 GiB, cache 2.5 GiB\n"
     );
+}
+
+/// [D] pure (the allocator design, 5.6): `jobs --wide` adds each machine's terms of free for jobs; the plain frame has
+/// none
+#[test]
+fn the_wide_frame_shows_the_terms_of_free_for_jobs() {
+    let s = JobsStatus {
+        jobs: vec![],
+        machines: vec![machine("local", None)],
+        waiters: vec![],
+        at: at(),
+        next: None,
+        remaining: None,
+    };
+    let terms = "    free for jobs = available 16384 − floor 2048 − reserve 0 − owed 2048 MiB\n";
+    assert!(render_status_with(&s, true).contains(terms));
+    assert!(!render_status(&s).contains("owed"));
+    assert!(matches!(
+        p(&["--wide"]).unwrap().sub,
+        Sub::Status {
+            once: false,
+            wide: true
+        }
+    ));
 }
 
 /// [D] pure
@@ -95,7 +129,7 @@ fn a_machine_whose_jobs_are_switched_off_says_so() {
     };
     let text = render_status(&s);
     assert!(
-            text.contains("1 running, pressure mem 1 cpu 12 io 3 %, island free, disk job-folder 3.0 GiB, cache 2.5 GiB, jobs off\n"),
+            text.contains("free for jobs 12.0 GiB, pressure mem 1 cpu 12 io 3 %, island free, disk job-folder 3.0 GiB, cache 2.5 GiB, jobs off\n"),
             "{text}"
         );
 }
@@ -134,8 +168,8 @@ fn a_frame_shows_what_each_waiting_job_waits_for() {
              j3  waiting  stage-j3  r1: needs 4096 MiB of memory; 512 MiB is free for jobs  [author]\n  \
              j4  waiting  stage-j4  the timing island is busy  [author]\n\
              machines\n  \
-             r1: free 12288 MiB, reserved 2048 MiB, 1 running, pressure mem 1 cpu 12 io 3 %, island held by j9, \
-             disk job-folder 3.0 GiB, cache 2.5 GiB\n"
+             r1: dedicated · away · filling, 1 running · need 2.0 GiB · free for jobs 12.0 GiB, \
+             pressure mem 1 cpu 12 io 3 %, island held by j9, disk job-folder 3.0 GiB, cache 2.5 GiB\n"
     );
 }
 
@@ -241,8 +275,8 @@ fn a_frame_shows_each_waiters_place_and_the_btrfs_alarm() {
              j3  waiting  stage-j3  needs 4000 MiB  [author]\n      \
              2nd of 2 (priority author, then shortest first); the head is j2, it needs 8000 MiB\n\
              machines\n  \
-             desk: free 12288 MiB, reserved 2048 MiB, 1 running, pressure mem 1 cpu 12 io 3 %, island free, \
-             disk job-folder 3.0 GiB, cache 2.5 GiB\n    \
+             desk: dedicated · away · filling, 1 running · need 2.0 GiB · free for jobs 12.0 GiB, \
+             pressure mem 1 cpu 12 io 3 %, island free, disk job-folder 3.0 GiB, cache 2.5 GiB\n    \
              btrfs: 2.5 GiB unallocated\n    \
              ALARM: btrfs has under 4 GiB unallocated; io-heavy jobs wait for a balance\n"
     );

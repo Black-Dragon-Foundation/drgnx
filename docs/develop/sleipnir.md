@@ -1644,8 +1644,8 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
 
 - **What it reads.** The machine: `/proc/meminfo`, `/proc/pressure/{cpu,memory,io}`, `/proc/stat`, `/proc/diskstats`
   (whole disks only), `/proc/net/dev` (the loopback aside), the free space of the runner folder (statvfs, every
-  `disk_every_s`), admission's headroom line (`forseti::admit::budget`: `avail − floor − reserve − what the running
-  jobs hold beyond use`), and the GPUs where a reader exists (below). Each job: its
+  `disk_every_s`), the free for jobs of the controller's last `state` frame (`free_for_jobs_mib`, the figure the hub
+  shows, never one of its own), and the GPUs where a reader exists (below). Each job: its
   cgroup's `cpu.stat`, `memory.current`, `memory.peak`, `memory.swap.current`, the three pressure files and `io.stat`.
   Each slot with jobs on it: the sum of theirs. Each job's reservation: reserved and used MiB. The files are held open
   and read at offset 0 each tick into one buffer; a rate (CPU, IO, network) is the difference of two readings over

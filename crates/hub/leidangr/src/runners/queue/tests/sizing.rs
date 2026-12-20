@@ -141,19 +141,19 @@ fn a_projects_sizing_table_reaches_the_basis_only_when_safer() {
         saman::entry(|_| {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, false);
-            q.read_sizing(Arc::new(|| json!({"cap-margin": 1.4})));
+            q.read_sizing(Arc::new(|| json!({"owed-share": 1.4})));
             let spec = blank_spec("x1");
-            let safer = json!({"cap-margin": 1.6});
-            let looser = json!({"cap-margin": 1.1});
+            let safer = json!({"owed-share": 1.6});
+            let looser = json!({"owed-share": 1.1});
             let margins = q.core(move |st| {
                 (
-                    st.basis_on(&spec, None, LOCAL, 0).settings.cap_margin,
+                    st.basis_on(&spec, None, LOCAL, 0).settings.owed_share,
                     st.basis_on(&spec, Some(&safer), LOCAL, 0)
                         .settings
-                        .cap_margin,
+                        .owed_share,
                     st.basis_on(&spec, Some(&looser), LOCAL, 0)
                         .settings
-                        .cap_margin,
+                        .owed_share,
                 )
             });
             assert_eq!(margins.0, 1.4);

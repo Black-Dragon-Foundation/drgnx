@@ -311,9 +311,15 @@ a timer or a count of runs.
   `Job::oom_grants`): its own counter, apart from `Job::attempt`.
 - **The settings** are `sizing::SizingSettings` (`jobs.sizing.*`), with `only_safer` for a repository's file. The
   controller's targets are `control::Targets` (`jobs.sizing.control`). The hub reads the user's table (and the machine's keys under it) and puts the
-  project's own table, kept in the job's `Placement::sizing`, over it through `only_safer`: a higher `cap-margin` or
-  `oom-bump`, more `cold-runs`, a longer `settle` and fewer `probes` hold; any other change is refused by name in the
-  hub's log (`leidangr::runners::sizing_table::resolve`).
+  project's own table, kept in the job's `Placement::sizing`, over it through `only_safer`: more `cold-runs`, fewer
+  `probes`, a higher `owed-share` and a shorter `freeze-max` hold; any other change is refused by name in the hub's log
+  (`leidangr::runners::sizing_table::resolve`). The keys of the old admission (`cap-margin`, `reserve-margin`,
+  `warm-reserve`, `hold-margin`, `hold-floor`, `probe-start`, `unit-mib`, `light-cap`, `oom-bump`, `free-share`,
+  `settle`, `danger-settle`) are refused by name (`sizing_table::DEAD_KEYS`; the allocator design, step 9): the
+  machine's controller replaced them. The fields that the estimate, the grant and the hold still read (`cap_margin`,
+  `hold_margin`, `hold_floor_mib`, `probe_start_mib`, `light_cap_mib`, `oom_bump`, `unit_mib`, `warm_reserve`,
+  `reserve_margin`) keep their defaults until the deletions of the design's §5.7 remove them; the names in this section
+  are those fields.
 - **A job with no history is a probe** (decided with the design's accepted doubts): a heavy job whose key has no cold row
   reserves its whole cap, not `mem_min`, and waits until the budget holds it. A job below the heavy bar (a light one)
   reserves its `mem_max`. Both cost room until one cold run is in the history; the alternative, a small first reservation,

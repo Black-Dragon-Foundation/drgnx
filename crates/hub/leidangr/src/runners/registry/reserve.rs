@@ -158,90 +158,65 @@ pub fn apply_reserve(
 pub type ReserveWriter =
     Arc<dyn Fn(String, ReserveEdit) -> mimir::BoxFuture<'static, villa::Result<()>> + Send + Sync>;
 
-/// The scheduler's limits for ROLE with the reserve RESERVE (memory and threads of that role's keys; refused as
-/// [`forseti::Limits::with_reserve`] refuses).
-fn limits(role: Role, reserve: Reserve) -> villa::Result<forseti::Limits> {
-    let (r, mib, threads) = match role {
-        Role::Dedicated => (
-            forseti::MachineRole::Dedicated,
-            reserve.dedicated_mib,
-            reserve.dedicated_threads,
-        ),
-        Role::Shared => (forseti::MachineRole::Shared, reserve.mib, reserve.threads),
-    };
-    forseti::Limits::for_role(r, 0, 1)
-        .with_reserve(mib, threads)
-        .map_err(|e| villa::Error::invalid(e.to_string()))
-}
-
 /// The reserves of a machine: memory of at least [`forseti::MIN_RESERVE_MIB`] (or 0), for either role. Every key is held
 /// to the rule, so a key of the other role cannot wait to fail a later change of role.
 pub(super) fn check_reserve(reserve: Reserve) -> Result<(), RegError> {
-    for r in [Role::Dedicated, Role::Shared] {
-        limits(r, reserve).map_err(|e| refused(e.message()))?;
+    let min = forseti::MIN_RESERVE_MIB;
+    for n in [reserve.mib, reserve.dedicated_mib, reserve.away_mib]
+        .into_iter()
+        .flatten()
+    {
+        if n != 0 && n < min {
+            return Err(refused(format!(
+                "a reserve is at least {min} MiB (or 0 for none), not {n}"
+            )));
+        }
     }
-    match reserve.away_mib {
-        Some(n) if n != 0 && n < forseti::MIN_RESERVE_MIB => Err(refused(format!(
-            "a reserve is at least {} MiB (or 0 for none), not {n}",
-            forseti::MIN_RESERVE_MIB
-        ))),
-        _ => Ok(()),
-    }
+    Ok(())
 }
 
 /// Below this much memory for jobs, hardly a job fits: the runner list says the runner has no room.
 const ROOM_MIB: i64 = 512;
 
-/// What the runner list says of runner NAME when its floor and reserve leave no room for jobs in AVAILABLE_MIB: the
-/// numbers, and the ways out (dedicated, or a smaller reserve while the reserve is above the minimum), each with what it
-/// would leave. None while there is room, and for 0 (the runner couldn't read its memory).
+/// What the runner list says of runner NAME (of ROLE) when its controller's last state says TERMS leave no room for jobs
+/// (`available − floor − reserve`, the terms of its free for jobs: one formula, the controller's): the numbers, and the
+/// ways out (dedicated, or a smaller reserve while the reserve is above the minimum). None while there is room, and for
+/// an available of 0 (the runner couldn't read its memory).
 pub(super) fn no_room(
     name: &str,
     role: Role,
-    reserve: Reserve,
-    available_mib: u64,
+    terms: forseti::control::FreeTerms,
 ) -> Option<String> {
-    if available_mib == 0 {
+    if terms.avail_mib == 0 {
         return None;
     }
-    let l = limits(role, reserve).ok()?;
-    let left =
-        |l: &forseti::Limits| available_mib as i64 - l.floor_mib as i64 - l.reserve_user_mib as i64;
-    let room = left(&l);
+    let room = terms.avail_mib as i64 - terms.floor_mib as i64 - terms.reserve_mib as i64;
     if room >= ROOM_MIB {
         return None;
     }
     let mut m = format!(
-        "{name} has no room for jobs: {available_mib} MiB available, less the floor of {} MiB",
-        l.floor_mib
+        "{name} has no room for jobs: {} MiB available, less the floor of {} MiB",
+        terms.avail_mib, terms.floor_mib
     );
     if role == Role::Dedicated {
+        if terms.reserve_mib > 0 {
+            m.push_str(&format!(" and its reserve of {} MiB", terms.reserve_mib));
+        }
         m.push_str(&format!(
             ", leaves {room} MiB; it takes jobs once more memory is free"
         ));
         return Some(m);
     }
-    let d = limits(Role::Dedicated, Reserve::default()).ok()?;
     m.push_str(&format!(
         " and your reserve of {} MiB, leaves {room} MiB. If nobody works at it, make it dedicated \
-         (ratatoskr runner profile {name} --role dedicated: floor {} MiB, no reserve, leaves {} MiB)",
-        l.reserve_user_mib,
-        d.floor_mib,
-        left(&d)
+         (ratatoskr runner profile {name} --role dedicated: no reserve for a user)",
+        terms.reserve_mib
     ));
     let min = forseti::MIN_RESERVE_MIB;
-    if l.reserve_user_mib > min {
-        let small = limits(
-            role,
-            Reserve {
-                mib: Some(min),
-                ..reserve
-            },
-        )
-        .ok()?;
+    if terms.reserve_mib > min {
         m.push_str(&format!(
             "; or keep a smaller reserve (ratatoskr runner profile {name} --role shared --reserve-mib {min} leaves {} MiB)",
-            left(&small)
+            room + (terms.reserve_mib - min) as i64
         ));
     }
     m.push('.');
@@ -319,13 +294,22 @@ mod tests {
         }
     }
 
-    // [D] pure: a runner whose floor and reserve leave no memory for jobs says so with the numbers and both ways out
-    // (dedicated, or a smaller reserve and what it would leave); one with room says nothing; a dedicated runner under
-    // its floor says only that
+    fn terms(avail: u64, floor: u64, reserve: u64) -> forseti::control::FreeTerms {
+        forseti::control::FreeTerms {
+            avail_mib: avail,
+            floor_mib: floor,
+            reserve_mib: reserve,
+            owed_mib: 0,
+        }
+    }
+
+    // [D] pure: a runner whose floor and reserve (its controller's terms) leave no memory for jobs says so with the
+    // numbers and both ways out (dedicated, or a smaller reserve and what it would leave); one with room says nothing; a
+    // dedicated runner under its floor says only that
     #[test]
     fn no_room_for_jobs_is_said_with_the_numbers_and_the_ways_out() {
         // the CI Mac of round 17: 5376 MiB available, a shared machine's 4096 + 1536
-        let m = no_room("mac", Role::Shared, Reserve::default(), 5376).unwrap();
+        let m = no_room("mac", Role::Shared, terms(5376, 1536, 4096)).unwrap();
         for want in [
             "5376 MiB",
             "4096 MiB",
@@ -333,27 +317,22 @@ mod tests {
             "-256 MiB",
             "ratatoskr runner profile mac --role dedicated",
             "ratatoskr runner profile mac --role shared --reserve-mib 1024",
-            "--reserve-mib",
             "2816 MiB",
         ] {
             assert!(m.contains(want), "{want}: {m}");
         }
-        let none = Reserve::default();
-        assert_eq!(no_room("mac", Role::Shared, none, 16000), None);
-        assert_eq!(no_room("mac", Role::Shared, mib(1024), 5376), None);
+        assert_eq!(no_room("mac", Role::Shared, terms(16000, 1536, 4096)), None);
+        assert_eq!(no_room("mac", Role::Shared, terms(5376, 1536, 1024)), None);
         // 0 is a runner that couldn't read its memory: nothing is said from a read error
-        assert_eq!(no_room("mac", Role::Shared, none, 0), None);
-        let d = no_room("box", Role::Dedicated, none, 1500).unwrap();
+        assert_eq!(no_room("mac", Role::Shared, terms(0, 1536, 4096)), None);
+        let d = no_room("box", Role::Dedicated, terms(1500, 2048, 0)).unwrap();
         assert!(
             d.contains("2048 MiB") && !d.contains("--reserve-mib"),
             "{d}"
         );
         // a reserve on a dedicated runner lowers its room by exactly that much, and the text says the numbers
-        let kept = no_room("box", Role::Dedicated, dedicated_mib(2048), 4000).unwrap();
-        assert!(
-            kept.contains("-96 MiB") || kept.contains("leaves -96"),
-            "{kept}"
-        );
+        let kept = no_room("box", Role::Dedicated, terms(4000, 2048, 2048)).unwrap();
+        assert!(kept.contains("leaves -96 MiB"), "{kept}");
     }
 
     // [D] pure: reserves are put into the user's `jobs.sizing` table under the machine's name, and taken out again, with
@@ -361,7 +340,7 @@ mod tests {
     #[test]
     fn a_reserve_is_written_under_the_machine_and_only_there() {
         use serde_json::json;
-        let mut t = json!({"cap-margin": 1.3, "machine": {"mac": {"probes": 2}}});
+        let mut t = json!({"owed-share": 1.3, "machine": {"mac": {"probes": 2}}});
         let set = ReserveEdit {
             mib: Edit::Set(2048),
             threads: Edit::Set(2),
@@ -371,7 +350,7 @@ mod tests {
         apply_reserve(&mut t, "desktop", set).unwrap();
         assert_eq!(
             t,
-            json!({"cap-margin": 1.3, "machine": {"mac": {"probes": 2},
+            json!({"owed-share": 1.3, "machine": {"mac": {"probes": 2},
                 "desktop": {"reserve-mib": 2048, "reserve-threads": 2, "dedicated-reserve-mib": 4096}}})
         );
         let got = crate::runners::sizing_table::for_machine(&t, "desktop").unwrap();
@@ -402,7 +381,7 @@ mod tests {
         apply_reserve(&mut t, "desktop", none).unwrap();
         assert_eq!(
             t,
-            json!({"cap-margin": 1.3, "machine": {"mac": {"probes": 2}}})
+            json!({"owed-share": 1.3, "machine": {"mac": {"probes": 2}}})
         );
         // nothing set yet: a null table becomes one
         let mut n = serde_json::Value::Null;

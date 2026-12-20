@@ -52,18 +52,19 @@ pub enum Reason {
 }
 
 impl Reason {
-    /// The reason as the hub's job store words a wait (`jobs why`).
-    pub fn wait_reason(&self) -> crate::model::WaitReason {
+    /// The reason, on a machine in MODE, as the hub's job store words a wait (`jobs why`).
+    pub fn wait_reason(&self, mode: ceiling::Mode) -> crate::model::WaitReason {
         use crate::model::WaitReason;
         match self {
             Reason::Over {
                 signal,
                 pct,
                 target,
-            } => WaitReason::Pressure {
+            } => WaitReason::Over {
                 what: signal.pressure_name(),
                 value: *pct,
-                limit: *target,
+                target: *target,
+                mode,
             },
             Reason::NoFit { need_mib, free_mib } => WaitReason::NoRoom {
                 need_mib: *need_mib,

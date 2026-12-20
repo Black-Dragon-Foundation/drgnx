@@ -3,7 +3,7 @@
 //! lives here, beside the queue that asks for it.
 
 use forseti::control::Targets;
-use forseti::{RerunMode, SizingSettings, WarmReserve};
+use forseti::{RerunMode, SizingSettings};
 use serde_json::Value;
 
 /// A span in seconds: a number, or a text like `15s`, `10m`, `2h`, `30d`.
@@ -81,17 +81,12 @@ fn from_value(base: &SizingSettings, v: &Value) -> Result<SizingSettings, String
     let obj = v.as_object().ok_or("`jobs.sizing` is a table")?;
     for (k, v) in obj {
         let at = |e: String| format!("jobs.sizing.{k}: {e}");
+        if DEAD_KEYS.contains(&k.as_str()) {
+            return Err(at(
+                "the machine's controller replaced this key (the allocator design, step 9): remove it".into(),
+            ));
+        }
         match k.as_str() {
-            "cap-margin" => s.cap_margin = number(v).map_err(at)?,
-            "reserve-margin" => s.reserve_margin = number(v).map_err(at)?,
-            "warm-reserve" => {
-                s.warm_reserve = match v.as_str() {
-                    Some("cold") => WarmReserve::Cold,
-                    Some("typical") => WarmReserve::Typical,
-                    Some("auto") => WarmReserve::Auto,
-                    _ => return Err(at("\"cold\", \"typical\" or \"auto\"".into())),
-                }
-            }
             "warm-hits" => s.warm_hits = whole(v).map_err(at)? as usize,
             "oom-rerun" => {
                 s.oom_rerun = match v.as_str() {
@@ -102,21 +97,12 @@ fn from_value(base: &SizingSettings, v: &Value) -> Result<SizingSettings, String
                 }
             }
             "oom-rerun-max" => s.oom_rerun_max = count(v).map_err(at)?,
-            "oom-bump" => s.oom_bump = number(v).map_err(at)?,
             "cold-runs" => s.cold_runs = whole(v).map_err(at)?.max(1) as usize,
             "heavy-units" => s.heavy_units = whole(v).map_err(at)? as usize,
             "keep-warm" => s.keep_warm = whole(v).map_err(at)? as usize,
             "keep-for" => s.keep_for_s = span_s(v).map_err(at)?,
             "probes" => s.probes = count(v).map_err(at)?,
-            "hold-margin" => s.hold_margin = number(v).map_err(at)?,
-            "hold-floor" => s.hold_floor_mib = whole(v).map_err(at)?,
-            "probe-start" => s.probe_start_mib = whole(v).map_err(at)?.max(1),
             "heavy-share" => s.heavy_share_pct = percent(v).map_err(at)? as u64,
-            "unit-mib" => s.unit_mib = whole(v).map_err(at)?.max(1),
-            "light-cap" => s.light_cap_mib = whole(v).map_err(at)?.max(1),
-            "settle" => s.settle_s = span_s(v).map_err(at)?,
-            "danger-settle" => s.danger_settle_s = span_s(v).map_err(at)?,
-            "free-share" => s.free_share_pct = percent(v).map_err(at)? as u64,
             "evict-max" => s.evict_max = count(v).map_err(at)?,
             "infra-setup-max" => s.infra_setup_max = count(v).map_err(at)?,
             "stall-max" => s.stall_max = count(v).map_err(at)?,
@@ -142,6 +128,23 @@ fn from_value(base: &SizingSettings, v: &Value) -> Result<SizingSettings, String
     }
     Ok(s)
 }
+
+/// The keys of the old sizing rules that the machine's controller replaced (the allocator design, step 9): refused by
+/// name, in the whole table and in a machine's own.
+const DEAD_KEYS: [&str; 12] = [
+    "cap-margin",
+    "reserve-margin",
+    "warm-reserve",
+    "hold-margin",
+    "hold-floor",
+    "probe-start",
+    "unit-mib",
+    "light-cap",
+    "oom-bump",
+    "free-share",
+    "settle",
+    "danger-settle",
+];
 
 /// The keys that are a machine's own: the whole table never sets them, only `machine.<NAME>`.
 const MACHINE_KEYS: [&str; 7] = [
@@ -241,7 +244,7 @@ mod tests {
     #[test]
     fn the_sizing_table_decodes_per_machine() {
         let v = json!({
-            "cap-margin": 1.3,
+            "owed-share": 1.3,
             "keep-for": "7d",
             "heavy-share": "30%",
             "oom-rerun": "once",
@@ -250,7 +253,7 @@ mod tests {
             "machine": {"desktop": {"probes": 2, "control": {"dedicated": {"shed": {"mem-full-work": 30.0}}}}},
         });
         let user = for_machine(&v, "laptop").unwrap();
-        assert_eq!(user.cap_margin, 1.3);
+        assert_eq!(user.owed_share, 1.3);
         assert_eq!(user.keep_for_s, 7 * 86_400);
         assert_eq!(user.heavy_share_pct, 30);
         assert_eq!(user.oom_rerun, RerunMode::Once);
@@ -268,7 +271,7 @@ mod tests {
         assert_eq!(user.freeze_max_s, 900);
         let desk = for_machine(&v, "desktop").unwrap();
         assert_eq!(desk.probes, 2);
-        assert_eq!(desk.cap_margin, 1.3);
+        assert_eq!(desk.owed_share, 1.3);
         assert_eq!(desk.control.dedicated.shed[&Signal::MemFullWork], 30.0);
         assert_eq!(
             desk.control.away.slow[&Signal::MemSomeSystem],
@@ -282,8 +285,8 @@ mod tests {
             for_machine(&Value::Null, "x").unwrap(),
             SizingSettings::default()
         );
-        let e = for_machine(&json!({"cap-margn": 1}), "x").unwrap_err();
-        assert!(e.to_string().contains("cap-margn"), "{e}");
+        let e = for_machine(&json!({"owed-shar": 1}), "x").unwrap_err();
+        assert!(e.to_string().contains("owed-shar"), "{e}");
         let e = for_machine(&json!({"oom-rerun": "often"}), "x").unwrap_err();
         assert!(e.to_string().contains("oom-rerun"), "{e}");
     }
@@ -366,30 +369,30 @@ mod tests {
     }
 
     // [D] pure: a project's table may make the rules safer and never looser than the user's or the machine's own
-    // (design §5.9): a lower `cap-margin`, fewer `cold-runs`, a shorter `settle` and more `probes` are refused by name; a
-    // higher `cap-margin` and more `cold-runs` hold; a key the project leaves out is the machine's
+    // (design §5.9): a lower `owed-share`, a longer `freeze-max` and more `probes` are refused by name; a higher
+    // `owed-share` and more `cold-runs` hold; a key the project leaves out is the machine's
     #[test]
     fn a_project_table_cannot_loosen_the_machines() {
         let user = json!({
-            "cap-margin": 1.3,
-            "machine": {"desktop": {"cap-margin": 1.5, "settle": "30s", "probes": 1}},
+            "owed-share": 1.3,
+            "machine": {"desktop": {"owed-share": 1.5, "freeze-max": "5m", "probes": 1}},
         });
-        // the desktop asks 1.5; the project asks less, and a shorter settle, and more probes: all refused
-        let loose = json!({"cap-margin": 1.2, "settle": "10s", "probes": 4, "cold-runs": 5});
+        // the desktop asks 1.5; the project asks less, a longer freeze and more probes: all refused
+        let loose = json!({"owed-share": 1.2, "freeze-max": "10m", "probes": 4, "cold-runs": 5});
         let (s, refused) = resolve(&user, Some(&loose), "desktop").unwrap();
-        assert_eq!(s.cap_margin, 1.5, "the machine's own value holds");
-        assert_eq!(s.settle_s, 30);
+        assert_eq!(s.owed_share, 1.5, "the machine's own value holds");
+        assert_eq!(s.freeze_max_s, 300);
         assert_eq!(s.probes, 1);
         assert_eq!(s.cold_runs, 5, "more cold runs is safer: taken");
-        assert_eq!(refused, ["cap-margin", "settle", "probes"]);
+        assert_eq!(refused, ["probes", "owed-share", "freeze-max"]);
         // the same table on another machine: the user's 1.3 is the bar
-        let (s, refused) = resolve(&user, Some(&json!({"cap-margin": 1.4})), "laptop").unwrap();
-        assert_eq!(s.cap_margin, 1.4);
+        let (s, refused) = resolve(&user, Some(&json!({"owed-share": 1.4})), "laptop").unwrap();
+        assert_eq!(s.owed_share, 1.4);
         assert!(refused.is_empty(), "{refused:?}");
         // no project table, or a null one: the machine's own
         for none in [None, Some(&Value::Null)] {
             let (s, refused) = resolve(&user, none, "desktop").unwrap();
-            assert_eq!(s.cap_margin, 1.5);
+            assert_eq!(s.owed_share, 1.5);
             assert!(refused.is_empty());
         }
         // a table that does not read is an error naming its key

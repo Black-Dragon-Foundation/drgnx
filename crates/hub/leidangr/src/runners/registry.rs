@@ -1540,7 +1540,7 @@ impl Registry {
         // the last passing health check, as the job store keeps the runner's health
         let checked = passed.map(|t| t as f64);
         let jobs = self.cfg.queue.runner_jobs(&r.name).await.map_err(owner)?;
-        let available = self.cfg.queue.available_mib(&r.name).await.map_err(owner)?;
+        let terms = self.cfg.queue.free_terms(&r.name).await.map_err(owner)?;
         let load = self.cfg.queue.load(&r.name).await.map_err(owner)?;
         let reserve = self.reserve_of(&r.name).await?;
         Ok(wire::Runner {
@@ -1571,12 +1571,10 @@ impl Registry {
             away_reserve_mib: reserve.away_mib,
             dedicated_reserve_mib: reserve.dedicated_mib,
             dedicated_reserve_threads: reserve.dedicated_threads,
-            no_room: (jobs == 0)
-                .then(|| {
-                    let available = available.or(r.mem_available_mib)?;
-                    no_room(&r.name, r.role, reserve, available)
-                })
-                .flatten(),
+            // the terms of its controller's last state: before its first, nothing is said
+            no_room: terms
+                .filter(|_| jobs == 0)
+                .and_then(|t| no_room(&r.name, r.role, t)),
             stale_bundle: self.stale_bundle(&r.name),
             // the queue knows the link, not the registry: the `runners/list` handler fills it in
             link: None,

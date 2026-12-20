@@ -620,7 +620,7 @@ fn no_mem_line(canon: &Canon, name: &str) -> villa::Result<()> {
         return Err(villa::Error::invalid(format!(
             "`{name}`: the `mem` line is not read any more: the memory limits are automatic (the machine's room is the \
              ceiling, the key's measured history is the figure); remove it, and use the `jobs.sizing` table \
-             (`light-cap`, `cap-margin`, `oom-bump`) for the rules"
+             (`cache-margin-mib`, `owed-share`, the `control` targets) for the rules"
         )));
     }
     Ok(())

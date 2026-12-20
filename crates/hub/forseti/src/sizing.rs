@@ -87,12 +87,6 @@ pub struct SizingSettings {
     /// The cap of a light job whose key has no cold row, MiB. A heavy one is a probe at the machine's room. One value for
     /// every stage: no stage writes a memory number.
     pub light_cap_mib: u64,
-    /// The wait after a pause or an eviction, seconds.
-    pub settle_s: u64,
-    /// The wait after a memory-fact trigger, seconds (a shared machine: 5).
-    pub danger_settle_s: u64,
-    /// A victim must free this share of the deficit, percent.
-    pub free_share_pct: u64,
     /// Sheds of one job by its runners' controllers and its contention OOMs: past it the job is protected (never shed
     /// again; its `oom` needs more than the machine), and one more eviction ends it `evicted` (the store counts them,
     /// [`Basis::evictions`](crate::grant::Basis)).
@@ -161,9 +155,6 @@ impl Default for SizingSettings {
             heavy_share_pct: 25,
             unit_mib: 2048,
             light_cap_mib: 1024,
-            settle_s: 15,
-            danger_settle_s: 2,
-            free_share_pct: 25,
             evict_max: 2,
             infra_setup_max: 2,
             stall_max: 1,
@@ -197,8 +188,8 @@ impl SizingSettings {
     }
 
     /// The settings a repository's `.drgnx/settings.toml` may set: only what makes the rules safer. Each field of
-    /// REPO that is less safe than SELF's is ignored (a lower `cap_margin` or `oom_bump`, fewer `cold_runs`, a shorter
-    /// `settle`, more `probes`); the rest is the safer of the two. The returned list names each field it refused.
+    /// REPO that is less safe than SELF's is ignored (fewer `cold_runs`, more `probes`, a lower `owed_share`, a longer
+    /// `freeze_max`); the rest is the safer of the two. The returned list names each field it refused.
     pub fn only_safer(&self, repo: &SizingSettings) -> (SizingSettings, Vec<&'static str>) {
         let mut out = self.clone();
         let mut refused = vec![];
@@ -210,38 +201,12 @@ impl SizingSettings {
                     refused.push(name);
                 }
             };
-        let (cap_margin, oom_bump) = (repo.cap_margin, repo.oom_bump);
-        take("cap-margin", cap_margin >= self.cap_margin, &mut |o| {
-            o.cap_margin = cap_margin
-        });
-        take("oom-bump", oom_bump >= self.oom_bump, &mut |o| {
-            o.oom_bump = oom_bump
-        });
         let cold_runs = repo.cold_runs;
         take("cold-runs", cold_runs >= self.cold_runs, &mut |o| {
             o.cold_runs = cold_runs
         });
-        let settle = repo.settle_s;
-        take("settle", settle >= self.settle_s, &mut |o| {
-            o.settle_s = settle
-        });
         let probes = repo.probes;
         take("probes", probes <= self.probes, &mut |o| o.probes = probes);
-        let (margin, floor) = (repo.hold_margin, repo.hold_floor_mib);
-        take("hold-margin", margin >= self.hold_margin, &mut |o| {
-            o.hold_margin = margin
-        });
-        take("hold-floor", floor >= self.hold_floor_mib, &mut |o| {
-            o.hold_floor_mib = floor
-        });
-        let start = repo.probe_start_mib;
-        take("probe-start", start >= self.probe_start_mib, &mut |o| {
-            o.probe_start_mib = start
-        });
-        let light = repo.light_cap_mib;
-        take("light-cap", light >= self.light_cap_mib, &mut |o| {
-            o.light_cap_mib = light
-        });
         // a retry count: fewer retries is safer, so a project may lower one and never raise it
         let (setup, stall, strikes, unknown, bundle) = (
             repo.infra_setup_max,

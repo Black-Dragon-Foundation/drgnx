@@ -4,7 +4,7 @@
 //! its timeline.
 
 use super::telemetry::{self, Cmd, Engine, Rates, Target};
-use super::{Event, Next, Serve, calls, now_s, work};
+use super::{Event, Next, Serve, calls, work};
 use crate::proto::Frame;
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -87,7 +87,7 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     /// Every second: the rates in `runner.conf`, and what to sample: each running job's cgroup and reservation, each
-    /// slot the jobs are on, and admission's headroom line (read on the sample class; one read at a time).
+    /// slot the jobs are on (read on the sample class; one read at a time), and the last `state` frame's free for jobs.
     pub(super) fn telemetry_push(&mut self) {
         if self.telemetry.is_none()
             || self
@@ -127,24 +127,18 @@ impl<W: Write + 'static> Serve<W> {
                 for r in &jobs {
                     targets.push(Target::reservation(&r.id.0, r.reserve_mib, r.current_mib));
                 }
-                let headroom = ctx
-                    .platform
-                    .machine(b, now_s(), &ctx.limits)
-                    .ok()
-                    .map(|mut m| {
-                        m.running = jobs;
-                        telemetry::headroom_mib(&m, &ctx.limits)
-                    });
-                (rates, targets, headroom)
+                (rates, targets)
             },
             |s, _b, done| {
                 match done {
-                    Ok((rates, targets, headroom)) => {
+                    Ok((rates, targets)) => {
                         if rates != s.telemetry_rates {
                             s.telemetry_rates = rates;
                             s.telemetry_cmd(Cmd::Rates(rates));
                         }
-                        s.telemetry_cmd(Cmd::Targets(targets, headroom));
+                        // free for jobs is the controller's one figure: the last `state` frame's, as the hub shows it
+                        let free = s.link.sent_frame().map(|f| f.free_for_jobs_mib);
+                        s.telemetry_cmd(Cmd::Targets(targets, free));
                     }
                     Err(e) => annall::eline!("sleipnir serve: telemetry's targets: {e}"),
                 }

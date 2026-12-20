@@ -689,11 +689,18 @@ impl Queue {
         if p.jobs == Some(true) {
             self.check_now_in(st, LOCAL);
         }
+        // the machine's role and its current mode: its own runner's last state frame (none before its first)
+        let control = st
+            .runners
+            .get(LOCAL)
+            .and_then(|r| r.ready.as_ref())
+            .map(|rd| frame_control(&rd.state));
         runstav::methods::runners::Switches {
             battery_ok,
             jobs: self.local.jobs_on(),
             heavy_until: until.filter(|u| *u > now),
             max_job_mib: ceiling,
+            control,
         }
     }
 
@@ -940,49 +947,40 @@ impl Queue {
             }
             notes
         };
-        let mut lines = vec![];
-        let running = st.local_running_now();
-        let reserved: u64 = running.iter().map(|r| r.reserve_mib).sum();
-        let mut local = MachineLine {
-            name: LOCAL.to_string(),
-            free_mib: 0,
-            reserved_mib: reserved,
-            running: running.len() as u32,
-            psi: None,
-            island: None,
-            disk: disk_of(LOCAL),
-            notes: notes_of(LOCAL),
-            degraded: None,
-            jobs_off: !self.local.jobs_on(),
-        };
-        local.notes.extend(st.guards.values().cloned());
-        // the in-process runner is registered as `local` (runners::here): what runs on it is this machine's too, so it
-        // joins this line (those jobs are on a runner, not `here`, so nothing is counted twice), never a line of its own
-        if let Some(r) = st.runners.get(LOCAL) {
+        // one line per machine from its last `state` frame: free for jobs is the frame's figure, never one of the hub's
+        // own (the allocator design, 5.6, F9)
+        let line_of = |name: &str, r: Option<&Remote>| -> MachineLine {
             let on: Vec<(&String, &OnMachine)> =
-                st.on.iter().filter(|(_, o)| o.machine == LOCAL).collect();
-            local.reserved_mib += on.iter().map(|(_, o)| o.need_mib).sum::<u64>();
-            local.running += on.len() as u32;
-            if local.free_mib == 0 {
-                local.free_mib = r.ready.as_ref().map_or(0, |rd| rd.available_mib);
-            }
-        }
-        lines.push(local);
-        for (name, r) in st.runners.iter().filter(|(n, _)| n.as_str() != LOCAL) {
-            let on: Vec<(&String, &OnMachine)> =
-                st.on.iter().filter(|(_, o)| &o.machine == name).collect();
-            lines.push(MachineLine {
-                name: name.clone(),
-                free_mib: r.ready.as_ref().map_or(0, |rd| rd.available_mib),
-                reserved_mib: on.iter().map(|(_, o)| o.need_mib).sum(),
+                st.on.iter().filter(|(_, o)| o.machine == name).collect();
+            let rd = r.and_then(|r| r.ready.as_ref());
+            MachineLine {
+                name: name.to_string(),
+                free_mib: rd.map_or(0, |rd| rd.state.free_for_jobs_mib),
+                // what the jobs placed there need, counted with them (`running`): a restart reads it back from the store
+                need_mib: on.iter().map(|(_, o)| o.need_mib).sum(),
                 running: on.len() as u32,
+                control: rd.map(|rd| frame_control(&rd.state)),
+                terms: rd.map(|rd| frame_terms(&rd.state)),
                 psi: None,
                 island: None,
                 disk: disk_of(name),
                 notes: notes_of(name),
-                degraded: None,
                 jobs_off: false,
-            });
+            }
+        };
+        let mut lines = vec![];
+        // the in-process runner is registered as `local` (runners::here): what runs on it is this machine's too, so its
+        // line is this machine's; the in-place jobs here add their memory and count (they are not on the runner, so
+        // nothing is counted twice)
+        let mut local = line_of(LOCAL, st.runners.get(LOCAL));
+        let running = st.local_running_now();
+        local.need_mib += running.iter().map(|r| r.reserve_mib).sum::<u64>();
+        local.running += running.len() as u32;
+        local.jobs_off = !self.local.jobs_on();
+        local.notes.extend(st.guards.values().cloned());
+        lines.push(local);
+        for (name, r) in st.runners.iter().filter(|(n, _)| n.as_str() != LOCAL) {
+            lines.push(line_of(name, Some(r)));
         }
         lines
     }

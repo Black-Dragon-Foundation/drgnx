@@ -704,10 +704,13 @@ impl Queue {
             .await
     }
 
-    /// The memory runner NAME had available at its last ready, MiB.
-    pub async fn available_mib(&self, name: &str) -> villa::Result<Option<u64>> {
+    /// The terms of runner NAME's free for jobs at its last state (none before its first).
+    pub async fn free_terms(
+        &self,
+        name: &str,
+    ) -> villa::Result<Option<forseti::control::FreeTerms>> {
         let name = name.to_string();
-        self.ask_owner(move |_, q, st| q.available_mib_in(st, &name))
+        self.ask_owner(move |_, q, st| q.free_terms_in(st, &name))
             .await
     }
 

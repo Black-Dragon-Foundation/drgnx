@@ -12,6 +12,51 @@ pub(in crate::runners) fn turned_down_words(r: &WaitReason) -> String {
     }
 }
 
+/// A machine's role, mode and controller state in words, from its `state` frame F: `shared`, `away`, `filling` or
+/// `holding: memory pressure 1.4 % is over the away target 1 %` (the allocator design, 5.6).
+pub(super) fn frame_control(
+    f: &forseti::control::StateFrame,
+) -> runstav::methods::runners::MachineControl {
+    use forseti::control::State;
+    let why = |r: &forseti::control::Reason| wait_text(&r.wait_reason(f.mode));
+    let state = match &f.state {
+        State::Fill => "filling".to_string(),
+        State::Hold(r) => format!("holding: {}", why(r)),
+        State::Slow { reason, .. } => format!("slowing: {}", why(reason)),
+        State::Shed { reason, job, .. } => format!("shedding job {job}: {}", why(reason)),
+        State::Freeze { reason, job, .. } => format!("freezing job {job}: {}", why(reason)),
+    };
+    runstav::methods::runners::MachineControl {
+        role: match f.role {
+            forseti::MachineRole::Dedicated => "dedicated",
+            forseti::MachineRole::Shared => "shared",
+        }
+        .to_string(),
+        mode: mode_word(f.mode).to_string(),
+        state,
+    }
+}
+
+/// The terms of a `state` frame F's free for jobs.
+pub(super) fn frame_terms(
+    f: &forseti::control::StateFrame,
+) -> runstav::methods::runners::FreeTermsLine {
+    runstav::methods::runners::FreeTermsLine {
+        avail_mib: f.terms.avail_mib,
+        floor_mib: f.terms.floor_mib,
+        reserve_mib: f.terms.reserve_mib,
+        owed_mib: f.terms.owed_mib,
+    }
+}
+
+/// A machine's mode in words.
+fn mode_word(m: forseti::ceiling::Mode) -> &'static str {
+    match m {
+        forseti::ceiling::Mode::Present => "present",
+        forseti::ceiling::Mode::Away => "away",
+    }
+}
+
 /// The words a waiting job shows.
 pub fn wait_text(r: &WaitReason) -> String {
     match r {
@@ -56,6 +101,15 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::Pressure { what, value, limit } => {
             format!("{what} pressure is {value:.0} % (the limit is {limit:.0} %)")
         }
+        WaitReason::Over {
+            what,
+            value,
+            target,
+            mode,
+        } => format!(
+            "{what} pressure {value:.1} % is over the {} target {target} %",
+            mode_word(*mode)
+        ),
         WaitReason::Gap { secs } => format!("the next start is in {secs} s"),
         WaitReason::Threads => "every job slot of the machine is in use".into(),
         WaitReason::Busy => "its runner is answering other offers".into(),
