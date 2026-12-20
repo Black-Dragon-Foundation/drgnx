@@ -180,8 +180,6 @@ pub struct Facts {
     /// systemd writes `AllowedCPUs` into our slices' `cpuset.cpus`; when false the executor writes the delegated files
     /// itself (`linux::probe::Probe::cpuset_by_systemd`).
     pub cpuset_by_systemd: bool,
-    /// Other schedulers with a live reservation here (`jobq`, another hub).
-    pub others_present: Vec<String>,
     /// The host's interfaces (runner networking design §4.3), read when the host is probed; empty where the host cannot
     /// say (a Mac).
     pub net: Vec<super::net::NetFact>,

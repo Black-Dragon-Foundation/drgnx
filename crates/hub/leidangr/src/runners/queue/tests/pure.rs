@@ -469,8 +469,6 @@ fn an_offer_carries_the_jobs_history_on_that_runner() {
         assert_eq!(st.expected_on(&spec, "r1").mem_p95_mib, Some(600));
         assert_eq!(st.expected_on(&spec, "r2").mem_p95_mib, Some(3000));
         assert!(st.expected_on(&spec, "r3").known(), "runs elsewhere count");
-        assert!(forseti::admit::small(&st.expected_on(&spec, "r1")));
-        assert!(!forseti::admit::small(&st.expected_on(&spec, "r2")));
     });
 }).unwrap();
     })

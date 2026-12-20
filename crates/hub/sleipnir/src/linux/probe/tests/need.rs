@@ -74,7 +74,6 @@ fn user_session_need_sums_app_and_session() {
             runtime_dir: d.path().join("run"),
             folder: d.path().join("folder"),
             slice_root: "drgnx-runner".into(),
-            scheduler: "s".into(),
         };
         assert_eq!(p.user_session_need_mib(b), 3500);
         // a slice that is not there needs nothing

@@ -1,6 +1,6 @@
 //! An offer's admission (serve frame loop design, item 2): the owner checks what it keeps (the
-//! id, the slot holders), and the folder's and the machine's reads, the
-//! admission lock and the attempt's folder run on the `serve-admit` class, one at a time and in order. A full class
+//! id, the slot holders, the controller's last `state` frame), and the folder's and the machine's reads, the room
+//! check on that frame and the attempt's folder run on the `serve-admit` class, one at a time and in order. A full class
 //! refuses the offer at once, saying so: the hub offers it again.
 
 use super::admit;
@@ -48,6 +48,8 @@ struct OfferIn {
     /// Our started attempts' records and folders.
     started: Vec<(Meta, PathBuf)>,
     last_start: forseti::LastStart,
+    /// The controller's last `state` frame: the room the admission reads, by the one formula.
+    frame: forseti::control::StateFrame,
 }
 
 /// What an offer's call came to.
@@ -123,7 +125,7 @@ impl Ctx {
     }
 
     /// The work of offer O, in the order the checks have always run: the slot family's holders, the same offer again,
-    /// the output pool, the disk, then the admission under the machine's lock.
+    /// the output pool, the disk, then the admission on the controller's frame.
     fn offer(&self, b: &saman::Blocking, o: OfferIn) -> OfferOut {
         let family = SlotFamily::of(&o.spec).id();
         if !o.input_key.is_empty() {
@@ -222,11 +224,11 @@ impl Ctx {
             b,
             probe: &*self.platform,
             limits: &limits,
-            scheduler: &self.scheduler,
+            frame: &o.frame,
             ours: &ours,
             now: now_s(),
         };
-        let admitted = admit::admit(b, &here, o.last_start, &offer);
+        let admitted = admit::admit(&here, o.last_start, &offer);
         let admitted = match admitted {
             Err(no) => {
                 return OfferOut::Waited {
@@ -268,7 +270,6 @@ impl Ctx {
         };
         // R1: the register entry first, then the folder; an entry that cannot be written refuses the offer
         if let Err(e) = self.register_job(b, &dir, &meta.spec) {
-            self.unreserve(b, &o.r);
             return refuse(o.r, format!("the disk register: {e}"), None);
         }
         let made = ["src", platform::OUTPUTS_DIR]
@@ -276,7 +277,6 @@ impl Ctx {
             .try_for_each(|d| eitri::fs::create_dir_all(b, dir.join(d)))
             .and_then(|()| attempts::write_meta(b, &dir, &meta));
         if let Err(e) = made {
-            self.unreserve(b, &o.r);
             return refuse(o.r, format!("the attempt's folder: {e}"), None);
         }
         OfferOut::Admitted {
@@ -326,6 +326,10 @@ impl<W: Write + 'static> Serve<W> {
         if self.flush_state() == Next::Stop {
             return Next::Stop;
         }
+        // the room an offer is judged on is the frame the hub last heard: the admission and the frame never disagree
+        let Some(frame) = self.link.sent_frame() else {
+            return Next::Go;
+        };
         let Some(OfferAsk {
             r,
             spec,
@@ -368,6 +372,7 @@ impl<W: Write + 'static> Serve<W> {
                 .map(|l| (l.meta.clone(), l.dir.clone()))
                 .collect(),
             last_start: self.last_start,
+            frame,
         };
         self.admit_call(o)
     }

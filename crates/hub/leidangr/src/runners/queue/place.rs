@@ -122,10 +122,8 @@ impl Queue {
         if !place {
             return t;
         }
-        // what the jobs here use now, from their slices: admission's budget reads it
+        // what the jobs here use now, from their slices
         self.count_local_use(b, st);
-        // each pass finds afresh whether a job waits for this machine's own admission ([`Core::local_wait`])
-        st.local_wait = false;
         // the jobs held for their inputs: each whose inputs are all there is placed below, in this tick
         self.review_held(b, st, now, &mut t.outcomes);
         // a job's needs before anything else (design §5.2 item 2): the store holds a job whose need hasn't ended, and
@@ -543,6 +541,40 @@ impl Queue {
         }
     }
 
+    /// Whether in-place JOB (QJOB in the store; EFFS the effective priorities) may start on this machine now: by
+    /// count when the machine admits by count, else on this machine's serve: its last `state` (none yet: it waits
+    /// for one), its disk, and the one room formula on that frame with its standing pull
+    /// ([`crate::runners::local::in_place`]; the manager's call, 2026-12-20: one admission path). Its grant, or why
+    /// it waits.
+    fn in_place_admit(
+        &self,
+        st: &Core,
+        job: &Job,
+        q: &QJob,
+        effs: &HashMap<JobId, Priority>,
+    ) -> Result<Grant, WaitReason> {
+        let spec = &job.spec;
+        let (_, _, max_job) = self.local.switches();
+        if let Admission::Fixed(n) = self.local.admission() {
+            let running = st.local_running(effs).len();
+            return crate::runners::local::by_count(spec, running, n, max_job);
+        }
+        let r = st.runners.get(LOCAL);
+        let Some(rd) = r.and_then(|r| r.ready.as_ref()) else {
+            return Err(WaitReason::NoRoom {
+                need_mib: spec.mem_mib.min,
+                free_mib: 0,
+            });
+        };
+        let disk_mib = u64::from(spec.disk_gib) * 1024;
+        if let Some(why) = rd.disk.and_then(|d| d.hold(disk_mib)) {
+            return Err(why);
+        }
+        let est = st.estimate_on(spec, q.place.sizing.as_ref(), LOCAL, q.evictions);
+        let pulling = r.is_some_and(|r| r.pull.is_some());
+        crate::runners::local::in_place(spec, &est, &rd.state, pulling, max_job)
+    }
+
     /// The machines that might take JOB (QJOB in the store): this machine (a keyed job's keys reach it through the
     /// hub's key socket, `exec::keys`), then every runner, but a `shared` one its overlay may not reach; each waits the
     /// time its inputs take to be made present there, and one where an input can't be is kept off
@@ -832,7 +864,7 @@ impl Queue {
             return Some((WaitReason::OnBattery, Class::Transient));
         }
         let now = crate::clock::wall_secs() as u64;
-        if job.spec.heavy() && self.local.fallback_limits().light_only_at(now) {
+        if job.spec.heavy() && self.local.light_only_at(now) {
             return Some((WaitReason::LightOnly, Class::Transient));
         }
         if let Some(b) = &job.spec.derived.build
@@ -1006,7 +1038,6 @@ impl Queue {
         let all = cands.clone();
         let send = q.place.send;
         let local_takes = self.local_takes_jobs(st);
-        let local_forced = q.place.forced_by.is_some();
         let inputs = st.frozen(&q);
         let ctx = PlaceCtx {
             eff,
@@ -1028,7 +1059,6 @@ impl Queue {
             |c: &Candidate| forseti::finish_with(job, c, now, &st.learned, warmth(c)).expected_s;
         // the machines the pick passed over after choosing them: refused by admission here
         let mut dropped: Vec<(String, String)> = Vec::new();
-        let mut local_waits = false;
         let placed = loop {
             let pick = match forseti::pick_with(job, &cands, &ctx, &st.learned, &warmth) {
                 // this machine's candidate of a runner job is its own runner: an offer like any other
@@ -1041,27 +1071,10 @@ impl Queue {
                 Pick::Local => {
                     let c = cands.iter().find(|c| c.local).expect("this machine");
                     let e = expect(c);
-                    let running = st.local_running(effs);
-                    let exp = st.expected_on(&job.spec, LOCAL);
-                    let basis = st.basis_on(&job.spec, q.place.sizing.as_ref(), LOCAL, q.evictions);
-                    match self.local.admit_with(
-                        b,
-                        job,
-                        eff,
-                        &exp,
-                        crate::runners::local::MachineNow {
-                            running: &running,
-                            last: st.last_local_start,
-                            now,
-                            force: local_forced,
-                        },
-                        Some(&basis),
-                    ) {
+                    match self.in_place_admit(st, job, &q, effs) {
                         Ok(g) => break Placed::Here(g, e),
                         Err(r) => {
-                            // what this machine's admission waits for (a gap, room, a pressure) has no event: the
-                            // machine is read on the sampler's beat while a job waits for it (the audit, C11)
-                            local_waits = true;
+                            // what it waits for is this machine's serve's next `state` or pull: an event
                             dropped.push((LOCAL.into(), wait_text(&r)));
                             seen.insert(LOCAL.into(), r);
                             cands.retain(|c| !c.local);
@@ -1090,7 +1103,6 @@ impl Queue {
             };
             why_placed(job, &place, &survey, on, &dropped)
         });
-        st.local_wait |= local_waits;
         if q.placed_why != placed_why
             && let Err(e) = st.store.edit(&id, |j| j.placed_why = placed_why)
         {
@@ -1126,10 +1138,17 @@ impl Queue {
                     self.carry(b, st, fx, None, now, &mut t.outcomes);
                     return;
                 }
-                st.last_local_start = forseti::LastStart {
-                    at: Some(now),
-                    small: forseti::admit::small(&st.expected_on(&job.spec, LOCAL)),
-                };
+                if let Some(rr) = st.runners.get_mut(LOCAL)
+                    && self.local.admission() == Admission::Live
+                {
+                    // the job answers this machine's serve's pull: it is used up, and the serve pulls again when its
+                    // next frame fills
+                    rr.pull = None;
+                    if rr.ready.as_ref().is_some_and(|rd| rd.on_battery) {
+                        // only `battery_ok` lets a job start here on battery ([`Self::local_refusal`])
+                        self.local.note_battery_run(&id);
+                    }
+                }
                 self.carry(b, st, fx, None, now, &mut t.outcomes);
                 t.starts.push(id);
             }

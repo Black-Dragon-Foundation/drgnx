@@ -9,7 +9,6 @@ use super::{LaunchReq, Platform};
 use crate::darwin::{attempt, jobexec, memwatch, pressure, probe, proxy, sandbox, tools};
 use crate::linux::jobexec::{HelperSpec, JobExec};
 use crate::linux::parse::Parser;
-use crate::linux::reserve::{self, Reservations};
 use crate::proto::{Facts, Missing};
 use forseti::{Limits, MachineRole, MachineState};
 use std::fs;
@@ -41,10 +40,6 @@ impl DarwinPlatform {
             exe: exe.to_path_buf(),
             raw: std::sync::Mutex::new(probe::read(&cfg.root)),
         })
-    }
-
-    fn scheduler(&self) -> String {
-        format!("drgnx-{}", self.hub_id)
     }
 
     /// The attempt folders of job ID.
@@ -122,12 +117,6 @@ impl Platform for DarwinPlatform {
         )
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default();
-        let others = self
-            .reservations()
-            .read_others(&self.scheduler())
-            .into_iter()
-            .filter(|r| r.boot_id == boot_id && reserve::alive(r.pid, r.start_time))
-            .collect();
         Ok(MachineState {
             name: self.name.clone(),
             role: limits.role,
@@ -149,7 +138,6 @@ impl Platform for DarwinPlatform {
             running: vec![],
             features: vec![],
             reachable: true,
-            others,
             island: None,
         })
     }
@@ -177,13 +165,7 @@ impl Platform for DarwinPlatform {
         // read outside the lock: the probe runs commands, and the other calls read the last one meanwhile
         let fresh = probe::read(&self.root);
         *saman::lock(&self.raw) = fresh;
-        let others = self
-            .reservations()
-            .read_others(&self.scheduler())
-            .into_iter()
-            .map(|r| r.scheduler)
-            .collect();
-        probe::contract(&saman::lock(&self.raw), others, self.allow)
+        probe::contract(&saman::lock(&self.raw), self.allow)
     }
 
     /// Always: an attempt runs in a session of its own, which outlives the link.
@@ -193,15 +175,6 @@ impl Platform for DarwinPlatform {
 
     fn job_runner(&self, _b: &saman::Blocking) -> (Option<String>, Option<String>, Vec<String>) {
         (None, None, probe::features(&saman::lock(&self.raw)))
-    }
-
-    /// Under the runner root (a Mac has no `$XDG_RUNTIME_DIR`).
-    fn reservations(&self, _b: &saman::Blocking) -> Reservations {
-        Reservations::at(&self.root.join("run"))
-    }
-
-    fn start_time(&self, _b: &saman::Blocking, pid: u32) -> io::Result<u64> {
-        reserve::start_time(pid)
     }
 
     /// What the job's processes hold now: the watchdog's last scan (the sum of their physical footprint: no page cache,

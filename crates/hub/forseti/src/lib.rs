@@ -36,7 +36,6 @@ pub mod place;
 pub mod priority;
 pub mod recorded;
 pub mod rerun;
-pub mod reserve;
 pub mod row;
 pub mod safety;
 pub mod share;
@@ -69,7 +68,7 @@ pub use rerun::{OomEnd, OomGrant, Rerun};
 pub use row::{Row, RowClass, RowVerdict};
 pub use sizing::{RerunMode, SizingSettings, WarmReserve};
 pub use warm::{WarmMode, predict};
-// `backfill::Reservation` stays in its module: at the root it would shadow the two schedulers' `Reservation`.
+// `backfill::Reservation` stays in its module: the head's reserved start, a name of that module only.
 pub use backfill::{Need, backfill_ok, budget_at, expected_end, reservation};
 pub use classify::{ExitEvidence, classify};
 pub use drain::{drain_abandon, drain_may_evict_p5, drain_may_start, drain_paused};
@@ -85,5 +84,4 @@ pub use place::{
     why_here,
 };
 pub use priority::{check_no_cycle, effective_priorities, ordered_priority, promote, queue_order};
-pub use reserve::count_others;
 pub use safety::{CapOrder, CapWrite, Level, cap_step, cap_target, static_ceiling};

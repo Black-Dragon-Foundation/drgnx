@@ -309,7 +309,6 @@ impl Ctx {
             o.insert("jobs".into(), serde_json::json!(meta.jobs));
             o.insert("probe".into(), serde_json::json!(meta.probe));
         }
-        // (its reservation file goes with the cleanup that this end runs: `Attempt::owed`, `cleanup::plan`)
         Finished { result, returned }
     }
 

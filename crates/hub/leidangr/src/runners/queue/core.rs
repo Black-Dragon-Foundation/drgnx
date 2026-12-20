@@ -91,11 +91,6 @@ pub(crate) struct Core {
     /// What each job here used at this tick's reading of its slice (MiB): an observation keyed by the store's jobs
     /// here, never what runs here (that is the store's, [`Core::local_running`]).
     pub(super) measured: BTreeMap<String, u64>,
-    pub(super) last_local_start: forseti::LastStart,
-    /// The last placement pass found a job that this machine's own admission refused: what it waits for (a gap, room, a
-    /// pressure, a thread) has no event, so the machine is read on the sampler's beat while this holds
-    /// ([`Core::wants_sampling`]). Written only by the placement pass, which sets it afresh at each pass.
-    pub(super) local_wait: bool,
     /// The jobs here whose slice couldn't be read, said once each; and how many times that was said.
     pub(super) unread: BTreeSet<String>,
     pub(super) unread_said: u32,
@@ -194,10 +189,10 @@ impl Core {
             .max(1)
     }
 
-    /// Whether the machine's use is read on the sampler's beat: a job runs here, or a job waits for this machine's own
-    /// admission ([`Core::local_wait`]).
+    /// Whether the machine's use is read on the sampler's beat: a job runs here. (A job that waits for this machine
+    /// waits for its serve's next `state` or pull, which are events.)
     pub(super) fn wants_sampling(&self) -> bool {
-        self.store.any_here() || self.local_wait
+        self.store.any_here()
     }
 
     /// MSG at NOW changes the state (Q is the queue that holds it, for what it does beside the state): the effects
@@ -268,8 +263,6 @@ impl Core {
             manifests_per_key: None,
             live: Default::default(),
             measured: Default::default(),
-            last_local_start: Default::default(),
-            local_wait: false,
             unread: Default::default(),
             unread_said: 0,
             sizing_said: Default::default(),

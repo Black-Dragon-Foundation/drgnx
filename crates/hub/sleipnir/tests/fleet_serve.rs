@@ -485,17 +485,17 @@ mod serve {
             ),
         );
         assert_eq!(outside, "", "written outside the runner root");
-        let reserved = sh(b2,
-            r1,
-            "ls $XDG_RUNTIME_DIR/forseti/reservations 2>/dev/null | grep '^drgnx-hubeof\\.' || true",
+        // no file is shared between schedulers: another program counts only through `MemAvailable`
+        assert!(
+            !sh_status(b2, r1, "test -e $XDG_RUNTIME_DIR/forseti").0,
+            "a reservation file was written"
         );
-        assert_eq!(reserved, "", "a reservation is left");
     }).unwrap();
     }
 
     /// [C] Two hubs share one runner root and prefix. Neither removes the other's containers or job folders; each
-    /// removes its own ended ones; each lists only its own attempts; a running job of one holds its reservation while
-    /// the other admits.
+    /// removes its own ended ones; each lists only its own attempts; a running job of one writes no reservation file
+    /// while the other admits.
     #[test]
     #[ignore = "fleet"]
     fn two_hubs_on_one_runner_never_clean_each_other() {
@@ -527,8 +527,8 @@ mod serve {
             ),
         );
         assert!(
-            exists("test -e $XDG_RUNTIME_DIR/forseti/reservations/drgnx-hubA.a1-1.json"),
-            "A's running job holds no reservation"
+            !exists("test -e $XDG_RUNTIME_DIR/forseti"),
+            "A's running job wrote a reservation file"
         );
 
         let mut b = Link::open(b2, r1, &root, BUNDLE, "hubB", prefix);

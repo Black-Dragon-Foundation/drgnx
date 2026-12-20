@@ -8,8 +8,6 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-pub use crate::reserve::Reservation;
-
 /// A job's id, as its scheduler writes it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct JobId(pub String);
@@ -586,9 +584,6 @@ pub struct MachineState {
     pub running: Vec<RunningJob>,
     pub features: Vec<String>,
     pub reachable: bool,
-    /// Other schedulers' reservations on this machine (jobq's legacy slot reservations among them). The probe drops
-    /// those whose process is gone; the budget counts the rest by [`crate::count_others`].
-    pub others: Vec<Reservation>,
     /// The runner's timing island (its profile's `island`) and the timing job on it; none on a machine without one.
     #[serde(default)]
     pub island: Option<Island>,

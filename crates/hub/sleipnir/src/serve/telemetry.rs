@@ -1520,7 +1520,6 @@ mod tests {
             running: vec![],
             features: vec![],
             reachable: true,
-            others: vec![],
             island: None,
         };
         let l = forseti::Limits::for_role(forseti::MachineRole::Dedicated, 32_768, 8);

@@ -299,6 +299,7 @@ mod tests {
                         reserve_mib: 4_096,
                         owed_mib: 264,
                     },
+                    cache_margin_mib: 1024,
                 },
                 running: vec![r()],
                 slots: vec!["s1".into()],

@@ -1,16 +1,14 @@
-//! Admission on the runner: an `offer` is judged by `forseti::admit` against the machine as it is now, under the
-//! machine's admission lock, and an admitted attempt's reservation is written before the lock is let go, so two
-//! schedulers (two hubs, a hub and jobq) never both fit into the same memory.
+//! Admission on the runner: an `offer` is judged by the machine's own checks (`forseti::admit::machine_checks`) against
+//! the machine as it is now, and its memory by the one room formula on the controller's `state` frame
+//! ([`forseti::control::admit_room`]), so the admission and the frame the hub reads never disagree. Another program on
+//! the machine counts only through the lower `MemAvailable` in that frame: no file is shared between schedulers.
 
 use super::platform::Platform;
-use crate::linux::reserve::Reservation;
+use forseti::control::StateFrame;
 use forseti::{
     Expected, Grant, Job, JobId, JobSpec, JobState, LastStart, Limits, Priority, RunningJob,
     WaitReason,
 };
-
-/// How long past its timeout an attempt's reservation counts, should nothing remove it.
-pub const RESERVATION_SLACK_S: u64 = 600;
 
 /// Why an offer is refused: the text for the hub's log, and `forseti`'s reason when it gave one.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,11 +31,6 @@ impl Refused {
             reason: None,
         }
     }
-}
-
-/// The reservation name of attempt ATTEMPT of job ID.
-pub fn reservation_job(id: &str, attempt: u32) -> String {
-    format!("{id}-{attempt}")
 }
 
 /// An unknown job's expected figures: ten minutes at its grant's cores, no memory history.
@@ -75,99 +68,61 @@ pub struct Admitted {
 }
 
 /// The machine as an admission or a grow reads it: the caller's blocking token (the platform's reads are files and
-/// processes), the PROBE that reads it, the LIMITS, the SCHEDULER whose reservations these are, its running jobs OURS,
-/// and NOW. A function at the argument limit carries the token in its context.
+/// processes), the PROBE that reads it, the LIMITS, the controller's last `state` FRAME, its running jobs OURS, and
+/// NOW. A function at the argument limit carries the token in its context.
 pub struct Here<'a> {
     pub b: &'a saman::Blocking,
     pub probe: &'a dyn Platform,
     pub limits: &'a Limits,
-    pub scheduler: &'a str,
+    pub frame: &'a StateFrame,
     pub ours: &'a [RunningJob],
     pub now: u64,
 }
 
-/// Admits OFFER on the machine HERE, whose scheduler's last start was LAST. Under the machine's admission lock it
-/// reads the machine (the others' live reservations included), asks `forseti::admit`, sizes the grant and writes the
-/// reservation, held by this process (PID with its start time) until the attempt's job-exec takes it over.
-pub fn admit(
-    b2: &saman::Blocking,
-    here: &Here<'_>,
-    last: LastStart,
-    offer: &Offer,
-) -> Result<Admitted, Refused> {
+/// Admits OFFER on the machine HERE, whose last start was LAST: the machine's own checks on the machine as it reads
+/// now, the room by the one formula on the controller's frame ([`forseti::control::admit_room`]), then the grant.
+pub fn admit(here: &Here<'_>, last: LastStart, offer: &Offer) -> Result<Admitted, Refused> {
     let Here {
         b,
         probe,
         limits,
-        scheduler,
+        frame,
         ours,
         now,
     } = *here;
-    let rs = probe.reservations(b2);
-    rs.with_admit_lock(b2, || {
-        let mut m = probe
-            .machine(b, now, limits)
-            .map_err(|e| Refused::because(format!("the machine can't be read: {e}")))?;
-        m.running = ours.to_vec();
-        m.last_start = last.at;
-        m.last_start_small = last.small;
-        m.island = offer.island.clone();
-        m.disk_unused_gib = offer.disk_unused_gib;
-        let job = Job {
-            id: JobId(offer.id.to_string()),
-            spec: offer.spec.clone(),
-            own: offer.priority,
-            submitted: now,
-            state: JobState::Queued,
-            attempt: offer.attempt,
-            evicted_once: false,
-            disturbed: false,
-            blocked_caller: false,
-        };
-        let exp = offer.expected.unwrap_or_else(|| unknown(offer.spec));
-        // the machine's own checks (the controller decided memory and pressure before this call), then the grant
-        forseti::admit::machine_checks(&job, &exp, &m, limits).map_err(Refused::wait)?;
-        let est_mib = offer.est.mem_p95_mib.unwrap_or(offer.spec.mem_mib.min);
-        let (grant, jobs) =
-            forseti::grant::grant_for(offer.spec, &offer.est, est_mib, offer.guard_mib);
-        // what other schedulers hold on this machine, counted under the lock: the one check that only the lock can make
-        // (the memory is the controller's: two schedulers, a hub and jobq, never both fit into the same memory)
-        let others = forseti::count_others(&m.others, &m.boot_id, &|_, _| true, "", m.now);
-        let free = m.mem_available_mib as i64 - limits.floor_mib as i64 - others as i64;
-        if free < grant.reserve_mib as i64 {
-            return Err(Refused::wait(WaitReason::NoRoom {
-                need_mib: grant.reserve_mib,
-                free_mib: free,
-            }));
-        }
-        let pid = std::process::id();
-        let start_time = probe
-            .start_time(b2, pid)
-            .map_err(|e| Refused::because(format!("this process's start time: {e}")))?;
-        rs.put(
-            b2,
-            &Reservation {
-                scheduler: scheduler.to_string(),
-                pid,
-                boot_id: m.boot_id.clone(),
-                start_time,
-                job: reservation_job(offer.id, offer.attempt),
-                reserve_mib: grant.reserve_mib,
-                current_mib: 0,
-                expires: now + offer.spec.timeout_s + RESERVATION_SLACK_S,
-            },
-        )
-        .map_err(|e| Refused::because(format!("the reservation can't be written: {e}")))?;
-        Ok(Admitted { grant, jobs })
-    })
-    .map_err(|e| Refused::because(format!("the admission lock: {e}")))?
+    let mut m = probe
+        .machine(b, now, limits)
+        .map_err(|e| Refused::because(format!("the machine can't be read: {e}")))?;
+    m.running = ours.to_vec();
+    m.last_start = last.at;
+    m.last_start_small = last.small;
+    m.island = offer.island.clone();
+    m.disk_unused_gib = offer.disk_unused_gib;
+    let job = Job {
+        id: JobId(offer.id.to_string()),
+        spec: offer.spec.clone(),
+        own: offer.priority,
+        submitted: now,
+        state: JobState::Queued,
+        attempt: offer.attempt,
+        evicted_once: false,
+        disturbed: false,
+        blocked_caller: false,
+    };
+    let exp = offer.expected.unwrap_or_else(|| unknown(offer.spec));
+    // the machine's own checks (pressure is the controller's), the room by the frame's one formula, then the grant
+    forseti::admit::machine_checks(&job, &exp, &m, limits).map_err(Refused::wait)?;
+    forseti::control::admit_room(&offer.est, offer.spec.mem_mib.min, frame)
+        .map_err(Refused::wait)?;
+    let est_mib = offer.est.mem_p95_mib.unwrap_or(offer.spec.mem_mib.min);
+    let (grant, jobs) = forseti::grant::grant_for(offer.spec, &offer.est, est_mib, offer.guard_mib);
+    Ok(Admitted { grant, jobs })
 }
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::linux::probe::Probe;
-    use crate::linux::reserve::Reservations;
     use crate::serve::platform::LinuxPlatform;
 
     /// The Linux platform on the fixture machine P.
@@ -176,8 +131,20 @@ mod tests {
     }
     use forseti::{Expect, JobTrust, Kind, Lane, MachineRole, Range, Weight};
     use std::path::{Path, PathBuf};
-    use std::sync::mpsc;
-    use std::time::Duration;
+
+    /// A `state` frame with room for every job of these rows: they are about the machine's own checks.
+    fn roomy() -> StateFrame {
+        StateFrame {
+            state: forseti::control::State::Fill,
+            free_for_jobs_mib: 8192,
+            mode: forseti::ceiling::Mode::Away,
+            role: MachineRole::Dedicated,
+            ceiling_mib: 0,
+            need_mib: 0,
+            terms: Default::default(),
+            cache_margin_mib: 0,
+        }
+    }
 
     fn spec(mem_min: u64) -> JobSpec {
         JobSpec {
@@ -224,8 +191,7 @@ mod tests {
         }
     }
 
-    /// A machine of fixture files under D: 8 GiB available, no pressure, its own boot id; this process's `/proc`
-    /// entry is the real one, so the reservation it writes counts as alive.
+    /// A machine of fixture files under D: 8 GiB available, no pressure, its own boot id.
     fn probe(b: &saman::Blocking, d: &Path) -> Probe {
         let proc_root = d.join("proc");
         eitri::fs::create_dir_all(b, proc_root.join("pressure")).unwrap();
@@ -246,22 +212,6 @@ mod tests {
             "b00t\n".as_bytes(),
         )
         .unwrap();
-        let me = std::process::id();
-        // this process's own stat line, as the proc root has it (eitri reads through no link)
-        eitri::fs::create_dir_all(b, proc_root.join(me.to_string())).unwrap();
-        eitri::replace_file(
-            b,
-            std::path::Path::new(&proc_root.join(me.to_string()).join("stat")),
-            AsRef::<[u8]>::as_ref(
-                &eitri::read_string(
-                    b,
-                    std::path::Path::new(&format!("/proc/{me}/stat")),
-                    eitri::SMALL_FILE,
-                )
-                .unwrap(),
-            ),
-        )
-        .unwrap();
         eitri::fs::create_dir_all(b, d.join("sys")).unwrap();
         eitri::fs::create_dir_all(b, d.join("run")).unwrap();
         Probe {
@@ -272,119 +222,52 @@ mod tests {
             runtime_dir: d.join("run"),
             folder: d.to_path_buf(),
             slice_root: "t".into(),
-            scheduler: "drgnx-hubA".into(),
         }
     }
 
-    fn limits() -> Limits {
-        Limits {
-            role: MachineRole::Dedicated,
-            floor_mib: 1024,
-            reserve_user_mib: 0,
-            reserve_user_threads: 0,
-            cores_usable: 8,
-            io_full_pct: 10.0,
-            // no disk floor here: these rows are about memory and the lock
-            disk: forseti::disk::DiskRules {
-                stop_below_gb: 0,
-                ..forseti::disk::DiskRules::standard()
-            },
-            light_only: false,
-            overcommit: 1.0,
-            no_jobs_on_battery: false,
-            fixed_slots: None,
-            start_gap_s: forseti::admit::START_GAP_S,
-            io_device_mbps: None,
-            max_job_mib: None,
-            heavy_until: None,
-        }
-    }
-
-    /// The machine of PLATFORM for SCHEDULER under LIMITS at NOW, our running jobs OURS, read with the test thread's
-    /// token B.
+    /// The machine of PLATFORM under LIMITS at 1000 with the controller's FRAME and no running job, read with the test
+    /// thread's token B.
     fn here<'a>(
         b: &'a saman::Blocking,
         platform: &'a LinuxPlatform,
         limits: &'a Limits,
-        scheduler: &'a str,
-        ours: &'a [RunningJob],
-        now: u64,
+        frame: &'a StateFrame,
     ) -> Here<'a> {
         Here {
             b,
             probe: platform,
             limits,
-            scheduler,
-            ours,
-            now,
+            frame,
+            ours: &[],
+            now: 1000,
         }
     }
 
-    /// [B] through the gate: the admission lock is the gate. While another holder has it, an offer's admission waits
-    /// and writes nothing; once it is free the offer is admitted and its reservation is on file with the grant's
-    /// reserve, so another scheduler's next admission counts it and is refused for room.
+    /// [D] (the manager's call, 2026-12-20) The room is the controller's frame, by the one formula: the machine has 8 GiB
+    /// available, but a frame whose `free for jobs` is 3000 MiB refuses a 4 GiB job for room with that figure, and admits a
+    /// 1 GiB one. Nothing is written for either.
     #[test]
-    fn admit_runs_under_the_lock_and_reserves() {
+    fn the_room_of_an_admission_is_the_frames() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let p = probe(b, d.path());
-            let rs = Reservations::at(&p.runtime_dir);
-            let (tx, rx) = mpsc::channel();
-            let p2 = p.clone();
-            // a job with no history reserves its minimum (the controller's estimate), 4 GiB here
-            let s = spec(4096);
-            rs.with_admit_lock(b, || {
-                let s = s.clone();
-                saman::spawn_thread("admit-test", move |b| {
-                    let offer = Offer {
-                        id: "a1",
-                        attempt: 1,
-                        spec: &s,
-                        priority: Priority::P3,
-                        expected: None,
-                        island: None,
-                        disk_unused_gib: 0,
-                        est: Default::default(),
-                        guard_mib: 7168,
-                    };
-                    tx.send(admit(
-                        b,
-                        &here(b, &lp(&p2), &limits(), "drgnx-hubA", &[], 1000),
-                        LastStart::default(),
-                        &offer,
-                    ))
-                    .unwrap();
-                })
-                .unwrap();
-                skuld::window(
-                    Duration::from_millis(300),
-                    "the admission returns while the lock is held",
-                );
-                assert!(rx.try_recv().is_err(), "admitted inside another's lock");
-                assert!(
-                    rs.read_others(b, "nobody").is_empty(),
-                    "a reservation inside another's lock"
-                );
-            })
-            .unwrap();
-            let grant = skuld::wait_until("the admission", 30, || rx.try_recv().ok())
-                .unwrap()
-                .grant;
-            assert!(grant.reserve_mib >= 4096, "{grant:?}");
-            let on_file = rs.read_others(b, "nobody");
-            assert_eq!(on_file.len(), 1, "{on_file:?}");
-            let r = &on_file[0];
-            assert_eq!(
-                (r.scheduler.as_str(), r.job.as_str(), r.reserve_mib, r.pid),
-                ("drgnx-hubA", "a1-1", grant.reserve_mib, std::process::id())
-            );
-            // another hub on the same machine counts it: 8 GiB − 1 GiB floor − the 4 GiB held leaves no room for 4 GiB
-            let mut other = p.clone();
-            other.scheduler = "drgnx-hubB".into();
+            let limits = Limits {
+                // no disk floor here: these rows are about memory
+                disk: forseti::disk::DiskRules {
+                    stop_below_gb: 0,
+                    ..forseti::disk::DiskRules::standard()
+                },
+                ..Limits::for_role(MachineRole::Dedicated, 16384, 8)
+            };
+            let frame = StateFrame {
+                free_for_jobs_mib: 3000,
+                ..roomy()
+            };
+            let big = spec(4096);
             let offer = Offer {
                 id: "b1",
                 attempt: 1,
-                spec: &s,
+                spec: &big,
                 priority: Priority::P3,
                 expected: None,
                 island: None,
@@ -393,8 +276,7 @@ mod tests {
                 guard_mib: 7168,
             };
             let refused = admit(
-                b,
-                &here(b, &lp(&other), &limits(), "drgnx-hubB", &[], 1000),
+                &here(b, &lp(&p), &limits, &frame),
                 LastStart::default(),
                 &offer,
             )
@@ -402,11 +284,10 @@ mod tests {
             assert!(
                 matches!(
                     refused.reason,
-                    Some(WaitReason::NoRoom { need_mib: 4096, .. })
+                    Some(WaitReason::NoRoom { need_mib, free_mib: 3000 }) if need_mib >= 4096
                 ),
                 "{refused:?}"
             );
-            // and a smaller job still fits
             let small = spec(1024);
             let offer = Offer {
                 spec: &small,
@@ -414,12 +295,18 @@ mod tests {
             };
             assert!(
                 admit(
-                    b,
-                    &here(b, &lp(&other), &limits(), "drgnx-hubB", &[], 1000),
+                    &here(b, &lp(&p), &limits, &frame),
                     LastStart::default(),
                     &offer
                 )
                 .is_ok()
+            );
+            assert!(
+                eitri::fs::read_dir(b, d.path().join("run"))
+                    .unwrap()
+                    .next()
+                    .is_none(),
+                "an admission wrote a file"
             );
         })
         .unwrap();
@@ -461,8 +348,8 @@ mod tests {
                         "disk_free_gb": 400, "disk_total_gb": 475, "mem_available_mib": 8192}"#;
         facts(quiet);
         assert_eq!(
-            admit(b,
-                &here(b, &lp(&p), &real, "drgnx-hubA", &[], 1000),
+            admit(
+                &here(b, &lp(&p), &real, &roomy()),
                 LastStart::default(),
                 &offer("q1")
             )
@@ -473,8 +360,8 @@ mod tests {
         // the facts are the machine: low disk in them is refused under §4.8's stop floor (20 GB), as on a real runner
         facts(&quiet.replace("\"disk_free_gb\": 400", "\"disk_free_gb\": 19"));
         assert_eq!(
-            admit(b,
-                &here(b, &lp(&p), &real, "drgnx-hubA", &[], 1000),
+            admit(
+                &here(b, &lp(&p), &real, &roomy()),
                 LastStart::default(),
                 &offer("q2")
             )
@@ -487,8 +374,8 @@ mod tests {
         );
         // a broken facts file is a loud refusal, never the host's figures
         facts("{");
-        let e = admit(b,
-            &here(b, &lp(&p), &real, "drgnx-hubA", &[], 1000),
+        let e = admit(
+            &here(b, &lp(&p), &real, &roomy()),
             LastStart::default(),
             &offer("q3"),
         )
@@ -507,8 +394,8 @@ mod tests {
             "\"mem_available_mib\": 8192",
             "\"mem_available_mib\": 8192, \"on_ac\": false",
         ));
-        let e = admit(b,
-            &here(b, &lp(&wp), &ws, "drgnx-hubA", &[], 1000),
+        let e = admit(
+            &here(b, &lp(&wp), &ws, &roomy()),
             LastStart::default(),
             &offer("q4"),
         )

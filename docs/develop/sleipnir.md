@@ -8,7 +8,7 @@ The scheduling decisions are [`forseti`](forseti.md)'s; sleipnir reads the machi
 
 | Feature | What | Dependencies |
 |---|---|---|
-| `linux` | the machine probe, the reservation files, the executor | std, rustix, libc, serde, `forseti`; blocking, never tokio |
+| `linux` | the machine probe, process start times, the executor | std, rustix, libc, serde, `forseti`; blocking, never tokio |
 | `sync` | a job's inputs, the hardened git, checkout slots, mirrors, bundles, blobs, caches, the disk guard | std, rustix, `sha2`, `secrecy`, `forseti`; blocking, never tokio |
 | `proto` | the hub–runner protocol: the frames and their wire | pure: serde, serde_json, `forseti`'s types, `secrecy` and `zeroize` for a key's value |
 | `runner` (default) | the binary's modes, the job helper's proxy | all of the above, `gleipnir` and tokio (the proxy only) |
@@ -27,16 +27,16 @@ jobs under, so it gets none of them, and a runner there refuses every job rather
 
 ## The machine probe (`linux::probe`)
 
-`Probe` holds where it reads (`/proc`, `/sys`, the user manager's cgroup, `$XDG_RUNTIME_DIR`, the runner folder), so
-tests point it at fixture trees; `Probe::system(name, scheduler, slice_root, folder)` is the real machine.
+`Probe` holds where it reads (`/proc`, `/sys`, the user manager's cgroup, the runner folder), so tests point it at
+fixture trees; `Probe::system(name, slice_root, folder)` is the real machine.
 
 - **`user_session_need_mib(b)` and `swap(b)`**: the user's session need is the `need` of `app.slice` and `session.slice`
   under the user manager, added (memory adds, pressure does not); `swap` reads `SwapTotal` and `SwapFree` from
   `/proc/meminfo` (zram and swap files count; `Swap::usable` is total and free above zero).
 - **`machine(now, limits) -> MachineState`**: `MemTotal` and `MemAvailable`; PSI `avg10` of system memory and CPU
   `some` and IO `full`, and the user's apps' memory `some` (`app.slice/memory.pressure`) when the limits read it
-  (the `shared` role); disk free and size of the runner folder's filesystem (`statvfs`); mains power; the boot
-  id; and the other schedulers' live reservations (below). What runs is the scheduler's to fill in. In a
+  (the `shared` role); disk free and size of the runner folder's filesystem (`statvfs`); mains power; and the boot
+  id. Another program's memory is only the lower `MemAvailable` (below). What runs is the scheduler's to fill in. In a
   `test-hooks` build only, a `test-machine.json` in the runner folder (`{psi, disk_free_gb, disk_total_gb,
   mem_available_mib, on_ac}`, each optional) stands in for those figures: a fake runner shares its host's pressure
   files, memory, disk and power supplies, so the fleet rows set a quiet machine on mains power instead of admitting
@@ -79,8 +79,8 @@ systemd's `/run/user/UID` and its `bus` when the variables are missing and the f
 There is no reduced mode. A `user_u` runner that passed once (its login remapped later) is refused at each job's start
 too: the attempt ends `infra: setup` with the same reason. Linger is a fact, not a refusal: without it, jobs end when the link drops, and the runner
 list says so. The facts: architecture, OS (`ID VERSION_ID`), cores, memory, disk free, podman's version, linger, the
-Landlock ABI, a graphical session, a battery, whether `memory.swap.max` can be set, whether systemd writes cpusets,
-and the other schedulers present.
+Landlock ABI, a graphical session, a battery, whether `memory.swap.max` can be set, and whether systemd writes
+cpusets.
 
 **cpusets.** A user manager started before `cpuset` was delegated accepts `AllowedCPUs=` and never writes the
 slice's `cpuset.cpus`, while `user@.service`'s `cgroup.subtree_control` still lists `cpuset`. So the probe judges by
@@ -88,18 +88,16 @@ doing it: it sets `AllowedCPUs` on its own `<root>-probe.slice`, reads `cpuset.c
 the read-back fails, the executor writes the delegated files itself (below). `systemctl --user daemon-reexec` on the
 host (the user's call) makes systemd do it again.
 
-## Two schedulers on one machine (`linux::reserve`)
+## Two schedulers on one machine
 
-jobq and a runner, or two hubs, can share a machine. Each running job of each scheduler is one file in
-`$XDG_RUNTIME_DIR/forseti/reservations/<scheduler>.<job>.json` (a `forseti::reserve::Reservation`: pid, boot id,
-start time, job, reserve, current, expiry), written by rename, mode 0600 in a 0700 directory.
+jobq and a runner, or two hubs, can share a machine. No file is shared between them (the allocator design, step 8):
+another program's memory counts only through the lower `MemAvailable` that the controller reads, and each `serve`
+admits on its own controller's `state` frame. The hub's own machine runs a `serve` as well, so the hub has no admission
+of its own.
 
-- **Admission** runs under `flock` on `forseti/admit.lock` (`Reservations::with_admit_lock`): read the others, decide,
-  write the own reservation, let go. Two admissions in one second can't both fit.
-- **Counting** is `forseti::count_others`: another scheduler's job counts as `max(reserve, current)`, once.
-- **Liveness**: a file counts only while its process is the one that wrote it (`alive(pid, start_time)`, by
-  `/proc/<pid>/stat` field 22, so a reused pid doesn't count) and on the boot it was written in. On a Mac the start
-  time is `proc_pidinfo`'s (microseconds since the epoch), and the directory is under the runner root.
+**Process start times (`linux::procstart`).** A process is the one that a record names only while its start time
+matches (`alive(pid, start_time)`, by `/proc/<pid>/stat` field 22, so a reused pid does not match). On a Mac the start
+time is `proc_pidinfo`'s (microseconds since the epoch).
 
 ## A Mac runner (`darwin`)
 
@@ -1854,7 +1852,6 @@ cgroups and PSI); `DarwinPlatform` is a Mac's ("A Mac runner", above). What a pl
 | Area | Methods | Linux |
 |---|---|---|
 | probe and contract | `machine`, `limits`, `boot_id`, `contract`, `survives_link`, `job_runner` | `linux::probe`, linger, podman's caps check (`podman` feature), `Probe::devices` (`gpu`: a DRM render node of a real driver, not `vgem`/`vkms`, or NVIDIA's `nvidiactl` with a `nvidiaN`; `kvm`: `/dev/kvm`; each only when this user may open it read-write, by permissions alone: nothing is opened). Jobs don't get these devices yet: no `--device` goes into a job's container |
-| reservations between schedulers | `reservations`, `start_time` | `linux::reserve` (`$XDG_RUNTIME_DIR`, `/proc` start times) |
 | attempts | `launch`, `active`, `kill` | `job.json`, `sleipnir job-exec` in a transient unit; `podman kill` |
 | caps | `current_mib`, `pause`, `unpause`, `weight_unit`, `set_properties` | the job slice's cgroup (`set_properties` takes the pool's `Order`s, the one writer), `linux::resize` |
 | cleanup | `cleanup` | containers, units, attempt folders, bundles (`serve::cleanup`) |
@@ -1893,14 +1890,15 @@ with no unit yet (admitted, not yet started) is `running` while this `serve` hol
 admitted is that state's one owner (`attempts::scan_held`), so a second `hello` in the gap between `admit` and `start`
 keeps it alive, and a restarted `serve`, which holds nothing, lists it `lost`. A `ready`
 follows, then one at each admission, refusal for room and job end, and at each memory-pressure event (a PSI trigger, `some 150000 2000000`, on the runner's own cgroup `memory.pressure`; `probe::arm_or_fallback`). Where the cgroup is not delegated or the platform has none (a Mac for now), one every 2 s while an attempt is started, and one log line says so; an idle runner has no periodic read (the decision of 2026-12-15): the hub gets fresh numbers by events, at the hello, at each admission, at each refusal for room (it carries fresh numbers), at each end and at each pressure event. The beats that remain (a retest, an unanswered attach, the telemetry push, the watchdog's files, the loop with no folder watch) are the DEBT rows of `serve/platform_tests/idle.rs`, each with a `// timer:` reason in `serve/wait.rs`, an owner plan and a test that it still beats. The read: free memory and CPU from `forseti::budget` over the live machine
-(this hub's running attempts counted, the others' through their reservations), PSI, the running attempts, the slots
+(this hub's running attempts counted; another program only through the lower `MemAvailable`), PSI, the running attempts, the slots
 present (the folders under `<root>/slots`, sorted: `sync::slot::present`) and the images the attempts this `serve`
 started ran in. The hub counts a start warm where both are there.
 
-**`offer`** is admitted by `forseti::admit` under the machine's admission lock (`linux::reserve::with_admit_lock`):
-it reads the machine with the others' live reservations, decides, sizes the grant (`forseti::size`) and writes the
-reservation (`drgnx-<hub id>`, job `<id>-<attempt>`) before it lets go, so two schedulers never fit into the same
-memory. The answer is `admit {grant}` or `refuse {why, reason}`. An offer whose folder exists is answered again from
+**`offer`** is admitted (`serve::admit`) by the machine's own checks (`forseti::admit::machine_checks`: the disk,
+the island, the gap) on the live machine, then by the one room formula on the controller's last `state` frame
+(`forseti::control::admit_room`), so the admission and the frame the hub reads never disagree; then the grant
+(`forseti::grant::grant_for`). No lock and no file: another scheduler on the machine counts only through the lower
+`MemAvailable` in that frame. The answer is `admit {grant}` or `refuse {why, reason}`. An offer whose folder exists is answered again from
 it when it is the same placement (hub and nonce), and refused otherwise. `forseti`'s 10 s gap between starts counts from this hub's latest start in the folder, so it
 holds across `serve` processes. An offer whose slot (`SlotFamily` of its project, the hub's worktree and its trust) a
 running job reads at another input key is refused: a slot moves only between jobs (a job that writes the tree reads
@@ -1935,8 +1933,7 @@ slice `drgnx-runner-work-<id>.slice`, which gets `MemoryMax` at its cap and no `
 good (proof run 10j2); at its cap it ends by the kernel's OOM kill (`oom`, a larger requeue); job-exec reverts them at the job's end; no build tool's
 variable is set: a job's parallelism is `{jobs}` = `forseti::admit::jobs_for(cores, cap, unit_mib)` in its command, and
 the jobserver's tokens) and starts the unit `<prefix>-<id>-<attempt>` running `sleipnir job-exec` with
-`RuntimeMaxSec` = the timeout + 60 s (job-exec's own timeout writes the verdict first). The reservation passes to the
-unit's main pid, so it outlives `serve`. Then `started`. Every attempt gets its job helper (the disk watch); a keyed
+`RuntimeMaxSec` = the timeout + 60 s (job-exec's own timeout writes the verdict first). Then `started`. Every attempt gets its job helper (the disk watch); a keyed
 one also its key mounts and `drgnx-key exec` (its spec's key names, each into the variable of that name), and one
 with `net_hosts` its proxy, the hosts written to `net-allow` and checked first ("The job helper", "Keys"). What can't
 start (no image, a parser it doesn't know, an allow-list entry that is never reached, a bundle without `drgnx-key` or
@@ -1950,7 +1947,7 @@ the job helper's proxy pins nothing.
 **Logs** are read from the attempt's log file by offset, never from a pipe: a new attempt streams from 0, and after a
 reconnect the hub sends `attach {r, log_offset}` with where its own copy ends. When the attempt has its
 `result.json` and its log is all sent, `serve` sends what comes back (below), its rows (`row`) and `finished` with
-`result.json`, drops the reservation, cleans up and sends `ready`.
+`result.json`, cleans up and sends `ready`.
 
 **What comes back** (`sync::returned`, `Serve::give_back`), for a job whose spec has `writes_tree` (the hub sets it
 when the job declares `writes` or `outputs`): `changes` reads the private copy against `base/` and writes a git patch
@@ -2030,9 +2027,7 @@ loop that answers pings and frames: a pass inline once kept a runner under load 
 runs at a time; one asked for meanwhile runs when it ends (`Event::Cleaned`). An attempt is alive for the pass while its
 record's phase counts (`forseti::attempt::Attempt::counts`: admitted, started, held, cancelling), not by its files or its
 unit; the pass reads the records as they are written (`attempts::scan` settles nothing: only the `serve` that holds the
-attempts does, at its hello). The one removal of an attempt's reservation file is the pass's (`Remove::Reservation`, for
-an attempt whose `Attempt::owed().reservation` says it holds no memory); the one other place is an offer refused before
-its record exists. What it removes:
+attempts does, at its hello). What it removes:
 
 - containers of its prefix labelled `drgnx.runner=<hub id>` whose `drgnx.job` attempt doesn't run, the job's
   container (`<prefix>-<id>`) before its relay sidecar (`<prefix>-px-<id>`): `linux::sweep::leftovers`, the sweep the
@@ -2128,14 +2123,13 @@ other build refuses the mode.
 ## Tests
 
 `cargo test -p sleipnir --no-default-features --features linux` runs the pure rows: the contract's refusals from
-`podman info` fixtures, the kernel's file formats, the reservation round trip and the presence of another scheduler,
-the argv's fixed flags and the runner mount set, the shim, the unit's properties, the parsers, `result.json` and the
+`podman info` fixtures, the kernel's file formats, a process's start time, the argv's fixed flags and the runner mount set, the shim, the unit's properties, the parsers, `result.json` and the
 kill reason's precedence. `--features proto,sync` (the Android shape) runs sync's rows: the capture, the hardened
 git, the slots and their escape rows, each with temp repositories and real git. `--features proto` alone runs the
 protocol's rows `[D]`: every frame round-trips, unknown fields and frames are ignored, a key frame is never loggable
 or printed, chunks over 1 MiB are refused, a job frame without its nonce doesn't parse, and a property that the reader
-never panics on any bytes. The default features add `serve`'s rows: admission waits for the admission lock and
-writes the reservation another scheduler then counts (`[B]`, the lock as the gate), the cleanup's plan matches
+never panics on any bytes. The default features add `serve`'s rows: admission takes its room from the controller's `state` frame and writes
+nothing for another scheduler (`[D]`), the cleanup's plan matches
 prefix and label only (`[D]`), the bench's readings, speed, result shape and capped argv (`[D]`), and the watchdog's
 table on AWS and GCP, its notices, answers and options (`watchdog::`, `[D]`, a test clock). The bench's
 runner-host row (`bench_runs_capped_and_under_2_minutes`, `[C]`) needs the default features: build `runner_host`
@@ -2154,8 +2148,7 @@ the mock's spot notice reaches the hub as `preempting`, and the parked job's att
 `#[ignore = "runner-host"]` and run only inside a fake runner (`test/runners/README.md`), never on a developer's
 machine: build the test binary, then `fleet.sh host <binary> [FILTER]` runs it with `--ignored` in every runner (and
 takes the `sleipnir` binary along for the job-exec rows). A child process such a test needs is the test binary again,
-running one of the file's `child_*` entries. The rows: the fake runner's own checks (`fleet.sh s1`), two admissions
-against one budget, a dead pid's reservation, the slice tree taking a container (cgroup path, cpusets both ways, the
+running one of the file's `child_*` entries. The rows: the fake runner's own checks (`fleet.sh s1`), the slice tree taking a container (cgroup path, cpusets both ways, the
 cap, OOM scores), the cap's step ending in a kernel OOM below oomd's limit, a job in its own slice, an OOM as `oom`, a
 keyed job without `memory.swap.max` 0, and a job outliving its starter.
 

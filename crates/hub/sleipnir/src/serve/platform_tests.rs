@@ -189,7 +189,6 @@ fn start_on<W: Write>(
         island: None,
         features: vec![],
         exe: None,
-        scheduler: None,
         light: false,
     };
     tweak(&mut cfg);
@@ -711,23 +710,20 @@ fn rules_change_a_light_serves_admission_and_no_others() {
     .unwrap();
 }
 
-/// [D] The hub's own machine runs two schedulers on one disk, the in-place jobs' and this `serve`'s: a named one keeps its
-/// own reservations apart from the default's; the binary it runs from (the installed bundle, not the hub) names its bundle.
+/// [D] The binary a `serve` runs from (the installed bundle, not the hub) names its bundle; with no binary given, the
+/// process's own is no bundle.
 #[test]
-fn a_serve_with_its_own_scheduler_and_binary_keeps_them() {
+fn a_serve_with_its_own_binary_keeps_it() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let exe = d.path().join("root/bin/b1/sleipnir");
         let (s, _) = serve_tweaked(b, d.path(), |c| {
-            c.scheduler = Some("drgnx-hub-runner".into());
             c.exe = Some(exe.clone());
         });
-        assert_eq!(s.scheduler, "drgnx-hub-runner");
-        assert_ne!(s.scheduler, "drgnx-hub");
         assert_eq!(s.bundle, "b1");
         let plain = tempfile::tempdir().unwrap();
         let (s, _) = serve_tweaked(b, plain.path(), |_| {});
-        assert_eq!(s.scheduler, "drgnx-hubA");
+        assert_eq!(s.bundle, "");
     })
     .unwrap();
 }
@@ -1415,7 +1411,7 @@ fn time_alone_runs_no_cleanup() {
     .unwrap();
 }
 
-/// [D] The hello runs a cleanup pass after it took the running attempts on (next to the reservation sweep): a runner
+/// [D] The hello runs a cleanup pass after it took the running attempts on: a runner
 /// that crashed leaves its units and cgroups, and the next link collects them.
 #[test]
 fn the_hello_runs_a_cleanup() {

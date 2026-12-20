@@ -4,7 +4,6 @@
 //! Every reader takes its roots from [`Probe`], so the tests point them at fixture trees; [`Probe::system`] is the
 //! real machine.
 
-use super::reserve::{self, Reservations};
 use super::run;
 use forseti::{Limits, MachineRole, MachineState, Psi};
 use std::fs;
@@ -51,22 +50,19 @@ pub struct Probe {
     /// The user manager's cgroup directory (`/sys/fs/cgroup/user.slice/user-U.slice/user@U.service`): our slices
     /// live under it.
     pub manager: PathBuf,
-    /// `$XDG_RUNTIME_DIR`: the reservation files, and a graphical session's sockets.
+    /// `$XDG_RUNTIME_DIR`: a graphical session's sockets.
     pub runtime_dir: PathBuf,
     /// The runner folder; its filesystem's free space is the disk the jobs use.
     pub folder: PathBuf,
     /// The slice root (`drgnx-runner`): our slices are `<root>.slice` and `<root>-*.slice`.
     pub slice_root: String,
-    /// The scheduler this probe reads for; its own reservations are not "others".
-    pub scheduler: String,
 }
 
 impl Probe {
-    /// The real machine, for scheduler SCHEDULER with its slices under SLICE_ROOT and its jobs' disk at FOLDER.
+    /// The real machine, with its slices under SLICE_ROOT and its jobs' disk at FOLDER.
     pub fn system(
         b: &saman::Blocking,
         name: &str,
-        scheduler: &str,
         slice_root: &str,
         folder: &Path,
     ) -> io::Result<Probe> {
@@ -88,7 +84,6 @@ impl Probe {
             runtime_dir,
             folder: folder.to_path_buf(),
             slice_root: slice_root.to_string(),
-            scheduler: scheduler.to_string(),
         })
     }
 
@@ -168,14 +163,9 @@ impl Probe {
             .unwrap_or_default()
     }
 
-    /// The reservation files of this machine.
-    pub fn reservations(&self) -> Reservations {
-        Reservations::at(&self.runtime_dir)
-    }
-
     /// The machine at NOW, under LIMITS (which say whether the user's apps' pressure is read apart). What runs is the
-    /// scheduler's to fill in (`running`, `last_start`, `features`); `others` holds the live reservations of the other
-    /// schedulers: this boot, process alive.
+    /// scheduler's to fill in (`running`, `last_start`, `features`); another program's memory is only the lower
+    /// `MemAvailable`.
     pub fn machine(
         &self,
         b: &saman::Blocking,
@@ -196,14 +186,6 @@ impl Probe {
                 forseti::MachineRole::Dedicated => None,
             },
         };
-        let others = self
-            .reservations()
-            .read_others(b, &self.scheduler)
-            .into_iter()
-            .filter(|r| {
-                r.boot_id == boot_id && reserve::alive_in(b, &self.proc_root, r.pid, r.start_time)
-            })
-            .collect();
         let m = MachineState {
             name: self.name.clone(),
             role: limits.role,
@@ -222,7 +204,6 @@ impl Probe {
             running: vec![],
             features: vec![],
             reachable: true,
-            others,
             island: None,
         };
         #[cfg(feature = "test-hooks")]
@@ -255,7 +236,6 @@ impl Probe {
                 running: vec![],
                 features: vec![],
                 reachable: true,
-                others: vec![],
                 island: None,
             };
             m = self.test_machine(b, m)?;
@@ -453,23 +433,6 @@ impl Probe {
         eitri::fs::present(b, self.manager.join("memory.swap.max"))
     }
 
-    /// The other schedulers holding a live reservation on this machine (this boot, process alive), by name.
-    pub fn others_present(&self, b: &saman::Blocking) -> Vec<String> {
-        let boot = self.boot_id(b).unwrap_or_default();
-        let mut names: Vec<String> = self
-            .reservations()
-            .read_others(b, &self.scheduler)
-            .into_iter()
-            .filter(|r| {
-                r.boot_id == boot && reserve::alive_in(b, &self.proc_root, r.pid, r.start_time)
-            })
-            .map(|r| r.scheduler)
-            .collect();
-        names.sort();
-        names.dedup();
-        names
-    }
-
     /// The facts the contract reports, read from the files (no tools run).
     pub fn file_facts(&self, b: &saman::Blocking) -> FileFacts {
         let mem = self.memory(b).unwrap_or_default();
@@ -490,7 +453,6 @@ impl Probe {
             graphical: self.graphical(b),
             battery: self.power(b).battery,
             swap_max_settable: self.swap_max_settable(b),
-            others_present: self.others_present(b),
             net: super::netfacts::read(b, Path::new("/sys")),
             share: crate::sync::share::probe(b, &self.folder),
         }
@@ -1063,7 +1025,6 @@ pub struct FileFacts {
     pub graphical: bool,
     pub battery: bool,
     pub swap_max_settable: bool,
-    pub others_present: Vec<String>,
     /// The host's interfaces ([`super::netfacts`]).
     pub net: Vec<crate::proto::net::NetFact>,
     /// What the runner folder's file system can do for a second build folder ([`crate::sync::share::probe`]).
@@ -1272,7 +1233,6 @@ pub fn judge(o: &Observed) -> Result<Facts, Vec<Missing>> {
         battery: f.battery,
         swap_max_settable: f.swap_max_settable,
         cpuset_by_systemd: o.cpuset_by_systemd,
-        others_present: f.others_present.clone(),
         net: f.net.clone(),
         share: f.share,
         key_facts: o.key_facts.clone(),
@@ -1648,7 +1608,6 @@ mod tests {
             runtime_dir: d.path().join("run"),
             folder: d.path().to_path_buf(),
             slice_root: "t".into(),
-            scheduler: "me".into(),
         };
         let supply = |sys: &Path, name: &str, kind: &str, online: Option<&str>| {
             let p = sys.join("class/power_supply").join(name);
@@ -1698,7 +1657,7 @@ mod tests {
             }
         );
 
-        // the machine state: memory, pressure (the user's apps' only when the limits read them), boot, others
+        // the machine state: memory, pressure (the user's apps' only when the limits read them), boot
         let pr = d.path().join("proc");
         eitri::fs::create_dir_all(b, pr.join("pressure")).unwrap();
         eitri::fs::create_dir_all(b, pr.join("sys/kernel/random")).unwrap();
@@ -1749,7 +1708,7 @@ mod tests {
             .machine(b, 1000, &Limits::for_role(MachineRole::Shared, 8192, 4))
             .unwrap();
         assert_eq!(m.psi.app_mem_some10, Some(7.0));
-        assert!(m.others.is_empty() && m.running.is_empty());
+        assert!(m.running.is_empty());
     }).unwrap();
     }
 
@@ -1771,7 +1730,6 @@ mod tests {
                 runtime_dir: d.path().join("run"),
                 folder: d.path().to_path_buf(),
                 slice_root: "t".into(),
-                scheduler: "me".into(),
             };
             eitri::replace_file(
                 b,
@@ -1812,7 +1770,6 @@ mod tests {
                 runtime_dir: d.path().join("run"),
                 folder: d.path().to_path_buf(),
                 slice_root: "t".into(),
-                scheduler: "me".into(),
             };
             let node =
                 |path: &Path| eitri::replace_file(b, std::path::Path::new(&path), b"").unwrap();

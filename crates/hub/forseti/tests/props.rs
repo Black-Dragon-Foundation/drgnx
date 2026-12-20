@@ -85,7 +85,6 @@ fn machine(profile: MachineRole, avail: u64, now: u64) -> MachineState {
         running: vec![],
         features: vec![],
         reachable: true,
-        others: vec![],
         island: None,
     }
 }
@@ -263,26 +262,23 @@ proptest! {
     }
 }
 
-/// Two schedulers on one machine, each admitting under the shared admission lock: each sees the other's jobs only as
-/// reservations (`MachineState.others`), counted by `count_others`. `worst` is the most both have reserved at once.
+/// One scheduler on one machine: `worst` is the most its admitted jobs have reserved at once.
 #[derive(Clone, Debug)]
-struct Two {
+struct One {
     profile: MachineRole,
     avail: u64,
     now: u64,
-    ours: [Vec<RunningJob>; 2],
+    ours: Vec<RunningJob>,
     worst: i64,
 }
 
-const NAMES: [&str; 2] = ["hub", "jobq"];
-
-impl Two {
+impl One {
     fn new(profile: MachineRole, avail: u64) -> Self {
-        Two {
+        One {
             profile,
             avail,
             now: 100_000,
-            ours: [vec![], vec![]],
+            ours: vec![],
             worst: 0,
         }
     }
@@ -297,28 +293,15 @@ impl Two {
         self.avail as i64 - l.floor_mib as i64 - l.reserve_user_mib as i64
     }
 
-    fn view(&self, s: usize) -> MachineState {
+    fn view(&self) -> MachineState {
         let mut m = machine(self.profile, self.avail, self.now);
-        m.running = self.ours[s].clone();
-        m.others = self.ours[1 - s]
-            .iter()
-            .map(|r| Reservation {
-                scheduler: NAMES[1 - s].into(),
-                pid: 100 + s as u32,
-                boot_id: "boot-a".into(),
-                start_time: 1,
-                job: r.id.0.clone(),
-                reserve_mib: r.reserve_mib,
-                current_mib: r.current_mib,
-                expires: self.now + 3600,
-            })
-            .collect();
+        m.running = self.ours.clone();
         m
     }
 
-    fn try_admit(&mut self, s: usize, name: &str, mem: Range<u64>, p95: Option<u64>) -> bool {
+    fn try_admit(&mut self, name: &str, mem: Range<u64>, p95: Option<u64>) -> bool {
         let lim = self.limits();
-        let m = self.view(s);
+        let m = self.view();
         let b = budget(&m, &lim);
         let mut j = job(name, Priority::P3, self.now);
         j.spec.mem_mib = mem;
@@ -337,13 +320,9 @@ impl Two {
             return false;
         };
         let g = sized.grant;
-        self.ours[s].push(running(name, Priority::P3, self.now, &g, 10.0));
-        let total: i64 = self
-            .ours
-            .iter()
-            .flatten()
-            .map(|r| r.reserve_mib as i64)
-            .sum();
+        self.ours
+            .push(running(name, Priority::P3, self.now, &g, 10.0));
+        let total: i64 = self.ours.iter().map(|r| r.reserve_mib as i64).sum();
         self.worst = self.worst.max(total);
         true
     }
@@ -354,86 +333,15 @@ proptest! {
     fn admitted_reservations_never_exceed_the_budget(
         dedicated in any::<bool>(),
         avail in 4000u64..64_000,
-        jobs in prop::collection::vec((0usize..2, 256u64..8192, 0u64..8192, prop::option::of(0u64..12_000)), 1..24),
+        jobs in prop::collection::vec((256u64..8192, 0u64..8192, prop::option::of(0u64..12_000)), 1..24),
     ) {
         let profile = if dedicated { MachineRole::Dedicated } else { MachineRole::Shared };
-        let mut two = Two::new(profile, avail);
-        for (i, (s, min, extra, p95)) in jobs.into_iter().enumerate() {
-            two.try_admit(s, &format!("j{i}"), Range { min, max: min + extra }, p95);
+        let mut one = One::new(profile, avail);
+        for (i, (min, extra, p95)) in jobs.into_iter().enumerate() {
+            one.try_admit(&format!("j{i}"), Range { min, max: min + extra }, p95);
         }
-        prop_assert!(two.worst <= two.limit().max(0), "reserved {} of {}", two.worst, two.limit());
+        prop_assert!(one.worst <= one.limit().max(0), "reserved {} of {}", one.worst, one.limit());
     }
-}
-
-#[derive(Clone, Debug)]
-enum Ev {
-    Admit(usize, &'static str),
-    Finish(usize, &'static str),
-}
-skuld::events!(Ev { Admit, Finish });
-
-impl skuld::Core for Two {
-    type Event = Ev;
-    fn step(&mut self, _b: &saman::Blocking, ev: Ev) -> Vec<Ev> {
-        let mem = |name: &str| match name {
-            "a" | "b" => (
-                Range {
-                    min: 4000,
-                    max: 6000,
-                },
-                Some(3000),
-            ),
-            _ => (
-                Range {
-                    min: 3000,
-                    max: 3000,
-                },
-                None,
-            ),
-        };
-        match ev {
-            Ev::Admit(s, name) => {
-                let (range, p95) = mem(name);
-                self.try_admit(s, name, range, p95);
-            }
-            Ev::Finish(s, name) => self.ours[s].retain(|r| r.id.0 != name),
-        }
-        vec![]
-    }
-}
-
-/// [A] every order: the hub admits a and b and finishes a while jobq admits x and y, each admission under the lock,
-/// in every interleaving. An admission counts from the admission, with its whole reserve and no use yet, as the runner
-/// counts an attempt that has not launched (`work::running_of`). However they fall, what both reserve stays within one
-/// machine's budget.
-#[test]
-fn admissions_in_every_order_stay_in_the_budget() {
-    let mut p = skuld::Partial::new();
-    p.source(
-        "hub",
-        vec![Ev::Admit(0, "a"), Ev::Admit(0, "b"), Ev::Finish(0, "a")],
-    );
-    p.source("jobq", vec![Ev::Admit(1, "x"), Ev::Admit(1, "y")]);
-    let report = saman::entry(|b| {
-        skuld::every_order(
-            b,
-            &p,
-            skuld::Bound::default(),
-            || Two::new(MachineRole::Dedicated, 12_000),
-            |two, order| {
-                if two.worst > two.limit() {
-                    return Err(format!(
-                        "{order:?}: reserved {} of {}",
-                        two.worst,
-                        two.limit()
-                    ));
-                }
-                Ok(())
-            },
-        )
-    })
-    .expect("the test thread takes the token");
-    assert_eq!(report.mode, skuld::Mode::Exhaustive);
 }
 
 proptest! {

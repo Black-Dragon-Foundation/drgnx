@@ -27,7 +27,6 @@ impl Config {
         );
         opt("--io-pct", self.io_pct.map(|n| n.to_string()));
         opt("--island", self.island.clone());
-        opt("--scheduler", self.scheduler.clone());
         for f in &self.features {
             a.push("--feature".into());
             a.push(f.clone());

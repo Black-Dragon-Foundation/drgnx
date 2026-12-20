@@ -58,7 +58,6 @@ impl Run {
                 island: None,
                 features: vec![],
                 exe: None,
-                scheduler: Some(format!("drgnx-{name}")),
                 light: true,
             };
             let link = here::link(&cfg, &platform()).unwrap();

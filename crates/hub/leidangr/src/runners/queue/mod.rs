@@ -15,7 +15,7 @@ use super::health::{self, Facts, Health, Judged, StrikeCtx, Strikes};
 use super::job::{self as jb, Class, End, Held, How, Job as QJob, Phase, Refusal, Site, Why};
 use super::keys::{self, Keys};
 use super::link::{LinkEvent, Route, Session};
-use super::local::LocalRunner;
+use super::local::{Admission, LocalRunner};
 use super::redact::{self, Redactor};
 use super::returned;
 use super::sync::{self, Frozen, SyncPlan};
@@ -23,9 +23,9 @@ use super::sync::{self, Frozen, SyncPlan};
 use super::{check, checks, disk, graph, telemetry, unitcache, waits};
 use crate::exec::Starter;
 use forseti::{
-    Accept, Candidate, Drr, Expect, Expected, HistRow, Job, JobId, JobSpec, JobState, JobTrust,
-    Kind, Lane, Learned, Os, Pick, PlaceCtx, Priority, ProjectId, Range, RunnerState, RunnerTrust,
-    RunningJob, WaitReason, Warmth, Weight,
+    Accept, Candidate, Drr, Expect, Expected, Grant, HistRow, Job, JobId, JobSpec, JobState,
+    JobTrust, Kind, Lane, Learned, Os, Pick, PlaceCtx, Priority, ProjectId, Range, RunnerState,
+    RunnerTrust, RunningJob, WaitReason, Warmth, Weight,
 };
 use place::{jobs_of, waits};
 use runstav::methods::runners::{TestRow, TestVerdict};
@@ -2803,17 +2803,12 @@ impl Slot {
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        if self.armed {
-            if self.generation == self.q.generation.load(std::sync::atomic::Ordering::SeqCst) {
-                let id = self.id.clone();
-                self.q.tell_owner(move |b, q, st| q.release_in(b, st, &id));
-            } else {
-                // the state it belonged to is gone and the restart story took the job as it found it: only what is
-                // not the state's goes, the reservation this machine's runner holds for the job
-                // (the owner thread frees it: a drop never blocks)
-                let id = self.id.clone();
-                self.q.tell_owner(move |b, q, _| q.local.release(b, &id));
-            }
+        // a slot of a state that is gone gives nothing back: the restart story took the job as it found it
+        if self.armed
+            && self.generation == self.q.generation.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            let id = self.id.clone();
+            self.q.tell_owner(move |b, q, st| q.release_in(b, st, &id));
         }
         self.end_launch();
     }

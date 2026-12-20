@@ -52,7 +52,6 @@ fn the_state_frame_is_sent_on_change_only_with_a_version_that_only_grows() {
             island: None,
             features: vec![],
             exe: None,
-            scheduler: None,
             light: false,
         };
         let mut s = Serve::with_platform(b, cfg, out.clone(), Box::new(fake)).unwrap();
@@ -176,7 +175,6 @@ fn a_runner_that_refused_a_job_for_room_reads_the_machine_again_with_nothing_sta
             island: None,
             features: vec![],
             exe: None,
-            scheduler: None,
             light: false,
         };
         let mut s = Serve::with_platform(b, cfg, out.clone(), Box::new(fake)).unwrap();
@@ -266,7 +264,6 @@ fn the_hubs_cancel_of_a_refused_job_ends_its_wait_and_the_timer() {
             island: None,
             features: vec![],
             exe: None,
-            scheduler: None,
             light: false,
         };
         let mut s = Serve::with_platform(b, cfg, out.clone(), Box::new(fake)).unwrap();
@@ -350,71 +347,6 @@ fn a_pong_says_why_there_are_no_file_watches() {
         assert_eq!(
             ask(&mut s, 2).as_deref(),
             Some("inotify_init1: Too many open files")
-        );
-    })
-    .unwrap();
-}
-
-/// [D] (runners audit F6: reservation files left by a refused start, a lost link or a crash) The reservation files are a
-/// projection of the attempts' records: a `serve` that says hello removes every file of its scheduler that no attempt holding
-/// memory names and whose process is gone, and leaves another scheduler's alone.
-#[test]
-fn a_hello_removes_the_reservation_files_that_no_attempt_names() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let runtime = d.path().join("run");
-        eitri::fs::create_dir_all(b, &runtime).unwrap();
-        let fake = Fake::new(runtime.clone());
-        let rs = crate::linux::reserve::Reservations::at(&runtime);
-        let put = |scheduler: &str, job: &str| {
-            rs.put(
-                b,
-                &forseti::Reservation {
-                    scheduler: scheduler.into(),
-                    pid: std::process::id(),
-                    boot_id: "boot".into(),
-                    start_time: 1,
-                    job: job.into(),
-                    reserve_mib: 100,
-                    current_mib: 0,
-                    expires: u64::MAX,
-                },
-            )
-            .unwrap();
-        };
-        put("drgnx-hubA", "ghost-1");
-        put("other", "theirs-1");
-        let out = Out::default();
-        let cfg = Config {
-            root: d.path().join("root"),
-            prefix: "t".into(),
-            hub_id: "hubA".into(),
-            name: "fake".into(),
-            watchdog: None,
-            allow: Default::default(),
-            io_pct: None,
-            island: None,
-            features: vec![],
-            exe: None,
-            scheduler: None,
-            light: false,
-        };
-        let mut s = Serve::with_platform(b, cfg, out, Box::new(fake)).unwrap();
-        s.machine(b, MachineRole::Dedicated, Default::default());
-        s.handle(
-            b,
-            Frame::Hello {
-                version: PROTO_VERSION,
-                hub_id: "hubA".into(),
-            },
-        );
-        assert!(
-            rs.read(b, "drgnx-hubA", "ghost-1").is_err(),
-            "ours, no attempt: gone"
-        );
-        assert!(
-            rs.read(b, "other", "theirs-1").is_ok(),
-            "another scheduler's stays"
         );
     })
     .unwrap();

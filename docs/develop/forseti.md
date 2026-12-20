@@ -45,7 +45,7 @@ evicted once, disturbed, or has a blocked caller.
 
 `MachineState` is one machine as its probe read it: role, boot id, memory total and available, PSI, disk free and
 total, the running jobs' declared disk need not yet written (`disk_unused_gib`), power, the last start, the running
-jobs, features, and `others`, the other schedulers' reservations.
+jobs and features.
 
 `Limits` are the machine's thresholds, never constants in the code:
 
@@ -65,7 +65,7 @@ and the jobserver pool count (at least one core stays).
 | light only | no | no (the laptop as a runner sets `light_only`) |
 
 `Limits::with_io_pct(pct)` sets the IO limit from the runner's `--io-pct` (the desktop passes 35). `Limits::fixed_slots(n)`
-admits by count only, for a hub with no Linux probe (macOS). jobq fills `Limits` from its own configuration.
+admits by count only. jobq fills `Limits` from its own configuration.
 
 **The toolcheck** (`toolcheck`): `Derived::tools` are the programs a job's image must have (its project file's
 `tools`). They are the job's, not its command's: each executor runs the job's final command through
@@ -206,12 +206,10 @@ The model is a partitionable slot (jobq §5.4): each machine is one pool of core
 carves its share at start.
 
 - **`budget(m, limits)`**:
-  - `mem = MemAvailable − floor − reserve_user − Σ ours − others`. One of our running jobs counts
+  - `mem = MemAvailable − floor − reserve_user − Σ ours`. One of our running jobs counts
     `(reserve − current)⁺` from its first second, since what it uses is already gone from `MemAvailable` and its
     reservation (at least its p95 peak × 1.1) leaves it room to grow; counting the whole reservation while young counted
-    the used part twice. `others` is `count_others` over `m.others` on `m.boot_id`; the probe has
-    already dropped the reservations whose process is gone. Another scheduler's job counts `max(reserve, current)`
-    whole, its use included: careful, since its `current` is that scheduler's last write.
+    the used part twice. Another scheduler's job counts only through the lower `MemAvailable`.
   - `cpu = cores_usable − Σ expected CPU`: a job's mean from history, or its grant's cores when it has none
     (`Expected::known()` is false).
 - **`admit(job, eff, exp, m, budget, limits)`** checks, in this order, and answers the first `WaitReason` that holds
@@ -387,19 +385,14 @@ rules, and that the same inputs in any machine order give the same reservation.
   work is there (`drain_paused`), is given up after 1800 s (`drain_abandon`), and may evict running P5 jobs after
   900 s (`drain_may_evict_p5`). A timing run that has started is never stopped.
 
-## Two schedulers on one machine (`reserve`)
+## Two schedulers on one machine
 
-A hub and jobq share the laptop; a runner and jobq the desktop; two hubs may share a runner. Each writes a
-`Reservation { scheduler, pid, boot_id, start_time, job, reserve_mib, current_mib, expires }` per running job
-(`sleipnir::linux::reserve` keeps them as files under `$XDG_RUNTIME_DIR/forseti/` and takes `admit.lock` around
-each admission).
+A hub and jobq share the laptop; a runner and jobq the desktop; two hubs may share a runner. No file is shared between
+them (the allocator design, step 8): another program's memory counts only through the lower `MemAvailable` that each
+controller reads, and each `serve` admits on its own controller's `state` frame (`control::admit_room`, the one room
+formula). The hub's own machine runs a `serve` as well, so the hub has no admission of its own.
 
-- **`count_others(rs, boot_id, alive, own_scheduler, now)`**: Σ `max(reserve, current)` over the reservations of
-  other schedulers that are on this boot, whose process is alive (pid and start time, so a reused pid isn't taken
-  for it) and that haven't expired. A job written twice counts once.
-
-`admitted_reservations_never_exceed_the_budget` (a property) and `admissions_in_every_order_stay_in_the_budget` ([A],
-every interleaving of two schedulers' admissions under the lock) check that what both reserve stays within one
+`admitted_reservations_never_exceed_the_budget` (a property) checks that what one scheduler admits stays within the
 machine's budget; `a_job_is_evicted_at_most_once` checks the eviction limit over repeated rounds.
 
 ## One record per attempt (`attempt`)
@@ -413,12 +406,11 @@ the deadline, which is set once), `Cancelling { cause }` (its unit is being stop
 change of the phase, and a bad step is an error. The hub's list (`Event::Named`) is the truth: it holds a launched
 attempt it does not name and takes the hold when it names it again; only the clock past the deadline (`Event::Tick`)
 cancels it, as reaped, and a reaped attempt closes as `HubDropped` when its outputs are given back. `held_mib` is what a
-set holds. `owed` says what the runner removes at a phase: the reservation file and the job slice once the unit is down,
-the folder once the record is closed. `settle` (and `sweep` over a set) is the restart rule, read off the machine (`Seen`:
+set holds. `owed` says what the runner removes at a phase: the job slice once the unit is down, the folder once the
+record is closed. `settle` (and `sweep` over a set) is the restart rule, read off the machine (`Seen`:
 the unit is up, the result is there): an admitted attempt the serve does not hold is swept (its launch state was in
 memory); a launched one whose unit is gone, or that has its result, ended and keeps its result; a hold stays with its
-deadline; run twice it gives the same. The reservation files of `linux::reserve` are a projection of the records (rebuilt
-at the start by removing every file of ours that no attempt holding memory names).
+deadline; run twice it gives the same.
 
 `Version` is `(epoch, counter)`: the epoch is the runner's start and never goes back (`epoch(now, stored)`), so a
 restarted runner's `state` and `pull` are newer than any of its last life. The hub takes a `state` or a `pull` only if its

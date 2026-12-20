@@ -1,5 +1,5 @@
 //! What `serve` asks of the machine it runs on (`docs/develop/sleipnir.md`, "Platforms"): the probe and the contract,
-//! the reservations between schedulers, starting, watching and stopping attempts, the caps (pause, grow, CPU
+//! starting, watching and stopping attempts, the caps (pause, grow, CPU
 //! weights), keys and the cleanup of what the attempts leave. `serve`'s protocol loop reaches the machine only through
 //! a [`Platform`]: [`LinuxPlatform`] (transient systemd units in job slices, containers under rootless podman, cgroups
 //! and PSI) on Linux, [`DarwinPlatform`] (host jobs under Seatbelt, started in their own session) on a Mac.
@@ -7,7 +7,6 @@
 use super::Pins;
 use super::attempts::Meta;
 use super::cleanup;
-use crate::linux::reserve::Reservations;
 use crate::proto::{Facts, Missing};
 use crate::serve::pool;
 use forseti::{Limits, MachineRole, MachineState};
@@ -230,7 +229,7 @@ pub use crate::linux::unit::UnitState;
 /// `Send + Sync`: its shared state is behind a lock and each call owns its inputs, so a call can run on a worker thread
 /// while the protocol loop answers the hub (serve frame loop design, items 1 and 2).
 pub trait Platform: Send + Sync {
-    /// The machine as `forseti` reads it at NOW (the other schedulers' live reservations included).
+    /// The machine as `forseti` reads it at NOW.
     fn machine(&self, b: &saman::Blocking, now: u64, limits: &Limits) -> io::Result<MachineState>;
     /// The admission limits of PROFILE on this machine.
     fn limits(&self, b: &saman::Blocking, role: MachineRole) -> Limits;
@@ -243,10 +242,6 @@ pub trait Platform: Send + Sync {
     /// What the job runner can't do here (none: it can), what it could not find out in time (podman's `info` that took
     /// longer than its bound: not known, so no refusal), and the features it gives jobs.
     fn job_runner(&self, b: &saman::Blocking) -> (Option<String>, Option<String>, Vec<String>);
-    /// The reservations between schedulers on this machine.
-    fn reservations(&self, b: &saman::Blocking) -> Reservations;
-    /// The start time of process PID, as the reservations compare it.
-    fn start_time(&self, b: &saman::Blocking, pid: u32) -> io::Result<u64>;
     /// Job ID's memory in use, MiB, where it can be read.
     fn current_mib(&self, b: &saman::Blocking, id: &str) -> Option<u64>;
     /// Starts the attempt (its `job.json` written, job-exec running past this `serve`): the name the attempt runs

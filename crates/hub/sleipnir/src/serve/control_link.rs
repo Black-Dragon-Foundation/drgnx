@@ -247,6 +247,12 @@ impl Link {
         self.ctl.as_ref().map(|c| c.tokens)
     }
 
+    /// The controller's last `state` frame (the one the hub heard last); none before the first look. An offer's room is
+    /// judged on it ([`forseti::control::admit_room`]).
+    pub(super) fn sent_frame(&self) -> Option<StateFrame> {
+        self.ctl.as_ref().and_then(|c| c.sent.clone())
+    }
+
     /// A job waits for disk: the disk check has a reason to read the free space again.
     pub(super) fn disk_waiting(&self) -> bool {
         !self.disk_waits.is_empty()
@@ -610,6 +616,7 @@ impl<W: Write + 'static> Serve<W> {
             ceiling_mib: 0,
             need_mib: 0,
             terms: Default::default(),
+            cache_margin_mib: self.sizing.cache_margin_mib,
         };
         self.send_state(&frame, &Last::default())
     }

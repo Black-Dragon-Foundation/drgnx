@@ -80,7 +80,6 @@ fn a_pull_before_the_first_job_launches_sees_the_firsts_memory_taken() {
             island: None,
             features: vec![],
             exe: None,
-            scheduler: None,
             light: false,
         };
         let fake = super::platform::fake::Fake::new(d.path().join("run"));
@@ -285,7 +284,6 @@ fn a_forced_offer_is_admitted_on_battery_and_an_ordinary_one_is_not() {
             island: None,
             features: vec![],
             exe: None,
-            scheduler: None,
             light: false,
         };
         let fake = super::platform::fake::Fake::new(d.path().join("run"));
@@ -380,7 +378,6 @@ fn a_canary_is_refused_naming_a_bundle_helper_that_is_missing() {
             island: None,
             features: vec![],
             exe: Some(bundle.join("sleipnir")),
-            scheduler: None,
             light: false,
         };
         let fake = super::platform::fake::Fake::new(d.path().join("run"));

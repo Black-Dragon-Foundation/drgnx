@@ -261,8 +261,8 @@ running: {commit, pid}?, gateway: {port, registrations, providers, keys_held, wa
 says whether container jobs can run here: refused first for a confined `user_u` login, `sleipnir::linux::confined`,
 then without podman, then by `podman info`'s checks; `gateway` is the running hub's: the providers named in `keys_held`, never a key;
 `keys_refused` only from a hub that could not be hardened, above). `exe_mode` (the text's `files run after writing:` line) says how a file the hub writes or copies and then runs is kept from ETXTBSY: `private-table` (the writing on a thread with its own file table), `lock` (where `unshare` is refused, as Docker's default seccomp profile does: a process-wide lock held shared by each write and exclusively by each spawn through draugr; a raw spawn elsewhere is outside it) or `direct` (not Linux). `ratatoskr restart` calls `restart`. `status.degraded` (and `doctor --json`'s `degraded`) is `[{part, kind, why}]`: each part
-that is reduced and still answers, read from the part's own state when asked (`runners/local`: `probe-down` or `probe-missing`, the
-machine admits by count; `jobs-off`, the user's switch keeps every job off it; `search/embed`: `cpu-fallback`); a part that works has no row. A `search/query` answer carries `notices:
+that is reduced and still answers, read from the part's own state when asked (`runners/local`: `jobs-off`, the user's switch keeps every
+job off it; `search/embed`: `cpu-fallback`); a part that works has no row. A `search/query` answer carries `notices:
 [{kind, detail}]` (`no-model`, `embed-down`, `rerank`, `cpu-fallback`); `jobs/list` and `jobs/status` are an error, not an empty list,
 when the job store cannot be read or the runners are down.
 
@@ -309,8 +309,7 @@ restarts, with one WARN in the log and one `notice` event
 | a pack's parse worker (beat `hrafn-parse`) | transient | by the next file | `stop` |
 
 - **The local runner is a process.** `runners::here` starts the installed `sleipnir serve` with the flags of
-  `Config::to_args` (`--root`, `--prefix local`, `--hub-id`, `--name local`, `--scheduler
-  drgnx-hub-runner`, `--light`) in a process group of its own, with an environment of the allow-list only. Its stdin and
+  `Config::to_args` (`--root`, `--prefix local`, `--hub-id`, `--name local`, `--light`) in a process group of its own, with an environment of the allow-list only. Its stdin and
   stdout are the control channel of the runner's session; the hub holds no runner thread, no `serve-link` or
   `serve-telemetry` thread, and no GPU-probe library. After an end the supervisor starts it on a new session of the
   runner `local` (`Queue::set_session`); attempts run on in their units and come back through its `hello-ok`. A hub that
@@ -4852,9 +4851,8 @@ only. `get`, `rev` and `jobs` read both maps.
   job's slice uses is an observation of the tick, keyed by the store's jobs here, never a list of what runs. A restart
   reads the room back from the store alone; an adopted job keeps its placing's room. The admission's `Slot` passes to
   the process once it runs (`Slot::to_process`): the job layer releases it at the exit, so a hub that stops while the
-  job runs (its tasks dropped) leaves the job running in the store for the next hub to adopt. The reservation file
-  each job here gets under the admission lock is what other schedulers on the machine read of it (written at admission,
-  removed when its slot is released); the hub never reads its own back.
+  job runs (its tasks dropped) leaves the job running in the store for the next hub to adopt. No file is written for
+  other schedulers: they count the job through the lower `MemAvailable`.
 - **The one writer** (`job/store.rs`): `Store::apply(id, event)` reads the job, runs the transition and writes the job,
   its `job_event` row (the phase history) and what an end causes to the jobs held for it (a need that ended without
   passing ends its consumer as infra) in one transaction; an event the phase can't take is refused and nothing is
@@ -5070,8 +5068,7 @@ an error (its reply is dropped). `Queue::rebuild` opens the job store again and 
 job state carries over (the readers of `jobs.sizing` and `jobs.wait-limit`, the ends that waited in the outbox for a
 tick, the disk register's sources, the telemetry watchers, the store's bus, the runners' upgrade drains and links, each
 runner saying `hello` again and ready at its `hello-ok`, as at a new link), and the redactors of keyed logs go, as at a
-hub restart. The generation grows, so the state's release of a `Slot` of the old state is ignored (the machine's
-reservation file goes all the same). The owner then holds every message until a new `Restore` has run, and sends one
+hub restart. The generation grows, so the state's release of a `Slot` of the old state is ignored. The owner then holds every message until a new `Restore` has run, and sends one
 `Out` with `rebuilt`: `exec:queue-out` runs the restart story again (`Inner::rebuilt`: it flushes the queue's database
 writes, waits until no launch is in flight (`Queue::launches_settled`: a slot is a launch until its process runs), then
 `restore` with `Inner::live_units` as `alive`, the jobs whose process still lives, and records the ends the store
@@ -5194,12 +5191,17 @@ candidates only, `local` among them, so a stage never runs as `Site::Local` and 
 runner. A job in no registered project stays on `local`. The two never share a candidate list. A job layer submits its
 start as a typed `Ask` (`exec/ask.rs`): placement, keys, machine and lane are fields of it, never a JSON round trip.
 
-**The old in-place admission** (`runners/local.rs`, Calls 6 and 7): `Admission::Live` on Linux, `forseti::admit` over
-`sleipnir::linux::probe` under the `shared` role's limits, with a reservation per admitted job in the reservation
-protocol (scheduler `drgnx-hub`, under the admission lock, removed when it ends); `Admission::Fixed(n)` admits by count,
-a macOS hub's `Limits::fixed_slots(4)`, and what a probe that can't read the machine falls back to (one warning). The
-user's servers (`no_timebox`) bypass the queue and count in the memory the probe reads. Tests and `test-hooks` builds
-admit by count (4; `DRGNX_TEST_JOB_SLOTS=N`), so no row depends on the machine it runs on.
+**The in-place admission** (`runners/local.rs`; the allocator design, step 8 and 5.10): the hub runs no admission of
+its own. A job of an in-place kind starts here only on the standing pull of this machine's runner `local` (its
+`serve`), judged by `forseti::control::admit_room` on that runner's last `state` frame (`local::in_place`): the one room
+formula that `serve`'s own admission and its controller read, so the hub and the machine never disagree. The job
+answers the pull (`Remote::pull` is used up, as a runner's job does), and the next waits for the next pull. A wait names
+the frame's reason: the controller's state, or `NoRoom` with the need and the frame's free figure; with no `state` yet,
+`NoRoom` with free 0. No reservation file is written, and no lock is taken: another scheduler counts our jobs only
+through the lower `MemAvailable`. The user's servers (`no_timebox`) bypass the queue and count in the memory the
+controller reads. Tests and `test-hooks` builds admit by count (`Admission::Fixed`, 4; `DRGNX_TEST_JOB_SLOTS=N`;
+`local::by_count`), so no row depends on the machine it runs on. The move of these jobs into `serve`'s job-exec is split
+step P1 (the allocator design, 5.10).
 
 **`jobs.db`** (the runners' file since `runtime.db`'s step 12): the jobs are the job store's (below, "Runners: the job store": `job`, `job_input`, `attempt`,
 `job_event`, migrations 20 and 21; the artifacts are `artifact` and `artifact_copy`, step 11, which dropped the old `rq_job`, `rq_attempt`, `rq_offer`,

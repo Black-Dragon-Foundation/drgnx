@@ -69,28 +69,25 @@ fn the_reserve_comes_from_the_sizing_keys_of_the_role() {
     .unwrap();
 }
 
-/// [D] (hub supervisor, S5) the hub's own runner is a process: `--name`, `--scheduler` and `--light` reach the config, and
-/// the config's own command line ([`Config::to_args`]) reads back to the same config.
+/// [D] (hub supervisor, S5) the hub's own runner is a process: `--name` and `--light` reach the config, and the config's
+/// own command line ([`Config::to_args`]) reads back to the same config. `--scheduler` named the reservation files, which
+/// are gone (the allocator, Task 15): it is an unknown option now.
 #[test]
 fn the_local_runners_flags_are_parsed_and_the_config_reads_back() {
     saman::entry(|b| {
         let mut args = BASE.to_vec();
-        args.extend([
-            "--name",
-            "local",
-            "--scheduler",
-            "drgnx-hub-runner",
-            "--light",
-        ]);
+        args.extend(["--name", "local", "--light"]);
         let parsed = Config::parse(b, &args);
         assert!(parsed.is_ok(), "the flags parse: {parsed:?}");
         let c = parsed.unwrap();
         assert_eq!(c.name, "local");
-        assert_eq!(c.scheduler.as_deref(), Some("drgnx-hub-runner"));
         assert!(c.light);
-        // without them: the default scheduler, not light
+        // without them: not light
         let plain = Config::parse(b, &BASE).unwrap();
-        assert!(!plain.light && plain.scheduler.is_none());
+        assert!(!plain.light);
+        let mut old = BASE.to_vec();
+        old.extend(["--scheduler", "drgnx-hub-runner"]);
+        assert!(Config::parse(b, &old).is_err());
 
         let mut cfg = c.clone();
         cfg.io_pct = Some(40);

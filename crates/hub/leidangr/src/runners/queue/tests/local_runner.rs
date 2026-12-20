@@ -262,9 +262,10 @@ fn the_hub_runs_no_admission() {
     .unwrap();
 }
 
-// [D] pure (the allocator design, spec step 8; the manager's call, 2026-12-20): a job that acts in place is a job of
-// this machine's own `serve`: it waits until that serve's controller has room for it and is offered to it, never
-// started by a count or a reservation of the hub's; its ceiling is the one that serve says in its `state`
+// [D] pure (the allocator design, spec step 8; the manager's call, 2026-12-20: one admission path): a job that acts in
+// place starts here only on the standing pull of this machine's own `serve`, judged by the one room formula on that
+// serve's last `state` (its ceiling included), never by a count or a reservation of the hub's. It answers the pull: the
+// next one waits for the serve's next pull. It is offered to no runner (the move into serve's job-exec is split step P1).
 #[test]
 fn the_local_runner_takes_its_ceiling_from_serve() {
     saman::entry(|b| {
@@ -275,30 +276,77 @@ fn the_local_runner_takes_its_ceiling_from_serve() {
                 s
             };
             let dir = tempfile::tempdir().unwrap();
-            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            let (q, _rx) = live_queue(b, dir.path());
             local_runner(&q, &[]);
             say_state(&q, LOCAL, 100, false, None, |s| {
                 s.free_mib = 30_000;
                 s.ceiling_mib = 10_000;
             });
-            // over the ceiling serve says: it is not offered
+            // over the ceiling serve says: it waits
             q.submit_on_owner(pinned("big", 12_000), 100);
-            // under it: offered to this machine's own serve, never started in place
+            // under it: it starts here, on the pull, and no runner holds an attempt of it
             q.submit_on_owner(pinned("small", 2000), 100);
             let t = q.tick(100);
-            assert!(t.starts.is_empty(), "started in place: {:?}", t.starts);
+            assert_eq!(t.starts, vec!["small".to_string()]);
             assert!(
-                q.core(|st| st.attempts.current("big").is_none()),
-                "a job over serve's ceiling was offered"
+                matches!(
+                    q.job_on_owner("small").and_then(|j| j.phase.site()),
+                    Some(Site::Local)
+                ),
+                "{:?}",
+                q.job_on_owner("small")
             );
             assert!(
-                q.core(|st| st.attempts.current("small").is_some()),
-                "the in-place job was not offered to this machine's serve"
+                q.core(|st| st.attempts.current("small").is_none()),
+                "an in-place job was offered to a runner"
             );
-            assert_eq!(
-                q.row_on_owner("small").unwrap().machine.as_deref(),
-                Some(LOCAL)
+            assert!(
+                q.core(|st| st.attempts.current("big").is_none())
+                    && q.job_on_owner("big").is_some_and(|j| j.phase.queued()),
+                "a job over serve's ceiling did not wait: {:?}",
+                q.job_on_owner("big")
             );
+            // the pull is used up: a second job waits for the serve's next pull, then starts on it
+            q.submit_on_owner(pinned("next", 2000), 101);
+            assert!(q.tick(101).starts.is_empty(), "started with no pull");
+            say_state(&q, LOCAL, 102, false, None, |s| s.free_mib = 26_000);
+            assert_eq!(q.tick(102).starts, vec!["next".to_string()]);
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (the manager's call, 2026-12-20, Task 15): the hub's in-place admission and this machine's state frame
+// never disagree: on the serve's pull, a job starts exactly when the one room formula admits it on that frame
+#[test]
+fn the_in_place_admission_follows_the_serves_frame() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            for (free, mib) in [
+                (30_000i64, 2000u64),
+                (3000, 2000),
+                (2500, 2000),
+                (8000, 6500),
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let (q, _rx) = live_queue(b, dir.path());
+                local_runner(&q, &[]);
+                say_state(&q, LOCAL, 100, false, None, |s| s.free_mib = free);
+                let mut s = job("x1", Priority::P3, mib);
+                s.spec.local_only = true;
+                let spec = s.spec.clone();
+                q.submit_on_owner(s, 100);
+                let started = q.tick(100).starts == vec!["x1".to_string()];
+                let frame = q
+                    .core(|st| st.runners[LOCAL].ready.as_ref().map(|rd| rd.state.clone()))
+                    .expect("the serve's frame");
+                let est = q.core(move |st| st.estimate_on(&spec, None, LOCAL, 0));
+                assert_eq!(
+                    started,
+                    forseti::control::admit_room(&est, mib, &frame).is_ok(),
+                    "free {free}, job {mib}: {frame:?}"
+                );
+            }
         })
     })
     .unwrap();

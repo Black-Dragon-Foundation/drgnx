@@ -7,9 +7,9 @@
 //! - `serve` is a process of its own (`sleipnir serve` with the flags of [`Config::to_args`]); its stdin and stdout are the
 //!   control channel of a [`Session`]. The hub holds no runner thread and no GPU-probe library. The bulk channels stay
 //!   idle: the tree is already here.
-//! - Its scheduler is `drgnx-hub-runner`, apart from the in-place jobs' (`runners::local`), so the two never share a
-//!   reservation file. Both admit by the light runner's rules ([`forseti::Limits::light_runner`]); the hub's live
-//!   switches reach this one as `rules` frames.
+//! - It is this machine's one admitter: its controller's `state` frame and its pull decide the jobs it is offered and
+//!   the in-place jobs that start here too (`runners::local`, the allocator design's one admission path). It admits by
+//!   the light runner's rules; the hub's live switches reach it as `rules` frames.
 //! - The process runs under [`saman::supervise`] as a permanent child: after an end it is started again on a new
 //!   session after the supervisor's backoff (1 s, 2 s, 4 s), and past 3 restarts in 60 s it stays down, with a WARN and
 //!   a notice. Attempts keep running in their units and come back through its `hello-ok`.
@@ -31,9 +31,6 @@ mod double;
 pub use double::Platforms;
 #[cfg(test)]
 pub(crate) use double::link;
-
-/// The scheduler of the in-process runner's reservations.
-pub const SCHEDULER: &str = "drgnx-hub-runner";
 
 /// What the in-process runner needs.
 pub struct Spec {
@@ -234,7 +231,6 @@ fn local_cfg(root: PathBuf, hub_id: &str, exe: Option<PathBuf>) -> Config {
         // which it does only with the project's consent or this machine's grant (placement spec decision 2)
         features: vec!["*:build-net".into()],
         exe,
-        scheduler: Some(SCHEDULER.into()),
         light: true,
     }
 }

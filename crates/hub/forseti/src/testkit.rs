@@ -83,7 +83,6 @@ pub(crate) fn machine(role: MachineRole) -> MachineState {
         running: vec![],
         features: vec![],
         reachable: true,
-        others: vec![],
         island: None,
     }
 }

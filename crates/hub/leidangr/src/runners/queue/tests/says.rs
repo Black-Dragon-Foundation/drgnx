@@ -80,6 +80,7 @@ pub(super) fn state_frame_at(
                 avail_mib: said.avail_mib,
                 ..FreeTerms::default()
             },
+            cache_margin_mib: 1024,
         },
         running,
         slots: said.slots.clone(),

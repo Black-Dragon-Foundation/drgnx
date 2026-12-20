@@ -436,8 +436,7 @@ impl Queue {
 
     /// Job ID's process here exited, or it never started (its slot dropped): its room goes with the store's end. One
     /// that left without a verdict ([`Queue::ran_here`]: stopped, timed out, never started) ends cancelled for the
-    /// jobs that need it; one still queued is stopped. Its reservation file, what other schedulers read of it, goes
-    /// too.
+    /// jobs that need it; one still queued is stopped.
     pub(super) fn release_in(&self, b: &saman::Blocking, st: &mut Core, id: &str) {
         let now = crate::clock::wall_secs() as u64;
         // a start that went no further (the launch failed) is carried out too: nothing to call lost at a restart
@@ -459,7 +458,6 @@ impl Queue {
         let mut out = vec![];
         self.carry(b, st, fx, Some(id), now, &mut out);
         st.outbox.extend(out);
-        self.local.release(b, id);
     }
 
     /// The user's (BY's) stop of job ID at NOW, wherever it is: its phase after (ended cancelled when it was queued,

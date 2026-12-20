@@ -9,7 +9,7 @@
 //! rows run.
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use crate::linux::reserve;
+use crate::linux::procstart;
 use std::time::Duration;
 
 /// The environment variable every process of an attempt carries (`<hub>/<job>/<attempt>`): the watchdog finds the
@@ -33,7 +33,7 @@ pub struct Proc {
     pub pid: i32,
     pub sid: i32,
     pub uid: u32,
-    /// As [`reserve::start_time`] reads it (comparable with another of its readings only).
+    /// As [`procstart::start_time`] reads it (comparable with another of its readings only).
     pub start: u64,
     pub bytes: u64,
 }
@@ -93,7 +93,7 @@ pub fn kill_all(pids: &[i32]) {
 /// The start time of PID, for [`Proc::start`] and the attempt's own.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn start_of(b: &saman::Blocking, pid: i32) -> u64 {
-    reserve::start_time(b, pid as u32).unwrap_or(0)
+    procstart::start_time(b, pid as u32).unwrap_or(0)
 }
 
 /// The leftovers of HUB's attempts among MARKED (a pid and its marker's value, `<hub>/<job>/<attempt>`): those whose

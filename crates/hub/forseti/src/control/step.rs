@@ -273,14 +273,26 @@ impl Cx<'_> {
     }
 
     /// Whether a job with estimate CAND fits now (5.3.3, rules 2 and 3 and the ceiling), with its MiB and the free figure.
+    /// The one room formula ([`super::fits`]) on the frame this look makes: the runner's admission reads the same frame.
     fn fit(&self, cand: &KeyEstimate) -> (bool, u64, i64) {
-        let f = self.f;
-        let e = est_mib(cand, f);
-        let (free, terms) = free_for_jobs(f, self.s);
-        let need: u64 = f.running.iter().map(|r| r.need_mib).sum();
-        let fits =
-            free > (e + self.k.margin(e)) as i64 && need + terms.owed_mib + e <= f.ceiling_mib;
-        (fits, e, free)
+        let fr = self.frame_of(State::Fill);
+        let fits = super::fits(cand, 0, &fr, fr.free_for_jobs_mib).is_ok();
+        (fits, est_mib(cand, self.f), fr.free_for_jobs_mib)
+    }
+
+    /// The state frame of this look in STATE.
+    fn frame_of(&self, state: State) -> StateFrame {
+        let (free, terms) = free_for_jobs(self.f, self.s);
+        StateFrame {
+            state,
+            free_for_jobs_mib: free,
+            mode: self.mode,
+            role: self.f.role,
+            ceiling_mib: self.f.ceiling_mib,
+            need_mib: self.f.running.iter().map(|r| r.need_mib).sum(),
+            terms,
+            cache_margin_mib: self.k.cache_margin_mib,
+        }
     }
 
     /// The priority room (the priority-room design, 3 and 4): for an urgent or gate head that waits for room here, on a
@@ -695,16 +707,7 @@ impl Cx<'_> {
 
     /// The state frame, only when it differs from the last one sent.
     fn frame(&self, n: &mut Ctl, acts: &mut Vec<Action>) {
-        let (free, terms) = free_for_jobs(self.f, self.s);
-        let frame = StateFrame {
-            state: n.state.clone(),
-            free_for_jobs_mib: free,
-            mode: self.mode,
-            role: self.f.role,
-            ceiling_mib: self.f.ceiling_mib,
-            need_mib: self.f.running.iter().map(|r| r.need_mib).sum(),
-            terms,
-        };
+        let frame = self.frame_of(n.state.clone());
         if n.sent.as_ref() != Some(&frame) {
             n.sent = Some(frame.clone());
             acts.push(Action::Send(frame));

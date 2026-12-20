@@ -1,40 +1,31 @@
-//! This machine as a runner (docs/develop/hub.md, "Runners: the queue"; design §6.8.1, Calls 6 and 7): in process,
-//! with `forseti`'s admission instead of a fixed number of slots.
+//! This machine (docs/develop/hub.md, "Runners: the queue"; the allocator design, step 8): the hub runs no admission of
+//! its own. This machine's one admitter is its own `serve` (`runners::here`), as on every runner.
 //!
-//! - **Linux** ([`Admission::Live`]): `forseti::admit` over `sleipnir::linux::probe` (memory, pressure, disk, power,
-//!   the other schedulers' reservations) under the `shared` role's limits, and a reservation of its own per job in the
-//!   reservation protocol, as scheduler `drgnx-hub`.
-//! - **A macOS hub** ([`Admission::Fixed`]): `Limits::fixed_slots(4)`, admission by count.
+//! - **A job that acts in place** (a session's, a sealed, a keyed, a progress-watched one, a server): it starts in the
+//!   hub's process tree, but only on the standing pull of this machine's `serve`, judged by
+//!   [`forseti::control::admit_room`] on that `serve`'s last `state` frame ([`in_place`]): the one room formula that its
+//!   admission and its controller read, so the hub and the machine never disagree (the manager's call, 2026-12-20). The
+//!   move of these jobs into `serve`'s job-exec is split step P1 (the allocator design, "Gaps").
+//! - **By count** ([`Admission::Fixed`]): tests and the conformance lane admit in-place jobs by a count, never by the
+//!   machine they happen to run on ([`by_count`]).
 //!
-//! A probe that can't read the machine falls back to the fixed count, saying so once. The user's servers (no time
-//! box) never come here: they start at once and count only in the memory the probe reads.
-//!
-//! The laptop is a light runner (§4.8, [`local_limits`]): the `shared` role's limits with light jobs only, 2 GiB kept for
-//! its user and the app gate; its disk guard is a runner's ([`LocalRunner::disk_pass`]: the same register, `plan` and
-//! `apply`, in process, over the hub's job folder).
+//! The laptop is a light machine: a heavy job is never placed here unless the laptop-only mode is on
+//! ([`LocalRunner::light_only_at`]); its disk guard is a runner's ([`LocalRunner::disk_pass`]: the same register, `plan`
+//! and `apply`, in process, over the hub's job folder).
 
+use forseti::control::{State, StateFrame};
 use forseti::disk::{DiskReport, DiskRules, Evicted, Pins};
-use forseti::{
-    Expected, Grant, Job, LastStart, Limits, MachineRole, MachineState, Priority, Psi, RunningJob,
-    WaitReason,
-};
+use forseti::estimate::KeyEstimate;
+use forseti::{Grant, JobSpec, MachineRole, WaitReason};
 use sleipnir::sync::guard;
 use sleipnir::sync::register::Register;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-/// The scheduler name of the hub's own reservations.
-pub const SCHEDULER: &str = "drgnx-hub";
 /// The slots of a hub that admits by count.
 pub const FIXED_SLOTS: u32 = 4;
 /// How long one disk pass here may size items: it runs under the queue's lock.
 const MEASURE_BUDGET: std::time::Duration = std::time::Duration::from_millis(200);
-
-/// This machine's limits: the `shared` role's as a light runner's ([`Limits::light_runner`]), the rules the
-/// in-process `serve` takes too.
-pub fn local_limits(mem_total_mib: u64, cores: u32) -> Limits {
-    Limits::for_role(MachineRole::Shared, mem_total_mib, cores).light_runner()
-}
 
 /// One disk pass over REG at NOW: the plan for DF's reading and PINS, carried out with the pins' active items as what
 /// is in use (re-checked before each removal), DF re-read for the floor and IO for the pacing. What it did.
@@ -87,114 +78,108 @@ pub fn pass_on(
     )
 }
 
-/// How this machine admits jobs.
+/// How this machine admits the jobs that act in place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Admission {
-    /// By its live state (Linux).
+    /// On the standing pull and the last `state` frame of this machine's own `serve` ([`in_place`]).
     Live,
-    /// By count: at most this many jobs at once.
+    /// By count: at most this many jobs at once (tests and the conformance lane, [`by_count`]).
     Fixed(u32),
 }
 
 impl Default for Admission {
-    /// Live on Linux, else four slots.
+    /// On this machine's `serve`, on every platform.
     fn default() -> Admission {
-        if cfg!(target_os = "linux") {
-            Admission::Live
-        } else {
-            Admission::Fixed(FIXED_SLOTS)
-        }
+        Admission::Live
     }
 }
 
-/// Why this machine admits jobs by count and not by its live state.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ProbeDown {
-    /// The probe could not be made at the hub's start: the reason.
-    Missing(String),
-    /// The probe failed at the last try: the reason.
-    Failed(String),
+/// Whether in-place job SPEC, with estimate EST, may start on this machine now: this machine's `serve` said FRAME last,
+/// and PULLING says whether its pull stands. Its controller must be in `fill`; the room is the one formula
+/// ([`forseti::control::admit_room`]) on FRAME, so this admission and the frame never disagree; and the job answers the
+/// pull, as a runner's job does. The grant: the cores of its learned parallelism, a cap of the job's own maximum under
+/// MAX_JOB_MIB (the user's per-job ceiling) and the machine's ceiling, and the memory its estimate counts.
+pub fn in_place(
+    spec: &JobSpec,
+    est: &KeyEstimate,
+    frame: &StateFrame,
+    pulling: bool,
+    max_job_mib: Option<u64>,
+) -> Result<Grant, WaitReason> {
+    match &frame.state {
+        State::Fill => {}
+        State::Hold(reason)
+        | State::Slow { reason, .. }
+        | State::Shed { reason, .. }
+        | State::Freeze { reason, .. } => return Err(reason.wait_reason()),
+    }
+    let min = spec.mem_mib.min;
+    forseti::control::admit_room(est, min, frame)?;
+    if !pulling {
+        // it fits, but this machine's serve has not asked: it waits for the pull
+        return Err(WaitReason::NoRoom {
+            need_mib: min,
+            free_mib: frame.free_for_jobs_mib,
+        });
+    }
+    let hard = forseti::ceiling::hard(spec.mem_mib.max, max_job_mib);
+    let guard = if frame.ceiling_mib > 0 {
+        hard.min(frame.ceiling_mib)
+    } else {
+        hard
+    };
+    let est_mib = est.mem_p95_mib.unwrap_or(min);
+    Ok(forseti::grant::grant_for(spec, est, est_mib, guard).0)
 }
 
-impl ProbeDown {
-    /// The wire's name of the state.
-    pub fn kind(&self) -> &'static str {
-        match self {
-            ProbeDown::Missing(_) => "probe-missing",
-            ProbeDown::Failed(_) => "probe-down",
-        }
+/// Whether in-place job SPEC may start by count: RUNNING of at most SLOTS run here. The grant: the job's least cores and
+/// its memory range under MAX_JOB_MIB.
+pub fn by_count(
+    spec: &JobSpec,
+    running: usize,
+    slots: u32,
+    max_job_mib: Option<u64>,
+) -> Result<Grant, WaitReason> {
+    if running >= slots as usize {
+        return Err(WaitReason::Threads);
     }
-
-    fn why(&self) -> String {
-        let (ProbeDown::Missing(e) | ProbeDown::Failed(e)) = self;
-        format!(
-            "{e}: jobs are admitted by count ({FIXED_SLOTS} at once), light jobs only, the battery rule kept"
-        )
-    }
+    let cap = forseti::ceiling::hard(spec.mem_mib.max, max_job_mib);
+    Ok(Grant {
+        cores: spec.cores.min,
+        mem_cap_mib: cap,
+        reserve_mib: spec.mem_mib.min.min(cap),
+    })
 }
 
 /// The hub's own machine.
 pub struct LocalRunner {
     admission: Admission,
+    /// The disk guard's IO pacing and the slot count read it.
     #[cfg(target_os = "linux")]
     probe: Option<sleipnir::linux::probe::Probe>,
-    warned: AtomicBool,
     /// The jobs' folder: its file system is the disk the guard keeps.
     root: PathBuf,
-    /// Where the power supplies are read from when the probe is down (`/sys`).
-    sys_root: PathBuf,
     /// The reader of the `jobs.sizing` table, read at every use (never kept): this machine's reserve for the user is the
-    /// keys of the machine `local` ([`LocalRunner::reserved`]).
+    /// keys of the machine `local`.
     sizing_read: std::sync::Mutex<Option<super::queue::SizingRead>>,
-    /// The runner settings that change admission here, read at every try so a change reaches the jobs already waiting
-    /// (the shell re-read its knobs on every try): `battery_ok`, the laptop-only mode's end (0: none) and the per-job
-    /// memory ceiling (0: none). `jobs_on` is the user's word that this machine takes jobs at all (`runner switch
-    /// --jobs`): its row in the job store keeps it across a hub restart ([`LocalRunner::set_jobs_on`]'s one writer is
-    /// the queue's `switches_in`).
+    /// The user's live switches here, read at every placement so a change reaches the jobs already waiting:
+    /// `battery_ok`, the laptop-only mode's end (0: none) and the per-job memory ceiling (0: none). `jobs_on` is the
+    /// user's word that this machine takes jobs at all (`runner switch --jobs`): its row in the job store keeps it
+    /// across a hub restart ([`LocalRunner::set_jobs_on`]'s one writer is the queue's `switches_in`). This machine's
+    /// `serve` hears them as `rules` frames.
     battery_ok: AtomicBool,
     jobs_on: AtomicBool,
     heavy_until: AtomicU64,
     max_job_mib: AtomicU64,
-    /// Why jobs are admitted by count ([`LocalRunner::fallback_limits`]): the probe is missing, or it failed at the last
-    /// try. None while the probe admits. The one state of this fact; `jobs status` and `status.degraded` read it.
-    degraded: std::sync::Mutex<Option<ProbeDown>>,
     /// The jobs that started here on battery because `battery_ok` allowed it.
     battery_runs: std::sync::Mutex<std::collections::BTreeSet<String>>,
-    /// The jobs whose reservation was released, in order (a test reads what a slot's drop did: no probe is in a
-    /// hand-fed queue).
-    #[cfg(test)]
-    released: std::sync::Mutex<Vec<String>>,
-}
-
-/// This machine's jobs at NOW, as admission reads them: the RUNNING ones, the last started at LAST.
-#[derive(Clone, Copy)]
-pub struct MachineNow<'a> {
-    pub running: &'a [RunningJob],
-    pub last: LastStart,
-    pub now: u64,
-    /// The job was started past its soft holds (`jobs start --force`): admission reads the machine's limits as
-    /// [`Limits::forced`] gives them.
-    pub force: bool,
-}
-
-/// What admission asks for one job: JOB, its effective priority EFF, what its history here expects (EXP) and what the
-/// hub knows of its key (BASIS; none: no history).
-#[cfg(target_os = "linux")]
-#[derive(Clone, Copy)]
-struct Ask<'a> {
-    job: &'a Job,
-    eff: Priority,
-    exp: &'a Expected,
-    basis: Option<&'a forseti::Basis>,
 }
 
 impl LocalRunner {
-    /// Job ID starts here on M under LIMITS: when that is on battery, because `battery_ok` allows it, the run is
-    /// flagged ([`LocalRunner::ran_on_battery`]; its record and `jobs why` say so).
-    pub fn note_start(&self, id: &str, limits: &Limits, m: &MachineState) {
-        if forseti::admit::on_battery_run(limits, m) {
-            saman::lock(&self.battery_runs).insert(id.to_string());
-        }
+    /// Job ID started here on battery, because `battery_ok` allowed it: its record and `jobs why` say so
+    /// ([`LocalRunner::ran_on_battery`]).
+    pub fn note_battery_run(&self, id: &str) {
+        saman::lock(&self.battery_runs).insert(id.to_string());
     }
 
     /// The `jobs.sizing` reader: this machine's reserve for the user is read from it at every use.
@@ -202,60 +187,9 @@ impl LocalRunner {
         *saman::lock(&self.sizing_read) = Some(read);
     }
 
-    /// BASE with the reserve for the user that the `jobs.sizing` keys of the machine `local` give (none: BASE's own).
-    fn reserved(&self, base: Limits) -> Limits {
-        let read = saman::lock(&self.sizing_read).clone();
-        let (mib, threads) = super::here::reserve_of(read.as_ref());
-        match base.with_reserve(mib, threads) {
-            Ok(l) => l,
-            Err(_) => base,
-        }
-    }
-
-    /// The limits a machine whose probe failed admits under: the count's, with the laptop's own rules kept (light-only,
-    /// the user's reserve, the battery rule, `heavy_until`, the per-job ceiling), so a probe that fails never lets a
-    /// heavy job in.
-    pub fn fallback_limits(&self) -> Limits {
-        let until = self.heavy_until.load(Ordering::Relaxed);
-        let ceiling = self.max_job_mib.load(Ordering::Relaxed);
-        let own = self
-            .reserved(Limits::fixed_slots(FIXED_SLOTS).light_runner())
-            .with_battery_ok(self.battery_ok.load(Ordering::Relaxed))
-            .with_heavy_until((until > 0).then_some(until));
-        match own.with_max_job_mib((ceiling > 0).then_some(ceiling)) {
-            Ok(l) => l,
-            Err(_) => own,
-        }
-    }
-
-    /// Whether this machine is on mains power now, read from the power supplies without a probe (true when they can't
-    /// be read, as on a desktop); the probe-less fallback applies the battery rule with it.
-    fn on_ac(&self, b: &saman::Blocking) -> bool {
-        #[cfg(target_os = "linux")]
-        {
-            sleipnir::linux::probe::power_at(b, &self.sys_root).on_ac
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _only_when_used_elsewhere = &self.sys_root;
-            true
-        }
-    }
-
-    /// Sets or clears why jobs are admitted by count: the one writer of [`LocalRunner::degraded`]'s state.
-    fn set_degraded(&self, to: Option<ProbeDown>) {
-        *saman::lock(&self.degraded) = to;
-    }
-
-    /// The state `jobs status` and `status.degraded` show while the probe is down or missing; none while it admits.
-    pub fn degraded(&self) -> Option<runstav::methods::hub::Degraded> {
-        saman::lock(&self.degraded)
-            .as_ref()
-            .map(|d| runstav::methods::hub::Degraded {
-                part: "runners/local".to_string(),
-                kind: d.kind().to_string(),
-                why: d.why(),
-            })
+    /// Whether only light jobs are placed here at NOW: always, but while the laptop-only mode is on.
+    pub fn light_only_at(&self, now: u64) -> bool {
+        !self.heavy_mode_at(now)
     }
 
     /// Whether job ID started here on battery under `battery_ok`.
@@ -316,50 +250,36 @@ impl LocalRunner {
         self.heavy_until.load(Ordering::Relaxed) > now
     }
 
-    /// This machine's limits now: [`local_limits`] with the settings above.
-    pub fn limits(&self, mem_total_mib: u64, cores: u32) -> Limits {
-        let until = self.heavy_until.load(Ordering::Relaxed);
-        let ceiling = self.max_job_mib.load(Ordering::Relaxed);
-        self.reserved(local_limits(mem_total_mib, cores))
-            .with_battery_ok(self.battery_ok.load(Ordering::Relaxed))
-            .with_heavy_until((until > 0).then_some(until))
-            .with_max_job_mib((ceiling > 0).then_some(ceiling))
-            .unwrap_or_else(|_| self.reserved(local_limits(mem_total_mib, cores)))
-    }
-
-    /// This machine, admitting by ADMISSION; its jobs' disk is FOLDER's filesystem.
+    /// This machine, admitting in-place jobs by ADMISSION; its jobs' disk is FOLDER's filesystem.
     pub fn new(b: &saman::Blocking, admission: Admission, folder: &Path) -> LocalRunner {
         #[cfg(target_os = "linux")]
-        let (probe, missing) = match admission {
-            Admission::Live => match sleipnir::linux::probe::Probe::system(
-                b, "local", SCHEDULER, SCHEDULER, folder,
-            ) {
-                Ok(p) => (Some(p), None),
-                Err(e) => {
-                    tracing::warn!("runners: this machine's probe: {e}");
-                    (None, Some(ProbeDown::Missing(format!("no probe: {e}"))))
+        let probe = match admission {
+            Admission::Live => {
+                match sleipnir::linux::probe::Probe::system(b, "local", "drgnx-hub", folder) {
+                    Ok(p) => Some(p),
+                    Err(e) => {
+                        tracing::warn!(
+                            "runners: this machine's probe (the disk guard's pacing): {e}"
+                        );
+                        None
+                    }
                 }
-            },
-            Admission::Fixed(_) => (None, None),
+            }
+            Admission::Fixed(_) => None,
         };
         #[cfg(not(target_os = "linux"))]
-        let missing: Option<ProbeDown> = None;
+        let _only_when_used_elsewhere = (b, folder);
         LocalRunner {
             admission,
             #[cfg(target_os = "linux")]
             probe,
-            warned: AtomicBool::new(false),
             root: folder.to_path_buf(),
-            sys_root: PathBuf::from("/sys"),
             sizing_read: std::sync::Mutex::new(None),
             battery_ok: AtomicBool::new(false),
             jobs_on: AtomicBool::new(true),
             heavy_until: AtomicU64::new(0),
             max_job_mib: AtomicU64::new(0),
-            degraded: std::sync::Mutex::new(missing),
             battery_runs: Default::default(),
-            #[cfg(test)]
-            released: Default::default(),
         }
     }
 
@@ -381,7 +301,7 @@ impl LocalRunner {
         let root = self.root.clone();
         let mut read =
             || guard::df(b, &root).map_err(|e| villa::Error::io(format!("statvfs: {e}")));
-        let mut io = || self.io_full10(b, now);
+        let mut io = || self.io_full10(b);
         let done = pass_on(b, &mut reg, &mut read, pins, now, &mut io);
         let df = read().ok()?;
         let items = reg.items();
@@ -402,14 +322,14 @@ impl LocalRunner {
     }
 
     /// IO `full avg10` here now, for the guard's pacing; 0 when it can't be read.
-    fn io_full10(&self, b: &saman::Blocking, now: u64) -> f64 {
+    fn io_full10(&self, b: &saman::Blocking) -> f64 {
         #[cfg(target_os = "linux")]
         if let Some(p) = &self.probe
-            && let Ok(m) = p.machine(b, now, &local_limits(0, 1))
+            && let Ok(io) = p.pressure(b, "io")
         {
-            return m.psi.io_full10;
+            return io.full.map_or(0.0, |f| f.avg10);
         }
-        let _only_when_used_elsewhere = &now;
+        let _only_when_used_elsewhere = &b;
         0.0
     }
 
@@ -417,201 +337,23 @@ impl LocalRunner {
         self.admission
     }
 
-    /// How many jobs this machine takes at once, as the machines list shows it: the count, or live the `shared`
-    /// role's threads (the CPUs usable less the user's four); the fallback count when the probe can't say.
+    /// How many jobs this machine takes at once, as the machines list shows it: the count, or live the CPUs usable less
+    /// the threads the user keeps (`jobs.sizing` of the machine `local`); the fixed count when the probe can't say.
     pub fn slots(&self, b: &saman::Blocking) -> usize {
         if let Admission::Fixed(n) = self.admission {
             return n as usize;
         }
         #[cfg(target_os = "linux")]
         if let Some(Ok(cpus)) = self.probe.as_ref().map(|p| p.cpus_usable(b)) {
-            return self
-                .reserved(Limits::for_role(MachineRole::Shared, 0, cpus.len() as u32))
-                .cores_usable as usize;
+            let read = saman::lock(&self.sizing_read).clone();
+            let (_, threads) = super::here::reserve_of(read.as_ref());
+            return cpus
+                .len()
+                .saturating_sub(threads.unwrap_or(0) as usize)
+                .max(1);
         }
+        let _only_when_used_elsewhere = &b;
         FIXED_SLOTS as usize
-    }
-
-    /// Whether JOB may start here now (EFF its effective priority, EXP what its history here expects, the machine as
-    /// AT says): its grant, or why it waits.
-    pub fn admit(
-        &self,
-        b: &saman::Blocking,
-        job: &Job,
-        eff: Priority,
-        exp: &Expected,
-        at: MachineNow<'_>,
-    ) -> Result<Grant, WaitReason> {
-        self.admit_with(b, job, eff, exp, at, None)
-    }
-
-    /// [`LocalRunner::admit`] with what the hub knows of the job's key (BASIS; none: no history), the machine as AT
-    /// says.
-    pub fn admit_with(
-        &self,
-        b: &saman::Blocking,
-        job: &Job,
-        eff: Priority,
-        exp: &Expected,
-        at: MachineNow<'_>,
-        basis: Option<&forseti::Basis>,
-    ) -> Result<Grant, WaitReason> {
-        let MachineNow {
-            running, last, now, ..
-        } = at;
-        if let Admission::Fixed(n) = self.admission {
-            return admit_on_with(
-                job,
-                eff,
-                exp,
-                &counted(running, last, now),
-                &Limits::fixed_slots(n),
-                basis,
-            );
-        }
-        #[cfg(target_os = "linux")]
-        if let Some(p) = &self.probe {
-            let ask = Ask {
-                job,
-                eff,
-                exp,
-                basis,
-            };
-            match self.live(b, p, &ask, at) {
-                Ok(r) => {
-                    self.set_degraded(None);
-                    return r;
-                }
-                Err(e) => {
-                    let why = format!("this machine's probe failed ({e})");
-                    self.warn(&why);
-                    self.set_degraded(Some(ProbeDown::Failed(why)));
-                }
-            }
-        }
-        if self.probe_missing() {
-            self.warn("this machine has no probe");
-            let mut d = saman::lock(&self.degraded);
-            if d.is_none() {
-                *d = Some(ProbeDown::Missing("no probe".to_string()));
-            }
-        }
-        // the count admits, but the laptop's own rules hold: light jobs only, the battery rule, its ceiling
-        let mut m = counted(running, last, now);
-        m.on_ac = self.on_ac(b);
-        let limits = self.fallback_limits();
-        let limits = if at.force { limits.forced() } else { limits };
-        admit_on_with(job, eff, exp, &m, &limits, basis)
-    }
-
-    #[cfg(target_os = "linux")]
-    fn probe_missing(&self) -> bool {
-        self.probe.is_none()
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    fn probe_missing(&self) -> bool {
-        false
-    }
-
-    fn warn(&self, what: &str) {
-        if !self.warned.swap(true, Ordering::Relaxed) {
-            tracing::warn!(
-                "runners: {what}: jobs here are admitted by count ({FIXED_SLOTS} at once)"
-            );
-        }
-    }
-
-    /// Admission on the live machine, and the job's reservation once admitted, under the admission lock.
-    #[cfg(target_os = "linux")]
-    fn live(
-        &self,
-        b: &saman::Blocking,
-        p: &sleipnir::linux::probe::Probe,
-        ask: &Ask<'_>,
-        at: MachineNow<'_>,
-    ) -> std::io::Result<Result<Grant, WaitReason>> {
-        let Ask {
-            job,
-            eff,
-            exp,
-            basis,
-        } = *ask;
-        let MachineNow {
-            running, last, now, ..
-        } = at;
-        let cores = p.cpus_usable(b).map(|c| c.len() as u32).unwrap_or(1);
-        let reservations = p.reservations();
-        reservations.with_admit_lock(b, || {
-            let mem = p.memory(b)?;
-            let limits = self.limits(mem.total_mib, cores);
-            let limits = if at.force { limits.forced() } else { limits };
-            let mut m = p.machine(b, now, &limits)?;
-            m.running = running.to_vec();
-            m.last_start = last.at;
-            m.last_start_small = last.small;
-            let verdict = admit_on_with(job, eff, exp, &m, &limits, basis);
-            if let Ok(g) = &verdict {
-                self.note_start(&job.id.0, &limits, &m);
-                let pid = std::process::id();
-                let r = forseti::Reservation {
-                    scheduler: SCHEDULER.into(),
-                    pid,
-                    boot_id: m.boot_id.clone(),
-                    start_time: sleipnir::linux::reserve::start_time(b, pid)?,
-                    job: job.id.0.clone(),
-                    reserve_mib: g.reserve_mib,
-                    current_mib: 0,
-                    expires: now + job.spec.timeout_s.max(3600),
-                };
-                reservations.put(b, &r)?;
-            }
-            Ok(verdict)
-        })?
-    }
-
-    /// This machine now, with RUNNING (the queue's jobs here, the last started at LAST), and its budget, as backfill
-    /// reads them; none when it admits by count (there is no budget to reserve) or the probe can't read it.
-    pub fn state(
-        &self,
-        b2: &saman::Blocking,
-        running: &[RunningJob],
-        last: LastStart,
-        now: u64,
-    ) -> Option<(MachineState, forseti::Budget)> {
-        #[cfg(target_os = "linux")]
-        if let (Admission::Live, Some(p)) = (self.admission, &self.probe) {
-            let cores = p.cpus_usable(b2).map(|c| c.len() as u32).unwrap_or(1);
-            let limits = self.limits(p.memory(b2).ok()?.total_mib, cores);
-            let mut m = p.machine(b2, now, &limits).ok()?;
-            m.running = running.to_vec();
-            m.last_start = last.at;
-            m.last_start_small = last.small;
-            let b = forseti::budget(&m, &limits);
-            return Some((m, b));
-        }
-        let _only_when_used_elsewhere = (&running, &last, &now);
-        None
-    }
-
-    /// The jobs whose reservation was released so far, in order.
-    #[cfg(test)]
-    pub fn released(&self) -> Vec<String> {
-        saman::lock(&self.released).clone()
-    }
-
-    /// Job ID ended here: its reservation goes.
-    pub fn release(&self, b: &saman::Blocking, id: &str) {
-        #[cfg(test)]
-        saman::lock(&self.released).push(id.to_string());
-        #[cfg(target_os = "linux")]
-        if let Some(p) = &self.probe
-            && let Err(e) = p.reservations().remove(b, SCHEDULER, id)
-        {
-            tracing::debug!("runners: job {id}'s reservation: {e}");
-        }
-        #[cfg(not(target_os = "linux"))]
-        let _only_when_used_elsewhere = &id;
     }
 }
 
@@ -649,108 +391,13 @@ pub fn job_slice_dir(b: &saman::Blocking, id: &str) -> PathBuf {
     ))
 }
 
-/// A machine with nothing read but what runs: the count admission's.
-fn counted(running: &[RunningJob], last: LastStart, now: u64) -> MachineState {
-    MachineState {
-        name: "local".into(),
-        role: MachineRole::Shared,
-        now,
-        boot_id: String::new(),
-        mem_total_mib: 0,
-        mem_available_mib: 0,
-        psi: Psi::default(),
-        disk_free_gb: 0,
-        disk_total_gb: 0,
-        disk_unused_gib: 0,
-        disk_health: Default::default(),
-        on_ac: true,
-        last_start: last.at,
-        last_start_small: last.small,
-        running: running.to_vec(),
-        features: vec![],
-        reachable: true,
-        others: vec![],
-        island: None,
-    }
-}
-
-/// `forseti::admit` of JOB on M under LIMITS, and its grant: `forseti::size`'s, or under a fixed count the job's own
-/// minimum cores and its memory range. EXP is what the job's history expects (unknown without one).
-pub fn admit_on(
-    job: &Job,
-    eff: Priority,
-    exp: &Expected,
-    m: &MachineState,
-    limits: &Limits,
-) -> Result<Grant, WaitReason> {
-    admit_on_with(job, eff, exp, m, limits, None)
-}
-
-/// [`admit_on`] with what the hub knows of the job's key (BASIS; none: no history).
-pub fn admit_on_with(
-    job: &Job,
-    eff: Priority,
-    exp: &Expected,
-    m: &MachineState,
-    limits: &Limits,
-    basis: Option<&forseti::Basis>,
-) -> Result<Grant, WaitReason> {
-    let budget = forseti::budget(m, limits);
-    if limits.fixed_slots.is_none() {
-        // every other check first (the memory is the grant's), then the grant
-        forseti::admit_with_need(job, eff, exp, m, &budget, limits, 0)?;
-        let sized = forseti::size_for(basis, &job.id.0, &job.spec, m, limits, &budget, 0)?;
-        return Ok(sized.grant);
-    }
-    forseti::admit(job, eff, exp, m, &budget, limits)?;
-    // the runner's per-job ceiling holds under a count too
-    let cap = forseti::ceiling::hard(job.spec.mem_mib.max, limits.max_job_mib).min(m.mem_total_mib);
-    Ok(Grant {
-        cores: job.spec.cores.min,
-        mem_cap_mib: cap,
-        reserve_mib: job.spec.mem_mib.min.min(cap),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::runners::queue::blank_spec;
-    use forseti::{JobId, JobState};
-
-    fn job() -> Job {
-        Job {
-            id: JobId("x1".into()),
-            spec: blank_spec("x1"),
-            own: Priority::P3,
-            submitted: 0,
-            state: JobState::Queued,
-            attempt: 0,
-            evicted_once: false,
-            disturbed: false,
-            blocked_caller: false,
-        }
-    }
-
-    fn running(id: &str) -> RunningJob {
-        RunningJob {
-            id: JobId(id.into()),
-            priority: Priority::P3,
-            started: 0,
-            reserve_mib: 512,
-            current_mib: 0,
-            cores: 1,
-            expected: Expected {
-                minutes: 10.0,
-                cpu: 1.0,
-                mem_p95_mib: None,
-                io_p95_mbps: None,
-            },
-            restartable: true,
-            evicted_once: false,
-            long_build: false,
-        }
-    }
+    use forseti::ceiling::Mode;
+    use forseti::control::{FreeTerms, Reason};
+    use proptest::prelude::*;
 
     // [D] pure: by count, the machines list shows the count
     #[test]
@@ -764,441 +411,137 @@ mod tests {
         .unwrap();
     }
 
-    // [D] pure: by count, the slots; live, the machine's own figures under the `shared` role
-    fn unknown() -> Expected {
-        Expected {
-            minutes: 10.0,
-            cpu: 0.0,
-            mem_p95_mib: None,
-            io_p95_mbps: None,
+    // [D] pure: by count, a job waits for a free slot, and its grant holds the per-job ceiling
+    #[test]
+    fn the_count_admits_up_to_its_slots_under_the_ceiling() {
+        let mut spec = blank_spec("x1");
+        spec.mem_mib = forseti::Range {
+            min: 4096,
+            max: 8192,
+        };
+        assert!(by_count(&spec, 1, 2, None).is_ok());
+        assert_eq!(by_count(&spec, 2, 2, None), Err(WaitReason::Threads));
+        assert_eq!(by_count(&spec, 0, 0, None), Err(WaitReason::Threads));
+        let g = by_count(&spec, 0, 2, Some(2048)).unwrap();
+        assert_eq!((g.mem_cap_mib, g.reserve_mib), (2048, 2048));
+    }
+
+    /// A state frame in `fill` with FREE MiB free for jobs, a ceiling of CEILING (0: none), NEED of running jobs and
+    /// OWED of young ones.
+    fn frame(free: i64, ceiling: u64, need: u64, owed: u64) -> StateFrame {
+        StateFrame {
+            state: State::Fill,
+            free_for_jobs_mib: free,
+            mode: Mode::Away,
+            role: MachineRole::Shared,
+            ceiling_mib: ceiling,
+            need_mib: need,
+            terms: FreeTerms {
+                owed_mib: owed,
+                ..Default::default()
+            },
+            cache_margin_mib: 1024,
         }
     }
 
-    #[test]
-    fn the_local_runner_admits_by_count_or_by_the_machine() {
-        saman::entry(|b2| {
-            let fixed = LocalRunner::new(b2, Admission::Fixed(2), Path::new("/"));
-            let none = LastStart::default();
-            let one = [running("a")];
-            assert!(
-                fixed
-                    .admit(
-                        b2,
-                        &job(),
-                        Priority::P3,
-                        &unknown(),
-                        MachineNow {
-                            running: &one,
-                            last: none,
-                            now: 100,
-                            force: false,
-                        },
-                    )
-                    .is_ok()
-            );
-            let two = [running("a"), running("b")];
-            assert_eq!(
-                fixed.admit(
-                    b2,
-                    &job(),
-                    Priority::P3,
-                    &unknown(),
-                    MachineNow {
-                        running: &two,
-                        last: none,
-                        now: 100,
-                        force: false,
-                    }
-                ),
-                Err(WaitReason::Threads)
-            );
-            let zero = LocalRunner::new(b2, Admission::Fixed(0), Path::new("/"));
-            assert_eq!(
-                zero.admit(
-                    b2,
-                    &job(),
-                    Priority::P3,
-                    &unknown(),
-                    MachineNow {
-                        running: &[],
-                        last: none,
-                        now: 100,
-                        force: false,
-                    }
-                ),
-                Err(WaitReason::Threads)
-            );
-            let limits = Limits::for_role(MachineRole::Shared, 32768, 16);
-            let mut m = counted(&[], none, 1000);
-            m.mem_total_mib = 32768;
-            m.mem_available_mib = 16384;
-            m.disk_free_gb = 100;
-            m.disk_total_gb = 200;
-            m.psi.app_mem_some10 = Some(0.0);
-            assert!(admit_on(&job(), Priority::P3, &unknown(), &m, &limits).is_ok());
-            let mut b = m.clone();
-            b.on_ac = false;
-            assert_eq!(
-                admit_on(&job(), Priority::P3, &unknown(), &b, &limits),
-                Err(WaitReason::OnBattery)
-            );
-            let mut low = m.clone();
-            low.mem_available_mib = 4096;
-            assert!(matches!(
-                admit_on(&job(), Priority::P3, &unknown(), &low, &limits),
-                Err(WaitReason::NoRoom { .. })
-            ));
-            let mut disk = m.clone();
-            disk.disk_free_gb = 10;
-            assert_eq!(
-                admit_on(&job(), Priority::P3, &unknown(), &disk, &limits),
-                Err(WaitReason::DiskFloorStop {
-                    free_mib: 10 * 1024,
-                    stop_mib: 20 * 1024,
-                })
-            );
-        })
-        .unwrap();
+    fn est(p95: Option<u64>) -> KeyEstimate {
+        KeyEstimate {
+            mem_p95_mib: p95,
+            wall_p50_s: None,
+            wall_p95_s: None,
+            cpu_p50: None,
+            par_peak: None,
+            protected: false,
+        }
     }
 
-    // [D] pure (design §5.3 item 3): a small job right after a small one starts here; after a big one it waits
+    // [D] pure (the manager's call, 2026-12-20: one admission path): an in-place job starts only on the standing pull of
+    // this machine's serve, in `fill`, when the frame's room covers it; a hold names its reason
     #[test]
-    fn the_local_runner_skips_the_gap_between_small_jobs() {
-        let limits = Limits::for_role(MachineRole::Shared, 32768, 16);
-        let small = Expected {
-            minutes: 1.0,
-            cpu: 1.0,
-            mem_p95_mib: Some(300),
-            io_p95_mbps: None,
+    fn an_in_place_job_starts_only_on_the_serves_pull_and_room() {
+        let mut spec = blank_spec("x1");
+        spec.mem_mib = forseti::Range {
+            min: 1024,
+            max: 8192,
         };
-        let mut m = counted(
-            &[],
-            LastStart {
-                at: Some(999),
-                small: true,
-            },
-            1000,
+        let e = est(Some(2000));
+        let roomy = frame(20_000, 0, 0, 0);
+        let g = in_place(&spec, &e, &roomy, true, None).expect("room and a pull");
+        assert_eq!(g.reserve_mib, 2000);
+        assert!(
+            matches!(
+                in_place(&spec, &e, &roomy, false, None),
+                Err(WaitReason::NoRoom { .. })
+            ),
+            "no pull stands"
         );
-        m.mem_total_mib = 32768;
-        m.mem_available_mib = 16384;
-        m.disk_free_gb = 100;
-        m.disk_total_gb = 200;
-        m.psi.app_mem_some10 = Some(0.0);
-        assert!(admit_on(&job(), Priority::P3, &small, &m, &limits).is_ok());
-        m.last_start_small = false;
+        assert!(matches!(
+            in_place(&spec, &e, &frame(2500, 0, 0, 0), true, None),
+            Err(WaitReason::NoRoom { .. })
+        ));
+        let mut held = roomy.clone();
+        held.state = State::Hold(Reason::Settle);
         assert_eq!(
-            admit_on(&job(), Priority::P3, &small, &m, &limits),
-            Err(WaitReason::Gap { secs: 9 })
+            in_place(&spec, &e, &held, true, None),
+            Err(Reason::Settle.wait_reason())
+        );
+        let capped = in_place(&spec, &e, &frame(20_000, 6000, 0, 0), true, Some(16_384)).unwrap();
+        assert_eq!(
+            capped.mem_cap_mib, 6000,
+            "the machine's ceiling caps the grant"
         );
     }
 
-    /// The laptop's machine at NOW with room: 32 GiB, 16 GiB available, 100 GB free, quiet apps.
-    fn laptop(now: u64) -> MachineState {
-        let mut m = counted(&[], LastStart::default(), now);
-        m.mem_total_mib = 32768;
-        m.mem_available_mib = 16384;
-        m.disk_free_gb = 100;
-        m.disk_total_gb = 200;
-        m.psi.app_mem_some10 = Some(0.0);
-        m
-    }
-
-    /// [D] pure (Review 22, blocker 3): a probe error keeps the laptop light-only, on battery pause and under its
-    /// ceiling; it admits by count, and says so
-    #[test]
-    fn a_probe_error_keeps_the_laptop_light_only() {
-        saman::entry(|b| {
-            let dir = tempfile::tempdir().unwrap();
-            let r = LocalRunner::new(b, Admission::Live, dir.path());
-            r.set_max_job_mib(Some(12288));
-            let l = r.fallback_limits();
-            assert!(l.light_only, "light-only holds when the probe is down");
-            assert!(l.no_jobs_on_battery);
-            assert_eq!(l.fixed_slots, Some(FIXED_SLOTS));
-            assert_eq!(l.max_job_mib, Some(12288));
-            let m = laptop(1000);
-            let mut heavy = job();
-            heavy.spec.weight = forseti::Weight::Heavy;
-            assert_eq!(
-                admit_on(&heavy, Priority::P3, &unknown(), &m, &l),
-                Err(WaitReason::LightOnly)
+    proptest! {
+        // [D] property (the manager's call, 2026-12-20, as Task 15's admission test): on the serve's pull, in `fill`,
+        // the in-place admission and the state frame never disagree: the job starts exactly when the one room formula
+        // admits it on that frame
+        #[test]
+        fn the_in_place_admission_and_the_state_frame_never_disagree(
+            free in -4096i64..40_000,
+            ceiling in prop_oneof![Just(0u64), 1024u64..40_000],
+            need in 0u64..20_000,
+            owed in 0u64..10_000,
+            min in 0u64..8192,
+            p95 in prop::option::of(0u64..16_000),
+        ) {
+            let mut spec = blank_spec("x1");
+            spec.mem_mib = forseti::Range { min, max: forseti::ceiling::AUTO };
+            let f = frame(free, ceiling, need, owed);
+            let e = est(p95);
+            prop_assert_eq!(
+                in_place(&spec, &e, &f, true, None).is_ok(),
+                forseti::control::admit_room(&e, min, &f).is_ok()
             );
-            assert!(admit_on(&job(), Priority::P3, &unknown(), &m, &l).is_ok());
-            // what the probe said at the start is cleared: a container may have no probe
-            r.set_degraded(None);
-            assert_eq!(r.degraded(), None);
-            r.set_degraded(Some(ProbeDown::Failed("the probe failed (x)".into())));
-            let d = r.degraded().expect("the machine says its probe is down");
-            assert_eq!(
-                (d.part.as_str(), d.kind.as_str()),
-                ("runners/local", "probe-down")
-            );
-            assert!(
-                d.why.contains("light") && d.why.contains("(x)"),
-                "{}",
-                d.why
-            );
-            r.set_degraded(Some(ProbeDown::Missing("no probe: y".into())));
-            assert_eq!(r.degraded().expect("missing").kind, "probe-missing");
-        })
-        .unwrap();
+        }
     }
 
-    /// [D] pure (Review 22 second pass, nit 4): with the probe down the battery rule reads the real power supplies, so a
-    /// laptop on battery holds a job, and on mains takes it
+    /// [D] pure (Task 33): a run noted on battery is flagged; another never is
     #[test]
-    fn a_down_probe_still_holds_jobs_on_battery() {
+    fn a_battery_run_is_flagged() {
         saman::entry(|b| {
-            let dir = tempfile::tempdir().unwrap();
-            let mut r = LocalRunner::new(b, Admission::Live, dir.path());
-            #[cfg(target_os = "linux")]
-            {
-                r.probe = None;
-            }
-            let sys = dir.path().join("sys");
-            for (name, kind, online) in [("BAT0", "Battery", None), ("AC", "Mains", Some("0"))] {
-                let p = sys.join("class/power_supply").join(name);
-                eitri::fs::create_dir_all(b, &p).unwrap();
-                eitri::fs::write(b, p.join("type"), format!("{kind}\n")).unwrap();
-                if let Some(o) = online {
-                    eitri::fs::write(b, p.join("online"), format!("{o}\n")).unwrap();
-                }
-            }
-            r.sys_root = sys.clone();
-            let admit = |r: &LocalRunner| {
-                r.admit(
-                    b,
-                    &job(),
-                    Priority::P3,
-                    &unknown(),
-                    MachineNow {
-                        running: &[],
-                        last: LastStart::default(),
-                        now: 1000,
-                        force: false,
-                    },
-                )
-            };
-            assert_eq!(admit(&r), Err(WaitReason::OnBattery));
-            #[cfg(target_os = "linux")]
-            assert!(
-                r.degraded().is_some(),
-                "a machine admitting by count without a probe says so"
-            );
-            eitri::fs::write(b, sys.join("class/power_supply/AC/online"), "1\n").unwrap();
-            assert!(admit(&r).is_ok());
-        })
-        .unwrap();
-    }
-
-    /// [D] pure (`jobs start --force`): a job started past its soft holds is admitted on battery, which holds every other
-    /// job; the next job without it is held again
-    #[test]
-    fn a_forced_job_starts_here_on_battery() {
-        saman::entry(|b| {
-            let dir = tempfile::tempdir().unwrap();
-            let mut r = LocalRunner::new(b, Admission::Live, dir.path());
-            #[cfg(target_os = "linux")]
-            {
-                r.probe = None;
-            }
-            let sys = dir.path().join("sys");
-            for (name, kind, online) in [("BAT0", "Battery", None), ("AC", "Mains", Some("0"))] {
-                let p = sys.join("class/power_supply").join(name);
-                eitri::fs::create_dir_all(b, &p).unwrap();
-                eitri::fs::write(b, p.join("type"), format!("{kind}\n")).unwrap();
-                if let Some(o) = online {
-                    eitri::fs::write(b, p.join("online"), format!("{o}\n")).unwrap();
-                }
-            }
-            r.sys_root = sys;
-            let admit = |force: bool| {
-                r.admit(
-                    b,
-                    &job(),
-                    Priority::P3,
-                    &unknown(),
-                    MachineNow {
-                        running: &[],
-                        last: LastStart::default(),
-                        now: 1000,
-                        force,
-                    },
-                )
-            };
-            assert_eq!(admit(false), Err(WaitReason::OnBattery));
-            assert!(admit(true).is_ok(), "{:?}", admit(true));
-        })
-        .unwrap();
-    }
-
-    /// [D] pure (Review 22 second pass, nit 4): under a count the per-job ceiling caps the grant, and the reserve never
-    /// passes the cap
-    #[test]
-    fn a_counted_grant_never_passes_the_per_job_ceiling() {
-        saman::entry(|b| {
-            let dir = tempfile::tempdir().unwrap();
-            let r = LocalRunner::new(b, Admission::Live, dir.path());
-            r.set_max_job_mib(Some(2048));
-            let mut j = job();
-            j.spec.mem_mib = forseti::Range {
-                min: 1024,
-                max: 8192,
-            };
-            let g = admit_on(
-                &j,
-                Priority::P3,
-                &unknown(),
-                &laptop(1000),
-                &r.fallback_limits(),
-            )
-            .unwrap();
-            assert_eq!(g.mem_cap_mib, 2048);
-            assert!(g.reserve_mib <= 2048);
-            j.spec.mem_mib = forseti::Range {
-                min: 4096,
-                max: 8192,
-            };
-            let g = admit_on(
-                &j,
-                Priority::P3,
-                &unknown(),
-                &laptop(1000),
-                &r.fallback_limits(),
-            )
-            .unwrap();
-            assert_eq!((g.mem_cap_mib, g.reserve_mib), (2048, 2048));
-        })
-        .unwrap();
-    }
-
-    /// [D] pure (Task 33): `battery_ok` lets a job start on battery and the run is flagged; a run on mains, or one the
-    /// default would have paused, never is
-    #[test]
-    fn battery_ok_lets_a_job_run_on_battery_and_flags_it() {
-        saman::entry(|b| {
-            let dir = tempfile::tempdir().unwrap();
-            let r = LocalRunner::new(b, Admission::Fixed(2), dir.path());
-            let mut m = laptop(1000);
-            m.on_ac = false;
-            let ok = local_limits(32768, 16).with_battery_ok(true);
-            r.note_start("on-battery", &ok, &m);
+            let r = LocalRunner::new(b, Admission::Fixed(2), Path::new("/"));
+            r.note_battery_run("on-battery");
             assert!(r.ran_on_battery("on-battery"));
-            m.on_ac = true;
-            r.note_start("on-mains", &ok, &m);
-            assert!(!r.ran_on_battery("on-mains"));
             assert!(!r.ran_on_battery("never-started"));
         })
         .unwrap();
     }
 
-    /// [D] pure (§4.8): the laptop as a runner takes a light job and holds a heavy one (`Mode`).
+    /// [D] pure (Task 33): a setting change reaches a job that is already waiting, because every placement reads the
+    /// switches: the laptop is light-only until `heavy_until` is set, and again after it ended.
     #[test]
-    fn the_laptop_runner_takes_light_jobs_only() {
-        let limits = local_limits(32768, 16);
-        assert!(limits.light_only);
-        let m = laptop(1000);
-        assert!(admit_on(&job(), Priority::P3, &unknown(), &m, &limits).is_ok());
-        let mut heavy = job();
-        heavy.spec.weight = forseti::Weight::Heavy;
-        assert_eq!(
-            admit_on(&heavy, Priority::P3, &unknown(), &m, &limits),
-            Err(WaitReason::LightOnly)
-        );
-    }
-
-    /// [D] pure: this machine's reserve for the user is the `jobs.sizing` keys of the machine `local`, read at every use:
-    /// without them the light runner's 2048 MiB holds; with them the memory and the threads are theirs, in the limits the
-    /// probe admits under and in the ones a failed probe falls back to.
-    #[test]
-    fn the_local_runner_reads_its_reserve_from_the_setting() {
+    fn the_laptop_only_mode_ends_by_itself() {
         saman::entry(|b| {
             let r = LocalRunner::new(b, Admission::Fixed(4), Path::new("/"));
-            let (mib, cores) = (32768, 16);
-            assert_eq!(r.limits(mib, cores).reserve_user_mib, 2048);
-            let table = std::sync::Arc::new(std::sync::Mutex::new(serde_json::json!({})));
-            let read = table.clone();
-            r.read_sizing(std::sync::Arc::new(move || saman::lock(&read).clone()));
-            let plain = r.limits(mib, cores);
-            *saman::lock(&table) = serde_json::json!({"machine": {"local": {
-                "reserve-mib": 4096, "reserve-threads": 2}}});
-            let kept = r.limits(mib, cores);
-            assert_eq!(kept.reserve_user_mib, 4096);
-            assert_eq!(
-                kept.cores_usable + 2,
-                plain.cores_usable + plain.reserve_user_threads
-            );
-            assert_eq!(r.fallback_limits().reserve_user_mib, 4096);
-            *saman::lock(&table) = serde_json::json!({"machine": {"other": {"reserve-mib": 4096}}});
-            assert_eq!(
-                r.limits(mib, cores).reserve_user_mib,
-                2048,
-                "another machine's"
-            );
-        })
-        .unwrap();
-    }
-
-    /// [D] pure (Task 33): a setting change reaches a job that is already waiting, because every try reads the
-    /// settings: the heavy job held by the light-only rule starts after `heavy_until` is set and waits again after it
-    /// ended; a battery wait ends with `battery_ok`.
-    #[test]
-    fn a_setting_change_reaches_jobs_already_waiting() {
-        saman::entry(|b2| {
-            let r = LocalRunner::new(b2, Admission::Fixed(4), Path::new("/"));
-            let mut heavy = job();
-            heavy.spec.weight = forseti::Weight::Heavy;
-            let m = laptop(1000);
-            let try_heavy = |m: &MachineState| {
-                admit_on(&heavy, Priority::P3, &unknown(), m, &r.limits(32768, 16))
-            };
-            assert_eq!(
-                try_heavy(&m),
-                Err(WaitReason::LightOnly),
-                "held while it waits"
-            );
+            assert!(r.light_only_at(1000));
             r.set_heavy_until(Some(1600));
-            assert!(try_heavy(&m).is_ok(), "the next try sees the setting");
-            assert!(r.heavy_mode_at(1000));
-            let mut later = laptop(1600);
-            later.now = 1600;
-            assert_eq!(
-                try_heavy(&later),
-                Err(WaitReason::LightOnly),
-                "it ends by itself"
-            );
-            assert!(!r.heavy_mode_at(1600));
-            // the battery: a wait that ends when the setting is switched on, and back
-            let mut b = laptop(1000);
-            b.on_ac = false;
-            let light = || admit_on(&job(), Priority::P3, &unknown(), &b, &r.limits(32768, 16));
-            assert_eq!(light(), Err(WaitReason::OnBattery));
-            r.set_battery_ok(true);
-            assert!(light().is_ok());
-            r.set_battery_ok(false);
-            assert_eq!(light(), Err(WaitReason::OnBattery));
-            // a ceiling on one job's memory, as set
+            assert!(!r.light_only_at(1000) && r.heavy_mode_at(1000));
+            assert!(r.light_only_at(1600), "it ends by itself");
             r.set_max_job_mib(Some(1024));
-            assert_eq!(r.limits(32768, 16).max_job_mib, Some(1024));
+            assert_eq!(r.switches().2, Some(1024));
         })
         .unwrap();
-    }
-
-    /// [D] pure: the laptop keeps 2 GiB for its user (a job that would take it waits). (The pressures hold through the
-    /// controller's targets, not admission: allocator design, 5.3.)
-    #[test]
-    fn the_laptop_keeps_2_gb_for_its_user() {
-        let limits = local_limits(32768, 16);
-        assert_eq!(limits.reserve_user_mib, 2048);
-        let mut m = laptop(1000);
-        // floor 1536 + the user's 2048 + the job's 512: room at 4200, none at 3900
-        m.mem_available_mib = 4200;
-        assert!(admit_on(&job(), Priority::P3, &unknown(), &m, &limits).is_ok());
-        m.mem_available_mib = 3900;
-        assert!(matches!(
-            admit_on(&job(), Priority::P3, &unknown(), &m, &limits),
-            Err(WaitReason::NoRoom { .. })
-        ));
     }
 
     /// [D] deletion safety: the laptop's pass below `clean_below` removes an idle build dir past its age and never one in

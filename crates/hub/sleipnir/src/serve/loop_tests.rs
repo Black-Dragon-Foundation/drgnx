@@ -75,7 +75,6 @@ fn cfg(d: &Path) -> Config {
         island: None,
         features: vec![],
         exe: None,
-        scheduler: None,
         light: false,
     }
 }
@@ -419,22 +418,24 @@ fn the_watchdog_says_when_the_loop_stands_still() {
     .unwrap();
 }
 
-/// [D] (serve frame loop design, item 2; the concurrency audit, C4) With the admission held, the offers that come meanwhile
-/// wait in the owner, one is sent to the class at a time (so the class is never full, and each is weighed against the ones
-/// admitted before it); the loop never waits for the class: a ping is answered, and when the admission goes on every
-/// offer is answered.
+/// [D] (serve frame loop design, item 2; the concurrency audit, C4) With the machine's read held (the admission reads the
+/// machine), the offers that come meanwhile wait in the owner, one is sent to the class at a time (so the class is never
+/// full, and each is weighed against the ones admitted before it); the loop never waits for the class: a ping is
+/// answered, and when the read goes on every offer is answered.
 #[test]
 fn offers_wait_in_the_owner_while_the_admission_is_held_and_the_loop_never_waits() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        let (fake, open, said) = gated(b, d.path(), "reservations");
+        let (fake, open, said) = gated(b, d.path(), "machine");
+        let gated_now = fake.machine_gated.clone();
         let hub = start(d.path(), fake);
         hub.hello();
         hub.next(b, "the hello-ok", |f| {
             matches!(f, Frame::HelloOk { .. }).then_some(())
         });
+        *saman::lock(&gated_now) = true;
         hub.send(&offer("j0"));
-        heard(b, &said, "reservations");
+        heard(b, &said, "machine");
         for n in 1..=17 {
             hub.send(&offer(&format!("j{n}")));
         }

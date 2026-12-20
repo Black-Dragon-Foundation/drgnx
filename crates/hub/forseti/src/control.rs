@@ -309,6 +309,15 @@ pub struct StateFrame {
     pub ceiling_mib: u64,
     pub need_mib: u64,
     pub terms: FreeTerms,
+    /// The machine's `cache-margin-mib`: the room a cache needs on top of a job's estimate, in the one room formula
+    /// ([`fits`]).
+    #[serde(default = "default_cache_margin")]
+    pub cache_margin_mib: u64,
+}
+
+/// The default `cache-margin-mib` of a frame that does not carry one.
+fn default_cache_margin() -> u64 {
+    1024
 }
 
 /// The controller's knobs of the sizing settings (`near-end`, `owed-share`, `freeze-max`, `cache-margin-mib`).
@@ -366,11 +375,11 @@ fn est_in(est: &KeyEstimate, mode: Mode, ceiling_mib: u64) -> u64 {
     }
 }
 
-/// Whether a job with estimate EST, which declares at least MIN_MIB, fits a runner whose controller said FRAME, when its
-/// pull said FREE_MIB MiB free for jobs: the memory terms of the start rule (5.3.3, rules 2 and 3 and the ceiling). The
-/// hub reads it as a placement hint, so it answers a pull with a job that the runner's controller would start; the
-/// controller's own pull is what lets a job in, and the hub takes no decision from this figure. Err: the MiB the job
-/// needs, with its cache margin.
+/// The one room formula (the manager's call, 2026-12-20): whether a job with estimate EST, which declares at least
+/// MIN_MIB, fits a runner whose controller said FRAME, when FREE_MIB MiB are free for jobs: the memory terms of the start
+/// rule (5.3.3, rules 2 and 3 and the ceiling). The controller's start rule, the runner's admission ([`admit_room`]) and
+/// the hub's answer to a pull read this one function. A frame with no ceiling (0: none told yet) checks no ceiling. Err:
+/// the MiB the job needs, with its cache margin.
 pub fn fits(est: &KeyEstimate, min_mib: u64, frame: &StateFrame, free_mib: i64) -> Result<(), u64> {
     let mode = if frame.role == MachineRole::Dedicated {
         Mode::Away
@@ -378,7 +387,7 @@ pub fn fits(est: &KeyEstimate, min_mib: u64, frame: &StateFrame, free_mib: i64) 
         frame.mode
     };
     let e = est_in(est, mode, frame.ceiling_mib).max(min_mib);
-    let need = e + cache_margin(e);
+    let need = e + e.div_ceil(10).max(frame.cache_margin_mib);
     let roomy =
         frame.ceiling_mib == 0 || frame.need_mib + frame.terms.owed_mib + e <= frame.ceiling_mib;
     if free_mib > need as i64 && roomy {
@@ -393,13 +402,15 @@ pub fn fits(est: &KeyEstimate, min_mib: u64, frame: &StateFrame, free_mib: i64) 
 /// controller's start rule and the hub's placement hint read this one formula, so they never disagree (the manager's
 /// call, 2026-12-20: one room formula, owned by forseti). Err: the job waits for room, with its need and the free figure.
 pub fn admit_room(
-    _est: &KeyEstimate,
-    _min_mib: u64,
-    _frame: &StateFrame,
+    est: &KeyEstimate,
+    min_mib: u64,
+    frame: &StateFrame,
 ) -> Result<(), crate::model::WaitReason> {
-    Err(crate::model::WaitReason::NoRoom {
-        need_mib: 0,
-        free_mib: 0,
+    fits(est, min_mib, frame, frame.free_for_jobs_mib).map_err(|need_mib| {
+        crate::model::WaitReason::NoRoom {
+            need_mib,
+            free_mib: frame.free_for_jobs_mib,
+        }
     })
 }
 

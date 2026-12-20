@@ -67,8 +67,8 @@ changes that state, so `up` refuses such a runner instead of handing it to tests
 ## Runner-host tests
 
 `sleipnir`'s `tests/runner_host.rs` holds the rows that need a real user manager, cgroups and podman
-(`#[ignore = "runner-host"]`): the fake runner's own checks (what `fleet.sh s1` runs), the slice tree, job-exec, OOM
-and the reservation files. They run only inside a runner:
+(`#[ignore = "runner-host"]`): the fake runner's own checks (what `fleet.sh s1` runs), the slice tree, job-exec and
+OOM. They run only inside a runner:
 
 ```
 cargo test -p sleipnir --no-default-features --features linux --test runner_host --no-run   # in the dev container

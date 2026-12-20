@@ -1,7 +1,7 @@
 //! What `serve`'s calls work with off the loop (serve frame loop design, item 2): a [`Ctx`] holds the parts of a `serve`
-//! that never change while it runs (its config, the machine, its limits at the call, its scheduler and bundle), and a
+//! that never change while it runs (its config, the machine, its limits at the call, its bundle), and a
 //! call takes a copy with the owned inputs it needs. The machine and file work of an attempt is here: its checkout, its
-//! output folders, its reservation, its result, its kill and what it gives back.
+//! output folders, its result, its kill and what it gives back.
 
 use super::attempts::{self, LOG, Meta};
 use super::calls::AttemptKey;
@@ -10,7 +10,6 @@ use super::{
     BASE, CheckedOut, Config, OUTPUTS_MAX, PATCH_MAX, PoolLent, SyncIn, admit, note, now_s,
 };
 use crate::linux::jobexec;
-use crate::linux::reserve::Reservation;
 use crate::linux::result::ResultJson;
 use crate::proto::{JobRef, Sha256};
 use crate::sync::blobs::Store;
@@ -23,7 +22,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-/// A copy of what a call of `serve` reads of it: its config, the machine, the limits at the call, its scheduler and
+/// A copy of what a call of `serve` reads of it: its config, the machine, the limits at the call and
 /// the bundle it runs from. None of it is state an attempt changes.
 #[derive(Clone)]
 pub(super) struct Ctx {
@@ -32,7 +31,6 @@ pub(super) struct Ctx {
     pub limits: Limits,
     /// The machine's sizing settings at the call (the allocator's keys among them).
     pub sizing: forseti::SizingSettings,
-    pub scheduler: String,
     pub bundle: String,
 }
 
@@ -241,36 +239,6 @@ impl Ctx {
             .into_iter()
             .filter(|f| f.meta.hub_id == self.cfg.hub_id)
             .collect()
-    }
-
-    pub(super) fn unreserve(&self, b: &saman::Blocking, r: &JobRef) {
-        note(
-            "reservation",
-            self.platform.reservations(b).remove(
-                b,
-                &self.scheduler,
-                &admit::reservation_job(&r.job, r.attempt),
-            ),
-        );
-    }
-
-    /// Removes the reservation files of this scheduler that no attempt holding memory names (NAMED, by their file job name)
-    /// and whose process is gone.
-    pub(super) fn sweep_projection(
-        &self,
-        b: &saman::Blocking,
-        named: &std::collections::BTreeSet<String>,
-    ) {
-        let rs = self.platform.reservations(b);
-        for r in rs.read_own(b, &self.scheduler) {
-            let alive = self
-                .platform
-                .start_time(b, r.pid)
-                .is_ok_and(|t| t == r.start_time);
-            if !named.contains(&r.job) && !alive {
-                note("reservation", rs.remove(b, &self.scheduler, &r.job));
-            }
-        }
     }
 
     /// Writes REASON in DIR, then kills job ID's command: job-exec sees it end and writes the verdict the reason
@@ -616,30 +584,6 @@ impl Ctx {
         } else {
             forseti::WaitReason::OutputBusy { output }
         })
-    }
-
-    /// The attempt's reservation passes to its job-exec (PID), which outlives this `serve`.
-    pub(super) fn hand_reservation(&self, b: &saman::Blocking, meta: &Meta, pid: u32) {
-        let Ok(start_time) = self.platform.start_time(b, pid) else {
-            annall::eline!(
-                "sleipnir serve: {}'s job-exec pid {pid}: its reservation stays with this serve",
-                meta.r.job
-            );
-            return;
-        };
-        let r = Reservation {
-            scheduler: self.scheduler.clone(),
-            pid,
-            boot_id: self.platform.boot_id(b),
-            start_time,
-            job: admit::reservation_job(&meta.r.job, meta.r.attempt),
-            reserve_mib: meta.grant.reserve_mib,
-            current_mib: 0,
-            expires: now_s() + meta.spec.timeout_s + admit::RESERVATION_SLACK_S,
-        };
-        if let Err(e) = self.platform.reservations(b).put(b, &r) {
-            annall::eline!("sleipnir serve: the reservation of {}: {e}", meta.r.job);
-        }
     }
 
     /// Ends an attempt that couldn't start: `infra: REASON` (setup, or the pack's refusal), WHY in its log.

@@ -6,7 +6,6 @@ use crate::disk::hold::disk_hold;
 use crate::model::{
     Expected, Job, JobId, Lane, Limits, MachineState, Priority, RunningJob, WaitReason,
 };
-use crate::reserve::count_others;
 
 /// The least time between two starts on one machine by default ([`Limits::start_gap_s`]).
 pub const START_GAP_S: u64 = 10;
@@ -62,17 +61,15 @@ fn pressure(what: &'static str, value: f64, limit: f64) -> Result<(), WaitReason
     }
 }
 
-/// `mem = MemAvailable − floor − reserve_user − Σ ours held beyond use − others`, where others are counted by
-/// [`crate::count_others`] on this boot (the probe has already dropped those whose process is gone);
-/// `cpu = cores_usable − Σ expected CPU`, an unknown job counting its grant's cores.
+/// `mem = MemAvailable − floor − reserve_user − Σ ours held beyond use`: another program's memory shows only as a lower
+/// `MemAvailable` (no other scheduler keeps files to count); `cpu = cores_usable − Σ expected CPU`, an unknown job
+/// counting its grant's cores.
 pub fn budget(m: &MachineState, limits: &Limits) -> Budget {
     let ours: u64 = m.running.iter().map(|r| held_beyond_use(r, m.now)).sum();
-    let others = count_others(&m.others, &m.boot_id, &|_, _| true, "", m.now);
     let mem_mib = m.mem_available_mib as i64
         - limits.floor_mib as i64
         - limits.reserve_user_mib as i64
-        - ours as i64
-        - others as i64;
+        - ours as i64;
     // while a timing job holds the island, work has the other cores; the timing job's own CPU is the island's
     let held = m
         .island

@@ -7,8 +7,8 @@
 //! It lives on stdin and stdout and exits at their end (or at `bye`, or when no frame came for 45 s): nothing is
 //! installed or enabled, and between connections the runner has only its folder and, with linger, the attempts still
 //! running in their own units. At every `hello` it re-probes linger and the runner contract and lists its attempts
-//! from `<root>/jobs/`. It sends `ready` every 2 s and at every job end. An `offer` is admitted by `forseti` under the
-//! machine's admission lock ([`admit`]); an admitted attempt's inputs come by `sync-have`, answered with what the
+//! from `<root>/jobs/`. It sends `ready` every 2 s and at every job end. An `offer` is admitted by `forseti` on the
+//! controller's last `state` frame ([`admit`]); an admitted attempt's inputs come by `sync-have`, answered with what the
 //! runner lacks (`sync-need`: the overlay's blobs, the commit), which comes as blobs, an origin fetch (in a thread of
 //! its own, so pings go on) or a bundle; a `start` checks the attempt's slot out (`crate::sync::slot`) and runs it as a
 //! transient unit running `sleipnir job-exec`;
@@ -140,9 +140,6 @@ pub struct Config {
     /// The installed `sleipnir` this `serve` runs from, when it is not the process's own binary (the hub's in-process
     /// runner: its bundle is installed under the root, and the hub is the binary that runs). None: this process's.
     pub exe: Option<PathBuf>,
-    /// The scheduler name of its reservations, when not `drgnx-<hub_id>` (the hub's own machine keeps two schedulers,
-    /// the in-place jobs' and this one's, so their reservation files never collide). None: the default.
-    pub scheduler: Option<String>,
     /// A light runner (the laptop, §4.8): light jobs only and the user's reserve ([`forseti::Limits::light_runner`]), and
     /// the hub's live switches ([`Frame::Rules`]) change its admission.
     pub light: bool,
@@ -159,14 +156,14 @@ fn plain(s: &str) -> bool {
 
 impl Config {
     /// `--root DIR --prefix P --hub-id H [--watchdog DIR] [--allow-own-account] [--allow-admin] [--io-pct N]
-    /// [--island CPUS] [--feature PROJECT:FEATURE]… [--name N] [--scheduler S] [--light]`. The role and the reserves are
-    /// not flags: the hub sends them in the `machine` frame ([`Frame::Machine`]). The last three flags make the hub's own
-    /// runner a process: its name, its scheduler and the light rules (the hub starts it, see [`Config::to_args`]).
+    /// [--island CPUS] [--feature PROJECT:FEATURE]… [--name N] [--light]`. The role and the reserves are
+    /// not flags: the hub sends them in the `machine` frame ([`Frame::Machine`]). The last two flags make the hub's own
+    /// runner a process: its name and the light rules (the hub starts it, see [`Config::to_args`]).
     pub fn parse(b: &saman::Blocking, args: &[&str]) -> villa::Result<Config> {
         let (mut root, mut prefix, mut hub_id) = (None, None, None);
         let (mut watchdog, mut island) = (None, None);
         let mut io_pct: Option<u64> = None;
-        let (mut name, mut scheduler, mut light) = (None, None, false);
+        let (mut name, mut light) = (None, false);
         let mut features: Vec<String> = vec![];
         let mut allow = crate::darwin::probe::Allow::default();
         let mut it = args.iter();
@@ -194,7 +191,6 @@ impl Config {
                 "--allow-admin" => allow.admin = true,
                 "--island" => island = Some(val()?),
                 "--name" => name = Some(val()?),
-                "--scheduler" => scheduler = Some(val()?),
                 "--light" => light = true,
                 "--io-pct" => {
                     let v = val()?;
@@ -257,7 +253,6 @@ impl Config {
             island,
             features,
             exe: None,
-            scheduler,
             light,
         })
     }
@@ -285,13 +280,6 @@ impl Config {
         base.with_reserve(mib, threads)
             .and_then(|l| l.with_io_pct(self.io_pct.map(|n| n as f64)))
             .map_err(|e| villa::Error::invalid(e.to_string()))
-    }
-
-    /// This hub's scheduler name in the reservation files.
-    pub fn scheduler(&self) -> String {
-        self.scheduler
-            .clone()
-            .unwrap_or_else(|| format!("drgnx-{}", self.hub_id))
     }
 }
 
@@ -533,7 +521,6 @@ pub struct Serve<W: Write + 'static> {
     /// The machine: everything `serve` asks of it goes through here. Shared, so a call can run on a worker thread.
     platform: std::sync::Arc<dyn Platform>,
     limits: Limits,
-    scheduler: String,
     /// The `bin/<name>` folder this one runs from (empty outside a bundle).
     bundle: String,
     live: BTreeMap<(String, u32), Live>,
@@ -709,7 +696,6 @@ impl<W: Write + 'static> Serve<W> {
         // one serve per hub and runner folder (design decision 5): a second serve of this hub would take the first's
         // live work for dead work. The kernel ends the lock with the process, so a crash never leaves it held.
         let root_lock = take_root(b, &cfg.root, &cfg.hub_id)?;
-        let scheduler = cfg.scheduler();
         // the light rules first: the reserve the hub passed is set on top of them, never under
         // a runner is a shared machine until the hub's `machine` frame says what it is for ([`Frame::Machine`])
         let sizing = forseti::SizingSettings::default();
@@ -736,7 +722,6 @@ impl<W: Write + 'static> Serve<W> {
             calls: Default::default(),
             platform: platform.into(),
             limits,
-            scheduler,
             bundle,
             live: BTreeMap::new(),
             units_ask: BTreeMap::new(),
@@ -803,15 +788,13 @@ impl<W: Write + 'static> Serve<W> {
         Ok(s)
     }
 
-    /// What a call reads of this `serve` ([`work::Ctx`]): its config, the machine, its limits now, its scheduler and
-    /// bundle.
+    /// What a call reads of this `serve` ([`work::Ctx`]): its config, the machine, its limits now and its bundle.
     fn ctx(&self) -> work::Ctx {
         work::Ctx {
             cfg: self.cfg.clone(),
             platform: self.platform.clone(),
             limits: self.limits,
             sizing: self.sizing.clone(),
-            scheduler: self.scheduler.clone(),
             bundle: self.bundle.clone(),
         }
     }
@@ -826,23 +809,6 @@ impl<W: Write + 'static> Serve<W> {
     fn load_running(&mut self, b: &saman::Blocking) {
         let found = self.ctx().ours(b, &self.held());
         self.take_running(found);
-    }
-
-    /// The reservation files of other schedulers' view ([`crate::linux::reserve`]) are a projection of the attempts' records:
-    /// at each hello every file of ours that no attempt holding memory names and whose process is gone goes (a crash
-    /// between the record and the file, a refused start, a lost link left them), so the projection is the record set and
-    /// nothing else. A file of a live process is never touched: it may be an admission that is under way.
-    fn sweep_projection(&mut self) {
-        let named: BTreeSet<String> = self
-            .live
-            .values()
-            .filter(|l| l.meta.record.counts())
-            .map(|l| admit::reservation_job(&l.meta.r.job, l.meta.r.attempt))
-            .collect();
-        let ctx = self.ctx();
-        self.control("reservation sweep", move |b| {
-            ctx.sweep_projection(b, &named);
-        });
     }
 
     /// [`Serve::load_running`] of FOUND, this hub's attempts in the folder as a scan found them.
@@ -1181,7 +1147,6 @@ impl<W: Write + 'static> Serve<W> {
         if self.pool_adopt() == Next::Stop {
             return Next::Stop;
         }
-        self.sweep_projection();
         // what a crashed runner or a lost hub left (units, scopes, cgroups): the running attempts are taken on, so none is
         // taken for a leak; the hello is the event, no timer
         self.cleanup(b);
@@ -1808,7 +1773,6 @@ impl<W: Write + 'static> Serve<W> {
             "cancel",
             Some(key),
             move |b| {
-                // (the reservation file goes with the cleanup that the attempt's end runs: `Attempt::owed`)
                 ctx.write_result(b, &dir, &meta, Verdict::Cancelled);
             },
             move |s, _b, done| {

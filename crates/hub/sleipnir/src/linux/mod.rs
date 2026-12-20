@@ -1,5 +1,5 @@
-//! The Linux side of a runner: what a scheduler reads about the machine ([`probe`]), the files two schedulers on one
-//! machine share ([`reserve`]), and the executor: the slice tree ([`slices`]), a job's unit ([`unit`]), job-exec
+//! The Linux side of a runner: what a scheduler reads about the machine ([`probe`]), a process's start time
+//! ([`procstart`]), and the executor: the slice tree ([`slices`]), a job's unit ([`unit`]), job-exec
 //! ([`jobexec`]) and its `result.json` ([`result`]), a job's disk watch ([`disk`]), live resizing ([`resize`]), the row parsers ([`parse`]), the one
 //! podman argv ([`podman`]), a stage's writable layer over its tree ([`overlay`]), whether podman can run a networked job ([`netcheck`]), a confined SELinux login that can't
 //! run containers ([`confined`]), jobq's shim ([`shim`]), the start-up sweep's removals ([`sweep`]) and the progress guard ([`progress`]).
@@ -46,11 +46,11 @@ pub mod netwatch;
 pub mod peaks;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod probe;
-/// the progress guard reads cgroups through the probe where there is one; elsewhere (Android) no slice can be read
-pub mod progress;
 /// also a Mac runner's (its start times from `proc_pidinfo`)
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub mod reserve;
+pub mod procstart;
+/// the progress guard reads cgroups through the probe where there is one; elsewhere (Android) no slice can be read
+pub mod progress;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod resize;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

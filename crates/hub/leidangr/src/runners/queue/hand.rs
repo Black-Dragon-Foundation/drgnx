@@ -475,7 +475,7 @@ impl Queue {
 
     pub fn machine_block_on_owner(&self, now: u64) -> Vec<runstav::methods::runners::MachineLine> {
         self.sync_clock(now);
-        self.hand(move |b, q, st| q.machine_block_in(b, st, now))
+        self.hand(move |_, q, st| q.machine_block_in(st, now))
     }
 
     pub fn artifact_lines_on_owner(

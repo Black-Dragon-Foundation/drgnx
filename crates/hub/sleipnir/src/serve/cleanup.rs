@@ -35,8 +35,6 @@ pub struct Seen {
     pub scopes: Vec<Scope>,
     /// The cgroup folders that exist under each job slice of ours, up or not.
     pub cgroups: Vec<SliceTree>,
-    /// The job names of this scheduler's reservation files that exist (`admit::reservation_job`).
-    pub reservations: HashSet<String>,
 }
 
 /// A failed `libpod-conmon-<id>.scope` unit: podman made it for a container; it keeps its slice loaded until it is reset.
@@ -79,9 +77,6 @@ pub enum Remove {
     Scope(String),
     /// An empty cgroup folder under a job slice of an ended job: `rmdir` (the kernel refuses one that holds a process).
     Cgroup(PathBuf),
-    /// The reservation file (its job name) of an attempt that holds no memory: `Attempt::owed().reservation` is the one
-    /// rule, and this pass the one removal (the end and the cancel of an attempt run a cleanup).
-    Reservation(String),
 }
 
 /// The machine as the cleanup reads and changes it: systemd, podman and the cgroup tree. The real one is
@@ -243,13 +238,6 @@ pub fn plan(owner: &Owner, seen: &Seen) -> Vec<Remove> {
             {
                 out.extend(t.dirs.iter().cloned().map(Remove::Cgroup));
             }
-        }
-    }
-    // the reservation file of an attempt that holds no memory (its record says so): the one removal of that file
-    for f in seen.folders.iter().filter(ours) {
-        let job = crate::serve::admit::reservation_job(&f.meta.r.job, f.meta.r.attempt);
-        if f.meta.record.owed().reservation && seen.reservations.contains(&job) {
-            out.push(Remove::Reservation(job));
         }
     }
     // job folders and bundles are the disk engine's (runner disk spec §12): items in the register, removed by value
@@ -514,31 +502,6 @@ mod tests {
         assert!(
             !p.contains(&slice("s1")),
             "a started attempt holds its slice: {p:?}"
-        );
-    }
-
-    /// [D] (batch 6 part 2) `Attempt::owed` is the one rule for an attempt's reservation file and the cleanup its one
-    /// removal: the file of an attempt that holds no memory goes, the file of one that holds it stays, and a file that is
-    /// not there is not asked for.
-    #[test]
-    fn the_reservation_of_an_attempt_that_holds_no_memory_is_removed_by_the_plan() {
-        let mut ended = folder("hubA", "e1", AttemptState::Finished, false, 10);
-        ended.meta.record.phase = forseti::attempt::Phase::Kept {
-            cause: forseti::attempt::Cause::Finished,
-        };
-        let running = folder("hubA", "r1", AttemptState::Running, false, 10);
-        let gone = folder("hubA", "g1", AttemptState::Finished, true, 10);
-        let seen = Seen {
-            folders: vec![ended, running, gone],
-            reservations: HashSet::from(["e1-1".to_string(), "r1-1".to_string()]),
-            ..Seen::default()
-        };
-        let p = plan(&A, &seen);
-        assert!(p.contains(&Remove::Reservation("e1-1".into())), "{p:?}");
-        assert!(!p.contains(&Remove::Reservation("r1-1".into())), "{p:?}");
-        assert!(
-            !p.contains(&Remove::Reservation("g1-1".into())),
-            "no file, no removal: {p:?}"
         );
     }
 
@@ -1074,7 +1037,6 @@ mod tests {
         cgroups: Vec<SliceTree>,
         /// Folders that hold a process: `rmdir` refuses them.
         busy: HashSet<PathBuf>,
-        reservations: HashSet<String>,
     }
 
     struct Fake(std::sync::Mutex<World>);
@@ -1096,7 +1058,6 @@ mod tests {
                 timing: w.timing.clone(),
                 scopes: w.scopes.clone(),
                 cgroups: w.cgroups.clone(),
-                reservations: w.reservations.clone(),
             }
         }
 
@@ -1119,9 +1080,6 @@ mod tests {
                     }
                 }
                 Remove::Scope(n) => w.scopes.retain(|s| s.name != *n),
-                Remove::Reservation(job) => {
-                    w.reservations.remove(job);
-                }
                 Remove::Cgroup(p) => {
                     if w.busy.contains(p) {
                         return Err(villa::Error::io(format!("{}: busy", p.display())));
@@ -1184,7 +1142,6 @@ mod tests {
                 .chain([tree("x1", "work")])
                 .collect(),
             busy: HashSet::new(),
-            reservations: HashSet::new(),
         }
     }
 

@@ -3,7 +3,7 @@
 //! [`Attempt::step`] changes its [`Phase`]. The phase says what the attempt holds (memory while it counts), whether the
 //! hub names it (a running attempt the hub's list does not name is held for its grace, then ended), whether its result
 //! is kept for the hub, and when the record is closed ([`Attempt::owed`] says what the runner then removes: the
-//! reservation file, the job slice, the folder). The hub holds no copy of it: it hears the runner's `state` frame (with a
+//! job slice, the folder). The hub holds no copy of it: it hears the runner's `state` frame (with a
 //! [`Version`]) and gives a job only to a runner that pulls.
 //!
 //! The pure parts only: the state type, its steps, what a set of attempts holds, the settle at a runner's start, and the
@@ -323,13 +323,11 @@ impl Attempt {
         }
     }
 
-    /// What the runner owes the machine at this phase: what must be gone now. The reservation file goes with the
-    /// memory, the slice with the unit, the folder with the close.
+    /// What the runner owes the machine at this phase: what must be gone now. The slice goes with the unit, the
+    /// folder with the close.
     pub fn owed(&self) -> Owed {
-        let down = !self.counts();
         Owed {
-            reservation: down,
-            slice: down,
+            slice: !self.counts(),
             folder: self.over(),
         }
     }
@@ -372,8 +370,6 @@ impl Attempt {
 /// What the runner owes the machine for an attempt in its phase: each field says that the thing must be gone.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Owed {
-    /// The reservation file other schedulers read (the projection of an attempt that holds memory).
-    pub reservation: bool,
     /// The job's systemd slice, its cgroups and its conmon scopes (the unit is down).
     pub slice: bool,
     /// The attempt's folder (its record is closed: the disk plan may take it).
@@ -685,7 +681,7 @@ mod tests {
         );
     }
 
-    // [D] pure: what the runner owes the machine at each phase: the reservation file and the slice go with the memory,
+    // [D] pure: what the runner owes the machine at each phase: the slice goes with the memory,
     // the folder with the close
     #[test]
     fn the_runner_owes_the_machine_what_the_phase_says() {
@@ -706,7 +702,6 @@ mod tests {
             assert_eq!(owed(live), none, "{live:?}: all of it is live");
         }
         let down = Owed {
-            reservation: true,
             slice: true,
             folder: false,
         };

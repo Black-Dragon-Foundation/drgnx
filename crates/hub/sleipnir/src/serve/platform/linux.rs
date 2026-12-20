@@ -9,7 +9,6 @@ use crate::linux::jobexec::{HELPER_SOCK, HelperSpec, JobExec};
 use crate::linux::parse::Parser;
 use crate::linux::podman::{self, Caps, ContainerImage, ContainerReq, RunnerArgs, RunnerMounts};
 use crate::linux::probe::{self, Probe};
-use crate::linux::reserve::{self, Reservations};
 use crate::linux::resize;
 use crate::linux::{run, slices, unit};
 use crate::proto::{Facts, Missing};
@@ -64,7 +63,7 @@ pub struct LinuxPlatform {
 
 impl LinuxPlatform {
     pub fn new(b: &saman::Blocking, cfg: &Config, exe: &Path) -> villa::Result<LinuxPlatform> {
-        let probe = Probe::system(b, &cfg.name, &cfg.scheduler(), SLICE_ROOT, &cfg.root)
+        let probe = Probe::system(b, &cfg.name, SLICE_ROOT, &cfg.root)
             .map_err(|e| villa::Error::unavailable(format!("the probe: {e}")))?;
         let conf = eitri::read_string(
             b,
@@ -373,14 +372,6 @@ impl Platform for LinuxPlatform {
             features.push("account:admin".into());
         }
         (limits, late, features)
-    }
-
-    fn reservations(&self, _b: &saman::Blocking) -> Reservations {
-        self.probe.reservations()
-    }
-
-    fn start_time(&self, b: &saman::Blocking, pid: u32) -> io::Result<u64> {
-        reserve::start_time(b, pid)
     }
 
     fn current_mib(&self, b: &saman::Blocking, id: &str) -> Option<u64> {
@@ -1089,8 +1080,6 @@ impl Platform for LinuxPlatform {
             root: root.to_path_buf(),
             work_dir: self.probe.slice_dir(&format!("{SLICE_ROOT}-work.slice")),
             timing_dir: self.probe.slice_dir(&format!("{SLICE_ROOT}-timing.slice")),
-            reservations: self.probe.reservations(),
-            scheduler: self.probe.scheduler.clone(),
         };
         let owner = cleanup::OwnerBuf::of(owner);
         Box::new(move |b| cleanup::pass(b, &host, &owner.owner()))

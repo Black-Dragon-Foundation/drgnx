@@ -299,8 +299,8 @@ failed, and the fused order stands) and `cpu-fallback` (the built-in model lost 
 question that asks for no vectors (`mode: text`, `regex` or `pattern`) carries no notice and prints no vectors line:
 nothing is missing from it, and you chose the mode. Any other answer with no vectors gives the reason as `no-model` or
 `embed-down`; the text of a reason is never a default. The same
-rows are in `ratatoskr doctor --json` as `degraded`, with the machine's job admission (`probe-down`, `probe-missing`:
-jobs are admitted by count) and in `jobs --once` under the machine.
+rows are in `ratatoskr doctor --json` as `degraded`, with the machine's job admission (`jobs-off`: you switched this
+machine's jobs off) and in `jobs --once` under the machine.
 
 With no project open, the hub's `status` names the embedder as `embedder` from the hub's start. `state` is one of:
 - `planned`: `device` is the GPU the engine is planned on (what the machine offers; the same reading as the `vendors`

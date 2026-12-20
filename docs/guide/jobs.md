@@ -114,7 +114,10 @@ When no machine can take a job because of a missing device, `jobs why` names eac
 
 A stuck job's stop leaves a report, `<hub state>/reports/<time>-<job>.txt`, and sends one notice that names the job, the
 rule and the report. Under this machine the view also shows the output pool (each output folder with its size and how
-long it has been idle: `output pool/…: 2048 MiB, idle 3d`) and, when the machine's probe fails, that jobs are then admitted by count with the laptop's own rules kept
+long it has been idle: `output pool/…: 2048 MiB, idle 3d`). A job that runs in the hub's own process tree (a
+session's, a sealed or keyed one, a server) starts only when this machine's runner `local` has room for it by its
+controller's last state, the same room that runner gives its own jobs; while it waits, `jobs why J` names what the
+controller says (its state, or the memory the job needs and the memory free for jobs). The laptop's own rules hold
 (light jobs only, no jobs on battery, the per-job ceiling). `jobs why J` says when a job started on battery because
 `battery_ok` allowed it.
 

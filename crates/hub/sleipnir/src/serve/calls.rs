@@ -33,7 +33,7 @@ fn sent_now() -> stund::Pace {
 pub(super) static PROBE: Class = Class::new("serve-probe", 1, 4);
 /// The machine reads of `ready` (`/proc`, cgroups, the slots), the telemetry headroom, the watchdog's files.
 pub(super) static SAMPLE: Class = Class::new("serve-sample", 1, 2);
-/// An offer's admission and a grow, under the machine's admission lock (in order).
+/// An offer's admission and a grow, in order.
 pub(super) static ADMIT: Class = Class::new("serve-admit", 1, 16);
 /// An attempt's checkout, preparation, launch and end.
 pub(super) static ATTEMPT: Class = Class::new("serve-attempt", 2, 32);

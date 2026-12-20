@@ -192,8 +192,7 @@ impl Ctx {
         Started::Launched(self.launch(b, prep))
     }
 
-    /// Launches the prepared attempt P: its record says its unit and start, and its reservation passes to its
-    /// job-exec; one that can't start ends `infra: setup` (or `infra: pack`), never runs some other way.
+    /// Launches the prepared attempt P: its record says its unit and start; one that can't start ends `infra: setup` (or `infra: pack`), never runs some other way.
     fn launch(&self, b: &saman::Blocking, p: Prepared) -> Launched {
         let Prepared {
             dir,
@@ -244,7 +243,7 @@ impl Ctx {
         });
         note_phase(b, &dir, name::LAUNCH, &lap);
         match launched {
-            Ok((unit, pid)) => {
+            Ok((unit, _pid)) => {
                 let at = now_s();
                 meta.unit = Some(unit.clone());
                 if let Err(e) = meta.record.step(forseti::attempt::Event::Launch { at }) {
@@ -253,7 +252,6 @@ impl Ctx {
                 if let Err(e) = attempts::write_meta(b, &dir, &meta) {
                     annall::eline!("sleipnir serve: the attempt's record: {e}");
                 }
-                self.hand_reservation(b, &meta, pid);
                 Launched::Ok {
                     unit,
                     at,

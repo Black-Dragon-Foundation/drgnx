@@ -5,7 +5,6 @@
 
 use super::{LaunchReq, Platform, Storage};
 use crate::linux::parse::RowVerdict;
-use crate::linux::reserve::Reservations;
 use crate::linux::result::{ResultJson, RowResult};
 use crate::proto::{Facts, Missing};
 use crate::serve::attempts::LOG;
@@ -105,7 +104,7 @@ pub struct Calls {
 /// The units the fake says are up, shared with the test.
 pub type Up = Shared<BTreeSet<String>>;
 
-/// A gate on some of the fake's calls (`contract`, `reservations`, `launch`, `kill`, `cleanup-pass`, `attempt-ended`, `artifact-commit`): each says its name as it begins,
+/// A gate on some of the fake's calls (`contract`, `machine`, `launch`, `kill`, `cleanup-pass`, `attempt-ended`, `artifact-commit`): each says its name as it begins,
 /// and the one the gate holds waits until the test lets it through, so a test sees what `serve` does while a call of
 /// the machine is slow.
 pub struct Gate {
@@ -139,7 +138,7 @@ impl Gate {
 
 /// The fake machine: a 32 GB, 8-core shared machine with 500 of 1000 GB free, where every launched attempt passes.
 pub struct Fake {
-    /// The folder of the reservation files.
+    /// The fake machine's runtime folder (`$XDG_RUNTIME_DIR`): nothing of `serve`'s is written there.
     pub runtime: PathBuf,
     /// What it was asked.
     pub calls: Shared<Calls>,
@@ -165,6 +164,9 @@ pub struct Fake {
     pub avail_mib: Shared<u64>,
     /// Whether a look at an attempt's unit fails now (the tool does not answer): a test changes it while `serve` runs.
     pub look_fails: Shared<bool>,
+    /// Whether a read of the machine goes through the gate as `machine` (an admission reads it): a test sets it once the
+    /// hello, which reads it too, is answered.
+    pub machine_gated: Shared<bool>,
     /// The wake `serve` armed for the pressure trigger (`calls.psi_trigger` set): a test calls it as the kernel would.
     pub pressure_wake: Shared<Option<Box<dyn Fn() -> bool + Send>>>,
     /// The wake `serve` armed for presence: a test calls it with the sessions, as logind's source would.
@@ -188,7 +190,7 @@ impl Fake {
         }
     }
 
-    /// A fake with RUNTIME for its reservation files and nothing recorded yet.
+    /// A fake with RUNTIME its runtime folder and nothing recorded yet.
     pub fn new(runtime: PathBuf) -> Fake {
         Fake {
             runtime,
@@ -207,6 +209,7 @@ impl Fake {
             ends: true,
             avail_mib: Arc::new(Mutex::new(16_384)),
             look_fails: Shared::default(),
+            machine_gated: Shared::default(),
             pressure_wake: Shared::default(),
             presence_wake: Shared::default(),
         }
@@ -258,10 +261,13 @@ impl Platform for Fake {
 
     fn machine(
         &self,
-        _b: &saman::Blocking,
+        b: &saman::Blocking,
         now: u64,
         limits: &Limits,
     ) -> io::Result<forseti::MachineState> {
+        if *saman::lock(&self.machine_gated) {
+            self.at(b, "machine");
+        }
         // the free space is what `df` reads next: admission and the disk guard see one disk
         // read before the literal below: a lock taken inside it lives to its end, where `on_ac` takes it again
         let mem_some10 = saman::lock(&self.calls).mem_psi;
@@ -296,7 +302,6 @@ impl Platform for Fake {
             running: vec![],
             features: self.features.clone(),
             reachable: true,
-            others: vec![],
             island: None,
         })
     }
@@ -333,13 +338,6 @@ impl Platform for Fake {
         let mut features = vec!["fake-feature".to_string()];
         features.extend(self.features.iter().cloned());
         (None, None, features)
-    }
-    fn reservations(&self, b: &saman::Blocking) -> Reservations {
-        self.at(b, "reservations");
-        Reservations::at(&self.runtime)
-    }
-    fn start_time(&self, _b: &saman::Blocking, _pid: u32) -> io::Result<u64> {
-        Ok(7)
     }
     fn current_mib(&self, _b: &saman::Blocking, _job: &str) -> Option<u64> {
         Some(saman::lock(&self.calls).used_mib.unwrap_or(10))
@@ -493,8 +491,8 @@ impl Platform for Fake {
     fn cleanup_pass(
         &self,
         b2: &saman::Blocking,
-        root: &Path,
-        owner: &cleanup::Owner,
+        _root: &Path,
+        _owner: &cleanup::Owner,
     ) -> Box<dyn FnOnce(&saman::Blocking) + Send> {
         // made on the loop itself: a test holds it here to hold the loop
         self.at(b2, "cleanup-pass");
@@ -502,35 +500,11 @@ impl Platform for Fake {
         c.cleanups += 1;
         let threads = c.cleanup_threads.clone();
         let panics = c.cleanup_panics;
-        // the one removal of a reservation file is the plan's (what the real host does with `Remove::Reservation`)
-        let (root, own, up) = (
-            root.to_path_buf(),
-            cleanup::OwnerBuf::of(owner),
-            self.up.clone(),
-        );
-        let reservations = Reservations::at(&self.runtime);
-        let scheduler = format!("drgnx-{}", owner.hub_id);
-        Box::new(move |b| {
+        // the fake has no units, containers or cgroups: the pass only says that it ran
+        Box::new(move |_b| {
             let name = std::thread::current().name().unwrap_or("").to_string();
             saman::lock(&threads).push(name);
             assert!(!panics, "a test's cleanup pass dies");
-            let seen = cleanup::Seen {
-                folders: crate::serve::attempts::scan(b, &root, &|u| saman::lock(&up).contains(u)),
-                reservations: reservations
-                    .read_own(b, &scheduler)
-                    .into_iter()
-                    .map(|r| r.job)
-                    .collect(),
-                ..Default::default()
-            };
-            for r in cleanup::plan(&own.owner(), &seen) {
-                if let cleanup::Remove::Reservation(job) = r {
-                    annall::done(
-                        reservations.remove(b, &scheduler, &job),
-                        "the fake's reservation",
-                    );
-                }
-            }
         })
     }
     fn pressure(&self) -> Option<Level> {

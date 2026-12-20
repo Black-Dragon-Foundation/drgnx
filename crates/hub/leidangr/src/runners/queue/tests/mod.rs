@@ -110,6 +110,31 @@ fn test_queue_unrestored(
     (q, rx)
 }
 
+/// A fresh, restored queue over DIR whose machine admits in-place jobs on its own serve's pull and `state` frame
+/// ([`super::super::local::Admission::Live`]), not by count.
+fn live_queue(
+    b2: &saman::Blocking,
+    dir: &std::path::Path,
+) -> (TestQueue, mpsc::UnboundedReceiver<LinkEvent>) {
+    let at = dir.to_path_buf();
+    let local = crate::blocking(b2, move |b| {
+        LocalRunner::new(b, super::super::local::Admission::Live, &at)
+    });
+    let (q, rx) = Queue::for_test(
+        b2,
+        QueueCfg {
+            hub_id: "h".into(),
+            exec_root: dir.to_path_buf(),
+            local,
+            store: dir.join("jobs.db"),
+        },
+    );
+    let restored =
+        super::hand::block(q.restore_owned(Kept::default(), std::collections::HashSet::new()));
+    assert!(restored.is_ok(), "the test queue's restore: {restored:?}");
+    (q, rx)
+}
+
 /// This machine's runner with one slot over DIR. The helpers here are called from sync tests and from inside a test's
 /// runtime alike: its open is a step on a thread of its own ([`crate::blocking`]).
 fn one_slot_runner(b2: &saman::Blocking, dir: &std::path::Path) -> LocalRunner {

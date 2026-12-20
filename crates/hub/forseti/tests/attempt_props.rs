@@ -1,6 +1,6 @@
 //! Properties of the runner's attempt records ([D] pure, proptest): random sequences of admissions, launches, the hub's
 //! lists, the clock, cancels, ends, hand-backs, collects, link loss, runner restarts and hub restarts, with the hub's
-//! frames in any order, and a model machine (reservation file, job slice, folder) that the runner clears by what each
+//! frames in any order, and a model machine (job slice, folder) that the runner clears by what each
 //! record [owes](Attempt::owed). The code is `forseti::attempt`: the same `step`, `owed`, `held_mib` and `sweep` the
 //! runner uses.
 
@@ -48,7 +48,6 @@ fn op() -> impl Strategy<Value = Op> {
 /// What exists on the machine for one attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Machine {
-    reservation: bool,
     slice: bool,
     folder: bool,
 }
@@ -94,9 +93,6 @@ impl Sim {
     fn clear(&mut self) {
         for (r, m) in self.rs.iter().zip(self.machine.iter_mut()) {
             let owed = r.owed();
-            if owed.reservation {
-                m.reservation = false;
-            }
             if owed.slice {
                 m.slice = false;
             }
@@ -106,20 +102,14 @@ impl Sim {
         }
     }
 
-    /// The machine holds exactly what the records say: a reservation file for an attempt that holds memory, a slice for
-    /// one whose unit may run, and nothing at all for a closed one.
+    /// The machine holds exactly what the records say: a slice for an attempt whose unit may run, and nothing at all
+    /// for a closed one.
     fn machine_matches(&self) -> Result<(), String> {
         for (r, m) in self.rs.iter().zip(&self.machine) {
-            if m.reservation != r.counts() {
-                return Err(format!(
-                    "{}: reservation file {m:?} in {:?}",
-                    r.job, r.phase
-                ));
+            if r.counts() != m.slice {
+                return Err(format!("{}: slice {m:?} in {:?}", r.job, r.phase));
             }
-            if r.counts() && !m.slice {
-                return Err(format!("{}: no slice for a live unit {:?}", r.job, r.phase));
-            }
-            if r.over() && (m.reservation || m.slice || m.folder) {
+            if r.over() && (m.slice || m.folder) {
                 return Err(format!("{}: closed, and the machine holds {m:?}", r.job));
             }
         }
@@ -158,7 +148,6 @@ impl Sim {
                     self.rs
                         .push(Attempt::admitted(&job, 1, *need, *need, self.now));
                     self.machine.push(Machine {
-                        reservation: true,
                         slice: true,
                         folder: true,
                     });
@@ -336,7 +325,7 @@ proptest! {
         prop_assert!(sim.rs.iter().all(Attempt::over));
         prop_assert_eq!(held_mib(&sim.rs), 0);
         prop_assert!(
-            sim.machine.iter().all(|m| !m.reservation && !m.slice && !m.folder),
+            sim.machine.iter().all(|m| !m.slice && !m.folder),
             "something of a closed attempt is left"
         );
     }

@@ -115,11 +115,7 @@ fn the_local_runner_is_a_child_process() {
             assert_ne!(pid.parse::<i32>().unwrap(), std::process::id() as i32);
             let args: Vec<&str> = args.split(' ').collect();
             assert_eq!(args[0], "serve", "{args:?}");
-            for (flag, value) in [
-                ("--prefix", "local"),
-                ("--name", "local"),
-                ("--scheduler", here::SCHEDULER),
-            ] {
+            for (flag, value) in [("--prefix", "local"), ("--name", "local")] {
                 let at = args.iter().position(|a| *a == flag);
                 assert!(
                     at.is_some_and(|i| args.get(i + 1) == Some(&value)),
@@ -127,6 +123,8 @@ fn the_local_runner_is_a_child_process() {
                 );
             }
             assert!(args.contains(&"--light"), "{args:?}");
+            // no reservation files: no scheduler name
+            assert!(!args.contains(&"--scheduler"), "{args:?}");
             // the role is the hub's `machine` frame, no flag
             assert!(!args.contains(&"--profile"), "{args:?}");
             let ours = threads(b);

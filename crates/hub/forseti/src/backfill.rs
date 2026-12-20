@@ -34,8 +34,7 @@ impl Need {
     }
 }
 
-/// The head's reserved start: `job` (of priority `priority`) starts on `machine` at `at`. Not the `Reservation` of
-/// two schedulers on one machine ([`crate::reserve::Reservation`]), so it stays in this module.
+/// The head's reserved start: `job` (of priority `priority`) starts on `machine` at `at`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reservation {
     pub job: JobId,

@@ -2010,7 +2010,6 @@ mod tests {
                 island: None,
                 features: vec![],
                 exe: None,
-                scheduler: None,
                 light: false,
             };
             let fake = super::super::platform::fake::Fake::new(d.path().join("run"));
@@ -2109,7 +2108,6 @@ mod tests {
                 island: None,
                 features: vec![],
                 exe: None,
-                scheduler: None,
                 light: false,
             };
             let fake = super::super::platform::fake::Fake::new(d.path().join("run"));

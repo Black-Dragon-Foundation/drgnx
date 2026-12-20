@@ -244,7 +244,7 @@ impl Queue {
 
     /// `jobs/status`'s machine block at NOW.
     pub async fn machine_block(&self, now: u64) -> villa::Result<Vec<wire::MachineLine>> {
-        self.ask_owner(move |b, q, st| q.machine_block_in(b, st, now))
+        self.ask_owner(move |_, q, st| q.machine_block_in(st, now))
             .await
     }
 
@@ -881,15 +881,11 @@ impl Queue {
         self.ask_owner(move |_, q, st| q.pending_in(st, &id)).await
     }
 
-    /// What reduces this machine's job admission: its probe is down or missing (jobs are admitted by count), and the
-    /// user's switch that keeps every job off it (`jobs-off`); none while it admits as it should. Read from the local
-    /// runner's own state, not through the owner: it answers while the owner is busy.
+    /// What reduces this machine's job admission: the user's switch that keeps every job off it (`jobs-off`); none
+    /// while it admits as it should. Read from the local runner's own state, not through the owner: it answers while the
+    /// owner is busy.
     pub fn local_degraded(&self) -> Vec<runstav::methods::hub::Degraded> {
-        self.local
-            .degraded()
-            .into_iter()
-            .chain(self.local.jobs_off())
-            .collect()
+        self.local.jobs_off().into_iter().collect()
     }
 
     /// What a restart of the hub would cut short, one `job:ID` for each job whose attempt cannot outlive the hub: a job of

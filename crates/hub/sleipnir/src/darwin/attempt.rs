@@ -5,7 +5,7 @@
 //! that stayed in its group. Processes that left the group are the watchdog's to find (by session and marker).
 //! Plain Unix: the rows run on Linux too.
 
-use crate::linux::reserve;
+use crate::linux::procstart;
 use std::ffi::OsStr;
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd};
@@ -59,7 +59,7 @@ pub fn launch(
     let mut child = draugr::spawn_direct(b2, &spec, &opts)?;
     let pid = child.id();
     // read before the reaper runs: an exited child stays a zombie (and readable) until it is waited for
-    let start = reserve::start_time(b2, pid).unwrap_or(0);
+    let start = procstart::start_time(b2, pid).unwrap_or(0);
     saman::spawn_thread("attempt-reaper", move |_b| {
         // the exit status is job-exec's own record's to tell; this only reaps the zombie
         if let Err(e) = child.wait() {
@@ -85,7 +85,7 @@ pub fn read_pid(b: &saman::Blocking, dir: &Path) -> Option<(u32, u64)> {
 
 /// Whether DIR's job-exec still runs.
 pub fn active(b: &saman::Blocking, dir: &Path) -> bool {
-    read_pid(b, dir).is_some_and(|(pid, start)| start != 0 && reserve::alive(b, pid, start))
+    read_pid(b, dir).is_some_and(|(pid, start)| start != 0 && procstart::alive(b, pid, start))
 }
 
 /// SIGKILL to DIR's job-exec's process group, while it is still the process the pid file names; one that is gone is
@@ -94,7 +94,7 @@ pub fn kill(b: &saman::Blocking, dir: &Path) -> io::Result<()> {
     let Some((pid, start)) = read_pid(b, dir) else {
         return Ok(());
     };
-    if start == 0 || !reserve::alive(b, pid, start) {
+    if start == 0 || !procstart::alive(b, pid, start) {
         return Ok(());
     }
     // SAFETY: a plain killpg of a process group we started and checked above
@@ -277,7 +277,7 @@ mod tests {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let me = std::process::id();
-            let t = reserve::start_time(b, me).unwrap();
+            let t = procstart::start_time(b, me).unwrap();
             eitri::replace_file(
                 b,
                 std::path::Path::new(&d.path().join(PID)),

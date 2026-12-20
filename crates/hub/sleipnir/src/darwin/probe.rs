@@ -119,7 +119,7 @@ fn licence_pending(clang: &str) -> bool {
 }
 
 /// The facts a Mac reports (the protocol's `Facts`; the Linux-only fields are false or empty).
-pub fn facts(raw: &Raw, others_present: Vec<String>) -> Facts {
+pub fn facts(raw: &Raw) -> Facts {
     Facts {
         arch: "aarch64".into(),
         os: format!("macos {}", raw.product_version.trim()),
@@ -133,7 +133,6 @@ pub fn facts(raw: &Raw, others_present: Vec<String>) -> Facts {
         battery: has_battery(&raw.batt),
         swap_max_settable: false,
         cpuset_by_systemd: false,
-        others_present,
         net: Vec::new(),
         // APFS clones; the pool's own probe tells (`sync::share::probe`) when the runner folder is elsewhere
         share: forseti::share::ShareFacts {
@@ -175,11 +174,7 @@ fn is_admin(raw: &Raw) -> bool {
 }
 
 /// The Mac contract: every item the machine lacks, each with its fix; none missing gives the facts.
-pub fn contract(
-    raw: &Raw,
-    others_present: Vec<String>,
-    allow: Allow,
-) -> Result<Facts, Vec<Missing>> {
+pub fn contract(raw: &Raw, allow: Allow) -> Result<Facts, Vec<Missing>> {
     let mut missing = vec![];
     let mut miss = |what: &str, fix: &str| {
         missing.push(Missing {
@@ -262,7 +257,7 @@ pub fn contract(
         );
     }
     if missing.is_empty() {
-        Ok(facts(raw, others_present))
+        Ok(facts(raw))
     } else {
         Err(missing)
     }
@@ -368,7 +363,7 @@ mod tests {
     /// each toolchain in the root).
     #[test]
     fn a_mac_that_meets_the_contract_reports_its_facts() {
-        let f = contract(&mini(), vec!["jobq".into()], Allow::default()).unwrap();
+        let f = contract(&mini(), Allow::default()).unwrap();
         assert_eq!(f.os, "macos 15.6");
         assert_eq!(f.arch, "aarch64");
         assert_eq!(f.cores, 10);
@@ -376,7 +371,6 @@ mod tests {
         assert_eq!(f.disk_free_gb, 200);
         assert!(!f.battery);
         assert!(f.linger);
-        assert_eq!(f.others_present, vec!["jobq".to_string()]);
         assert_eq!(
             features(&mini()),
             vec![
@@ -413,7 +407,7 @@ mod tests {
             mise: String::new(),
             ..mini()
         };
-        let missing = contract(&raw, vec![], Allow::default()).unwrap_err();
+        let missing = contract(&raw, Allow::default()).unwrap_err();
         let whats: Vec<&str> = missing.iter().map(|m| m.what.as_str()).collect();
         assert_eq!(missing.len(), 7, "{whats:?}");
         for (i, want) in [
@@ -463,7 +457,7 @@ mod tests {
             admin: "no alice is NOT a member of admin".into(),
             ..mini()
         };
-        let m = contract(&alice, vec![], none).unwrap_err();
+        let m = contract(&alice, none).unwrap_err();
         assert_eq!(m.len(), 1, "{m:?}");
         assert!(
             m[0].what.contains("drgnx-runner") && m[0].what.contains("alice"),
@@ -474,7 +468,7 @@ mod tests {
             m[0].fix.contains("keychain") && m[0].fix.contains("TCC"),
             "{m:?}"
         );
-        assert!(contract(&alice, vec![], own).is_ok());
+        assert!(contract(&alice, own).is_ok());
         assert!(features(&alice).contains(&"account:own".to_string()));
 
         let admin_raw = Raw {
@@ -482,7 +476,7 @@ mod tests {
             ..mini()
         };
         for a in [none, own] {
-            let m = contract(&admin_raw, vec![], a).unwrap_err();
+            let m = contract(&admin_raw, a).unwrap_err();
             assert_eq!(m.len(), 1, "{m:?}");
             assert!(m[0].what.contains("non-admin"), "{m:?}");
             assert!(
@@ -490,7 +484,7 @@ mod tests {
                 "{m:?}"
             );
         }
-        assert!(contract(&admin_raw, vec![], admin).is_ok());
+        assert!(contract(&admin_raw, admin).is_ok());
         assert!(features(&admin_raw).contains(&"account:admin".to_string()));
         // the user's own administrator account: both allowances
         let own_admin = Raw {
@@ -498,15 +492,15 @@ mod tests {
             admin: "yes alice is a member of admin".into(),
             ..mini()
         };
-        assert_eq!(contract(&own_admin, vec![], admin).unwrap_err().len(), 1);
-        assert!(contract(&own_admin, vec![], both).is_ok());
+        assert_eq!(contract(&own_admin, admin).unwrap_err().len(), 1);
+        assert!(contract(&own_admin, both).is_ok());
 
         let root = Raw {
             user: "root".into(),
             admin: "yes root is a member of admin".into(),
             ..mini()
         };
-        let m = contract(&root, vec![], both).unwrap_err();
+        let m = contract(&root, both).unwrap_err();
         assert_eq!(m.len(), 1, "{m:?}");
         assert!(m[0].what.contains("root"), "{m:?}");
         assert!(!m[0].fix.contains("--allow"), "{m:?}");
@@ -523,7 +517,7 @@ mod tests {
                 .into(),
             ..mini()
         };
-        let missing = contract(&raw, vec![], Allow::default()).unwrap_err();
+        let missing = contract(&raw, Allow::default()).unwrap_err();
         assert_eq!(missing.len(), 1);
         assert!(missing[0].what.contains("licence"));
         assert!(missing[0].fix.contains("xcodebuild -license accept"));
@@ -563,7 +557,7 @@ mod tests {
         assert!(num(&raw.ncpu) > 0 && num(&raw.memsize) > 0 && raw.disk_free > 0);
         assert!(raw.boot_session.len() >= 32, "{raw:?}");
         assert!(!raw.user.is_empty(), "{raw:?}");
-        if let Err(m) = contract(&raw, vec![], Allow::default()) {
+        if let Err(m) = contract(&raw, Allow::default()) {
             assert!(
                 m.iter().all(|m| !m.what.is_empty() && !m.fix.is_empty()),
                 "{m:?}"
