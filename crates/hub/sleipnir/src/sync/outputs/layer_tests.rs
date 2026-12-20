@@ -128,6 +128,63 @@ fn a_merge_makes_the_folder_the_jobs_view_and_its_tree_the_jobs_tree() {
     .unwrap();
 }
 
+// [D] (P6 step A, docs/specs/drgnx/2026-12-20-p6-early-layer-design.md) The release of the last open layer only closes it:
+// the job's result goes to the hub with no merge in its time. The folder waits for its merge (shared, the layer kept),
+// and the settle after the result merges it: the folder then holds the job's view and owes its walk.
+#[test]
+fn a_release_closes_the_layer_and_the_settle_after_the_result_merges_it() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = layered(b, root.path());
+        let (l, tree_y) = at(b, &mut p, &[("a.rs", "2")]);
+        let up = l.layer.clone().unwrap();
+        put(b, &up.upper, "built", "object file of tree Y");
+        let (id, f) = (l.id.clone(), folder_of(&p, &l));
+        let end = p
+            .release_layer(b, l, ("w", &tree_y), (true, Some(1.0)))
+            .unwrap();
+        assert_eq!(
+            end,
+            End::Closed { good: true },
+            "the release merges nothing"
+        );
+        assert_eq!(text(b, &f.join("data/built")), "object file");
+        assert_eq!(phase_of(b, root.path(), &id), Phase::Shared);
+        assert!(
+            eitri::fs::present(b, &up.upper),
+            "the layer waits for its merge"
+        );
+        let merged = p.settle_layers(b);
+        assert_eq!(merged.len(), 1, "{merged:?}");
+        assert_eq!(text(b, &f.join("data/built")), "object file of tree Y");
+        assert_eq!(phase_of(b, root.path(), &id), Phase::Settling);
+    })
+    .unwrap();
+}
+
+// [D] (P6 step A) A follower's view (a scratch lease of share `objects`) waits while a folder of its share waits for its
+// merge or its walk: it would read the folder without the build it follows, or an older folder. A follower of another
+// share does not wait. After the settle, no follower waits.
+#[test]
+fn a_view_waits_while_a_folder_of_its_share_waits_for_its_merge() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = layered(b, root.path());
+        let k = key(Role::Author, None);
+        assert!(!p.view_waits(b, &k, "objects"), "nothing waits yet");
+        let (l, tree_y) = at(b, &mut p, &[("a.rs", "2")]);
+        put(b, &l.layer.clone().unwrap().upper, "built", "y");
+        p.release_layer(b, l, ("w", &tree_y), (true, None)).unwrap();
+        assert!(p.view_waits(b, &k, "objects"), "the merge is owed");
+        assert!(!p.view_waits(b, &k, "other"), "another share");
+        p.settle_layers(b);
+        assert!(p.view_waits(b, &k, "objects"), "the walk is owed");
+        p.settle_writable(b);
+        assert!(!p.view_waits(b, &k, "objects"), "settled");
+    })
+    .unwrap();
+}
+
 fn phase_of(b: &saman::Blocking, root: &Path, id: &str) -> forseti::disk::folder::Phase {
     Register::open(b, root)
         .unwrap()

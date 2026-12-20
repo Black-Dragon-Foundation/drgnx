@@ -642,6 +642,13 @@ impl Pool {
         })
     }
 
+    /// Whether a follower of SHARE (a scratch view, which runs what its share's stage built) must wait at K's partition: a
+    /// folder of that share waits for its merge, runs it, or owes its walk. A view taken now would read the folder without
+    /// the build it follows, or an older folder of the share. The settle's end reads the offers again (an event).
+    pub fn view_waits(&self, _b: &saman::Blocking, _k: &PoolSlot, _share: &str) -> bool {
+        false
+    }
+
     /// A folder for output K, which DECL declares, of the job on worktree WORKTREE whose source SRC holds TREE (path
     /// and blob id of every file).
     pub fn borrow(

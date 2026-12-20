@@ -591,6 +591,9 @@ pub struct Serve<W: Write + 'static> {
     /// Whether a look at the machine is due now (an admission, a refusal or an end asks for it: the look finds the change
     /// and the `state` frame goes).
     ready_due: bool,
+    /// A settle of the pool folders (the merges and the walks they owe) is due: a job ended while one ran, so the one in
+    /// flight may not hold that job's folder. The end of the one in flight starts it (an event, no timer).
+    settle_due: bool,
     /// An offer was refused for the work disk's health (read-only, btrfs with no space to allocate) and no offer was admitted
     /// since: every disk event reports the disk, so the hub hears when the disk is fine again (an event, never a timer).
     health_owed: bool,
@@ -763,6 +766,7 @@ impl<W: Write + 'static> Serve<W> {
             watch_off: None,
             link: control_link::Link::start(b, &root, now_s().saturating_mul(1000)),
             ready_due: false,
+            settle_due: false,
             health_owed: false,
             dirty: BTreeSet::new(),
             unit_dirty: BTreeSet::new(),

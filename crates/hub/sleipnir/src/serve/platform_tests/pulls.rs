@@ -246,3 +246,88 @@ fn a_job_folder_is_registered_before_it_is_made() {
     })
     .unwrap();
 }
+
+/// [D] (P6 step A) A follower (a scratch view of share `compiled`) waits, naming the output (`MergeWaiting`), while a folder
+/// of its share holds a good closed layer whose merge is owed: the build it follows is not in the folder yet (the settle's
+/// end reads the offers again).
+#[test]
+fn a_follower_waits_with_merge_waiting_while_its_shares_folder_waits_for_its_merge() {
+    saman::entry(|b| {
+        use crate::sync::outputs::{Pool, key_of};
+        use forseti::disk::folder::{Event as Ev, Owner};
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        let root = d.path().join("root");
+        let decl = forseti::OutputDecl {
+            name: "target".into(),
+            path: "target".into(),
+            point: forseti::Point::Env("OUT_DIR".into()),
+            mtime: true,
+            reuse: forseti::Reuse::Always,
+            trim: forseti::TrimDecl::default(),
+        };
+        let mut build = super::super::tests_spec();
+        build.derived.outputs = vec![decl.clone()];
+        build.derived.outputs_share = "compiled".into();
+        let mut follower = build.clone();
+        follower.name = "suite".into();
+        follower.derived.outputs_mode = forseti::OutputsMode::Scratch;
+        // the build stage's folder, built and settled, then a layer of a build that closed well: its merge is owed
+        let mut pool = Pool::open(b, &root, 6).unwrap();
+        let l = pool
+            .borrow_all(
+                b,
+                &[(key_of(&build, &decl, &[]), decl.clone())],
+                d.path(),
+                ("w", &build.name, "compiled"),
+                &[],
+            )
+            .unwrap()
+            .remove(0);
+        let id = l.id.clone();
+        pool.release_with(b, l, "w", &[], None).unwrap();
+        pool.settle_writable(b);
+        let mut reg = crate::sync::register::Register::open(b, &root).unwrap();
+        let owner = Owner {
+            stage: build.name.clone(),
+            share: "compiled".into(),
+            worktree: "w".into(),
+        };
+        reg.folder_event(b, &id, None, |_| Ev::LayerOpen {
+            id: "l1".into(),
+            owner,
+        })
+        .unwrap();
+        reg.folder_event(b, &id, None, |_| Ev::LayerClose {
+            id: "l1".into(),
+            source: None,
+            good: true,
+        })
+        .unwrap();
+        drop(reg);
+        hello(b, &mut s);
+        out.take();
+        s.handle(
+            b,
+            Frame::Offer {
+                r: jr(),
+                spec: Box::new(follower),
+                priority: forseti::Priority::P3,
+                expected: None,
+                input_key: String::new(),
+                grant_hint: None,
+                sizing: None,
+            },
+        );
+        let frames = out.take();
+        assert!(
+            matches!(
+                frames.first(),
+                Some(Frame::Refuse { reason: Some(forseti::WaitReason::MergeWaiting { output }), .. })
+                    if output == "target"
+            ),
+            "{frames:?}"
+        );
+    })
+    .unwrap();
+}
