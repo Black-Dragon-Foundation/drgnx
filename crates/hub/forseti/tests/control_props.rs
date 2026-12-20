@@ -778,6 +778,17 @@ fn check(
             usize::from(wants),
             "invariant 9: one re-read per window, only while not Fill and a job waits"
         );
+    } else if wants {
+        // a look that is no window arms one when none was armed: a refused job never waits with no re-read
+        prop_assert_eq!(
+            arms,
+            usize::from(c.reread_at_ms.is_none()),
+            "invariant 9: a job that waits always has a re-read armed"
+        );
+        prop_assert!(
+            n.reread_at_ms.is_some(),
+            "invariant 9: a waiting job's re-read"
+        );
     }
     if !wants {
         prop_assert_eq!(

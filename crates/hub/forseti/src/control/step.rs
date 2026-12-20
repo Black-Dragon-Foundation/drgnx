@@ -717,11 +717,13 @@ impl Cx<'_> {
         }
     }
 
-    /// The bounded re-read (5.3.8): armed once per window, only while the state is not `Fill` and a job waits.
+    /// The bounded re-read (5.3.8): armed once per window, only while the state is not `Fill` and a job waits. A look
+    /// that is no window (a refusal's read) arms one when none is armed: an idle runner with a pressure trigger has no
+    /// other window to come, and a job it refused would wait for ever.
     fn rearm(&self, n: &mut Ctl, acts: &mut Vec<Action>, window: bool) {
         let wants = !matches!(n.state, State::Fill) && self.f.waiting;
         if wants {
-            if window {
+            if window || n.reread_at_ms.is_none() {
                 let at_ms = self.f.now_ms + WINDOW_MS;
                 n.reread_at_ms = Some(at_ms);
                 acts.push(Action::ArmReRead { at_ms });

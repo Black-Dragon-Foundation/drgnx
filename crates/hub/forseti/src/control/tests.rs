@@ -796,6 +796,24 @@ fn the_re_read_arms_only_while_not_fill_and_a_job_waits() {
     assert_eq!(arms, 1, "not Fill and a job waits: {a:?}");
     assert!(a.contains(&Action::ArmReRead { at_ms: 102_000 }));
     assert_eq!(n.reread_at_ms, Some(102_000));
+    // a look that is no window (a refusal's read): one armed already, none more
+    let (same, a) = run(&n, &f, Event::JobWaiting);
+    assert!(
+        !a.iter().any(|x| matches!(x, Action::ArmReRead { .. })),
+        "{a:?}"
+    );
+    assert_eq!(same.reread_at_ms, Some(102_000));
+    // none armed: that look arms one, or a refused job on an idle runner (no window comes) would wait for ever
+    let unarmed = Ctl {
+        reread_at_ms: None,
+        ..n.clone()
+    };
+    let (armed, a) = run(&unarmed, &f, Event::JobWaiting);
+    assert!(
+        a.iter().any(|x| matches!(x, Action::ArmReRead { .. })),
+        "{a:?}"
+    );
+    assert!(armed.reread_at_ms.is_some());
     // no job waits: disarm
     f.waiting = false;
     let (m, a) = run(&n, &f, Event::Window);
