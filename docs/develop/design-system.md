@@ -7,9 +7,9 @@ with it.
 
 | Page | Made from |
 |---|---|
-| `tokens.md`, `tokens.css` | `themes/drgnx-tokens.eld` (every colour, three variants) and the faces the theme generator builds from it: which faces use which token |
+| `tokens.md`, `tokens.css` | `crates/std/mot/themes/tokens.toml` (every token; the three themes give the colours), and the faces the theme generator builds from it: which faces use which token |
 | `type.md` | the font roles (`drgnx-type-defaults`), the type faces (`core/drgnx-type-faces.el`) and the density table (`drgnx-look-density-table`) |
-| `icons.md`, `img/icons-*.svg` | `etc/icons` (the pictures and names), `etc/icons/files.eld` (file kinds) and the Lisp files that name each icon |
+| `icons.md`, `img/icons-*.svg` | `etc/icons` (the pictures and names), `etc/icons/files.toml` (file kinds) and the Lisp files that name each icon |
 | `components/*.md` | by hand; each has a dark and a light picture in `img/` cut from the look scenes |
 | `index.md`, `app-icon.md`, `theme-authors.md`, `book.css` | by hand (`book.css` only reads the custom properties of the generated `tokens.css`) |
 

@@ -2,7 +2,7 @@
 
 `stafr` turns a string and a role into glyphs on a pen line, and a glyph key into a mask for Glitnir's atlases. It knows
 no settings store, no hub wire and no view crate: the layer rows in `standards.toml` keep it off `skipan`, `runstav`,
-`smidja` and `huginn` (`stafr_takes_no_editor_dependency`).
+`smidja` and `toml_edit` (`stafr_takes_no_editor_dependency`).
 
 ## The path of a line
 
