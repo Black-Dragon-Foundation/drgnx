@@ -220,10 +220,14 @@ pub(crate) fn finish(rec: &CheckRec, ends: &BTreeMap<String, JobEnd>) -> CheckEn
         worktree: rec.worktree.clone(),
         tag: rec.tag.clone(),
         role: rec.role,
-        verdict: worst(&verdicts),
+        // a refused check ran nothing: it fails, with its reason
+        verdict: match rec.refused {
+            Some(_) => Verdict::Fail,
+            None => worst(&verdicts),
+        },
         stages,
         artifacts: rec.artifacts.clone(),
-        refused: None,
+        refused: rec.refused.clone().map(Box::new),
     }
 }
 

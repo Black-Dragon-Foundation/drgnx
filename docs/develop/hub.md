@@ -6739,6 +6739,13 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
   artifact inputs and the key listing are read from the freeze (`runners::frozen::FrozenFiles`: the commit's files with
   the overlay's laid over them, the overlay's bytes from the blob store), so an edit made after the submit reaches
   neither the graph nor the job a runner syncs (`an_edit_after_submit_never_reaches_the_job`).
+- **A stage that reads another's writes is refused** (`check::conflicts`, after `check::graph`). A stage's `writes` come
+  back to the worktree, never to the check's freeze, so a stage of the same check that reads one of those files (its
+  `Planned.inputs` globs match a file of the listing; no `inputs`: every file) would read the old file, `needs` or not.
+  The handler then opens the check's record with no stages and `CheckRec.refused` (`runstav::methods::runners::Refusal`,
+  `reads-a-write {reader, writer, path}`); the job store ends it in the transaction that opens it (`CheckEnded.refused`,
+  verdict fail). The answer is `invalid-params` (the wire has no refusal kind) with `data` `CheckRefusedData {check,
+  refused}`. A gate holds no writing stage, so only an author's check meets it.
 - **The listing** (`FrozenFiles::files`, `forseti::passkey::TreeFile`): each file with its path, its git mode and its blob
   id. It holds the commit's files, the overlay's laid over them, then the declared extras: the files a runner's slot holds
   after it syncs the same inputs (`the_listing_equals_the_slot_with_extras_and_overlay` proves it with real git). The mode

@@ -99,6 +99,10 @@ fn job_end_in(c: &urdr::Connection, id: &str) -> Option<JobEnd> {
 
 /// The state of check H as C reads it: its end when every stage ended, else the stages still going on.
 fn state_in(c: &urdr::Connection, h: &Held) -> CheckState {
+    // a refused check made no job: it ends where it opens, with its reason
+    if h.rec.refused.is_some() {
+        return CheckState::Ended(finish(&h.rec, &BTreeMap::new()));
+    }
     match all_ended(&h.rec, &h.reused, &|j| job_end_in(c, j)) {
         Some(ends) => CheckState::Ended(finish(&h.rec, &ends)),
         None => CheckState::Open {

@@ -919,8 +919,27 @@ pub fn graph(
 /// to the worktree at its end, never to that frozen tree: the reader would read the file as it was before the writer ran,
 /// and a `needs` edge does not change that. A reader's `inputs` say what it reads (none: the whole tree); a stage that
 /// reads its own writes is no pair.
-pub fn conflicts(_planned: &[Planned], _listing: &[(String, String)]) -> Option<Refusal> {
-    None
+pub fn conflicts(planned: &[Planned], listing: &[(String, String)]) -> Option<Refusal> {
+    planned
+        .iter()
+        .filter(|w| !w.job.writes.is_empty())
+        .find_map(|w| {
+            planned.iter().filter(|r| r.stage != w.stage).find_map(|r| {
+                listing
+                    .iter()
+                    .map(|(p, _)| p.as_str())
+                    .find(|p| {
+                        w.job.writes.iter().any(|g| super::returned::glob_ok(g, p))
+                            && (r.inputs.is_empty()
+                                || r.inputs.iter().any(|g| forseti::artifact::glob_match(g, p)))
+                    })
+                    .map(|p| Refusal::ReadsAWrite {
+                        reader: r.stage.clone(),
+                        writer: w.stage.clone(),
+                        path: p.to_string(),
+                    })
+            })
+        })
 }
 
 /// Each planned job learns how many jobs of its check wait for it, through every level of `needs` (a build before

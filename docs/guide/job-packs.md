@@ -176,6 +176,13 @@ tree, so it stays out of the gate and out of the pipelines. drgnx's own pack has
 `fix` (rows are rules), `lock`, `schema`, `scenes` (rows are scene names; the shots are `scene-out/`) and `xtask-bin`
 (`xtask-out/xtask`; its file mode does not come back).
 
+A check freezes its tree once, and a patch goes to your worktree, never to that frozen tree. So a stage that reads a file
+that another stage of the same check writes would read the old file, also when it `needs` the writer. The hub refuses
+such a check before it makes a job, and names the pair and the file: "stage `xtask-bin` reads `Cargo.lock`, which stage
+`lock` of this check writes: run `lock` first (its patch is applied to your tree), then `xtask-bin`". A stage reads the
+files of its `inputs` globs; a stage with no `inputs` reads the whole tree. A stage that reads its own writes is no
+pair. The check's record keeps the reason (`refused` in its end), and `jobs check-state` shows it ended, with no stages.
+
 ## Where a stage runs
 
 A stage goes to any machine its project's send mode allows. `machine = "NAME"` pins it to the runner NAME (`machine =
