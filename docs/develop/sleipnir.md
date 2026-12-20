@@ -1226,7 +1226,8 @@ attempt ends. A running job's `mem-peak` file (written by job-exec) sets what it
   (`tooling/fs-matrix-setup.sh`) run the same life of a folder: a file system that clones clones, ext4 starts a layer and
   merges it. The folder with the mounts is the runner's own word: `fs-matrix = "PATH"` under `[features]` of its
   `runner.conf`. The runner then offers the `fs-matrix` feature (a job that asks is placed only on a runner that offers it), and the job gets the folder read-write at `/fs-matrix` with
-  `DRGNX_TEST_FS_MATRIX` naming it. A test that does not find its mount fails and names it. No `nextest` profile runs
+  `DRGNX_TEST_FS_MATRIX` naming it (`-v PATH:/fs-matrix:rw,z`: the `z` relabel opens every folder, so an ext4 mount
+  keeps no root-owned `lost+found`; the setup removes it). A test that does not find its mount fails and names it. No `nextest` profile runs
   this binary (`default-filter` in `default` and `ci`): a plain `cargo test` or the `fsmatrix` stage runs it.
   The unit tests of the merge never depend on a file mode (root ignores it). The test of a real overlay mounts it in
   the temp folder, else in the folder of the test binary, because the kernel refuses an upper folder on an overlay
