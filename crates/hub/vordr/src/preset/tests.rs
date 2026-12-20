@@ -513,6 +513,29 @@ fn the_builtin_presets_that_fetch_say_how() {
     }
 }
 
+/// [D] pure: the cargo unpack gives every vendored file and folder one fixed time, after the checksum files are written.
+/// A copy made again (a new copy of the same key) then has the same times as the last one: a build script that watches a
+/// folder (`rerun-if-changed=src/portable`) saw the unpack's own time as a change, and the crates after it compiled again
+/// (the held-inputs findings of 2026-12-20, P4).
+#[test]
+fn the_cargo_unpack_gives_every_vendored_path_one_fixed_time() {
+    let c = builtin("cargo").unwrap().fetch.unwrap();
+    let line = c
+        .steps
+        .iter()
+        .map(|s| s.join(" "))
+        .collect::<Vec<_>>()
+        .join(" ; ");
+    let fixed = line
+        .find("find vendor -print0 | xargs -0 touch -h -d @0")
+        .unwrap_or_else(|| panic!("no fixed time on the vendored paths: {line}"));
+    let written = line.rfind(".cargo-checksum.json").unwrap();
+    assert!(
+        fixed > written,
+        "the fixed time comes before the checksum files are written: {line}"
+    );
+}
+
 /// [D] pure: the cargo preset's fetch is the vendor shape with the two crates.io hosts: the runner downloads the crates of
 /// the lock (`[fetch.list]`), the `steps` unpack them offline (`tar`, and the checksum files), and only the resolving
 /// fetch runs `cargo vendor`; its stages set `CARGO_NET_OFFLINE`; go's vendors with `GOFLAGS=-mod=vendor` and no proxy
