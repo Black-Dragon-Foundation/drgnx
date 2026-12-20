@@ -149,7 +149,7 @@ pub enum ListenerId {
     Session(String),
 }
 
-/// OpenRouter's provider restrictions for an agent (agents.eld's `:openrouter`), sent on its Messages requests only.
+/// OpenRouter's provider restrictions for an agent (a profile's `openrouter` setting), sent on its Messages requests only.
 /// Built with [`Restrictions::new`], which checks every slug.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Restrictions {

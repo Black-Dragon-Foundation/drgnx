@@ -64,7 +64,7 @@ character is itself with the case it produced; with `ctrl` or `alt` it is the pl
 a named key carries `shift`; a release or a bare modifier is none.
 
 **Enforced by:** the scan rule `no-raw-key-event` (a path into skel's key event types, or `Event::Key`, anywhere but
-`lykill`), and the layer rows that keep the UI crates off huginn. Owner: `lykill`. Conformance:
+`lykill`), and the layer rows that keep the UI crates off `toml_edit`. Owner: `lykill`. Conformance:
 `crates/std/lykill/tests/conformance.rs`.
 
 **Why.** A second place that reads keys is a second keymap, which the cheat sheet and find-the-source cannot see.

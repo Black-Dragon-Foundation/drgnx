@@ -1,3 +1,0 @@
-;; refuse: Syntax
-?\
- x

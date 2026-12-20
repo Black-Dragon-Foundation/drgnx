@@ -1731,7 +1731,7 @@ mod tests {
             // "no grammar for rust" (the macOS conformance run's search/run-pattern)
             let root = Root::new(b).unwrap();
             let caller = |k: &str| match k {
-                "DRGNX_PACK_LOCK" => Some("/packs/drgnx.lock.eld".to_owned()),
+                "DRGNX_PACK_LOCK" => Some("/packs/drgnx.lock.toml".to_owned()),
                 "DRGNX_PACK_GRAMMARS" => Some("/packs/grammars".to_owned()),
                 _ => None,
             };
@@ -1739,7 +1739,7 @@ mod tests {
             assert_eq!(
                 (env.get("DRGNX_PACK_LOCK"), env.get("DRGNX_PACK_GRAMMARS")),
                 (
-                    Some(&"/packs/drgnx.lock.eld".to_owned()),
+                    Some(&"/packs/drgnx.lock.toml".to_owned()),
                     Some(&"/packs/grammars".to_owned())
                 )
             );

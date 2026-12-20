@@ -6,7 +6,7 @@ use crate::cli::Command;
 use crate::{
     agents_cli, bridge, door_cli, embed_serve, graph_cli, job_cli, jobs_cli, machines_cli,
     outside_cli, packs_cli, plugins_cli, recording_cli, runner_cli, search_cli, settings_cli,
-    setups_cli, stacks_cli, store_cli, supervise, update, version,
+    setups_cli, stacks_cli, store_cli, supervise, trust_cli, update, version,
 };
 use runstav::paths::Env;
 use std::process::ExitCode;
@@ -69,6 +69,7 @@ pub fn run_client(
         Command::Agents(a) => code(agents_cli::run(b2, &env(), a)),
         Command::Setups(s) => code(setups_cli::run(b2, &env(), s)),
         Command::Settings(s) => code(settings_cli::run(b2, &env(), s)),
+        Command::Trust(t) => code(trust_cli::run(b2, &env(), t)),
         Command::Door(d) => code(door_cli::run(b2, &env(), d)),
         // Its own current-thread runtime for the download; never started but by this command.
         Command::Browser(b) => code(kanna::run(b2, &env(), b, || {

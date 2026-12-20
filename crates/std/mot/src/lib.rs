@@ -1,13 +1,16 @@
 //! mot (*mót*, a mould): the UI kit's token table (docs/develop/standards/ui-kit.md).
 //!
-//! Every colour and metric the UI draws with is a [`Token`], generated from `themes/tokens.eld`. A [`Theme`] gives each
-//! token a value, read from a theme file (`themes/dark.eld`, `light.eld`, `high-contrast.eld`: the approved look's
+//! Every colour and metric the UI draws with is a [`Token`], generated from `themes/tokens.toml`. A [`Theme`] gives each
+//! token a value, read from a theme file (`themes/dark.toml`, `light.toml`, `high-contrast.toml`: the approved look's
 //! tokens). Nothing else makes a colour from numbers: the scan rule `no-colour-literal` rejects `Rgba::new(…)`, `rgb(…)`,
 //! a hex number used as a colour and a `"#…"` string anywhere outside this crate and `themes/`.
 //!
 //! The live switch of theme, `skipan::ThemeSwitch`, follows the `ui.theme` setting; this crate knows no settings.
 
-mod sexp;
+#[cfg(test)]
+mod read_tests;
+#[cfg(test)]
+mod table;
 
 use std::collections::BTreeMap;
 use std::os::fd::AsFd;
@@ -72,10 +75,33 @@ fn token_named(name: &str) -> Option<Token> {
     Token::ALL.iter().copied().find(|t| t.name() == name)
 }
 
+/// The theme format this crate reads.
+const SCHEMA: u32 = 1;
+
+/// A theme file: `schema = 1`, the theme's `name` and its `[tokens]`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThemeFile {
+    schema: u32,
+    name: String,
+    tokens: BTreeMap<String, ThemeValue>,
+}
+
+/// A token's value in a theme file: text for a colour, a number for a metric.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum ThemeValue {
+    Text(String),
+    Number(f64),
+}
+
 const BUILTIN: [(&str, &str); 3] = [
-    ("dark", include_str!("../themes/dark.eld")),
-    ("light", include_str!("../themes/light.eld")),
-    ("high-contrast", include_str!("../themes/high-contrast.eld")),
+    ("dark", include_str!("../themes/dark.toml")),
+    ("light", include_str!("../themes/light.toml")),
+    (
+        "high-contrast",
+        include_str!("../themes/high-contrast.toml"),
+    ),
 ];
 
 impl Theme {
@@ -105,71 +131,37 @@ impl Theme {
         Theme::parse(&String::from_utf8_lossy(&bytes))
     }
 
-    /// A theme from the text of a file: `(drgnx-theme :version 1 :name "dark" (token value)…)`. A token the table does not
-    /// have, a value of the wrong kind, a token twice and a token left without a value are errors.
+    /// A theme from the text of a file: `schema = 1`, `name = "dark"` and a `[tokens]` table of `token = value`. Another
+    /// schema, a key the file does not know, a token the table does not have, a value of the wrong kind, a token twice
+    /// (refused with its line) and a token left without a value are errors.
     pub fn parse(text: &str) -> villa::Result<Theme> {
-        use sexp::Item;
-        let forms = sexp::parse(text).map_err(|e| {
-            villa::Error::invalid("A theme could not be read.")
-                .with_detail(format!("line {}: {}", e.line, e.message))
+        let file: ThemeFile = toml::from_str(text).map_err(|e| {
+            villa::Error::invalid("A theme could not be read.").with_detail(e.to_string())
         })?;
-        let Some(Item::List(items)) = forms.first() else {
-            return Err(villa::Error::invalid("A theme file holds no form."));
-        };
-        let mut name = String::new();
+        if file.schema != SCHEMA {
+            return Err(villa::Error::invalid(format!(
+                "A theme file has schema {}: this editor reads schema {SCHEMA}.",
+                file.schema
+            )));
+        }
+        let name = file.name;
+        if name.is_empty() {
+            return Err(villa::Error::invalid("A theme needs a `name`."));
+        }
         let mut colours = BTreeMap::new();
         let mut metrics = BTreeMap::new();
-        let mut it = items.iter();
-        if it.next() != Some(&Item::Atom("drgnx-theme".into())) {
-            return Err(villa::Error::invalid(
-                "A theme file starts with `(drgnx-theme`.",
-            ));
-        }
-        let mut rest = it.peekable();
-        while let Some(Item::Atom(k)) = rest.peek() {
-            let k = k.clone();
-            rest.next();
-            match (k.as_str(), rest.next()) {
-                (":version", Some(Item::Num(_))) => {}
-                (":name", Some(Item::Str(n))) => name = n.clone(),
-                _ => {
-                    return Err(villa::Error::invalid(format!(
-                        "A theme's `{k}` has no usable value."
-                    )));
-                }
-            }
-        }
-        if name.is_empty() {
-            return Err(villa::Error::invalid("A theme needs a :name."));
-        }
-        for item in rest {
-            let Item::List(e) = item else {
-                return Err(villa::Error::invalid(format!(
-                    "The theme `{name}` has a stray item."
-                )));
-            };
-            let [Item::Atom(tok), value] = e.as_slice() else {
-                return Err(villa::Error::invalid(format!(
-                    "The theme `{name}` has an entry that is not (token value)."
-                )));
-            };
+        for (tok, value) in &file.tokens {
             let token = token_named(tok).ok_or_else(|| {
                 villa::Error::invalid(format!(
                     "The theme `{name}` has the token `{tok}`, which the table does not."
                 ))
             })?;
-            let again =
-                || villa::Error::invalid(format!("The theme `{name}` gives `{tok}` twice."));
             match (token.kind(), value) {
-                (Kind::Colour, Item::Str(c)) => {
-                    if colours.insert(token, Rgba::parse(c)?).is_some() {
-                        return Err(again());
-                    }
+                (Kind::Colour, ThemeValue::Text(c)) => {
+                    colours.insert(token, Rgba::parse(c)?);
                 }
-                (Kind::Metric, Item::Num(n)) => {
-                    if metrics.insert(token, Lp(*n as f32)).is_some() {
-                        return Err(again());
-                    }
+                (Kind::Metric, ThemeValue::Number(n)) => {
+                    metrics.insert(token, Lp(*n as f32));
                 }
                 (Kind::Colour, _) => {
                     return Err(villa::Error::invalid(format!(

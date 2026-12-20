@@ -1,9 +1,7 @@
 //! The Search view's recent and saved searches, per project root: the hub's state (`<state>/hub/search/<key>.json`),
-//! and the project's shared ones in `.drgnx/searches.eld`, read as data only (huginn's reader: strings, numbers,
-//! symbols and lists; nothing is evaluated).
+//! and the project's shared ones in `.drgnx/searches.toml` (`schema = 1`, one `[[search]]` table each), read as data
+//! only (nothing is evaluated).
 
-use huginn::read::{Limits, read_all};
-use huginn::value::{Datum, Node};
 use runstav::methods::search::{FindQuery, SavedSearch, ScopeKind, SearchScope, SearchSpec};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -13,13 +11,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 use stund::Instant; // the hub clock's (`crate::clock::now`)
+use toml_edit::{ArrayOfTables, DocumentMut, Item, Table};
 
 /// How many recent searches a project keeps.
 pub const RECENT_MAX: usize = 50;
 /// How long a search must stand before it is recorded: the Search view's typing delay.
 pub const PAUSE: Duration = Duration::from_millis(250);
 /// The project's shared searches, relative to its root.
-pub const PROJECT_FILE: &str = ".drgnx/searches.eld";
+pub const PROJECT_FILE: &str = ".drgnx/searches.toml";
+/// The project file's format this hub reads and writes.
+const SCHEMA: i64 = 1;
 /// How many projects stay in memory; past it, those with no search waiting are dropped (they are on disk).
 const PROJECTS_MAX: usize = 64;
 
@@ -311,8 +312,8 @@ impl Saved {
         })
     }
 
-    /// Write ROOT's saved search NAME into the project's file, atomically: a form of that name is replaced where it
-    /// stands, else the form is appended; every other byte (comments, other forms) stays as it was.
+    /// Write ROOT's saved search NAME into the project's file, atomically: a `[[search]]` row of that name is replaced
+    /// where it stands, else the row is appended; the comments and the other rows stay as they were.
     pub fn share(
         &self,
         b2: &saman::Blocking,
@@ -343,31 +344,28 @@ impl Saved {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Vec::new(), 0o644),
             Err(e) => return Err(io(e)),
         };
-        let nodes =
-            read_all(&old, Limits::default()).map_err(|r| ShareError::Refused(r.to_string()))?;
-        let form = print_form(name, &kept.search);
-        let at = nodes
-            .iter()
-            .find(|n| form_name(n).as_deref() == Some(name))
-            .map(|n| n.span);
-        let mut new = Vec::with_capacity(old.len() + form.len() + 2);
-        match at {
-            Some(span) => {
-                new.extend_from_slice(&old[..span.start]);
-                new.extend_from_slice(form.as_bytes());
-                new.extend_from_slice(&old[span.end..]);
-            }
-            None => {
-                new.extend_from_slice(&old);
-                if !old.is_empty() && !old.ends_with(b"\n") {
-                    new.push(b'\n');
-                }
-                new.extend_from_slice(form.as_bytes());
-                new.push(b'\n');
-            }
+        let mut doc = parse_doc(&old).map_err(ShareError::Refused)?;
+        check_top(&doc).map_err(ShareError::Refused)?;
+        if old.iter().all(u8::is_ascii_whitespace) {
+            doc["schema"] = toml_edit::value(SCHEMA);
         }
+        let row = search_row(name, &kept.search);
+        if doc.get("search").is_none() {
+            doc["search"] = Item::ArrayOfTables(ArrayOfTables::new());
+        }
+        let rows = doc["search"]
+            .as_array_of_tables_mut()
+            .ok_or_else(|| ShareError::Refused("search is a list of `[[search]]` tables".into()))?;
+        let at = rows
+            .iter()
+            .position(|t| t.get("name").and_then(Item::as_str) == Some(name));
+        match at.and_then(|i| rows.get_mut(i)) {
+            Some(found) => *found = row,
+            None => rows.push(row),
+        }
+        let new = doc.to_string();
         eitri::fs::create_dir_all(b2, path.parent().expect("a file under .drgnx")).map_err(io)?;
-        write_atomic(b2, &path, &new, mode).map_err(io)?;
+        write_atomic(b2, &path, new.as_bytes(), mode).map_err(io)?;
         Ok(path)
     }
 }
@@ -377,78 +375,83 @@ fn write_atomic(b: &saman::Blocking, path: &Path, body: &[u8], mode: u32) -> std
     eitri::fs::write_mode(b, path, body, mode)
 }
 
-/// The `:name` of form N, when it is a list that has one.
-fn form_name(n: &Node) -> Option<String> {
-    let Datum::List(items) = &n.datum else {
-        return None;
-    };
-    items.chunks(2).find_map(|kv| match kv {
-        [k, v] if matches!(&k.datum, Datum::Sym(s) if s == ":name") => match &v.datum {
-            Datum::Str(s) => Some(s.clone()),
-            _ => None,
-        },
-        _ => None,
-    })
+/// The file's text as a TOML document.
+fn parse_doc(text: &[u8]) -> Result<DocumentMut, String> {
+    let text = std::str::from_utf8(text).map_err(|e| e.to_string())?;
+    text.parse::<DocumentMut>().map_err(|e| e.to_string())
 }
 
-/// The searches a project's file holds, and a message for each form refused.
+/// The file's top level: `schema` (1, when present) and `search` (the `[[search]]` rows); any other key is refused.
+fn check_top(doc: &DocumentMut) -> Result<(), String> {
+    for (key, item) in doc.iter() {
+        match key {
+            "schema" if item.as_integer() != Some(SCHEMA) => {
+                return Err(format!(
+                    "schema {}: this hub reads schema {SCHEMA}",
+                    item.as_integer()
+                        .map_or_else(|| "?".to_owned(), |n| n.to_string())
+                ));
+            }
+            "schema" => {}
+            "search" if item.as_array_of_tables().is_none() => {
+                return Err("search is a list of `[[search]]` tables".into());
+            }
+            "search" => {}
+            other => return Err(format!("unknown key {other}")),
+        }
+    }
+    Ok(())
+}
+
+/// The searches a project's file holds, and a message for each search refused (a file that is not TOML, is of
+/// another schema or has a key of its own is refused whole, with one message).
 pub fn read_project(text: &[u8]) -> (Vec<(String, SearchSpec)>, Vec<String>) {
-    let nodes = match read_all(text, Limits::default()) {
-        Ok(n) => n,
-        Err(r) => return (Vec::new(), vec![format!("{PROJECT_FILE}: {r}")]),
+    let doc = match parse_doc(text) {
+        Ok(d) => d,
+        Err(why) => return (Vec::new(), vec![format!("{PROJECT_FILE}: {why}")]),
     };
+    if let Err(why) = check_top(&doc) {
+        return (Vec::new(), vec![format!("{PROJECT_FILE}: {why}")]);
+    }
     let mut got = Vec::new();
     let mut problems = Vec::new();
-    for (i, n) in nodes.iter().enumerate() {
-        match parse_form(n) {
-            Ok(s) => got.push(s),
-            Err(why) => problems.push(format!("{PROJECT_FILE}, form {}: {why}", i + 1)),
+    if let Some(rows) = doc.get("search").and_then(Item::as_array_of_tables) {
+        for (i, row) in rows.iter().enumerate() {
+            match parse_search(row) {
+                Ok(s) => got.push(s),
+                Err(why) => problems.push(format!("{PROJECT_FILE}, search {}: {why}", i + 1)),
+            }
         }
     }
     (got, problems)
 }
 
-/// A boolean: `t` or `nil`.
-fn flag(key: &str, v: &Node) -> Result<bool, String> {
-    match &v.datum {
-        Datum::Sym(s) if s == "t" => Ok(true),
-        Datum::Sym(s) if s == "nil" => Ok(false),
-        _ => Err(format!("{key} takes t or nil")),
-    }
+/// A boolean.
+fn flag(key: &str, v: &Item) -> Result<bool, String> {
+    v.as_bool()
+        .ok_or_else(|| format!("{key} takes true or false"))
 }
 
-fn string(key: &str, v: &Node) -> Result<String, String> {
-    match &v.datum {
-        Datum::Str(s) => Ok(s.clone()),
-        _ => Err(format!("{key} takes a string")),
-    }
+fn string(key: &str, v: &Item) -> Result<String, String> {
+    v.as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("{key} takes a string"))
 }
 
 /// Globs: a string or a list of strings.
-fn strings(key: &str, v: &Node) -> Result<Vec<String>, String> {
-    match &v.datum {
-        Datum::Str(s) => Ok(vec![s.clone()]),
-        Datum::List(items) => items.iter().map(|i| string(key, i)).collect(),
-        _ => Err(format!("{key} takes a string or a list of strings")),
+fn strings(key: &str, v: &Item) -> Result<Vec<String>, String> {
+    if let Some(s) = v.as_str() {
+        return Ok(vec![s.to_owned()]);
     }
+    let wrong = || format!("{key} takes a string or a list of strings");
+    let list = v.as_array().ok_or_else(wrong)?;
+    list.iter()
+        .map(|i| i.as_str().map(str::to_owned).ok_or_else(wrong))
+        .collect()
 }
 
-fn symbol<'a>(key: &str, v: &'a Node) -> Result<&'a str, String> {
-    match &v.datum {
-        Datum::Sym(s) => Ok(s),
-        _ => Err(format!("{key} takes a symbol")),
-    }
-}
-
-/// One form: a plist of the keys below, as data.
-fn parse_form(n: &Node) -> Result<(String, SearchSpec), String> {
-    let Datum::List(items) = &n.datum else {
-        return Err("not a list of keys and values".into());
-    };
-    if items.len() % 2 != 0 {
-        return Err("a key without a value".into());
-    }
-    let mut seen: Vec<&str> = Vec::new();
+/// One `[[search]]` row: the keys below.
+fn parse_search(row: &Table) -> Result<(String, SearchSpec), String> {
     let (mut name, mut mode, mut query) = (None, "text".to_owned(), None);
     let (mut case, mut word, mut regexp, mut lang) = (None, None, None, None);
     let mut spec = SearchSpec {
@@ -461,27 +464,18 @@ fn parse_form(n: &Node) -> Result<(String, SearchSpec), String> {
         exclude: None,
     };
     let (mut kind, mut base, mut changed_lines) = (None, None, None);
-    for kv in items.chunks(2) {
-        let key = match &kv[0].datum {
-            Datum::Sym(s) if s.starts_with(':') => s.as_str(),
-            _ => return Err("a key is a keyword (:name, :query, …)".into()),
-        };
-        if seen.contains(&key) {
-            return Err(format!("{key} twice"));
-        }
-        seen.push(key);
-        let v = &kv[1];
+    for (key, v) in row.iter() {
         match key {
-            ":name" => name = Some(string(key, v)?),
-            ":mode" => mode = symbol(key, v)?.to_owned(),
-            ":query" => query = Some(string(key, v)?),
-            ":case" => case = Some(flag(key, v)?),
-            ":word" => word = Some(flag(key, v)?),
-            ":regexp" => regexp = Some(flag(key, v)?),
-            ":lang" => lang = Some(symbol(key, v)?.to_owned()),
-            ":replace" => spec.replace = Some(string(key, v)?),
-            ":scope" => {
-                kind = Some(match symbol(key, v)? {
+            "name" => name = Some(string(key, v)?),
+            "mode" => mode = string(key, v)?,
+            "query" => query = Some(string(key, v)?),
+            "case" => case = Some(flag(key, v)?),
+            "word" => word = Some(flag(key, v)?),
+            "regexp" => regexp = Some(flag(key, v)?),
+            "lang" => lang = Some(string(key, v)?),
+            "replace" => spec.replace = Some(string(key, v)?),
+            "scope" => {
+                kind = Some(match string(key, v)?.as_str() {
                     "project" => ScopeKind::Project,
                     "file" => ScopeKind::File,
                     "open" => ScopeKind::Open,
@@ -491,18 +485,18 @@ fn parse_form(n: &Node) -> Result<(String, SearchSpec), String> {
                     other => return Err(format!("no scope {other}")),
                 })
             }
-            ":base" => base = Some(string(key, v)?),
-            ":changed-lines" => changed_lines = Some(flag(key, v)?),
-            ":include" => spec.include = Some(strings(key, v)?),
-            ":exclude" => spec.exclude = Some(strings(key, v)?),
+            "base" => base = Some(string(key, v)?),
+            "changed_lines" => changed_lines = Some(flag(key, v)?),
+            "include" => spec.include = Some(strings(key, v)?),
+            "exclude" => spec.exclude = Some(strings(key, v)?),
             other => return Err(format!("unknown key {other}")),
         }
     }
-    let name = name.ok_or("no :name")?;
+    let name = name.ok_or("no name")?;
     if lang.is_some() && mode != "pattern" {
-        return Err(":lang is a pattern search's".into());
+        return Err("lang is a pattern search's".into());
     }
-    let query = query.ok_or("no :query")?;
+    let query = query.ok_or("no query")?;
     spec.query = match mode.as_str() {
         "text" => FindQuery::Text {
             text: query,
@@ -529,7 +523,7 @@ fn parse_form(n: &Node) -> Result<(String, SearchSpec), String> {
     };
     if kind.is_some() || base.is_some() || changed_lines.is_some() {
         spec.scope = Some(SearchScope {
-            kind: kind.ok_or(":base and :changed-lines need a :scope")?,
+            kind: kind.ok_or("base and changed_lines need a scope")?,
             base,
             changed_lines,
             files: None,
@@ -538,28 +532,17 @@ fn parse_form(n: &Node) -> Result<(String, SearchSpec), String> {
     Ok((name, spec))
 }
 
-/// S as an Emacs Lisp string.
-fn quoted(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        if c == '"' || c == '\\' {
-            out.push('\\');
-        }
-        out.push(c);
+/// Set KEY to V when it is given.
+fn set_flag(row: &mut Table, key: &str, v: Option<bool>) {
+    if let Some(v) = v {
+        row[key] = toml_edit::value(v);
     }
-    out.push('"');
-    out
 }
 
-/// NAME and SPEC as the form `.drgnx/searches.eld` holds.
-pub fn print_form(name: &str, spec: &SearchSpec) -> String {
-    let mut out = format!("(:name {}", quoted(name));
-    let flag = |out: &mut String, key: &str, v: Option<bool>| {
-        if let Some(v) = v {
-            out.push_str(&format!(" {key} {}", if v { "t" } else { "nil" }));
-        }
-    };
+/// NAME and SPEC as the `[[search]]` row `.drgnx/searches.toml` holds.
+fn search_row(name: &str, spec: &SearchSpec) -> Table {
+    let mut row = Table::new();
+    row["name"] = toml_edit::value(name);
     match &spec.query {
         FindQuery::Text {
             text,
@@ -567,28 +550,32 @@ pub fn print_form(name: &str, spec: &SearchSpec) -> String {
             word,
             regexp,
         } => {
-            out.push_str(&format!(" :mode text :query {}", quoted(text)));
-            flag(&mut out, ":case", *case);
-            flag(&mut out, ":word", *word);
-            flag(&mut out, ":regexp", *regexp);
+            row["mode"] = toml_edit::value("text");
+            row["query"] = toml_edit::value(text.as_str());
+            set_flag(&mut row, "case", *case);
+            set_flag(&mut row, "word", *word);
+            set_flag(&mut row, "regexp", *regexp);
         }
         // the kind chips are the view's filter of the moment: a saved search keeps the name and its case
         FindQuery::Symbol { name, case, .. } => {
-            out.push_str(&format!(" :mode symbol :query {}", quoted(name)));
-            flag(&mut out, ":case", *case);
+            row["mode"] = toml_edit::value("symbol");
+            row["query"] = toml_edit::value(name.as_str());
+            set_flag(&mut row, "case", *case);
         }
         FindQuery::Meaning { question } => {
-            out.push_str(&format!(" :mode meaning :query {}", quoted(question)));
+            row["mode"] = toml_edit::value("meaning");
+            row["query"] = toml_edit::value(question.as_str());
         }
         FindQuery::Pattern { pattern, lang } => {
-            out.push_str(&format!(" :mode pattern :query {}", quoted(pattern)));
+            row["mode"] = toml_edit::value("pattern");
+            row["query"] = toml_edit::value(pattern.as_str());
             if let Some(l) = lang {
-                out.push_str(&format!(" :lang {l}"));
+                row["lang"] = toml_edit::value(l.as_str());
             }
         }
     }
     if let Some(r) = &spec.replace {
-        out.push_str(&format!(" :replace {}", quoted(r)));
+        row["replace"] = toml_edit::value(r.as_str());
     }
     if let Some(s) = &spec.scope {
         let kind = match s.kind {
@@ -599,20 +586,32 @@ pub fn print_form(name: &str, spec: &SearchSpec) -> String {
             ScopeKind::Staged => "staged",
             ScopeKind::Branch => "branch",
         };
-        out.push_str(&format!(" :scope {kind}"));
+        row["scope"] = toml_edit::value(kind);
         if let Some(b) = &s.base {
-            out.push_str(&format!(" :base {}", quoted(b)));
+            row["base"] = toml_edit::value(b.as_str());
         }
-        flag(&mut out, ":changed-lines", s.changed_lines);
+        set_flag(&mut row, "changed_lines", s.changed_lines);
     }
-    for (key, globs) in [(":include", &spec.include), (":exclude", &spec.exclude)] {
+    for (key, globs) in [("include", &spec.include), ("exclude", &spec.exclude)] {
         if let Some(g) = globs {
-            let list: Vec<String> = g.iter().map(|s| quoted(s)).collect();
-            out.push_str(&format!(" {key} ({})", list.join(" ")));
+            let mut list = toml_edit::Array::new();
+            for s in g {
+                list.push(s.as_str());
+            }
+            row[key] = toml_edit::value(list);
         }
     }
-    out.push(')');
-    out
+    row
+}
+
+/// NAME and SPEC as a file of one search (`schema = 1`, then `[[search]]` and its keys).
+pub fn print_form(name: &str, spec: &SearchSpec) -> String {
+    let mut rows = ArrayOfTables::new();
+    rows.push(search_row(name, spec));
+    let mut doc = DocumentMut::new();
+    doc["schema"] = toml_edit::value(SCHEMA);
+    doc["search"] = Item::ArrayOfTables(rows);
+    doc.to_string()
 }
 
 #[cfg(test)]

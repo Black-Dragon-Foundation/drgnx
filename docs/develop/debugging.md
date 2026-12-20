@@ -183,67 +183,71 @@ until the debug console shows it.
 
 ## Adapters
 
-The adapter table is `etc/debug-adapters.eld` and the `:adapters` of the built-in packs (`packs/NAME/pack.eld`: debugpy in
-python, js-debug in javascript, delve in go, bash-debug in shell, rdbg in ruby, cpptools in cpp, java, flutter in dart,
-xdebug in php, netcoredbg in csharp; `skald::builtin` compiles them in, `Table::with_pack` adds an installed or fixture pack's). The file keeps the
-adapters that serve no single language. Both have the same schema. `etc/debug-adapters.eld` is read by the hub with huginn's reader as data only (strings, numbers,
-symbols and lists; nothing is evaluated; an unknown key is an error). Each entry names the launch.json `type`s it
-serves, the languages whose default configurations it gives, whether drgnx's live tests run it (`:tested`: debugpy,
-js-debug, delve, lldb-dap), how to find it and how to start it:
+The adapter table is `etc/debug-adapters.toml` (`schema = 1`, one `[[adapter]]` table each) and the `adapters` of the
+built-in packs (`packs/NAME/pack.toml`: debugpy in python, js-debug in javascript, delve in go, bash-debug in shell, rdbg
+in ruby, cpptools in cpp, java, flutter in dart, xdebug in php, netcoredbg in csharp; `skald::builtin` compiles them in,
+`Table::with_pack` adds an installed or fixture pack's). The file keeps the adapters that serve no single language.
+Both have the same schema; the keys are snake_case (`python_module`, `lsp_command`, `not_built_in`).
+`etc/debug-adapters.toml` is read by the hub as data only (`skyggna::adapters::Table::read`; nothing is evaluated; an
+unknown key or another `schema` is an error). Each entry names the launch.json `types` it serves, the `languages` whose
+default configurations it gives, whether drgnx's live tests run it (`tested`: debugpy, js-debug, delve, lldb-dap), how
+to find it and how to start it:
 
-- `:find`: `(:path "dlv")` (an executable on `PATH`), `(:tools "js-debug/src/dapDebugServer.js")` (a file in drgnx's
-  tools folder) or `(:python-module "debugpy")` (in the tools venv, `venv/lib/python*/site-packages`).
-- `:start`: `(:stdio ARGV)` or `(:tcp ARGV)`, where `{program}`, `{python}`, `{tools}` and `{port}` are filled in; a
+- `find`: `{ path = "dlv" }` (an executable on `PATH`), `{ tools = "js-debug/src/dapDebugServer.js" }` (a file in
+  drgnx's tools folder) or `{ python_module = "debugpy" }` (in the tools venv, `venv/lib/python*/site-packages`).
+- `start`: `{ stdio = [ARGV…] }` or `{ tcp = [ARGV…] }`, where `{program}`, `{python}`, `{tools}` and `{port}` are filled in; a
   TCP adapter gets a free port on 127.0.0.1 picked by the hub (`adapters::free_port`). The hub frees it for the adapter
   to bind, so another local process could take it first, and DAP has no authentication (spec §9.5): the hub connects
   only once the port's listener is in the adapter's process group (`blocked::wait_owned`, `ports::owned`: /proc on
   Linux, lsof on macOS, run with `-b -w` and killed past `ports::LSOF_WITHIN`, 5 s, so a blocked lsof cannot hold the
   start past its own deadline), and a stranger's listener ends the start at once, never connected to.
 
-- `:install` (Debug: Install Adapter, `debug/install`, `debug/install.rs`): `(:url U :sha256 H :into DIR [:root R])`
-  or `(:into DIR :platforms ((:platform "linux-x64" :url U :sha256 H) …))` (the platform keys are `linux-x64`,
-  `linux-arm64`, `darwin-x64`, `darwin-arm64`), `(:pip "debugpy==V" :hash "sha256:…")` or `(:system "dnf install …")`.
+- `install` (Debug: Install Adapter, `debug/install`, `debug/install.rs`): `{ url = U, sha256 = H, into = DIR, root = R }`
+  (`root` optional) or `{ into = DIR, platforms = [{ platform = "linux-x64", url = U, sha256 = H }, …] }` (the platform
+  keys are `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`), `{ pip = "debugpy==V", hash = "sha256:…" }` or
+  `{ system = "dnf install …" }`.
   An archive is downloaded over https through the browser installer's client (`browser::install::fetch`, its proxy and
   certificate settings), checked against the pin, and unpacked (a tar.gz, or a zip such as CodeLLDB's `.vsix`) with
   only regular files and folders allowed: an absolute, climbing or linking entry fails the whole install. The result
-  (only its `:root` folder, when given) replaces `<data>/debug-adapters/DIR` whole through `DIR.partial` and `DIR.old`,
+  (only its `root` folder, when given) replaces `<data>/debug-adapters/DIR` whole through `DIR.partial` and `DIR.old`,
   so any failure leaves the folder as it was. debugpy goes into the tools venv (made first if missing) with `pip
   install --require-hashes --no-deps`. A system package is never run: the error names its command. js-debug and
   CodeLLDB are pinned archives (CodeLLDB started from its `extension/adapter/codelldb`; tested live in the adapter
   image, which carries the same pinned `.vsix`).
 
-- `:install` also takes `(:into DIR :parts (INSTALL …))`, each part a url/sha256 install into `DIR/<part's :into>`, and
-  `:file NAME` (the download is one file, such as a jar, kept under that bare name instead of unpacked). Parts are
+- `install` also takes `{ into = DIR, parts = [INSTALL, …] }`, each part a url/sha256 install into `DIR/<part's into>`,
+  and `file = NAME` (the download is one file, such as a jar, kept under that bare name instead of unpacked). Parts are
   all-or-none: they are staged beside each other and committed together, and a failed part rolls the rest back. A
-  `.drgnx-installed` marker in each folder records its `:version` and digest, so the doctor shows pinned and installed
+  `.drgnx-installed` marker in each folder records its `version` and digest, so the doctor shows pinned and installed
   versions side by side. A tar.gz may hold symlinks that stay inside its own root (a JDK's); any other link fails.
   A link target may only start with `..` (never one after a name), so no chain of links leaves the root. Redirects are
   followed up to five hops, https only; a relative `Location` (`b`, `../b`) and `//host/x` are resolved as RFC 3986 says.
   Installs of one adapter take turns on an flock of `.DIR.lock` beside the target (the lock file stays).
 
-### The `lsp-command` start kind
+### The `lsp_command` start kind
 
 Some adapters are started by a language server, not by a command line: java-debug runs inside jdtls. An adapter with
-`:start (:lsp-command (…))` (`debug/lsp_command.rs`, `debug/lsp_client.rs`) is launched in these steps, each with a
-deadline and a named error (never a hang): spawn `:server` (stdio LSP, as its own process group); `initialize` with
-`:init-options` (the debug plugin's `:bundles`); `initialized`; wait for `language/status` `ServiceReady`; when `:open-file`
-is set, `textDocument/didOpen` of the launch's file; `workspace/executeCommand :debug-command`, whose answer is the DAP
+`start = { lsp_command = { … } }` (`debug/lsp_command.rs`, `debug/lsp_client.rs`) is launched in these steps, each with
+a deadline and a named error (never a hang): spawn `server` (stdio LSP, as its own process group); `initialize` with
+`init_options` (the debug plugin's `bundles`); `initialized`; wait for `language/status` `ServiceReady`; when `open_file`
+is set, `textDocument/didOpen` of the launch's file; `workspace/executeCommand` of `debug_command`, whose answer is the DAP
 port; connect to it once the listener is owned by the server's process group (`blocked::wait_owned`; a stranger's port
 ends the start). An oversized frame, a server that exits during `initialize` and one that is never ready each end in an
 error naming the step, with the server's log tail. Killing the session kills the server's whole group.
 
-`:server` and `:debug-args` words: `{tools}`, `{root}`, `{root-uri}`, `{session}`, `{os}`, `{arch-suffix}` and
-`{glob:REL}` (exactly one file under the tools folder). Only a built-in or installed pack may use `lsp-command`
+`server` and `debug_args` words: `{tools}`, `{root}`, `{root-uri}`, `{session}`, `{os}`, `{arch-suffix}` and
+`{glob:REL}` (exactly one file under the tools folder). Only a built-in or installed pack may use `lsp_command`
 (a fetched pack is refused by `skald::check`): it runs a program.
 
-`:fill` is a list of steps that complete the launch arguments from the server's answers before the DAP `launch`
-(`Launcher::fill`). Each step: `:command` and `:args` (executeCommand; retried while the answer is an empty list for
-`:retry-empty` seconds, as jdtls is still importing), `:select (:field F :equals V)` (pick the list item whose F is V),
-`:when-missing KEY` (skip the step when the launch already has KEY), and `:into` puts `(:key K :field F | :index N
-[:optional t])`. The argument language of `:args` and `:equals`: `${config:KEY}` (a string in the launch arguments; an
+`fill` is a list of steps that complete the launch arguments from the server's answers before the DAP `launch`
+(`Launcher::fill`). Each step: `command` and `args` (executeCommand; retried while the answer is an empty list for
+`retry_empty` seconds, as jdtls is still importing), `select = { field = F, equals = V }` (pick the list item whose F
+is V), `when_missing = KEY` (skip the step when the launch already has KEY), and `into` puts
+`{ key = K, field = F | index = N, optional = true }` (`optional` may be left out). The argument language of `args`
+and `equals`: `${config:KEY}` (a string in the launch arguments; an
 error if missing), `${config:KEY?}` (the same, or null when the launch has no such key, for a value the server may
 legitimately not have, such as a lone file's project name), `${file}`, and the brace words above. A put whose field is
-missing from the answer is an error naming it, unless it is `:optional t`, which leaves the key out. An answer is put into
+missing from the answer is an error naming it, unless it is `optional = true`, which leaves the key out. An answer is put into
 the launch only when it is a plain string or a list of strings with no `${`: nothing else (an object, a nested list, a
 variable) is ever copied in, and a value put in is never read for variables again.
 
@@ -336,7 +340,7 @@ roots `debug/trust` called trusted and each root's last started configuration.
   `${command:pickProcess}` that `inputs` (`[{id, value}]`) does not answer come back as `{needs: [{input: {id, kind,
   description, default, options, password}} | "pickProcess"]}`; a `pickString` answer outside its options is
   `invalid-params` at `inputs`. With every answer: the platform section, the variables, the type's adapter (the user's
-  `adapters`, from the setting `debug.adapters` in the table's fields, before `etc/debug-adapters.eld`'s), and
+  `adapters`, from the setting `debug.adapters` in the table's fields, before `etc/debug-adapters.toml`'s), and
   `{session}`.
 - `debug/control {session, thread?, op, granularity?}` (`continue`, `pause`, `next`, `step-in`, `step-out`, `restart`,
   `stop`, `stop-and-kill`, `disconnect`; `granularity: "instruction"` steps `next`, `step-in` and `step-out` one
@@ -379,7 +383,7 @@ roots `debug/trust` called trusted and each root's last started configuration.
   console completes only on `:supportsCompletionsRequest`, inline candidates are asked only on
   `:supportsBreakpointLocationsRequest`, and View Binary Data / Write Bytes say so instead of asking without
   `:supportsReadMemoryRequest` / `:supportsWriteMemoryRequest`.
-- `debug/install {adapter, adapters?}`: the adapter's `:install` entry carried out (see Adapters); the answer says what
+- `debug/install {adapter, adapters?}`: the adapter's `install` entry carried out (see Adapters); the answer says what
   was installed. A system package's, an adapter without an entry and an unknown id are errors (conformance
   `debug/install-refusals`; the downloads are the unit tests' `debug::tests_install`, from local files).
 
@@ -423,12 +427,12 @@ continue`) or, with none stopped, picks a configuration and starts it; Step Over
   added to `drgnx-debug-configurations` in settings.el; one without `:type` is named and left out. It is the
   palette's **Convert dape Configurations…** (`debug-convert-dape`), on no key in any profile.
 
-`drgnx doctor`'s `debug-adapters` line (group Tools) reads `etc/debug-adapters.eld` as data and says which built-in
-adapters are found (`:path` on `PATH`, `:python-module` importable by `python3`, `:tools` under
+`drgnx doctor`'s `debug-adapters` line (group Tools) reads `etc/debug-adapters.toml` as data and says which built-in
+adapters are found (`path` on `PATH`, `python_module` importable by `python3`, `tools` under
 `<data>/debug-adapters/`) and how to get the others (a system package's command, else Debug: Install Adapter).
 
 `drgnx-debug-install-adapter` is the palette's **Install Adapter…** (`debug-install-adapter`, on no key in any
-profile): it offers the table's built-in adapters with an `:install` entry and calls `debug/install` with your
+profile): it offers the table's built-in adapters with an `install` entry and calls `debug/install` with your
 `drgnx-debug-adapters`; the answer or the error is shown in the echo area.
 
 Its tests (`test/unit/debug-launch-test.el`) script the hub's answers.

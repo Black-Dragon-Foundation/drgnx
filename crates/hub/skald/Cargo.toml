@@ -1,6 +1,6 @@
 [package]
 name = "skald"
-description = "The language pack format: pack.eld read as data, its schema, and the rules a fetched pack must meet"
+description = "The language pack format: pack.toml read as data, its schema, and the rules a fetched pack must meet"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -26,7 +26,7 @@ saman.workspace = true
 stig.workspace = true
 villa.workspace = true
 tracing.workspace = true
-huginn = { path = "../../core/huginn", version = "0.1.0", features = ["serde"] }
+toml.workspace = true  # pack.toml, the lock and packs/active.toml
 cc.workspace = true
 libloading.workspace = true
 regex.workspace = true

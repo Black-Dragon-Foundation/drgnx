@@ -40,6 +40,7 @@
   "agents/stop": ["user"],
   "agents/tool-input": ["user"],
   "agents/tool-output": ["user"],
+  "agents/trust-folder": ["user"],
   "agents/unfollow": ["user"],
   "agents/wheel/give": ["user"],
   "agents/wheel/saved": ["user"],

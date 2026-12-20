@@ -450,16 +450,17 @@ pub(crate) mod graph_plan_tests {
         ).await
         .unwrap();
         eitri::fs::write_async(
-            dir.path().join("pack.eld"),
-            "(:name \"t\" :version 1 :rules ((:id \"red-first\" :kind \"enforced\" :doc \"d\"))
-              :models ((:role \"implement\" :profiles (\"sonnet\" \"opus\"))
-                       (:role \"implement\" :paths (\"runtime/*\") :profiles (\"opus\")))
-              :procedures ((:name \"red-first\" :path \"procedures/red-first.md\" :roles (\"implement\"))))\n",
+            dir.path().join("pack.toml"),
+            "name = \"t\"\nversion = 1\n\
+             rules = [{ id = \"red-first\", kind = \"enforced\", doc = \"d\" }]\n\
+             models = [\n  { role = \"implement\", profiles = [\"sonnet\", \"opus\"] },\n  \
+             { role = \"implement\", paths = [\"runtime/*\"], profiles = [\"opus\"] },\n]\n\
+             procedures = [{ name = \"red-first\", path = \"procedures/red-first.md\", roles = [\"implement\"] }]\n",
         ).await
         .unwrap();
         let plan = |profile: &str| {
             format!(
-                "# P\n\n**Pack:** pack.eld\n\n### Task 1: a\n\nTouch `wb/a.el`.\n\n### Task 2: b\n\nTouch \
+                "# P\n\n**Pack:** pack.toml\n\n### Task 1: a\n\nTouch `wb/a.el`.\n\n### Task 2: b\n\nTouch \
                  `runtime/x.rs`.\n{profile}\n"
             )
         };

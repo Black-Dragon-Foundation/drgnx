@@ -75,30 +75,30 @@ is a red. Row `vordr::redfirst::a_run_that_failed_without_a_test_result_is_no_ru
 
 ## The rule pack
 
-A rule pack (`vordr::pack::Pack`, Emacs Lisp data read by huginn, never evaluated) names the gates a job meets and
-their parameters: `:rules` (each `:id`, one of `red-first`, `author-check`, `trailers`, `rule-tests`,
-`affected-groups`, `merge-notes`, `flake-hold`, `push-gate`, `review`, and `:kind`: `enforced` and `checked` gate the
-merge, `routing` and `advice` don't), `:test-globs` (test files; `*` matches across `/`), `:compile-fail-reds` (the
-languages whose build reds count when they name a symbol the task adds), `:batch-size`, the `:author-check`,
-`:rule-tests` and `:push-tiers` commands (`(:name N :dir D :run (ARG …))`), `:groups` (the command that lists the
-groups a range affects; `%r` is the range), `:no-cache`, `:shared-paths` (clean merges there still need intent
-notes), `:context-share`, `:procedures` (`(:name N :path P :roles (ROLE …))`, P relative to the pack's file) and
-`:models` (`(:role R :paths (GLOB …) :profiles (PROFILE …))`).
+A rule pack (`vordr::pack::Pack`, a TOML file read as data, never evaluated) names the gates a job meets and
+their parameters: `name`, `version`, `[[rules]]` (each `id`, one of `red-first`, `author-check`, `trailers`,
+`rule-tests`, `affected-groups`, `merge-notes`, `flake-hold`, `push-gate`, `review`, and `kind`: `enforced` and
+`checked` gate the merge, `routing` and `advice` don't), `test_globs` (test files; `*` matches across `/`),
+`compile_fail_reds` (the languages whose build reds count when they name a symbol the task adds), `batch_size`, the
+`author_check`, `rule_tests` and `push_tiers` commands (`{ name = N, dir = D, run = [ARG, …] }`), `groups` (the command
+that lists the groups a range affects; `%r` is the range), `no_cache`, `shared_paths` (clean merges there still need
+intent notes), `context_share`, `procedures` (`{ name = N, path = P, roles = [ROLE, …] }`, P relative to the pack's
+file) and `models` (`{ role = R, paths = [GLOB, …], profiles = [PROFILE, …] }`).
 
 **Procedures.** A procedure is a short provider-neutral write-up (executing a plan, red first, debugging, merging by
 intent). Its text is read beside the pack when the plan is proposed (at most 8 KiB; a missing file refuses the
 proposal) and frozen with the pack. Every agent has the tool `procedure_get {name?}` (norn `tools::procedure`): the
-job's procedure by name, or their names. A brief's Gates part names them and carries in full those whose `:roles` hold
+job's procedure by name, or their names. A brief's Gates part names them and carries in full those whose `roles` hold
 the task's role. drgnx-default has none.
 
-**Routing by role.** A task runs on the first profile its job's pack routes its role to; a route with `:paths` wins for a
+**Routing by role.** A task runs on the first profile its job's pack routes its role to; a route with `paths` wins for a
 task whose body names a matching path (a backticked word with a `/`). A plan line `**Profile:** NAME` (or a graph
 plan's task profile) narrows that: one outside the role's profiles refuses the proposal. A role the pack doesn't route
 runs on the settings' route (`drgnx-agents-routes`), as before; a reassignment (`job/reassign`) still wins.
 
-drgnx ships `etc/orch/drgnx-default.eld`: red first, the author check and affected groups, with no project's
+drgnx ships `etc/orch/drgnx-default.toml`: red first, the author check and affected groups, with no project's
 commands (any project's: its author check is the task's own tests at the tip). The push gate needs a project's own
-tiers, so a project's pack turns it on; a pack whose push gate names no `:push-tiers` doesn't read. A plan names another with a `**Pack:** FILE` line (relative to the plan);
+tiers, so a project's pack turns it on; a pack whose push gate names no `push_tiers` doesn't read. A plan names another with a `**Pack:** FILE` line (relative to the plan);
 a pack that doesn't read, or names a rule or kind the hub doesn't know, refuses the proposal. The proposal carries
 the pack, so the user approves it with the plan, and the approval records it as the job's `rule_pack` entity
 (`norn::write::evidence::rule_pack`); the gates read that record, never the file again.
@@ -113,7 +113,7 @@ branch read again); the queue places that tip and the merge takes it only when i
 - **Trailers** (`trailers` on): no commit in base..tip has a `Co-authored-by` line, a "Generated with …" line, or a
   `…-by:` trailer naming a model or its maker (`vordr::gates::trailers`).
 - **Red first** (below).
-- **The author check** (`author-check` on): each of the pack's `:author-check` commands and `:rule-tests` (the rule
+- **The author check** (`author-check` on): each of the pack's `author_check` commands and `rule_tests` (the rule
   tests alone when only `rule-tests` is on) passed at the tip's tree; its run is the newest job at the tip's tree key
   with the command's selector, made with this machine's env stamp and platform now (`vordr::gates::current`: an old
   green after a toolchain bump, or a runner's, is no run; unit test `only_runs_with_this_machines_stamp_and_platform_count`).
@@ -165,7 +165,7 @@ rules don't hold for its session: the hub is working, not the agent. (The gates 
 which the lease reaper leaves alone, so nothing needs renewing.)
 
 **Context rotation for workflow tasks.** A task whose job has a rule pack rotates its agent past the pack's
-`:context-share` tokens (the supervisor's `context` rule; 120 000 in `drgnx-default`, 0 turns it off): the same
+`context_share` tokens (the supervisor's `context` rule; 120 000 in `drgnx-default`, 0 turns it off): the same
 path as a manager's rotation (when its turn ends, a fresh session in the same worktree), told its task's brief and to
 read the tree's log and status first.
 
@@ -177,7 +177,7 @@ from their merge base and needs a note for:
 
 - each **hunk both sides changed**, as `PATH:FIRST-LAST` in the base's lines (ranges that overlap or touch, joined:
   git conflicts on neighbouring lines too; `vordr::notes::conflicts`);
-- each **shared file** (the pack's `:shared-paths`) both sides changed apart, as `PATH`: a clean merge there is
+- each **shared file** (the pack's `shared_paths`) both sides changed apart, as `PATH`: a clean merge there is
   still audited.
 
 A note is a line of the merge commit's message:
@@ -194,7 +194,7 @@ or a note without a reason holds the task's merge (a `gate` card naming each); l
 ## The merge queue
 
 A task whose gates passed is **ready** (`orch::queue`, in memory: after a restart tasks are ready again as their
-gates pass again). The next **batch** is the earliest ready tasks, up to the pack's `:batch-size`, leaving out a task
+gates pass again). The next **batch** is the earliest ready tasks, up to the pack's `batch_size`, leaving out a task
 whose tip conflicts with an earlier member's (`git merge-tree`): it waits for the next batch, after the earlier one
 merged. A batch stays until its members merged or left the job's review (dropped, sent back, a card); members merge
 one at a time in readiness order, each `--no-ff`. A batch forms outside the queue's lock (its conflict check is git
@@ -204,7 +204,7 @@ with no rule pack merges as before, each task as it passes.
 
 ## Affected groups
 
-With `affected-groups` on and a `:groups` command in the pack (`drgnx-org`: `bin/drgnx test --affected %r --json`;
+With `affected-groups` on and a `groups` command in the pack (`drgnx-org`: `bin/drgnx test --affected %r --json`;
 `drgnx-default` names none, so it runs no groups), the batch's first member merges only when the batch's groups are
 green (`orch::groups`, `vordr::groups`):
 
@@ -212,7 +212,7 @@ green (`orch::groups`, `vordr::groups`):
   commit-tree`: no worktree, no ref moves). Its tree key is the batch's: the same members in any order give the same
   tree, and so do the later members once the first merged, so their turn reuses the runs.
 - **The groups** come from the base's own tool: the command runs in a detached worktree of the line's HEAD with `%r`
-  = `HEAD..COMBINED` (its `test/affected.eld`, never the batch's); listed once per tree. It runs as a gate run (an
+  = `HEAD..COMBINED` (its `test/affected.toml`, never the batch's); listed once per tree. It runs as a gate run (an
   agent's sandbox, on this machine) in a time box of 300 s, its output to `.drgnx-groups.json` in that tree; the gate
   waits while it runs. A listing without groups is never red: a timeout or the machine's end (`timeout`, `infra`)
   lists once more and holds the second time; a non-zero exit or output that isn't the JSON (`error`) holds at once,
@@ -220,7 +220,7 @@ green (`orch::groups`, `vordr::groups`):
   `the_groups_listing_is_a_time_boxed_run_whose_timeout_is_no_red`.
 - **Each group** runs at the combined commit as a gate run (a detached worktree that goes when the job ends); its end
   is evidence of `batch:JOB@TREE`.
-- **Green:** every group's newest run at the tree (made with this machine's env stamp and platform now) passed, or failed only rows the base's `test/frozen.eld` lists.
+- **Green:** every group's newest run at the tree (made with this machine's env stamp and platform now) passed, or failed only rows the base's `test/frozen.toml` lists.
   Any other red goes to the reruns (next section).
 
 ## Reruns, interaction reds, flakes
@@ -245,7 +245,7 @@ the cause, never listed. A held batch's card offers `Waive once…`, which the g
 ## The push gate
 
 Under a pack with `push-gate` on, a job's agent asking to push (the matrix's `push.ci` or `push.main`) is refused
-until each of the pack's `:push-tiers` has a green run on the tree of each commit the push sends, with the env stamp
+until each of the pack's `push_tiers` has a green run on the tree of each commit the push sends, with the env stamp
 the hub has now, on Linux (`vordr::push::judge`, `orch::push`). Runs on another tree, env stamp or platform never
 count. The gate reads the command (`orch::push::parse`): `git` and its global options (`-C DIR`, `-c K=V`,
 `--no-pager`, …), each push in a list of commands (`;`, `&&`, `|`), and the source of each refspec (`+SRC:DST`; none
@@ -265,7 +265,7 @@ every push of a job recorded with one.
 
 1. The **test commit** is the first commit. It may touch any file: an inline `#[cfg(test)] mod tests` is fine.
 2. A hub job at the test commit's tree (its tree key) failed rows of class `assert`. A `build` row counts only when
-   the pack's `:compile-fail-reds` has its language (cargo's `build` rows are Rust, an ERT row Emacs Lisp) and it
+   the pack's `compile_fail_reds` has its language (cargo's `build` rows are Rust, an ERT row Emacs Lisp) and it
    names a symbol the task's non-test change adds (an item or field of a Rust file above its `#[cfg(test)]`, an Emacs
    Lisp definition). A `timeout`, `error` or `infra` row is not a red, and a run with no other failing row is no run
    ("Evidence"). A test commit whose tests pass at it (the implementation came with them) is held.
@@ -291,7 +291,8 @@ gate at the merge is the same for every provider, and a provider without hooks m
 
 ## Policy from the base
 
-The gates' policy files, `test/affected.eld`, `test/frozen.eld` and `test/flaky.eld` (`vordr::pack::POLICY_PATHS`),
+The gates' policy files, the jobs file, `test/affected.toml`, `test/frozen.toml` and `test/flaky.toml`
+(`vordr::pack::POLICY_PATHS`),
 are read at the line's base commit (`orch::policy::Policy::at`), never at the tip: a tip can't change the rules it is
 judged by. A tip that edits one is a `code.ci-config` change at its merge (`runner::git`), so the user answers it.
 

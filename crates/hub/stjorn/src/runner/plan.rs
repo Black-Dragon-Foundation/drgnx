@@ -278,10 +278,10 @@ mod tests {
         assert_eq!(p.tasks[0].role, "implement");
         assert_eq!(p.pack, None);
         let p = read(
-            "**Pack:** packs/org.eld\n### Task 1: x\n",
+            "**Pack:** packs/org.toml\n### Task 1: x\n",
             Path::new("/w/p.md"),
         );
-        assert_eq!(p.pack, Some(PathBuf::from("/w/packs/org.eld")));
+        assert_eq!(p.pack, Some(PathBuf::from("/w/packs/org.toml")));
     }
 
     #[test]

@@ -10,12 +10,14 @@
 //!   other file does no work. The rules that need the whole tree (a new `use` of a crate the layers refuse, a file of
 //!   another crate that a change makes wrong) are the gate's: `cargo xtask standards` without `--changed` runs every
 //!   check on every file.
+//! - A full run (not `--changed`) also refuses every Lisp data file of the tree (`no-lisp-data`, `data.rs`).
 //! - Every member and every separate workspace (the root's `exclude`) is scanned. A file has at most `MAX_LINES`
 //!   lines (`file-size`); like the other rules it is enforced in a crate marked clean.
 //! - `standards --commit-msg MSGFILE FILE…` (the commit-msg hook): a commit touching a crate not yet clean must be a
 //!   migration (its subject starts with `migrate`).
 
 mod allows;
+mod data;
 mod deps;
 mod feature_off;
 mod locks;
@@ -165,6 +167,10 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
         }
         findings.extend(deps::check(b, &a.root, &table, &members));
         findings.extend(locks::check(b, &a.root, &separate));
+    }
+    // no Lisp data file in the tree: a walk of every file, so the gate's full run only
+    if a.changed.is_none() {
+        findings.extend(data::check(b, &a.root));
     }
     // the crates whose files are read: all of them, or those that hold a changed .rs file (the helper pre-pass needs
     // the whole crate, the scan only the changed files)

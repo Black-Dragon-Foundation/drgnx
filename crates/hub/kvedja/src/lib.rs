@@ -41,6 +41,7 @@ pub mod stamp;
 pub mod start_wait;
 pub mod store_cli;
 pub mod supervise;
+pub mod trust_cli;
 pub mod update;
 pub mod version;
 

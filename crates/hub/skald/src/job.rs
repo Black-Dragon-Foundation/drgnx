@@ -7,7 +7,7 @@
 //! The library is loaded to check it (dlopen runs its constructors), and a fetched library is untrusted code: it is
 //! loaded only in a child that a launcher the caller gives ([`CheckLaunch`]) started, and no path of this crate loads it
 //! in the caller's own process. The launcher of the shipped commands runs the child in the sandbox (muninn's
-//! `Sandboxed`, the one policy for a fetched grammar's library). Sync (Task 2b) owns the lock, `active.eld` and the move
+//! `Sandboxed`, the one policy for a fetched grammar's library). Sync (Task 2b) owns the lock, `active.toml` and the move
 //! out of staging.
 
 use std::ffi::{OsStr, OsString};

@@ -79,7 +79,7 @@ const fn setting(name: &'static str, on_error: OnError, doc: &'static str) -> Ru
 const S: OnError = OnError::Strict;
 const L: OnError = OnError::LastGood;
 
-/// The runtime settings (what agents.eld and ai.eld held, and `agents.allow-unsandboxed`).
+/// The runtime settings (the agents' and the AI providers' settings, and `agents.allow-unsandboxed`).
 pub const RUNTIME: &[RuntimeSetting] = &[
     setting(
         "agents.profiles",

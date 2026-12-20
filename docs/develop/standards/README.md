@@ -49,6 +49,10 @@ crate's own dev-dependencies (a test back-edge); the dev-dependencies of its dep
   text (no cargo, no network), and cargo makes the lock current.
 - A code file has at most 3,000 lines (`[standards/file-size]`, enforced like the other rules in a clean crate): split
   it along its state types.
+- No Lisp data file is in the tree (`[standards/no-lisp-data]`, the full run only): a file whose name ends in `.eld` or
+  `.elc` is refused wherever it is (`target`, `node_modules` and dot folders are skipped). Every data file is TOML with
+  a `schema` number and one typed reader in its owner crate ([settings.md](../settings.md#data-files)). A name that
+  only holds `.eld` (`corpus.eld.gz`) passes, and so does an eval corpus row (`.jsonl`) that names an old `.eld` path.
 - `--changed FILE…` (the pre-commit hook) checks those files and costs what the change costs: the table's checks run
   only when a changed file feeds them (`standards.toml`, a `Cargo.toml`, a `clippy.toml`, a `REPLACED.md`,
   `store-map.md`), the scan reads only the crates that hold a changed `.rs` file, and a change of any other file does no

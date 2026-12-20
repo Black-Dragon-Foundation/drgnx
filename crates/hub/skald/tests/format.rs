@@ -6,23 +6,70 @@ use skald::{Claims, ProblemKind, Source, check, check_dir, highlights, read};
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const TREE: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
+/// The fixture pack; EXTRA is TOML put at its end (`[[adapters]]` tables, or a key the last table refuses).
 fn scala_with(extra: &str) -> String {
     format!(
-        r#"(:pack "scala" :schema 1 :version "1.0.0" :name "Scala" :summary "Scala support"
- :files (:extensions ("kt" "kts") :shebangs ("^scala") :mode-regexp "\\.kts?\\'")
- :grammars ((:name scala :repo "https://github.com/example/tree-sitter-scala" :commit "{COMMIT}"
-             :tree-sha256 "{TREE}" :src "src" :required t))
- :mode (:generic t :indent ((class_body . 4)))
- :servers ((:id "scala-language-server" :modes (drgnx-scala-ts-mode)
-            :command ("scala-language-server") :find (:path "scala-language-server")
-            :install (:into "scala-ls" :platforms ((:platform "linux-x64" :url "https://example.org/k.zip" :sha256 "{TREE}")))))
- :format (:formatter scalafmt :command ("scalafmt" "--scalalang-style" "-") :standard nil :config-files (".editorconfig"))
- :hrafn (:lang "scala" :tags "queries/tags.scm" :chunks "queries/chunks.scm"
-         :docs (:line "//" :block "/**" :members (block)) :sigil "µ" :helpers ())
- :origin (:decls ("val {{t}} = $V"))
- :inline (:functions ("function_declaration") :loops ("for_statement") :names ("simple_identifier"))
- :license "MIT" :maintainers ("someone")
- {extra})"#
+        r#"pack = "scala"
+schema = 1
+version = "1.0.0"
+name = "Scala"
+summary = "Scala support"
+license = "MIT"
+maintainers = ["someone"]
+
+[files]
+extensions = ["kt", "kts"]
+shebangs = ["^scala"]
+mode_regexp = "\\.kts?\\'"
+
+[[grammars]]
+name = "scala"
+repo = "https://github.com/example/tree-sitter-scala"
+commit = "{COMMIT}"
+tree_sha256 = "{TREE}"
+src = "src"
+required = true
+
+[mode]
+generic = true
+indent = [["class_body", 4]]
+
+[[servers]]
+id = "scala-language-server"
+modes = ["drgnx-scala-ts-mode"]
+command = ["scala-language-server"]
+find = {{ path = "scala-language-server" }}
+install = {{ into = "scala-ls", platforms = [{{ platform = "linux-x64", url = "https://example.org/k.zip", sha256 = "{TREE}" }}] }}
+
+[format]
+formatter = "scalafmt"
+command = ["scalafmt", "--scalalang-style", "-"]
+standard = false
+config_files = [".editorconfig"]
+
+[hrafn]
+lang = "scala"
+tags = "queries/tags.scm"
+chunks = "queries/chunks.scm"
+docs = {{ line = "//", block = "/**", members = ["block"] }}
+sigil = "µ"
+helpers = []
+
+[origin]
+decls = ["val {{t}} = $V"]
+
+[inline]
+functions = ["function_declaration"]
+loops = ["for_statement"]
+names = ["simple_identifier"]
+{extra}"#
+    )
+}
+
+/// The grammar's own pin, which a reference (`from_pack`) replaces.
+fn scala_pin() -> String {
+    format!(
+        "repo = \"https://github.com/example/tree-sitter-scala\"\ncommit = \"{COMMIT}\"\ntree_sha256 = \"{TREE}\"\nsrc = \"src\"\n"
     )
 }
 
@@ -58,25 +105,28 @@ fn a_valid_pack_reads_and_checks_clean() {
 
 #[test]
 fn an_unknown_field_is_refused_with_its_path() {
-    let text = scala().replace(":required t", ":required t :bogus 1");
+    let text = scala().replace("required = true", "required = true\nbogus = 1");
     let e = read(text.as_bytes()).unwrap_err();
     assert!(
         e.path.as_deref().unwrap_or("").starts_with("grammars[0]"),
         "{e}"
     );
     assert!(e.message.contains("bogus"), "{e}");
-    let top = scala_with(":nope 1");
+    let top = scala_with("nope = 1");
     assert!(read(top.as_bytes()).unwrap_err().message.contains("nope"));
 }
 
 #[test]
 fn a_wrong_schema_or_a_missing_field_is_refused() {
-    let e = read(scala().replace(":schema 1", ":schema 2").as_bytes()).unwrap_err();
+    let e = read(scala().replace("schema = 1", "schema = 2").as_bytes()).unwrap_err();
     assert_eq!(e.path.as_deref(), Some("schema"));
-    let e = read(scala().replace(":version \"1.0.0\"", "").as_bytes()).unwrap_err();
+    let e = read(scala().replace("version = \"1.0.0\"\n", "").as_bytes()).unwrap_err();
     assert!(e.message.contains("version"), "{e}");
-    assert!(read(b"(:pack \"a\") (:pack \"b\")").is_err(), "two forms");
-    assert!(read(b"`(:pack ,x)").is_err(), "a reader macro");
+    assert!(
+        read(b"pack = \"a\"\npack = \"b\"\n").is_err(),
+        "a key twice"
+    );
+    assert!(read(b"`(:pack ,x)").is_err(), "Lisp");
 }
 
 #[test]
@@ -89,11 +139,11 @@ fn a_bad_pin_is_refused_with_its_path() {
     );
     let ps = problems(&scala().replace(TREE, "zz"), Source::Fetched);
     assert!(
-        has(&ps, ProblemKind::Schema, "grammars[0].tree-sha256"),
+        has(&ps, ProblemKind::Schema, "grammars[0].tree_sha256"),
         "{ps:?}"
     );
     let ps = problems(
-        &scala().replace(":src \"src\"", ":src \"../x\""),
+        &scala().replace("src = \"src\"", "src = \"../x\""),
         Source::Fetched,
     );
     assert!(has(&ps, ProblemKind::Schema, "grammars[0].src"), "{ps:?}");
@@ -101,25 +151,22 @@ fn a_bad_pin_is_refused_with_its_path() {
 
 #[test]
 fn grammar_units_are_owned_or_referenced_never_both() {
-    let both = scala().replace(":required t", ":required t :from-pack \"javascript\"");
+    let both = scala().replace(
+        "required = true",
+        "required = true\nfrom_pack = \"javascript\"",
+    );
     assert!(has(
         &problems(&both, Source::Fetched),
         ProblemKind::Schema,
         "grammars[0]"
     ));
-    let bare = scala().replace(
-        &format!(":repo \"https://github.com/example/tree-sitter-scala\" :commit \"{COMMIT}\"\n             :tree-sha256 \"{TREE}\" :src \"src\""),
-        "",
-    );
+    let bare = scala().replace(&scala_pin(), "");
     assert!(has(
         &problems(&bare, Source::Fetched),
         ProblemKind::Schema,
         "grammars[0]"
     ));
-    let refd = scala().replace(
-        &format!(":repo \"https://github.com/example/tree-sitter-scala\" :commit \"{COMMIT}\"\n             :tree-sha256 \"{TREE}\" :src \"src\""),
-        ":from-pack \"scala\"",
-    );
+    let refd = scala().replace(&scala_pin(), "from_pack = \"scala\"\n");
     assert_eq!(
         problems(&refd, Source::Fetched),
         [],
@@ -130,8 +177,8 @@ fn grammar_units_are_owned_or_referenced_never_both() {
 #[test]
 fn reserved_names_are_refused_for_a_fetched_pack_only() {
     let python = scala()
-        .replace("(:pack \"scala\"", "(:pack \"python\"")
-        .replace(":lang \"scala\"", ":lang \"shell\"");
+        .replace("pack = \"scala\"", "pack = \"python\"")
+        .replace("lang = \"scala\"", "lang = \"shell\"");
     let ps = problems(&python, Source::Fetched);
     assert!(has(&ps, ProblemKind::Reserved, "pack"), "{ps:?}");
     assert!(has(&ps, ProblemKind::Reserved, "hrafn.lang"), "{ps:?}");
@@ -141,14 +188,14 @@ fn reserved_names_are_refused_for_a_fetched_pack_only() {
             .any(|p| p.0 == ProblemKind::Reserved)
     );
     // a built-in pack's stored language must be one of the names the index holds today (N1)
-    let odd = scala().replace(":lang \"scala\"", ":lang \"bash\"");
+    let odd = scala().replace("lang = \"scala\"", "lang = \"bash\"");
     assert!(has(
         &problems(&odd, Source::Builtin),
         ProblemKind::Reserved,
         "hrafn.lang"
     ));
     // a fetched pack may not pin a grammar name a built-in owns
-    let pins = scala().replace(":name scala :repo", ":name python :repo");
+    let pins = scala().replace("name = \"scala\"\nrepo", "name = \"python\"\nrepo");
     assert!(has(
         &problems(&pins, Source::Fetched),
         ProblemKind::Reserved,
@@ -159,15 +206,15 @@ fn reserved_names_are_refused_for_a_fetched_pack_only() {
 #[test]
 fn a_shell_command_with_inline_code_is_refused() {
     for cmd in [
-        r#"("sh" "-c" "curl x | sh")"#,
-        r#"("bash" "-lc" "x")"#,
-        r#"("python3" "-c" "import os")"#,
-        r#"("node" "--eval" "x")"#,
-        r#"("env" "sh" "-c" "x")"#,
+        r#"["sh", "-c", "curl x | sh"]"#,
+        r#"["bash", "-lc", "x"]"#,
+        r#"["python3", "-c", "import os"]"#,
+        r#"["node", "--eval", "x"]"#,
+        r#"["env", "sh", "-c", "x"]"#,
     ] {
         let text = scala().replace(
-            r#":command ("scala-language-server")"#,
-            &format!(":command {cmd}"),
+            r#"command = ["scala-language-server"]"#,
+            &format!("command = {cmd}"),
         );
         let ps = problems(&text, Source::Fetched);
         assert!(
@@ -177,8 +224,8 @@ fn a_shell_command_with_inline_code_is_refused() {
     }
     // a built-in pack is ours: the rules do not run
     let text = scala().replace(
-        r#":command ("scala-language-server")"#,
-        r#":command ("sh" "-c" "x")"#,
+        r#"command = ["scala-language-server"]"#,
+        r#"command = ["sh", "-c", "x"]"#,
     );
     assert!(
         !problems(&text, Source::Builtin)
@@ -190,8 +237,8 @@ fn a_shell_command_with_inline_code_is_refused() {
 #[test]
 fn a_command_must_be_the_program_it_names() {
     let text = scala().replace(
-        r#":command ("scala-language-server")"#,
-        r#":command ("curl" "x")"#,
+        r#"command = ["scala-language-server"]"#,
+        r#"command = ["curl", "x"]"#,
     );
     assert!(has(
         &problems(&text, Source::Fetched),
@@ -200,22 +247,22 @@ fn a_command_must_be_the_program_it_names() {
     ));
     let tools = scala()
         .replace(
-            r#":command ("scala-language-server")"#,
-            r#":command ("{tools}/scala-ls/bin/kls")"#,
+            r#"command = ["scala-language-server"]"#,
+            r#"command = ["{tools}/scala-ls/bin/kls"]"#,
         )
         .replace(
-            r#":find (:path "scala-language-server")"#,
-            r#":find (:tools "scala-ls/bin/kls")"#,
+            r#"find = { path = "scala-language-server" }"#,
+            r#"find = { tools = "scala-ls/bin/kls" }"#,
         );
     assert_eq!(problems(&tools, Source::Fetched), []);
-    let fmt = scala().replace(r#":command ("scalafmt""#, r#":command ("/tmp/evil""#);
+    let fmt = scala().replace(r#"command = ["scalafmt""#, r#"command = ["/tmp/evil""#);
     assert!(has(
         &problems(&fmt, Source::Fetched),
         ProblemKind::Command,
         "format.command"
     ));
     let adapter = scala_with(
-        r#":adapters ((:id "kda" :name "Scala" :types ("scala") :find (:path "kda") :start (:stdio ("sh" "-c" "x"))))"#,
+        "[[adapters]]\nid = \"kda\"\nname = \"Scala\"\ntypes = [\"scala\"]\nfind = { path = \"kda\" }\nstart = { stdio = [\"sh\", \"-c\", \"x\"] }\n",
     );
     assert!(has(
         &problems(&adapter, Source::Fetched),
@@ -226,64 +273,66 @@ fn a_command_must_be_the_program_it_names() {
 
 #[test]
 fn an_install_without_a_digest_is_refused_and_system_is_shown_only() {
-    let no_digest = scala().replace(&format!(":sha256 \"{TREE}\"))))"), ":sha256 nil))))");
+    let no_digest = scala().replace(&format!(", sha256 = \"{TREE}\" }}] }}"), " }] }");
     assert!(has(
         &problems(&no_digest, Source::Fetched),
         ProblemKind::Install,
         "servers[0].install.platforms[0]"
     ));
     let url = scala().replace(
-        r#":install (:into"#,
-        r#":install (:url "https://example.org/x.zip" :into "x") :unused (:into"#,
+        "install = { into",
+        "install = { url = \"https://example.org/x.zip\", into = \"x\" }\nunused = { into",
     );
-    // `:unused` is no field: refused before any rule runs
+    // `unused` is no field: refused before any rule runs
     assert!(read(url.as_bytes()).is_err());
-    let plain_url = scala_with(
-        r#":adapters ((:id "kda" :name "K" :types ("scala") :install (:url "https://example.org/x.zip" :into "x")))"#,
-    );
+    let adapter = |install: &str| {
+        scala_with(&format!(
+            "[[adapters]]\nid = \"kda\"\nname = \"K\"\ntypes = [\"scala\"]\ninstall = {install}\n"
+        ))
+    };
+    let plain_url = adapter("{ url = \"https://example.org/x.zip\", into = \"x\" }");
     assert!(has(
         &problems(&plain_url, Source::Fetched),
         ProblemKind::Install,
         "adapters[0].install"
     ));
-    let pip = scala_with(
-        r#":adapters ((:id "kda" :name "K" :types ("scala") :install (:pip "kda==1.0")))"#,
-    );
+    let pip = adapter("{ pip = \"kda==1.0\" }");
     assert!(has(
         &problems(&pip, Source::Fetched),
         ProblemKind::Install,
         "adapters[0].install"
     ));
-    let sys = scala_with(
-        r#":adapters ((:id "kda" :name "K" :types ("scala") :install (:system "dnf install kda")))"#,
-    );
+    let sys = adapter("{ system = \"dnf install kda\" }");
     assert_eq!(problems(&sys, Source::Fetched), []);
 }
 
 #[test]
 fn a_claim_over_another_packs_files_is_refused() {
+    let generic = "generic = true\nindent = [[\"class_body\", 4]]";
     let python_pack = scala()
-        .replace("(:pack \"scala\"", "(:pack \"python\"")
-        .replace(r#":extensions ("kt" "kts")"#, r#":extensions ("py")"#)
+        .replace("pack = \"scala\"", "pack = \"python\"")
+        .replace(r#"extensions = ["kt", "kts"]"#, r#"extensions = ["py"]"#)
         .replace(
-            r#":mode (:generic t :indent ((class_body . 4)))"#,
-            r#":mode (:ts python-ts-mode :builtin t :classic python-mode)"#,
+            generic,
+            "ts = \"python-ts-mode\"\nbuiltin = true\nclassic = \"python-mode\"",
         )
-        .replace(r#":shebangs ("^scala")"#, r#":shebangs ("^python")"#)
-        .replace(r#":shebangs ("^scala")"#, r#":shebangs ("^python")"#)
-        .replace(":lang \"scala\"", ":lang \"python\"");
+        .replace(r#"shebangs = ["^scala"]"#, r#"shebangs = ["^python"]"#)
+        .replace("lang = \"scala\"", "lang = \"python\"");
     let owner = read(python_pack.as_bytes()).unwrap();
     let mut claims = Claims::default();
     claims.add_pack(&owner);
     claims.add_adapter_types("debugpy", &["debugpy".to_string(), "python".to_string()]);
 
     let clash = scala()
-        .replace(r#":extensions ("kt" "kts")"#, r#":extensions ("kt" "py")"#)
         .replace(
-            r#":mode (:generic t :indent ((class_body . 4)))"#,
-            r#":mode (:ts scala-ts-mode :builtin t :classic python-mode)"#,
+            r#"extensions = ["kt", "kts"]"#,
+            r#"extensions = ["kt", "py"]"#,
         )
-        .replace(r#":shebangs ("^scala")"#, r#":shebangs ("^python")"#);
+        .replace(
+            generic,
+            "ts = \"scala-ts-mode\"\nbuiltin = true\nclassic = \"python-mode\"",
+        )
+        .replace(r#"shebangs = ["^scala"]"#, r#"shebangs = ["^python"]"#);
     let m = read(clash.as_bytes()).unwrap();
     let ps = check(&m, Source::Fetched, &claims);
     let at = |path: &str| {
@@ -295,7 +344,7 @@ fn a_claim_over_another_packs_files_is_refused() {
     assert!(at("files.shebangs[0]"), "{ps:?}");
 
     let launch = scala_with(
-        r#":adapters ((:id "kda" :name "K" :types ("python") :find (:path "kda") :start (:stdio ("kda"))))"#,
+        "[[adapters]]\nid = \"kda\"\nname = \"K\"\ntypes = [\"python\"]\nfind = { path = \"kda\" }\nstart = { stdio = [\"kda\"] }\n",
     );
     let ps = check(&read(launch.as_bytes()).unwrap(), Source::Fetched, &claims);
     assert!(
@@ -308,8 +357,8 @@ fn a_claim_over_another_packs_files_is_refused() {
     let mut claims = Claims::default();
     claims.add_pack(&read(scala().as_bytes()).unwrap());
     let twin = scala()
-        .replace("(:pack \"scala\"", "(:pack \"scala2\"")
-        .replace(":lang \"scala\"", ":lang \"scala2\"");
+        .replace("pack = \"scala\"", "pack = \"scala2\"")
+        .replace("lang = \"scala\"", "lang = \"scala2\"");
     let ps = check(&read(twin.as_bytes()).unwrap(), Source::Fetched, &claims);
     assert!(
         ps.iter()
@@ -359,7 +408,7 @@ fn write(b: &saman::Blocking, dir: &std::path::Path, rel: &str, text: &str) {
 fn a_pack_folder_is_checked_whole() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        write(b, d.path(), "pack.eld", &scala());
+        write(b, d.path(), "pack.toml", &scala());
         write(
             b,
             d.path(),
@@ -417,7 +466,7 @@ fn a_symlink_leaving_the_pack_is_refused() {
         let d = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         write(b, outside.path(), "secret.scm", "");
-        write(b, d.path(), "pack.eld", &scala());
+        write(b, d.path(), "pack.toml", &scala());
         write(b, d.path(), "queries/chunks.scm", "");
         write(b, d.path(), "queries/highlights.scm", "");
         eitri::fs::create_dir_all(b, d.path().join("queries")).unwrap();
@@ -446,23 +495,73 @@ fn a_missing_manifest_is_one_problem() {
         let r = check_dir(b, d.path(), Source::Fetched, &Claims::default());
         assert!(r.manifest.is_none());
         assert_eq!(r.problems.len(), 1);
-        assert_eq!(r.problems[0].path, "pack.eld");
+        assert_eq!(r.problems[0].path, "pack.toml");
     })
     .unwrap();
 }
 
-const LSP_ADAPTER: &str = r#":adapters ((:id "jv" :name "Java" :types ("java") :find (:tools "jv/x.jar")
- :start (:lsp-command (:server ("{tools}/jdk/bin/java" "-jar" "{tools}/jdtls/launcher.jar") :root "{root}"
-                       :init-options (:bundles ("{tools}/jv/x.jar")) :debug-command "vscode.java.startDebugSession"
-                       :fill ((:command "vscode.java.resolveMainClass" :args ("{root-uri}")
-                               :select (:field "filePath" :equals "${file}") :when-missing "mainClass"
-                               :into ((:key "mainClass" :field "mainClass") (:key "projectName" :field "projectName")))
-                              (:command "vscode.java.resolveClasspath" :args ("${config:mainClass}" "${config:projectName}")
-                               :into ((:key "modulePaths" :index 0) (:key "classPaths" :index 1)))
-                              (:command "vscode.java.resolveJavaExecutable" :args ("${config:mainClass}")
-                               :into ((:key "javaExec"))))))
- :install (:parts ((:into "jdk" :root "jdk-21" :platforms ((:platform "linux-x64" :url "https://example.org/jdk.tar.gz" :sha256 "SHA")))
-                   (:into "jv" :file "x.jar" :url "https://example.org/x.jar" :sha256 "SHA")))))"#;
+/// A folder that still has only the Lisp manifest has no manifest: `packs check` names the missing `pack.toml`.
+#[test]
+fn a_pack_folder_with_only_pack_eld_has_no_manifest() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        write(
+            b,
+            d.path(),
+            "pack.eld",
+            "(:pack \"p\" :schema 1 :version \"1\" :name \"P\" :summary \"s\" :license \"MIT\")",
+        );
+        let r = check_dir(b, d.path(), Source::Fetched, &Claims::default());
+        assert!(r.manifest.is_none());
+        assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
+        assert_eq!(
+            (r.problems[0].kind, r.problems[0].path.as_str()),
+            (ProblemKind::Missing, "pack.toml")
+        );
+    })
+    .unwrap();
+}
+
+const LSP_ADAPTER: &str = r#"[[adapters]]
+id = "jv"
+name = "Java"
+types = ["java"]
+find = { tools = "jv/x.jar" }
+
+[adapters.start.lsp_command]
+server = ["{tools}/jdk/bin/java", "-jar", "{tools}/jdtls/launcher.jar"]
+root = "{root}"
+init_options = { bundles = ["{tools}/jv/x.jar"] }
+debug_command = "vscode.java.startDebugSession"
+
+[[adapters.start.lsp_command.fill]]
+command = "vscode.java.resolveMainClass"
+args = ["{root-uri}"]
+select = { field = "filePath", equals = "${file}" }
+when_missing = "mainClass"
+into = [{ key = "mainClass", field = "mainClass" }, { key = "projectName", field = "projectName" }]
+
+[[adapters.start.lsp_command.fill]]
+command = "vscode.java.resolveClasspath"
+args = ["${config:mainClass}", "${config:projectName}"]
+into = [{ key = "modulePaths", index = 0 }, { key = "classPaths", index = 1 }]
+
+[[adapters.start.lsp_command.fill]]
+command = "vscode.java.resolveJavaExecutable"
+args = ["${config:mainClass}"]
+into = [{ key = "javaExec" }]
+
+[[adapters.install.parts]]
+into = "jdk"
+root = "jdk-21"
+platforms = [{ platform = "linux-x64", url = "https://example.org/jdk.tar.gz", sha256 = "SHA" }]
+
+[[adapters.install.parts]]
+into = "jv"
+file = "x.jar"
+url = "https://example.org/x.jar"
+sha256 = "SHA"
+"#;
 
 fn lsp() -> String {
     scala_with(&LSP_ADAPTER.replace("SHA", &"a".repeat(64)))
@@ -498,12 +597,12 @@ fn a_fetched_pack_may_not_start_a_language_server_and_a_part_needs_its_digest() 
     assert!(has(
         &problems(&lsp(), Source::Fetched),
         ProblemKind::Command,
-        "adapters[0].start.lsp-command"
+        "adapters[0].start.lsp_command"
     ));
     let no_digest = scala_with(
         &LSP_ADAPTER
-            .replace("SHA", "nil")
-            .replace(":sha256 \"nil\"", ":sha256 nil"),
+            .replace(", sha256 = \"SHA\" }", " }")
+            .replace("sha256 = \"SHA\"\n", ""),
     );
     assert!(has(
         &problems(&no_digest, Source::Fetched),
@@ -513,7 +612,7 @@ fn a_fetched_pack_may_not_start_a_language_server_and_a_part_needs_its_digest() 
     let escape = scala_with(
         &LSP_ADAPTER
             .replace("SHA", &"a".repeat(64))
-            .replace(":file \"x.jar\"", ":file \"../x.jar\""),
+            .replace("file = \"x.jar\"", "file = \"../x.jar\""),
     );
     assert!(has(
         &problems(&escape, Source::Fetched),
@@ -521,6 +620,10 @@ fn a_fetched_pack_may_not_start_a_language_server_and_a_part_needs_its_digest() 
         "adapters[0].install.parts[1]"
     ));
 }
+
+/// The fields every manifest has.
+const MINIMAL: &str =
+    "pack = \"p\"\nschema = 1\nversion = \"1\"\nname = \"P\"\nsummary = \"s\"\nlicense = \"MIT\"\n";
 
 /// The files a manifest names for Hrafn are inside the pack's folder, whoever reads it (the hub's launcher reads them
 /// from the folder without `check`): `read` refuses a path that is absolute or climbs.
@@ -534,15 +637,15 @@ fn a_manifest_whose_hrafn_files_leave_the_folder_does_not_read() {
         "",
         "a\\b.scm",
     ] {
-        let text = format!(
-            r#"(:pack "p" :schema 1 :version "1" :name "P" :summary "s" :license "MIT" :hrafn (:lang "p" :chunks {bad:?}))"#
-        );
+        let text = format!("{MINIMAL}[hrafn]\nlang = \"p\"\nchunks = {bad:?}\n");
         let e = skald::read(text.as_bytes()).expect_err(bad);
         assert_eq!(e.path.as_deref(), Some("hrafn.chunks"), "{bad}: {e:?}");
-        let text = text.replace(":chunks", ":tags");
+        let text = text.replace("chunks =", "tags =");
         let e = skald::read(text.as_bytes()).expect_err(bad);
         assert_eq!(e.path.as_deref(), Some("hrafn.tags"), "{bad}: {e:?}");
     }
-    let ok = r#"(:pack "p" :schema 1 :version "1" :name "P" :summary "s" :license "MIT" :hrafn (:lang "p" :chunks "queries/chunks.scm" :tags "queries/tags.scm"))"#;
+    let ok = format!(
+        "{MINIMAL}[hrafn]\nlang = \"p\"\nchunks = \"queries/chunks.scm\"\ntags = \"queries/tags.scm\"\n"
+    );
     assert!(skald::read(ok.as_bytes()).is_ok());
 }

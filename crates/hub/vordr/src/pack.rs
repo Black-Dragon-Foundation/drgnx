@@ -1,5 +1,5 @@
-//! A rule pack: a project's gate rules and their parameters, read (as Emacs Lisp data) from the pack the plan names
-//! and frozen with the job at its approval (`docs/develop/orchestration.md`, "The rule pack").
+//! A rule pack: a project's gate rules and their parameters, read (as TOML) from the pack the plan names and frozen
+//! with the job at its approval (`docs/develop/orchestration.md`, "The rule pack").
 
 use serde::{Deserialize, Serialize};
 
@@ -7,9 +7,9 @@ use serde::{Deserialize, Serialize};
 /// at its merge (`code.ci-config`).
 pub const POLICY_PATHS: &[&str] = &[
     crate::jobs::FILE,
-    "test/affected.eld",
-    "test/frozen.eld",
-    "test/flaky.eld",
+    "test/affected.toml",
+    "test/frozen.toml",
+    "test/flaky.toml",
 ];
 
 /// The rules a pack may name.
@@ -155,7 +155,7 @@ impl Pack {
     pub fn problems(&self) -> Vec<String> {
         let mut out = Vec::new();
         if self.name.is_empty() {
-            out.push("the pack has no :name".to_string());
+            out.push("the pack has no `name`".to_string());
         }
         for r in &self.rules {
             if !RULE_IDS.contains(&r.id.as_str()) {
@@ -180,16 +180,16 @@ impl Pack {
             }
         }
         if self.on("push-gate") && self.push_tiers.is_empty() {
-            out.push("the push gate is on but the pack names no :push-tiers".to_string());
+            out.push("the push gate is on but the pack names no `push_tiers`".to_string());
         }
         for m in &self.models {
             if m.profiles.is_empty() {
-                out.push(format!("the {} route names no :profiles", m.role));
+                out.push(format!("the {} route names no `profiles`", m.role));
             }
         }
         for p in &self.procedures {
             if p.name.is_empty() {
-                out.push(format!("procedure {} has no :name", p.path));
+                out.push(format!("procedure {} has no `name`", p.path));
             }
             if p.path.starts_with('/') || p.path.split('/').any(|s| s == "..") {
                 out.push(format!(
@@ -202,7 +202,7 @@ impl Pack {
     }
 }
 
-/// Whether GLOB matches PATH: `*` (and `**`) matches any run of characters, `/` included, as `test/affected.eld`'s
+/// Whether GLOB matches PATH: `*` (and `**`) matches any run of characters, `/` included, as `test/affected.toml`'s
 /// rows do; anything else matches itself.
 pub fn glob_match(glob: &str, path: &str) -> bool {
     let parts: Vec<&str> = glob.split('*').collect();
@@ -232,7 +232,7 @@ mod tests {
         assert!(glob_match("test/*", "test/unit/a-test.el"));
         assert!(glob_match("**/tests/*", "runtime/crates/x/tests/y.rs"));
         assert!(glob_match("*_test.rs", "src/a_test.rs"));
-        assert!(glob_match("test/affected.eld", "test/affected.eld"));
+        assert!(glob_match("test/affected.toml", "test/affected.toml"));
         assert!(!glob_match("test/*", "src/test/a"));
         assert!(!glob_match("a*b*c", "abx"));
         assert!(glob_match("a*b*c", "a-b-c"));

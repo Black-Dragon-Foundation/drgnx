@@ -83,7 +83,7 @@ impl Claims {
         }
     }
 
-    /// Records the launch types of an adapter in `etc/debug-adapters.eld`.
+    /// Records the launch types of an adapter in `etc/debug-adapters.toml`.
     pub fn add_adapter_types(&mut self, owner: &str, types: &[String]) {
         for t in types {
             self.types
@@ -206,7 +206,7 @@ fn install_rules(path: &str, i: &Install, out: &mut Vec<Problem>) {
         if i.url.is_some() || i.pip.is_some() || !i.platforms.is_empty() {
             bad(
                 path.into(),
-                ":system stands alone: it is shown, never run",
+                "`system` stands alone: it is shown, never run",
                 out,
             );
         }
@@ -235,13 +235,17 @@ fn install_rules(path: &str, i: &Install, out: &mut Vec<Problem>) {
             .as_deref()
             .is_some_and(|h| h.starts_with("sha256:") && hex(&h[7..], 64))
     {
-        bad(path.into(), "a pip install needs :hash \"sha256:…\"", out);
+        bad(
+            path.into(),
+            "a pip install needs `hash = \"sha256:…\"`",
+            out,
+        );
     }
     if i.file
         .as_deref()
         .is_some_and(|f| !safe_rel(f) || f.contains('/'))
     {
-        bad(path.into(), ":file is a file name", out);
+        bad(path.into(), "`file` is a file name", out);
     }
     for (n, part) in i.parts.iter().enumerate() {
         let at = format!("{path}.parts[{n}]");
@@ -295,7 +299,7 @@ fn adapter_rules(i: usize, a: &Adapter, fetched: bool, out: &mut Vec<Problem>) {
         if s.lsp_command.is_some() {
             out.push(p(
                 ProblemKind::Command,
-                format!("adapters[{i}].start.lsp-command"),
+                format!("adapters[{i}].start.lsp_command"),
                 "a language server is started by built-in packs only",
             ));
         }
@@ -394,14 +398,14 @@ pub fn check(m: &Manifest, source: Source, claims: &Claims) -> Vec<Problem> {
             (Some(_), true) => out.push(p(
                 Schema,
                 &at,
-                "a grammar is pinned or referenced (:from-pack), not both",
+                "a grammar is pinned or referenced (`from_pack`), not both",
             )),
             (Some(_), false) => {}
             (None, _) if g.repo.is_none() && g.commit.is_none() && g.tree_sha256.is_none() => {
                 out.push(p(
                     Schema,
                     &at,
-                    "a grammar is pinned (repo, commit, tree-sha256) or referenced (:from-pack)",
+                    "a grammar is pinned (repo, commit, tree_sha256) or referenced (`from_pack`)",
                 ));
             }
             (None, _) => {
@@ -412,7 +416,7 @@ pub fn check(m: &Manifest, source: Source, claims: &Claims) -> Vec<Problem> {
                     out.push(p(Schema, format!("{at}.commit"), "a full 40-hex commit"));
                 }
                 if !g.tree_sha256.as_deref().is_some_and(|c| hex(c, 64)) {
-                    out.push(p(Schema, format!("{at}.tree-sha256"), "a 64-hex tree hash"));
+                    out.push(p(Schema, format!("{at}.tree_sha256"), "a 64-hex tree hash"));
                 }
                 if g.src.as_deref().is_some_and(|s| !safe_rel(s)) {
                     out.push(p(
@@ -449,18 +453,18 @@ pub fn check(m: &Manifest, source: Source, claims: &Claims) -> Vec<Problem> {
             out.push(p(
                 Schema,
                 "mode",
-                "a mode is (:generic t), (:ts MODE …) or (:classic MODE)",
+                "a mode is `generic = true`, `ts = \"MODE\"` or `classic = \"MODE\"`",
             ));
         }
         if ts && mode.builtin == mode.package.is_some() {
             out.push(p(
                 Schema,
                 "mode",
-                "a :ts mode is :builtin t or comes from a :package",
+                "a `ts` mode is `builtin = true` or comes from a `package`",
             ));
         }
         if !ts && (mode.builtin || mode.package.is_some()) {
-            out.push(p(Schema, "mode", ":builtin and :package go with :ts"));
+            out.push(p(Schema, "mode", "`builtin` and `package` go with `ts`"));
         }
         if !mode.generic && !mode.indent.is_empty() {
             out.push(p(
@@ -506,7 +510,7 @@ pub fn check(m: &Manifest, source: Source, claims: &Claims) -> Vec<Problem> {
             out.push(p(
                 Schema,
                 "format.formatter",
-                "a command or :standard needs a formatter",
+                "a command or `standard` needs a formatter",
             ));
         } else if fetched && !f.command.is_empty() {
             command_rules("format.command", &f.command, None, None, true, &mut out);

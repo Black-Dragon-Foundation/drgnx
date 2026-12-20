@@ -161,16 +161,16 @@ fn context_closes_data_state_config_and_sockets() {
     .unwrap();
 }
 
-/// The hub counts a chat's git reads by `trusted-folders.eld` (`agents::trust`): the file lives in the state dir, which
+/// The hub counts a chat's git reads by `trusted-folders.toml` (`agents::trust`): the file lives in the state dir, which
 /// is closed, so no spec of an agent or a job can write it, nor read it, nor bind its folder.
 #[test]
 fn an_agent_cannot_write_the_trusted_folders_file() {
     saman::entry(|b| {
         let fx = Fx::new(b);
         let ctx = context_for(b, &fx.env(), Some(&fx.p("bin/ratatoskr")));
-        let file = fx.p("home/.local/state/drgnx/trusted-folders.eld");
+        let file = fx.p("home/.local/state/drgnx/trusted-folders.toml");
         eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
-        eitri::fs::write(b, &file, "(:version 2 :folders ())\n").unwrap();
+        eitri::fs::write(b, &file, "schema = 1\nfolders = []\n").unwrap();
         let spec = |write: PathBuf, chdir: PathBuf| Spec {
             read: vec![],
             write: vec![write],

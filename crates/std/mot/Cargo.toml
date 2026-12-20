@@ -13,9 +13,13 @@ villa.workspace = true
 kvardi.workspace = true
 eitri = { path = "../../hub/eitri", version = "0.1.0" }
 saman.workspace = true  # a theme file's read takes the blocking token
+serde.workspace = true  # a theme file's shape
+toml.workspace = true  # a theme file's text (not `skipan`: skipan reads its defaults through mot)
 
-# the generator reads themes/tokens.eld (build.rs), as sattr's does the WIT
+# the generator reads themes/tokens.toml (build.rs, through src/table.rs), as sattr's does the WIT
 [build-dependencies]
+serde.workspace = true
+toml.workspace = true
 stig.workspace = true
 villa.workspace = true
 annall.workspace = true

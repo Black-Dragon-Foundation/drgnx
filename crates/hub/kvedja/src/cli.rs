@@ -44,7 +44,7 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20      ratatoskr jobs move J --machine M | start J --force   (place a waiting job; start it past the soft holds)\n\
     \x20      ratatoskr jobs allow PROJECT CLASS [VALUE] [--rm]   (a project's image, tool, host, net or build-net allow-list)\n\
     \x20      ratatoskr packs check DIR [--builtin] [--other DIR]...   (check a language pack)\n\
-    \x20      ratatoskr packs sync --plan FILE [--out FILE] | pin REPO COMMIT [--src DIR] | translate PACKDIR OUT   (the pack job; pin a grammar; the generic mode's queries)\n\
+    \x20      ratatoskr packs sync --builtin OUT [--sources DIR] [PACK...] | pin REPO COMMIT [--src DIR] | translate PACKDIR OUT   (the pack job; pin a grammar; the generic mode's queries)\n\
     \x20      ratatoskr packs install [PACK...]   (build the hub's grammars: symbols and outlines need them)\n\
     \x20      ratatoskr plugins install PATH [--replace] | list [--json] | remove NAME   (plugins; approve them in drgnx)\n\
     \x20      ratatoskr search index ROOT [--rebuild] [--now]   (build or rebuild a project's code index)\n\
@@ -64,6 +64,7 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20      ratatoskr agents hook EVENT [--kind K] [--project DIR] | stats [--since D] [--json]   (the agent hooks: pre-bash, post-bash, pre-edit, post-edit, pre-monitor, pre-grep, stop, session-end)\n\
     \x20      ratatoskr settings get KEY [--project DIR] [--json]   (a setting's value, where it comes from, every level that sets it)\n\
     \x20      ratatoskr settings set KEY VALUE --level user|machine|project|project-local [--project DIR] [--json]\n\
+    \x20      ratatoskr trust add PATH | remove PATH | list   [--json]   (the folders you trust: a chat's git reads count as reads only there)\n\
     \x20      ratatoskr card list [--open] | settle CARD CHOICE   (answer what agents ask: ask_user, escalate, access, changes)\n\
     \x20      ratatoskr message send TO TEXT | reply ID TEXT   (write to an agent as the user)\n\
     \x20      ratatoskr task list|ready|show ...   (read the tracker's tasks)\n\
@@ -178,6 +179,9 @@ pub enum Command {
     /// `settings get|set`: the user's door to the settings files, a client of the running hub
     /// (`crate::settings_cli`).
     Settings(crate::settings_cli::SettingsCommand),
+    /// `trust add|remove|list`: the user's door to the trusted folders, a client of the running hub
+    /// (`crate::trust_cli`).
+    Trust(crate::trust_cli::TrustCommand),
     /// `card|message|task|plan …`: the user's doors to cards, messages and task or plan status
     /// (`crate::door_cli`).
     Door(crate::door_cli::DoorCommand),
@@ -537,6 +541,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
         "agents" => crate::agents_cli::parse(p.raw_args().map_err(e)?).map(Command::Agents),
         "setups" => crate::setups_cli::parse(p.raw_args().map_err(e)?).map(Command::Setups),
         "settings" => crate::settings_cli::parse(p.raw_args().map_err(e)?).map(Command::Settings),
+        "trust" => crate::trust_cli::parse(p.raw_args().map_err(e)?).map(Command::Trust),
         group @ ("card" | "message" | "task" | "plan" | "records" | "queue" | "lane" | "flake"
         | "memory") => crate::door_cli::parse(group, p.raw_args().map_err(e)?).map(Command::Door),
         "browser" => kanna::parse(p.raw_args().map_err(e)?).map(Command::Browser),
