@@ -491,18 +491,19 @@ impl Queue {
         }
     }
 
-    /// Why a runner whose last state is RD (none until it has told one) may not be given a job that needs DISK_NEED_MIB
-    /// of disk, if it may not: its controller is not in `fill` (its reason), or its disk does not cover the job. A hint
+    /// Why a runner whose last state is RD (none until it has told one) may not be given job JOB (none: a build that
+    /// is no queued job) that needs DISK_NEED_MIB of disk, if it may not: its controller holds it (its reason; a drain
+    /// for JOB itself holds nothing, [`forseti::control::State::holds`]), or its disk does not cover the job. A hint
     /// from the last state; the pull is what gives a job ([`Self::pull_refusal`]).
-    pub(super) fn hint_refusal(rd: Option<&ReadyNow>, disk_need_mib: u64) -> Option<WaitReason> {
-        use forseti::control::State;
+    pub(super) fn hint_refusal(
+        rd: Option<&ReadyNow>,
+        job: Option<&JobId>,
+        disk_need_mib: u64,
+    ) -> Option<WaitReason> {
         let rd = rd?;
-        match &rd.state.state {
-            State::Fill => {}
-            State::Hold(reason)
-            | State::Slow { reason, .. }
-            | State::Shed { reason, .. }
-            | State::Freeze { reason, .. } => return Some(reason.wait_reason(rd.state.mode)),
+        let none = JobId(String::new());
+        if let Some(reason) = rd.state.state.holds(job.unwrap_or(&none)) {
+            return Some(reason.wait_reason(rd.state.mode));
         }
         if let Some(why) = rd.disk.and_then(|d| d.hold(disk_need_mib)) {
             return Some(why);
@@ -521,7 +522,8 @@ impl Queue {
                 free_mib: 0,
             });
         };
-        if let Some(why) = Self::hint_refusal(Some(rd), u64::from(job.spec.disk_gib) * 1024) {
+        let disk_mib = u64::from(job.spec.disk_gib) * 1024;
+        if let Some(why) = Self::hint_refusal(Some(rd), Some(&job.id), disk_mib) {
             return Some(why);
         }
         let free = r.pull.unwrap_or(rd.state.free_for_jobs_mib);
@@ -572,7 +574,7 @@ impl Queue {
         }
         let est = st.estimate_on(spec, q.place.sizing.as_ref(), LOCAL, q.evictions);
         let pulling = r.is_some_and(|r| r.pull.is_some());
-        crate::runners::local::in_place(spec, &est, &rd.state, pulling, max_job)
+        crate::runners::local::in_place(&job.id, spec, &est, &rd.state, pulling, max_job)
     }
 
     /// The machines that might take JOB (QJOB in the store): this machine (a keyed job's keys reach it through the

@@ -104,6 +104,21 @@ pub enum State {
     },
 }
 
+impl State {
+    /// The reason that holds JOB off this machine in this state, if one does: every state but `Fill` holds a job by its
+    /// reason, except the drain for JOB itself (a machine that drains for a head keeps the room for that head; the head
+    /// is judged by the room, never held by its own reservation).
+    pub fn holds(&self, _job: &JobId) -> Option<&Reason> {
+        match self {
+            State::Fill => None,
+            State::Hold(reason)
+            | State::Slow { reason, .. }
+            | State::Shed { reason, .. }
+            | State::Freeze { reason, .. } => Some(reason),
+        }
+    }
+}
+
 /// The cooldown of one job after a freeze.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cooldown {
