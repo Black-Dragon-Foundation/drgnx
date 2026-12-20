@@ -169,14 +169,8 @@ where l.tx_to = 4611686018427387904 and s.retired_tx is null and d.retired_tx is
 
 /// 23 to 24 (the allocator, 2026-12-20: a runner's `profile` became its `role`): each runner record gets the role of its
 /// profile (`workstation` is `shared`, `dedicated` stays) in place of the profile. Without it a new hub cannot read the
-/// record, and the runner is gone from its list.
-const RUNNER_ROLE: &str = "
-update entity set data = json_remove(
-    json_set(data, '$.role',
-        case json_extract(data, '$.profile') when 'workstation' then 'shared' else 'dedicated' end),
-    '$.profile')
-where kind = 'runner' and json_extract(data, '$.profile') is not null;
-";
+/// record, and the runner is gone from its list. The write is the graph's ([`urdr::graph::schema::RUNNER_ROLE_STEP`]).
+const RUNNER_ROLE: &str = urdr::graph::schema::RUNNER_ROLE_STEP;
 
 /// 21 to 22 (no migration-era data is left to keep): the `imported` flag of `tx` (txs synthesized at a migration) goes,
 /// and so does the `ledger-of` kept as `relates` with `data.was`, which the view `edge` read.

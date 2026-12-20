@@ -133,7 +133,14 @@ pub(crate) mod renamed {
                 }
                 _ => false,
             },
-            Value::Array(items) => items.iter_mut().fold(false, |ch, i| value(i) || ch),
+            Value::Array(items) => {
+                // every item, never a short circuit: each one may hold an old name
+                let mut changed = false;
+                for i in items {
+                    changed |= value(i);
+                }
+                changed
+            }
             Value::Object(map) => {
                 if map.len() == 1 && map.contains_key("ExternalLoad") {
                     *v = json!({"Control": {"need_mib": 0, "signal": null, "pct": 0}});
@@ -146,7 +153,10 @@ pub(crate) mod renamed {
                         changed = true;
                     }
                 }
-                map.values_mut().fold(changed, |ch, i| value(i) || ch)
+                for i in map.values_mut() {
+                    changed |= value(i);
+                }
+                changed
             }
             _ => false,
         }
