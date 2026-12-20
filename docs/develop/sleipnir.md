@@ -1018,7 +1018,8 @@ An artifact is a build output a later job uses; the runner builds it itself and 
   project's artifact never serves another's job.
 - **Copies** (`artifact::export`, `artifact::import`, `serve::copies`; artifact placement spec §6.2): the hub relays an
   artifact from one runner to another. The source makes the artifact's stream a staging file under `exports/` (a
-  folder's tar, entries in path order with their modes and no times or owners; an image's `podman save --format
+  folder's tar, entries in path order with their modes and times and no owners, and the target keeps the times, so a
+  build that reads the copy sees no change where none was; an image's `podman save --format
   oci-archive`), on a thread, as its own register item `export:<variant>:<project>:<key>` whose folder is
   `exports/<name>/{claim,stream.tar}`: the item is `Making` before the first byte, the maker and each copy that reads
   the stream hold `claim` shared (the guard never removes a stream a copy reads), and a second maker that finds a live

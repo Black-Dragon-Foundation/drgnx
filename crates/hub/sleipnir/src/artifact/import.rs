@@ -194,14 +194,34 @@ impl Import {
         part.commit(b, reg, now)
     }
 
-    /// The stream's archive unpacked into PART.
+    /// The stream's archive unpacked into PART, each entry with the time the source sent (its own there): a build that
+    /// reads the copy sees no change where none was. tar sets a file's time; a folder's time is set last, when every
+    /// entry in it is written.
     fn unpack_into(&self, b: &saman::Blocking, part: &Path) -> villa::Result<()> {
         let f = eitri::fs::open(b, &self.file).map_err(|e| io_err(&self.file, e))?;
         let mut a = tar::Archive::new(f);
         a.set_preserve_permissions(true);
-        a.set_preserve_mtime(false);
+        a.set_preserve_mtime(true);
         a.set_unpack_xattrs(false);
-        a.unpack(part).map_err(|e| io_err(part, e))
+        let mut dirs = vec![];
+        for entry in a.entries().map_err(|e| io_err(part, e))? {
+            let mut entry = entry.map_err(|e| io_err(part, e))?;
+            if entry.header().entry_type().is_dir()
+                && let Ok(t) = entry.header().mtime()
+            {
+                let rel = entry.path().map_err(|e| io_err(part, e))?.into_owned();
+                dirs.push((rel, t));
+            }
+            entry.unpack_in(part).map_err(|e| io_err(part, e))?;
+        }
+        for (rel, t) in dirs {
+            let at = part.join(&rel);
+            let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(t);
+            eitri::fs::open(b, &at)
+                .and_then(|d| d.set_times(std::fs::FileTimes::new().set_modified(when)))
+                .map_err(|e| io_err(&at, e))?;
+        }
+        Ok(())
     }
 
     /// The folder of this copy as a maker of the artifact: `imports/<name>` (its part is `imports/<name>/part`).
