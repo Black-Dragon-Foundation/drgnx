@@ -6,8 +6,10 @@ state, then decide.
 ## Ask the hub for its state
 
 The hub has a control socket that a thread of its own serves. It answers when the rest of the hub is stuck.
-`ratatoskr status` asks it first: when a critical part of the hub has stopped, the command prints the parts and exits
-with 1. `ratatoskr restart` and `ratatoskr stop` use it first too. If the hub stalls, systemd restarts it after 60
+`ratatoskr status` asks it first: when a core part of the hub has stopped, the command prints the parts and exits
+with 1. When only a service of the hub stands still (a database, the runners queue, a child process), the hub goes on:
+`status` lists it as `degraded` until it moves again, the hub writes one dump and shows one notice, and a restart is
+not forced. `ratatoskr restart` and `ratatoskr stop` use the control socket first too. If the hub stalls, systemd restarts it after 60
 seconds without a sign of life, and writes the dump first; after three such restarts in one hour the hub only dumps and
 tells. An outside agent can call the MCP tool `hub` with `op` `status` or `stacks` the same way. A stop that does not end in
 10 seconds is forced: the stores drain for at most 5 seconds and the hub's process groups end.

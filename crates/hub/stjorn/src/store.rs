@@ -1,97 +1,54 @@
 //! `work.db`, read-only (storage design §9 step 0): the front's reads (`events/since`, the `events` broadcast, the
-//! schema tick); its writes go through norn's writer ([`crate::coord`]), the one writer.  Read
-//! through `urdr::open_readonly` on a thread of its own, so SQLite never runs on an async worker.  The file may not exist yet
-//! (a fresh install): it is opened the first time it is there, and until then every read says so.
+//! schema tick); its writes go through norn's writer ([`crate::coord`]), the one writer.  It reads on the read lane of the
+//! file ([`urdr::Reopen`], the one the hub's other readers of work.db share), so SQLite never runs on an async worker.
+//! The file may not exist yet (a fresh install): it is opened the first time it is there, and until then every read says
+//! so; a file put in its place is read, not the unlinked old one (the lane's one re-open rule).
 
 use runstav::methods::hub::{EventRow, EventsPage};
-use saman::owner::ThreadEnd;
 use saman::tree::{Kind, Spec};
 use serde_json::Value;
-use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
-use tokio::sync::{mpsc, oneshot};
+use urdr::Reopen;
 
 /// `events/since` without a `limit`.
 pub const EVENTS_DEFAULT: u64 = 200;
 /// The most `events/since` answers at once.
 pub const EVENTS_MAX: u64 = 1000;
 
-type Job = Box<dyn FnOnce(Option<&urdr::Connection>) + Send>;
-
 /// The read-only `work.db`; cheap to clone.
 #[derive(Clone)]
 pub struct WorkDb {
-    /// The one sender of the thread's mailbox, shared by every clone: the thread's ask takes it, and the thread ends when the
-    /// jobs already sent are done.
-    tx: Arc<Mutex<Option<mpsc::Sender<Job>>>>,
+    /// The read lane of the file: the one owner of the reader threads and of the re-open of a replaced file.
+    lane: Arc<Reopen>,
     /// The id the `events` feed has read up to (`-1`: it has not started): the retention keeps every event after it.
     fed: Arc<AtomicI64>,
-    /// The thread's end, until [`WorkDb::register`] gives it to a tree.
-    thread: Arc<Held>,
-}
-
-/// The thread's end, held until a tree takes it; a drop with no tree lets the thread go (it ends with its mailbox).
-struct Held(Mutex<Option<ThreadEnd>>);
-
-impl Drop for Held {
-    fn drop(&mut self) {
-        if let Some(t) = saman::lock(&self.0).take() {
-            t.detach();
-        }
-    }
 }
 
 impl WorkDb {
-    /// The thread for the `work.db` at PATH (which need not exist).  It ends at its tree's stop ([`WorkDb::register`]), or
-    /// when the last `WorkDb` is dropped.
+    /// The reader of the `work.db` at PATH (which need not exist), on a read lane of its own ([`WorkDb::on`] shares one).
+    /// The lane ends at its tree's stop ([`WorkDb::register`]), or when the last `WorkDb` is dropped.
     pub fn spawn(path: PathBuf) -> villa::Result<WorkDb> {
-        let (tx, mut rx) = mpsc::channel::<Job>(64);
-        let tx = Arc::new(Mutex::new(Some(tx)));
-        let asked = Arc::clone(&tx);
-        let thread = ThreadEnd::start(
-            "work-db",
-            move || drop(saman::lock(&asked).take()),
-            move |b| {
-                let mut conn: Option<urdr::Connection> = None;
-                // `(dev, inode)` of the file the connection holds: a file put in its place (a restore while the hub runs,
-                // as the writer's own tick sees it) is opened again, not read through the unlinked old one
-                let mut held: Option<(u64, u64)> = None;
-                while let Some(job) = rx.blocking_recv() {
-                    let now = eitri::fs::metadata(b, &path)
-                        .ok()
-                        .map(|m| (m.dev(), m.ino()));
-                    if conn.is_some() && now != held {
-                        conn = None;
-                    }
-                    if conn.is_none() && now.is_some() {
-                        match urdr::open_readonly(&path) {
-                            Ok(c) => {
-                                conn = Some(c);
-                                held = now;
-                            }
-                            Err(e) => {
-                                tracing::warn!("cannot open {} read-only: {e}", path.display())
-                            }
-                        }
-                    }
-                    job(conn.as_ref());
-                }
-            },
-        )?;
-        Ok(WorkDb {
-            tx,
-            fed: Arc::new(AtomicI64::new(-1)),
-            thread: Arc::new(Held(Mutex::new(Some(thread)))),
-        })
+        Ok(WorkDb::on(Arc::new(Reopen::new(
+            path,
+            norn::store::READ_LANE,
+            urdr::disk::Disks::default(),
+        ))))
     }
 
-    /// The reader's thread is an owner of TREE: the stop asks it to end and waits for its end signal.
-    pub fn register(&self, tree: &saman::tree::Tree) {
-        if let Some(t) = saman::lock(&self.thread.0).take() {
-            tree.thread(Spec::new("work-db", Kind::Thread), t);
+    /// The reader over LANE, the read lane of the file that the hub's other readers of work.db share.
+    pub fn on(lane: Arc<Reopen>) -> WorkDb {
+        WorkDb {
+            lane,
+            fed: Arc::new(AtomicI64::new(-1)),
         }
+    }
+
+    /// The lane is an owner of TREE: the stop ends its threads, and a read after the stop is refused.
+    pub fn register(&self, tree: &saman::tree::Tree) {
+        let lane = Arc::clone(&self.lane);
+        tree.blocking(Spec::new("work-db", Kind::Thread), move |_b| lane.close());
     }
 
     /// The `events` feed has read up to event ID.
@@ -110,19 +67,19 @@ impl WorkDb {
         &self,
         f: impl FnOnce(Option<&urdr::Connection>) -> villa::Result<R> + Send + 'static,
     ) -> villa::Result<R> {
-        let (reply, answer) = oneshot::channel();
-        let job: Job = Box::new(move |c| {
-            annall::done(reply.send(f(c)), "reply send");
-        });
-        let tx = saman::lock(&self.tx)
-            .clone()
-            .ok_or_else(|| villa::Error::invalid("the work.db thread is gone"))?;
-        tx.send(job)
-            .await
-            .map_err(|_| villa::Error::invalid("the work.db thread is gone"))?;
-        answer
-            .await
-            .map_err(|_| villa::Error::invalid("the work.db thread dropped a read"))?
+        match self.lane.handle().await {
+            Ok(handle) => handle
+                .read(move |c| Ok(f(Some(c))))
+                .await
+                .map_err(|e| villa::Error::invalid(e.to_string()))?,
+            // no file yet: every read says so
+            Err(urdr::Error::Missing) => f(None),
+            Err(urdr::Error::Closed) => Err(villa::Error::invalid("the work.db thread is gone")),
+            Err(e) => {
+                tracing::warn!("cannot open work.db read-only: {e}");
+                f(None)
+            }
+        }
     }
 
     /// F over the read-only work.db (none: no file yet), on its thread: for readers outside this crate (Hrafn's history

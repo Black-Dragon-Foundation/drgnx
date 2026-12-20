@@ -2,7 +2,7 @@ use super::hangs::{self, Hangs};
 use super::notify::Notifier;
 use super::watch::{Act, Watch};
 use super::{Published, Stop, client};
-use saman::beat::{BeatNow, State};
+use saman::beat::{BeatNow, Health, State};
 use std::os::unix::net::UnixDatagram;
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,7 +11,21 @@ use stund::real::Instant;
 const BUDGET: Duration = Duration::from_millis(250);
 const LOOK: Duration = Duration::from_millis(100);
 
-fn beat(name: &'static str, state: State, progress: u64, critical: bool) -> BeatNow {
+/// A beat as read: PROCESS true is a `Process` beat, false a `Shown` one.
+fn beat(name: &'static str, state: State, progress: u64, process: bool) -> BeatNow {
+    beat_of(
+        name,
+        state,
+        progress,
+        if process {
+            Health::Process
+        } else {
+            Health::Shown
+        },
+    )
+}
+
+fn beat_of(name: &'static str, state: State, progress: u64, health: Health) -> BeatNow {
     BeatNow {
         name,
         state,
@@ -19,7 +33,7 @@ fn beat(name: &'static str, state: State, progress: u64, critical: bool) -> Beat
         progress,
         age: Duration::ZERO,
         budget: BUDGET,
-        critical,
+        health,
     }
 }
 
@@ -92,7 +106,7 @@ fn a_stopped_beat_makes_one_dump_and_one_notice() {
 // hang count, however many looks find it. The same canary with no hold, or past the hold's bound, is the stall as before.
 #[test]
 fn a_canary_held_late_by_the_hubs_own_work_makes_no_dump_and_no_hang() {
-    let canary = saman::beat::Beat::new("canary-own", &["tick"], BUDGET, true);
+    let canary = saman::beat::Beat::new("canary-own", &["tick"], BUDGET, Health::Process);
     canary.set_runtime_bound(true);
     canary.busy(0);
     // late as a paused runtime makes it: the beat's age is read as a second
@@ -168,6 +182,127 @@ fn watchdog_ping_stops_when_a_critical_beat_stops() {
     });
     assert_eq!(count(&other, |a| *a == Act::HoldPing), 0);
     assert_eq!(count(&other, ping), 4, "{other:?}");
+}
+
+/// A `Service` beat that stands still: it gives a dump, a notice and `Degraded`, and never holds the ping or counts a hang.
+#[test]
+fn a_stale_store_beat_dumps_and_notices_but_holds_no_ping() {
+    let mut w = Watch::new(Duration::from_secs(1), false);
+    let t0 = stund::real::instant();
+    let acts = looks(&mut w, t0, 35, |_| {
+        vec![beat_of("runtime.db", State::Busy, 5, Health::Service)]
+    });
+    assert_eq!(count(&acts, |a| *a == Act::Dump), 1, "{acts:?}");
+    assert_eq!(count(&acts, |a| matches!(a, Act::Notice(_))), 1, "{acts:?}");
+    assert_eq!(
+        count(&acts, |a| *a == Act::Degraded("runtime.db")),
+        1,
+        "{acts:?}"
+    );
+    assert_eq!(count(&acts, |a| *a == Act::HoldPing), 0, "{acts:?}");
+    assert_eq!(count(&acts, |a| *a == Act::CountHang), 0, "{acts:?}");
+    // the next ping is due as before: at 0 s, 1 s, 2 s and 3 s
+    assert_eq!(count(&acts, |a| *a == Act::Ping), 4, "{acts:?}");
+    assert!(!w.stalled(), "a service stall is no episode of the process");
+}
+
+/// The same for the runners' queue, a child and a link: each name has its own episode, and none holds the ping.
+#[test]
+fn stale_queue_child_and_link_beats_hold_no_ping() {
+    let mut w = Watch::new(Duration::from_secs(1), false);
+    let t0 = stund::real::instant();
+    let acts = looks(&mut w, t0, 35, |_| {
+        ["runners-queue", "child", "link"]
+            .map(|n| beat_of(n, State::Busy, 5, Health::Service))
+            .to_vec()
+    });
+    for n in ["runners-queue", "child", "link"] {
+        assert_eq!(count(&acts, |a| *a == Act::Degraded(n)), 1, "{n}: {acts:?}");
+    }
+    assert_eq!(count(&acts, |a| matches!(a, Act::Notice(_))), 3, "{acts:?}");
+    assert_eq!(count(&acts, |a| *a == Act::HoldPing), 0, "{acts:?}");
+    assert_eq!(count(&acts, |a| *a == Act::CountHang), 0, "{acts:?}");
+    assert_eq!(count(&acts, |a| *a == Act::Ping), 4, "{acts:?}");
+}
+
+/// A `Process` beat (the control thread, a canary, the accept loop) past its budget holds the ping, as before.
+#[test]
+fn a_stale_canary_control_or_accept_beat_holds_the_ping() {
+    for name in ["canary-0", "control", "accept"] {
+        let mut w = Watch::new(Duration::from_secs(1), false);
+        let acts = looks(&mut w, stund::real::instant(), 35, |_| {
+            vec![beat_of(name, State::Busy, 5, Health::Process)]
+        });
+        assert_eq!(count(&acts, |a| *a == Act::HoldPing), 1, "{name}: {acts:?}");
+        assert_eq!(
+            count(&acts, |a| *a == Act::CountHang),
+            1,
+            "{name}: {acts:?}"
+        );
+        assert_eq!(
+            count(&acts, |a| matches!(a, Act::Degraded(_))),
+            0,
+            "{name}: {acts:?}"
+        );
+    }
+}
+
+/// A service that moves again says `Recovered` once, and the next looks say nothing of it.
+#[test]
+fn a_service_that_recovers_says_recovered_once() {
+    let mut w = Watch::new(Duration::from_secs(30), false);
+    let acts = looks(&mut w, stund::real::instant(), 40, |k| {
+        // stands still until look 15, then moves
+        let progress = if k < 15 { 5 } else { 5 + u64::from(k) };
+        vec![beat_of(
+            "runtime.db",
+            State::Busy,
+            progress,
+            Health::Service,
+        )]
+    });
+    assert_eq!(
+        count(&acts, |a| *a == Act::Degraded("runtime.db")),
+        1,
+        "{acts:?}"
+    );
+    assert_eq!(
+        count(&acts, |a| *a == Act::Recovered("runtime.db")),
+        1,
+        "{acts:?}"
+    );
+    let degraded = acts
+        .iter()
+        .find(|(_, a)| matches!(a, Act::Degraded(_)))
+        .unwrap()
+        .0;
+    let recovered = acts
+        .iter()
+        .find(|(_, a)| matches!(a, Act::Recovered(_)))
+        .unwrap()
+        .0;
+    assert!(degraded < recovered, "{acts:?}");
+}
+
+/// A process stall and a service stall at the same time: the process episode owns the one dump; the service still has its
+/// own notice and `Degraded`.
+#[test]
+fn a_process_stall_and_a_service_stall_make_one_dump() {
+    let mut w = Watch::new(Duration::from_secs(30), false);
+    let acts = looks(&mut w, stund::real::instant(), 35, |_| {
+        vec![
+            beat_of("accept", State::Busy, 5, Health::Process),
+            beat_of("runtime.db", State::Busy, 5, Health::Service),
+        ]
+    });
+    assert_eq!(count(&acts, |a| *a == Act::Dump), 1, "{acts:?}");
+    assert_eq!(count(&acts, |a| matches!(a, Act::Notice(_))), 2, "{acts:?}");
+    assert_eq!(
+        count(&acts, |a| *a == Act::Degraded("runtime.db")),
+        1,
+        "{acts:?}"
+    );
+    assert_eq!(count(&acts, |a| *a == Act::HoldPing), 1, "{acts:?}");
 }
 
 // a look that comes long after the last (the machine slept, the container was stopped) judges nothing: the beats did not
@@ -329,8 +464,8 @@ fn a_store_thread_past_its_budget_makes_one_dump() {
                 .unwrap();
             let now = beat.now();
             assert_eq!(
-                (now.state, now.label, now.critical),
-                (State::Busy, "request", true)
+                (now.state, now.label, now.health),
+                (State::Busy, "request", Health::Service)
             );
             let mut w = Watch::new(Duration::from_secs(30), false);
             let acts = looks(&mut w, stund::real::instant(), 100, |_| vec![beat.now()]);
@@ -341,6 +476,54 @@ fn a_store_thread_past_its_budget_makes_one_dump() {
                 .await
                 .unwrap();
         })
+    })
+    .unwrap();
+}
+
+// runtime.db's open at the hub's start held past the store's budget (a slow disk): its beat exists during the open, busy
+// in `open` and a `Service` one, so the watchdog says `degraded` and holds no ping (the hub is not killed)
+#[test]
+fn a_slow_store_at_start_is_degraded_not_killed() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let disks = urdr::disk::Disks::default();
+        disks.hold_open(true);
+        let (at, on) = (dir.path().to_owned(), disks.clone());
+        let opener = saman::spawn_thread("control-test-open", move |b| {
+            vitni::runtime_db::open_on(b, &at, &on)
+        })
+        .unwrap();
+        skuld::wait_until("the open waits in the hold", 10, || {
+            (disks.held_opens() == 1).then_some(())
+        });
+        let beats = disks.held_open_beats();
+        let shown: Vec<_> = beats
+            .iter()
+            .map(|n| (n.name, n.state, n.label, n.health))
+            .collect();
+        assert_eq!(
+            shown,
+            vec![("runtime.db", State::Busy, "open", Health::Service)],
+            "the store's beat is there during its open"
+        );
+        let mut w = Watch::new(Duration::from_secs(30), false);
+        let acts = looks(&mut w, stund::real::instant(), 100, |_| {
+            disks.held_open_beats()
+        });
+        assert_eq!(
+            count(&acts, |a| *a == Act::Degraded("runtime.db")),
+            1,
+            "{acts:?}"
+        );
+        assert_eq!(count(&acts, |a| *a == Act::HoldPing), 0, "{acts:?}");
+        assert_eq!(
+            count(&acts, |a| matches!(a, Act::ForcedEnd(_))),
+            0,
+            "{acts:?}"
+        );
+        disks.hold_open(false);
+        let (store, _h) = saman::join(b, opener).unwrap().unwrap();
+        store.shutdown();
     })
     .unwrap();
 }
@@ -419,8 +602,12 @@ fn the_control_thread_keeps_pinging_through_a_slow_commit() {
         // a watchdog of 2 s: a ping each second
         let notifier = Notifier::from_vars(notify.to_str(), Some("2000000"), Some("42"), 42);
         // the critical beat of a thread in a commit, long past its budget
-        let slow =
-            saman::beat::Beat::new("test-writer", &["commit"], Duration::from_millis(50), true);
+        let slow = saman::beat::Beat::new(
+            "test-writer",
+            &["commit"],
+            Duration::from_millis(50),
+            Health::Service,
+        );
         slow.slow(0);
         super::serve::start(
             b,
@@ -452,8 +639,12 @@ fn a_stall_writes_the_stall_record_with_the_beats() {
     saman::entry(|b| {
         let (dir, _ctl, _stop) = running(b);
         // a critical beat that is busy and does not move past its budget
-        let stuck =
-            saman::beat::Beat::new("test-stuck", &["work"], Duration::from_millis(50), true);
+        let stuck = saman::beat::Beat::new(
+            "test-stuck",
+            &["work"],
+            Duration::from_millis(50),
+            Health::Process,
+        );
         stuck.busy(0);
         let path = dir.path().join("last-stall.txt");
         let text = skuld::wait_until("the stall record", 10, || {
@@ -490,6 +681,45 @@ fn a_silent_client_does_not_hold_the_control_thread() {
         let err = client::ask(b2, &ctl, "shutdown", Duration::from_secs(10)).unwrap_err();
         assert!(err.message().contains("unknown-method"), "{err}");
         drop(silent);
+    })
+    .unwrap();
+}
+
+// a `Service` beat that stands still shows in the control socket's `status` as `degraded`, the hub stays `ok` for
+// `health` (no process fault), and the name leaves the list when the part moves on
+#[test]
+fn a_stuck_service_shows_degraded_in_status_and_clears_when_it_moves() {
+    saman::entry(|b| {
+        let (_dir, ctl, _stop) = running(b);
+        let svc = saman::beat::Beat::new(
+            "test-store",
+            &["work"],
+            Duration::from_millis(50),
+            Health::Service,
+        );
+        let degraded = || -> Vec<String> {
+            client::ask(b, &ctl, "status", Duration::from_secs(10)).unwrap()["degraded"]
+                .as_array()
+                .expect("status has a `degraded` list")
+                .iter()
+                .filter_map(|n| n.as_str().map(String::from))
+                .collect()
+        };
+        assert!(degraded().is_empty(), "nothing stands still at the start");
+        svc.busy(0);
+        skuld::wait_until("the store is degraded", 10, || {
+            degraded().contains(&"test-store".to_string()).then_some(())
+        });
+        let health = client::ask(b, &ctl, "health", Duration::from_secs(10)).unwrap();
+        assert_eq!(
+            health["ok"], true,
+            "a service stall is no process fault: {health}"
+        );
+        svc.idle();
+        skuld::wait_until("the store is no longer degraded", 10, || {
+            degraded().is_empty().then_some(())
+        });
+        drop(svc);
     })
     .unwrap();
 }

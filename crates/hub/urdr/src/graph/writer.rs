@@ -319,7 +319,8 @@ fn spawn(
         touched: Arc::default(),
         hooked: false,
     };
-    let beat = crate::thread::beat_of("urdr-writer");
+    // the hub sets the writer's health once it is started (`Health::Service`)
+    let beat = crate::thread::beat_of("urdr-writer", saman::beat::Health::Shown);
     let mine = beat.clone();
     let asker = tx.clone();
     let thread = ThreadEnd::start(

@@ -283,7 +283,7 @@ fn stored_in(b: &saman::Blocking, dir: &Path) -> Vec<Identity> {
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|x| x == "db"))
         .filter_map(|p| {
-            let c = urdr::open_readonly(&p).ok()?;
+            let c = urdr::open_probe(&p).ok()?;
             let record = hrafn_embed::fingerprint::FingerprintRecord::from_json(
                 &urdr::meta(&c, "record").ok()??,
             )

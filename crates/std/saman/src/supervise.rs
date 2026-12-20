@@ -16,7 +16,7 @@
 //!   one. A child that runs all the time ([`Supervised::run`]) is started again by the loop.
 //! - **Restart story:** nothing is persisted. At the hub's start every child is `Starting`.
 
-use crate::beat::Beat;
+use crate::beat::{Beat, Health};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -247,7 +247,7 @@ impl Supervised {
             policy,
             state: ChildState::Starting,
             history: Restarts::new(),
-            beat: Beat::new(name, LABELS, Duration::from_secs(120), false),
+            beat: Beat::new(name, LABELS, Duration::from_secs(120), Health::Service),
         }
     }
 

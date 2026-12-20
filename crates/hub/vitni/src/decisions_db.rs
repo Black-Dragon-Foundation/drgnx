@@ -60,7 +60,7 @@ pub fn open_on(
         mode: urdr::Mode::ReadWrite { file_mode: 0o600 },
         schema: Some(&SCHEMA),
     };
-    urdr::Store::spawn_on(b, spec, disks).map_err(|e| match e {
+    urdr::Store::spawn_on(b, spec, disks, saman::beat::Health::Shown).map_err(|e| match e {
         urdr::Error::Busy { .. } => {
             villa::Error::unavailable(format!("cannot open {}: {e}", path.display()))
         }

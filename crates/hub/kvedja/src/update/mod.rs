@@ -331,7 +331,7 @@ fn back_up(
                 r.file
             )));
         }
-        let conn = urdr::open_readonly(&r.path)
+        let conn = urdr::open_probe(&r.path)
             .map_err(|e| villa::Error::io(format!("{}: {e}", r.path.display())))?;
         urdr::schema::backup_at(b, &conn, &r.path, &layout.backup_root(), commit)
             .map_err(|e| villa::Error::io(format!("{}: {e}", r.path.display())))?;

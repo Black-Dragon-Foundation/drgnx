@@ -124,10 +124,10 @@ store file also goes out on the change bus as `store-pressure/<folder>/<file>`; 
 files as text, so `symbols`, `outline`, `map` and `usages` find no definitions in them. Such an answer is never `exact`:
 its lag carries `no-grammar` (`LagWhy::NoGrammar`) and names the packs whose grammar is missing.
 
-## The read pool and one version per query
+## The read lane and one version per query
 
-A planned read (`CodeStore::snapshot_planned`) runs on a read-only connection of a small pool (`reads.rs`,
-`urdr::open_readonly`), in a job of the blocking pool. It needs the store thread for nothing, so a long write does not
+A planned read (`CodeStore::snapshot_planned`) runs on the store's read lane (`reads.rs`, `urdr::Handle::read_tx`: a
+reader thread's read-only connection, 2 to 8 threads for each store). It needs the store thread for nothing, so a long write does not
 hold a query. Inside one transaction of that connection it reads the epoch `e`, takes the published snapshot of epoch
 `e` (the current one or the previous one; a commit not published yet is waited for while a write is in flight, an
 event, no poll), and plans against the index of that transaction. A merge drops only blobs no file names, and a

@@ -4,6 +4,8 @@
 
 mod conformance;
 mod one_write_path;
+mod owned;
+mod read_lane;
 mod readonly;
 #[path = "schema/main.rs"]
 mod schema;

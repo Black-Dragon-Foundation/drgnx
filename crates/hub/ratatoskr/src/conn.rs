@@ -204,6 +204,7 @@ async fn serve_conn(stream: UnixStream, front: Arc<Front>, socket: Socket) {
                 || nofile::serve(&out, &l).await
                 || buffer_views::serve(&front, &out, &l)
                 || projects_ended::serve(&front, &out, &l)
+                || hold_fsync::serve(&front, &out, &l)
                 || barrier_refused(&out, &l)
             {
                 continue;
@@ -461,6 +462,42 @@ mod projects_ended {
                 &req.method,
                 id,
                 json!({"ended": front.search.projects_ended()}),
+            );
+        }
+        true
+    }
+}
+
+/// `__test_hold_fsync {on?, ask?}` (test-hooks): the fault drill's hold of the flush. With `on`, every sync thread of the
+/// hub's stores (the stores on the hub's `Disks`) waits before its next checkpoint while `on` is true; with `ask: true`
+/// each is asked for a checkpoint now, so each waits in the hold. With neither, nothing changes. Answered `{asked, held}`:
+/// the sync threads asked, and the ones that wait in the hold now.
+#[cfg(feature = "test-hooks")]
+mod hold_fsync {
+    use super::Outbox;
+    use crate::front::Front;
+    use runstav::wire::Request;
+    use serde_json::json;
+
+    /// Serve LINE when it is a `__test_hold_fsync` request (true), else leave it to the dispatcher.
+    pub(super) fn serve(front: &Front, out: &Outbox, line: &str) -> bool {
+        let Ok(req) = serde_json::from_str::<Request>(line) else {
+            return false;
+        };
+        if req.method != "__test_hold_fsync" {
+            return false;
+        }
+        let disks = front.search.disks();
+        let asked = match req.params["on"].as_bool() {
+            Some(on) => disks.hold_sync(on, req.params["ask"].as_bool().unwrap_or(false)),
+            None => 0,
+        };
+        if let Some(id) = req.id {
+            super::hook_answer(
+                out,
+                &req.method,
+                id,
+                json!({"asked": asked, "held": disks.held_syncs()}),
             );
         }
         true

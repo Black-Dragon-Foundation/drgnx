@@ -837,7 +837,9 @@ fn kept(b: &saman::Blocking, dir: &Path, id: &str) -> Vec<Kept> {
         b,
         &urdr::StoreSpec {
             path: dir.join("jobs.db"),
-            mode: urdr::Mode::ReadOnly,
+            mode: urdr::Mode::ReadOnly {
+                readers: urdr::READERS,
+            },
             schema: Some(&jobs_db::SCHEMA),
         },
     )

@@ -125,6 +125,10 @@ pub enum Crash {
 pub struct Store {
     pub(crate) root: PathBuf,
     pub(crate) conn: Connection,
+    /// The file's upkeep that urdr runs beside this store's connection: the sync thread that checkpoints the WAL (this
+    /// store never does inside a commit), the read lane and the pressure ([`Store::upkeep`]). The store is the file's
+    /// only writer.
+    owned: urdr::Owned,
     pub(crate) bus: Bus,
     pub(crate) signer: Signer,
     pub(crate) instance: String,
@@ -264,14 +268,26 @@ impl Store {
         key: Secret<[u8; 32]>,
         bus: Bus,
     ) -> villa::Result<Store> {
+        Store::open_on(b, root, key, bus, &urdr::disk::Disks::default())
+    }
+
+    /// [`Store::open`] with the file on DISKS (the hub's): the file's pressure is the disk's one state.
+    pub fn open_on(
+        b: &saman::Blocking,
+        root: &Path,
+        key: Secret<[u8; 32]>,
+        bus: Bus,
+        disks: &urdr::disk::Disks,
+    ) -> villa::Result<Store> {
         eitri::fs::create_dir_all(b, root)?;
-        let conn = urdr::open_store(
+        let (conn, owned) = urdr::open_owned(
             b,
-            &StoreSpec {
+            StoreSpec {
                 path: root.join("streams.db"),
                 mode: Mode::ReadWrite { file_mode: 0o600 },
                 schema: Some(&crate::SCHEMA_CHAIN),
             },
+            disks,
         )
         .map_err(db)?;
         let signer = Signer::new(key.expose())?;
@@ -282,6 +298,7 @@ impl Store {
         let mut st = Store {
             root: root.to_path_buf(),
             conn,
+            owned,
             bus,
             signer,
             instance,
@@ -298,6 +315,39 @@ impl Store {
         };
         st.restart()?;
         Ok(st)
+    }
+
+    /// Runs one job of the store's owner: F, then the file's upkeep. The commits of the job go to the file's pressure, and a
+    /// WAL past the soft limit asks urdr's sync thread for a checkpoint (the checkpoint is never this thread's wait).
+    /// An owner loop runs every job through here, so no job can leave the WAL without its checkpoint: the hub's only
+    /// owner is `ratatoskr::streams`.
+    pub fn run_job<R>(&mut self, f: impl FnOnce(&mut Store) -> R) -> R {
+        let out = f(self);
+        self.owned.committed();
+        out
+    }
+
+    /// The file's pressure as the commits and the checkpoints have moved it (`urdr::Owned::reading`).
+    pub fn pressure(&self) -> urdr::pressure::Reading {
+        self.owned.reading()
+    }
+
+    /// How many checkpoints urdr's sync thread has run for this file.
+    pub fn checkpoints(&self) -> u64 {
+        self.owned.checkpoints()
+    }
+
+    /// The read lane of the file: reads that never wait for this store's writes.
+    pub fn lane(&self) -> urdr::ReadLane {
+        self.owned.lane()
+    }
+
+    /// The upkeep ends (the sync and reader threads, with their connections); the store's own connection closes when
+    /// the store drops. Blocking.
+    pub fn end(self, b: &saman::Blocking) {
+        let Store { owned, conn, .. } = self;
+        drop(conn);
+        owned.end(b);
     }
 
     /// The start: an at-most-once effect that was never acknowledged is lost, and the user is told, in one commit.

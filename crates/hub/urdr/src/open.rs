@@ -12,7 +12,10 @@ const BUSY: Duration = Duration::from_secs(5);
 const BUSY_POLL: Duration = Duration::from_millis(50);
 
 pub enum Mode {
-    ReadOnly,
+    /// Never writes. The store has the read lane too: READERS threads, each on a read-only connection of its own.
+    ReadOnly {
+        readers: usize,
+    },
     ReadWrite {
         file_mode: u32,
     },
@@ -22,6 +25,16 @@ pub enum Mode {
     /// and a file with no number, or of a newer build than the chain's target, is not opened. A missing file is
     /// `Error::Missing`; the others are `Error::Schema`, with nothing written.
     Offline,
+}
+
+impl Mode {
+    /// How many reader threads the store's read lane has: the mode's own for a read-only store, [`READERS`] for the rest.
+    pub fn readers(&self) -> usize {
+        match self {
+            Mode::ReadOnly { readers } => (*readers).max(1),
+            _ => crate::thread::READERS,
+        }
+    }
 }
 
 pub struct StoreSpec {
@@ -53,6 +66,14 @@ pub fn open_readonly(path: &Path) -> Result<Connection> {
     let conn = Connection::open_with_flags(uri_path(path), flags)?;
     conn.busy_timeout(BUSY)?;
     Ok(conn)
+}
+
+/// A one-shot look at a file this process holds no store on (a probe: the update's pre-check of a store, a cache's
+/// header, a session's old file): read-only, never creates or checkpoints, closed when the value drops. The one way
+/// for code outside a store to read a file it does not own; a store's own reads go through its read lane
+/// ([`crate::Handle::read`]), never through this.
+pub fn open_probe(path: &Path) -> Result<Connection> {
+    open_readonly(path)
 }
 
 /// A connection to the made file at PATH that only maintains it: the store's sync thread checkpoints the WAL on it, so
@@ -146,7 +167,7 @@ pub fn open_store_within(
     busy: Duration,
 ) -> Result<Connection> {
     let file_mode = match spec.mode {
-        Mode::ReadOnly => return open_readonly(&spec.path),
+        Mode::ReadOnly { .. } => return open_readonly(&spec.path),
         Mode::Offline => {
             let Some(chain) = spec.schema else {
                 return Err(Error::Io(std::io::Error::other(

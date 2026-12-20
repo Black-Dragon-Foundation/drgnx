@@ -1,11 +1,14 @@
 //! The watchdog's rules, pure: [`Watch::look`] is given the time and the beats as read, and says what to do. It holds no
 //! thread, no clock and no I/O, so every rule is tested by feeding it looks.
 //!
-//! - **A stall** is a critical beat that is `Busy` with no progress for its budget, or `Dead`. Only critical beats count;
-//!   a non-critical one is shown in `status` and changes nothing here.
-//! - **One stall, one dump, one warning, one notice.** The first look that finds a critical beat stalled starts an
+//! - **A stall** is a beat that is `Busy` with no progress for its budget, or `Dead`. What it means depends on the beat's
+//!   [`Health`]: a `Process` stall is the process episode below; a `Service` stall is an episode of its own per name
+//!   (a dump, a warning, a notice, [`Act::Degraded`], and [`Act::Recovered`] when it moves again), holds no ping, counts no
+//!   hang and never forces an end; a `Shown` beat is shown in `status` and changes nothing here. When both kinds stall,
+//!   the process episode owns the one dump.
+//! - **One process stall, one dump, one warning, one notice.** The first look that finds a `Process` beat stalled starts an
 //!   *episode*; it ends at the first look that finds none. Another beat that stalls inside the episode adds nothing.
-//! - **The systemd ping** goes every `ping_every` while no critical beat is stalled. In an episode it is held
+//! - **The systemd ping** goes every `ping_every` while no `Process` beat is stalled. In an episode it is held
 //!   ([`Act::HoldPing`], once), and the hang is counted ([`Act::CountHang`]); when the episode ends the count is taken back
 //!   ([`Act::UncountHang`]) and the ping goes at once. At the hang limit the ping goes on in a stall: the hub only dumps
 //!   and reports, so a hub that hangs at each start does not loop under its service manager.
@@ -15,7 +18,7 @@
 //! Each beat's time without progress is counted here, from the looks, never from the beat's own clock: the age a beat
 //! reports is only used the first time it is seen.
 
-use saman::beat::{BeatNow, State};
+use saman::beat::{BeatNow, Health, State};
 use serde_json::{Value, json};
 use std::time::Duration;
 use stund::real::Instant;
@@ -48,10 +51,15 @@ pub(crate) enum Act {
     UncountHang,
     /// End the process with EXIT now (the forced end): launchd has no watchdog, so a hub that stays stalled ends itself.
     ForcedEnd(crate::Exit),
+    /// The `Service` beat of this name stalled: it is `degraded` in `status` until it moves ([`Act::Recovered`]).
+    Degraded(&'static str),
+    /// The `Service` beat of this name moves again.
+    Recovered(&'static str),
 }
 
 /// What the watch saw of one beat at its last look.
 struct Track {
+    name: &'static str,
     state: State,
     progress: u64,
     /// How long the beat has stood still, by the looks.
@@ -70,6 +78,10 @@ pub(crate) struct Watch {
     tracks: Vec<Track>,
     episode: bool,
     held: bool,
+    /// The `Service` names that stand still now: each has its own episode, apart from the process episode.
+    services: Vec<&'static str>,
+    /// `Service` beats whose owner ended while they stood still: `Recovered` at the next look.
+    gone: Vec<&'static str>,
 }
 
 impl Watch {
@@ -85,6 +97,8 @@ impl Watch {
             tracks: Vec::new(),
             episode: false,
             held: false,
+            services: Vec::new(),
+            gone: Vec::new(),
         }
     }
 
@@ -98,7 +112,10 @@ impl Watch {
     /// The beat at index I ended (its owner is gone): the later beats move up, as in the caller's list.
     pub(crate) fn forget(&mut self, i: usize) {
         if i < self.tracks.len() {
-            self.tracks.remove(i);
+            let t = self.tracks.remove(i);
+            if self.services.contains(&t.name) && !self.tracks.iter().any(|o| o.name == t.name) {
+                self.gone.push(t.name);
+            }
         }
     }
 
@@ -129,6 +146,7 @@ impl Watch {
         for (i, b) in beats.iter().enumerate() {
             match self.tracks.get_mut(i) {
                 None => self.tracks.push(Track {
+                    name: b.name,
                     state: b.state,
                     progress: b.progress,
                     still: if b.state == State::Busy {
@@ -156,7 +174,7 @@ impl Watch {
         let stalled: Vec<&BeatNow> = beats
             .iter()
             .enumerate()
-            .filter(|(i, b)| b.critical && self.is_stalled(*i, b))
+            .filter(|(i, b)| b.health == Health::Process && self.is_stalled(*i, b))
             .map(|(_, b)| b)
             .collect();
         let mut acts = Vec::new();
@@ -195,11 +213,55 @@ impl Watch {
             // the ping goes on at once
             self.last_ping = None;
         }
+        self.look_services(beats, &mut acts);
         if !self.held && self.ping_due(now) {
             self.last_ping = Some(now);
             acts.push(Act::Ping);
         }
         acts
+    }
+
+    /// The `Service` episodes, one per name: a service that starts to stand still gets a warning, a notice and `Degraded`
+    /// (and the one dump, unless a dump was made at this look or the process episode already has it); one that moves again,
+    /// or whose owner ended, gets `Recovered`. They hold no ping, count no hang and never force an end.
+    fn look_services(&mut self, beats: &[BeatNow], acts: &mut Vec<Act>) {
+        let mut dumped = self.episode || acts.contains(&Act::Dump);
+        let mut stalled: Vec<&BeatNow> = Vec::new();
+        for (i, b) in beats.iter().enumerate() {
+            if b.health == Health::Service
+                && self.is_stalled(i, b)
+                && !stalled.iter().any(|s| s.name == b.name)
+            {
+                stalled.push(b);
+            }
+        }
+        for b in &stalled {
+            if self.services.contains(&b.name) {
+                continue;
+            }
+            self.services.push(b.name);
+            if !dumped {
+                dumped = true;
+                acts.push(Act::Dump);
+            }
+            let what = describe(&[*b]);
+            acts.push(Act::Warn(format!(
+                "{} is degraded: {what}; the hub goes on",
+                b.name
+            )));
+            acts.push(Act::Notice(service_notice(b.name, &what)));
+            acts.push(Act::Degraded(b.name));
+        }
+        let gone = std::mem::take(&mut self.gone);
+        let mut recovered: Vec<&'static str> = self
+            .services
+            .iter()
+            .copied()
+            .filter(|n| gone.contains(n) || !stalled.iter().any(|s| s.name == *n))
+            .collect();
+        recovered.dedup();
+        self.services.retain(|n| !recovered.contains(n));
+        acts.extend(recovered.into_iter().map(Act::Recovered));
     }
 
     fn ping_due(&self, now: Instant) -> bool {
@@ -223,6 +285,17 @@ fn describe(stalled: &[&BeatNow]) -> String {
         })
         .collect::<Vec<_>>()
         .join("; ")
+}
+
+/// The notice of a `Service` stall: its own key per name, so each service has one notice.
+fn service_notice(name: &str, what: &str) -> Value {
+    json!({
+        "source": "hub",
+        "level": "warning",
+        "key": format!("{NOTICE_KEY}:{name}"),
+        "life": "condition",
+        "text": format!("{name} is degraded ({what}); the hub goes on, and a stacks dump was written to the hub's log folder"),
+    })
 }
 
 fn notice(what: &str) -> Value {

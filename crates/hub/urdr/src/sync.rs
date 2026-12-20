@@ -48,6 +48,13 @@ pub(crate) fn checkpoint(conn: &Connection, kind: Kind) -> rusqlite::Result<Repo
     })
 }
 
+/// A checkpoint asked of the sync thread on TX, unless one is asked and not run yet (PENDING): never waited for.
+fn ask(pending: &AtomicBool, tx: &std::sync::mpsc::Sender<()>) {
+    if !pending.swap(true, Ordering::AcqRel) {
+        saman::delivered(tx.send(()), "urdr sync ask");
+    }
+}
+
 /// The store's sync thread: it owns a connection of its own and runs the WAL's checkpoint, the one flush of a store in
 /// WAL mode with `synchronous=NORMAL`.
 pub(crate) struct Syncer {
@@ -55,6 +62,10 @@ pub(crate) struct Syncer {
     /// A checkpoint is asked and not run yet: a second ask changes nothing.
     pending: Arc<AtomicBool>,
     thread: std::thread::JoinHandle<()>,
+    /// The fault drill's way to ask this thread for a checkpoint now (test-hooks; the drill's hold keeps it weakly, and
+    /// [`Syncer::end`] drops it before the join, so it never keeps the thread's channel open).
+    #[cfg(feature = "test-hooks")]
+    asker: crate::disk::hold::Asker,
 }
 
 impl Syncer {
@@ -91,24 +102,44 @@ impl Syncer {
             drop(conn);
         })
         .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
+        #[cfg(feature = "test-hooks")]
+        let asker: crate::disk::hold::Asker = {
+            let (tx, pending) = (tx.clone(), Arc::clone(&pending));
+            Arc::new(move || ask(&pending, &tx))
+        };
         Ok(Syncer {
             tx,
             pending,
             thread,
+            #[cfg(feature = "test-hooks")]
+            asker,
         })
     }
 
     /// A checkpoint is due: asked of the sync thread, never waited for.
     pub(crate) fn ask(&self) {
-        if !self.pending.swap(true, Ordering::AcqRel) {
-            saman::delivered(self.tx.send(()), "urdr sync ask");
-        }
+        ask(&self.pending, &self.tx);
+    }
+
+    /// The fault drill's way to ask this thread for a checkpoint (test-hooks).
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn asker(&self) -> &crate::disk::hold::Asker {
+        &self.asker
     }
 
     /// The thread ends after the checkpoint it runs, and its connection closes.
     pub(crate) fn end(self, b: &saman::Blocking) {
-        drop(self.tx);
-        if saman::join(b, self.thread).is_err() {
+        let Syncer {
+            tx,
+            thread,
+            #[cfg(feature = "test-hooks")]
+            asker,
+            ..
+        } = self;
+        #[cfg(feature = "test-hooks")]
+        drop(asker);
+        drop(tx);
+        if saman::join(b, thread).is_err() {
             tracing::warn!("a urdr sync thread panicked");
         }
     }

@@ -550,12 +550,16 @@ pub fn late_verdict(threshold: Duration, late: Duration) -> Verdict {
         .into_iter()
         .map(|(thread, tid, task, ms)| held_poll(thread, tid, task, ms))
         .collect();
-    let maps = (!held.is_empty()).then(maps_now).flatten();
+    let evidence = evidence::read(late);
+    // the mappings tell a wait for a page of the hub's code from one for a page of its data: for a held poll, and for a
+    // worker that sleeps in a file system's wait
+    let waiting = matches!(&evidence, Evidence::Read { workers, .. } if workers.iter().any(Worker::in_fs_wait));
+    let maps = (!held.is_empty() || waiting).then(maps_now).flatten();
     judge(&Look {
         late,
         threshold,
         held: &held,
-        evidence: evidence::read(late),
+        evidence,
         maps: maps.as_deref(),
     })
 }

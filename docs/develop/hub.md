@@ -695,6 +695,23 @@ and `__test_barrier` are unknown methods (`no-method`), `__seq` is dropped and l
 Two tasks racing inside one handler, or a turn driven by an agent's real I/O, are not ordered by it. Those need a
 pure core tested in every order.
 
+### The fault drill of the flush
+
+A disk that does not finish a flush must stop no request, read, commit or control answer: only a store's sync thread
+waits for the disk (`urdr::sync`). The drill holds that wait on purpose. **`__test_hold_fsync {"on": bool, "ask": bool}`**
+sets the hold of the hub's `urdr::disk::Disks` (the one value every store of the hub opens on): while `on` is true, every
+sync thread of those stores waits before its next checkpoint, as a held flush makes it wait. With `"ask": true` each
+open sync thread is asked for a checkpoint now, so each one waits in the hold at once. With neither key nothing changes.
+The answer is `{asked, held}`: the sync threads asked, and the ones that wait in the hold now. The hold belongs to the
+`Disks` value, not to the process, so two test hubs in one process hold apart (`Disks::hold_sync`, `held_syncs`).
+
+`tests/drill_fsync.rs` puts every sync thread in the hold, sees each one held, then asks: the control socket's `ping`
+and `status` answer within 100 ms; the main socket's `ping`, `status`, `jobs/status` and a settings write answer; the
+bridge's `hub op=status` answers; the control `status` says no stall and no degraded store. Its limits: the graph
+writer of `work.db` and the job store of `jobs.db` have no urdr sync thread yet (store batch 6 moves them onto the urdr
+store thread), so the drill holds their flush only from then on; the flushes of `eitri::sync` are outside every request
+and control path by the rule `no-fsync-outside-owner`, and the drill does not hold them.
+
 ## The control socket
 
 `drgnx-hub-socket`: `$XDG_RUNTIME_DIR/drgnx/hub-HASH.sock` (HASH: the first 8 hex digits of the SHA-1 of the data
@@ -893,8 +910,8 @@ again (no copy; a new `instance` and a `reset` note in `kv`, which `status.store
 request sees the current schema. The records are imported again from the docs. The coordination writer
 (`norn::store::CoordDb`) and the coordination tools' graph store run on the same file.
 
-**`work.db` reads.** The front reads work.db through `urdr::open_readonly` on a thread of its own (`store.rs`), at the
-start and on each 2 s tick, and the hub knows no read-only mode: the file has the schema, or the schema manager has
+**`work.db` reads.** The front reads work.db on the file's read lane (`urdr::Reopen`, made in `serve`: the same lane as the coordination
+store's and the tools'), which opens at the first read and again when another file stands at the path, and the hub knows no read-only mode: the file has the schema, or the schema manager has
 refused it (a source store that a rebuild would empty, at hub start: `status.store.not_ready` and `doctor` say so and name
 `ratatoskr store reset work.db`), or it has made it again after a backup (`status.store.rebuilt`).
 
@@ -1064,9 +1081,14 @@ The rows (six control methods and the two bridge tool ops: name, params, result 
 
 **Beats.** Each owner (the accept loop, the runners queue, the control thread, two canary tasks on the runtime's
 workers) has a `saman::beat::Beat`: atomics only, an idle, busy or dead state, a label and a progress counter. A beat
-is critical when its owner stopping means the hub is stuck. The control thread looks at the beats every 100 ms
-(`control::watch::Watch`, a pure function of the beats and the clock). A critical beat that is busy and does not move
-for its budget, or is dead, is a stall. A beat that is `slow` (a store thread inside a `COMMIT`, the work.db writer in its start's `VACUUM` or the checkpoint) is never a stall,
+has one `Health`: `Process` when its owner stopping means the hub is stuck, `Service` for a part that can stand still
+while the hub lives (a store, the runners queue's owner, a child, a link), `Shown` for a beat that only `status`
+shows. The control thread looks at the beats every 100 ms (`control::watch::Watch`, a pure function of the beats and
+the clock). A `Process` beat that is busy and does not move for its budget, or is dead, is a stall. A `Service` beat in
+the same state has an episode of its own per name: one dump (the process episode owns it when both stall), one warning,
+one notice (`hub-stall:<name>`) and `degraded` in `status` (the control thread keeps the list); it holds no ping,
+counts no hang and never forces an end, and `Recovered` takes the name off the list when the beat moves or its owner
+ends. A beat that is `slow` (a store thread inside a `COMMIT`, the work.db writer in its start's `VACUUM` or the checkpoint) is never a stall,
 however old: `status` shows it with its label and age. One stall gives one stack dump, one warning and one notice
 (`hub-stall`), and one stall record, `<hub dir>/last-stall.txt` (the time, the dump's path and the beats as `status`
 shows them), written by the record thread before systemd acts. A gap of more than 5 s between two looks (the machine

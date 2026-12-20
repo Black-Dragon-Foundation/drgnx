@@ -243,17 +243,33 @@ Entity vectors are made by the hub (`muninn/src/embed.rs`), through the gateway,
 
 ## Readers (Task 6)
 
-Reads never go through the writer. `urdr::graph::ReadPool` (`graph/pool.rs`) holds a few connections (the hub uses
-2–4) opened with `urdr::open_readonly`: `file:…?mode=ro`, so a reader can neither write nor checkpoint the WAL, even
-when it is the last connection to close. Connections are opened when first needed and reused.
+Reads never go through the writer. Every `urdr::Store` has a **read lane**: reader threads that each own a read-only
+connection (`file:…?mode=ro`, so a reader can neither write nor checkpoint the WAL). A read-only store has the lane
+too (`Mode::ReadOnly { readers }` names its threads). `Handle::read` runs a closure on a lane thread; `Handle::read_tx`
+runs it inside one deferred read transaction (every statement sees the file as at the first read); `Handle::read_with`
+also gives the thread's token and `&mut Connection`.
 
-- `ReadPool::open(path, size)` is lazy and cannot fail; `pool.with(|conn| …).await` waits for a free connection,
-  runs the closure on tokio's blocking pool (SQLite never runs on an async worker) and gives the connection back.
-  It fails only when no connection can be opened.
+- **One lane for a file that another process writes.** `urdr::Reopen` (`reopen.rs`) is a read-only store over a path:
+  opened at the first ask, opened again when `(dev, inode)` of the path changed (a restore), `Error::Missing` while there
+  is no file, `close()` at the stop. The check runs on each ask, with no timer. work.db has one: the hub makes it in
+  `serve` (`norn::store::READ_LANE` threads) and the front's `WorkDb`, `CoordDb` and the tools' pool are its clients.
+- `urdr::graph::ReadPool` (`graph/pool.rs`) is the closure facade over a lane: `ReadPool::on(lane)` for the hub,
+  `ReadPool::open(path, size)` for a test or a tool (a lane of its own, lazy: a missing file is an error at the first
+  `with`). `pool.with(|b, conn| …).await` runs the closure on a lane thread (SQLite never runs on an async worker).
 - The closure is synchronous, so a caller cannot hold a connection across an await. A long reader (a walk) takes
-  one connection per step rather than one for its whole run.
-- A connection the closure leaves inside a transaction is closed instead of given back: an open read transaction
-  pins a WAL snapshot and would block checkpoints.
+  one closure per step rather than one for its whole run.
+- A connection the closure leaves inside a transaction is closed and replaced: an open read transaction pins a WAL
+  snapshot and would block checkpoints.
+- **A caller that keeps its own connection** (spor's `streams.db`: its mailbox thread writes, in an order the segment files
+  and the SQL share) opens with `urdr::open_owned(b, spec, disks)`: it gets the `Connection` and an `Owned`. The caller
+  stays the file's only writer; urdr's sync thread only checkpoints (on a connection of its own, `wal_autocheckpoint` is 0,
+  so no commit waits for the flush); the lane (`Owned::lane`) only reads. The one hook: the owner calls
+  `Owned::committed()` after each job it ran (a call after a job that committed nothing does nothing: SQLite's WAL hook
+  is the event). It takes in the checkpoints that ran, gives the commits' frames to the pressure gauge, asks the sync
+  thread for a checkpoint when the log passes the soft limit, and the pressure goes to the disk's one state as a
+  store's does; `Owned::reading()` is the owner's view of it. The upkeep (`keeper.rs`) is the same code the store thread
+  runs: no second copy of the trigger or the gauge. No timer: a report waits in a channel until the owner's next call.
+- A probe of a file the process holds no store on (the update's backup, a cache header) uses `urdr::open_probe`.
 
 ## graph/sql (Task 6)
 

@@ -312,7 +312,7 @@ pub fn read_pack(b: &saman::Blocking, path: &Path) -> Result<(PackHeader, PackRe
     if !eitri::fs::is_file(b, path) {
         return Err(refuse(format!("{}: no such file", path.display())));
     }
-    let c = urdr::open_readonly(path)?;
+    let c = urdr::open_probe(path)?;
     let not_a_pack = |e: StoreError| refuse(format!("{}: not a vector pack ({e})", path.display()));
     let tables = names(
         &c,

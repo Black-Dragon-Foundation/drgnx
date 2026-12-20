@@ -25,7 +25,7 @@ impl Store {
     /// Whether the file at PATH exists and has the allow-lists' table (`runtime.db` at the numbers 7 to 11, `jobs.db`).
     pub fn holds_allow_at(b: &saman::Blocking, path: &Path) -> bool {
         eitri::fs::present(b, path)
-            && urdr::open_readonly(path)
+            && urdr::open_probe(path)
                 .map_err(db)
                 .and_then(|c| has_allow_table(&c))
                 .unwrap_or(false)
@@ -37,7 +37,7 @@ impl Store {
         if !eitri::fs::present(b, path) {
             return Ok(vec![]);
         }
-        let c = urdr::open_readonly(path).map_err(db)?;
+        let c = urdr::open_probe(path).map_err(db)?;
         if !has_allow_table(&c)? {
             return Ok(vec![]);
         }
