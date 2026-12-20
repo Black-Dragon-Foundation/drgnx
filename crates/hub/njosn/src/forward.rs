@@ -13,8 +13,9 @@
 //!   frame is queued, so no event is written before the `Hello` with the default.
 //! - Frames are JSON lines. The inner starts with `Hello` (its call set, with `SCM_CREDENTIALS`, so the outer knows the
 //!   inner supervisor's pid and its pid namespace). The stream ends with `End`; an EOF before `End` is `OuterGone`.
-//! - An inner supervisor must start before its tasks end: a stream whose `Hello` is not read when the outer ends is
-//!   closed with its queued events unsent (the inner reads `OuterGone`).
+//! - An inner supervisor must start before its tasks end: a stream whose `Hello` is not in its socket when the outer
+//!   ends is closed with its queued events unsent (the inner reads `OuterGone`). A `Hello` that is there is read, also
+//!   when the pump thread first runs after the end.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io;
@@ -373,14 +374,13 @@ fn wait_readable(fd: RawFd, stop: &Stop) -> bool {
     wait(fd, libc::POLLIN, stop)
 }
 
-/// The inner supervisor's `Hello`, and its pid from `SCM_CREDENTIALS`.
+/// The inner supervisor's `Hello`, and its pid from `SCM_CREDENTIALS`. What is in the socket is read before any wait:
+/// a `Hello` that the inner sent before its tasks went on is read also when the pump thread first runs after the stop
+/// (the end of the listener); the stop ends only the wait for a `Hello` that is not there.
 fn read_hello(sock: &OwnedFd, stop: &Stop) -> Option<(CallSet, Option<i32>)> {
     let mut text = Vec::new();
     let mut pid = None;
     while text.last() != Some(&b'\n') {
-        if !wait_readable(sock.as_raw_fd(), stop) {
-            return None;
-        }
         let mut buf = [0u8; 1024];
         // SAFETY: the message, its iovec and its control buffer outlive the call; the CMSG macros stay inside it.
         let n = unsafe {
@@ -397,9 +397,10 @@ fn read_hello(sock: &OwnedFd, stop: &Stop) -> Option<(CallSet, Option<i32>)> {
             msg.msg_controllen = space as _;
             let n = libc::recvmsg(sock.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC);
             if n < 0 {
-                // the socket is non-blocking: nothing to read yet is back to the wait
+                // the socket is non-blocking: nothing to read yet is a wait for data or the stop
                 match io::Error::last_os_error().raw_os_error() {
-                    Some(libc::EAGAIN | libc::EINTR) => continue,
+                    Some(libc::EINTR) => continue,
+                    Some(libc::EAGAIN) if wait_readable(sock.as_raw_fd(), stop) => continue,
                     _ => return None,
                 }
             }
@@ -688,6 +689,42 @@ mod tests {
         assert_eq!(ended.counts.get(&CallKind::Open), Some(&1), "{ended:?}");
         assert!(ended.error.is_none(), "{ended:?}");
         assert_eq!(pumps.finish(), vec![0, 1]);
+    }
+
+    /// Red r06 (run b11-c41b): the inner supervisor sent its `Hello` before its tasks went on, but the pump thread first
+    /// ran after the end of the listener asked its stop. The `Hello` in the socket is still read, so the queued events
+    /// go out and the inner does not read `OuterGone`.
+    #[test]
+    fn a_hello_sent_before_the_stop_is_read() {
+        let (outer, inner) = socketpair().expect("a socket pair");
+        let on: libc::c_int = 1;
+        // SAFETY: setsockopt on a socket we own, with an int that outlives the call.
+        let r = unsafe {
+            libc::setsockopt(
+                outer.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PASSCRED,
+                (&raw const on).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        assert_eq!(r, 0);
+        set_nonblocking(&outer).expect("non-blocking");
+        send_hello(
+            &inner,
+            &Frame::Hello {
+                calls: CallSet::Opens,
+            },
+        )
+        .expect("the hello");
+        let stop = Stop::new().expect("a stop");
+        stop.ask();
+        let got = read_hello(&outer, &stop);
+        assert_eq!(
+            got.map(|(calls, _)| calls),
+            Some(CallSet::Opens),
+            "a hello that is in the socket is lost to the stop"
+        );
     }
 
     /// N10: an inner supervisor that never reads does not hold the end of the listener: the pump waits for room on its

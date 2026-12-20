@@ -181,3 +181,12 @@ drills: a spot notice requeues with no strike and no red, through to the machine
 idle machine ends at its idle time and a busy one at the unattended lifetime after the hub's last contact; with the
 credentials expired nothing starts, the sweeper pauses, a machine's watchdog still ends it, and the sweeper's first
 pass after the login ends what is past its lifetime. Build `sleipnir` with `test-hooks` first (`test` shares it).
+
+## The file-system matrix
+
+`fs-matrix-setup.sh DIR` mounts one 8 GiB loop image each of ext4, xfs (`reflink=1`) and btrfs at `DIR/mnt/<fs>`, as
+systemd mount units, for the stage `fsmatrix` (`crates/hub/sleipnir/tests/fs_matrix.rs`). It is the one step that needs
+root: it asks sudo for each privileged command and prints it first. Run it as your own user on the runner's machine,
+then put the line it prints (`fs-matrix = "DIR/mnt"`) under `[features]` of that runner's `runner.conf`.
+`fs-matrix-setup.sh DIR --status` changes nothing; `fs-matrix-setup.sh DIR --remove` takes the units, mounts, images
+and folders away.
