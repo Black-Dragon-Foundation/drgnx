@@ -53,16 +53,20 @@ pub struct Shares {
 pub fn share(jobs: &[PoolJob], room: &Room) -> Shares {
     let n = jobs.len();
     let cores = room.cores.saturating_sub(room.waiting_p12_cores);
-    // every job keeps its own first process, even when the room is smaller than the jobs
-    let total = cores.max(u32::try_from(n).unwrap_or(u32::MAX));
-    let mut tokens = vec![1u32; n];
-    let mut extras = total - u32::try_from(n).unwrap_or(u32::MAX);
+    // every job that is not frozen keeps its own first process, even when the room is smaller than the jobs; a frozen job
+    // holds no token (5.3.5)
+    let live = u32::try_from(jobs.iter().filter(|j| !j.frozen).count()).unwrap_or(u32::MAX);
+    let total = cores.max(live);
+    let mut tokens: Vec<u32> = jobs.iter().map(|j| u32::from(!j.frozen)).collect();
+    let mut extras = total - live;
     let mut mem = room.mem_mib;
     // one token at a time, to the first job in the order that is under its bound and can afford it: a high-priority job
     // fills first and the rest spills down; the gain of a token falls as the job's own tokens grow
     while extras > 0 {
         let pick = (0..n)
-            .filter(|&i| tokens[i] < bound(&jobs[i], room) && jobs[i].unit_mib <= mem)
+            .filter(|&i| {
+                !jobs[i].frozen && tokens[i] < bound(&jobs[i], room) && jobs[i].unit_mib <= mem
+            })
             .min_by(|&a, &b| order(&jobs[a], tokens[a]).cmp_to(&order(&jobs[b], tokens[b])));
         let Some(i) = pick else { break };
         tokens[i] += 1;

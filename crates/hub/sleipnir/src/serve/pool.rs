@@ -5,8 +5,10 @@
 //!   - **One owner, one writer.** What `serve` keeps of a job that takes part is one [`Entry`] in `Serve::pool_jobs`, made
 //!     at its admission and dropped at its end (with its folder). The loop is its only writer; the fifo and its count file
 //!     are written on the control class, one size at a time.
-//!   - **Tokens, not caps.** On every `ready`, [`forseti::alloc::share`] says how many processes each job may run
-//!     (work-conserving, bounded by the job's measured parallelism, ordered by priority, dependents and gain). A job's
+//!   - **Tokens, not caps.** On every look, after the controller's step, [`forseti::alloc::share`] says how many
+//!     processes each job may run out of the controller's token total (the allocator design, 5.3.4: AIMD on the work
+//!     slice's CPU pressure, capped by the mode): work-conserving, bounded by the job's measured parallelism, ordered by
+//!     priority, dependents and gain; a frozen job holds no token. A job's
 //!     memory cap is a fixed guard ([`job_limits`]) that no sizing raises or lowers.
 //!   - **Per job, so the count is known.** One shared fifo cannot say who holds a token and cannot steer one to the job
 //!     that finishes the check soonest; a fifo per job can: `serve` wrote its tokens.
@@ -307,16 +309,11 @@ impl<W: Write + 'static> Serve<W> {
         // the cores a refused P1-P2 offer needs are kept for the sizing that uses them: a read that finds no pool, or a
         // sizing under way, leaves them for the next one (the concurrency audit, C13 b)
         let waiting_p12_cores = std::mem::take(&mut self.p12_cores);
-        let (mut pool_cpu, mut pool_mib) = (0.0, 0);
+        let mut pool_mib = 0;
         let mut jobs = vec![];
         for id in &mine {
             let run = m.running.iter().find(|r| &r.id.0 == id);
             if let Some(r) = run {
-                pool_cpu += if r.expected.known() {
-                    r.expected.cpu
-                } else {
-                    f64::from(r.cores)
-                };
                 pool_mib += r.reserve_mib.saturating_sub(r.current_mib);
             }
             let (Some(e), Some(l)) = (
@@ -339,7 +336,9 @@ impl<W: Write + 'static> Serve<W> {
             });
         }
         let room = forseti::alloc::Room {
-            cores: (budget.cpu + pool_cpu).max(0.0).floor() as u32,
+            // the controller's token total (5.3.4: AIMD on the work slice's CPU pressure, capped by the mode): the one
+            // figure of how many processes the jobs may run together; before its first look, the usable cores
+            cores: self.link.tokens().unwrap_or(self.limits.cores_usable),
             // (a job that waits for room no longer takes memory back here: the controller holds starts and sheds by its
             // own rules)
             mem_mib: forseti::alloc::room_mib(budget.mem_mib, pool_mib),

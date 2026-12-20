@@ -851,11 +851,13 @@ jobserver. Each job whose preset says `jobserver = true` (the `cargo` preset doe
 `/jobserver` (`rw,z`), with `MAKEFLAGS` and `CARGO_MAKEFLAGS` naming it (`--jobserver-auth=fifo:/jobserver`). One fifo
 per job, so `serve` knows which tokens each job holds and can steer them to the job that finishes the check soonest. What
 `serve` keeps of such a job is one entry of `Serve::pool_jobs` (its measured unit peaks, its first cap, its measured
-parallelism, its fifo, its tokens), made at its admission and dropped, with its folder, at its end. On every `ready`
-`serve` shares the pool with `forseti::alloc::share`: work-conserving, each job bounded by its measured parallelism,
-ordered by priority, then the jobs that wait for it (`Derived::dependents`, counted by `leidangr` from the `needs`
-graph), then the time one more token saves; every job keeps its first process; the cores a refused P1-P2 offer needs
-are left. A rise writes tokens; a fall reads back only the tokens in the fifo and leaves the rest owed until the jobs
+parallelism, its fifo, its tokens), made at its admission and dropped, with its folder, at its end. On every look,
+after the controller's step, `serve` shares the controller's token total (the allocator design, 5.3.4: one more token
+for each window under the CPU target of the work slice, half while over it, capped by the mode's cores) with
+`forseti::alloc::share`: work-conserving, each job bounded by its measured parallelism, ordered by priority, then the
+jobs that wait for it (`Derived::dependents`, counted by `leidangr` from the `needs` graph), then the time one more token
+saves; every job that is not frozen keeps its first process, and a frozen job holds no token; the cores a refused P1-P2
+offer needs are left. There is no other count of cores (no `cores − Σ expected`). A rise writes tokens; a fall reads back only the tokens in the fifo and leaves the rest owed until the jobs
 return them, so no work is killed.
 
 The tokens do not move the cap. A job's memory cap is the fixed guard of its start (see "The pool: the one cgroup writer"):

@@ -1295,7 +1295,6 @@ impl<W: Write + 'static> Serve<W> {
         held.running
             .extend(work::running_of(&waiting, |_| None, |_| None));
         let b = forseti::budget(&held, &self.limits);
-        self.pool_tick(&m, &b);
         self.weigh(&m.running, &s.units);
         self.io_tick(b2, &m, &s.units);
         // the controller reads the same look: its event, and the `state` frame when the frame changed; the offers that
@@ -1303,6 +1302,8 @@ impl<W: Write + 'static> Serve<W> {
         if self.looked(&m, s.read, s.pressure, s.slots, s.disk) == Next::Stop {
             return Next::Stop;
         }
+        // the pool after the controller: its token total of this look sizes the fifos (5.3.4)
+        self.pool_tick(&m, &b);
         self.offers_go()
     }
 

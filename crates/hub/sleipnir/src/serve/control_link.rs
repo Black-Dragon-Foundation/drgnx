@@ -238,6 +238,11 @@ impl Link {
         }
     }
 
+    /// The controller's jobserver token total (5.3.4); none before its first look.
+    pub(super) fn tokens(&self) -> Option<u32> {
+        self.ctl.as_ref().map(|c| c.tokens)
+    }
+
     /// A job waits for disk: the disk check has a reason to read the free space again.
     pub(super) fn disk_waiting(&self) -> bool {
         !self.disk_waits.is_empty()
