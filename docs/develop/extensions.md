@@ -2,6 +2,10 @@
 
 How the Extensions view gets its list. The hub's side (`extensions/*`) is in [the hub](hub.md#extensions).
 
+The hub reads only `catalog.json` and the language packs of the lock (`drgnx.lock.toml`, its `[[packs]]`). The Emacs
+package files (`packages.eld`, `packages-wanted.eld` and the lock's Emacs package rows) are gone, and no package is
+installed through the lock. The refresh job below is the Emacs-era writer of `catalog.json`.
+
 ## The catalog file
 
 `drgnx extensions refresh [--progress FILE]` writes `<cache>/extensions/catalog.json`. It is a batch command

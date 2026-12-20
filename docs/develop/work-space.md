@@ -223,8 +223,8 @@ and a theme change draws them all again.
   `outline:ID:LINE` per agent in plan order (its line, why, touches and conclusion, each within the columns), or
   `outline-none`.
 
-The rows of the fixture frame equal `test/fixtures/work-space/rows-golden.eld` under a fixed 8 px advance
-(`tests/render.rs`), recorded from the editor's own drawing before the hub took it over. Selection, dimming and search
+The rows of the fixture frame equal the golden rows in `tests/render.rs` under a fixed 8 px advance, recorded from the
+editor's own drawing before the hub took it over. Selection, dimming and search
 are the model's classes in Sjá, put over the rows by `drgnx-work-id`. The runner icons are the default
 glyphs of `drgnx-face-glyphs`.
 

@@ -1,0 +1,13 @@
+{"scenario": "extensions/details-of-a-package-and-an-installed-pack", "requires": ["v1"], "doc": "extensions/details gives a catalog package's state, maintainer, url, keywords and cached readme as text, and an empty required_by (no package is installed through the lock); a language pack that the lock (drgnx.lock.toml) records is installed, with the lock's commit, and wanted by the user; an unknown id is invalid-params."}
+{"do": "root"}
+{"do": "write_file", "path": "$ROOT/cache/drgnx/extensions/catalog.json", "text": "{\"version\":1,\"archives\":[{\"name\":\"gnu\",\"url\":\"https://elpa.gnu.org/packages/\",\"signed\":true}],\"packages\":[{\"name\":\"dash\",\"summary\":\"A modern list API\",\"keywords\":[\"lists\"],\"maintainer\":\"Someone\",\"url\":\"https://example.invalid/dash\",\"versions\":[{\"archive\":\"gnu\",\"version\":\"2.19\",\"reqs\":[]}],\"candidate\":{\"archive\":\"gnu\",\"version\":\"2.19\"}}]}"}
+{"do": "write_file", "path": "$ROOT/cache/drgnx/extensions/readme/gnu/dash-readme.txt", "text": "# dash\n#+begin_src elisp\n(delete-file \"~/x\")\n#+end_src\n"}
+{"do": "write_file", "path": "$CONFIG/drgnx.lock.toml", "text": "schema = 1\n\n[[packs]]\nname = \"python\"\ncommit = \"c1\"\nwanted = true\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "extensions/details", "params": {"id": "pkg:dash"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"row": {"id": "pkg:dash", "state": "available", "signed": "signing-archive", "latest": "2.19", "version": "$absent", "why": "$absent"}, "requires": [], "required_by": [], "maintainer": "Someone", "url": "https://example.invalid/dash", "keywords": ["lists"], "readme": "# dash\n#+begin_src elisp\n(delete-file \"~/x\")\n#+end_src\n"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "extensions/details", "params": {"id": "pack:python"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"row": {"id": "pack:python", "state": "installed", "why": ["you"]}, "commit": "c1", "required_by": [], "readme": "$absent"}}}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "extensions/details", "params": {"id": "pkg:nothing"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "error": {"code": "invalid-params"}}}

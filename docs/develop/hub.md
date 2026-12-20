@@ -2665,7 +2665,7 @@ it builds for Android too).
   keeps its `&str` API. The lint `drgnx-lint/rust-faces-through-the-enum` (`test/unit/lint-kit-test.el`) counts the
   face literals and family `format!`s left per file against `drgnx-lint-kit--rust-face-literals-not-yet`, which only
   falls; the standard faces (`default`, `bold`, `error`, …) are left as words.
-- **The kit.** A view builds a kit component (`etc/ui/components.eld`) with `rodd::kit`: a `Comp` (JSON
+- **The kit.** A view builds a kit component (`rodd::kit_gen`'s tables) with `rodd::kit`: a `Comp` (JSON
   `{"c": "row", "kind": "tree", "depth": 2, "twisty": true, "text": …, "state": "selected", "action": {"kind", "args"}}`)
   and a `KitEnv` (`ViewEnv::kit()`: the env's scale, whether it is a terminal, its `glyphs`, `ascii` and `density`) go through
   `kit::expand(&mut builder, &kit_env, &comp)` (inline, onto the row being built) or `kit::expand_rows(&kit_env, key,
@@ -2897,8 +2897,8 @@ with `…` to the width minus a slack of 10 px (`fit::SLACK`). The sum is an est
   ran 1 to 8 px over when the font did not join a ZWJ sequence. Outside rows (`fit::fit`, `fit::width_in`, a builder's
   own placing) the first char's advance stands; the row's fit corrects it.
 
-- **Measured against Emacs.** `test/ui/rows-fit-gui-test.el` compares the sums (`test/fixtures/rows-fit-sums.eld`,
-  written by `rodd`' `fit_sums`) with `string-pixel-width` for 40-char Latin, digit and punctuation strings in
+- **Measured against Emacs.** The Emacs era compared the sums (now `test/fixtures/rows-fit-sums.toml`, written and
+  compared by `rodd`'s `fit_sums_match_the_toml_fixture`) with `string-pixel-width` for 40-char Latin, digit and punctuation strings in
   Inter and JetBrains Mono at 11 to 16 px. The rounding with the smaller largest error is `fit::ROUNDING`: each
   advance rounded to whole pixels (largest error 4.0 px; the fractional sum's was 16.4 px, as Emacs places glyphs on
   whole pixels). The error must stay within the slack.
@@ -3177,15 +3177,14 @@ never kept), `include?`, `exclude?`.
   whole through a temporary file and a rename, mode 0600). At most 64 projects stay in memory. A `search/run` never
   writes: when it records a search that changes the recent list, a thread of its own writes the file, one at a time,
   each writing the newest state (a write and its sync on the run's path held a key's reset past the next key).
-- **The project's searches** are `.drgnx/searches.eld`, one plist per search: `(:name "TODOs" :mode text :query
-  "todo!(" :case t :scope changed :changed-lines t :include ("*.rs"))`; keys `:name`, `:mode` (`text`, `symbol`,
-  `meaning`), `:query`, `:case`, `:word`, `:regexp` (`t` or `nil`), `:replace`, `:scope`, `:base`, `:changed-lines`,
-  `:include`, `:exclude` (a string or a list of strings). The file is read as data only (huginn's reader: no reader
-  macro, nothing evaluated); a form that is not such a plist, or has an unknown or doubled key, is left out and named
-  in `problems`. They are listed after the hub's, `project: true`, read-only in the view; one with the name of a
+- **The project's searches** are `.drgnx/searches.toml` (`schema = 1`), one `[[search]]` table per search:
+  `name = "TODOs"`, `mode = "text"`, `query = "todo!("`, `case = true`, `scope = "changed"`, `changed_lines = true`,
+  `include = ["*.rs"]`; keys `name`, `mode` (`text`, `symbol`, `meaning`), `query`, `case`, `word`, `regexp` (booleans),
+  `replace`, `scope`, `base`, `changed_lines`, `include`, `exclude` (a string or a list of strings). The file is read as
+  data only; a table that is not such a search, or has an unknown key, is left out and named in `problems`. They are listed after the hub's, `project: true`, read-only in the view; one with the name of a
   hub's saved search is not listed again (the hub's is, `shared: true`).
 - `search/saved/share {root, name}` → `{path}` writes the hub's saved search into that file on the user's click: the
-  form of that name is replaced where it stands, else appended, every other byte kept (comments too); the new file is a
+  `[[search]]` table of that name is replaced where it stands, else appended, every other byte kept (comments too); the new file is a
   temporary file beside it, synced, then renamed over it, with the old file's mode. A file the reader refuses is not
   touched (`invalid-params`).
 
@@ -3308,7 +3307,7 @@ The protocol, the token, TLS and pinning are in [vector-protocol.md](vector-prot
   next request.
 - `search/forget-pin {provider}` → whether a pin was kept: the `vectors` provider's pinned certificate is forgotten
   (its `kv` row deleted: `gateway::kv_del`).
-- `search/packs-reload {}` → whether the parser set changed: the lock, `active.eld` and the grammar libraries are read
+- `search/packs-reload {}` → whether the parser set changed: the lock, `active.toml` and the grammar libraries are read
   again and the hub's `Parsers` holder takes the new set (each store reads it at its next pass, and its language stamp
   makes that pass parse again). Nothing watches the packs: `ratatoskr packs install` calls this itself, and a hub not
   running reads them at start.
@@ -3401,8 +3400,8 @@ The Explorer's folders, listed by the hub as a model and rows (`crates/hub/ratat
   the look-fix layout (window-dark.html `.row`), sizes in device px at the env's scale: a space of `indent` (default 12,
   the density's `tree-indent`) per level below the first, the chevron as an image (a space for a file), 6 px, the folder
   (open or closed) or file-kind icon as an image, 6 px. The icons are drgnx's Lucide files, 16 logical px, stroke 1.6, in
-  `currentColor` (each image sent once); a file's kind is its exact name's in `etc/icons/files.eld`, else its extension's,
-  the table the editor reads too (`drgnx-look-file-name-icon-name`). Then the name in `drgnx-explorer-root`,
+  `currentColor` (each image sent once); a file's kind is its exact name's in `etc/icons/files.toml` (was
+  `files.eld`), else its extension's. Then the name in `drgnx-explorer-root`,
   `-directory` or `-file` (`drgnx-git-ignored` when ignored), a control character as `^X`; the path is the
   `drgnx-work-id` over the whole row. A listing with one root makes the root's row `invisible` (the island's header
   names it).
@@ -5936,13 +5935,16 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
 
 `extensions/*` (the catalog in `crates/hub/safn/src/`, the methods in `ratatoskr/src/extensions/methods.rs`) serve the Extensions view's list from memory. The hub never installs
 and never reaches the network here: the refresh job (`drgnx extensions refresh`) writes
-`<cache>/extensions/catalog.json` (docs/develop/extensions.md), `drgnx sync` writes the lock, and the hub reads them.
+`<cache>/extensions/catalog.json` (docs/develop/extensions.md), `ratatoskr packs install` writes the lock, and the hub
+reads them.
 
-- **Sources, merged into rows:** the catalog; the user's lock (`<config>/drgnx.lock.eld`, read up to 8 MiB); the wanted
-  file (`<state>/packages-wanted.eld`); `packages.eld`'s `:packages` and `:git` names; the modules the editor sent with
-  `extensions/modules` (held in memory, replaced by each call); and Emacs's built-ins from the catalog. All Lisp files
-  are read as data with `huginn`, never evaluated.
-- **Reload:** each call looks at the four files' `(mtime, size)` in a blocking task and reads only those that changed,
+- **Sources, merged into rows:** the catalog; the language packs of the user's lock (`<config>/drgnx.lock.toml`, its
+  `[[packs]]`, read up to 8 MiB through `skald::lock`); the modules the editor sent with `extensions/modules` (held in
+  memory, replaced by each call); and the built-ins from the catalog. No package is installed through the lock, so a
+  package row is never `installed` and `required_by` is empty. The states `update`, `dependency` and `held`, the
+  trust words `signed` and `git-commit`, and the reasons `packages-eld`, `ensure`, `needed-by` and `by-hand` stay in
+  the wire for the extensions system; nothing makes them now.
+- **Reload:** each call looks at the two files' `(mtime, size)` in a blocking task and reads only those that changed,
   so a refresh run from the command line is seen too. A file that does not read (truncated JSON, a catalog of another
   `version`, a lock with a mistake) keeps its last good copy; `extensions/details` carries a note saying so. A file that
   is gone is empty.
@@ -5950,13 +5952,11 @@ and never reaches the network here: the refresh job (`drgnx extensions refresh`)
   `package`, state `built-in`, source `drgnx`, `why` the modules; the `bundled` filter keeps them). A plugin's row comes from the plugins' last look
   (`plugins/list`, memory only), with the hub's `unapproved`, `changed`, `disabled` or `broken`, and for an approved one
   `on` or `off` by the global `drgnx-agents-plugins`; `signed` is `hash-approved`. A search never reads the folder.
-- **State:** `installed`, `update` (the catalog's update plan takes a newer version), `held` (a newer version exists the
-  plan does not take), `incompat` (the newest version needs a newer Emacs), `dependency` (installed only because
-  another installed package requires it), `missing` (a module, `packages.eld` or the wanted file names it and the lock
-  does not have it), `available`, `built-in`, and for modules `on`, `off`, `needs-package`, `failed`.
-- **Signed:** `signed` only for a lock entry with `:verified t`; a row of an archive that signs without one (GNU or
-  NonGNU, not installed yet) is `signing-archive` (no trust card: the sync checks its signature); a MELPA package is
-  `unsigned-archive`, a directory archive `local`, a Git package `git-commit`. A lock entry without `:sha256` (and not Git) is `by-hand`.
+- **State:** a package is `missing` (a module names it) or `available`; a pack is `installed` (the lock records it,
+  `why` `you` when its row has `wanted = true`) or `available`; `built-in`, and for modules `on`, `off`,
+  `needs-package`, `failed`.
+- **Signed:** a row of an archive that signs (GNU or NonGNU) is `signing-archive` (no trust card); a MELPA package is
+  `unsigned-archive`, a directory archive `local`.
 - **Search:** words are lower-cased; a row matches when each word is a prefix of a word of its name or a substring of
   its name, keywords or summary. Rank: exact name, name prefix, name word prefix, inside the name, keyword, summary
   (the worst of the words), then installed first, then downloads, then name. `limit` is 1 to 500 (default 200).
@@ -5984,7 +5984,7 @@ and never reaches the network here: the refresh job (`drgnx extensions refresh`)
   `extensions/list`, `extensions/modules` and `extensions/recommended` are the user's.
 
 Tests: `extensions::catalog::` [D, one every-order test A], `extensions::rank::` [D] and
-`view::extensions::` [D]; conformance `extensions/search-ranks-the-fixture`, `details-of-an-installed-package`,
+`view::extensions::` [D]; conformance `extensions/search-ranks-the-fixture`, `details-of-a-package-and-an-installed-pack`,
 `rows-keep-their-order`, `a-new-catalog-is-read-on-the-next-call`, `an-agent-may-search-but-not-send-modules` and
 `extensions/rows` [B].
 
