@@ -365,13 +365,14 @@ uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # The install gate (`test/jobs/install-gate.sh`, test/runner-state/README.md): this machine's bundle, built as `bundle`
-# builds it (its folder starts from `bundle`'s, the share `release`), copied by the hub's copy code over the last
-# release's runner state, its `serve` started on it, each helper once; then the last release's `serve` on the folder the
-# new one used. The last release's bundle is the runner's installed one, the runner feature `installed-bundle`
-# (read-only): the stage is placed only on a runner that offers it, so it is in no gate before the install that brings
-# that feature (the manager adds it to [gate] after the c43 install).
+# builds it (it needs `bundle`, so its folder starts from the one `bundle` left in the share `release`), copied by the
+# hub's copy code over the last release's runner state, its `serve` started on it, each helper once; then the last
+# release's `serve` on the folder the new one used. The last release's bundle is the runner's installed one, the runner
+# feature `installed-bundle` (read-only): the stage is placed only on a runner that offers it, so it is in no gate before
+# the install that brings that feature (the manager adds it to [gate] after the c43 install).
 [[stage]]
 name = "install-gate"
+needs = ["bundle"]
 toolchain = "ci-rust"
 git = "ro"
 preset = "cargo"

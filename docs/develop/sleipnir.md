@@ -595,7 +595,8 @@ file (not `sleipnir` alone) is a new folder, and a runner whose bundle lacks a f
 ### The install gate
 
 The `bundle` stage builds the bundle of both architectures and needs nothing that only an install gives. The
-`install-gate` stage (`test/jobs/install-gate.sh`; its folder starts from `bundle`'s) builds this machine's bundle, then
+`install-gate` stage (`test/jobs/install-gate.sh`; it needs `bundle`, so its folder starts from the one `bundle` left)
+builds this machine's bundle, then
 runs leidangr's row `runners::registry::install_gate` (`#[ignore = "install-gate"]`) over it. The row copies the
 bundle with the hub's own copy code (`Registry::upgrade_bundle`, so `copy_bundle`) into a temporary runner folder that holds the
 state files the last installed release wrote (`test/runner-state/root/`, scrubbed; `@ROOT@` is the folder), checks that
