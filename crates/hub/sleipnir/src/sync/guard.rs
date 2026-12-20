@@ -858,9 +858,11 @@ pub fn restart(b: &saman::Blocking, reg: &mut Register) -> usize {
             continue;
         }
         let hold_live = claim_live(b, reg, &id);
+        // a layer is live while its lock is held: the record closes the others (10.3)
+        let live_layers = super::outputs::live_layers(b, reg.root(), &id, &folder);
         if let Err(e) = reg.folder_event(b, &id, None, |_| FolderEvent::Restart {
             hold_live,
-            live_layers: vec![],
+            live_layers,
         }) {
             tracing::warn!(id, error = %e, "the disk guard: a folder's record could not be restarted");
             continue;
@@ -868,6 +870,8 @@ pub fn restart(b: &saman::Blocking, reg: &mut Register) -> usize {
         acted += 1;
         if folder.phase == Phase::Changing(Op::Merge) {
             super::outputs::trash_whole(b, reg, &id);
+        } else if let Some(now) = reg.folder(&id) {
+            super::outputs::sweep_layers(b, reg.root(), &id, &now);
         }
     }
     for (id, state) in reg.states() {

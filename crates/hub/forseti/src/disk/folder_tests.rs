@@ -366,12 +366,15 @@ fn layers_open_over_a_folder_and_close_in_order() {
 /// only the newest good layer by close order; its end clears the layers and records the job's source.
 #[test]
 fn a_merge_starts_only_for_the_newest_good_closed_layer_when_none_is_open() {
-    let f = step(&step(&built("s1"), open("l1")), open("l2"));
+    let f = step(
+        &step(&step(&built("s1"), open("l1")), open("l2")),
+        open("l3"),
+    );
     let f = step(&f, close("l1", true));
-    assert!(transition(&f, &merge("l1")).is_err(), "l2 is open");
+    assert!(transition(&f, &merge("l1")).is_err(), "l2 and l3 are open");
     let f = step(&f, close("l2", false));
     assert!(transition(&f, &merge("l2")).is_err(), "l2 is not good");
-    let f = step(&step(&f, open("l3")), close("l3", true));
+    let f = step(&f, close("l3", true));
     assert!(transition(&f, &merge("l1")).is_err(), "l3 closed after l1");
     let m = step(&f, merge("l3"));
     assert_eq!(m.phase, Phase::Changing(Op::Merge));
@@ -478,7 +481,8 @@ fn restart_ends_the_layers_no_job_holds() {
     let g = step(&g, restart(false));
     assert_eq!(g.phase, Phase::Shared, "a good layer waits for its merge");
     assert!(g.merge_waiting());
-    assert_eq!(layer_ids(&g), ["l1"]);
+    assert_eq!(layer_ids(&g), ["l2", "l1"], "l2 closed as not good");
+    assert_eq!(g.newest_good().map(|l| l.id.as_str()), Some("l1"));
     assert_eq!(step(&g, restart(false)), g);
     assert!(transition(&g, &merge("l1")).is_ok());
 }

@@ -481,19 +481,11 @@ impl Ctx {
             // a job that ran in a layer over a folder: merged into it or dropped, and the attempt's fact says which
             if l.layer.is_some() {
                 let output = l.output.clone();
-                let id = l.id.clone();
                 let lap = stund::Lap::start();
                 let merged = pool.release_layer(b, l, (&p.worktree, &p.tree), (true, cost));
                 out.merge_secs += lap.secs();
                 match merged {
-                    Ok(end) => {
-                        // a merge brings files with the modes the job's tool gave them: the walk is owed
-                        note(
-                            "the output pool's walk",
-                            pool.owe_writable_after(b, &id, &end),
-                        );
-                        out.ends.push((output, end));
-                    }
+                    Ok(end) => out.ends.push((output, end)),
                     Err(e) => note("the output pool's layer", Err::<(), _>(&e)),
                 }
                 continue;
@@ -530,11 +522,16 @@ impl Ctx {
         out
     }
 
-    /// The walks the released folders owe ([`outputs::Pool::settle_writable`]): each gives its files their write bits, after
+    /// The merges that wait ([`outputs::Pool::settle_layers`]) and the walks the released folders owe
+    /// ([`outputs::Pool::settle_writable`]): each gives its files their write bits, after
     /// the job's result is sent. Returns the folder ids and the seconds each took.
     pub(super) fn settle_folders(&self, b: &saman::Blocking) -> Vec<(String, f64)> {
-        self.pool(b)
-            .map_or_else(Vec::new, |mut pool| pool.settle_writable(b))
+        self.pool(b).map_or_else(Vec::new, |mut pool| {
+            // the merges first: a merged folder owes its walk
+            let mut done = pool.settle_layers(b);
+            done.extend(pool.settle_writable(b));
+            done
+        })
     }
 
     /// The output a pooled job of SPEC would wait on: every folder of its partition is held and no new one may be
@@ -544,7 +541,7 @@ impl Ctx {
         &self,
         b: &saman::Blocking,
         spec: &forseti::JobSpec,
-    ) -> Option<String> {
+    ) -> Option<forseti::WaitReason> {
         // a scratch view takes no folder: it never waits for one
         if !outputs::pooled(&spec.derived, spec.trust)
             || spec.derived.outputs_mode == forseti::OutputsMode::Scratch
@@ -552,12 +549,19 @@ impl Ctx {
             return None;
         }
         let pool = self.pool(b)?;
-        spec.derived
+        let (d, key) = spec
+            .derived
             .outputs
             .iter()
             .filter(|d| d.reuse == forseti::Reuse::Always)
-            .find(|d| pool.busy(b, &outputs::key_of(spec, d, &[]), &spec.name))
-            .map(|d| d.name.clone())
+            .map(|d| (d, outputs::key_of(spec, d, &[])))
+            .find(|(_, key)| pool.busy(b, key, &spec.name))?;
+        let output = d.name.clone();
+        Some(if pool.merge_waits(b, &key) {
+            forseti::WaitReason::MergeWaiting { output }
+        } else {
+            forseti::WaitReason::OutputBusy { output }
+        })
     }
 
     /// The attempt's reservation passes to its job-exec (PID), which outlives this `serve`.

@@ -535,9 +535,21 @@ impl Register {
         let named = |r: &Register| -> std::collections::BTreeSet<String> {
             r.entries
                 .values()
-                .filter_map(|e| match &e.folder {
-                    Some(f) => f.content.source().map(str::to_string),
-                    None => None,
+                .flat_map(|e| match &e.folder {
+                    // the source a folder is built from, and the sources of its closed layers (a merge will name one)
+                    Some(f) => f
+                        .content
+                        .source()
+                        .map(str::to_string)
+                        .into_iter()
+                        .chain(f.layers.iter().filter_map(|l| match &l.state {
+                            forseti::disk::folder::LayerState::Closed { source, .. } => {
+                                source.clone()
+                            }
+                            _ => None,
+                        }))
+                        .collect::<Vec<_>>(),
+                    None => vec![],
                 })
                 .collect()
         };
@@ -695,7 +707,11 @@ impl Register {
                 // never names it. A state that is not `Kept` (or `Held`) is the host's own to settle (a planned folder is
                 // refused by its lock).
                 use forseti::disk::folder::Phase;
-                match (now.phase == Phase::Lent, next.phase == Phase::Lent) {
+                // a lent folder, and a shared one while a layer of a job is open, is held by that job
+                let held = |f: &forseti::disk::folder::Folder| {
+                    f.phase == Phase::Lent || (f.phase == Phase::Shared && f.layer_open())
+                };
+                match (held(&now), held(&next)) {
                     (false, true) if matches!(e.state, ItemState::Kept { .. }) => {
                         let by = match next.owner.stage.as_str() {
                             "" => "job".to_string(),

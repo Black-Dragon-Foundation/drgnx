@@ -8,8 +8,12 @@
 //!   |             +----unfinished----------> Free{Unknown(NotFinished)}
 //!   +--prune-begin--> Changing(Prune) --end--> Free{Built}  |  --failed--> Free{Unknown(Interrupted(Prune))}
 //!   +--settle-begin--> Settling --end--> Free{content as it was}   (a restart leaves it Settling: the walk is owed)
-//!   +--merge-begin--> Changing(Merge) --end--> Free{Built or Unknown(NoEvidence)}
-//!                                       --failed--> Free{Unknown(Interrupted(Merge))}   (the host trashes the folder)
+//!   +--layer-open--> Shared (layers: open, closed) --layer-close--> Shared
+//!                    Shared, none open, a good one closed --merge-begin(newest good)--> Changing(Merge)
+//!                         --end--> Free{Built or Unknown(NoEvidence)}, layers gone
+//!                         --failed--> Free{Unknown(Interrupted(Merge))}   (the host trashes the folder)
+//!                    Shared, none open, none good --layers-dropped--> Free{content as it was}
+//!                    Shared with a good layer closed takes no new layer (merge-waiting)
 //! ```
 //!
 //! The kernel's locks (`hold`, `seed`) say who is alive; this record says what the content is and what change is in
@@ -166,7 +170,22 @@ impl Folder {
     /// The folder has a good layer closed: it takes no new layer until that layer is merged (10.2, "a waiting merge is never
     /// starved"). The host names the wait `MergeWaiting`.
     pub fn merge_waiting(&self) -> bool {
-        false
+        self.phase == Phase::Shared && self.newest_good().is_some()
+    }
+
+    /// The newest good layer by close order: the one a merge takes.
+    pub fn newest_good(&self) -> Option<&LayerRec> {
+        self.layers
+            .iter()
+            .rev()
+            .find(|l| matches!(l.state, LayerState::Closed { good: true, .. }))
+    }
+
+    /// A layer of a job is open.
+    pub fn layer_open(&self) -> bool {
+        self.layers
+            .iter()
+            .any(|l| matches!(l.state, LayerState::Open { .. }))
     }
 
     /// A pass may plan the folder for removal: no job and no change holds it.
@@ -280,9 +299,54 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
             n.phase = Phase::Free;
             n.content = unknown(Why::Interrupted(Op::Prune));
         }
-        (Phase::Free, Event::MergeBegin { .. }) => n.phase = Phase::Changing(Op::Merge),
+        (Phase::Free | Phase::Shared, Event::LayerOpen { id, owner }) => {
+            if f.merge_waiting() {
+                return Err(villa::Error::refused(
+                    "a shared folder cannot take layer-open: merge-waiting",
+                ));
+            }
+            if f.layers.iter().any(|l| l.id == *id) {
+                return Err(refuse());
+            }
+            n.phase = Phase::Shared;
+            n.layers.push(LayerRec {
+                id: id.clone(),
+                state: LayerState::Open {
+                    owner: owner.clone(),
+                },
+            });
+        }
+        (Phase::Shared, Event::LayerClose { id, source, good }) => {
+            let Some(at) = f
+                .layers
+                .iter()
+                .position(|l| l.id == *id && matches!(l.state, LayerState::Open { .. }))
+            else {
+                return Err(refuse());
+            };
+            let mut l = n.layers.remove(at);
+            l.state = LayerState::Closed {
+                source: source.clone().filter(|_| *good),
+                good: *good,
+            };
+            n.layers.push(l);
+        }
+        (Phase::Shared, Event::MergeBegin { id }) => {
+            if f.layer_open() || f.newest_good().is_none_or(|l| l.id != *id) {
+                return Err(refuse());
+            }
+            n.phase = Phase::Changing(Op::Merge);
+        }
+        (Phase::Shared, Event::LayersDropped) => {
+            if f.layer_open() || f.newest_good().is_some() {
+                return Err(refuse());
+            }
+            n.phase = Phase::Free;
+            n.layers.clear();
+        }
         (Phase::Changing(Op::Merge), Event::MergeEnd { worktree, source }) => {
             n.phase = Phase::Free;
+            n.layers.clear();
             n.owner.worktree = worktree.clone();
             n.content = match source {
                 Some(source) => Content::Built {
@@ -293,6 +357,7 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
         }
         (Phase::Changing(Op::Merge), Event::MergeFailed) => {
             n.phase = Phase::Free;
+            n.layers.clear();
             n.content = unknown(Why::Interrupted(Op::Merge));
         }
         (Phase::Free, Event::SettleBegin) => n.phase = Phase::Settling,
@@ -321,7 +386,24 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
         }
         (Phase::Changing(op), Event::Restart { .. }) => {
             n.phase = Phase::Free;
+            n.layers.clear();
             n.content = unknown(Why::Interrupted(op));
+        }
+        // 10.3: an open layer no job-exec holds closes as not good; then no layer open and none good: the layers go and the
+        // folder is as it was; one good layer left waits for its merge
+        (Phase::Shared, Event::Restart { live_layers, .. }) => {
+            for l in &mut n.layers {
+                if matches!(l.state, LayerState::Open { .. }) && !live_layers.contains(&l.id) {
+                    l.state = LayerState::Closed {
+                        source: None,
+                        good: false,
+                    };
+                }
+            }
+            if !n.layer_open() && n.newest_good().is_none() {
+                n.phase = Phase::Free;
+                n.layers.clear();
+            }
         }
         // a walk that did not end is owed still: it changes modes only, so the content is as it was
         (Phase::Settling, Event::Restart { .. }) => {}

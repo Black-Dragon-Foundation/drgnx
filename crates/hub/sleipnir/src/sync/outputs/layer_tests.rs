@@ -115,6 +115,8 @@ fn a_merge_makes_the_folder_the_jobs_view_and_its_tree_the_jobs_tree() {
             Some("blob-2"),
             "the folder records the job's tree"
         );
+        // the folder owes its walk after the merge: it ends before the next job takes the folder
+        p.settle_writable(b);
         // the next job of the stage at tree Y: its own folder, and nothing differs from what it was built from
         let (again, _) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
         assert_eq!(again.n, build);
@@ -160,7 +162,6 @@ fn a_merged_layer_owes_the_walk_and_a_dropped_one_does_not() {
         let (id, f) = (l.id.clone(), folder_of(&p, &l));
         let end = p.release_layer(b, l, ("w", &ty), (true, None)).unwrap();
         assert!(matches!(end, End::Merged { .. }), "{end:?}");
-        p.owe_writable_after(b, &id, &end).unwrap();
         assert_eq!(phase_of(b, root.path(), &id), Phase::Settling);
         assert_eq!(mode_of(b, &f.join("data/vendor/f.c")), 0o444);
         p.settle_writable(b);
@@ -171,7 +172,6 @@ fn a_merged_layer_owes_the_walk_and_a_dropped_one_does_not() {
         let id = l.id.clone();
         let end = p.release_layer(b, l, ("w", &ty), (false, None)).unwrap();
         assert!(matches!(end, End::Discarded { .. }), "{end:?}");
-        p.owe_writable_after(b, &id, &end).unwrap();
         assert_eq!(phase_of(b, root.path(), &id), Phase::Free);
     })
     .unwrap();
@@ -236,6 +236,7 @@ fn the_last_closed_good_layer_merges_and_the_other_is_removed() {
             "the older layer is removed, not merged"
         );
         assert!(!eitri::fs::present(b, &first_up));
+        p.settle_writable(b);
         assert_eq!(
             phase_of(b, root.path(), &id),
             forseti::disk::folder::Phase::Free
@@ -559,6 +560,7 @@ fn a_good_layer_merges_when_the_last_open_layer_ends_badly() {
             !eitri::fs::present(b, f.join("data/two")),
             "the bad one did not"
         );
+        p.settle_writable(b);
         assert_eq!(phase_of(b, root.path(), &id), Phase::Free);
     })
     .unwrap();
@@ -596,6 +598,7 @@ fn a_waiting_merge_is_not_starved_by_a_third_job() {
             "the merge begins at the end of the layers that were open: {end:?}"
         );
         assert_eq!(text(b, &f.join("data/two")), "2");
+        p.settle_writable(b);
         assert_eq!(phase_of(b, root.path(), &id), Phase::Free);
         drop(third);
     })
@@ -692,6 +695,7 @@ fn a_restart_leaves_a_good_layer_to_merge_and_the_settle_step_merges_it() {
             [id.as_str()]
         );
         assert_eq!(text(b, &f.join("data/one")), "1");
+        p.settle_writable(b);
         assert_eq!(phase_of(b, root.path(), &id), Phase::Free);
     })
     .unwrap();
