@@ -145,7 +145,9 @@ lib_sha256 = "…"
 `<state>/packs/active.toml` names the fetched packs a hub chunks with a worker (`skald::registry::active_from`):
 `schema = 1` and one `[[packs]]` per pack with its `name`, its `manifest` file and the folders of its built grammars
 (`grammars = [{ lang = "LANG", dir = "DIR" }]`). A pack with no `manifest` is refused. An old `drgnx.lock.eld` or
-`active.eld` is not read.
+`active.eld` is not read. Its writer is the extensions system's install of a fetched pack, which is not built yet; until
+then no code writes the file, and a missing file means no fetched pack (the hub chunks with the built-in packs only).
+The lock's `[[packs]]` rows wait for the same writer.
 
 ## Migrating the build before packs
 

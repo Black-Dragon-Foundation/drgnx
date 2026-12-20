@@ -693,9 +693,36 @@ impl Front {
     /// (`fylgja::trust::Trust::set`, the hub's one `Trust`), or with no path the file's names.
     pub(crate) async fn trust_folder(
         &self,
-        _p: runstav::methods::agents::TrustFolder,
+        p: runstav::methods::agents::TrustFolder,
     ) -> Result<runstav::methods::agents::TrustedFolders, Error> {
-        Ok(runstav::methods::agents::TrustedFolders::default())
+        let env = runstav::paths::Env::process();
+        let Some(home) = env.vars.get(stig::HOME_VAR).cloned() else {
+            return Err(internal(format!("the hub has no {}", stig::HOME_VAR)));
+        };
+        let file = runstav::paths::state_dir(&env).join("trusted-folders.toml");
+        let cell = self.tool_hub.cell.clone();
+        let shown = file.clone();
+        let listed = crate::clock::blocking(move |b| match p.path {
+            Some(dir) => cell.trust.set(
+                b,
+                &file,
+                std::path::Path::new(&home),
+                std::path::Path::new(dir.as_str()),
+                p.trusted,
+            ),
+            None => cell.trust.list(b, &file),
+        })
+        .await
+        .map_err(settings_internal)?
+        .map_err(|e| match e.kind() {
+            villa::Kind::Invalid => settings_refused(e),
+            _ => internal(e.message().to_owned()),
+        })?;
+        Ok(runstav::methods::agents::TrustedFolders {
+            file: shown.display().to_string(),
+            folders: listed.folders,
+            untrusted: listed.untrusted,
+        })
     }
 
     pub(crate) async fn config_style(

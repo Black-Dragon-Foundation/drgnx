@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use runstav::paths::Env;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::client::Client;
 use crate::supervise::ENSURE_TIMEOUT;
@@ -35,20 +35,61 @@ pub enum Sub {
 }
 
 /// The arguments after `trust`.
-pub fn parse(_args: impl IntoIterator<Item = OsString>) -> villa::Result<TrustCommand> {
-    Err(villa::Error::invalid(USAGE))
+pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<TrustCommand> {
+    use lexopt::Arg::{Long, Value as Word};
+    use lexopt::ValueExt;
+    let mut p = lexopt::Parser::from_args(args);
+    let e = |e: lexopt::Error| villa::Error::invalid(e.to_string());
+    let (mut words, mut json) = (Vec::new(), false);
+    while let Some(arg) = p.next().map_err(e)? {
+        match arg {
+            Long("json") => json = true,
+            Word(v) => words.push(v.string().map_err(e)?),
+            other => return Err(villa::Error::invalid(other.unexpected().to_string())),
+        }
+    }
+    let sub = match words.as_slice() {
+        [s, path] if s == "add" => Sub::Add(PathBuf::from(path)),
+        [s, path] if s == "remove" => Sub::Remove(PathBuf::from(path)),
+        [s] if s == "list" => Sub::List,
+        _ => return Err(villa::Error::invalid(USAGE)),
+    };
+    Ok(TrustCommand { sub, json })
 }
 
 impl TrustCommand {
     /// The method and its params; a relative PATH is taken from CWD.
-    pub fn call(&self, _cwd: &Path) -> (&'static str, Value) {
-        ("agents/trust-folder", Value::Null)
+    pub fn call(&self, cwd: &Path) -> (&'static str, Value) {
+        let params = match &self.sub {
+            Sub::Add(p) => json!({"path": cwd.join(p), "trusted": true}),
+            Sub::Remove(p) => json!({"path": cwd.join(p), "trusted": false}),
+            Sub::List => json!({}),
+        };
+        ("agents/trust-folder", params)
     }
 }
 
 /// The answer A as text: the file, then each trusted folder and each folder marked untrusted.
-fn text(_a: &Value) -> String {
-    String::new()
+fn text(a: &Value) -> String {
+    let names = |k: &str| -> Vec<String> {
+        a[k].as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect()
+    };
+    let mut out = a["file"].as_str().unwrap_or("").to_owned();
+    let (folders, untrusted) = (names("folders"), names("untrusted"));
+    if folders.is_empty() && untrusted.is_empty() {
+        out.push_str("\n  no folder is trusted");
+    }
+    for f in folders {
+        out.push_str(&format!("\n  trusted    {f}"));
+    }
+    for u in untrusted {
+        out.push_str(&format!("\n  untrusted  {u}"));
+    }
+    out
 }
 
 /// `trust …`: the exit code.
@@ -80,7 +121,6 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: TrustCommand) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn p(args: &[&str]) -> villa::Result<TrustCommand> {
         parse(args.iter().map(OsString::from))

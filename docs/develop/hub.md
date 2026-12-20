@@ -6073,6 +6073,12 @@ not: its steps reach the hooks through its lock's managed hook instead ("The `be
   turns, the tokens of finished turns and the cost the agent reported; `model` the profile's model and environment;
   `waiting` the status, the job waited on and the permission requests waiting; `mcp` the hub's server and the agent's
   `mcpCapabilities`.
+- **The trusted folders: `agents/trust-folder {path?, trusted = true}`** (user class only; an agent gets
+  `not-allowed`). With a path, the one writer `fylgja::trust::Trust::set` trusts it or not in
+  `<state>/trusted-folders.toml` (mode 0600, replaced whole) and replaces the hub's cached answer for the file in the
+  same call, so the change counts at once. With no path it changes nothing. The answer is `{file, folders, untrusted}`,
+  the names as written. `/`, the home folder, a temp dir and their ancestors are refused (`invalid-params`), as is a
+  file that does not read (it stays as it is). `ratatoskr trust add|remove|list` (kvedja `trust_cli`) is its CLI.
 - **`_drgnx/before_tool`** (agent → hub request) `{sessionId, toolCall}`, `toolCall` as in
   `session/request_permission`: the session's `before-tool` rules and hooks run at the adapter site
   (`hook_points::before_tool` with `At::Adapter`, no matrix cell, so they can only refuse; `change` is not taken), with

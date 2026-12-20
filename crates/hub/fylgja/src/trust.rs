@@ -1,4 +1,4 @@
-//! The folders the user trusted (`trusted-folders.toml`, in the state dir; docs/guide/security.md), as the hub reads
+//! The folders the user trusted (`trusted-folders.toml`, in the state dir; docs/guide/agents.md), as the hub reads
 //! them: a chat's `git status` and its kin count as reads only inside one. Git runs what the repository's own config
 //! names (`core.fsmonitor`, `diff.external`, textconv drivers, the pager), so outside a trusted folder it stays an
 //! edit.
@@ -7,9 +7,9 @@
 //! says why once per change of the file ([`Answer::problem`]).  Folders are compared by canonical path (a symlink or
 //! `..` cannot climb into a trusted root); `/`, the home folder, the temp dirs and their ancestors are never trusted;
 //! a root the user untrusted although a trusted one holds it (`untrusted`) is not trusted.  The file is read again
-//! when its modification time changes.
+//! when its modification time changes; [`Trust::set`], the file's one writer, replaces the cached answer itself.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -22,7 +22,7 @@ const SCHEMA: i64 = 1;
 const SHARED: [&str; 3] = ["/tmp", "/var/tmp", "/dev/shm"];
 
 /// The file: `schema = 1`, `folders = [...]` and `untrusted = [...]`. A key it does not have is an error.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct File {
     schema: i64,
@@ -123,6 +123,8 @@ struct Cached {
 #[derive(Default)]
 pub struct Trust {
     files: Mutex<HashMap<PathBuf, Cached>>,
+    /// Held by [`Trust::set`] for its read, change and write, so two changes never lose one another.
+    writing: saman::Serial,
 }
 
 /// The answer for one folder: whether it is trusted, and the file's problem when it is new since the last answer.
@@ -139,23 +141,121 @@ pub struct Listed {
     pub untrusted: Vec<String>,
 }
 
+/// The first line of a file the writer makes.
+const HEADER: &str =
+    "# drgnx: the folders you trusted (ratatoskr trust add|remove; docs/guide/agents.md)\n";
+
+/// FILE's names as written, or none when it is missing. A file that does not read, or is of another schema, is an
+/// error: the writer never writes over it.
+fn read_file(b: &saman::Blocking, file: &Path) -> villa::Result<File> {
+    let bytes = match eitri::fs::read(b, file) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(File {
+                schema: SCHEMA,
+                folders: Vec::new(),
+                untrusted: Vec::new(),
+            });
+        }
+        Err(e) => {
+            return Err(villa::Error::io(format!(
+                "{} cannot be read: {e}",
+                file.display()
+            )));
+        }
+    };
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|e| villa::Error::invalid(format!("{} does not read: {e}", file.display())))?;
+    let read: File = toml::from_str(text)
+        .map_err(|e| villa::Error::invalid(format!("{} does not read: {e}", file.display())))?;
+    if read.schema != SCHEMA {
+        return Err(villa::Error::invalid(format!(
+            "{} has schema {}: this hub reads and writes schema {SCHEMA}",
+            file.display(),
+            read.schema
+        )));
+    }
+    Ok(read)
+}
+
 impl Trust {
     /// The names FILE holds; a missing file holds none. A file that does not read is an error.
-    pub fn list(&self, _b: &saman::Blocking, _file: &Path) -> villa::Result<Listed> {
-        Ok(Listed::default())
+    pub fn list(&self, b: &saman::Blocking, file: &Path) -> villa::Result<Listed> {
+        read_file(b, file).map(|f| Listed {
+            folders: f.folders,
+            untrusted: f.untrusted,
+        })
     }
 
-    /// The one writer of FILE: DIR trusted (TRUSTED) or not, HOME the user's home. The answer is the file's names after
-    /// the change.
+    /// The one writer of FILE: DIR trusted (TRUSTED) or not, HOME the user's home. Trusting DIR drops the untrusted
+    /// marks at or inside it and adds DIR unless a trusted folder holds it already; `/`, the home folder, a temp dir and
+    /// their ancestors are refused. Untrusting DIR drops the trusted folders at or inside it, and marks DIR untrusted
+    /// when a trusted folder still holds it. Names are compared by canonical path; a new name is DIR's canonical path
+    /// with a slash at the end. The file is replaced whole (mode 0600), and this hub's cached answer for it is replaced
+    /// in the same call (write-through), so the next answer is the new one even within the same clock tick. A file that
+    /// does not read is left as it is and the change is refused. The answer is the file's names after the change.
     pub fn set(
         &self,
-        _b: &saman::Blocking,
-        _file: &Path,
-        _home: &Path,
-        _dir: &Path,
-        _trusted: bool,
+        b: &saman::Blocking,
+        file: &Path,
+        home: &Path,
+        dir: &Path,
+        trusted: bool,
     ) -> villa::Result<Listed> {
-        Ok(Listed::default())
+        let dir = eitri::fs::canonicalize(b, dir)
+            .map_err(|e| villa::Error::invalid(format!("{}: {e}", dir.display())))?;
+        if trusted && broad(b, &dir, home) {
+            return Err(villa::Error::invalid(format!(
+                "{} is `/`, the home folder, a temp folder or one that holds them: never trusted as a whole",
+                dir.display()
+            )));
+        }
+        // one change at a time: the read, the change and the write are one step
+        let _turn = self.writing.enter(b);
+        let mut f = read_file(b, file)?;
+        let canonical =
+            |name: &String| absolute(name, home).and_then(|p| eitri::fs::canonicalize(b, &p).ok());
+        let at_or_inside = |name: &String| canonical(name).is_some_and(|p| p.starts_with(&dir));
+        let holds = |names: &[String]| {
+            names
+                .iter()
+                .filter_map(&canonical)
+                .any(|p| dir.starts_with(&p))
+        };
+        let name = format!("{}/", dir.display());
+        if trusted {
+            f.untrusted.retain(|n| !at_or_inside(n));
+            if !holds(&f.folders) {
+                f.folders.push(name);
+            }
+        } else {
+            f.folders.retain(|n| !at_or_inside(n));
+            if holds(&f.folders) && !holds(&f.untrusted) {
+                f.untrusted.push(name);
+            }
+        }
+        let text = toml::to_string(&f)
+            .map_err(|e| villa::Error::internal(format!("trusted folders: {e}")))?;
+        if let Some(parent) = file.parent() {
+            eitri::fs::create_dir_all(b, parent)
+                .map_err(|e| villa::Error::io(format!("{}: {e}", parent.display())))?;
+        }
+        eitri::replace_file_mode(b, file, format!("{HEADER}{text}").as_bytes(), 0o600)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", file.display())))?;
+        let stamp = eitri::fs::metadata(b, file).and_then(|m| m.modified()).ok();
+        let read = Ok(Trusted::from_names(b, &f.folders, &f.untrusted, home));
+        saman::lock(&self.files).insert(
+            file.to_path_buf(),
+            Cached {
+                stamp,
+                read,
+                told: false,
+            },
+        );
+        Ok(Listed {
+            folders: f.folders,
+            untrusted: f.untrusted,
+        })
     }
 }
 

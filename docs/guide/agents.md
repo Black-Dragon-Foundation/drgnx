@@ -172,6 +172,23 @@ The log is `<state>/hub/agents-hook.jsonl`, one line per judged event (`event`, 
 `fired`). `ratatoskr agents hook stats [--since 2d |
 24h | 2026-11-28] [--json]` counts the refusals by rule, by agent (a subagent by its type) and by session.
 
+## Trusted folders
+
+Git runs what a repository's own config names (`core.fsmonitor`, `diff.external`, the pager). So a chat's `git status`
+and its kin count as reads only inside a folder that you trusted; outside one, they ask like any other command. The
+list is `<state>/trusted-folders.toml`, and only you change it, from a terminal:
+
+```sh
+ratatoskr trust add PATH      # trust PATH and every folder in it
+ratatoskr trust remove PATH   # stop trusting PATH (inside a trusted folder: mark it untrusted)
+ratatoskr trust list [--json] # the file and its folders
+```
+
+A relative PATH is taken from the current folder. `/`, your home folder, a temp folder and a folder that holds one of
+them are never trusted as a whole. The change counts at once. An agent cannot call it: the hub refuses the method
+`agents/trust-folder` to every connection but yours. A file that the hub cannot read stays as it is, and the change is
+refused with the reason.
+
 ## Running a scripted session
 
 `ratatoskr agents run --script TURNS.toml [--profile P] [--root DIR] [--keys-fd N] [--json]` plays a turns file through
