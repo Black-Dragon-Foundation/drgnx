@@ -32,10 +32,6 @@ impl SyncHold {
     /// The hold on (ON) or off; with ASK, every sync thread that is still open is asked for a checkpoint after the hold
     /// changed (with the hold on, each of them then waits in it). Returns how many were asked.
     pub(crate) fn set(&self, on: bool, ask: bool) -> usize {
-        // RED STUB: the hold changes nothing and asks no thread
-        if !on || ask || on {
-            return 0;
-        }
         let asked: Vec<Asker> = {
             let mut s = lock(&self.state);
             s.on = on;

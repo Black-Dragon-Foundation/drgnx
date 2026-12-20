@@ -691,6 +691,23 @@ and `__test_barrier` are unknown methods (`no-method`), `__seq` is dropped and l
 Two tasks racing inside one handler, or a turn driven by an agent's real I/O, are not ordered by it. Those need a
 pure core tested in every order.
 
+### The fault drill of the flush
+
+A disk that does not finish a flush must stop no request, read, commit or control answer: only a store's sync thread
+waits for the disk (`urdr::sync`). The drill holds that wait on purpose. **`__test_hold_fsync {"on": bool, "ask": bool}`**
+sets the hold of the hub's `urdr::disk::Disks` (the one value every store of the hub opens on): while `on` is true, every
+sync thread of those stores waits before its next checkpoint, as a held flush makes it wait. With `"ask": true` each
+open sync thread is asked for a checkpoint now, so each one waits in the hold at once. With neither key nothing changes.
+The answer is `{asked, held}`: the sync threads asked, and the ones that wait in the hold now. The hold belongs to the
+`Disks` value, not to the process, so two test hubs in one process hold apart (`Disks::hold_sync`, `held_syncs`).
+
+`tests/drill_fsync.rs` puts every sync thread in the hold, sees each one held, then asks: the control socket's `ping`
+and `status` answer within 100 ms; the main socket's `ping`, `status`, `jobs/status` and a settings write answer; the
+bridge's `hub op=status` answers; the control `status` says no stall and no degraded store. Its limits: the graph
+writer of `work.db` and the job store of `jobs.db` have no urdr sync thread yet (store batch 6 moves them onto the urdr
+store thread), so the drill holds their flush only from then on; the flushes of `eitri::sync` are outside every request
+and control path by the rule `no-fsync-outside-owner`, and the drill does not hold them.
+
 ## The control socket
 
 `drgnx-hub-socket`: `$XDG_RUNTIME_DIR/drgnx/hub-HASH.sock` (HASH: the first 8 hex digits of the SHA-1 of the data
