@@ -561,6 +561,7 @@ impl DiskRegister {
             },
             learned_at: None,
             merged: m.merged.clone(),
+            costs: Default::default(),
         };
         m.pins = pins.clone();
         pins

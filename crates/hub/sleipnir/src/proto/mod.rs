@@ -190,11 +190,17 @@ mod tests {
                 bytes: 3 << 30,
             }],
             quota_short: Some(forseti::disk::QuotaShort {
+                budget: forseti::disk::plan::Budget::Total,
                 over: 9 << 30,
                 holder: "output:pool/p/private/author/sha256%3Aaa/target/o1".into(),
                 holder_bytes: 109 << 30,
                 held_by: forseti::disk::plan::HeldBy::NewestOfStage,
                 family: None,
+                pool: Some(forseti::disk::plan::PoolFolder {
+                    id: "output:pool/p/private/author/sha256%3Aaa/target/o1".into(),
+                    bytes: 109 << 30,
+                    role: Some(forseti::Role::Author),
+                }),
             }),
         }
     }
@@ -466,6 +472,7 @@ mod tests {
                     user: ["output:o".to_string()].into(),
                     learned_at: Some(9),
                     merged: ["slot:m".to_string()].into(),
+                    costs: [("artifact:gate:p:k".to_string(), 120)].into(),
                 },
             },
             Frame::Evict {

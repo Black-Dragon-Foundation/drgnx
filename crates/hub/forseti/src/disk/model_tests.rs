@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use proptest::prelude::*;
 
 use super::plan::Pass;
-use super::plan::{Df, Evict, PlanPins, Shortfall, Why, plan_noted};
+use super::plan::{Budget, Df, Evict, PlanPins, Shortfall, Why, plan_noted};
 use super::policy::{DiskPolicy, Style, defaults_kind};
 use super::state::{Event, ItemState, KeptWhy, RestartStep, on_restart, transition};
 use super::value::{Entry, used};
@@ -293,7 +293,7 @@ impl World {
     }
 
     /// The plan and the quota it could not meet.
-    fn make_plan_noted(&self) -> (Vec<Evict>, Option<Shortfall>) {
+    fn make_plan_noted(&self) -> (Vec<Evict>, Vec<Shortfall>) {
         let pass = Pass {
             df: Df {
                 total: DISK,
@@ -553,7 +553,11 @@ impl World {
                 );
             }
         }
-        if ours > p.total {
+        // over total every kept item has a reason to stay, or the plan said that the items that may go cannot meet it (it
+        // then removed no live item for it: the disk plan review of 2026-12-20)
+        let short = self.make_plan_noted().1;
+        let unmet = |b: Budget| short.iter().any(|s| s.budget == b);
+        if ours > p.total && !unmet(Budget::Total) {
             for e in &kept {
                 assert!(
                     user(e) || queued(e) || never(e) || young(e) || reserve(e),
@@ -564,10 +568,10 @@ impl World {
             }
         }
         // over the quota every kept item has a reason to stay, or the plan said that the items that may go cannot meet it
-        // (it then removed nothing for the quota, and names the biggest holder)
+        // (it then removed no live item for the quota, and names the biggest holder)
         if let Some(q) = p.quota
             && ours > q
-            && self.make_plan_noted().1.is_none()
+            && !unmet(Budget::Quota)
         {
             for e in &kept {
                 assert!(

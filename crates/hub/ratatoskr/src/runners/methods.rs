@@ -687,10 +687,13 @@ pub async fn disk(f: &Front, _: &Caller, p: DiskParams) -> Result<Disks, Error> 
             quota: v.quota,
             btrfs_unallocated: v.btrfs_unallocated,
             quota_short: v.quota_short.as_ref().map(|q| QuotaShort {
+                budget: String::new(),
                 over: q.over,
                 holder: q.holder.clone(),
                 holder_bytes: q.holder_bytes,
                 held_by: held_by(q.held_by),
+                pool: None,
+                pool_bytes: None,
             }),
             fs: v.fs.iter().map(|r| disk_fs(r, v.reclaim_still_s)).collect(),
             ephemeral: v.ephemeral,

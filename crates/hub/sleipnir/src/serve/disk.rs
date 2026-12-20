@@ -1550,6 +1550,8 @@ impl<W: Write + 'static> Serve<W> {
             values,
             foreign,
             quota_short: self.disk.short.as_ref().map(|s| forseti::disk::QuotaShort {
+                budget: s.budget,
+                pool: s.pool.clone(),
                 over: s.over,
                 holder: s.holder.as_ref().map(|h| h.id.clone()).unwrap_or_default(),
                 holder_bytes: s.holder.as_ref().map_or(0, |h| h.bytes),
@@ -1783,8 +1785,9 @@ mod tests {
                 pinned,
                 ..Pins::default()
             };
+            // a quota that the cache alone meets (an unmet one takes no live item)
             let quota = DiskPolicy {
-                quota: Some(0),
+                quota: Some(GB),
                 ..builtin(1000 * GB)
             };
             let pass = Pass {
@@ -1874,6 +1877,22 @@ mod tests {
                 !ids.contains(&"output:que"),
                 "the quota took a queued pin: {ids:?}"
             );
+        })
+        .unwrap();
+    }
+
+    // [D] pure (the disk plan review of 2026-12-20, option B): the measured costs the hub sends with its pins reach the plan
+    // as they are: the runner keeps no copy of its own
+    #[test]
+    fn the_hubs_measured_costs_reach_the_plan() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let pins = Pins {
+                costs: [("artifact:gate:p:k".to_string(), 1200)].into(),
+                ..Pins::default()
+            };
+            let planned = plan_pins(b, t.path(), &pins, BTreeSet::new());
+            assert_eq!(planned.costs, pins.costs);
         })
         .unwrap();
     }

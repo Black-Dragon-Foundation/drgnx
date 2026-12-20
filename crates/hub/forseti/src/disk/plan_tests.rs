@@ -160,13 +160,13 @@ fn over_the_quota_user_and_queued_pins_stay() {
     }
 }
 
-/// [D] pure (the proof run 10g of 2026-12-13: a 109 GB folder a pin held sat over a 100 GB quota; cache design P2, 2026-12-17:
-/// the free items go, never a held one, and the plan says what holds the rest): a quota that the items that may go cannot
-/// meet takes the items that may go, in the order of what is cheap to make again, and nothing that a job or a pin holds.
-/// The folder here is a user's pin: only a running job's folder, a queued job's pin, a stage's newest folder, a folder
-/// within its `min-age` and a user's pin hold over the quota.
+/// [D] pure (the proof run 10g of 2026-12-13: a 109 GB folder a pin held sat over a 100 GB quota; the disk plan review of
+/// 2026-12-20: the free items that went were what the next check needed): a quota that the items that may go cannot meet
+/// takes none of them, and the plan says what holds the rest. The folder here is a user's pin: only a running job's
+/// folder, a queued job's pin, a stage's newest folder, a folder within its `min-age` and a user's pin hold over the
+/// quota.
 #[test]
-fn a_quota_that_cannot_be_met_takes_the_free_items_and_names_its_biggest_holder() {
+fn a_quota_that_cannot_be_met_takes_no_live_item_and_names_its_biggest_holder() {
     let mut p = pol();
     p.quota = Some(10 * GB);
     let items = [
@@ -178,12 +178,13 @@ fn a_quota_that_cannot_be_met_takes_the_free_items_and_names_its_biggest_holder(
     ];
     let live = pins(&["running"], &[], &["big"]);
     let (got, short) = plan_noted(&pass(90, false), &items, &live, &p);
-    assert_eq!(
-        ids(&got),
-        ["jobs/x.1", "cache:cargo-home", "artifact:gate:p:k"],
-        "the free items go, the cheapest to make again first"
+    assert!(
+        got.is_empty(),
+        "no free item goes for nothing: {:?}",
+        ids(&got)
     );
-    let short = short.expect("the shortfall is told");
+    let short = short.into_iter().next().expect("the shortfall is told");
+    assert_eq!(short.budget, Budget::Quota);
     assert_eq!(
         short.holder,
         Some(Holder {
@@ -220,16 +221,19 @@ fn over_the_quota_a_stages_newest_folder_and_a_young_one_stay_and_the_shortfall_
     pn.newest.insert("n2".into());
     let (got, short) = plan_noted(&pass(90, true), &items, &pn, &p);
     assert!(got.is_empty(), "no free item: {:?}", ids(&got));
-    let short = short.expect("the quota is below the working set: the plan says so");
+    let short = short
+        .into_iter()
+        .next()
+        .expect("the quota is below the working set: the plan says so");
     assert_eq!(short.over, 8 * GB, "25 GB kept, 17 GB quota");
     assert!(short.holder.is_some(), "a holder is named");
 }
 
-/// [D] pure (the case of 2026-12-17: the gate's newest folders went first, being the least recently used) Over a quota that
-/// is below what the newest folders hold, the free items go (the cheap ones first) and no stage's newest folder goes; the
-/// shortfall names the biggest newest folder with its role.
+/// [D] pure (the case of 2026-12-17: the gate's newest folders went first, being the least recently used; the disk plan
+/// review of 2026-12-20) Over a quota that is below what the newest folders hold, no stage's newest folder goes and no free
+/// item goes for nothing; the shortfall names the biggest newest folder with its role, as holder and as pool folder.
 #[test]
-fn the_quota_takes_free_items_and_never_a_stages_newest_folder() {
+fn an_unmet_quota_takes_no_free_item_and_never_a_stages_newest_folder() {
     use crate::model::Role;
     let gate = "output:pool/p/private/gate/tc/target/o1";
     let author = "output:pool/p/private/author/tc/target/o1";
@@ -252,18 +256,22 @@ fn the_quota_takes_free_items_and_never_a_stages_newest_folder() {
         (author.to_string(), Role::Author),
         (clippy.to_string(), Role::Author),
     ]);
-    let (got, short) = plan_noted(&pass(90, true), &items, &pn, &p);
-    assert_eq!(
-        ids(&got),
-        ["jobs/x.1", "artifact:gate:p:k"],
-        "the free items go, the cheap to make again first"
-    );
-    let short = short.expect("69 GB of newest folders stay over a 40 GB quota");
+    // not idle: the quota alone acts
+    let (got, short) = plan_noted(&pass(90, false), &items, &pn, &p);
+    assert!(got.is_empty(), "{:?}", ids(&got));
+    let short = short
+        .into_iter()
+        .next()
+        .expect("69 GB of newest folders stay over a 40 GB quota");
     assert_eq!(short.over, 29 * GB);
     let holder = short.holder.expect("a holder");
     assert_eq!(
         (holder.id.as_str(), holder.by, holder.role),
         (gate, HeldBy::NewestOfStage, Some(Role::Gate))
+    );
+    assert_eq!(
+        short.pool.map(|f| (f.id, f.bytes, f.role)),
+        Some((gate.to_string(), 25 * GB, Some(Role::Gate)))
     );
 }
 
@@ -377,7 +385,59 @@ mod props {
             }
             let gone: std::collections::BTreeSet<&str> = got.iter().map(|x| x.id.as_str()).collect();
             let kept: u64 = items.iter().filter(|i| !gone.contains(i.item.id.as_str())).map(|i| i.item.bytes).sum();
-            prop_assert!(kept <= quota_gb * GB || short.is_some(), "kept {kept} over the quota with no shortfall");
+            prop_assert!(kept <= quota_gb * GB || !short.is_empty(), "kept {kept} over the quota with no shortfall");
+        }
+
+        // [P] (the disk plan review of 2026-12-20, option A) Whatever the items, the dead ones, the pins and the budgets: a
+        // budget step (2, 4, 5) whose budget the plan reports unmet named no live item for it, and one it names no shortfall
+        // for is met after the pass.
+        #[test]
+        fn no_budget_step_takes_a_live_item_for_a_budget_it_cannot_meet(
+            sizes in proptest::collection::vec(1u64..30, 1..10),
+            held in proptest::collection::vec(0u8..6, 10),
+            quota_gb in 1u64..150,
+            total_gb in 1u64..150,
+            max_gb in proptest::option::of(1u64..100),
+        ) {
+            let mut p = pol();
+            p.quota = Some(quota_gb * GB);
+            p.total = total_gb * GB;
+            p.reserve = 0;
+            p.kinds.get_mut(&ItemKind::Output).unwrap().max = max_gb.map(|g| g * GB);
+            let items: Vec<Entry> = sizes
+                .iter()
+                .enumerate()
+                .map(|(i, mb)| e(&format!("o{i}"), if i % 2 == 0 { ItemKind::Output } else { ItemKind::Artifact }, mb * 1000, OLD, 1.0 + i as f64))
+                .collect();
+            let mut pn = PlanPins::default();
+            for (i, h) in held.iter().take(items.len()).enumerate() {
+                let id = format!("o{i}");
+                match h {
+                    1 => _ = pn.active.insert(id),
+                    2 => _ = pn.user.insert(id),
+                    3 => _ = pn.newest.insert(id),
+                    4 => _ = pn.dead.insert(id),
+                    _ => {}
+                }
+            }
+            let (got, short) = plan_noted(&pass(90, true), &items, &pn, &p);
+            let unmet = |b: Budget| short.iter().any(|s| s.budget == b);
+            for x in &got {
+                let live = !pn.dead.contains(&x.id);
+                let budget = match (x.step, &x.why) {
+                    (2, _) => Some(Budget::Quota),
+                    (4, Why::Budget(k)) => Some(Budget::Max(*k)),
+                    (5, _) => Some(Budget::Total),
+                    _ => None,
+                };
+                if let Some(b) = budget {
+                    prop_assert!(!(live && unmet(b)), "{} is live and went for {b:?}, which stays unmet", x.id);
+                }
+            }
+            let gone: std::collections::BTreeSet<&str> = got.iter().map(|x| x.id.as_str()).collect();
+            let kept: u64 = items.iter().filter(|i| !gone.contains(i.item.id.as_str())).map(|i| i.item.bytes).sum();
+            prop_assert!(kept <= quota_gb * GB || unmet(Budget::Quota), "kept {kept} over the quota with no shortfall");
+            prop_assert!(kept <= total_gb * GB || unmet(Budget::Total) || unmet(Budget::Quota), "kept {kept} over total with no shortfall");
         }
     }
 }
@@ -409,7 +469,12 @@ fn the_holder_of_an_unmet_quota_names_what_holds_it() {
             e("jobs/x.1", ItemKind::JobFolder, 1000, OLD, 1.0),
         ];
         let (_, short) = plan_noted(&pass(90, false), &items, pn, &p);
-        short.expect("the shortfall is told").holder.map(|h| h.by)
+        short
+            .into_iter()
+            .next()
+            .expect("the shortfall is told")
+            .holder
+            .map(|h| h.by)
     };
     let with = |f: fn(&mut PlanPins)| {
         let mut pn = PlanPins::default();
@@ -458,7 +523,7 @@ fn a_dead_folder_over_the_quota_goes_first_and_alone() {
         ids(&got),
         ["output:pool/p/private/author/sha256:old/target/o1"]
     );
-    assert_eq!(short, None);
+    assert!(short.is_empty(), "{short:?}");
 }
 
 /// [D] pure (proof run 10j: a new image key made the old image's folders dead; the plan ordered them by value with the
@@ -1094,7 +1159,7 @@ fn versions_keep_the_running_every_newer_and_every_held() {
 
 /// [D] pure (the log of 2026-12-18: the disk guard removed the compiler cache five times, 19 GB of it once, while the gate and
 /// the author ran jobs) Over the quota, the cache with a declared budget of a role that a running job holds a pool folder
-/// for is never taken; the cache of a role with no job goes, and the shortfall is told.
+/// for is never taken; the cache of a role with no job goes.
 #[test]
 fn over_the_quota_the_budgeted_cache_of_a_role_in_use_stays() {
     use crate::model::Role;
@@ -1102,7 +1167,8 @@ fn over_the_quota_the_budgeted_cache_of_a_role_in_use_stays() {
     let gate_cache = "cache:cache/p/private/gate/sccache";
     let author_cache = "cache:cache/p/private/author/sccache";
     let mut p = pol();
-    p.quota = Some(10 * GB);
+    // 20 GB kept: the 9 GB that may go meet the quota exactly
+    p.quota = Some(11 * GB);
     let items = [
         e(folder, ItemKind::Output, 6_000, OLD, 600.0),
         budgeted(e(gate_cache, ItemKind::Cache, 5_000, OLD, 900.0)),
@@ -1117,5 +1183,159 @@ fn over_the_quota_the_budgeted_cache_of_a_role_in_use_stays() {
     ]);
     let (got, short) = plan_noted(&pass(90, true), &items, &pn, &p);
     assert_eq!(ids(&got), ["jobs/x.1", author_cache], "{got:?}");
-    assert_eq!(short.expect("a 1 GB shortfall").over, GB);
+    assert!(short.is_empty(), "{short:?}");
+}
+
+/// The dead and the live items of a pool over a budget it cannot meet: a 30 GB newest folder of the gate, a 20 GB one of the
+/// author (both held), a free 6 GB folder, a free 1 GB artifact and a dead 2 GB folder (nothing can use it again).
+fn unmet_items() -> (Vec<Entry>, PlanPins) {
+    use crate::model::Role;
+    let gate = "output:pool/p/private/gate/tc/target/o1";
+    let author = "output:pool/p/private/author/tc/target/o1";
+    let items = vec![
+        e(gate, ItemKind::Output, 30_000, OLD, 600.0),
+        e(author, ItemKind::Output, 20_000, OLD, 600.0),
+        e(
+            "output:pool/p/private/author/tc/target/o2",
+            ItemKind::Output,
+            6_000,
+            OLD,
+            600.0,
+        ),
+        e(
+            "artifact:gate:p:deps",
+            ItemKind::Artifact,
+            1_000,
+            OLD,
+            120.0,
+        ),
+        e(
+            "output:pool/p/private/author/old/target/o1",
+            ItemKind::Output,
+            2_000,
+            OLD,
+            600.0,
+        ),
+    ];
+    let mut pn = pins(&[], &[], &[]);
+    pn.newest.extend([gate.into(), author.into()]);
+    pn.roles.extend([
+        (gate.to_string(), Role::Gate),
+        (author.to_string(), Role::Author),
+    ]);
+    pn.dead
+        .insert("output:pool/p/private/author/old/target/o1".into());
+    (items, pn)
+}
+
+/// [D] pure (the disk plan review of 2026-12-20, option A; the user: "remove nothing live"): a quota that the items that may
+/// go cannot meet takes the dead items and no live one, and the shortfall names the biggest pool folder that stays.
+#[test]
+fn an_unmet_quota_takes_only_the_dead_and_names_the_biggest_pool_folder() {
+    use crate::model::Role;
+    let (items, pn) = unmet_items();
+    let mut p = pol();
+    // 59 GB kept, the newest folders alone hold 50
+    p.quota = Some(40 * GB);
+    let (got, short) = plan_noted(&pass(90, false), &items, &pn, &p);
+    assert_eq!(
+        ids(&got),
+        ["output:pool/p/private/author/old/target/o1"],
+        "only the dead go"
+    );
+    let s = short.first().expect("the shortfall is told");
+    assert_eq!(s.budget, Budget::Quota);
+    assert_eq!(s.over, 59 * GB - 40 * GB - 9 * GB);
+    assert_eq!(
+        s.pool,
+        Some(PoolFolder {
+            id: "output:pool/p/private/gate/tc/target/o1".into(),
+            bytes: 30 * GB,
+            role: Some(Role::Gate),
+        })
+    );
+}
+
+/// [D] pure (the disk plan review of 2026-12-20: the desktop's pass took deps-cargo, the image and the grammars for a 120 GB
+/// total that 150 GB of held pool folders kept unmet): `total` that the items that may go cannot meet takes the dead items
+/// and no live one, and says so with the biggest pool folder; a total that they meet takes them as before.
+#[test]
+fn an_unmet_total_takes_only_the_dead_and_says_so() {
+    let (items, pn) = unmet_items();
+    let mut p = pol();
+    p.total = 40 * GB;
+    p.reserve = GB;
+    let (got, short) = plan_noted(&pass(90, true), &items, &pn, &p);
+    assert_eq!(
+        ids(&got),
+        ["output:pool/p/private/author/old/target/o1"],
+        "only the dead go"
+    );
+    let s = short
+        .iter()
+        .find(|s| s.budget == Budget::Total)
+        .expect("the total's shortfall");
+    assert_eq!(s.over, 59 * GB - 40 * GB - 9 * GB);
+    assert_eq!(
+        s.pool.as_ref().map(|f| f.id.as_str()),
+        Some("output:pool/p/private/gate/tc/target/o1")
+    );
+    // a total that the free items meet: they go, and nothing is told
+    p.total = 52 * GB;
+    let (got, short) = plan_noted(&pass(90, true), &items, &pn, &p);
+    assert!(got.len() >= 2, "{got:?}");
+    assert!(short.is_empty(), "{short:?}");
+}
+
+/// [D] pure (option A): a kind over its hard `max` that the items of the kind that may go cannot bring under takes its dead
+/// items and no live one, and says so.
+#[test]
+fn an_unmet_kind_max_takes_only_the_dead_and_says_so() {
+    let (items, pn) = unmet_items();
+    let mut p = pol();
+    p.kinds.get_mut(&ItemKind::Output).unwrap().max = Some(40 * GB);
+    p.total = 100 * GB;
+    let (got, short) = plan_noted(&pass(90, true), &items, &pn, &p);
+    assert_eq!(
+        ids(&got),
+        ["output:pool/p/private/author/old/target/o1"],
+        "only the dead go"
+    );
+    let s = short
+        .iter()
+        .find(|s| s.budget == Budget::Max(ItemKind::Output))
+        .expect("the max's shortfall");
+    assert_eq!(s.over, 58 * GB - 40 * GB - 8 * GB);
+}
+
+/// [D] pure (the disk plan review of 2026-12-20, option B: every artifact on the desktop was valued by the prior, 600 per GB,
+/// while the hub held its measured cost): an item the hub names a measured cost for is valued by it in place of the
+/// prior, so of two 1 GB artifacts with no cost of their own, the one that cost 1200 s to build goes after the other.
+#[test]
+fn the_hubs_measured_cost_replaces_the_prior() {
+    let unmeasured = |id: &str| {
+        let mut x = e(id, ItemKind::Artifact, 1000, OLD, 0.0);
+        x.cost_s = None;
+        x
+    };
+    let items = [
+        unmeasured("artifact:gate:p:a"),
+        unmeasured("artifact:gate:p:b"),
+    ];
+    let mut p = pol();
+    p.reserve = 0;
+    let mut pn = pins(&[], &[], &[]);
+    pn.costs.insert("artifact:gate:p:a".into(), 1200);
+    // below F_low: both go, the lower value first
+    let got = run(&pass(6, false), &items, &pn, &p);
+    assert_eq!(
+        ids(&got),
+        ["artifact:gate:p:b", "artifact:gate:p:a"],
+        "{got:?}"
+    );
+    let score = got[1].score.expect("a value");
+    assert!(
+        (score - 1200.0).abs() < 1.0,
+        "the measured cost per GB: {score}"
+    );
 }
