@@ -20,7 +20,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use urdr::Connection;
-use urdr::graph::entity::{self, Changes, EntityNew, Origin, Update};
+use urdr::graph::entity::{self, Origin};
 use urdr::graph::guard::Target;
 use urdr::graph::{Class, TxState, WriteError};
 
@@ -28,7 +28,7 @@ use super::tracker::{Answer, RichTool, caller_of, err, rich};
 use super::{Coord, Ctx, Identity};
 use crate::options::{self, deny};
 use crate::scope::Caller;
-use crate::store::{CoordError, WTx};
+use crate::store::CoordError;
 use crate::tracker::opt;
 use crate::write::cards::{NewCard, card_create};
 
@@ -155,52 +155,6 @@ fn id_for(
     Ok((id, project))
 }
 
-/// VALUE into the option ID (made in PROJECT when new; a retired one comes back), in TX.
-fn put_value(
-    tx: &mut WTx<'_>,
-    id: &str,
-    project: Option<i64>,
-    value: &str,
-) -> Result<(), CoordError> {
-    match entity::by_id(tx.sql(), id)? {
-        None => {
-            entity::create(
-                tx,
-                EntityNew {
-                    id: id.into(),
-                    kind: "option".into(),
-                    project,
-                    title: None,
-                    status: None,
-                    body: None,
-                    priority: None,
-                    assignee: None,
-                    data: json!({ "value": value }),
-                    origin: Origin::Recorded,
-                    source: None,
-                },
-            )?;
-        }
-        Some(cur) if cur.kind != "option" => {
-            return Err(CoordError::Refused(format!(
-                "{id} is stored as a {}",
-                cur.kind
-            )));
-        }
-        Some(cur) => {
-            entity::unretire(tx, cur.n)?;
-            let changes = Changes {
-                data_patch: Some(json!({ "value": value, "redacted": null })),
-                ..Changes::default()
-            };
-            if let Update::Conflict { .. } = entity::update(tx, cur.n, None, changes)? {
-                return Err(CoordError::Refused(format!("{id} changed meanwhile")));
-            }
-        }
-    }
-    Ok(())
-}
-
 /// CHANGE as CALLER's proposed tx (tool [`PROPOSED_TOOL`], the reason its note; the store's rule checks the grant
 /// again), then `settings/proposed` to the editor, its answer waited for at most WAIT. REQ is the tx's request key
 /// (the hub's proposal of a settings card's change: [`options::card_req`], which a card's "Allow once" grant
@@ -221,7 +175,7 @@ pub async fn propose(
         .db()
         .write(meta, move |tx| {
             let (id, project) = id_for(tx.sql(), &c, ch.scope, &ch.name)?;
-            put_value(tx, &id, project, &ch.value)?;
+            crate::write::options::put_value(tx, &id, project, &ch.value)?;
             Ok(tx.id())
         })
         .await

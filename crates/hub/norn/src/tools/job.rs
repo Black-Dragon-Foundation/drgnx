@@ -9,8 +9,6 @@ use mimir::BoxFuture;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use urdr::graph::entity::{self, Origin};
-use urdr::graph::link;
 
 use super::guard::{CoordTool, guarded, text_cut};
 use super::{Coord, Ctx, Identity};
@@ -18,7 +16,7 @@ use crate::matrix::Action;
 use crate::read::decisions::{Decision, decisions_since};
 use crate::read::tasks::tasks;
 use crate::store::{CoordError, WTx};
-use crate::write::decisions::{Decide, DecideResult, decide};
+use crate::write::decisions::{Decide, DecideResult, annotate, decide, link_about};
 use crate::write::messages::{Send as SendMessage, SendResult, send};
 use crate::write::meta::note_held;
 use crate::write::tasks::{ClaimResult, claim, set_status};
@@ -429,27 +427,17 @@ async fn record_decision(
             note_held(tx, &me, held)?;
             if let (DecideResult::Ok { n, .. }, true) =
                 (&r, origin.is_some() || sid.is_some() || sources.is_some())
-                && let Some(e) = entity::by_id(tx.sql(), &format!("decision:{n}"))?
             {
-                let patch = json!({"origin": origin, "session": sid, "sources": sources});
-                entity::update(
+                annotate(
                     tx,
-                    e.n,
-                    None,
-                    entity::Changes {
-                        data_patch: Some(patch),
-                        ..entity::Changes::default()
-                    },
+                    *n,
+                    origin.as_deref(),
+                    sid.as_deref(),
+                    sources.as_deref(),
                 )?;
             }
             if let (DecideResult::Ok { n, .. }, Some(caller)) = (&r, &caller) {
-                let from = entity::by_id(tx.sql(), &format!("decision:{n}"))?;
-                for id in &about {
-                    let (target, _) = crate::tracker::visible(tx, caller, id, "entity")?;
-                    if let Some(from) = &from {
-                        link::add(tx, from.n, "about", target.n, None, Origin::Recorded, None)?;
-                    }
-                }
+                link_about(tx, *n, caller, &about)?;
             }
             Ok(r)
         })

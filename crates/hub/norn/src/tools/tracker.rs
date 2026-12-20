@@ -15,10 +15,10 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use urdr::Connection;
-use urdr::graph::entity::{self, Ent, Origin};
+use urdr::graph::entity::{self, Ent};
 use urdr::graph::schema::SENTINEL;
 use urdr::graph::walk::{Scope, Seen};
-use urdr::graph::{Class, TxMeta, WriteError, link};
+use urdr::graph::{Class, TxMeta};
 
 use super::guard::{NO_IDENTITY_ARG, identity_arg, refuse_identity_args};
 use super::{Coord, Ctx, Identity};
@@ -30,6 +30,7 @@ use crate::tracker::notices::notices_unread;
 use crate::tracker::{self, TaskAnswer, TaskOp};
 use crate::trust::{Authored, authored};
 use crate::write::meta;
+use crate::write::notes::{NewNote, add as add_note};
 
 /// Which tool sets a session gets (call 16: on by default; a profile or a task turns them off).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1332,15 +1333,6 @@ async fn head_of(home: Option<&Path>) -> Option<String> {
     .filter(|s| !s.is_empty())
 }
 
-/// What a refused `about` says: what it takes. A branch name and a plan's file path are no entity; a file is named
-/// `file:PATH`.
-fn about_refusal(about: &str) -> String {
-    format!(
-        "no such entity: {about}. about takes an entity id you can see (a task, decision, plan or note: see task_read), \
-         file:PATH (a file, a plan's document too) or sym:NAME. A branch name is no entity: write it in the note's text"
-    )
-}
-
 async fn note_add(coord: &Coord, who: &Identity, a: NoteAddArgs) -> Result<Answer, String> {
     who.me()?;
     if let Some(r) = &a.req
@@ -1382,71 +1374,20 @@ async fn note_add(coord: &Coord, who: &Identity, a: NoteAddArgs) -> Result<Answe
     let c2 = caller.clone();
     let written = writer
         .write(meta, move |tx| {
-            let body = tracker::clean_text("text", &text)?;
-            if body.trim().is_empty() {
-                return Err(tracker::refused("a note needs text"));
-            }
-            let target = match tracker::visible(tx, &c2, &about, "entity") {
-                Ok((e, _)) => e,
-                // a file or symbol nobody recorded yet: made as a bare entity of the project (the caller has one: a
-                // caller without is refused above), so the note has an end
-                Err(WriteError::Refused(_)) if code => {
-                    // each kind named as a literal (skuld's `task_births` reads a row's kind)
-                    let symbol = entity::EntityNew {
-                        id: about.clone(),
-                        kind: "symbol".into(),
-                        project: c2.project,
-                        title: Some(about.clone()),
-                        status: None,
-                        body: None,
-                        priority: None,
-                        assignee: None,
-                        data: json!({}),
-                        origin: Origin::Inferred,
-                        source: None,
-                    };
-                    entity::create(
-                        tx,
-                        if about.starts_with("file:") {
-                            entity::EntityNew {
-                                kind: "file".into(),
-                                ..symbol
-                            }
-                        } else {
-                            symbol
-                        },
-                    )?
-                }
-                Err(WriteError::Refused(_)) => return Err(tracker::refused(about_refusal(&about))),
-                Err(e) => return Err(e),
+            // a file or symbol nobody recorded yet is made in the caller's project (the caller has one: a caller
+            // without is refused above)
+            let note = NewNote {
+                about: &about,
+                kind: &kind,
+                text: &text,
+                sources: sources.as_deref(),
+                at,
             };
-            let id = tracker::new_id(tx, "note", c2.project)?;
-            let note = entity::create(
-                tx,
-                entity::EntityNew {
-                    id: id.clone(),
-                    kind: "note".into(),
-                    project: c2.project,
-                    title: Some(runstav::text::one_line(&body, 80, false)),
-                    status: None,
-                    body: Some(body),
-                    priority: None,
-                    assignee: None,
-                    data: match &sources {
-                        Some(s) => json!({ "kind": kind, "sources": s }),
-                        None => json!({ "kind": kind }),
-                    },
-                    origin: Origin::Recorded,
-                    source: None,
-                },
-            )?;
-            let data = at.map(|sha| json!({"at": sha}));
-            link::add(tx, note.n, "about", target.n, data, Origin::Recorded, None)?;
-            Ok((id, target.id, tx.id()))
+            add_note(tx, &c2, note)
         })
         .await
         .map_err(|e| err(e.into()))?;
-    let (id, about, _tx) = written.value;
+    let (id, about) = written.value;
     if !written.replayed {
         coord.hub().notify();
     }
