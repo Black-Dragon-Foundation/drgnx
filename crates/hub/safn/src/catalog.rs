@@ -969,7 +969,11 @@ mod tests {
             let mut cache = Cache::default();
             cache.show_packs(true);
             let i = cache.refresh(b, &files);
-            assert!(i.notes.is_empty(), "{:?}", i.notes);
+            // every source was read: the one note is the fixture catalog's own skipped entry (`odd`)
+            assert_eq!(
+                i.notes,
+                vec!["the refresh skipped 1 entries it could not use".to_string()]
+            );
             assert_eq!(row(&i, "pack:python").state, w::State::Installed);
             assert_eq!(row(&i, "pack:python").why, vec![w::Why::You]);
             assert_eq!(row(&i, "pkg:magit").state, w::State::Available);
