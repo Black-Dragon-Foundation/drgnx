@@ -439,11 +439,34 @@ impl Serve {
     }
 
     /// The file at the path is opened again (WHY: another file, or none, stands there; none: the owner's rule said "not
-    /// ready" and runs again): the owner connection, the read lane and the sync thread move to it, and the state is what
-    /// the open decided. An open that fails keeps the old connection, and the next group tries again.
+    /// ready" and runs again, or the file could not be opened before): the owner connection, the read lane and the sync
+    /// thread move to it, and the state is what the open decided. The connections of a replaced or missing file close
+    /// first; an open that fails leaves the state `NotReady`, and the next group tries again.
     fn reopen(&mut self, b: &saman::Blocking, keeper: &mut Keeper, why: Option<NotReady>) {
         if let Some(why) = why {
             self.track.transition(Input::FileChanged(why));
+            // every connection of the old file closes before another file opens at the path: SQLite finds a connection's
+            // `-wal` and `-shm` by the file's name, so an old connection's last close (its checkpoint, its delete of the
+            // log) would act on the new file's log. Until the open, the owner holds a stand-in that serves nothing (the
+            // state refuses every group: the next one opens again).
+            match crate::open::open_memory() {
+                Ok(stand_in) => self.conn = stand_in,
+                Err(e) => tracing::warn!("urdr: no stand-in connection: {e}"),
+            }
+            if let Some(r) = &mut self.readers {
+                r.stop(b);
+            }
+            keeper.let_go(b);
+        }
+        // a store that started with no file takes the file's lease now, before its first open
+        if self.writable && self.lease.is_none() {
+            match Lease::take(b, &self.spec.path) {
+                Ok(l) => self.lease = Some(l),
+                Err(e) => {
+                    tracing::warn!(path = %self.spec.path.display(), "urdr: the store's lease is not taken: {e}");
+                    return;
+                }
+            }
         }
         let made =
             open_owner(b, &self.spec, self.writes.open.as_ref()).and_then(|(mut conn, out)| {
@@ -486,6 +509,14 @@ impl Serve {
                 other => format!("{other:?}"),
             })),
             crate::StoreState::NotReady(NotReady::Refused(text)) => Some(Error::NotReady(text)),
+            crate::StoreState::NotReady(NotReady::Missing) => Some(Error::NotReady(format!(
+                "{} cannot be made yet",
+                self.spec.path.display()
+            ))),
+            crate::StoreState::NotReady(NotReady::Replaced) => Some(Error::NotReady(format!(
+                "{} was replaced and cannot be opened yet",
+                self.spec.path.display()
+            ))),
             _ => None,
         }
     }
@@ -539,8 +570,12 @@ impl Serve {
         if !self.writable {
             return Serve::refuse(group, || Error::ReadOnly);
         }
-        // the owner's rule said "not ready": it runs again for this group
-        if let crate::StoreState::NotReady(NotReady::Refused(_)) = self.track.now() {
+        // the owner's rule said "not ready", or the file could not be made yet, or the open of a replaced file failed: the
+        // open runs again for this group
+        if let crate::StoreState::NotReady(
+            NotReady::Refused(_) | NotReady::Missing | NotReady::Replaced,
+        ) = self.track.now()
+        {
             self.reopen(b, keeper, None);
         }
         if let Some(e) = self.refusal() {

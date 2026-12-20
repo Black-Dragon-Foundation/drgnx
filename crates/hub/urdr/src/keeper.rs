@@ -110,6 +110,14 @@ impl Keeper {
         self.log.store(0, Ordering::Relaxed);
     }
 
+    /// The sync thread ends and its connection closes, before the store opens another file at its path
+    /// ([`Keeper::reopened`] gives the next one).
+    pub(crate) fn let_go(&mut self, b: &saman::Blocking) {
+        if let Some(s) = self.syncer.take() {
+            s.end(b);
+        }
+    }
+
     /// The sync thread ends, and its connection closes.
     pub(crate) fn end(self, b: &saman::Blocking) {
         if let Some(s) = self.syncer {

@@ -112,13 +112,21 @@ Its caller sets the loop's rules in `urdr::Writes` when it opens the store (`Opt
   group's committed writes (`Done`) and the group's time. A rolled-back write is in no `Done`.
 - **Bounded post.** The queue holds `256` requests. `post` and `enqueue` never wait for room: a full queue refuses them
   (`Error::Full`) and counts them (`dropped_posts`).
-- **One writer of a file.** A writable open takes the file's lease, `<file>.writer` (an `flock`), and holds it until
-  the connection closes. A second writer, in this process or in another, gets a conflict (`Error::Leased`).
+- **One writer of a file.** A writable open takes the file's lease, `<file>.writer` (an `flock`; the file holds the
+  writer's PID, written by the holder and emptied before its release), and holds it until the connection closes. It is
+  the file's only writer lock (Hrafn's vector caches use it through their stores). A writer in another process refuses
+  the open (`Error::Leased`, with that PID). A writer in this process (a store whose thread still ends, as at a
+  hub restart in one process) is waited for: the kernel's lock wakes the wait at its release, with no timer. The lock
+  file stays on disk.
 - **The owner's opening rule** (`Writes.open`). Without one the store opens through `urdr::schema`. With one, the rule
   runs on the store thread with the connection and answers `Ready`, `NotReady(text)` (the rule runs again at the next
-  group; writes answer `Error::NotReady`) or `Failed` (the store ends).
+  group; writes answer `Error::NotReady`) or `Failed` (the store ends). A store with a rule whose file cannot be made
+  yet (its folder is not there) starts `NotReady(Missing)`: its writes answer `Error::NotReady`, and each group (or
+  `open_again`) tries the lease and the open again.
 - **A replaced file.** Once for each group the thread compares the file at the path with the one it holds. If the file
-  changed, the group answers `Error::Replaced` and the thread opens the new file.
+  changed, the group answers `Error::Replaced`; every connection of the old file closes (SQLite finds a file's `-wal`
+  and `-shm` by name, so an old connection's last close would act on the new file's log), and then the thread opens
+  the new file.
 - **A truncate checkpoint** (`checkpoint_truncate`) runs on the sync thread; the report says whether the log is empty.
 
 The store's state is one enum, `StoreState` (`urdr/src/state.rs`): `Opening`, `NotReady(Missing | Replaced |

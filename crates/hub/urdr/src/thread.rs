@@ -129,6 +129,8 @@ pub(crate) struct Readers {
     pub(crate) tx: std::sync::mpsc::Sender<ReadMsg>,
     rx: Arc<Mutex<std::sync::mpsc::Receiver<ReadMsg>>>,
     threads: Vec<std::thread::JoinHandle<()>>,
+    /// How many threads the lane has once its file is open.
+    n: usize,
 }
 
 impl Readers {
@@ -137,14 +139,33 @@ impl Readers {
         let (tx, rx) = std::sync::mpsc::channel::<ReadMsg>();
         let rx = Arc::new(Mutex::new(rx));
         let threads = Readers::threads(path, n, &rx)?;
-        Ok(Readers { tx, rx, threads })
+        Ok(Readers { tx, rx, threads, n })
     }
 
-    /// The threads end and new ones open the file at PATH (another file stands there): the channel stays, so a read
-    /// asked meanwhile waits for the new threads.
+    /// The lane of a store whose file is not there yet (`NotReady(Missing)`): no thread until the open
+    /// ([`Readers::restart`]), so a read asked meanwhile waits for the file.
+    pub(crate) fn deferred(n: usize) -> Readers {
+        let (tx, rx) = std::sync::mpsc::channel::<ReadMsg>();
+        Readers {
+            tx,
+            rx: Arc::new(Mutex::new(rx)),
+            threads: Vec::new(),
+            n,
+        }
+    }
+
+    /// The threads end and new ones open the file at PATH (another file stands there, or the file is there now): the
+    /// channel stays, so a read asked meanwhile waits for the new threads.
     pub(crate) fn restart(&mut self, b: &saman::Blocking, path: &std::path::Path) -> Result<()> {
-        let n = self.threads.len();
-        for _ in 0..n {
+        self.stop(b);
+        self.threads = Readers::threads(path, self.n, &self.rx)?;
+        Ok(())
+    }
+
+    /// The threads end and their connections close; the channel stays, so a read asked meanwhile waits for the next
+    /// threads ([`Readers::restart`]).
+    pub(crate) fn stop(&mut self, b: &saman::Blocking) {
+        for _ in 0..self.threads.len() {
             saman::delivered(self.tx.send(ReadMsg::Stop), "urdr readers stop");
         }
         for t in self.threads.drain(..) {
@@ -152,8 +173,6 @@ impl Readers {
                 tracing::warn!("a urdr reader thread panicked");
             }
         }
-        self.threads = Readers::threads(path, n, &self.rx)?;
-        Ok(())
     }
 
     /// N reader threads on RX, each on a read-only connection of PATH.
@@ -237,6 +256,20 @@ pub(crate) async fn lane_read<R: Send + 'static>(
     });
     reads.send(ReadMsg::Run(run)).map_err(|_| Error::Closed)?;
     answer.await.map_err(|_| Error::Closed)?
+}
+
+/// FOLDER, or the nearest folder above it that is there (a store's folder that is not made yet is on that disk).
+fn nearest_folder<'p>(b: &saman::Blocking, folder: &'p std::path::Path) -> &'p std::path::Path {
+    let mut at = folder;
+    loop {
+        if eitri::fs::metadata(b, at).is_ok_and(|m| m.is_dir()) {
+            return at;
+        }
+        match at.parent().filter(|p| !p.as_os_str().is_empty()) {
+            Some(up) => at = up,
+            None => return std::path::Path::new("."),
+        }
+    }
 }
 
 /// The store's folder and file (`code/ab12.db`): its name in the pressure's fact.
@@ -456,7 +489,8 @@ impl Store {
 
     /// The one open: OPTS' disks (none: a private one, with the limits' hold) say which disk the store joins; its health
     /// is the class of the store's beat; its writes say how the store commits. A writable store takes the file's lease
-    /// (`<file>.writer`) first: a second writer of the file is refused ([`Error::Leased`]).
+    /// (`<file>.writer`) first: a writer of the file in another process refuses it ([`Error::Leased`]), and one of this
+    /// process is waited for until its end.
     pub(crate) fn spawn_in(
         b: &saman::Blocking,
         spec: StoreSpec,
@@ -481,9 +515,20 @@ impl Store {
                 &private
             }
         };
-        // one writer of the file, in this process and in any other: the lease is held until the connection is closed
+        // one writer of the file, in this process and in any other: the lease is held until the connection is closed. A
+        // store with an opening rule whose file cannot be made yet (its folder is not there) starts `NotReady(Missing)`:
+        // its next group (or `open_again`) takes the lease and opens the file (`Serve::reopen`). Why, for the log.
+        let mut missing: Option<String> = None;
         let lease = if writable {
-            Some(crate::lease::Lease::take(b, &spec.path)?)
+            match crate::lease::Lease::take(b, &spec.path) {
+                Ok(l) => Some(l),
+                Err(e @ Error::Leased { .. }) => return Err(e),
+                Err(e) if writes.open.is_some() => {
+                    missing = Some(e.to_string());
+                    None
+                }
+                Err(e) => return Err(e),
+            }
         } else {
             None
         };
@@ -495,7 +540,22 @@ impl Store {
         // the drill's slow open (test-hooks)
         #[cfg(feature = "test-hooks")]
         disks.wait_open_hold(Some(&beat));
-        let (mut conn, outcome) = crate::serve::open_owner(b, &spec, writes.open.as_ref())?;
+        let opened = match &missing {
+            Some(_) => None,
+            None => match crate::serve::open_owner(b, &spec, writes.open.as_ref()) {
+                Ok(x) => Some(x),
+                Err(e) if writes.open.is_some() => {
+                    missing = Some(e.to_string());
+                    None
+                }
+                Err(e) => return Err(e),
+            },
+        };
+        // a store with no file yet holds a stand-in connection that serves nothing (every group opens the file first)
+        let (mut conn, outcome) = match opened {
+            Some(x) => x,
+            None => (crate::open::open_memory()?, None),
+        };
         let id = crate::serve::file_id(b, &spec.path);
         // the frames in the log after the last commit: SQLite's WAL hook sets it on this thread, and this thread reads it
         let log = Arc::new(AtomicU64::new(0));
@@ -503,7 +563,7 @@ impl Store {
         let touched: Option<crate::serve::Touched> =
             writes.publish.as_ref().map(|_| Arc::default());
         // the bytes of a WAL page, for the frames' size
-        let page: u64 = if writable {
+        let page: u64 = if writable && missing.is_none() {
             crate::serve::prepare(&mut conn, &log, touched.as_ref())?
         } else {
             4096
@@ -511,10 +571,11 @@ impl Store {
         let (tx, rx) = mpsc::channel::<Job>(QUEUE);
         // every store reads on connections of its own (a read-only store too: its owner thread only holds the file open);
         // a writable store's WAL is flushed by a thread of its own
-        let readers = Some(Readers::start(
-            &spec.path,
-            readers.unwrap_or_else(|| spec.mode.readers()),
-        )?);
+        let n = readers.unwrap_or_else(|| spec.mode.readers());
+        let readers = Some(match missing {
+            Some(_) => Readers::deferred(n),
+            None => Readers::start(&spec.path, n)?,
+        });
         let reads = readers.as_ref().map(|r| r.tx.clone());
         // the fault drill's hold of these disks' sync threads (test-hooks)
         #[cfg(feature = "test-hooks")]
@@ -543,9 +604,10 @@ impl Store {
                 )
             }) as crate::serve::MakeSyncer
         });
+        // a store with no file yet starts its sync thread at its open (`Serve::reopen`)
         let syncer = match &make_syncer {
-            Some(make) => Some(make(&spec.path)?),
-            None => None,
+            Some(make) if missing.is_none() => Some(make(&spec.path)?),
+            _ => None,
         };
         let running: Running = Arc::default();
         // the open is done: the thread waits for work
@@ -566,7 +628,8 @@ impl Store {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(std::path::Path::new("."));
-        let member = disks.join(b, folder, &name)?;
+        // a folder that is not there yet is on the disk of the nearest one that is
+        let member = disks.join(b, nearest_folder(b, folder), &name)?;
         let pressure = member.watch();
         let disk = member.viewer();
         let out = Out {
@@ -577,7 +640,13 @@ impl Store {
             held: held.clone(),
         };
         let (track, state) = Track::new();
-        track.transition(crate::serve::input_of(outcome.as_ref()));
+        match &missing {
+            Some(why) => {
+                tracing::info!(path = %path.display(), "urdr: the store's file cannot be made yet ({why}): it opens at its next group");
+                track.transition(Input::Opened(Err(crate::state::NotReady::Missing)));
+            }
+            None => track.transition(crate::serve::input_of(outcome.as_ref())),
+        }
         let (acks_tx, acks) = watch::channel(0);
         let serve = Serve::new(crate::serve::Parts {
             spec,
@@ -657,9 +726,13 @@ impl Store {
     }
 
     /// Stop the thread and wait for it, which closes the connection: the one end of a store (a drop only reports).
-    /// Blocking: not for an async worker. The stop waits for room in a full queue, so it is always delivered.
+    /// It blocks until the thread has ended; it never waits for room in the queue (so a runtime's thread may call it, as
+    /// the graph writer's callers do): a full queue's stop is the thread's own ask, as in [`Store::close`].
     pub fn shutdown(mut self) {
-        saman::delivered(self.tx.blocking_send(Job::Stop), "urdr store stop");
+        if self.tx.try_send(Job::Stop).is_err() {
+            // a full queue: the thread's own ask (the end below) asks again; a gone thread needs none
+            tracing::debug!("the urdr store's queue is full: the shutdown asks again");
+        }
         if self.thread.end_unbounded() == End::Panicked {
             tracing::warn!("the urdr store thread panicked outside a request");
             self.track.transition(Input::Panicked);
