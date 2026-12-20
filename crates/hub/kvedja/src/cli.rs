@@ -30,7 +30,7 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20      ratatoskr job approve ID [--budget USD] | status [ID] | stop ID | resume ID [--budget USD]   [--json]\n\
     \x20      ratatoskr browser install [--version V] | list   [--json]   (the agent browser: a pinned download; what sessions get)\n\
     \x20      ratatoskr machines report --machine M --ttl SECS [--json FILE|-]   (a machine's slots, from jobq)\n\
-    \x20      ratatoskr runner list [--json] | add HOST --trust T [--name N] [--profile P] [--accept A] [--root DIR] [--prefix P]\n\
+    \x20      ratatoskr runner list [--json] | add HOST --trust T [--name N] [--role dedicated|shared] [--accept A] [--root DIR] [--prefix P]\n\
     \x20          | check NAME | bench NAME | upgrade NAME | trust NAME T | unbench NAME | remove NAME [--yes] | audit   (the runners)\n\
     \x20      ratatoskr runner feature NAME F on|off --project P   (a runner's opt-in for a project; NAME local: this machine)\n\
     \x20      ratatoskr jobs [--once]   (the runners' live jobs and each machine)\n\

@@ -529,7 +529,7 @@ fn hello_and_probe_come_from_the_platform() {
 }
 
 /// [D] The probe and every ready say the memory the machine has available, so the hub can tell a user whose floor and
-/// reserve leave no room for jobs; a workstation's `--reserve-mib` is the reserve the budget takes.
+/// reserve leave no room for jobs; a shared machine's `--reserve-mib` is the reserve the budget takes.
 #[test]
 fn the_available_memory_and_the_set_reserve_reach_the_hub() {
     saman::entry(|b| {

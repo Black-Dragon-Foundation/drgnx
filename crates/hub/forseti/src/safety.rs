@@ -10,7 +10,7 @@ pub const STEP_MIB: u64 = 1024;
 /// `MemoryMax` sits this far above `MemoryHigh` once it has come down.
 pub const MAX_ABOVE_HIGH_MIB: u64 = 512;
 
-/// The cap's bound while no scheduler runs: dedicated `MemTotal − 3 GiB`, workstation `MemTotal − 8 GiB` (the user's
+/// The cap's bound while no scheduler runs: dedicated `MemTotal − 3 GiB`, shared `MemTotal − 8 GiB` (the user's
 /// usual apps and their reserve).
 pub fn static_ceiling(role: MachineRole, mem_total_mib: u64) -> u64 {
     let keep = match role {

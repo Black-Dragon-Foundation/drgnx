@@ -111,10 +111,10 @@ The runner disk design (spec `2026-12-06-runner-disk-design`) adds a pure engine
 stays until the guard, the register and the hub move onto the engine; then it goes. The engine takes no file, clock or
 thread: every size is bytes, every time epoch seconds, and a test gives both.
 
-- **Policy** (`policy`). `resolve(T, profile, raw, caps)` gives a `DiskPolicy` for a disk of `T` bytes, and the
+- **Policy** (`policy`). `resolve(T, role, raw, caps)` gives a `DiskPolicy` for a disk of `T` bytes, and the
   `Notice`s of what it changed.
   - The defaults are a share of `T` between a lower and an upper clamp: stop floor `S` 2 % (2 to 20 GB), `F_low` 8 %
-    (8 to 80 GB), `F_high` = `F_low` + 4 % (4 to 40 GB), `total` 50 % (dedicated) or 25 % (workstation), `reserve` the
+    (8 to 80 GB), `F_high` = `F_low` + 4 % (4 to 40 GB), `total` 50 % (dedicated) or 25 % (shared), `reserve` the
     lower of 5 % of `T` and a quarter of `total`.
   - The lower clamps shrink on a disk under 56 GB (to a seventh of the disk for `S` and the gap, two sevenths for
     `F_low`), so a 14 GB hosted disk keeps its floors of 2 and 4 GB.
@@ -471,8 +471,8 @@ from the settings; `jobs.sizing.control` is the targets table.
 The pure half of jobq §5.5's four layers; the shell writes the top slice's `MemoryHigh` and `MemoryMax` every 2 s
 and reads the PSI files every second.
 
-- **The cap.** `static_ceiling(profile, mem_total)` bounds it while no scheduler runs (dedicated `MemTotal − 3 GiB`,
-  workstation `MemTotal − 8 GiB`). `cap_target(ours_used, MemAvailable, reserve_user, floor, ceiling)` is
+- **The cap.** `static_ceiling(role, mem_total)` bounds it while no scheduler runs (dedicated `MemTotal − 3 GiB`,
+  shared `MemTotal − 8 GiB`). `cap_target(ours_used, MemAvailable, reserve_user, floor, ceiling)` is
   `ours_used + MemAvailable − reserve_user − floor`, never above the ceiling. `cap_step(high, max, target, step)`:
   raising writes `MemoryMax = target + 512 MiB` first, then `MemoryHigh = target`; lowering writes `MemoryHigh =
   target` at once, then brings `MemoryMax` down by at most one step toward `target + 512 MiB`. The step is

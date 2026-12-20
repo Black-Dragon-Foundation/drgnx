@@ -89,7 +89,7 @@ pub struct SizingSettings {
     pub light_cap_mib: u64,
     /// The wait after a pause or an eviction, seconds.
     pub settle_s: u64,
-    /// The wait after a memory-fact trigger, seconds (a workstation: 5).
+    /// The wait after a memory-fact trigger, seconds (a shared machine: 5).
     pub danger_settle_s: u64,
     /// A victim must free this share of the deficit, percent.
     pub free_share_pct: u64,
@@ -111,7 +111,7 @@ pub struct SizingSettings {
     /// What the user keeps free on the machine, MiB (`reserve-mib`, a machine's own key). None: the role's own
     /// ([`crate::Limits::for_role`]).
     pub reserve_mib: Option<u64>,
-    /// What the user keeps free on the machine, threads (`reserve-threads`, a machine's own key). None: the profile's own.
+    /// What the user keeps free on the machine, threads (`reserve-threads`, a machine's own key). None: the role's own.
     pub reserve_threads: Option<u32>,
     /// What a `shared` machine keeps for its user's working set while the user is away, MiB (`away-reserve-mib`, a
     /// machine's own key). The reserve of that mode is the larger of it and the user session's need.

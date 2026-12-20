@@ -35,13 +35,13 @@ tests point it at fixture trees; `Probe::system(name, scheduler, slice_root, fol
   `/proc/meminfo` (zram and swap files count; `Swap::usable` is total and free above zero).
 - **`machine(now, limits) -> MachineState`**: `MemTotal` and `MemAvailable`; PSI `avg10` of system memory and CPU
   `some` and IO `full`, and the user's apps' memory `some` (`app.slice/memory.pressure`) when the limits read it
-  (the workstation profile); disk free and size of the runner folder's filesystem (`statvfs`); mains power; the boot
+  (the `shared` role); disk free and size of the runner folder's filesystem (`statvfs`); mains power; the boot
   id; and the other schedulers' live reservations (below). What runs is the scheduler's to fill in. In a
   `test-hooks` build only, a `test-machine.json` in the runner folder (`{psi, disk_free_gb, disk_total_gb,
   mem_available_mib, on_ac}`, each optional) stands in for those figures: a fake runner shares its host's pressure
   files, memory, disk and power supplies, so the fleet rows set a quiet machine on mains power instead of admitting
-  on the host's load (or refusing a `workstation` job because the host shows a battery). A file that doesn't
-  parse is an error, never the host's figures; the limits judging the figures are the profile's, unchanged.
+  on the host's load (or refusing a job on a `shared` machine because the host shows a battery). A file that doesn't
+  parse is an error, never the host's figures; the limits judging the figures are the role's, unchanged.
 - **`cgroup(slice) -> CgroupStat`**: `memory.current`, `memory.stat`'s `file`, `anon`, `kernel` and `shmem`, `memory.peak`,
   `memory.events`'
   `oom_kill` and `oom_group_kill`, `cpu.stat`'s `usage_usec` and `memory.pressure`. A slice's cgroup is found the way
@@ -132,7 +132,7 @@ none; a feature without a record fails the launch with its name.
 
 **Attempts** (`darwin::attempt`, `darwin::jobexec`, `darwin::sandbox`; `serve::platform::DarwinPlatform`). launchd
 takes no job from an ssh login (its Background session refuses `launchctl bootstrap user/<uid>`), so `launch` starts
-`sleipnir job-exec <dir>` with `setsid`, in a session of its own that outlives the link (on a workstation at nice 10,
+`sleipnir job-exec <dir>` with `setsid`, in a session of its own that outlives the link (on a `shared` machine at nice 10,
 which every process of the job inherits: Linux's CPU and IO weights of 20), and writes
 `job-exec.pid` (`<pid> <start time>`, atomically); its own early errors go to `job-exec.log`. The attempt is active
 while that pid has that start time (a reused pid is not), and `kill` is SIGKILL to its process group (job-exec and
@@ -292,7 +292,7 @@ job only on a `mine` runner that has them enabled for the job's project (`queue:
 ### The slice tree (`linux::slices`)
 
 ```text
-<root>.slice                 MemoryHigh / MemoryMax (the cap); workstation: CPUWeight=20 IOWeight=20
+<root>.slice                 MemoryHigh / MemoryMax (the cap); shared: CPUWeight=20 IOWeight=20
   <root>-work.slice          AllowedCPUs
     <root>-work-<id>.slice   one job: accounting, stop, kill
       <unit>.service         job-exec (OOM score 900), with the podman client and conmon

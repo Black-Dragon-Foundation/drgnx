@@ -262,8 +262,9 @@ own (`[jobs.sizing.machine.NAME]`; a project never sets them): `reserve-mib` (at
 `reserve-threads` (set at the top of the table they are refused, and so is a count above 4294967295). A light runner, such
 as the hub's own machine, keeps the value you set in place of its 2048 MiB. A project table that does not decode is
 ignored alone and said once in the hub's log: your values and the machine's hold. Removing a runner takes its two keys
-out. Without them the profile's own holds: a workstation keeps 4096 MiB and 4 threads, a dedicated runner
-keeps none (its floor alone). Any profile may be given a reserve; the memory comes out of the budget and the threads out
+out. Without them the role's own holds: a `shared` machine keeps 4096 MiB and 4 threads, a `dedicated` runner
+keeps none (its floor alone; `dedicated-reserve-mib` and `dedicated-reserve-threads` above give it one). Either role may
+be given a reserve; the memory comes out of the budget and the threads out
 of the cores that admission and the jobserver pool count (at least one stays). `ratatoskr runner profile NAME … --reserve-mib
 N --reserve-threads N` writes these two keys, so the flag and the setting are one value. For a desktop that keeps 2048
 MiB and 2 threads:

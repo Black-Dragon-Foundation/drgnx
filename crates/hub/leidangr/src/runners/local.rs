@@ -2,14 +2,14 @@
 //! with `forseti`'s admission instead of a fixed number of slots.
 //!
 //! - **Linux** ([`Admission::Live`]): `forseti::admit` over `sleipnir::linux::probe` (memory, pressure, disk, power,
-//!   the other schedulers' reservations) under the `workstation` profile, and a reservation of its own per job in the
+//!   the other schedulers' reservations) under the `shared` role's limits, and a reservation of its own per job in the
 //!   reservation protocol, as scheduler `drgnx-hub`.
 //! - **A macOS hub** ([`Admission::Fixed`]): `Limits::fixed_slots(4)`, admission by count.
 //!
 //! A probe that can't read the machine falls back to the fixed count, saying so once. The user's servers (no time
 //! box) never come here: they start at once and count only in the memory the probe reads.
 //!
-//! The laptop is a light runner (§4.8, [`local_limits`]): the workstation profile with light jobs only, 2 GiB kept for
+//! The laptop is a light runner (§4.8, [`local_limits`]): the `shared` role's limits with light jobs only, 2 GiB kept for
 //! its user and the app gate; its disk guard is a runner's ([`LocalRunner::disk_pass`]: the same register, `plan` and
 //! `apply`, in process, over the hub's job folder).
 
@@ -30,7 +30,7 @@ pub const FIXED_SLOTS: u32 = 4;
 /// How long one disk pass here may size items: it runs under the queue's lock.
 const MEASURE_BUDGET: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// This machine's limits: the workstation profile's as a light runner's ([`Limits::light_runner`]), the rules the
+/// This machine's limits: the `shared` role's as a light runner's ([`Limits::light_runner`]), the rules the
 /// in-process `serve` takes too.
 pub fn local_limits(mem_total_mib: u64, cores: u32) -> Limits {
     Limits::for_role(MachineRole::Shared, mem_total_mib, cores).light_runner()
@@ -49,7 +49,7 @@ pub fn pass_on(
     let Ok(first) = df() else {
         return vec![];
     };
-    // the hub's machine is a workstation: its register's policy, else the built-in one for this disk
+    // the hub's machine is a shared one: its register's policy, else the built-in one for this disk
     let policy = reg.policy_or_builtin(first.total, MachineRole::Shared);
     let pass = forseti::disk::plan::Pass {
         df: first,
@@ -417,8 +417,8 @@ impl LocalRunner {
         self.admission
     }
 
-    /// How many jobs this machine takes at once, as the machines list shows it: the count, or live the workstation
-    /// profile's threads (the CPUs usable less the user's four); the fallback count when the probe can't say.
+    /// How many jobs this machine takes at once, as the machines list shows it: the count, or live the `shared`
+    /// role's threads (the CPUs usable less the user's four); the fallback count when the probe can't say.
     pub fn slots(&self, b: &saman::Blocking) -> usize {
         if let Admission::Fixed(n) = self.admission {
             return n as usize;
@@ -764,7 +764,7 @@ mod tests {
         .unwrap();
     }
 
-    // [D] pure: by count, the slots; live, the machine's own figures under the workstation profile
+    // [D] pure: by count, the slots; live, the machine's own figures under the `shared` role
     fn unknown() -> Expected {
         Expected {
             minutes: 10.0,
