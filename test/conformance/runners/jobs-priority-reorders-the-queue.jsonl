@@ -1,4 +1,4 @@
-{"scenario": "runners/jobs-priority-reorders-the-queue", "requires": ["v1", "test-hooks"], "doc": "[B] jobs/priority moves a queued job ahead at once: one job slot (DRGNX_TEST_JOB_SLOTS=1), held by a job parked on a FIFO; a job queued first and a background job queued after it; the background job goes to urgent (its row's priority is 1), and when the slot frees it runs first, so the job queued first sees its mark."}
+{"scenario": "runners/jobs-priority-reorders-the-queue", "requires": ["v1", "test-hooks"], "doc": "[B] jobs/priority moves a queued job ahead at once: one job slot (DRGNX_TEST_JOB_SLOTS=1), held by a job parked on a FIFO; two background jobs (priority 5) queued after it; the second of them goes to urgent (its row's priority is 1), and when the slot frees it runs first, so the job queued first sees its mark."}
 {"do": "root"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkfifo $ROOT/gate"], "expect_code": 0}
 {"do": "start", "hub": "h", "env": {"DRGNX_TEST_JOB_SLOTS": "1"}}
@@ -8,7 +8,7 @@
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "exec/start", "params": {"argv": ["sh", "-c", "cat $ROOT/gate"], "cwd": "$ROOT"}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:first", "text": "$string"}}, "within_ms": 10000}
-{"do": "send", "conn": "c", "json": {"id": 2, "method": "exec/start", "params": {"argv": ["sh", "-c", "if [ -e $ROOT/mark ]; then echo after; else echo before; fi"], "cwd": "$ROOT"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "exec/start", "params": {"argv": ["sh", "-c", "if [ -e $ROOT/mark ]; then echo after; else echo before; fi"], "cwd": "$ROOT", "background": true}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:second", "text": "$string"}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "exec/start", "params": {"argv": ["sh", "-c", "touch $ROOT/mark"], "cwd": "$ROOT", "background": true}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"id": "$capture:third", "text": "$string"}}, "within_ms": 10000}

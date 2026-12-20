@@ -5042,8 +5042,8 @@ that no queue holds it. `ExecRow` gained `machine`, `attempt`,
 A job has one live priority, its `own` in the job store. The start's request is kept apart, as it was asked
 (`Placement::asked_priority`: `exec/start`'s `priority` on the user's connections, or a check's stage word): it sets the
 first `own` when the job enters the queue (`ExecSpec::priority`), and nothing writes it again. `exec/bump` and
-`jobs/priority {job|tag, priority}` (`ratatoskr jobs priority J|tag=T urgent|gate|author|background`) both go through
-the queue's one writer of `own` (`set_own_in`, in the owner thread): it changes a live job only, and asks the queue to
+`jobs/priority {job|tag, priority}` (`ratatoskr jobs priority J|tag=T urgent|gate|author|background`) go through the
+queue's one writer, and so does a check that joins a job in flight and raises it to its own stage's priority: the one writer of `own` (`set_own_in`, in the owner thread): it changes a live job only, and asks the queue to
 place again at once (an event, no wait for the tick). A queued job moves in the order; a running one keeps its attempt,
 and the allocator reads the new priority. `exec/get`'s `priority` is `own`.
 

@@ -579,12 +579,17 @@ impl Queue {
             .collect()
     }
 
-    /// The one writer of a job's live priority (`own`), for `jobs priority` and a bump alike: live job ID goes to TO,
-    /// and the queue is asked to place again at once (an event; a running job keeps its attempt, the allocator reads the
-    /// new priority). The start's `asked_priority` is never rewritten. False when ID is not a live job of the queue.
-    fn set_own_in(&self, st: &mut Core, id: &str, to: Priority) -> bool {
+    /// The one writer of a job's live priority (`own`), for `jobs priority`, a bump and a joining check's raise alike:
+    /// live job ID goes to TO, and the queue is asked to place again at once (an event; a running job keeps its attempt,
+    /// the allocator reads the new priority). The start's `asked_priority` is never rewritten. False when ID is not a
+    /// live job of the queue, or the store refused the write (logged).
+    pub(super) fn set_own_in(&self, st: &mut Core, id: &str, to: Priority) -> bool {
         let live = st.job(id).is_some_and(|j| j.phase.ended().is_none());
-        if !live || st.store.edit(id, |j| j.own = to).is_err() {
+        if !live {
+            return false;
+        }
+        if let Err(e) = st.store.edit(id, |j| j.own = to) {
+            tracing::warn!("runners: job {id}: {}", e.message());
             return false;
         }
         st.ask_place();
