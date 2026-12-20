@@ -41,6 +41,10 @@ enum Launched {
     Failed,
 }
 
+/// Why a check's stage that the hub started with no inputs synced did not run (`infra: setup`).
+const NO_INPUTS: &str =
+    "the stage was started with no inputs synced: it never runs on an empty source";
+
 /// What `start` asks of an attempt beyond its record.
 pub(super) struct StartAsk {
     pub image: Option<String>,
@@ -93,6 +97,11 @@ impl Ctx {
                     c.src
                 })
                 .map_err(villa::Error::unavailable),
+            // a check's stage (a pack job that builds no artifact) reads its tree's synced inputs: started with none, it
+            // would run on the attempt's empty source and fail as the project's own error
+            None if meta.spec.derived.expand && meta.spec.derived.build.is_none() => {
+                Err(villa::Error::unavailable(NO_INPUTS))
+            }
             None => Ok(dir.join("src")),
         };
         if sync.is_some() {

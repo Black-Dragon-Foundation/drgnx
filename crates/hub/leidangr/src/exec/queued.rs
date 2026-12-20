@@ -531,6 +531,10 @@ impl Inner {
     /// The inputs of job ID, frozen for the runners that may take it, and its placement with the machine it stays on
     /// when they can't be (not a git worktree, a submodule's change). The freeze is blocking work ([`Inner::freeze_inputs`]):
     /// it never runs on a thread of the runtime.
+    ///
+    /// A check's stage is always frozen: every runner, this machine's in-process one too, runs it on its synced inputs,
+    /// whatever runners are linked now (a hub that has just started, a runner machine that is down). A command is frozen
+    /// only when a runner other than this machine's is linked; one that is not frozen has no inputs, so it stays here.
     pub(super) async fn placed_frozen(
         &self,
         id: &str,
@@ -538,8 +542,12 @@ impl Inner {
         who: &Who,
     ) -> Result<(Placement, Option<sync::Frozen>), Refusal> {
         let mut place = self.placed(id, spec, who)?;
-        let remote = self.queue.remote_runners().await.unwrap_or(0);
-        if remote == 0 || !place.may_leave() || place.unregistered.is_some() {
+        let stage = place.pack.is_some();
+        if place.unregistered.is_some() || (!stage && !place.may_leave()) {
+            return Ok((place, None));
+        }
+        if !stage && self.queue.remote_runners().await.unwrap_or(0) == 0 {
+            place.local_only = true;
             return Ok((place, None));
         }
         let tree = spec.forseti_spec(id, &self.hooks.memory, &who.0).tree;

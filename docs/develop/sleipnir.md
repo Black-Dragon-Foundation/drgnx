@@ -1911,6 +1911,12 @@ for that fetch only (`Live::origin_cred`), never handed to the job, and goes to 
 for an `http(s)://` origin or `OriginCred::SshKey` otherwise; a fetch naming a key that didn't come fails the sync. A sync that fails (a bad repository id, a bundle that doesn't check, a
 fetch that fails) ends the attempt `infra: setup`, with why in its log.
 
+A check's stage always has inputs: the hub freezes them at submit, whatever runners are linked then (a hub that has just
+started, a runner machine that is down), as this machine's in-process runner needs them too; a command that is not
+frozen stays on this machine. A stage (a pack job that builds no artifact, `derived.expand` and no `derived.build`) that
+`start` finds with no inputs synced ends `infra: setup` and is never launched: on the attempt's empty `src/` it ran and
+failed as the project's own error ("could not find `Cargo.toml` in `/work`", 2026-12-20).
+
 **`start`** of a synced attempt first holds its slot at the inputs (`slot::hold`, moving it with `slot::update` under
 the slot's update lock: the mirror's commit, then the overlay from the blob store; a slot another job reads at other
 inputs ends the attempt `infra: setup`) and runs the job on the slot, or on `slot::private_copy` in
