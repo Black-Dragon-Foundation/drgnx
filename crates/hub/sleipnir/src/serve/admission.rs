@@ -514,7 +514,13 @@ impl<W: Write + 'static> Serve<W> {
                 self.link.released(&r.job);
                 // what it holds is a change of the state: the next loop reads the machine and says so
                 self.ready_due = true;
-                self.send(&Frame::Admit { r, grant })
+                if self.send(&Frame::Admit { r, grant }) == Next::Stop {
+                    return Next::Stop;
+                }
+                // the controller counts the admitted job's reserve at once: its state (and a pull, in `fill`) never says
+                // the room the job took is free, also before the next look
+                self.ctl_step(forseti::control::Event::JobWaiting, None)
+                    .map_or(Next::Go, |(_, n)| n)
             }
         }
     }

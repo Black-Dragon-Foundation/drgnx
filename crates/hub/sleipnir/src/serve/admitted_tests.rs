@@ -105,19 +105,26 @@ fn a_pull_before_the_first_job_launches_sees_the_firsts_memory_taken() {
             matches!(first.first(), Some(Frame::Admit { .. })),
             "{first:?}"
         );
-        // the controller's word after the first job: it holds (a second job of this size does not fit what is left with
-        // the cache margin), so no pull of it asks the hub for one. The runner refuses nothing of this kind.
-        let state = first.iter().rev().find_map(|f| match f {
-            Frame::State { frame, .. } => Some(frame.state.clone()),
-            _ => None,
-        });
+        // the controller's word after the first job, before it launches or is read: the job's room is owed (its estimate,
+        // 1,024 MiB, less its read use, 0), so no state and no pull says the 2,252 MiB are still free
+        let frees: Vec<i64> = first
+            .iter()
+            .skip(1)
+            .filter_map(|f| match f {
+                Frame::State { frame, .. } => Some(frame.free_for_jobs_mib),
+                Frame::Pull {
+                    free_for_jobs_mib, ..
+                } => Some(*free_for_jobs_mib),
+                _ => None,
+            })
+            .collect();
         assert!(
-            matches!(state, Some(forseti::control::State::Hold(_))),
-            "the state after the first job holds: {first:?}"
+            !frees.is_empty(),
+            "the admission is a change of the state: {first:?}"
         );
         assert!(
-            !first.iter().any(|f| matches!(f, Frame::Pull { .. })),
-            "{first:?}"
+            frees.iter().all(|f| *f <= 2252 - 1024),
+            "the first job's memory is taken: {first:?}"
         );
     })
     .unwrap();
