@@ -15,6 +15,7 @@ mod dep_info;
 mod jobserver_cargo;
 #[cfg(feature = "std-owners")]
 mod key_bin;
+#[cfg(feature = "std-owners")]
 mod one_writer;
 #[cfg(feature = "linux")]
 mod rk;

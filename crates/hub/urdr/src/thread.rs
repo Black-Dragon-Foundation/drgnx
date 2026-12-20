@@ -1584,6 +1584,7 @@ mod pressure_tests {
 
     /// A test that waits for a store's work can take the disk's speed out of the judgement: a store told to judge by
     /// limits no disk reaches stays `normal` through commits that its own limits would call slow.
+    #[cfg(feature = "test-hooks")]
     #[test]
     fn a_store_told_to_judge_by_other_limits_ignores_a_slow_commit() {
         saman::entry(|b| {
@@ -1771,6 +1772,7 @@ mod pressure_tests {
     /// extension, no 70 MiB write), the limits of a commit's time and a request's age are out of reach (the real WAL
     /// limits stay), and a slow commit is forced by an event to show that the disk's speed decides nothing here (a loaded
     /// disk once made the small commit that cuts the log take 4.4 s, and the old test read `saturated` for it).
+    #[cfg(feature = "test-hooks")]
     #[test]
     fn a_large_wal_file_with_no_frame_pending_reads_normal_and_asks_for_no_checkpoint() {
         saman::entry(|b| {

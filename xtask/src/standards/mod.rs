@@ -17,6 +17,7 @@
 
 mod allows;
 mod deps;
+mod feature_off;
 mod locks;
 mod scan;
 mod schema;
@@ -563,6 +564,7 @@ fn scan_file(
         hits.extend(state::scan(&parsed, &ctx));
     }
     hits.extend(allows::check(&parsed, table, krate));
+    hits.extend(feature_off::check(&parsed, table, krate));
     hits.into_iter()
         .map(|h| Finding {
             file: rel.clone(),

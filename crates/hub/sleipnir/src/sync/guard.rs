@@ -557,6 +557,7 @@ pub(crate) fn take_lock(
 /// Blocks until no process holds item ID's maker lock under ROOT (the kernel gives the lock when its holder ends or
 /// dies), then lets it go. Made for a thread that waits for an event the kernel is the source of: no timer, no probe loop.
 /// STARTED runs right before the thread blocks (a test hook: it says the wait began; the serve passes a no-op).
+#[cfg(feature = "runner")]
 pub(crate) fn wait_free(
     b: &saman::Blocking,
     root: &Path,
