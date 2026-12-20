@@ -4,8 +4,8 @@
 {"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "runner_accept", "runner": "r1", "within_ms": 15000}
-{"do": "expect", "conn": "r1", "json": {"t": "hello", "hub_id": "hub"}, "within_ms": 10000}
-{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": 6, "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
+{"do": "expect", "conn": "r1", "json": {"t": "hello", "version": "$capture:proto", "hub_id": "hub"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": "$proto", "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
 {"do": "send", "conn": "r1", "json": {"t": "disk", "free": 800000000000, "total": 1000000000000, "ours": 0, "round": 1}}
 {"do": "poll", "conn": "c", "json": {"id": 1, "method": "runners/disk", "params": {"name": "r1"}}, "expect": {"id": 1, "result": {"machines": [{"name": "r1"}]}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "runners/reclaim", "params": {"name": "r1", "dry_run": true}}}
