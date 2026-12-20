@@ -265,9 +265,10 @@ impl Queue {
         let prio = |j: &QJob| eff.get(&JobId(j.id.clone())).copied().unwrap_or(j.own);
         let whole = |j: &QJob| j.spec.lane == forseti::Lane::Timing { pinned: None };
         let live = st.store.live_arcs();
+        // a job the user paused waits for the user, not for room: its priority holds nothing back
         st.drain_behind = live
             .iter()
-            .filter(|j| !whole(j))
+            .filter(|j| !whole(j) && !matches!(j.phase, Phase::Held(Held::Paused { .. })))
             .map(|j| prio(j))
             .chain(st.local_running(eff).iter().map(|r| r.priority))
             .filter(|p| *p >= Priority::P2)

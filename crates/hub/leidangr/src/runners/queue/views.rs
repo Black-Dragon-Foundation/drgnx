@@ -986,7 +986,8 @@ impl Queue {
     /// `jobs/status`'s waiters: each queued job's place in the order the scheduler reads at its tick (the effective
     /// priority, lifted by what waits on a job and by its own wait, then the shortest expected job first;
     /// `forseti::queue_order`, less the fairness between projects that the tick adds), the priority that order reads,
-    /// and the head of the queue with what it needs. Read from the store each time, never kept.
+    /// and the head of the queue with what it needs. A job the user paused has no place and is never the head: it waits
+    /// for the user, not for room. Read from the store each time, never kept.
     pub(super) fn waiter_lines_in(
         &self,
         st: &mut Core,
@@ -996,7 +997,7 @@ impl Queue {
         let eff = Self::effective_in(st, &all);
         let queued: Vec<Job> = live
             .iter()
-            .filter(|j| j.phase.queued())
+            .filter(|j| j.phase.queued() && !matches!(j.phase, Phase::Held(Held::Paused { .. })))
             .map(Self::forseti_job)
             .collect();
         let now = crate::clock::wall_secs() as u64;
