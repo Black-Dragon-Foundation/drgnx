@@ -116,11 +116,11 @@ pub(crate) fn next(s: &StoreState, input: Input) -> StoreState {
     match (s, input) {
         (StoreState::Ended(e), _) => StoreState::Ended(e.clone()),
         (_, Input::Panicked) => StoreState::Ended(End::Panicked),
+        (_, Input::Closed) => StoreState::Ended(End::Closed),
         (StoreState::Stuck { since_ms, call }, _) => StoreState::Stuck {
             since_ms: *since_ms,
             call: call.clone(),
         },
-        (_, Input::Closed) => StoreState::Ended(End::Closed),
         (_, Input::Stuck { since_ms, call }) => StoreState::Stuck { since_ms, call },
         (_, Input::Opened(Ok(()))) => StoreState::Ready,
         (_, Input::Opened(Err(why))) | (_, Input::FileChanged(why)) => StoreState::NotReady(why),

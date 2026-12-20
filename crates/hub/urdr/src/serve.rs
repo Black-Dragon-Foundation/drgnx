@@ -345,9 +345,7 @@ impl Serve {
                     Some(e) => {
                         saman::delivered(reply.send(Err(e)), "urdr truncate reply");
                     }
-                    None => {
-                        saman::delivered(reply.send(Ok(false)), "urdr truncate reply");
-                    }
+                    None => keeper.truncate(reply),
                 }
             }
             let next = match waiting.interactive.pop_front() {
@@ -387,7 +385,7 @@ impl Serve {
                         Lane::Interactive => &mut waiting.interactive,
                         Lane::Background => &mut waiting.background,
                     };
-                    while group.len() < 1
+                    while group.len() < self.writes.group.max(1)
                         && let Some(Req {
                             kind: Kind::Write(_),
                             ..
@@ -522,7 +520,11 @@ impl Serve {
         for (_, req, refused) in answered {
             req.ask.end(refused);
         }
-        self.acks.send_if_modified(|_| floor == u64::MAX);
+        self.acks.send_if_modified(|a| {
+            let moved = *a != floor;
+            *a = floor;
+            moved
+        });
     }
 
     /// One group: `BEGIN IMMEDIATE`, each write (in its own savepoint for `Isolate`), `COMMIT`, then the publish hook,
@@ -538,9 +540,7 @@ impl Serve {
             return Serve::refuse(group, || Error::ReadOnly);
         }
         // the owner's rule said "not ready": it runs again for this group
-        if let crate::StoreState::NotReady(NotReady::Refused(_)) = self.track.now()
-            && floor_never(self.floor)
-        {
+        if let crate::StoreState::NotReady(NotReady::Refused(_)) = self.track.now() {
             self.reopen(b, keeper, None);
         }
         if let Some(e) = self.refusal() {
@@ -550,7 +550,7 @@ impl Serve {
                 _ => Error::NotReady(text.clone()),
             });
         }
-        if let Some(why) = self.changed(b).filter(|_| floor_never(self.floor)) {
+        if let Some(why) = self.changed(b) {
             // the group that sees another file is refused: its writes were meant for the file that was there
             Serve::refuse(group, || Error::Replaced);
             return self.reopen(b, keeper, Some(why));
@@ -583,7 +583,7 @@ impl Serve {
 
     /// The transaction of one group.
     fn commit_group(&mut self, group: Vec<(Seq, Req)>, beat: &saman::beat::Beat) -> Grouped {
-        let on_fail = OnFail::Isolate;
+        let on_fail = self.writes.on_fail;
         let fail = |group: Vec<(Seq, Req)>, text: String, busy: bool| match on_fail {
             OnFail::Isolate => Grouped::Failed {
                 answered: group
@@ -680,11 +680,6 @@ impl Serve {
             took,
         }
     }
-}
-
-/// Stub: never true for a real store.
-fn floor_never(floor: Seq) -> bool {
-    floor == Seq::MAX
 }
 
 /// How a group's transaction ended.

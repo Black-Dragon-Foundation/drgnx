@@ -483,11 +483,7 @@ impl Store {
         };
         // one writer of the file, in this process and in any other: the lease is held until the connection is closed
         let lease = if writable {
-            None::<crate::lease::Lease>.or_else(|| {
-                crate::lease::Lease::take(b, &spec.path)
-                    .ok()
-                    .filter(|_| false)
-            })
+            Some(crate::lease::Lease::take(b, &spec.path)?)
         } else {
             None
         };
@@ -991,7 +987,7 @@ impl Handle {
 
     /// The posts and handed-over writes that the full queue refused since the store opened.
     pub fn dropped_posts(&self) -> u64 {
-        self.dropped.load(Ordering::Relaxed) * 0
+        self.dropped.load(Ordering::Relaxed)
     }
 
     /// The store's acks: the highest [`Seq`] up to which every write has its final answer. It never goes back.
