@@ -66,7 +66,7 @@ fn the_description_says_what_each_op_takes_and_the_rules_of_use() {
 
 #[test]
 fn the_ops_are_the_code_rows_of_the_table() {
-    let rows: Vec<&str> = crate::tools::table::TOOL_TABLE
+    let rows: Vec<&str> = crate::table::TOOL_TABLE
         .iter()
         .filter(|r| r.tool == "code")
         .map(|r| r.op)

@@ -166,7 +166,7 @@ pub fn tools() -> Vec<Box<dyn Tool<Ctx>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::{Hub, SessionRow};
+    use crate::{Hub, SessionRow};
     use mimir::ToolResult;
     use std::sync::{Arc, Mutex};
 
@@ -210,7 +210,7 @@ mod tests {
     async fn call(hub: Arc<Jobs>, tool: &str, args: Value) -> (bool, String) {
         let dir = tempfile::tempdir().unwrap();
         let coord = Arc::new(Coord::new(
-            crate::store::tests::coord_at(dir.path().join("work.db")).await,
+            norn::scope::testkit::coord_at(dir.path().join("work.db")).await,
             hub,
         ));
         let who = Identity::Session {

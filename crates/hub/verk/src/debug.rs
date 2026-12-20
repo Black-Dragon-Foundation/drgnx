@@ -195,7 +195,7 @@ pub fn tools() -> Vec<Box<dyn Tool<Ctx>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::{Hub, SessionRow};
+    use crate::{Hub, SessionRow};
     use mimir::ToolResult;
     use std::sync::{Arc, Mutex};
 
@@ -226,7 +226,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let hub = Arc::new(Calls::default());
             let coord = Arc::new(Coord::new(
-                crate::store::tests::coord_at(dir.path().join("work.db")).await,
+                norn::scope::testkit::coord_at(dir.path().join("work.db")).await,
                 hub.clone(),
             ));
             let who = Identity::Session {
@@ -283,7 +283,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let hub = Arc::new(Calls::default());
             let coord = Arc::new(Coord::new(
-                crate::store::tests::coord_at(dir.path().join("work.db")).await,
+                norn::scope::testkit::coord_at(dir.path().join("work.db")).await,
                 hub.clone(),
             ));
             let outside = |role| Identity::Outside {
@@ -313,11 +313,11 @@ mod tests {
                 .write(
                     urdr::graph::TxMeta::new("user", urdr::graph::Class::User, "test"),
                     move |tx| {
-                        Ok(crate::bindings::bind(
+                        Ok(norn::bindings::bind(
                             tx,
                             "claude",
                             &root,
-                            crate::matrix::Role::Worker,
+                            norn::matrix::Role::Worker,
                         )?)
                     },
                 )
@@ -325,7 +325,7 @@ mod tests {
                 .unwrap();
             match read
                 .call(
-                    &(coord, outside(Some(crate::matrix::Role::Worker))),
+                    &(coord, outside(Some(norn::matrix::Role::Worker))),
                     args.clone(),
                 )
                 .await

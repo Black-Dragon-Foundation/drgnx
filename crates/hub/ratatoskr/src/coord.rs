@@ -20,7 +20,6 @@ use norn::read::decisions::{self as decision_log, Decision as Logged};
 #[cfg(test)]
 use norn::store::CoordDb;
 use norn::store::CoordError;
-use norn::tools::{Hub, SessionRow};
 use norn::write::{event, messages, review};
 use runstav::methods::Params;
 use runstav::methods::coord as api;
@@ -31,6 +30,7 @@ use std::sync::Arc;
 use std::time::Duration;
 #[cfg(test)]
 use urdr::graph::Class as TxClass;
+use verk::{Hub, SessionRow};
 
 // the writer (what a write wakes, its `tx` row, a writer's error as a method answers it) lives in `vitni`, so the
 // jobs (`leidangr`) write through it too
@@ -226,7 +226,7 @@ pub async fn broadcast_events(front: Arc<Front>) {
     }
 }
 
-/// The hub as the coordination tools see it (`norn::tools::Hub`).
+/// The hub as the coordination tools see it (`verk::Hub`).
 pub struct ToolHub {
     pub signals: Arc<Signals>,
     /// The editors the settings tools ask (unified-settings Task 32).
@@ -646,7 +646,7 @@ impl Hub for ToolHub {
     fn pair_write(
         &self,
         sid: &str,
-        w: norn::tools::pair::PairWrite,
+        w: verk::pair::PairWrite,
     ) -> BoxFuture<'_, Result<String, String>> {
         let found = self.session(sid);
         Box::pin(async move { stjorn::host::AgentSession::pair_write(&*found?.port(), w).await })
@@ -656,7 +656,7 @@ impl Hub for ToolHub {
         &self,
         event: runstav::methods::settings::Proposed,
         wait: Duration,
-    ) -> BoxFuture<'_, norn::tools::EditorAnswer> {
+    ) -> BoxFuture<'_, runstav::methods::settings::EditorAnswer> {
         Box::pin(self.editors.propose(event, wait))
     }
 
@@ -668,14 +668,11 @@ impl Hub for ToolHub {
     ) -> BoxFuture<'_, Option<Vec<Value>>> {
         Box::pin(
             self.editors
-                .explain(scope, names, root, norn::tools::settings::EXPLAIN_WAIT),
+                .explain(scope, names, root, verk::settings::EXPLAIN_WAIT),
         )
     }
 
-    fn extension_fact(
-        &self,
-        id: &str,
-    ) -> BoxFuture<'_, Option<norn::tools::extensions::ExtensionFact>> {
+    fn extension_fact(&self, id: &str) -> BoxFuture<'_, Option<verk::extensions::ExtensionFact>> {
         let front = self.front.get().and_then(std::sync::Weak::upgrade);
         let id = id.to_string();
         Box::pin(async move { front?.extensions.fact(&id).await })

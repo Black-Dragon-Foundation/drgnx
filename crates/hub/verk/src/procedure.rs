@@ -59,7 +59,7 @@ impl CoordTool for ProcedureGet {
                 .to_owned();
             let pack = coord
                 .db()
-                .read(move |c| crate::read::evidence::pack_of_job(c, &job))
+                .read(move |c| norn::read::evidence::pack_of_job(c, &job))
                 .await
                 .map_err(|e| format!("{e:?}"))?;
             answer(pack.as_ref(), args.name.as_deref())

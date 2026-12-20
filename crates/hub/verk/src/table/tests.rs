@@ -4,10 +4,10 @@
 //! test-pattern: pure (A). The table and the built tool lists in, the names compared.
 
 use super::*;
-use crate::matrix::Role;
-use crate::tools::{
+use crate::{
     BRIDGE_TOOLS, Ctx, ToolSets, hub_only_tools, records, session_tools, tools, tools_for_tier,
 };
+use norn::matrix::Role;
 use std::collections::BTreeSet;
 
 fn names(v: Vec<Box<dyn mimir::Tool<Ctx>>>) -> Vec<String> {
@@ -35,7 +35,7 @@ fn every_served_tool_has_one_row() {
         let rows = TOOL_TABLE.iter().filter(|r| r.name == n).count();
         // a body that serves many ops (`code`) has one row for each of its ops, and no other body does
         if n == "code" {
-            assert_eq!(rows, crate::tools::code::OPS.len(), "{n} has {rows} rows");
+            assert_eq!(rows, crate::code::OPS.len(), "{n} has {rows} rows");
         } else {
             assert_eq!(rows, 1, "{n} has {rows} rows");
         }
@@ -155,9 +155,9 @@ fn the_hub_only_list_is_the_rows_without_a_tier() {
     assert!(rows.contains(&"job_start") && rows.contains(&"merge"));
     assert_eq!(tierless(), rows);
     // the session test's list: the rows without a tier that are no role's own
-    let own: BTreeSet<String> = names(crate::tools::manager_tools())
+    let own: BTreeSet<String> = names(crate::manager_tools())
         .into_iter()
-        .chain(names(crate::tools::pair_tools()))
+        .chain(names(crate::pair_tools()))
         .collect();
     let want: Vec<&str> = rows.into_iter().filter(|n| !own.contains(*n)).collect();
     assert_eq!(hub_only_tools(), want);

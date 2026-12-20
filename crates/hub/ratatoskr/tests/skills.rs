@@ -68,8 +68,8 @@ fn backticked(source: &str) -> impl Iterator<Item = &str> {
 
 #[test]
 fn each_skill_names_only_ops_the_process_tier_serves() {
-    let process = norn::tools::surface::Surface::of(&norn::tools::surface::Caller::bound(
-        norn::tools::ToolTier::Process,
+    let process = verk::surface::Surface::of(&verk::surface::Caller::bound(
+        verk::ToolTier::Process,
         false,
     ));
     let all = PROCESS
@@ -89,7 +89,7 @@ fn each_skill_names_only_ops_the_process_tier_serves() {
             // the ops of `tools` are its own (help, list, load)
             // the surface of a process bridge says whether it serves the call; a rare tool not loaded yet is served
             if let Err(e) = process.resolve(tool, &op)
-                && e.why != norn::tools::surface::Why::NotServedNow
+                && e.why != verk::surface::Why::NotServedNow
             {
                 panic!("{name} names `{part}`, the process tier does not serve it: {e}");
             }
@@ -100,7 +100,7 @@ fn each_skill_names_only_ops_the_process_tier_serves() {
 #[test]
 fn no_shipped_text_names_an_old_tool() {
     use ratatoskr::agents_kit::events::{ASK, BOOTSTRAP, CAPTURE_ASK};
-    let old = norn::tools::table::retired_names();
+    let old = verk::table::retired_names();
     let skills = PROCESS
         .iter()
         .map(|t| (t.name, t.source))

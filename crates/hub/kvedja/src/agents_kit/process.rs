@@ -1,6 +1,6 @@
 //! The process skills, built in from the repository's `skills/`: drgnx's eight skills of the work loop. Each `SKILL.md`
 //! has a `name` (its folder) and a `description` that starts "Use when". Their tools are the ones the process tier serves
-//! (`norn::tools`); the rest of a process is enforced by the hub, so a skill holds only what an agent must do and the
+//! (`verk`); the rest of a process is enforced by the hub, so a skill holds only what an agent must do and the
 //! stop reasons.
 
 use super::texts::Text;

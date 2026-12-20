@@ -15,7 +15,7 @@ use std::sync::Mutex;
 
 use super::table::{self, Writes};
 use super::{Ctx, ToolSets, ToolTier};
-use crate::matrix::Role;
+use norn::matrix::Role;
 use runstav::methods::mcp::{SurfaceAnswer, SurfaceKind, SurfaceParams, SurfaceTool};
 
 /// The tools an agent lists only after it loads them.

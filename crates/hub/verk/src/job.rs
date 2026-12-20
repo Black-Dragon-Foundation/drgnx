@@ -11,15 +11,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::guard::{CoordTool, guarded, text_cut};
-use super::{Coord, Ctx, Identity};
-use crate::matrix::Action;
-use crate::read::decisions::{Decision, decisions_since};
-use crate::read::tasks::tasks;
-use crate::store::{CoordError, WTx};
-use crate::write::decisions::{Decide, DecideResult, annotate, decide, link_about};
-use crate::write::messages::{Send as SendMessage, SendResult, send};
-use crate::write::meta::note_held;
-use crate::write::tasks::{ClaimResult, claim, set_status};
+use super::{Coord, Ctx, Identity, Who};
+use norn::matrix::Action;
+use norn::read::decisions::{Decision, decisions_since};
+use norn::read::tasks::tasks;
+use norn::store::{CoordError, WTx};
+use norn::write::decisions::{Decide, DecideResult, annotate, decide, link_about};
+use norn::write::messages::{Send as SendMessage, SendResult, send};
+use norn::write::meta::note_held;
+use norn::write::tasks::{ClaimResult, claim, set_status};
 
 /// This file's tools.
 pub fn tools() -> Vec<Box<dyn mimir::Tool<Ctx>>> {
@@ -263,7 +263,7 @@ struct RecordDecisionArgs {
     /// Where it came from: from-brief, own or needs-user
     origin: Option<String>,
     /// What it rests on (at most 12)
-    sources: Option<Vec<crate::write::work::Source>>,
+    sources: Option<Vec<norn::write::work::Source>>,
 }
 
 #[derive(Serialize)]
@@ -302,7 +302,7 @@ async fn record_decision(
     let role = who.outside_role();
     let bound = role.is_some();
     if !bound {
-        who.not_outside("record_decision")?;
+        crate::not_outside(who, "record_decision")?;
     }
     let me = who.me()?.to_owned();
     if let Some(o) = args.origin.as_deref()
@@ -314,7 +314,7 @@ async fn record_decision(
     }
     // the user's decisions are the manager's to record (work tracking §5.8), with the user's words as a source
     if args.origin.as_deref() == Some("needs-user") {
-        if who.outside_role() != Some(crate::matrix::Role::Manager) {
+        if who.outside_role() != Some(norn::matrix::Role::Manager) {
             return Err(
                 "only the manager records the user's decisions (needs-user): record yours from-brief, or ask the manager"
                     .into(),
@@ -324,7 +324,7 @@ async fn record_decision(
             .sources
             .iter()
             .flatten()
-            .any(|s| matches!(s, crate::write::work::Source::Said { .. }))
+            .any(|s| matches!(s, norn::write::work::Source::Said { .. }))
         {
             return Err(
                 "a needs-user decision quotes the user's words among its sources ({\"said\": \"…\"})".into(),
@@ -349,11 +349,11 @@ async fn record_decision(
         }
         // a job's task is drgnx's: a decision in one would be current, and an outside agent's is always proposed
         if let Some(t) = &args.task {
-            who.not_outside(&format!("task {t}"))?;
+            crate::not_outside(who, &format!("task {t}"))?;
         }
     }
     if let Some(s) = &args.sources {
-        crate::write::work::check_sources(s).map_err(|e| e.to_string())?;
+        norn::write::work::check_sources(s).map_err(|e| e.to_string())?;
     }
     if let Some(role) = role {
         // it replaces only a decision it recorded itself (another's is the user's or its author's to replace), so
@@ -380,10 +380,10 @@ async fn record_decision(
         let record = args
             .replaces
             .map_or_else(|| "a new decision".to_owned(), |n| format!("decision #{n}"));
-        let change = crate::grants::Change::of("record_decision", &record, &args);
+        let change = norn::grants::Change::of("record_decision", &record, &args);
         coord
             .hub()
-            .gate(&me, role, crate::matrix::Action::GraphChange, true, change)
+            .gate(&me, role, norn::matrix::Action::GraphChange, true, change)
             .await?;
     }
     let sources = args.sources.clone().filter(|s| !s.is_empty());
@@ -543,10 +543,10 @@ async fn outside_task_gate(
             role: Some(role),
             ..
         } => {
-            let change = crate::grants::Change::of(tool, task, &(task, what));
+            let change = norn::grants::Change::of(tool, task, &(task, what));
             coord.hub().gate(id, *role, action, false, change).await
         }
-        other => other.not_outside(tool),
+        other => crate::not_outside(other, tool),
     }
 }
 
@@ -566,7 +566,7 @@ async fn claim_task(coord: &Coord, who: &Identity, args: ClaimArgs) -> Result<St
     let clash = coord
         .db()
         .read(move |c| {
-            Ok(crate::write::process::claim_overlap(c, &named)
+            Ok(norn::write::process::claim_overlap(c, &named)
                 .ok()
                 .flatten())
         })

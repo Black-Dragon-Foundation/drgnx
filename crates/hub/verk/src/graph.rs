@@ -13,11 +13,11 @@ use urdr::graph::schema::SENTINEL;
 use urdr::graph::walk::{self, Budget, PathQ, Seen, Walk, WalkError, WalkOut};
 
 use super::tracker::{Answer, Look, RichTool, caller_of, err, rich};
-use super::{Coord, Ctx, Identity};
-use crate::store::CoordError;
-use crate::tracker::opt;
-use crate::trust::authored;
-use crate::write::cards::{NewCard, card_create};
+use super::{Coord, Ctx, Identity, Who};
+use norn::store::CoordError;
+use norn::tracker::opt;
+use norn::trust::authored;
+use norn::write::cards::{NewCard, card_create};
 
 /// This file's tools.
 pub fn tools() -> Vec<Box<dyn Tool<Ctx>>> {
@@ -303,7 +303,7 @@ async fn walk_answer(coord: &Coord, out: WalkOut) -> Result<Answer, String> {
 /// the file is now: `current`, `moved` (to the end of its `renamed_to` links) or `gone`.
 fn who_touched(
     c: &Connection,
-    caller: &crate::scope::Caller,
+    caller: &norn::scope::Caller,
     now: f64,
     path: &str,
     since: Option<i64>,
@@ -518,13 +518,13 @@ impl RichTool for MyGrants {
 async fn my_grants(coord: &Coord, who: &Identity) -> Result<Answer, String> {
     let caller = caller_of(coord, who, false).await?;
     let now = coord.now();
-    let filter = crate::grants::Filter {
+    let filter = norn::grants::Filter {
         who: None,
         active: Some(true),
     };
     let grants = coord
         .db()
-        .read(move |c| Ok(crate::grants::list(c, &caller, &filter, now)?))
+        .read(move |c| Ok(norn::grants::list(c, &caller, &filter, now)?))
         .await
         .map_err(err)?;
     let rows: Vec<Value> = grants

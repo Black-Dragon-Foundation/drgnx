@@ -7,9 +7,9 @@ use runstav::methods::plans::ReportSubmit;
 use serde_json::json;
 
 use super::guard::{CoordTool, guarded};
-use super::{Coord, Ctx, Identity};
-use crate::store::CoordError;
-use crate::write::reports::{file, task_of};
+use super::{Coord, Ctx, Identity, Who};
+use norn::store::CoordError;
+use norn::write::reports::{file, task_of};
 
 pub struct ReportSubmitTool;
 
@@ -25,7 +25,7 @@ impl CoordTool for ReportSubmitTool {
         args: ReportSubmit,
     ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
-            who.not_outside("report_submit")?;
+            crate::not_outside(who, "report_submit")?;
             let me = who.me()?.to_owned();
             let sid = match who {
                 Identity::Session { sid, .. } => Some(sid.clone()),

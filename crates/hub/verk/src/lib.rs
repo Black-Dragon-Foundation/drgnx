@@ -1,6 +1,7 @@
-//! The 16 coordination tools on `mimir` (docs/develop/coordination.md, "The tools").  The types and the list are
-//! Task 0's, so Tasks 7, 8 and 9 build in parallel: Task 7 fills `identity`, `guard` and `report`, Task 8 `job` and
-//! `read`, and none of them edits this file's list.
+//! Verk: the 16 coordination tools on `mimir` (docs/develop/coordination.md, "The tools"), the `work` and `memory`
+//! facades, and the memory and research ops. The tools own no store: every write goes through `norn`'s writers (the
+//! one writer of each `work.db` table), so a change in a tool rebuilds the tools' users, not `norn`'s 19 dependents.
+//! Who calls a tool is `norn::identity::Identity` (the policy in `norn` reads it too).
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -9,8 +10,9 @@ use mimir::BoxFuture;
 
 use urdr::graph::{ReadPool, WriterHandle};
 
-use crate::deny::{DenyList, SharedDeny};
-use crate::store::CoordDb;
+use norn::deny::{DenyList, SharedDeny};
+use norn::identity::{self, Identity};
+use norn::store::CoordDb;
 
 pub mod code;
 pub mod comment;
@@ -21,7 +23,6 @@ pub mod gitfacts;
 pub mod graph;
 pub mod guard;
 pub mod huddle;
-pub mod identity;
 pub mod job;
 pub mod jobs;
 pub mod lanes;
@@ -42,45 +43,72 @@ pub mod surface;
 pub mod table;
 pub mod tracker;
 
-pub use settings::EditorAnswer;
 pub use tracker::{ToolSets, tools_for};
 
-/// Who is calling a tool.  Never built from a tool argument or an environment variable ([`identity`] holds its
-/// rules).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Identity {
-    /// From a session socket (Task 10); `home` is the cwd the session was minted with.  `sid` and `profile` (the
-    /// Urdr plan's Task 0) name the session in its writes' `tx` rows and in grants (`session:SID`, `profile:NAME`);
-    /// `profile` is `None` until `msession` keeps it (Urdr Task 15b).
-    Session {
-        agent: String,
-        sid: String,
-        profile: Option<String>,
-        job: Option<String>,
-        task: Option<String>,
-        home: PathBuf,
-    },
-    /// An outside bridge: `id` is `ext:KIND:PID-HASH`.  `role` is the user's binding for its kind and root as the
-    /// hub read it at `mcp/attach` (none: unbound); it picks the tool list only, the hub reads the binding again at
-    /// every call.
-    Outside {
-        id: String,
-        kind: String,
-        home: Option<PathBuf>,
-        role: Option<crate::matrix::Role>,
-    },
-    /// Read-only: writes answer "no agent identity".
-    None,
+use runstav::methods::settings::EditorAnswer;
+
+/// The `hello` note of an identity that is its pid alone (`drgnx-coord-mcp--parent`'s fallback).
+const PID_ALONE: &str = "the agent's start time could not be read: this identity is its pid alone, which another process may get later";
+
+/// The tools' checks of the caller's [`Identity`]: each refusal is the tool's answer text.
+trait Who {
+    /// The check every call starts with (`drgnx-coord-mcp--guard` calls `--identity`): an identity that is the user
+    /// ("user" in any case, spaces around it ignored) or not a plain id refuses every tool.
+    fn check(&self) -> Result<(), String>;
+    /// The caller's id for a write (`drgnx-coord-mcp--me`), checked; an error for a caller with no identity.
+    fn me(&self) -> Result<&str, String>;
+    /// `hello`'s note for an outside identity that is its pid alone, else `None`.
+    fn note(&self) -> Option<&'static str>;
 }
 
-impl Identity {
-    /// The `tx` row of a write by this caller through the tool TOOL (`mcp:<name>`): class `agent` for a session
-    /// drgnx runs, `ext` for an outside agent (and for no identity), its session, profile and job.  The project is
-    /// the one the hub resolved for the caller's folder (`Caller::from_identity`'s cache); this default cache has
-    /// none, so a tool that writes into a project passes its own [`crate::scope::Caller`].
-    pub fn tx_meta(&self, tool: &str) -> urdr::graph::TxMeta {
-        crate::scope::Caller::from_identity(self, &crate::project::ProjectCache::default())
-            .tx_meta(tool)
+impl Who for Identity {
+    fn check(&self) -> Result<(), String> {
+        let Some(id) = self.id() else { return Ok(()) };
+        if id.trim().eq_ignore_ascii_case("user") {
+            return Err(format!(
+                "\"user\" is the user: no agent speaks as the user (the agent's id is {id})"
+            ));
+        }
+        if !identity::plain_id(id) {
+            return Err(format!(
+                "The agent's id is not a plain id (letters, digits and . _ : - only, at most 64): {id:?}"
+            ));
+        }
+        if let Identity::Outside { kind, .. } = self
+            && !identity::valid_kind(kind)
+        {
+            return Err(format!(
+                "An agent kind is a short lower-case name (claude, codex, zed…), not {kind:?}"
+            ));
+        }
+        Ok(())
+    }
+
+    fn me(&self) -> Result<&str, String> {
+        self.check()?;
+        self.id().ok_or_else(|| {
+            "This server has no agent identity (it serves neither a drgnx session nor an outside agent that names its kind): it can only read"
+                .to_string()
+        })
+    }
+
+    fn note(&self) -> Option<&'static str> {
+        match self {
+            Identity::Outside { id, kind, .. } => id
+                .strip_prefix(&format!("ext:{kind}:"))
+                .filter(|tag| !tag.contains('-'))
+                .map(|_| PID_ALONE),
+            _ => None,
+        }
+    }
+}
+
+/// An error for an outside agent WHO calling TOOL (or naming a job's task, `task T`): the tool's answer text
+/// ([`identity::outside_refusal`]).
+fn not_outside(who: &Identity, tool: &str) -> Result<(), String> {
+    match who {
+        Identity::Outside { .. } => Err(identity::outside_refusal(tool, who)),
+        _ => Ok(()),
     }
 }
 
@@ -151,10 +179,10 @@ pub trait Hub: Send + Sync {
     fn gate(
         &self,
         _actor: &str,
-        _role: crate::matrix::Role,
-        _action: crate::matrix::Action,
+        _role: norn::matrix::Role,
+        _action: norn::matrix::Action,
         _own_record: bool,
-        _change: crate::grants::Change,
+        _change: norn::grants::Change,
     ) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async { Err("the matrix is the hub's: none here".to_string()) })
     }
@@ -221,7 +249,7 @@ pub trait Hub: Send + Sync {
 
     /// The role of the hub's session SID (its matrix column); `None` for an id the hub does not hold.  The default (no
     /// hub): none.
-    fn session_role(&self, _sid: &str) -> Option<crate::matrix::Role> {
+    fn session_role(&self, _sid: &str) -> Option<norn::matrix::Role> {
         None
     }
 
@@ -320,7 +348,7 @@ pub trait Hub: Send + Sync {
     /// default (no editors): nothing.
     fn card_event(&self, _event: serde_json::Value) {}
 
-    /// Build the review package of TASK, which went into its review (`crate::write::package::build`): the head and the
+    /// Build the review package of TASK, which went into its review (`norn::write::package::build`): the head and the
     /// test edits since the red run come from git, which only the hub reads. The package's id, or none when the task's
     /// runs do not name a red tree, a head and a worktree. The default (no hub): none.
     fn review_package(&self, _task: String) -> BoxFuture<'_, Result<Option<String>, String>> {
@@ -340,12 +368,12 @@ pub struct Coord {
     clock: Clock,
     graph: Option<GraphStore>,
     /// The folders tool callers work in, resolved to projects (Task 14: [`tracker::caller_of`]).
-    projects: Mutex<crate::project::ProjectCache>,
+    projects: Mutex<norn::project::ProjectCache>,
     /// The git facts of the folders callers work in, read from git at each call ([`gitfacts`]).
     git: Arc<gitfacts::GitFacts>,
     /// Where the hub's setting "only the user closes tasks" is asked, set once at start ([`Coord::with_closes`]); unset,
     /// only the user closes.
-    closes: Option<crate::tracker::CloseSource>,
+    closes: Option<norn::tracker::CloseSource>,
 }
 
 /// The graph store the schema-7 tools read and write through (the Urdr plan): set by the hub once its writer is
@@ -382,16 +410,16 @@ impl Coord {
     }
 
     /// This `Coord` asking SOURCE whether only the user closes tasks.
-    pub fn with_closes(mut self, source: crate::tracker::CloseSource) -> Coord {
+    pub fn with_closes(mut self, source: norn::tracker::CloseSource) -> Coord {
         self.closes = Some(source);
         self
     }
 
     /// The close rule of the project at FOLDER (none: the user's own value), asked now. Never call it inside a write.
-    pub async fn closes_in(&self, folder: Option<std::path::PathBuf>) -> crate::tracker::CloseRule {
+    pub async fn closes_in(&self, folder: Option<std::path::PathBuf>) -> norn::tracker::CloseRule {
         match &self.closes {
-            Some(source) => crate::tracker::CloseRule::fixed(source(folder).await),
-            None => crate::tracker::CloseRule::default(),
+            Some(source) => norn::tracker::CloseRule::fixed(source(folder).await),
+            None => norn::tracker::CloseRule::default(),
         }
     }
 
@@ -400,16 +428,16 @@ impl Coord {
     pub async fn closes_for_task(
         &self,
         id: &str,
-    ) -> Result<crate::tracker::CloseRule, crate::store::CoordError> {
+    ) -> Result<norn::tracker::CloseRule, norn::store::CoordError> {
         if self.closes.is_none() {
-            return Ok(crate::tracker::CloseRule::default());
+            return Ok(norn::tracker::CloseRule::default());
         }
         let id = id.to_owned();
         let folder = self
             .db
             .read(move |c| {
                 let project = urdr::graph::entity::by_id(c, &id)?.and_then(|e| e.project);
-                Ok(crate::tracker::project_folder(c, project)?)
+                Ok(norn::tracker::project_folder(c, project)?)
             })
             .await?;
         Ok(self.closes_in(folder).await)
@@ -427,7 +455,7 @@ impl Coord {
     }
 
     /// The folders resolved to projects so far.
-    pub fn projects(&self) -> &Mutex<crate::project::ProjectCache> {
+    pub fn projects(&self) -> &Mutex<norn::project::ProjectCache> {
         &self.projects
     }
 
@@ -584,8 +612,8 @@ pub fn hub_only_tools() -> Vec<&'static str> {
 
 /// The tools a hub session of ROLE is served with SETS: today's list, the conflict tools, the area slices (work,
 /// memory and process) and the role's own tools (a manager's, a chat's pair tools).
-pub fn session_tools(sets: ToolSets, role: crate::matrix::Role) -> Vec<Box<dyn mimir::Tool<Ctx>>> {
-    use crate::matrix::Role;
+pub fn session_tools(sets: ToolSets, role: norn::matrix::Role) -> Vec<Box<dyn mimir::Tool<Ctx>>> {
+    use norn::matrix::Role;
     let mut all = match role {
         // a manager's list does not follow its task or profile
         Role::Manager => tools_for(ToolSets {
@@ -628,6 +656,54 @@ pub fn pair_tools() -> Vec<Box<dyn mimir::Tool<Ctx>>> {
 mod core_tests {
     use super::*;
     use mimir::{Tool, ToolResult};
+
+    #[test]
+    fn only_unbound_outside_agents_are_refused_the_task_tools() {
+        let out = Identity::outside("zed", 9, Some(1.0), None).unwrap();
+        assert_eq!(
+            not_outside(&out, "claim_task").unwrap_err(),
+            "claim_task needs the user's binding for zed agents in this folder (ratatoskr outside bind --kind zed --root DIR --role worker); until then report with report_edit and note_add"
+        );
+        assert_eq!(not_outside(&session("s-1"), "claim_task"), Ok(()));
+        assert_eq!(not_outside(&Identity::None, "claim_task"), Ok(()));
+    }
+
+    fn session(agent: &str) -> Identity {
+        Identity::Session {
+            agent: agent.into(),
+            sid: "s1".into(),
+            profile: None,
+            job: Some("j".into()),
+            task: Some("j#1".into()),
+            home: PathBuf::from("/w"),
+        }
+    }
+
+    #[test]
+    fn the_user_is_never_an_identity() {
+        for id in ["user", "User", " USER ", "uSeR"] {
+            let e = session(id).me().unwrap_err();
+            assert!(e.starts_with("\"user\" is the user"), "{id}: {e}");
+        }
+        assert!(session("a]b").check().is_err());
+        assert_eq!(session("s-1").me(), Ok("s-1"));
+        assert!(
+            Identity::None
+                .me()
+                .unwrap_err()
+                .contains("no agent identity")
+        );
+        assert_eq!(Identity::None.check(), Ok(()));
+    }
+
+    #[test]
+    fn only_an_identity_of_its_pid_alone_has_a_hello_note() {
+        let who = Identity::outside("codex", 4242, Some(1_700_000_000.4), None).unwrap();
+        assert_eq!(who.note(), None);
+        let alone = Identity::outside("codex", 7, None, None).unwrap();
+        assert_eq!(alone.note(), Some(PID_ALONE));
+        assert_eq!(session("s-1").note(), None);
+    }
 
     #[test]
     fn the_core_and_manager_tools_are_their_lists_and_new_names() {
@@ -786,7 +862,7 @@ mod core_tests {
     /// own: a manager's, a chat's pair tools), and an outside agent has no tool a session lacks.
     #[test]
     fn a_session_list_is_the_outside_full_list_plus_the_hub_only_tools() {
-        use crate::matrix::Role;
+        use norn::matrix::Role;
         let names = |v: Vec<Box<dyn Tool<Ctx>>>| {
             let mut n: Vec<String> = v.iter().map(|t| t.name().to_owned()).collect();
             n.sort();
@@ -849,7 +925,7 @@ mod core_tests {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
             let coord = Arc::new(Coord::new(
-                crate::store::tests::coord_at(dir.path().join("work.db")).await,
+                norn::scope::testkit::coord_at(dir.path().join("work.db")).await,
                 Arc::new(NoHub),
             ));
             let who = Identity::Session {

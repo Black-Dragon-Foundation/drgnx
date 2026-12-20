@@ -121,13 +121,13 @@ const GIT_ENV: [&str; 6] = [
 ];
 
 /// What git said: its output when it succeeded, `None` when it ran and failed (not a repository, no `HEAD`).
-pub(crate) type GitAnswer = villa::Result<Option<String>>;
+pub type GitAnswer = villa::Result<Option<String>>;
 
 /// git ARGS in DIR, blocking: its whole output; `Ok(None)` when it ran and failed, or DIR is not a folder; an error
 /// naming git when git is not the trusted one, cannot start, or takes over [`GIT_TIMEOUT`] (it is killed): no answer
 /// is never read as a "no". `draugr::git`'s overrides, no terminal, stdin closed, a minimal environment. With the
 /// `test-hooks` feature, the hub's seam `DRGNX_TEST_GIT=<program>` runs PROGRAM instead (a git that hangs).
-pub(crate) fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> GitAnswer {
+pub fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> GitAnswer {
     #[cfg(feature = "test-hooks")]
     if let Some(program) = stig::var_os("DRGNX_TEST_GIT") {
         return git_at(b, Path::new(&program), dir, args, GIT_TIMEOUT);

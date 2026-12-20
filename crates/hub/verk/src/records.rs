@@ -182,7 +182,7 @@ pub fn session_area_tools() -> Vec<Box<dyn Tool<Ctx>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::SessionRow;
+    use crate::SessionRow;
     use mimir::ToolResult;
     use std::sync::{Arc, Mutex};
 
@@ -191,7 +191,7 @@ mod tests {
 
     #[derive(Default)]
     struct Proposals(Mutex<Vec<Call>>);
-    impl crate::tools::Hub for Proposals {
+    impl crate::Hub for Proposals {
         fn sessions(&self) -> BoxFuture<'_, Option<Vec<SessionRow>>> {
             Box::pin(async { None })
         }
@@ -215,7 +215,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let hub = Arc::new(Proposals::default());
             let coord = Arc::new(Coord::new(
-                crate::store::tests::coord_at(dir.path().join("work.db")).await,
+                norn::scope::testkit::coord_at(dir.path().join("work.db")).await,
                 hub.clone(),
             ));
             let session = Identity::Session {
@@ -250,17 +250,17 @@ mod tests {
                 .write(
                     urdr::graph::TxMeta::new("user", urdr::graph::Class::User, "test"),
                     move |tx| {
-                        Ok(crate::bindings::bind(
+                        Ok(norn::bindings::bind(
                             tx,
                             "claude",
                             &root,
-                            crate::matrix::Role::Worker,
+                            norn::matrix::Role::Worker,
                         )?)
                     },
                 )
                 .await
                 .unwrap();
-            for who in [session, outside(Some(crate::matrix::Role::Worker))] {
+            for who in [session, outside(Some(norn::matrix::Role::Worker))] {
                 for (tool, args) in [(read, &read_args), (resolve, &resolve_args)] {
                     match tool.call(&(coord.clone(), who.clone()), args.clone()).await {
                         ToolResult::Ok { .. } => {}

@@ -108,8 +108,8 @@ async fn task_write(w: &Writer, p: Value) -> Value {
 
 struct Quiet;
 
-impl norn::tools::Hub for Quiet {
-    fn sessions(&self) -> mimir::BoxFuture<'_, Option<Vec<norn::tools::SessionRow>>> {
+impl verk::Hub for Quiet {
+    fn sessions(&self) -> mimir::BoxFuture<'_, Option<Vec<verk::SessionRow>>> {
         Box::pin(async { None })
     }
     fn notify(&self) {}
@@ -1425,10 +1425,10 @@ fn settings_confirm_settles_only_a_proposed_settings_change() {
             })
         };
         let other = propose("mcp:task_write/create", "task:p1").await.unwrap();
-        let mine = propose(norn::tools::settings::PROPOSED_TOOL, "task:p2")
+        let mine = propose(verk::settings::PROPOSED_TOOL, "task:p2")
             .await
             .unwrap();
-        let mine2 = propose(norn::tools::settings::PROPOSED_TOOL, "task:p3")
+        let mine2 = propose(verk::settings::PROPOSED_TOOL, "task:p3")
             .await
             .unwrap();
         let wr = &w;

@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 use urdr::graph::entity::{self, EntityNew, Origin};
 use urdr::graph::{Class, TxMeta};
 
-use crate::lifecycle::stage::{self, WorkKind};
-use crate::store::CoordDb;
-use crate::tools::{Coord, Hub, Identity, SessionRow};
+use crate::{Coord, Hub, Identity, SessionRow};
+use norn::lifecycle::stage::{self, WorkKind};
+use norn::store::CoordDb;
 
 struct NoHub;
 
@@ -84,12 +84,12 @@ async fn test_events(db: &CoordDb) -> Vec<Value> {
 fn report_test_without_a_run_record_satisfies_no_gate() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let db = crate::store::tests::coord_at(dir.path().join("work.db")).await;
+        let db = norn::scope::testkit::coord_at(dir.path().join("work.db")).await;
         let coord = Arc::new(Coord::new(db.clone(), Arc::new(NoHub)));
         db.write(hub(), |tx| {
             entity::create(tx, new("task:t1", "task"))?;
             entity::create(tx, new("run:rec-1", "run"))?;
-            let hub = crate::lifecycle::caller_of(tx);
+            let hub = norn::lifecycle::caller_of(tx);
             stage::start(tx, "task:t1", WorkKind::Trivial, &hub)?;
             Ok(())
         })

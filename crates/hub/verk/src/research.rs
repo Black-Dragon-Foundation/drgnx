@@ -6,10 +6,10 @@ use mimir::{BoxFuture, Tool};
 use serde_json::json;
 
 use super::guard::{CoordTool, guarded};
-use super::{Coord, Identity};
-use crate::lifecycle;
-use crate::write::memory::Scope;
-use crate::write::research::{
+use super::{Coord, Identity, Who};
+use norn::lifecycle;
+use norn::write::memory::Scope;
+use norn::write::research::{
     self as res, Evidence, FindingFields, Grade, ReadHow, ResearchFields, SourceFields, SourceLine,
 };
 

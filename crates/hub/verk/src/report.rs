@@ -19,15 +19,15 @@ use tokio::io::AsyncReadExt;
 
 use super::gitfacts::{Facts, GitRun};
 use super::guard::{CoordTool, guarded, line, lisp_trim, text_cut};
-use super::{Coord, Ctx, Identity};
-use crate::read::agents::{Agent, agent};
-use crate::read::tasks::{task_row, tasks};
-use crate::store::CoordError;
-use crate::write::agents::{AgentField, AgentRegister, agent_register, agent_seen_best_effort};
-use crate::write::event::{DATA_MAX, Event, EventKind, event, event_add_best_effort};
-use crate::write::messages::{Send as SendMessage, SendResult, send};
-use crate::write::meta;
-use crate::write::tasks::set_status;
+use super::{Coord, Ctx, Identity, Who};
+use norn::read::agents::{Agent, agent};
+use norn::read::tasks::{task_row, tasks};
+use norn::store::CoordError;
+use norn::write::agents::{AgentField, AgentRegister, agent_register, agent_seen_best_effort};
+use norn::write::event::{DATA_MAX, Event, EventKind, event, event_add_best_effort};
+use norn::write::messages::{Send as SendMessage, SendResult, send};
+use norn::write::meta;
+use norn::write::tasks::set_status;
 
 /// This file's tools.
 pub fn tools() -> Vec<Box<dyn mimir::Tool<Ctx>>> {
@@ -485,7 +485,7 @@ async fn own_task(
         .map_err(err)?
         .is_some()
     {
-        who.not_outside(&format!("task {task}"))?;
+        crate::not_outside(who, &format!("task {task}"))?;
     }
     Ok(Some(task))
 }
@@ -869,9 +869,9 @@ async fn touched(coord: &Coord, me: &str, root: &str, paths: &[String]) -> Resul
         .write(
             urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "mcp:report_edit"),
             move |tx| {
-                if let Some(lane) = crate::write::touched::lane_for(tx.sql(), Some(&me), &root)? {
+                if let Some(lane) = norn::write::touched::lane_for(tx.sql(), Some(&me), &root)? {
                     let files: Vec<PathBuf> = paths.iter().map(|p| root.join(p)).collect();
-                    crate::write::touched::record(tx, &lane, &files)?;
+                    norn::write::touched::record(tx, &lane, &files)?;
                 }
                 Ok(())
             },

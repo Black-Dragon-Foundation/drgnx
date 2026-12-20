@@ -14,7 +14,7 @@
 use std::time::Duration;
 
 use mimir::{BoxFuture, Tool};
-use runstav::methods::settings::{Proposed, SettingScope};
+use runstav::methods::settings::{EditorAnswer, Proposed, SettingScope};
 use runstav::secrets::looks_like_secret;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -25,12 +25,12 @@ use urdr::graph::guard::Target;
 use urdr::graph::{Class, TxState, WriteError};
 
 use super::tracker::{Answer, RichTool, caller_of, err, rich};
-use super::{Coord, Ctx, Identity};
-use crate::options::{self, deny};
-use crate::scope::Caller;
-use crate::store::CoordError;
-use crate::tracker::opt;
-use crate::write::cards::{NewCard, card_create};
+use super::{Coord, Ctx, Identity, Who};
+use norn::options::{self, deny};
+use norn::scope::Caller;
+use norn::store::CoordError;
+use norn::tracker::opt;
+use norn::write::cards::{NewCard, card_create};
 
 /// The tool of an agent's proposed settings tx (what `settings/confirm` settles).
 pub const PROPOSED_TOOL: &str = "mcp:settings_change";
@@ -54,17 +54,6 @@ const MAX_NAMES: usize = 64;
 /// This file's tools.
 pub fn tools() -> Vec<Box<dyn Tool<Ctx>>> {
     vec![rich(SettingsGet), rich(SettingsChange)]
-}
-
-/// What the editor did with a proposed change ([`super::Hub::propose`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum EditorAnswer {
-    /// No editor is connected: the change stays proposed.
-    NoEditor,
-    /// The editor has it; no answer within the wait.
-    Sent,
-    /// The editor wrote it (`ok`), or refused it with its error (the tx is undone).
-    Confirmed { ok: bool, error: Option<String> },
 }
 
 /// A change an agent asks for.
@@ -175,7 +164,7 @@ pub async fn propose(
         .db()
         .write(meta, move |tx| {
             let (id, project) = id_for(tx.sql(), &c, ch.scope, &ch.name)?;
-            crate::write::options::put_value(tx, &id, project, &ch.value)?;
+            norn::write::options::put_value(tx, &id, project, &ch.value)?;
             Ok(tx.id())
         })
         .await
@@ -536,11 +525,11 @@ mod tests {
     use urdr::graph::{ReadPool, TxMeta};
 
     use super::*;
-    use crate::deny::DenyList;
-    use crate::grants::{self, Access, What, Who};
-    use crate::project::ProjectRef;
-    use crate::store::CoordDb;
-    use crate::tools::{GraphStore, Hub, SessionRow};
+    use crate::{GraphStore, Hub, SessionRow};
+    use norn::deny::DenyList;
+    use norn::grants::{self, Access, What, Who};
+    use norn::project::ProjectRef;
+    use norn::store::CoordDb;
 
     /// A hub whose editor answers as told.
     #[derive(Default)]
@@ -606,7 +595,7 @@ mod tests {
         async fn new(b: &saman::Blocking, hub: EditorHub) -> World {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("work.db");
-            let db = crate::store::tests::coord_at(file.clone()).await;
+            let db = norn::scope::testkit::coord_at(file.clone()).await;
             db.write(TxMeta::new("hub", Class::System, "test"), |_| Ok(()))
                 .await
                 .unwrap();
@@ -1224,11 +1213,11 @@ mod tests {
             // bound as a worker by the user (an unbound one is refused before the body: Doc A F1)
             let root = w.home.clone();
             w.db.write(TxMeta::new("user", Class::User, "test"), move |tx| {
-                Ok(crate::bindings::bind(
+                Ok(norn::bindings::bind(
                     tx,
                     "claude",
                     &root,
-                    crate::matrix::Role::Worker,
+                    norn::matrix::Role::Worker,
                 )?)
             })
             .await
@@ -1237,7 +1226,7 @@ mod tests {
                 id: "ext:claude:1-ab".into(),
                 kind: "claude".into(),
                 home: Some(w.home.clone()),
-                role: Some(crate::matrix::Role::Worker),
+                role: Some(norn::matrix::Role::Worker),
             };
             let out = w
                 .call(

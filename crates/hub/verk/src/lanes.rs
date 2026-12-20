@@ -8,8 +8,8 @@ use serde_json::json;
 
 use super::guard::{CoordTool, guarded};
 use super::{Coord, Identity};
-use crate::write::flakes;
-use crate::write::lanes::{self, LanePut};
+use norn::write::flakes;
+use norn::write::lanes::{self, LanePut};
 
 /// `lane_read`'s arguments.
 #[derive(serde::Deserialize, schemars::JsonSchema)]

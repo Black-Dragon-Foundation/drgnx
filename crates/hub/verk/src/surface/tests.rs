@@ -2,7 +2,7 @@
 //! table, never with a count or a list written here.
 
 use super::*;
-use crate::tools::table::TOOL_TABLE;
+use crate::table::TOOL_TABLE;
 
 const TIERS: [ToolTier; 3] = [ToolTier::Core, ToolTier::Process, ToolTier::Full];
 const ROLES: [Role; 3] = [Role::Worker, Role::Manager, Role::Chat];

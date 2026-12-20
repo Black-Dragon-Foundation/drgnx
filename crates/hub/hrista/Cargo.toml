@@ -25,6 +25,7 @@ mimir = { path = "../mimir", features = ["fuzzing"] }
 bifrost = { path = "../bifrost", default-features = false }
 http = "1"
 norn = { path = "../norn", features = ["test-hooks"] }  # `schema::make_file`: the world a target builds has a work.db
+verk = { path = "../verk" }  # the coordination tools the targets serve
 brokkr = { path = "../brokkr" }
 urdr = { path = "../urdr", features = ["test-hooks"] }
 ferja = { path = "../ferja" }

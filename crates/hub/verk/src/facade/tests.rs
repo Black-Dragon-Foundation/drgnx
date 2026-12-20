@@ -1,8 +1,8 @@
 //! The renderer lists what the surface lists and runs what the surface resolves; it decides nothing itself.
 
 use super::*;
-use crate::tools::surface::{Caller, bodies_for};
-use crate::tools::{ToolTier, tools};
+use crate::surface::{Caller, bodies_for};
+use crate::{ToolTier, tools};
 
 /// The list CALLER is served with its LOADED rare tools, and the surface it is made from.
 fn rendered(caller: &Caller, loaded: &Arc<Loaded>) -> (Arc<Surface>, Bodies) {

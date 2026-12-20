@@ -65,7 +65,7 @@ fn read(c: &Tx, t: &Target) -> Result<Read, CoordError> {
     // the ids a query of (sid, start, the settings tool) answers
     let ids = |sql: &str| -> Result<Vec<String>, CoordError> {
         let mut st = c.prepare(sql)?;
-        let tool = norn::tools::settings::PROPOSED_TOOL;
+        let tool = verk::settings::PROPOSED_TOOL;
         let rows = st.query_map((&t.sid, start, tool), |r| r.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     };

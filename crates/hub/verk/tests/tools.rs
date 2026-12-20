@@ -8,11 +8,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use mimir::{BoxFuture, ToolResult};
+use norn::identity::Identity;
 use norn::store::CoordDb;
-use norn::tools::guard::IDENTITY_ARGS;
-use norn::tools::{Clock, Coord, Hub, Identity, SessionRow, tools};
 use serde_json::{Value, json};
 use urdr::Connection;
+use verk::guard::IDENTITY_ARGS;
+use verk::{Clock, Coord, Hub, SessionRow, tools};
 
 use crate::fixtures;
 
@@ -1616,7 +1617,7 @@ async fn bound_as(w: &World, kind: &'static str, role: norn::matrix::Role) -> Id
 
 /// Call tool NAME of LIST as the server does.
 async fn call_in(
-    list: &[Box<dyn mimir::Tool<norn::tools::Ctx>>],
+    list: &[Box<dyn mimir::Tool<verk::Ctx>>],
     coord: &Arc<Coord>,
     who: &Identity,
     name: &str,
@@ -1644,9 +1645,9 @@ fn the_outside_tools_reach_the_hub_as_a_bound_agent() {
             let w = World::new(b, &[]);
             let hub = GateHub::new(Ok(()));
             let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
-            let list = norn::tools::records::outside_tools();
+            let list = verk::records::outside_tools();
             let names: Vec<&str> = list.iter().map(|t| t.name()).collect();
-            assert_eq!(names, norn::tools::outside_tool_names());
+            assert_eq!(names, verk::outside_tool_names());
             let me = bound(&w, norn::matrix::Role::Worker).await;
             let id = me.id().unwrap().to_owned();
             let calls = [
@@ -1900,7 +1901,7 @@ fn the_task_tools_of_a_bound_outside_agent_ask_the_matrix_first() {
             let (error, text) = call_on(&coord, &me, name, args).await;
             assert_eq!((error, text), (true, asks.to_owned()), "{name}");
         }
-        let reports = norn::tools::reports::tools();
+        let reports = verk::reports::tools();
         let (error, text) = call_in(
             &reports,
             &coord,
@@ -1948,13 +1949,13 @@ struct HeldGit {
 }
 
 impl HeldGit {
-    fn new(open: bool) -> (HeldGit, norn::tools::gitfacts::GitRun) {
+    fn new(open: bool) -> (HeldGit, verk::gitfacts::GitRun) {
         let (tx, rx) = tokio::sync::watch::channel(open);
         let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
         let log = asked.clone();
         let note = Arc::new(tokio::sync::Notify::new());
         let ping = note.clone();
-        let run: norn::tools::gitfacts::GitRun = Arc::new(move |dir, args| {
+        let run: verk::gitfacts::GitRun = Arc::new(move |dir, args| {
             let (mut rx, log, ping) = (rx.clone(), log.clone(), ping.clone());
             Box::pin(async move {
                 let what = args.join(" ");
@@ -2043,7 +2044,7 @@ fn a_hello_waits_for_git_and_answers_when_it_does() {
 /// the guard's role rule runs before the arguments are read, so an empty object reaches it.
 async fn call_raw(coord: &Arc<Coord>, who: &Identity, name: &str, args: Value) -> (bool, String) {
     let mut all = tools();
-    all.extend(norn::tools::records::outside_pool());
+    all.extend(verk::records::outside_pool());
     let tool = all
         .iter()
         .find(|t| t.name() == name)
@@ -2059,7 +2060,7 @@ async fn call_raw(coord: &Arc<Coord>, who: &Identity, name: &str, args: Value) -
 /// question or message is refused for its role.
 #[test]
 fn a_chat_binding_is_refused_every_write_and_keeps_every_read() {
-    use norn::tools::table::{TOOL_TABLE, Writes};
+    use verk::table::{TOOL_TABLE, Writes};
     saman::entry(|b| {
         saman::block_on_current(async {
             let w = World::new(b, &[]);
@@ -2069,8 +2070,8 @@ fn a_chat_binding_is_refused_every_write_and_keeps_every_read() {
             for r in TOOL_TABLE.iter().filter(|r| r.tier.is_some()) {
                 let before = w.written();
                 let (error, text) = call_raw(&coord, &chat, r.name, json!({})).await;
-                let refused = text.contains(norn::tools::guard::CHAT_CHANGES_NO_RECORD)
-                    || text.contains(norn::tools::guard::MANAGERS_ONLY);
+                let refused = text.contains(verk::guard::CHAT_CHANGES_NO_RECORD)
+                    || text.contains(verk::guard::MANAGERS_ONLY);
                 match r.writes {
                     Writes::BoundNotChat | Writes::Manager => {
                         assert!(error && refused, "{}: {text}", r.name);
@@ -2221,7 +2222,7 @@ fn only_a_manager_records_the_users_words() {
             )
             .await;
             assert!(
-                error && text.contains(norn::tools::guard::CHAT_CHANGES_NO_RECORD),
+                error && text.contains(verk::guard::CHAT_CHANGES_NO_RECORD),
                 "{text}"
             );
             assert_eq!(w.count("select count(*) from decision"), 3);

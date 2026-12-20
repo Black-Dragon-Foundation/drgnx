@@ -7,13 +7,13 @@ use serde::{Deserialize, Serialize};
 
 use super::guard::{CoordTool, guarded};
 use super::job::{DecisionOut, decisions_out, err, json_text};
-use super::{Coord, Ctx, Identity};
-use crate::read::decisions::{decisions_since, seen, version};
-use crate::read::messages::{Message, inbox, message};
-use crate::read::tasks::{opt, tasks};
-use crate::store::{CoordError, Tx};
-use crate::write::messages::mark;
-use crate::write::meta::set_seen;
+use super::{Coord, Ctx, Identity, Who};
+use norn::read::decisions::{decisions_since, seen, version};
+use norn::read::messages::{Message, inbox, message};
+use norn::read::tasks::{opt, tasks};
+use norn::store::{CoordError, Tx};
+use norn::write::messages::mark;
+use norn::write::meta::set_seen;
 
 /// This file's tools.
 pub fn tools() -> Vec<Box<dyn mimir::Tool<Ctx>>> {
@@ -514,7 +514,7 @@ fn status_rows(
             .filter(|n| n.kind.as_deref() == Some("task"))
             .map(|n| (n.id, n.status))
             .collect();
-        let a = crate::read::actuals::of_plan(tx, &tasks, now)?;
+        let a = norn::read::actuals::of_plan(tx, &tasks, now)?;
         rows.push(WorkRow {
             id: p.id,
             title: p.title,

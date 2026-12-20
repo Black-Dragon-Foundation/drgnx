@@ -9,13 +9,14 @@ mod tools {
     use mimir::{BoxFuture, ToolResult};
     use norn::deny::DenyList;
     use norn::grants::{self, Access, What, Who};
+    use norn::identity::Identity;
     use norn::project::ProjectRef;
     use norn::store::CoordDb;
-    use norn::tools::{Coord, GraphStore, Hub, Identity, SessionRow, ToolSets, tools, tools_for};
     use serde_json::{Value, json};
     use urdr::Connection;
     use urdr::graph::entity::{self, EntityNew, Origin};
     use urdr::graph::{Class, ReadPool, TxMeta, link};
+    use verk::{Coord, GraphStore, Hub, SessionRow, ToolSets, tools, tools_for};
 
     #[derive(Default)]
     struct QuietHub {
@@ -159,7 +160,7 @@ mod tools {
     }
 
     async fn call_in(
-        list: &[Box<dyn mimir::Tool<norn::tools::Ctx>>],
+        list: &[Box<dyn mimir::Tool<verk::Ctx>>],
         coord: &Arc<Coord>,
         who: &Identity,
         name: &str,
@@ -1861,9 +1862,9 @@ mod tools {
     /// the structure.
     #[test]
     fn a_facade_answer_has_structured_content_when_the_facade_declares_a_schema() {
-        use norn::tools::ToolTier;
-        use norn::tools::facade::list_for;
-        use norn::tools::surface::Caller;
+        use verk::ToolTier;
+        use verk::facade::list_for;
+        use verk::surface::Caller;
         saman::entry(|b| {
             saman::block_on_current(async {
                 let w = World::new(b).await;

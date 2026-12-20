@@ -9,7 +9,7 @@ use mimir::ToolResult;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::tools::{Coord, Hub, SessionRow};
+use crate::{Coord, Hub, SessionRow};
 
 struct NoHub;
 
@@ -51,7 +51,7 @@ async fn call(ctx: &super::super::Ctx, name: &str, args: Value) -> Result<Value,
 async fn world() -> (tempfile::TempDir, super::super::Ctx) {
     let dir = tempfile::tempdir().unwrap();
     let coord = Coord::new(
-        crate::store::tests::coord_at(dir.path().join("work.db")).await,
+        norn::scope::testkit::coord_at(dir.path().join("work.db")).await,
         Arc::new(NoHub),
     );
     (dir, (Arc::new(coord), me()))
@@ -175,7 +175,7 @@ fn a_forgotten_memory_keeps_its_history_and_a_reason() {
 
 #[test]
 fn research_and_recall_tools_are_in_the_outside_list_and_recall_needs_the_hub() {
-    let names: Vec<String> = crate::tools::records::outside_tools()
+    let names: Vec<String> = crate::records::outside_tools()
         .iter()
         .map(|t| t.name().to_owned())
         .collect();

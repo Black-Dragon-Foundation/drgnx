@@ -2,8 +2,8 @@
 //! 6k-token budget (storage §6.1), and what every tool does with a bad argument (Task 8).
 
 use mimir::Tool;
-use norn::tools::{Ctx, ToolSets, tools, tools_for};
 use serde_json::{Value, json};
+use verk::{Ctx, ToolSets, tools, tools_for};
 
 /// The tool names the Lisp coordination server (`drgnx-coord-mcp.el`, deleted with the Lisp runtime) defined, in the
 /// order it listed them: frozen here, as the parity goldens are.
@@ -184,7 +184,7 @@ fn the_tool_list_fits_the_budget() {
     let bytes16 = json!({"tools": listing(without_tracker())})
         .to_string()
         .len();
-    let jobs = json!({"tools": listing(norn::tools::jobs::tools())})
+    let jobs = json!({"tools": listing(verk::jobs::tools())})
         .to_string()
         .len();
     let part1_tools: Vec<_> = without_tracker()
@@ -198,7 +198,7 @@ fn the_tool_list_fits_the_budget() {
     );
     let part1 = json!({"tools": listing(part1_tools)}).to_string().len();
     // a bound outside agent: every outside agent's list and the four plan and record tools
-    let outside = json!({"tools": listing(norn::tools::records::outside_tools())})
+    let outside = json!({"tools": listing(verk::records::outside_tools())})
         .to_string()
         .len();
     annall::cli_err(&format!(
@@ -215,10 +215,9 @@ fn the_tool_list_fits_the_budget() {
     ))
     .unwrap();
     // the full tier: the process tier's list, the debugger's six and the two record-conflict tools
-    let full =
-        json!({"tools": listing(norn::tools::outside_tools_for_tier(norn::tools::ToolTier::Full))})
-            .to_string()
-            .len();
+    let full = json!({"tools": listing(verk::outside_tools_for_tier(verk::ToolTier::Full))})
+        .to_string()
+        .len();
     annall::cli_err(&format!(
         "the full tier's list: {full} bytes (budget {BUDGET_FULL})"
     ))
@@ -233,7 +232,7 @@ fn the_tool_list_fits_the_budget() {
         full <= BUDGET_FULL,
         "the full tier's list is {full} bytes, over {BUDGET_FULL}"
     );
-    let debug = json!({"tools": listing(norn::tools::debug::tools())})
+    let debug = json!({"tools": listing(verk::debug::tools())})
         .to_string()
         .len();
     annall::cli_err(&format!(
@@ -244,24 +243,24 @@ fn the_tool_list_fits_the_budget() {
         debug <= BUDGET_DEBUG,
         "the debugger tools are {debug} bytes, over {BUDGET_DEBUG}"
     );
-    let ext = json!({"tools": listing(norn::tools::extensions::tools())})
+    let ext = json!({"tools": listing(verk::extensions::tools())})
         .to_string()
         .len();
-    let huddle = json!({"tools": listing(norn::tools::huddle::tools())})
+    let huddle = json!({"tools": listing(verk::huddle::tools())})
         .to_string()
         .len();
     assert!(
         huddle <= BUDGET_HUDDLE,
         "huddle_reply is {huddle} bytes, over {BUDGET_HUDDLE}"
     );
-    let comment = json!({"tools": listing(norn::tools::comment::tools())})
+    let comment = json!({"tools": listing(verk::comment::tools())})
         .to_string()
         .len();
     assert!(
         comment <= BUDGET_COMMENT,
         "comment_reply is {comment} bytes, over {BUDGET_COMMENT}"
     );
-    let procedure = json!({"tools": listing(norn::tools::procedure::tools())})
+    let procedure = json!({"tools": listing(verk::procedure::tools())})
         .to_string()
         .len();
     assert!(

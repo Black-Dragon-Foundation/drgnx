@@ -240,7 +240,7 @@ impl Session {
                         // a chat's write of its project goes through the pair door, on a task of its own
                         let me = self.clone();
                         crate::clock::spawn("session:pair-write", async move {
-                            let w = norn::tools::pair::PairWrite::Whole {
+                            let w = verk::pair::PairWrite::Whole {
                                 path: path_of(&v),
                                 content: v
                                     .get("content")

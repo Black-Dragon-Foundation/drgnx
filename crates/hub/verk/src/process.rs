@@ -1,6 +1,6 @@
 //! The process tools of a bound outside agent (work tracking §5.13, "The loop as records"): `dispatch`, `impl_report`,
 //! `review_finding_add`, `review_done` and `ruling_add`, and `work_next`. Each is a record of the loop; the task's stage
-//! moves only through [`crate::lifecycle::stage`], and a gate is never an argument (the hub records it from its own
+//! moves only through [`norn::lifecycle::stage`], and a gate is never an argument (the hub records it from its own
 //! runs). The writes are the hub's own: the tool checks who calls, the record names what was said.
 
 use mimir::{BoxFuture, Tool};
@@ -8,11 +8,11 @@ use serde_json::{Value, json};
 use urdr::graph::{Class, TxMeta};
 
 use super::guard::{CoordTool, guarded};
-use super::{Coord, Identity};
-use crate::lifecycle::finding;
-use crate::lifecycle::stage::{self, GateName, Stage, Tier, WorkKind};
-use crate::store::CoordError;
-use crate::write::process as proc_;
+use super::{Coord, Identity, Who};
+use norn::lifecycle::finding;
+use norn::lifecycle::stage::{self, GateName, Stage, Tier, WorkKind};
+use norn::store::CoordError;
+use norn::write::process as proc_;
 
 fn hub_meta(name: &str) -> TxMeta {
     TxMeta::new("hub", Class::System, name)
@@ -69,7 +69,7 @@ impl CoordTool for Dispatch {
             let id = coord
                 .db()
                 .write(hub_meta("mcp:dispatch"), move |tx| {
-                    let hub = crate::lifecycle::caller_of(tx);
+                    let hub = norn::lifecycle::caller_of(tx);
                     Ok(proc_::dispatch(tx, d, &hub, now)?)
                 })
                 .await
@@ -127,7 +127,7 @@ impl CoordTool for ImplReport {
             let (id, after) = coord
                 .db()
                 .write(hub_meta("mcp:impl_report"), move |tx| {
-                    let hub = crate::lifecycle::caller_of(tx);
+                    let hub = norn::lifecycle::caller_of(tx);
                     Ok(proc_::impl_report(tx, r, &hub, now)?)
                 })
                 .await
@@ -201,7 +201,7 @@ impl CoordTool for ReviewFindingAdd {
             let (id, after) = coord
                 .db()
                 .write(hub_meta("mcp:review_finding_add"), move |tx| {
-                    let hub = crate::lifecycle::caller_of(tx);
+                    let hub = norn::lifecycle::caller_of(tx);
                     Ok(proc_::finding_added(tx, new, &hub, now)?)
                 })
                 .await
@@ -238,7 +238,7 @@ impl CoordTool for ReviewDone {
             let after = coord
                 .db()
                 .write(hub_meta("mcp:review_done"), move |tx| {
-                    let mut by = crate::lifecycle::caller_of(tx);
+                    let mut by = norn::lifecycle::caller_of(tx);
                     by.actor = me;
                     Ok(proc_::review_done(tx, &a.task, &by, now)?)
                 })
@@ -290,7 +290,7 @@ impl CoordTool for RulingAdd {
             let (id, after) = coord
                 .db()
                 .write(hub_meta("mcp:ruling_add"), move |tx| {
-                    let hub = crate::lifecycle::caller_of(tx);
+                    let hub = norn::lifecycle::caller_of(tx);
                     Ok(proc_::ruling(tx, r, &hub, now)?)
                 })
                 .await

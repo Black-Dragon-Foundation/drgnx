@@ -1423,7 +1423,7 @@ async fn open_store(
 ) -> Result<
     (
         urdr::graph::Writer,
-        norn::tools::GraphStore,
+        verk::GraphStore,
         norn::store::CoordDb,
         PathBuf,
     ),
@@ -1485,7 +1485,7 @@ async fn open_store(
         .await
         .map_err(|e| e.to_string())?;
     let deny: norn::deny::SharedDeny = Arc::new(std::sync::RwLock::new(Arc::new(list)));
-    let graph = norn::tools::GraphStore {
+    let graph = verk::GraphStore {
         writer: handle.clone(),
         pool: urdr::graph::ReadPool::open(&path, 4),
         deny,

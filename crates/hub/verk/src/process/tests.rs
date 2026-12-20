@@ -12,8 +12,8 @@ use urdr::graph::entity::{self, EntityNew, Origin};
 use urdr::graph::{Class, TxMeta};
 
 use super::*;
-use crate::lifecycle::stage::{self, Event, GateName, Stage, WorkKind};
-use crate::tools::{Coord, Hub, Identity, SessionRow};
+use crate::{Coord, Hub, Identity, SessionRow};
+use norn::lifecycle::stage::{self, Event, GateName, Stage, WorkKind};
 
 struct NoHub;
 
@@ -55,7 +55,7 @@ async fn call(ctx: &super::super::Ctx, name: &str, args: Value) -> Result<Value,
 async fn world() -> (tempfile::TempDir, Arc<Coord>) {
     let dir = tempfile::tempdir().unwrap();
     let coord = Coord::new(
-        crate::store::tests::coord_at(dir.path().join("work.db")).await,
+        norn::scope::testkit::coord_at(dir.path().join("work.db")).await,
         Arc::new(NoHub),
     );
     (dir, Arc::new(coord))
@@ -88,7 +88,7 @@ async fn new_task(coord: &Coord, id: &str, kind: WorkKind, wave: u32, paths: &[&
                     source: None,
                 },
             )?;
-            let hub = crate::lifecycle::caller_of(tx);
+            let hub = norn::lifecycle::caller_of(tx);
             stage::start(tx, &id, kind, &hub)?;
             Ok(())
         })
@@ -103,7 +103,7 @@ async fn gates(coord: &Coord, task: &str, gates: &[GateName]) {
     coord
         .db()
         .write(hub_meta(), move |tx| {
-            let hub = crate::lifecycle::caller_of(tx);
+            let hub = norn::lifecycle::caller_of(tx);
             for g in gates {
                 stage::transition(tx, &task, Event::GateMet(g, "run:rec-1".into()), &hub, 1.0)?;
             }
@@ -130,7 +130,7 @@ async fn feature_in_build(coord: &Coord, id: &str, wave: u32, paths: &[&str]) {
     coord
         .db()
         .write(hub_meta(), move |tx| {
-            let hub = crate::lifecycle::caller_of(tx);
+            let hub = norn::lifecycle::caller_of(tx);
             stage::transition(tx, &id, Event::Advance, &hub, 2.0)?;
             Ok(())
         })
@@ -536,7 +536,7 @@ fn finish_queues_a_merge() {
         let done = coord
             .db()
             .write(hub_meta(), |tx| {
-                let hub = crate::lifecycle::caller_of(tx);
+                let hub = norn::lifecycle::caller_of(tx);
                 Ok(stage::transition(tx, "task:t1", Event::Advance, &hub, 9.0)?)
             })
             .await
@@ -574,7 +574,7 @@ fn a_claim_is_refused_when_a_claimed_task_of_the_wave_owns_a_path() {
             async move {
                 coord
                     .db()
-                    .read(move |c| Ok(crate::write::process::claim_overlap(c, id).unwrap()))
+                    .read(move |c| Ok(norn::write::process::claim_overlap(c, id).unwrap()))
                     .await
                     .unwrap()
             }
@@ -612,7 +612,7 @@ fn a_claim_is_refused_when_a_claimed_task_of_the_wave_owns_a_path() {
 #[test]
 fn work_next_names_only_skills_that_exist() {
     saman::entry(|b| {
-        use crate::lifecycle::stage::StageWait;
+        use norn::lifecycle::stage::StageWait;
         let skills = [
             "drgnx-next",
             "drgnx-brainstorm",
@@ -698,7 +698,7 @@ fn a_done_report_into_review_asks_for_the_review_package() {
         let dir = tempfile::tempdir().unwrap();
         let hub = Arc::new(PackHub::default());
         let coord = Arc::new(Coord::new(
-            crate::store::tests::coord_at(dir.path().join("work.db")).await,
+            norn::scope::testkit::coord_at(dir.path().join("work.db")).await,
             hub.clone(),
         ));
         feature_in_build(&coord, "task:t1", 1, &["src/a.rs"]).await;
@@ -717,14 +717,14 @@ fn a_done_report_into_review_asks_for_the_review_package() {
         coord
             .db()
             .write(hub_meta(), |tx| {
-                let hub = crate::lifecycle::caller_of(tx);
+                let hub = norn::lifecycle::caller_of(tx);
                 let edit = vordr::package::TestEdit {
                     path: "test/a.rs".into(),
                     deleted: false,
                     removed: vec!["    assert_eq!(f(), 3);".into()],
                     added: Vec::new(),
                 };
-                crate::write::package::build(tx, "task:t1", "abc1234", &[edit], &hub)?;
+                norn::write::package::build(tx, "task:t1", "abc1234", &[edit], &hub)?;
                 Ok(())
             })
             .await

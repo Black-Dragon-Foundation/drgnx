@@ -9,8 +9,46 @@ use std::path::{Path, PathBuf};
 
 use sha1::{Digest, Sha1};
 
-use super::Identity;
 use crate::matrix::Role;
+
+/// Who is calling a tool.  Never built from a tool argument or an environment variable (this module holds its rules).
+/// The tools (`verk`) take it, and the policy (`scope`, `bindings`, `tracker`) reads it, so it lives here, under both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Identity {
+    /// From a session socket (Task 10); `home` is the cwd the session was minted with.  `sid` and `profile` (the
+    /// Urdr plan's Task 0) name the session in its writes' `tx` rows and in grants (`session:SID`, `profile:NAME`);
+    /// `profile` is `None` until `msession` keeps it (Urdr Task 15b).
+    Session {
+        agent: String,
+        sid: String,
+        profile: Option<String>,
+        job: Option<String>,
+        task: Option<String>,
+        home: PathBuf,
+    },
+    /// An outside bridge: `id` is `ext:KIND:PID-HASH`.  `role` is the user's binding for its kind and root as the
+    /// hub read it at `mcp/attach` (none: unbound); it picks the tool list only, the hub reads the binding again at
+    /// every call.
+    Outside {
+        id: String,
+        kind: String,
+        home: Option<PathBuf>,
+        role: Option<Role>,
+    },
+    /// Read-only: writes answer "no agent identity".
+    None,
+}
+
+impl Identity {
+    /// The `tx` row of a write by this caller through the tool TOOL (`mcp:<name>`): class `agent` for a session
+    /// drgnx runs, `ext` for an outside agent (and for no identity), its session, profile and job.  The project is
+    /// the one the hub resolved for the caller's folder (`Caller::from_identity`'s cache); this default cache has
+    /// none, so a tool that writes into a project passes its own [`crate::scope::Caller`].
+    pub fn tx_meta(&self, tool: &str) -> urdr::graph::TxMeta {
+        crate::scope::Caller::from_identity(self, &crate::project::ProjectCache::default())
+            .tx_meta(tool)
+    }
+}
 
 /// Whether ID is a plain agent id (`drgnx-coord-mcp--id-regexp`): ASCII letters, digits and `. _ : -`, not starting
 /// with one of those four, at most 64 characters.  A newline or `]` would break out of the hub's header, a lookalike
@@ -47,7 +85,7 @@ pub fn start_hash(start: f64) -> String {
 /// Why an outside agent WHO may not call TOOL, and what it does instead: the job tools are drgnx's own job
 /// agents', a job's task (`task T`) is named by none, and the plan, records and decision tools need the user's binding
 /// for its kind in its folder.
-pub(crate) fn outside_refusal(tool: &str, who: &Identity) -> String {
+pub fn outside_refusal(tool: &str, who: &Identity) -> String {
     match tool {
         "report_submit" => {
             "report_submit ends a drgnx job's task: report your work with report_edit and report_test".into()
@@ -67,9 +105,6 @@ pub(crate) fn outside_refusal(tool: &str, who: &Identity) -> String {
         }
     }
 }
-
-/// The `hello` note of an identity that is its pid alone (`drgnx-coord-mcp--parent`'s fallback).
-const PID_ALONE: &str = "the agent's start time could not be read: this identity is its pid alone, which another process may get later";
 
 impl Identity {
     /// An outside bridge's identity (call 8): `ext:KIND:PID-HASH`, PID the agent's process (the bridge's parent),
@@ -120,30 +155,6 @@ impl Identity {
         }
     }
 
-    /// The check every call starts with (`drgnx-coord-mcp--guard` calls `--identity`): an identity that is the user
-    /// ("user" in any case, spaces around it ignored) or not a plain id refuses every tool.
-    pub(crate) fn check(&self) -> Result<(), String> {
-        let Some(id) = self.id() else { return Ok(()) };
-        if id.trim().eq_ignore_ascii_case("user") {
-            return Err(format!(
-                "\"user\" is the user: no agent speaks as the user (the agent's id is {id})"
-            ));
-        }
-        if !plain_id(id) {
-            return Err(format!(
-                "The agent's id is not a plain id (letters, digits and . _ : - only, at most 64): {id:?}"
-            ));
-        }
-        if let Identity::Outside { kind, .. } = self
-            && !valid_kind(kind)
-        {
-            return Err(format!(
-                "An agent kind is a short lower-case name (claude, codex, zed…), not {kind:?}"
-            ));
-        }
-        Ok(())
-    }
-
     /// The caller's id, or `None` for a caller that only reads.
     pub fn id(&self) -> Option<&str> {
         match self {
@@ -151,15 +162,6 @@ impl Identity {
             Identity::Outside { id, .. } => Some(id),
             Identity::None => None,
         }
-    }
-
-    /// The caller's id for a write (`drgnx-coord-mcp--me`), checked; an error for a caller with no identity.
-    pub(crate) fn me(&self) -> Result<&str, String> {
-        self.check()?;
-        self.id().ok_or_else(|| {
-            "This server has no agent identity (it serves neither a drgnx session nor an outside agent that names its kind): it can only read"
-                .to_string()
-        })
     }
 
     /// The session's job: drgnx's own agents only, never an outside one's (`drgnx-coord-mcp--own "DRGNX_JOB"`).
@@ -195,14 +197,6 @@ impl Identity {
         }
     }
 
-    /// An error for an outside agent calling TOOL (or naming a job's task, `task T`): [`outside_refusal`]'s text.
-    pub(crate) fn not_outside(&self, tool: &str) -> Result<(), String> {
-        match self {
-            Identity::Outside { .. } => Err(outside_refusal(tool, self)),
-            _ => Ok(()),
-        }
-    }
-
     /// An outside agent's process id, from its identity's tag (`hello` registers it as the agent's `pid`).
     pub fn pid(&self) -> Option<i64> {
         let Identity::Outside { id, kind, .. } = self else {
@@ -210,17 +204,6 @@ impl Identity {
         };
         let tag = id.strip_prefix(&format!("ext:{kind}:"))?;
         tag.split('-').next()?.parse().ok()
-    }
-
-    /// `hello`'s note for an outside identity that is its pid alone, else `None`.
-    pub(crate) fn note(&self) -> Option<&'static str> {
-        match self {
-            Identity::Outside { id, kind, .. } => id
-                .strip_prefix(&format!("ext:{kind}:"))
-                .filter(|tag| !tag.contains('-'))
-                .map(|_| PID_ALONE),
-            _ => None,
-        }
     }
 }
 
@@ -266,43 +249,13 @@ mod tests {
         assert_eq!(hash.len(), 6);
         assert_eq!(who.id(), Some(format!("ext:codex:4242-{hash}").as_str()));
         assert_eq!(who.pid(), Some(4242));
-        assert_eq!(who.note(), None);
         assert_eq!(who.job(), None, "an outside agent never has a job");
         let alone = Identity::outside("codex", 7, None, None).unwrap();
         assert_eq!(alone.id(), Some("ext:codex:7"));
-        assert_eq!(alone.note(), Some(PID_ALONE));
         assert!(Identity::outside("Codex", 7, None, None).is_err());
         // a tie goes to the even second, as Lisp's `round`
         assert_eq!(start_hash(2.5), start_hash(2.0));
         assert_eq!(start_hash(3.5), start_hash(4.0));
-    }
-
-    #[test]
-    fn the_user_is_never_an_identity() {
-        for id in ["user", "User", " USER ", "uSeR"] {
-            let e = session(id).me().unwrap_err();
-            assert!(e.starts_with("\"user\" is the user"), "{id}: {e}");
-        }
-        assert!(session("a]b").check().is_err());
-        assert_eq!(session("s-1").me(), Ok("s-1"));
-        assert!(
-            Identity::None
-                .me()
-                .unwrap_err()
-                .contains("no agent identity")
-        );
-        assert_eq!(Identity::None.check(), Ok(()));
-    }
-
-    #[test]
-    fn only_unbound_outside_agents_are_refused_the_task_tools() {
-        let out = Identity::outside("zed", 9, Some(1.0), None).unwrap();
-        assert_eq!(
-            out.not_outside("claim_task").unwrap_err(),
-            "claim_task needs the user's binding for zed agents in this folder (ratatoskr outside bind --kind zed --root DIR --role worker); until then report with report_edit and note_add"
-        );
-        assert_eq!(session("s-1").not_outside("claim_task"), Ok(()));
-        assert_eq!(Identity::None.not_outside("claim_task"), Ok(()));
     }
 
     /// [Task 12] Each refusal of an unbound outside agent names the tool, says why and what to do instead; ROOT is the
@@ -334,7 +287,6 @@ mod tests {
             ("record_decision", bind("record_decision")),
         ];
         for (tool, want) in table {
-            assert_eq!(out.not_outside(tool), Err(want.clone()), "{tool}");
             assert_eq!(outside_refusal(tool, &out), want, "{tool}");
         }
         // with no folder known, the command says where to put it

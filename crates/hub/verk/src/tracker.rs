@@ -3,7 +3,7 @@
 //! the answer with its notices) and `hello`'s brief.
 //!
 //! Every tool here is a [`RichTool`]: it answers text plus `structuredContent` (every text field an
-//! [`Authored`](crate::trust::Authored), so the author and the trust travel with it, and the text rendering fences
+//! [`Authored`](norn::trust::Authored), so the author and the trust travel with it, and the text rendering fences
 //! untrusted text), `resource_link` items for the entities it names, and `_meta["dev.drgnx/notices"]`.
 
 use std::path::Path;
@@ -21,16 +21,16 @@ use urdr::graph::walk::{Scope, Seen};
 use urdr::graph::{Class, TxMeta};
 
 use super::guard::{NO_IDENTITY_ARG, identity_arg, refuse_identity_args};
-use super::{Coord, Ctx, Identity};
-use crate::grants::{self, Access, Filter};
-use crate::project;
-use crate::scope::{self, Caller, Reach, StoreScope};
-use crate::store::CoordError;
-use crate::tracker::notices::notices_unread;
-use crate::tracker::{self, TaskAnswer, TaskOp};
-use crate::trust::{Authored, authored};
-use crate::write::meta;
-use crate::write::notes::{NewNote, add as add_note};
+use super::{Coord, Ctx, Identity, Who};
+use norn::grants::{self, Access, Filter};
+use norn::project;
+use norn::scope::{self, Caller, Reach, StoreScope};
+use norn::store::CoordError;
+use norn::tracker::notices::notices_unread;
+use norn::tracker::{self, TaskAnswer, TaskOp};
+use norn::trust::{Authored, authored};
+use norn::write::meta;
+use norn::write::notes::{NewNote, add as add_note};
 
 /// Which tool sets a session gets (call 16: on by default; a profile or a task turns them off).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1080,8 +1080,8 @@ fn task_op(a: TaskWriteArgs) -> Result<TaskOp, String> {
                     return Err(format!("wait goes with kind=blocks, not {kind}"));
                 }
                 let wait = match w {
-                    "landed" => crate::tracker::Wait::Landed,
-                    s => crate::tracker::Wait::Status(s.to_owned()),
+                    "landed" => norn::tracker::Wait::Landed,
+                    s => norn::tracker::Wait::Status(s.to_owned()),
                 };
                 TaskOp::Wait { src, dst, wait }
             } else if op == "link" {
@@ -1293,7 +1293,7 @@ struct NoteAddArgs {
     /// A request key (1-64 of A-Za-z0-9._-): retrying with the same key returns the first answer
     req: Option<String>,
     /// A finding's sources (at most 12)
-    sources: Option<Vec<crate::write::work::Source>>,
+    sources: Option<Vec<norn::write::work::Source>>,
 }
 
 struct NoteAdd;
@@ -1350,7 +1350,7 @@ async fn note_add(coord: &Coord, who: &Identity, a: NoteAddArgs) -> Result<Answe
         if kind != "finding" {
             return Err("sources go on a finding (note_add kind finding)".into());
         }
-        crate::write::work::check_sources(s).map_err(|e| e.to_string())?;
+        norn::write::work::check_sources(s).map_err(|e| e.to_string())?;
     }
     let sources = a.sources.clone().filter(|s| !s.is_empty());
     let code = a.about.starts_with("file:") || a.about.starts_with("sym:");

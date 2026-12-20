@@ -15,10 +15,11 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
 | Crate | What | Depends on |
 |---|---|---|
 | `stofn` | the standards shims (`fsio`, `proc`), `shell_env`, the wire error helpers, `Origin` and `HoldSource`, `Caller` and `peer_allowed`, a socket peer's process (`peer`), a socket only its owner may connect to (`socket`), a checkout's git folders (`gitdirs`), the running executable's path (`exe`), a debug session's port blocks (`ports`), the archive unpacker (`unpack`), what a caller may see and ask by class (`shape`); nothing that needs a clock | `annall`, `draugr`, `eitri`, `runstav`, `saman`, `stig`, `villa` |
+| `verk` | the coordination tools on `mimir` (the 16 tools, the `work` and `memory` facades, the memory and research ops, the tool lists per tier, the `Hub` port the hub implements); it owns no store: every write goes through `norn`'s writers, and who calls is `norn::identity::Identity`. No crate on the runner side depends on it (`[[layer]]`), so a change in a tool rebuilds only the tools' users | `draugr`, `eitri`, `mimir`, `norn`, `runstav`, `saman`, `schemars`, `stig`, `stund`, `urdr`, `villa`, `vordr` |
 | `eykt` | the clock (virtual in a test build, one per process; every crate reaches it as `eykt::clock`), the stall watchdog, stage timestamps, the ordered disk writer (`disk`), the step snapshots (`snapshot`) and `project::project_of` | `eitri`, `gleipnir`, `norn`, `saman`, `stofn`, `stund`, `urdr`, `villa` |
 | `vitni` | the hub's log (`log`: JSON lines, the stderr layer, `rfc3339`, `parse_rfc3339`), `runtime.db` (`runtime_db`: its schema as data and its opener) and the key-value calls on it (`kv`: `kv_get`, `kv_set`, `kv_del`), and the writer of work.db (`coord`: `Writer`, what a write wakes, `Signals`, the `tx` row of a write, `tx_meta`, and a writer's error as a method answers it, `fail`, and `SCHEMA_TICK`, the pace work.db's schema is read at; the hub reaches it as `coord`, whose broadcaster and housekeeping stay in `ratatoskr`) | `eitri`, `eykt`, `mimir`, `norn`, `runstav`, `saman`, `stofn`, `tokio`, `urdr`, `villa` |
 | `hattr` | the settings the hub reads itself (`settings.el` and the shipped defaults as data, the runtime settings, their checks and fallbacks, the per-scope overrides, the container caps, an agent profile by name and its gateway chain) | `eitri`, `eykt`, `hrafn`, `norn`, `runstav`, `saman`, `sleipnir`, `stofn`, `urdr`, `villa`, `vitni` |
-| `kall` | the hub's call to the editors: a client's outbox (`conn::Outbox` and its pure core), the editors the agents' settings tools ask (`settings::agents::Editors`), where an event goes (`debug::{Sink, Delivery}`), `event_line`, and what the agents' entries look like on the wire to an editor (`agents::{wire, markdown, tool_output, attention}`) | `eykt`, `norn`, `runstav`, `saman`, `stofn`, `villa` |
+| `kall` | the hub's call to the editors: a client's outbox (`conn::Outbox` and its pure core), the editors the agents' settings tools ask (`settings::agents::Editors`), where an event goes (`debug::{Sink, Delivery}`), `event_line`, and what the agents' entries look like on the wire to an editor (`agents::{wire, markdown, tool_output, attention}`) | `eykt`, `runstav`, `saman`, `stofn`, `villa` |
 | `safn` | the Extensions view's catalog: the sources, the cache, the ranking, the language packs and the installed plugins as rows (`extensions` less its methods) | `runstav`, `skald`, `villa` |
 | `spegill` | recording a run and replaying one (`DRGNX_RECORD`, `DRGNX_REPLAY`: the gateway's tap, the agents' line taps, the MCP calls, the worktree's changes; the replayer and the provider substitution); the hub passes in its build's commit; `recording_cli` stays in `ratatoskr` | `bifrost`, `draugr`, `eykt`, `hattr`, `hermod`, `mimir`, `runstav`, `saman`, `stofn`, `stund`, `villa`, `vitni` |
 | `las` | the provider locks (`LaunchPlan`, `Enforced`, the files each agent CLI reads, the paths a session may not change, the hooked kinds); the hub reaches it as `agents::lock` | `gleipnir`, `hattr`, `hermod`, `norn`, `runstav`, `stig`, `stofn` |
@@ -1199,7 +1200,7 @@ in the same transaction as the change they record:
 
 - **Sessions** (`einherjar/src/session.rs`): `start` when the hub starts one (`started NAME`, in the `agents/start`
   transaction); the agent's own reports through the coordination tools (`start`, `edit` with its paths, `test` with
-  counts: `norn::tools::report`); a permission it asks (`question`) and its answer (`answer`, by `user` or, when the
+  counts: `verk::report`); a permission it asks (`question`) and its answer (`answer`, by `user` or, when the
   turn was cancelled or the agent ended, by `drgnx`).
 - **Jobs** (the plan runner, `runner/review.rs`): a reviewer's verdict (`review`, `pass` or `fail`, the reasons in the
   summary) and a merge into the job's branch (`status`).
@@ -1869,7 +1870,7 @@ A chat in a project edits your checkout only through the hub's door (`einherjar/
 checkout read-only for it.
 
 - **Its tools.** Every chat in a project gets `read_file {path}`, `edit_file {path, old, new}` and `write_file {path,
-  content}` on its `mcp.sock` (`norn::tools::pair`, through `Hub::pair_read` / `Hub::pair_write`); a Claude chat also
+  content}` on its `mcp.sock` (`verk::pair`, through `Hub::pair_read` / `Hub::pair_write`); a Claude chat also
   starts with `disallowedTools` = `Edit`, `Write`, `MultiEdit`, `NotebookEdit` (`lock::LaunchPlan::with_project_chat`;
   its `Read` stays). A chat's ACP `fs/read_text_file` and `fs/write_text_file` inside the project go to the same door,
   on a task of their own so the session's reader loop never waits on an editor; every other session keeps the fence.
@@ -2472,7 +2473,7 @@ sent_to?, anchor}`, `comments/reply {comment, text}` → the reply, `comments/li
   waits. The delivery pass tries the waiting threads again every 5 s at most, and the Work map's Detail of a waiting
   spec or plan says "N comments waiting: no agent is writing it" (`GraphFact::Comments`). A user's reply is steered to
   the thread's session, or to the record's writer now when that session is gone.
-- **`comment_reply {comment, text}`** is a drgnx MCP tool every session has (`norn::tools::comment`, through the hub's
+- **`comment_reply {comment, text}`** is a drgnx MCP tool every session has (`verk::comment`, through the hub's
   `comment_reply`). Only the session the thread was steered to may answer; anyone else is refused ("comment:N was not
   sent to you"), and nothing is written.
 
@@ -3778,7 +3779,7 @@ A path that leaves `root` is refused (`file`). The editor's agent line asks it o
 
 ## Sessions and their sockets
 
-Under Ratatoskr the coordination tools (`norn::tools`, served by `mimir`) run in the hub itself, with no server
+Under Ratatoskr the coordination tools (`verk`, served by `mimir`) run in the hub itself, with no server
 process per connection (`crates/hub/ratatoskr/src/sessions.rs`). Two doors lead to them, and neither takes
 an identity from the agent: not from a tool's arguments, and never from `DRGNX_AGENT` (the hub's own is ignored).
 

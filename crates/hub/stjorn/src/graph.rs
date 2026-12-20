@@ -35,7 +35,6 @@ use norn::parsed;
 use norn::project::ProjectCache;
 use norn::scope::{self, Caller as StoreCaller};
 use norn::store::{CoordError, WTx};
-use norn::tools::{Coord, GraphStore, ToolSets};
 use norn::tracker::{self, TaskAnswer, TaskOp};
 use norn::write::options as write_options;
 use norn::write::{cards, messages, notices};
@@ -59,6 +58,7 @@ use urdr::graph::{
     Class as TxClass, Tx, TxMeta, WriteError, WriterHandle, Written, backup, compact, excise,
     export, hist, link, search, sqlro,
 };
+use verk::{Coord, GraphStore, ToolSets};
 
 /// Where the store's other files are (set by the server once the store is open).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -419,7 +419,7 @@ pub async fn settings_confirm(
         let Some((actor, tool, state)) = row else {
             return Err(refused(format!("no tx {t}")));
         };
-        if tool.as_deref() != Some(norn::tools::settings::PROPOSED_TOOL) || state != "proposed" {
+        if tool.as_deref() != Some(verk::settings::PROPOSED_TOOL) || state != "proposed" {
             return Err(refused(format!(
                 "tx {t} is not an agent's proposed settings change"
             )));
@@ -1472,7 +1472,7 @@ fn check_setting_access(choice: &str) -> Result<(), Error> {
 /// What a settings card allowed: the agent's change, proposed once the settle committed, and the grant made for it.
 pub struct Allowed {
     caller: StoreCaller,
-    change: norn::tools::settings::Change,
+    change: verk::settings::Change,
     grant: String,
     once: bool,
     card: i64,
@@ -1493,7 +1493,7 @@ fn settle_setting(
 ) -> Result<(bool, Option<Allowed>), CoordError> {
     let allows = matches!(choice, "once" | "session");
     let request = if allows {
-        match norn::tools::settings::card_request(d) {
+        match verk::settings::card_request(d) {
             Some(Ok(r)) => Some(r),
             Some(Err(e)) => {
                 return Err(refused(format!(
@@ -1597,7 +1597,7 @@ async fn allow(w: &Writer, tools: Option<&Coord>, caller: &Caller, a: Allowed, n
     // a `once` grant covers only this proposal (its request key), never the agent's own next change
     let req = a.once.then(|| norn::options::card_req(a.card));
     let proposed = match tools {
-        Some(t) => norn::tools::settings::propose(t, &a.caller, &a.change, req, Duration::ZERO)
+        Some(t) => verk::settings::propose(t, &a.caller, &a.change, req, Duration::ZERO)
             .await
             .map(drop)
             .map_err(|e| e.to_string()),

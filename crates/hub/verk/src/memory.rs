@@ -1,16 +1,16 @@
 //! The memory tools of a bound outside agent (work tracking §5.12, "explicit writes"): `memory_write`, `memory_forget`,
 //! `memory_read`, `recap_write`, `dead_end_add` and `entity_write`. Memories are records; the file in `kb/memory/` is
 //! their mirror. The writer's class comes from its identity, never from an argument: an agent's write is checked by the
-//! self-contained rule and cannot make a rule without the user's words (see [`crate::write::memory`]).
+//! self-contained rule and cannot make a rule without the user's words (see [`norn::write::memory`]).
 
 use mimir::{BoxFuture, Tool};
 use serde_json::{Value, json};
 
 use super::guard::{CoordTool, guarded};
-use super::{Coord, Identity};
-use crate::lifecycle;
-use crate::lifecycle::validity::CandidateWhy;
-use crate::write::memory::{
+use super::{Coord, Identity, Who};
+use norn::lifecycle;
+use norn::lifecycle::validity::CandidateWhy;
+use norn::write::memory::{
     self as mem, Anchor, Authority, MemType, MemoryFields, Recap, Scope, Source,
 };
 
@@ -162,9 +162,9 @@ impl CoordTool for MemoryForget {
                         (None, Some(n)) => mem::find(tx.sql(), &scope, n)?,
                         _ => None,
                     }
-                    .ok_or_else(|| crate::store::CoordError::Refused("no such memory".into()))?;
+                    .ok_or_else(|| norn::store::CoordError::Refused("no such memory".into()))?;
                     let state =
-                        if matches!(m.state, crate::lifecycle::validity::State::Candidate { .. }) {
+                        if matches!(m.state, norn::lifecycle::validity::State::Candidate { .. }) {
                             mem::drop_candidate(tx, &m.id, &a.reason, &caller)?
                         } else {
                             mem::forget(tx, &m.id, &a.reason, &caller)?
@@ -288,7 +288,7 @@ impl CoordTool for RecapWrite {
                     let segment = match a.segment.as_deref() {
                         Some([x, y]) => (*x, *y),
                         Some(_) => {
-                            return Err(crate::store::CoordError::Refused(
+                            return Err(norn::store::CoordError::Refused(
                                 "a segment is two numbers: its first and last entry".into(),
                             ));
                         }

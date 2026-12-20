@@ -30,7 +30,7 @@ pub trait Host: Send + Sync + 'static {
     fn editors(&self) -> &Arc<kall::editors::Editors>;
     fn dirs(&self) -> &OnceLock<crate::graph::StoreDirs>;
     fn browser_nevers(&self) -> &kanna::nevers::Nevers;
-    fn tools(&self) -> &Arc<norn::tools::Coord>;
+    fn tools(&self) -> &Arc<verk::Coord>;
     // this crate's, held by the hub
     fn orch(&self) -> &crate::orch::gates::Runs;
     fn queue(&self) -> &crate::orch::queue::Queue;
@@ -92,7 +92,7 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     fn browser_nevers(&self) -> &kanna::nevers::Nevers {
         (**self).browser_nevers()
     }
-    fn tools(&self) -> &Arc<norn::tools::Coord> {
+    fn tools(&self) -> &Arc<verk::Coord> {
         (**self).tools()
     }
     fn orch(&self) -> &crate::orch::gates::Runs {
@@ -280,7 +280,7 @@ pub trait AgentSession: Send + Sync {
         at: crate::hook_points::At,
     ) -> Boxed<'_, Result<crate::hook_points::Site, String>>;
     fn pair_read(&self, path: String) -> Boxed<'_, Result<String, String>>;
-    fn pair_write(&self, w: norn::tools::pair::PairWrite) -> Boxed<'_, Result<String, String>>;
+    fn pair_write(&self, w: verk::pair::PairWrite) -> Boxed<'_, Result<String, String>>;
     /// CONCLUSION was recorded by this session's current step (its next write names it as the reason).
     fn conclusion_recorded(&self, conclusion: &str);
     /// No turn runs and none is queued.

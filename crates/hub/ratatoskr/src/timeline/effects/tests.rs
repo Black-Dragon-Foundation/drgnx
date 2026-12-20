@@ -311,7 +311,7 @@ fn lists_filed_tasks_and_spend_after_the_step() {
         made(
             &f,
             "s1",
-            norn::tools::settings::PROPOSED_TOOL,
+            verk::settings::PROPOSED_TOOL,
             "setting:x",
             "setting",
         )

@@ -1,7 +1,7 @@
 //! The merge queue's tools for a bound outside agent (work tracking §7): `queue_read` (the queue, in order, with each
 //! merge's tasks and waits) and `queue_write` (add, order, gating, ready, refuse), in `runstav::methods::queue`'s shapes.
 //! A write is the manager's: the guard reads the caller's role again at every call (the tool table's `Manager` row;
-//! `crate::bindings::role_at`, the nearest binding of the folder or one above it).
+//! `norn::bindings::role_at`, the nearest binding of the folder or one above it).
 
 use mimir::BoxFuture;
 use mimir::Tool;
@@ -11,14 +11,14 @@ use serde_json::json;
 
 use super::guard::{CoordTool, guarded};
 use super::{Coord, Identity};
-use crate::write::merges::{self, NewMerge};
+use norn::write::merges::{self, NewMerge};
 
-fn rows(conn: &urdr::Connection) -> Result<serde_json::Value, crate::store::CoordError> {
+fn rows(conn: &urdr::Connection) -> Result<serde_json::Value, norn::store::CoordError> {
     let all: Vec<serde_json::Value> = merges::list(conn)?
         .into_iter()
         .map(|m| {
             let reason = match &m.state {
-                crate::lifecycle::merge::State::Refused { why } => Some(why.text()),
+                norn::lifecycle::merge::State::Refused { why } => Some(why.text()),
                 _ => None,
             };
             json!({"id": m.id, "repo": m.repo, "branch": m.branch, "head": m.head, "target": m.target,
@@ -141,7 +141,7 @@ impl CoordTool for QueueWriteTool {
                 QueueWrite::Add { repo, .. } => {
                     let dir = std::path::PathBuf::from(repo);
                     let found = saman::spawn_blocking("queue-repo", move |b| {
-                        crate::project::repo_of(b, &dir)
+                        norn::project::repo_of(b, &dir)
                     })
                     .await
                     .map_err(|e| format!("git: {e}"))?
@@ -153,7 +153,7 @@ impl CoordTool for QueueWriteTool {
             // only a manager gets here: the guard read the role (the tool table's `Manager` row)
             let watched = integration_branches(coord);
             let caller =
-                crate::scope::Caller::from_identity(who, &crate::project::ProjectCache::default());
+                norn::scope::Caller::from_identity(who, &norn::project::ProjectCache::default());
             let id = coord
                 .db()
                 .write(who.tx_meta("mcp:queue_write"), move |tx| {
@@ -230,18 +230,18 @@ pub fn tools() -> Vec<Box<dyn Tool<super::Ctx>>> {
 mod tests {
     use super::super::guard::MANAGERS_ONLY;
     use super::*;
-    use crate::matrix::Role;
-    use crate::scope::testkit::{db, user, write};
+    use norn::matrix::Role;
+    use norn::scope::testkit::{db, user, write};
     use std::path::PathBuf;
 
     /// A hub session writes the queue when the hub says its role is manager; a worker's call is the managers-only refusal.
     #[test]
     fn a_manager_session_writes_the_queue_and_a_worker_session_does_not() {
-        use crate::tools::SessionRow;
+        use crate::SessionRow;
         use std::sync::Arc;
 
         struct Roles;
-        impl crate::tools::Hub for Roles {
+        impl crate::Hub for Roles {
             fn sessions(&self) -> BoxFuture<'_, Option<Vec<SessionRow>>> {
                 Box::pin(async { None })
             }
@@ -257,7 +257,7 @@ mod tests {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
             let coord = Arc::new(Coord::new(
-                crate::store::tests::coord_at(dir.path().join("work.db")).await,
+                norn::scope::testkit::coord_at(dir.path().join("work.db")).await,
                 Arc::new(Roles),
             ));
             let session = |sid: &str| Identity::Session {
@@ -304,17 +304,17 @@ mod tests {
         let (_d, _p, mut conn) = db();
         let root = PathBuf::from("/w/org");
         let is_manager = |conn: &urdr::Connection, home: &str| {
-            crate::bindings::role_at(conn, "claude", &PathBuf::from(home)).unwrap()
+            norn::bindings::role_at(conn, "claude", &PathBuf::from(home)).unwrap()
                 == Some(Role::Manager)
         };
         assert!(!is_manager(&conn, "/w/org/drgnx"));
         write(&mut conn, user(), |tx| {
-            crate::bindings::bind(tx, "claude", &root, Role::Worker)
+            norn::bindings::bind(tx, "claude", &root, Role::Worker)
         })
         .unwrap();
         assert!(!is_manager(&conn, "/w/org/drgnx"), "a worker binding");
         write(&mut conn, user(), |tx| {
-            crate::bindings::bind(tx, "claude", &root, Role::Manager)
+            norn::bindings::bind(tx, "claude", &root, Role::Manager)
         })
         .unwrap();
         assert!(is_manager(&conn, "/w/org/drgnx"));

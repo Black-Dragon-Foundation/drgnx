@@ -30,7 +30,7 @@ impl Host for Front {
     fn browser_nevers(&self) -> &kanna::nevers::Nevers {
         &self.browser_nevers
     }
-    fn tools(&self) -> &Arc<norn::tools::Coord> {
+    fn tools(&self) -> &Arc<verk::Coord> {
         &self.tools
     }
     fn orch(&self) -> &stjorn::orch::gates::Runs {

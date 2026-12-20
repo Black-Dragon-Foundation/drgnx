@@ -522,7 +522,7 @@ pub struct StepSink {
     /// The plan and project a plan run's session works under (none: not a plan run, or a test).
     pub scopes: Option<crate::runner::Scopes>,
     /// The graph store a spec an edit step wrote is stored in (none: a test).
-    pub tools: Option<Arc<norn::tools::Coord>>,
+    pub tools: Option<Arc<verk::Coord>>,
     /// Where a spec it wrote is linked to the session's current ask (none: a test).
     pub asks: Option<crate::work::asks::AskTx>,
     /// The conclusions' stamps: a conclusion's tool step written, a turn ended (none: a test).

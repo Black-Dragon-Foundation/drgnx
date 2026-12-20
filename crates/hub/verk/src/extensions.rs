@@ -14,11 +14,11 @@ use urdr::Connection;
 use urdr::graph::{Class, TxMeta};
 
 use super::tracker::{Answer, RichTool, err, rich};
-use super::{Coord, Ctx, Identity};
-use crate::lifecycle::card::WithdrawWhy;
-use crate::store::CoordError;
-use crate::tracker::opt;
-use crate::write::cards::{CardSet, NewCard, card_create, card_set, card_withdraw_for};
+use super::{Coord, Ctx, Identity, Who};
+use norn::lifecycle::card::WithdrawWhy;
+use norn::store::CoordError;
+use norn::tracker::opt;
+use norn::write::cards::{CardSet, NewCard, card_create, card_set, card_withdraw_for};
 
 /// The most of an agent's `why` a card keeps, in characters.
 pub const WHY_MAX: usize = 280;
@@ -314,8 +314,8 @@ mod tests {
     use urdr::graph::{Class, TxMeta};
 
     use super::*;
-    use crate::store::CoordDb;
-    use crate::tools::{Hub, SessionRow};
+    use crate::{Hub, SessionRow};
+    use norn::store::CoordDb;
 
     /// A hub whose catalog holds a few extensions, and that keeps the card events it is given.
     #[derive(Default)]
@@ -348,7 +348,7 @@ mod tests {
     impl World {
         async fn new() -> World {
             let dir = tempfile::tempdir().unwrap();
-            let db = crate::store::tests::coord_at(dir.path().join("work.db")).await;
+            let db = norn::scope::testkit::coord_at(dir.path().join("work.db")).await;
             db.write(TxMeta::new("hub", Class::System, "test"), |_| Ok(()))
                 .await
                 .unwrap();

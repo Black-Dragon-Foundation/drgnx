@@ -16,9 +16,9 @@ use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::{Coord, Ctx, Identity};
-use crate::write::cards::{NewCard, card_create};
-use crate::write::meta::{get_text, put_text};
+use super::{Coord, Ctx, Identity, Who};
+use norn::write::cards::{NewCard, card_create};
+use norn::write::meta::{get_text, put_text};
 use urdr::graph::{Class, TxMeta};
 
 /// The arguments that would name who calls (`drgnx-coord-mcp--identity-args`), a session's id among them: a session's
@@ -178,7 +178,7 @@ pub(crate) async fn role_checked(
     tool: &str,
 ) -> Result<Identity, String> {
     use super::table::Writes;
-    use crate::matrix::Role;
+    use norn::matrix::Role;
     let mut writes = super::table::row_of(tool).map_or(Writes::None, |r| r.writes);
     // the loop's records are the manager's when the user set it so (`work.loop-records-need-manager`), read now
     if writes == Writes::BoundNotChat
@@ -202,7 +202,7 @@ pub(crate) async fn role_checked(
             let (kind, home) = (kind.clone(), home.clone());
             let role = coord
                 .db()
-                .read(move |c| Ok(crate::bindings::role_at(c, &kind, &home)?))
+                .read(move |c| Ok(norn::bindings::role_at(c, &kind, &home)?))
                 .await
                 .map_err(|e| e.to_string())?;
             (who.clone().with_role(role), role)
@@ -420,7 +420,7 @@ pub(crate) fn text_cut(text: Option<&str>, what: &str) -> Result<(String, usize)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::{Hub, SessionRow};
+    use crate::{Hub, SessionRow};
     use serde::Deserialize;
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -442,8 +442,8 @@ mod tests {
             Box::pin(async { None::<Vec<SessionRow>> })
         }
         fn notify(&self) {}
-        fn session_role(&self, _sid: &str) -> Option<crate::matrix::Role> {
-            Some(crate::matrix::Role::Worker)
+        fn session_role(&self, _sid: &str) -> Option<norn::matrix::Role> {
+            Some(norn::matrix::Role::Worker)
         }
         fn loop_records_need_manager(&self) -> bool {
             self.0
@@ -464,7 +464,7 @@ mod tests {
             };
             for (on, dispatch_ok) in [(false, true), (true, false)] {
                 let coord = Coord::new(
-                    crate::store::tests::coord_at(dir.path().join(format!("work{on}.db"))).await,
+                    norn::scope::testkit::coord_at(dir.path().join(format!("work{on}.db"))).await,
                     Arc::new(LoopHub(on)),
                 );
                 for name in ["dispatch", "ruling_add"] {
@@ -512,7 +512,7 @@ mod tests {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
             let coord = Coord::new(
-                crate::store::tests::coord_at(dir.path().join("work.db")).await,
+                norn::scope::testkit::coord_at(dir.path().join("work.db")).await,
                 Arc::new(NoHub),
             );
             let tool = guarded(Ran);
@@ -564,7 +564,7 @@ mod tests {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
             let coord = Coord::new(
-                crate::store::tests::coord_at(dir.path().join("work.db")).await,
+                norn::scope::testkit::coord_at(dir.path().join("work.db")).await,
                 Arc::new(NoHub),
             );
             let now = coord.now();

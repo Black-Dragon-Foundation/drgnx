@@ -997,7 +997,7 @@ open) and `reject` (`resolved` too: nothing changes, the proposing agent gets a 
 `invalid-params`. Other card kinds settle as before.
 
 **Sessions' tool sets:** `mcp/session` takes `profile?` and `tools?: {tracker}` (runtime.db `msession.profile` and
-`msession.tools`, migration 4). The session socket serves `norn::tools::tools_for` of: the task's
+`msession.tools`, migration 4). The session socket serves `verk::tools_for` of: the task's
 `data.tracker_tools` if set, else the profile's `tools.tracker`, else on (21 tools; 16 without the tracker tools).
 The list is fixed when the socket opens, and again when a session comes back after a restart.
 
