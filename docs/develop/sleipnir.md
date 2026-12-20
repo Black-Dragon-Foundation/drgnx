@@ -1703,11 +1703,13 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   `Unreadable`, it never stays `Measuring`). No clock reads sizes.
 - **The free-space check has a timer only while something waits for disk.** It exists for writers outside drgnx, which send
   no event; a runner with no refused offer waiting has no disk timer (`Serve::disk_check_due`).
-- **The machine read has a timer while a job refused for room waits, even with a pressure trigger.** A process outside
+- **The machine read has one bounded deadline while a job waits, even with a pressure trigger.** A process outside
   drgnx's jobs that frees memory sends no event (the trigger fires when pressure rises, never when it falls), so the
   `state` that lets the hub offer the job again would never be sent (proof run ipf8b: a job waited hours for memory that was
-  free). `next_wait` and `tick` read the machine every `READY_EVERY` while `Link::room_waiting` (a job the runner refused
-  for room is kept in `Link::waits`); a runner with no refused job has no such timer. A wait ends with its job: the hub
+  free). The controller's fact `waiting` is true when the hub says a job waits (`job-waiting`) or a job the runner refused
+  for room is kept in `Link::waits`; while it is true and the controller is not in `fill`, it arms one re-read per window
+  (`Action::ArmReRead`, `Link::reread_at`; the allocator design 5.3.8). In `fill` it arms none, and there is no other
+  room timer. A wait ends with its job: the hub
   sends `cancel` of a job that no longer waits for that runner (stopped, ended, running elsewhere, moved), and the runner
   drops it (`Link::released`), reads at once and says its state. A job that ends on the runner asks for that read too.
   The controller judges each look for the refused job (`Link::next`) until it is admitted or withdrawn; the hello of a new

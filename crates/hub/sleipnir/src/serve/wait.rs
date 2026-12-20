@@ -87,8 +87,10 @@ impl<W: std::io::Write + 'static> Serve<W> {
         {
             wait = wait.min(left(every, self.disk.last_pass));
         }
-        // timer: a deadline the design sets (5.3.3): the settle after a start of a job with no history rows ends at a time;
-        // no event says that it passed
+        // timer: deadlines the design sets: the settle after a start of a job with no history rows ends at a time (5.3.3),
+        // and the controller's bounded re-read (5.3.8), armed once per window only while it is not in `fill` and a job
+        // waits: no kernel event exists for falling pressure (psi.rst: a trigger fires when a stall rises over its
+        // threshold, never when it falls), and memory freed outside drgnx says nothing
         for at in [
             self.link.settle_at,
             self.link.window_at,
@@ -100,14 +102,6 @@ impl<W: std::io::Write + 'static> Serve<W> {
             wait = wait.min(Duration::from_millis(
                 at.saturating_sub(super::control_link::ctl_ms()),
             ));
-        }
-        // timer: peer-may-vanish: a process outside drgnx's jobs frees memory with no event (a pressure trigger fires when
-        // pressure rises, never when it falls), and only a job refused for room has a reason to look; with none waiting
-        // there is no timer, and the read that finds the room grown ends the wait (proof run ipf8b)
-        // (the same for a pressure over its limit: no event says that it fell, and the look that finds it under ends the
-        // wait: the install proof of 2026-12-16)
-        if self.link.room_waiting() {
-            wait = wait.min(left(READY_EVERY, self.last_ready));
         }
         // the measured use of a started attempt: a timer only where no pressure trigger exists
         if !self.started().is_empty() && !self.platform.pressure_trigger() {

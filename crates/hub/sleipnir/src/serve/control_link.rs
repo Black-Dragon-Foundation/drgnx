@@ -248,18 +248,6 @@ impl Link {
         !self.disk_waits.is_empty()
     }
 
-    /// A job waits for room: the machine has a reason to be read again, as memory freed outside drgnx says nothing. A
-    /// job waits when the hub says one does (`job-waiting`) while the controller is not in `fill`: nothing but a read
-    /// ends such a hold when the pressure falls with no event.
-    pub(super) fn room_waiting(&self) -> bool {
-        !self.waits.is_empty()
-            || (self.waiting
-                && self
-                    .ctl
-                    .as_ref()
-                    .is_some_and(|c| !matches!(c.state, forseti::control::State::Fill)))
-    }
-
     /// JOB was refused (for the disk when DISK).
     pub(super) fn refused(&mut self, job: &str, disk: bool, pressure: bool) {
         self.waits.insert(job.to_string());
@@ -385,7 +373,9 @@ impl<W: Write + 'static> Serve<W> {
             running,
             next,
             head: self.link.head.clone(),
-            waiting: self.link.waiting,
+            // a job waits: the hub says one does (`job-waiting`), or a job this runner refused waits for it; the
+            // controller's bounded re-read is the one timer for it (5.3.8)
+            waiting: self.link.waiting || !self.link.waits.is_empty(),
             psi: last.psi,
         }
     }
