@@ -303,10 +303,10 @@ fn the_end_of_a_traced_job_computes_no_evidence_on_the_owner_thread() {
                 .iter()
                 .map(|n| json!({"name": n, "verdict": "pass"}))
                 .collect();
-            let result = json!({
+            let mut result = json!({
                 "verdict": "Pass", "wall_s": 1.0, "rows": rows, "recorded": recording("7.3"),
             });
-            let ev = q.core(move |st| Queue::evidence_of(st, "x1", &result, Some("r1")));
+            let ev = q.core(move |st| Queue::evidence_of(st, "x1", &mut result, Some("r1")));
             let pending = ev
                 .pending
                 .as_ref()
@@ -525,8 +525,8 @@ fn a_traced_end_that_makes_no_evidence_stores_its_reason() {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, true);
             q.submit_on_owner(traced_job("x1", "t1", unit_files()), 100);
-            let result = json!({"verdict": "Timeout", "wall_s": 1.0, "rows": rows_from(None)});
-            let ev = q.core(move |st| Queue::evidence_of(st, "x1", &result, Some("r1")));
+            let mut result = json!({"verdict": "Timeout", "wall_s": 1.0, "rows": rows_from(None)});
+            let ev = q.core(move |st| Queue::evidence_of(st, "x1", &mut result, Some("r1")));
             assert_eq!(
                 ev.recorded.stage.map(|s| s.outcome).as_deref(),
                 Some("not recorded (DidNotEnd)")
@@ -559,8 +559,8 @@ fn the_owner_thread_leaves_a_traced_recording_unread() {
                 err: None,
             };
             let (r, _) = listed_plan_on(b, &q, &mut heard, "r1", s, listing, 1).await;
-            let on_owner = result.clone();
-            let ev = q.core(move |st| Queue::evidence_of(st, "x1", &on_owner, Some("r1")));
+            let mut on_owner = result.clone();
+            let ev = q.core(move |st| Queue::evidence_of(st, "x1", &mut on_owner, Some("r1")));
             assert!(
                 ev.pending.is_some() && ev.recorded.stage.is_none(),
                 "the owner read the recording: {:?}",

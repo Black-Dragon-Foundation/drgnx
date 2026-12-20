@@ -6759,7 +6759,11 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
   `job_unit_reads(job, stage, unit, body)` (a `UnitReport` for each passed unit: recorded or its losses, its entry count,
   its aborted calls; the row of the empty unit is the stage's own: outcome, calls by kind, answer-time histogram) and
   `job_compile_verdict(hash, digest, verdict, job, at)` (the audit of each compile unit that ran; a unit whose compile did
-  not run takes the stored trusted verdict at its `(hash, digest)`). The tables go with their job.
+  not run takes the stored trusted verdict at its `(hash, digest)`). The tables go with their job. The queue's owner
+  thread never reads the recording (it is tree-sized: its read held the owner about 1.4 s at each clippy or build end):
+  `evidence_of` moves `recorded` out of the result unread (`RecordedInput.raw`) and reads only its `facts`; the job
+  store's thread reads the rest in the transaction that ends the job, and a recording that does not read gives the
+  stage row `bad-recording` there. The job's result, as the job layer gets it, has no `recorded`.
 - **The lookup** (`queue::frames::units_listed`, `unitcache::answer_at`, `passes::manifest_hit_in`). When a runner lists
   the units of a traced stage, the hub takes the key facts of that runner (`Remote.key_facts`) and the key of every unit
   is `StageId::fixed_part(facts)`. A unit is left out of the command when a manifest of `(stage digest, unit, fixed)`
