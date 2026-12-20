@@ -133,6 +133,8 @@ fn a_merge_that_removed_a_prune_folder_is_cold() {
         // the job replaced the folder by a file (the merge replaces a folder by a file as it does by a whiteout)
         write(b, &up, "debug/deps", "x");
         p.release(b, l, "w", &tree2).unwrap();
+        // the settle after the result merges the layer (P6 step A)
+        assert_eq!(p.settle_layers(b).len(), 1, "one merge");
         assert!(
             !eitri::fs::metadata(b, dir.join("data/debug/deps"))
                 .unwrap()
