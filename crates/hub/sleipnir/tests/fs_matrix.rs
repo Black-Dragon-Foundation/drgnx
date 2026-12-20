@@ -131,3 +131,79 @@ fn xfs_clones() {
 fn btrfs_clones() {
     life("btrfs", true);
 }
+
+/// The probe of P6's stacked view (docs/specs/drgnx/2026-12-20-p6-early-layer-design.md, section 3 B, in the org
+/// folder) on file system KIND, the kernel's half: in one rootless user and mount namespace, a read-only overlay of two
+/// lowers (a build's closed layer over the folder's `data`) mounts, and an overlay with an upper of its own mounts over
+/// it, as podman's `:O` volume would. The view shows the layer's file over the folder's, the folder's other files, and
+/// takes a write in its own upper. The probe fails and names the kernel's answer when a mount is refused.
+fn stack(kind: &str) {
+    saman::entry(|b| {
+        let d = tempfile::Builder::new()
+            .prefix("stack-")
+            .tempdir_in(mount(b, kind))
+            .unwrap();
+        let t = d.path();
+        for n in ["data", "built-upper", "view-lower", "up", "work", "view"] {
+            eitri::fs::create_dir_all(b, t.join(n)).unwrap();
+        }
+        put(b, &t.join("data"), "built", "x");
+        put(b, &t.join("data"), "old", "o");
+        put(b, &t.join("built-upper"), "built", "y");
+        let script = "set -e; \
+             mount -t overlay overlay -o \"lowerdir=$1/built-upper:$1/data,userxattr\" \"$1/view-lower\"; \
+             mount -t overlay overlay -o \"lowerdir=$1/view-lower,upperdir=$1/up,workdir=$1/work,userxattr\" \"$1/view\"; \
+             cat \"$1/view/built\" \"$1/view/old\"; echo w > \"$1/view/w\"";
+        let out = sleipnir::tool::limited(
+            b,
+            Path::new("unshare"),
+            &["-Urm", "sh", "-c", script, "sh", t.to_str().unwrap()],
+            &[],
+            std::time::Duration::from_secs(60),
+        )
+        .expect("unshare runs: the probe needs a user namespace");
+        // the kernel makes `work/work` with mode 0: opened, so that the folder can be removed
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let w = t.join("work/work");
+            if eitri::fs::present(b, &w) {
+                eitri::fs::set_permissions(b, &w, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+        }
+        assert!(
+            out.status.success(),
+            "{kind}: the stacked view does not mount: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "yo",
+            "{kind}: the layer's file over the folder's, and the folder's other file"
+        );
+        assert!(
+            eitri::fs::present(b, t.join("up/w")),
+            "{kind}: the view's write is in its own upper"
+        );
+        assert_eq!(
+            eitri::read_string(b, &t.join("data/built"), eitri::SMALL_FILE).unwrap(),
+            "x",
+            "{kind}: the folder is as it was"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_stacked_view_mounts_on_ext4() {
+    stack("ext4");
+}
+
+#[test]
+fn a_stacked_view_mounts_on_xfs() {
+    stack("xfs");
+}
+
+#[test]
+fn a_stacked_view_mounts_on_btrfs() {
+    stack("btrfs");
+}
