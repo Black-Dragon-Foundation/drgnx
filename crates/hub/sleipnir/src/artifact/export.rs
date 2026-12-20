@@ -1,7 +1,9 @@
 //! An artifact sent to another machine (artifact placement spec §6.2): the source runner's half of a copy.
 //!
-//! - **`command` and `fetch`:** a tar stream of the committed folder, entries in path order with their modes, and no
-//!   times or owners, so one folder always gives the same bytes: a lost link resumes at an offset of the same stream.
+//! - **`command` and `fetch`:** a tar stream of the committed folder, entries in path order with their modes and their
+//!   times, and no owners. A committed folder never changes, so one folder always gives the same bytes: a lost link
+//!   resumes at an offset of the same stream. The target keeps the times, so a build that reads the copy sees no change
+//!   where none was (a build script that watches a folder).
 //! - **`image`:** `podman save --format oci-archive` of the image into a staging file under `exports/`. The staging file
 //!   is its own register item, `export:<variant>:<project>:<key>`: it counts on the disk, and the guard may remove it
 //!   alone, never the artifact with it. Its folder is `exports/<name>/{claim,stream.tar}`: the item is `Making` before
@@ -9,6 +11,7 @@
 //!   live one is told to try again (`unavailable`) and removes nothing.
 
 use std::io::Write;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use forseti::artifact::Variant;
@@ -39,7 +42,7 @@ pub struct Staged {
     pub total: u64,
 }
 
-/// Writes the tar stream of folder DIR into OUT (entries in path order, with modes; no times, no owners). Returns the
+/// Writes the tar stream of folder DIR into OUT (entries in path order, with modes and times; no owners). Returns the
 /// bytes written.
 pub fn write_tar(b2: &saman::Blocking, dir: &Path, out: &mut dyn Write) -> villa::Result<u64> {
     let tar_err = |p: &str, e: std::io::Error| {
@@ -50,7 +53,9 @@ pub fn write_tar(b2: &saman::Blocking, dir: &Path, out: &mut dyn Write) -> villa
         let mut b = tar::Builder::new(&mut counted);
         for (rel, path, e) in entries(b2, dir)? {
             let mut h = tar::Header::new_gnu();
-            h.set_mtime(0);
+            // the entry's own time: a committed folder never changes, so one folder still gives one stream
+            let m = eitri::fs::symlink_metadata(b2, &path).map_err(|e| tar_err(&rel, e))?;
+            h.set_mtime(u64::try_from(m.mtime()).unwrap_or(0));
             h.set_uid(0);
             h.set_gid(0);
             match e {
