@@ -397,10 +397,14 @@ impl Shared {
     /// Give an event to the sink and to the subscriptions of its process. A sink that nobody reads any more turns the
     /// reading off: only the round trip is left.
     fn emit(&self, task: Option<TaskId>, e: Event) {
+        self.emit_to(task.and_then(|t| self.tasks.route(t)), task, e);
+    }
+
+    /// [`Shared::emit`] to the stream `routed`.
+    fn emit_to(&self, routed: Option<SubId>, task: Option<TaskId>, e: Event) {
         if let Event::Loss { .. } = &e {
             self.counts.losses.fetch_add(1, Ordering::Relaxed);
         }
-        let routed = task.and_then(|t| self.tasks.route(t));
         tracing::trace!(?task, ?routed, event = ?e, "emit");
         if let Some(sub) = routed {
             self.pumps.publish(sub, &e);
@@ -613,7 +617,7 @@ impl Shared {
         }
         self.carry(sight.outs);
         // the call is counted in its stream until its events are out; a call that makes a task is noted before the answer
-        let _call = self.begin(
+        let call = self.begin(
             task,
             matches!(row.name, "fork" | "vfork" | "clone" | "clone3"),
         );
@@ -665,9 +669,11 @@ impl Shared {
             self.counts.aborted.fetch_add(1, Ordering::Relaxed);
             return;
         }
+        // from here the task runs again: it may exit on another answering thread before these events are out, so they go
+        // to the stream that counted the call
         for l in losses {
-            self.emit(
-                Some(task),
+            call.emit(
+                task,
                 Event::Loss {
                     task: Some(task),
                     loss: l,
@@ -675,7 +681,7 @@ impl Shared {
             );
         }
         self.counts.kinds[kind_index(row.kind)].fetch_add(1, Ordering::Relaxed);
-        self.after(b, row, task, got, nr);
+        self.after(b, row, &call, got, nr);
     }
 
     /// The task of a notification, for a loss that has no other use of it.
@@ -695,8 +701,10 @@ impl Shared {
         Some(s.task)
     }
 
-    /// What follows a call that was answered: its events, and what the table must know of it.
-    fn after(&self, b: &Blocking, row: &'static Row, task: TaskId, got: Got, nr: u32) {
+    /// What follows a call that was answered (`flight`, which counted it in its stream): its events, and what the table
+    /// must know of it.
+    fn after(&self, b: &Blocking, row: &'static Row, flight: &InFlight<'_>, got: Got, nr: u32) {
+        let task = flight.task;
         let flags = got.flags;
         let mut watch = row.kind == CallKind::View;
         if row.name == "clone" || row.name == "unshare" {
@@ -741,7 +749,7 @@ impl Shared {
                 resolved: it.resolved.clone(),
                 addr: got.addr.clone(),
             };
-            self.emit(Some(task), Event::Call(call));
+            flight.emit(task, Event::Call(call));
         }
         if got.items.is_empty() {
             let seq = got.seq0;
@@ -756,9 +764,9 @@ impl Shared {
                 resolved: Vec::new(),
                 addr: got.addr.clone(),
             };
-            self.emit(Some(task), Event::Call(call));
+            flight.emit(task, Event::Call(call));
             if let Some(owner) = got.owner {
-                self.emit(Some(task), Event::Owner { call: seq, owner });
+                flight.emit(task, Event::Owner { call: seq, owner });
             }
         }
         match row.name {
@@ -774,7 +782,7 @@ impl Shared {
                         Event::Gone { task } => *task,
                         _ => task,
                     };
-                    self.emit(Some(of), e);
+                    flight.emit(of, e);
                 }
                 self.gone(ids);
             }
@@ -1141,7 +1149,11 @@ impl Shared {
             _ => None,
         });
         self.carry(outs);
-        InFlight { shared: self, sub }
+        InFlight {
+            shared: self,
+            task,
+            sub,
+        }
     }
 
     /// Give the task `fd` as the call's return value, and answer, in one step. The error is the kernel's errno.
@@ -1169,7 +1181,18 @@ impl Shared {
 /// are out, and a stream that waited for it may end.
 struct InFlight<'a> {
     shared: &'a Shared,
+    /// The task that made the call.
+    task: TaskId,
+    /// The stream that counted the call.
     sub: Option<SubId>,
+}
+
+impl InFlight<'_> {
+    /// Give an event about `of` that this call emits to the sink and to its stream ([`call_route`]).
+    fn emit(&self, of: TaskId, e: Event) {
+        let routed = call_route(&self.shared.tasks, self.task, self.sub, of);
+        self.shared.emit_to(routed, Some(of), e);
+    }
 }
 
 impl Drop for InFlight<'_> {
@@ -1184,8 +1207,11 @@ impl Drop for InFlight<'_> {
 /// The stream of an event about `of` that a call of `task` emits, the call counted in `counted`: the call's own events
 /// go to the stream that counted it, also when the task went meanwhile (another answering thread handled its exit
 /// first); an event of another task goes where the tree routes it now.
-fn call_route(tasks: &Tasks, _task: TaskId, _counted: Option<SubId>, of: TaskId) -> Option<SubId> {
-    tasks.route(of)
+fn call_route(tasks: &Tasks, task: TaskId, counted: Option<SubId>, of: TaskId) -> Option<SubId> {
+    match counted {
+        Some(sub) if of == task => Some(sub),
+        _ => tasks.route(of),
+    }
 }
 
 /// The `sock_fprog` at `addr` in the task, and its instructions.
