@@ -27,32 +27,23 @@ fn settled(b: &saman::Blocking, dir: &std::path::Path, busy: bool) -> TestQueue 
     q
 }
 
-/// Runner `r1`'s `ready` with its own figures: AVAILABLE_MIB and SAMPLED_MS are what a view reads; the slots, the images
-/// and the battery are what placement reads.
+/// Runner `r1`'s `state` with its own figures: AVAILABLE_MIB is what a view reads (a state has no read time: SAMPLED_MS
+/// says nothing); the slots, the images and the battery are what placement reads.
 fn ready_with(
     q: &Queue,
     available_mib: u64,
-    sampled_ms: u64,
+    _sampled_ms: u64,
     slots: &[&str],
     images: &[&str],
     on_battery: bool,
     now: u64,
 ) {
-    let running = q.core(|st| st.attempts.held("r1"));
-    let f = Frame::Ready {
-        mem_available_mib: available_mib,
-        free_cpu: 8.0,
-        psi: Default::default(),
-        running,
-        slots: slots.iter().map(|s| s.to_string()).collect(),
-        images: images.iter().map(|i| i.to_string()).collect(),
-        on_battery,
-        sampled_ms,
-        ours_mib: 0,
-        others_mib: 0,
-        mode: forseti::ceiling::Mode::Away,
-    };
-    frame(q, "r1", f, now);
+    say_state(q, "r1", now, false, None, |s| {
+        s.avail_mib = available_mib;
+        s.slots = slots.iter().map(|x| x.to_string()).collect();
+        s.images = images.iter().map(|x| x.to_string()).collect();
+        s.on_battery = on_battery;
+    });
 }
 
 /// The room runner `r1` last said, as the hub took it.

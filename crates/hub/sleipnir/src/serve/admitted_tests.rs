@@ -56,7 +56,7 @@ fn offer(s: &mut Serve<Out>, b: &saman::Blocking, job: &str) {
             expected: None,
             input_key: String::new(),
             grant_hint: None,
-            sizing: None,
+            est: Default::default(),
         },
     );
 }
@@ -139,6 +139,7 @@ fn meta_of(started: Option<u64>) -> attempts::Meta {
         probe: false,
         hold: Default::default(),
         expected: None,
+        est: Default::default(),
         bundle: String::new(),
         unit: None,
         record: forseti::attempt::Attempt::restored("j1", 1, 700, 7, started),
@@ -319,7 +320,7 @@ fn a_forced_offer_is_admitted_on_battery_and_an_ordinary_one_is_not() {
                     expected: None,
                     input_key: String::new(),
                     grant_hint: None,
-                    sizing: None,
+                    est: super::warm_est(512),
                 },
             );
             out.take()
@@ -409,7 +410,7 @@ fn a_canary_is_refused_naming_a_bundle_helper_that_is_missing() {
                     expected: None,
                     input_key: String::new(),
                     grant_hint: None,
-                    sizing: None,
+                    est: super::warm_est(512),
                 },
             );
             out.take()

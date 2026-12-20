@@ -110,31 +110,27 @@ fn a_thaw_frame_lets_the_job_go_on_and_clears_its_mark() {
     .unwrap();
 }
 
-/// [D] Every `ready` says what our jobs use and what the rest of the machine uses: the sum of our jobs' used memory (3000
-/// MiB here) and the machine's total less its available less ours.
+/// [D] Every `state` says what our jobs need: the sum of our jobs' need (3000 MiB here), and the memory available with
+/// the terms of what is free for jobs.
 #[test]
-fn a_ready_carries_what_our_jobs_use_and_what_the_others_use() {
+fn a_state_carries_what_our_jobs_need_and_the_terms_of_what_is_free() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, calls, _pressure) = started_j1(b, d.path());
+        saman::lock(&calls).psi_trigger = true;
         saman::lock(&calls).used_mib = Some(3000);
         out.take();
         s.ready(b);
-        let ready = out
+        let state = out
             .take()
             .into_iter()
             .find_map(|f| match f {
-                Frame::Ready {
-                    ours_mib,
-                    others_mib,
-                    mem_available_mib,
-                    ..
-                } => Some((ours_mib, others_mib, mem_available_mib)),
+                Frame::State { frame, .. } => Some(frame),
                 _ => None,
             })
-            .expect("a ready");
-        assert_eq!(ready.0, 3000, "{ready:?}");
-        assert!(ready.1 > 0, "{ready:?}");
+            .expect("a state");
+        assert_eq!(state.need_mib, 3000, "{state:?}");
+        assert_eq!(state.terms.avail_mib, 16_384, "{state:?}");
     })
     .unwrap();
 }

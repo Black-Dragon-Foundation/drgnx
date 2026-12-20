@@ -29,6 +29,7 @@ pub mod cleanup_host;
 mod config_args;
 #[cfg(test)]
 mod config_tests;
+mod control_link;
 mod copies;
 pub mod disk;
 mod frame_loop;
@@ -45,7 +46,6 @@ mod platform_tests;
 mod pool;
 pub mod presence;
 mod pump;
-mod room;
 mod sync_in;
 pub mod telemetry;
 mod telemetry_link;
@@ -591,10 +591,10 @@ pub struct Serve<W: Write + 'static> {
     /// Why the OS gave no watch (the pump then looks every `TICK`): told to the hub in each `pong`, so a runner in this
     /// state is shown, never silent. None: the watches work.
     watch_off: Option<String>,
-    /// What the refused offers wait for ([`room`]), and the headroom (MiB) of the last machine read.
-    /// What the runner last said of its room ([`room`]), and whether a `ready` read is due now (an admission or a refusal
-    /// for room asks for it: the read finds the change and the `room` frame goes).
-    room: room::Out,
+    /// The controller's state, its last look and the jobs refused ([`control_link`]).
+    link: control_link::Link,
+    /// Whether a look at the machine is due now (an admission, a refusal or an end asks for it: the look finds the change
+    /// and the `state` frame goes).
     ready_due: bool,
     /// An offer was refused for the work disk's health (read-only, btrfs with no space to allocate) and no offer was admitted
     /// since: every disk event reports the disk, so the hub hears when the disk is fine again (an event, never a timer).
@@ -643,9 +643,6 @@ pub struct Serve<W: Write + 'static> {
     telemetry_rates: telemetry::Rates,
     /// The jobs a `waited` marker was left for since they were last admitted.
     waited: BTreeSet<String>,
-    /// The pressures (each figure with its limit) that offers were refused for, each until a read finds that figure under
-    /// its limit: while any is set, `ready` is read on the beat, because no event says that a pressure fell.
-    pressure_over: wait::PressureHolds,
     /// Whether a person works at this machine: the one owner of the mode, told by the platform's source as an event.
     presence: presence::Presence,
     /// The items a copy was told busy on and whose one waiter thread has not sent `item-free` yet ([`copies`]).
@@ -782,7 +779,7 @@ impl<W: Write + 'static> Serve<W> {
             last_pump: None,
             watch: None,
             watch_off: None,
-            room: room::Out::start(b, &root, now_s().saturating_mul(1000)),
+            link: control_link::Link::start(b, &root, now_s().saturating_mul(1000)),
             ready_due: false,
             health_owed: false,
             dirty: BTreeSet::new(),
@@ -805,7 +802,6 @@ impl<W: Write + 'static> Serve<W> {
             net_watch: None,
             telemetry_rates: telemetry::Rates::default(),
             waited: BTreeSet::new(),
-            pressure_over: Default::default(),
             presence: Default::default(),
             item_waits: BTreeSet::new(),
         };
@@ -1013,9 +1009,9 @@ impl<W: Write + 'static> Serve<W> {
                 priority,
                 expected,
                 input_key,
-                sizing,
+                est,
                 ..
-            } => self.offer(r, *spec, priority, expected, input_key, sizing.map(|b| *b)),
+            } => self.offer(r, *spec, priority, expected, input_key, est),
             Frame::SyncHave {
                 r,
                 repo,
@@ -1116,8 +1112,8 @@ impl<W: Write + 'static> Serve<W> {
             );
         }
         self.hello = true;
-        // the jobs wanted for an earlier link are no more (a restart has none: the room is in memory)
-        self.room.forget_wanted();
+        // the jobs refused for an earlier link are no more (a restart has none: they are in memory)
+        self.link.forget_waits();
         self.telemetry_start(b);
         self.net_start();
         let (ctx, held) = (self.ctx(), self.held());
@@ -1287,37 +1283,15 @@ impl<W: Write + 'static> Serve<W> {
 
     /// The machine read S: what it sets off here, and `ready`.
     fn readied(&mut self, b2: &saman::Blocking, s: Sample) -> Next {
-        let sampled_ms = s.sampled_ms;
         let mut m = match s.m {
             Ok(m) => m,
             Err(e) => {
                 annall::eline!("sleipnir serve: the machine can't be read: {e}");
-                // a machine not read admits nothing: the hub hears it in the room, never a stale free memory
-                let gone = self.room.changed(0, true, vec![], None);
-                if let Some(r) = gone
-                    && self.send_room(r) == Next::Stop
-                {
-                    return Next::Stop;
-                }
-                return self.send(&Frame::Ready {
-                    mem_available_mib: 0,
-                    free_cpu: 0.0,
-                    psi: Default::default(),
-                    running: vec![],
-                    slots: vec![],
-                    images: vec![],
-                    on_battery: false,
-                    sampled_ms,
-                    ours_mib: 0,
-                    others_mib: 0,
-                    mode: self.presence.mode(),
-                });
+                // a machine not read admits nothing: the hub hears it in the state, never a stale free memory
+                return self.unread();
             }
         };
         m.running = s.running;
-        // the pressure an offer was refused for is under its limit now (or no longer read): the read that says so is the
-        // last one owed, and the hub offers the job again on this `ready`
-        self.pressure_over.read(&m.psi);
         // an admitted attempt that has not launched holds its reserve from its admission: the budget the hub hears
         // counts it, but the ladder and the grows (they work on `m`) never see it, so none is paused or evicted before
         // it starts
@@ -1331,63 +1305,16 @@ impl<W: Write + 'static> Serve<W> {
         held.running
             .extend(work::running_of(&waiting, |_| None, |_| None));
         let b = forseti::budget(&held, &self.limits);
-        let running = self
-            .live
-            .values()
-            .filter(|l| l.meta.started().is_some())
-            .map(|l| l.meta.r.clone())
-            .collect();
         self.ladder(b2, &m, s.pressure);
-        let (ours_mib, others_mib) = forseti::ladder::split_load(&m);
         self.pool_tick(&m, &b);
         self.weigh(&m.running, &s.units);
         self.io_tick(b2, &m, &s.units);
-        // what a job may take here and what we hold: told when it changed, by the read that carries the same facts, and
-        // before the `ready` of that read (the hub weighs what a `ready` says by the room it has)
-        let held_rows = held
-            .running
-            .iter()
-            .map(|r| forseti::attempt::HeldRow {
-                job: r.id.0.clone(),
-                reserve_mib: r.reserve_mib,
-            })
-            .collect();
-        if let Some(r) = self
-            .room
-            .changed(b.mem_mib, self.stop_admitting, held_rows, s.disk)
-            && self.send_room(r) == Next::Stop
-        {
+        // the controller reads the same look: its event, and the `state` frame when the frame changed; the offers that
+        // waited for a first look are judged on it
+        if self.looked(&m, s.read, s.pressure, s.slots, s.disk) == Next::Stop {
             return Next::Stop;
         }
-        // what makes a start warm here: the job's slot, and its image
-        let images = self.images.iter().cloned().collect();
-        self.send(&Frame::Ready {
-            mem_available_mib: m.mem_available_mib,
-            free_cpu: b.cpu,
-            psi: m.psi,
-            running,
-            slots: s.slots,
-            images,
-            on_battery: !m.on_ac,
-            sampled_ms,
-            ours_mib,
-            others_mib,
-            mode: self.presence.mode(),
-        })
-    }
-
-    /// The `room` frame of ROOM.
-    fn send_room(&mut self, room: forseti::attempt::RoomView) -> Next {
-        self.send(&Frame::Room {
-            version: room.version,
-            free_mib: room.free_mib,
-            stopped: room.stopped,
-            held: room.held,
-            waits: room.waits,
-            disk: room.disk,
-            disk_waits: room.disk_waits,
-            wanted: room.wanted,
-        })
+        self.offers_go()
     }
 
     /// Lets job ID go on after a pause.
@@ -1924,7 +1851,7 @@ impl<W: Write + 'static> Serve<W> {
         let Some(l) = self.find(r) else {
             // no attempt here: the hub withdraws a job this runner refused (it was stopped, ended or placed elsewhere), so
             // its wait row goes with the hub's word, and the room that says so is read at once; the wait's timer ends
-            if self.room.admitted(&r.job) {
+            if self.link.released(&r.job) {
                 self.ready_due = true;
             }
             return Next::Go;
@@ -2285,8 +2212,10 @@ impl<W: Write + 'static> Serve<W> {
         // notify); an admission or a refusal for room asks for the read at once (`ready_due`), a PSI trigger replaces the
         // interval in batch 8
         // (and a job refused for room: memory freed outside drgnx says nothing, see `next_wait`)
-        let timer_due = (self.room.room_waiting()
-            || self.pressure_over.any()
+        if self.settle_tick() == Next::Stop {
+            return Next::Stop;
+        }
+        let timer_due = (self.link.room_waiting()
             || (self.ready_wake() != wait::ReadyWake::Event && !self.started().is_empty()))
             && self.last_ready.elapsed() >= READY_EVERY;
         if self.ready_due || timer_due {
@@ -2316,6 +2245,20 @@ fn read_some(f: &mut fs::File, buf: &mut [u8]) -> io::Result<usize> {
 /// The grant a test fixture uses.
 /// Names a job's proxy resolves to a fixed address (`Frame::Start`'s `pins`).
 pub type Pins = Vec<(String, std::net::IpAddr)>;
+
+/// The estimate of a key with history (rows): its p95 is MEM_P95_MIB. A job with rows starts at once; one with none waits a
+/// window after the last such start (5.3.3).
+#[cfg(test)]
+pub(crate) fn warm_est(mem_p95_mib: u64) -> forseti::estimate::KeyEstimate {
+    forseti::estimate::KeyEstimate {
+        mem_p95_mib: Some(mem_p95_mib),
+        wall_p50_s: Some(30.0),
+        wall_p95_s: Some(60.0),
+        cpu_p50: Some(1.0),
+        par_peak: None,
+        protected: false,
+    }
+}
 
 #[cfg(test)]
 pub(crate) fn tests_spec() -> forseti::JobSpec {

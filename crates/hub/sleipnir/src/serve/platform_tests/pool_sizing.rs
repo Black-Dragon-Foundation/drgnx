@@ -31,7 +31,7 @@ fn the_peaks_of_an_admitted_job_stay_until_it_ends() {
                 expected: None,
                 input_key: String::new(),
                 grant_hint: None,
-                sizing: None,
+                est: crate::serve::warm_est(512),
             },
         );
         assert!(

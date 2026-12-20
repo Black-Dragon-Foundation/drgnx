@@ -29,7 +29,7 @@ pub struct ShedHistory {
 }
 
 /// The figures of one key in one run mode. They are inputs of the controller, never grants.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct KeyEstimate {
     /// The `need` p95; none: the key has no rows at all, of any basis.
     pub mem_p95_mib: Option<u64>,

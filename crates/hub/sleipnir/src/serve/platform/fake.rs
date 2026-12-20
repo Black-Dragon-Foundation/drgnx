@@ -73,8 +73,15 @@ pub struct Calls {
     pub mem_psi: f64,
     /// Whether the fake can arm a memory-pressure trigger for the runner's own cgroup (`ready` then wakes on the event).
     pub psi_trigger: bool,
-    /// The kernel text of each trigger `serve` armed (`some 150000 2000000`).
-    pub armed_specs: Vec<String>,
+    /// Each trigger `serve` armed: its file, its kind and its stall.
+    pub armed: Vec<crate::linux::probe::Watch>,
+    /// The counters the fake's pressure files hold, as a [`Platform::pressure_read`] gives them (a test moves them while
+    /// `serve` runs); the memory figures and the jobs' are the fake's own.
+    pub read: crate::linux::probe::PressureRead,
+    /// What the fake reads of a job's cgroup, by job (none: its `used_mib`, no pressure).
+    pub job_reads: std::collections::BTreeMap<String, crate::linux::probe::JobRead>,
+    /// Whether the fake machine has swap with room.
+    pub swap: bool,
     /// The filesystems the fake's adapters read, the runner folder's first.
     pub fs: Vec<forseti::disk::FsReading>,
     /// The kind of storage it says it works on.
@@ -548,18 +555,43 @@ impl Platform for Fake {
     fn arm_pressure(
         &self,
         _b: &saman::Blocking,
-        kind: crate::linux::probe::Stall,
-        stall_us: u64,
+        watches: &[crate::linux::probe::Watch],
         wake: Box<dyn Fn() -> bool + Send>,
     ) -> bool {
         if !saman::lock(&self.calls).psi_trigger {
             return false;
         }
-        saman::lock(&self.calls)
-            .armed_specs
-            .push(crate::linux::probe::trigger_spec(kind, stall_us));
+        saman::lock(&self.calls).armed.extend_from_slice(watches);
         *saman::lock(&self.pressure_wake) = Some(wake);
         true
+    }
+    fn pressure_read(
+        &self,
+        _b: &saman::Blocking,
+        jobs: &[String],
+    ) -> Option<crate::linux::probe::PressureRead> {
+        let c = saman::lock(&self.calls);
+        if !c.psi_trigger {
+            return None;
+        }
+        let used = c.used_mib.unwrap_or(10);
+        let mut read = c.read.clone();
+        read.avail_mib = *saman::lock(&self.avail_mib);
+        read.mem_total_mib = 32_768;
+        read.swap = c.swap;
+        for id in jobs {
+            let job = c
+                .job_reads
+                .get(id)
+                .copied()
+                .unwrap_or(crate::linux::probe::JobRead {
+                    need_mib: used,
+                    current_mib: used,
+                    mem_some_us: 0,
+                });
+            read.jobs.insert(id.clone(), job);
+        }
+        Some(read)
     }
     fn arm_presence(
         &self,

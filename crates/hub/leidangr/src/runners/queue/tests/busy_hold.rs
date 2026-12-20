@@ -84,25 +84,9 @@ fn a_busy_refusal_ends_when_the_runner_reads_a_core_more_free() {
                 hello(&q, "r1", true, 100);
                 ready(&q, "r1", 8000, &[], &[], 100);
                 busy_refused(&q, &reason);
-                let running = q.core(|st| st.attempts.held("r1"));
-                frame(
-                    &q,
-                    "r1",
-                    Frame::Ready {
-                        mem_available_mib: 7000,
-                        free_cpu: 9.0,
-                        psi: Default::default(),
-                        running,
-                        slots: vec![],
-                        images: vec![],
-                        on_battery: false,
-                        sampled_ms: 0,
-                        ours_mib: 0,
-                        others_mib: 0,
-                        mode: forseti::ceiling::Mode::Away,
-                    },
-                    107,
-                );
+                // the controller held (a core was short) and fills again: the state goes from hold to fill
+                read_room(&q, "r1", 8000, true, 106);
+                read_room(&q, "r1", 8000, false, 107);
                 assert_eq!(
                     placed(&q, 107).as_deref(),
                     Some("r1"),

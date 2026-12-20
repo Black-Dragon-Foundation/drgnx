@@ -207,6 +207,29 @@ pub fn size_for(
     size(&estimate, &ctx, &settings)
 }
 
+/// The grant and the `{jobs}` of a job the controller let start: the cores of its learned parallelism within its range, the
+/// cap the machine's guard gives (GUARD_MIB, never under the job's own minimum) and the memory the controller counted
+/// for it (EST_MIB). The controller decides whether the job starts; this only states what it holds.
+pub fn grant_for(
+    spec: &crate::model::JobSpec,
+    est: &crate::estimate::KeyEstimate,
+    est_mib: u64,
+    guard_mib: u64,
+) -> (Grant, u32) {
+    let max = spec.cores.max.max(spec.cores.min).max(1);
+    let cores = est
+        .par_peak
+        .unwrap_or(spec.cores.min)
+        .clamp(spec.cores.min.max(1), max);
+    let has_jobs = spec.command.iter().any(|a| a.contains("{jobs}"));
+    let grant = Grant {
+        cores,
+        mem_cap_mib: guard_mib.max(spec.mem_mib.min),
+        reserve_mib: est_mib,
+    };
+    (grant, if has_jobs { cores } else { 1 })
+}
+
 /// What a running job holds, MiB: the one rule, for a probe and every other job. A job is sized for its need (its GRANT_MIB,
 /// the worst case it may use: the cap it can never pass); what admission counts as held is `peak so far × margin`, never
 /// under `hold-floor`, never under the peak itself, never over the grant (a peak that passed the grant is the cap's breach,

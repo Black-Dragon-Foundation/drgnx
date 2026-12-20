@@ -182,8 +182,7 @@ impl Platform for LinuxPlatform {
     fn arm_pressure(
         &self,
         b: &saman::Blocking,
-        kind: probe::Stall,
-        stall_us: u64,
+        watches: &[probe::Watch],
         wake: Box<dyn Fn() -> bool + Send>,
     ) -> bool {
         // the system file first; where the kernel refuses it, the runner's own cgroup (when it is delegated to us)
@@ -200,8 +199,64 @@ impl Platform for LinuxPlatform {
                 ]
             })
             .unwrap_or_default();
-        let triggers =
-            probe::arm_or_fallback(b, Path::new("/proc/pressure/memory"), &own, kind, stall_us);
+        let work = self.probe.slice_dir(&format!("{SLICE_ROOT}-work.slice"));
+        let users = ["app.slice", "session.slice"].map(|s| self.probe.manager.join(s));
+        let mut triggers = vec![];
+        for w in watches {
+            let (kind, us) = (w.kind, w.stall_us);
+            match w.file {
+                probe::WatchFile::MemorySystem => triggers.extend(probe::arm_or_fallback(
+                    b,
+                    Path::new("/proc/pressure/memory"),
+                    &own,
+                    kind,
+                    us,
+                )),
+                probe::WatchFile::IoSystem => triggers.extend(probe::arm_or_fallback(
+                    b,
+                    Path::new("/proc/pressure/io"),
+                    &[],
+                    kind,
+                    us,
+                )),
+                probe::WatchFile::WorkMemory => triggers.extend(probe::arm_or_fallback(
+                    b,
+                    &work.join("memory.pressure"),
+                    &[],
+                    kind,
+                    us,
+                )),
+                probe::WatchFile::WorkCpu => triggers.extend(probe::arm_or_fallback(
+                    b,
+                    &work.join("cpu.pressure"),
+                    &[],
+                    kind,
+                    us,
+                )),
+                probe::WatchFile::UserMemory => {
+                    for u in &users {
+                        triggers.extend(probe::arm_or_fallback(
+                            b,
+                            &u.join("memory.pressure"),
+                            &[],
+                            kind,
+                            us,
+                        ));
+                    }
+                }
+                probe::WatchFile::UserCpu => {
+                    for u in &users {
+                        triggers.extend(probe::arm_or_fallback(
+                            b,
+                            &u.join("cpu.pressure"),
+                            &[],
+                            kind,
+                            us,
+                        ));
+                    }
+                }
+            }
+        }
         let armed = !triggers.is_empty()
             && saman::spawn_thread("sleipnir-psi", move |_b| {
                 // one thread waits on every trigger, with no timeout: the kernel's event is the only wake
@@ -215,6 +270,15 @@ impl Platform for LinuxPlatform {
         self.psi_armed
             .store(armed, std::sync::atomic::Ordering::Release);
         armed
+    }
+    fn pressure_read(&self, b: &saman::Blocking, jobs: &[String]) -> Option<probe::PressureRead> {
+        let slices: Vec<(String, String)> = jobs
+            .iter()
+            .filter_map(|id| Some((id.clone(), self.slice_of(b, id).ok()?)))
+            .collect();
+        self.probe
+            .pressure_read(b, &format!("{SLICE_ROOT}-work.slice"), &slices)
+            .ok()
     }
     fn arm_presence(
         &self,

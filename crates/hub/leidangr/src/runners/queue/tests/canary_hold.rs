@@ -7,21 +7,7 @@ use super::*;
 
 /// Runner NAME says it is ready, ON_BATTERY or not, at NOW.
 pub(super) fn ready_battery(q: &Queue, name: &str, on_battery: bool, now: u64) {
-    let f = Frame::Ready {
-        mem_available_mib: 7000,
-        free_cpu: 8.0,
-        psi: Default::default(),
-        running: vec![],
-        slots: vec![],
-        images: vec![],
-        on_battery,
-        sampled_ms: 0,
-        ours_mib: 0,
-        others_mib: 0,
-        mode: forseti::ceiling::Mode::Away,
-    };
-    settle_room(q, name, 8000, now);
-    frame(q, name, f, now);
+    state_with(q, name, 8000, &[], &[], on_battery, now);
 }
 
 /// Every canary the check on r1 offers from FROM to TO (a ready frame saying ON_BATTERY and a tick every 2 s),

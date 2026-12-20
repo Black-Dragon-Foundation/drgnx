@@ -36,7 +36,7 @@ fn runners_list_shows_ping_skew_and_last_heard() {
                 100,
             );
             hello(&q, "r1", true, 200);
-            ready(&q, "r1", 8000, &[], &[], 250);
+            ready(&q, "r1", 9000, &[], &[], 250);
             assert_eq!(
                 link_of(&q, "r1"),
                 Some(LinkHealth {
@@ -44,7 +44,8 @@ fn runners_list_shows_ping_skew_and_last_heard() {
                     skew_ms: -350,
                     skew_within_ms: 12,
                     heard_at: 250,
-                    ready_at_ms: None,
+                    // a state has no read time: the hub's arrival time stands for it
+                    ready_at_ms: Some(250_000),
                     slow: None,
                     watch: None,
                 })
@@ -90,25 +91,11 @@ fn a_ready_carries_its_sample_time_to_the_list() {
                 100,
             );
             hello(&q, "r1", true, 200);
-            let f = Frame::Ready {
-                mem_available_mib: 7000,
-                free_cpu: 8.0,
-                psi: Default::default(),
-                running: vec![],
-                slots: vec![],
-                images: vec![],
-                on_battery: false,
-                sampled_ms: 1_700_000_000_000,
-                ours_mib: 0,
-                others_mib: 0,
-                mode: forseti::ceiling::Mode::Away,
-            };
-            settle_room(&q, "r1", 8000, 250);
-            frame(&q, "r1", f, 250);
+            settle_room(&q, "r1", 9000, 250);
             assert_eq!(
                 link_of(&q, "r1").and_then(|l| l.ready_at_ms),
-                Some(1_700_000_000_350),
-                "the runner's clock is 350 ms behind the hub's"
+                Some(250_000),
+                "a state has no read time: the hub's arrival time stands for it"
             );
         })
     })

@@ -1406,6 +1406,9 @@ then the bytes, at most 1 MiB (`MAX_CHUNK`). A writer refuses a bigger chunk bef
 refuses one before it reads it. Any frame may carry a chunk, so a side skips the bytes of a frame it doesn't know and
 stays in step. A line is at most 16 MiB (`MAX_LINE`, a `finished` frame's `result.json`). An error ends the channel.
 
+**Version 11 (unreleased)** replaces `ready` and `room` with `state` and the offer's `sizing` with `est` (the key's estimate,
+`forseti::estimate::KeyEstimate`).
+
 **Changes between versions.** Fields a side doesn't know are ignored, fields a side misses take their defaults, and a
 `t` it doesn't know reads as `Frame::Unknown`. A `refuse` frame's structured reason that this side can't read is
 `None`; its `why` text still arrives. So a new hub talks to the runner it just updated while the old bundle's
@@ -1425,7 +1428,7 @@ does not parse.
 | `named` | hub → runner | after each `hello-ok`: the attempts the hub holds on this runner, whole references (the nonce included). A launched attempt of the runner that the list does not name is held for its grace (its time box, at least 60 s: the record's phase `Held { until }`) and then reaped (its unit stopped, its record closed as `HubDropped`); one the list names is taken back from a hold. A list never touches an attempt that has not launched. The hub sends no `done` or `cancel` for an attempt it does not hold: it may only have lost its record. A hold is in the attempt's record (`attempt.json`, below), so a restart of `serve` keeps it with its deadline |
 | `logged` | hub → runner | `{r, upto}`: the hub's copy of the attempt's log now ends at `upto` (the runner's offsets). The ack of the log's flow control: the runner sends an attempt's log only while the bytes sent past the last ack are under 4 MiB (`outbox::CREDIT_WINDOW`), and an `attach` (at the length of the hub's own copy) sets sent and acked to that length, so a restarted hub or `serve` starts with a whole window. The outbox queues events in order and keeps only the newest `ready`, and one `ping` stamped when it is written (`outbox::Slots`) |
 | `probe` / `probe-result` | hub → runner / back | the facts (`linux::probe::Facts`; `key_facts` are the machine facts a traced stage may name, empty where none are read), what is missing, why container caps don't hold (`check_limits`), the features, the memory available now |
-| `ready` | runner → hub | free CPU, PSI, running attempts, slots and images present, `on_battery`, the memory available; what a job may take is the `room` frame |
+| `state` | runner → hub | the controller's word, on change only (protocol 11; replaces `ready` and `room`): `version` (the runner's start epoch, then a counter that only grows, restarts included; the epoch is kept in `<root>/state-epoch`), `frame` (`forseti::control::StateFrame`: the state with its typed reason, `free_for_jobs_mib`, mode, role, ceiling, the need of our jobs and the terms of the free memory: `avail`, `floor`, `reserve`, `owed`), `running` (the attempts started), `slots`, `images`, `on_battery` and `disk`. A look that changes none of it sends nothing |
 | `offer` / `admit` / `refuse` | hub → runner / back | the job spec, its priority, the frozen input key, the grant hint and expected time; the grant; why not (text, and `forseti`'s `WaitReason`) |
 | `rules` | hub → runner | the hub's live switches for a light runner (the hub's own machine, `Config.light`): `battery_ok`, `heavy_until` (the laptop-only mode's end) and `max_job_mib`; sent after `hello-ok` and at every change, from the next admission on. Any other runner ignores it |
 | `head` | hub → runner | the queue's head is reserved here: its start (`at`, 0 when no longer) and its memory and CPU need, which a grow here leaves |
@@ -1446,7 +1449,6 @@ does not parse.
 | `telemetry-watch` / `telemetry-unwatch` | hub → runner | a viewer's stream: its id, the level (`runner`, `slot`, `reservation`, `job`), the ids (none: all) and the rate asked, ms; the viewer under an id is gone |
 | `telemetry` | runner → hub | a batch for stream ID: the rate the runner settled on, the samples (`{at_ms, level, id, values}`) and the markers (`{at_ms, id, kind, detail}`) since the last batch, batched per 16 ms |
 | `telemetry-range` / `telemetry-ranged` | hub → runner / back | the stored history of a level between two epoch-ms times in `step_ms` points (0: as stored); the series (`{level, id, metric, points[{t, min, max, mean, last}]}`) and the markers |
-| `room` | runner → hub | on every change of what a job may take here, of what the runner holds, or of its stop (an admission, an end, a grow or shrink, a refusal for room, a `hello`): `version` (the runner's start epoch, then a counter, which only grows, restarts included), `free_mib`, `stopped`, `held` (job and MiB) and `waits` (the jobs it refused for room, with the need it sized each at). The hub replaces its view whole by a newer version and offers a job only where it fits (`forseti::attempt::RoomView::offerable_job`); the decisions are `forseti::attempt::RoomOut`'s, the epoch is kept in `<root>/room-epoch` (`serve::room`) |
 | `ping` / `pong` | both | every 10 s: `ping` has the sender's clock (`at`, s; `ms`, ms), `pong` echoes both and adds the answerer's `now_ms`, from which the hub reads the runner's clock; `slow` names its oldest call in flight; `watch` says why it has no file watches (absent: it has them) |
 | `bye` | both | a clean end: an EOF without it is `link-lost` |
 
@@ -1501,7 +1503,28 @@ folder. A record closed by a swept start or a lost link is still listed (as lost
 run on a worker thread. `serve` keeps its own log, `<root>/log/serve-<day>.jsonl` (the newest 7), with every line it
 says; its stderr (the hub's ssh session) gets only warnings, through the log's own worker. Each `ready` says when the
 machine was read for it (`sampled_ms`, the runner's clock); the hub keeps it on its own clock (less the skew), and
-`runner list` shows the age of a `ready` older than 2 s.
+`runner list` shows the age of a `ready` older than 2 s. (Since protocol 11 a `state` frame has no read time: the hub's
+arrival time stands for it.)
+
+### The controller in serve (`serve::control_link`)
+
+`serve` keeps one `forseti::control::Ctl` (the allocator design, `docs/develop/forseti.md`) and runs the pure
+`forseti::control::step` for each event: it builds the `Facts` from one look at the machine (`Serve::facts`), commits the new
+state and does the actions. The look is the machine read of `ready` (`Serve::looked`). The first look is the base of the
+pressure windows (`Windows`): a pressure is the growth of a PSI `total` counter over a window of at least 2 s, so a read
+inside a window closes none. A window or a read that closes none is the event; a change of mode is its own event.
+
+- **The start rule is the admission's first check** (`Serve::start_check`, before the lock's checks). A job with rows starts
+  at once and its p95 goes into `owed`; a job with no rows arms a one-shot settle (`Link::settle_at`, 2 s: the one deadline of
+  the design, as no event can say it) and a second job with no rows waits for it (`WaitReason::Gap`). A job refused after the
+  controller let it start (the lock, the disk, an output folder) ends the settle it armed (`Link::unstart`).
+- **The `state` frame goes on change only**, at a version that only grows (`Link::version`, the epoch in `state-epoch`). The
+  frame an offer's judging makes goes after the offer's answer (`Link::defer`, `flush_state`), so the hub reads the answer
+  first. The hub's stop derives from the state: a hold for room, settle, drain, mode change or contention, a shed and a
+  freeze stop the offers; a hold for a pressure holds only the jobs refused for it.
+- **The clock of the controller** is the installed clock's monotonic time (`control_link::ctl_ms`), never the wall clock.
+- **A machine without PSI** has no windows: the platform's own level stands for the memory some of the system.
+- **A dedicated machine is always `Away`** in the controller's frame; only another role has a person's mode.
 
 ### Presence (`serve::presence`, `linux::logind`)
 
@@ -1636,9 +1659,8 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
 - **Admission reads the free space only.** An offer is refused only when the measured free space less the job's need and
   the need of the jobs admitted before it is under the stop floor (`WaitReason::DiskFloorStop`, `DiskNeed`), whatever pass
   runs. A pass that runs (`DiskState::pass`, `forseti::disk::pass::PassState`) holds nothing; an offer refused for disk
-  starts the pass event and leaves its need in the `room` frame (`disk`, `disk_waits`): the hub offers the job again
-  only on a newer room whose disk covers it, never at a tick. The `room` carries the disk with the memory under one
-  version (protocol 8).
+  starts the pass event and leaves its need in `Link::disk_waits`: the hub offers the job again only on a newer `state`
+  whose disk covers it, never at a tick. The `state` carries the disk with the memory under one version (protocol 11).
 - **The disk's own state is read where admission reads it, and said at events.** The Linux platform fills
   `MachineState::disk_health` from the adapters' reading of the runner folder's filesystem (`statvfs` read-only flag, the
   network flag, btrfs's unallocated bytes from sysfs, no root), so an offer is refused `DiskReadOnly` or `DiskAlloc`. No pass can end
@@ -1653,29 +1675,21 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   no event; a runner with no refused offer waiting has no disk timer (`Serve::disk_check_due`).
 - **The machine read has a timer while a job refused for room waits, even with a pressure trigger.** A process outside
   drgnx's jobs that frees memory sends no event (the trigger fires when pressure rises, never when it falls), so the
-  `room` that lets the hub offer the job again would never be sent (proof run ipf8b: a job waited hours for memory that was
-  free). `next_wait` and `tick` read `ready` every `READY_EVERY` while `RoomOut::room_waiting` (a wait row in the last
-  room); a runner with no refused job has no such timer. A wait row ends with its job: the hub sends `cancel` of a job
-  that no longer waits for that runner (stopped, ended, running elsewhere, moved), though no attempt of it is there; the
-  runner drops the row, reads at once and says the room. A job that ends on the runner asks for that read too, and the
-  read drops each wait whose need now fits.
-  The runner also keeps each refused job as a `wanted` row (`room.wanted`, on the wire, `RoomView::wanted`) from its refusal
-  until it is admitted: the jobserver's running jobs give memory back for it (`alloc::after_waiting`) while the wait row is
-  already gone (its need fits). Every `wanted` row ends by an event: the runner admits the job; the hub's `cancel`
-  (`RoomView::withdrawals`: the hub withdraws each job of `waits` or `wanted` that it does not offer on that runner now:
-  stopped, ended, running elsewhere, moved, whatever the path); the hello of a new link (`RoomOut::forget_wanted`: the rows
-  of an earlier link are no more); and a restart of the runner (the room is in memory: a new `RoomOut` has none, and the
-  next `room` says so). The property test `wanted_ends` runs these events at random.
+  `state` that lets the hub offer the job again would never be sent (proof run ipf8b: a job waited hours for memory that was
+  free). `next_wait` and `tick` read the machine every `READY_EVERY` while `Link::room_waiting` (a job the runner refused
+  for room is kept in `Link::waits`); a runner with no refused job has no such timer. A wait ends with its job: the hub
+  sends `cancel` of a job that no longer waits for that runner (stopped, ended, running elsewhere, moved), and the runner
+  drops it (`Link::released`), reads at once and says its state. A job that ends on the runner asks for that read too.
+  The controller judges each look for the refused job (`Link::next`) until it is admitted or withdrawn; the hello of a new
+  link forgets the waits (`Link::forget_waits`), and a restart has none.
 - **The machine read has a timer while a job refused for a pressure waits.** A pressure that falls sends no event either
   (install proof of 2026-12-16: the only job was refused for a memory pressure of 22.85 %, the figure fell to 0 within
   seconds, and nothing read it again, so the hub never offered the job). A refusal for a pressure (`WaitReason::Pressure`)
-  notes the figure's name and the limit it was refused at in `Serve::pressure_over` (one hold per figure: a refusal for
-  CPU and one for IO are two holds). `next_wait` and `tick` read `ready` every `READY_EVERY` while one is set; the read
-  that finds a figure under its limit, or not given (`forseti::Psi::holds`), ends that hold, and that `ready` is the word
-  on which the hub offers the job again (`Queue::pressure_may_end`, the same rule). Over the limit, the beat goes on;
-  with none refused, an idle runner has no beat. The limit is the admission's: `avg10`, the
-  last 10 s, of the whole machine's `some` stall (memory 10 %, CPU, IO `full`), not `avg300`; a build that just ended
-  (reclaim, writeback) can leave 20 % in that window with no job running.
+  is kept in `Link::pressure_waits`. `next_wait` and `tick` read the machine every `READY_EVERY` while one is set; the
+  look whose state is no longer a hold for a pressure (`Link::pressure_under`) ends that wait, and the `state` it sends is
+  the word on which the hub offers the job again. Over the limit, the beat goes on; with none refused, an idle runner has
+  no beat. A pressure is the growth of a PSI `total` counter over a window of at least 2 s (`serve::control_link::Windows`),
+  never `avg10`: a spike between two looks shows, and a read inside a window closes none.
 - **The `disk` report is the whole item set.** The hub replaces its list by it; the runner keeps no list of what it
   reported, so no row can outlive the runner's own.
 - **The quota is enforced by events only.** `why_due` also gives `Quota` when what drgnx keeps is over the owner's quota (a
@@ -1913,7 +1927,7 @@ frozen, `judge_run` ends it `infra: external-load`, never `timeout` (the mark go
 `Serve::unfreeze_mark`). The runner freezes at once and tells the hub with a `froze` frame (`r`, `available_mib`,
 `floor_mib`, `ours_mib`, `others_mib`, `box_left_s`); it lets the job go only on the hub's `thaw {r}` frame (`Serve::load_frozen`:
 the calm-tick resume skips such a job). The job store decides the thaw (hub.md, "other programs' load"). No slice has `MemoryLow` (the kernel reclaims a job's page cache first, and a cap is a fixed guard). A fall of `MemAvailable` asks danger only when the memory is short
-or the system's memory `some` is over its bar. Every `ready` carries `ours_mib`, `others_mib` (`forseti::ladder::split_load`); the hub shows them with the jobs its store holds frozen as `load`
+or the system's memory `some` is over its bar. Every `state` carries `need_mib` (our jobs' need; the others' load is not said yet); the hub shows them with the jobs its store holds frozen as `load`
 in `runners/list`, and moves a frozen job
 to another runner that has room when that runner's `ready` arrives (`queue::frozen::move_frozen`, one
 cancel and a requeue that tries it first, with no pin).

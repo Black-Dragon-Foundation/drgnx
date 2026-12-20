@@ -102,6 +102,65 @@ impl Probe {
             .sum()
     }
 
+    /// One look for the controller: the memory figures, the counters of the pressure files (the system's, the work
+    /// slice WORK's, the user session's) and, for each of JOBS (job id, its slice), its figures.
+    pub fn pressure_read(
+        &self,
+        b: &saman::Blocking,
+        work: &str,
+        jobs: &[(String, String)],
+    ) -> io::Result<PressureRead> {
+        let mem = self.memory(b)?;
+        let total = |dir: &Path, file: &str, full: bool| -> u64 {
+            eitri::read_string(b, std::path::Path::new(&dir.join(file)), eitri::SMALL_FILE)
+                .ok()
+                .and_then(|t| parse_pressure(&t).ok())
+                .map_or(0, |p| {
+                    if full {
+                        p.full.map_or(0, |f| f.total)
+                    } else {
+                        p.some.total
+                    }
+                })
+        };
+        let system = self.proc_root.join("pressure");
+        let work_dir = self.slice_dir(work);
+        let user = |s: &str| self.manager.join(s);
+        let (app, session) = (user("app.slice"), user("session.slice"));
+        let mut read = PressureRead {
+            avail_mib: mem.available_mib,
+            mem_total_mib: mem.total_mib,
+            swap: self.swap(b).usable(),
+            user_need_mib: self.user_session_need_mib(b),
+            mem_some_system_us: total(&system, "memory", false),
+            io_full_system_us: total(&system, "io", true),
+            mem_full_work_us: total(&work_dir, "memory.pressure", true),
+            cpu_some_work_us: total(&work_dir, "cpu.pressure", false),
+            mem_some_user_us: [
+                total(&app, "memory.pressure", false),
+                total(&session, "memory.pressure", false),
+            ],
+            cpu_some_user_us: [
+                total(&app, "cpu.pressure", false),
+                total(&session, "cpu.pressure", false),
+            ],
+            jobs: Default::default(),
+        };
+        for (id, slice) in jobs {
+            if let Ok(s) = self.cgroup(b, slice) {
+                read.jobs.insert(
+                    id.clone(),
+                    JobRead {
+                        need_mib: s.need_mib(),
+                        current_mib: s.current / (1024 * 1024),
+                        mem_some_us: s.memory_pressure.some.total,
+                    },
+                );
+            }
+        }
+        Ok(read)
+    }
+
     /// The machine's swap now (zram and swap files too).
     pub fn swap(&self, b: &saman::Blocking) -> Swap {
         eitri::read_string(b, &self.proc_root.join("meminfo"), eitri::SMALL_FILE)
@@ -576,6 +635,38 @@ pub fn parse_swap(text: &str) -> Swap {
     }
 }
 
+/// One job's figures in a [`PressureRead`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct JobRead {
+    /// Its `need` (`anon + shmem + (kernel − slab_reclaimable)`), MiB.
+    pub need_mib: u64,
+    /// Its `memory.current`, MiB.
+    pub current_mib: u64,
+    /// `total` of its slice's `memory.pressure` `some`, µs.
+    pub mem_some_us: u64,
+}
+
+/// One look at the machine for the controller: the memory figures and the `total` counters of every pressure file it
+/// reads. A counter of a file that is not there reads 0 both times, so its window is 0. The probe is the one reader of
+/// these files (the allocator design, 5.1).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PressureRead {
+    pub avail_mib: u64,
+    pub mem_total_mib: u64,
+    /// Swap or zram with free space.
+    pub swap: bool,
+    /// What the user session needs: `app.slice` and `session.slice` summed (memory adds, pressure does not).
+    pub user_need_mib: u64,
+    pub mem_some_system_us: u64,
+    pub io_full_system_us: u64,
+    pub mem_full_work_us: u64,
+    pub cpu_some_work_us: u64,
+    /// `app.slice` and `session.slice`, in that order: the controller takes the maximum of the two windows.
+    pub mem_some_user_us: [u64; 2],
+    pub cpu_some_user_us: [u64; 2],
+    pub jobs: std::collections::BTreeMap<String, JobRead>,
+}
+
 /// One line of a pressure file.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PsiLine {
@@ -766,6 +857,31 @@ pub const PSI_WINDOW_US: u64 = 2_000_000;
 pub enum Stall {
     Some,
     Full,
+}
+
+/// A pressure file a controller trigger watches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WatchFile {
+    /// `/proc/pressure/memory`, with the runner's own cgroup where the kernel refuses the system file.
+    MemorySystem,
+    /// `/proc/pressure/io`.
+    IoSystem,
+    /// The work slice's `memory.pressure`.
+    WorkMemory,
+    /// The work slice's `cpu.pressure`.
+    WorkCpu,
+    /// `memory.pressure` of `app.slice` and of `session.slice`.
+    UserMemory,
+    /// `cpu.pressure` of `app.slice` and of `session.slice`.
+    UserCpu,
+}
+
+/// One trigger of the controller: the file, the stall that fires it and the stall's size, µs of the 2 s window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Watch {
+    pub file: WatchFile,
+    pub kind: Stall,
+    pub stall_us: u64,
 }
 
 /// The kernel's trigger text: `<some|full> <STALL_US> <window µs>`, with the one window of [`PSI_WINDOW_US`].

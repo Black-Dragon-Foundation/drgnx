@@ -245,7 +245,7 @@ fn install_over_the_state_of_the_previous_release() {
             input_key: String::new(),
             grant_hint: None,
             expected: None,
-            sizing: None,
+            est: Default::default(),
         })
         .unwrap();
         let answer = next(

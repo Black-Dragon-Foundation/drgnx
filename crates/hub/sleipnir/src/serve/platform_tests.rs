@@ -198,25 +198,6 @@ fn start_on<W: Write>(
     Ok((s, calls))
 }
 
-/// [D] (serve frame loop design: a `ready` may be one read old) a `ready` says when the machine was read for it, on the
-/// runner's clock.
-#[test]
-fn a_ready_says_when_its_values_were_read() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let (mut s, out, _, _) = serve(b, d.path());
-        let before = now_ms();
-        assert!(s.ready(b) == Next::Go);
-        let after = now_ms();
-        let sampled_ms = wire::ready_sampled(&out.take()).expect("no ready");
-        assert!(
-            (before..=after).contains(&sampled_ms),
-            "{before} <= {sampled_ms} <= {after}"
-        );
-    })
-    .unwrap();
-}
-
 mod backlog;
 mod cleanup_pass;
 mod copies;
@@ -403,6 +384,7 @@ fn the_live_ids_name_the_caches_a_running_attempt_mounts() {
             probe: false,
             hold: Default::default(),
             expected: None,
+            est: Default::default(),
             bundle: String::new(),
             unit: None,
             record: forseti::attempt::Attempt::restored("j", 1, 0, 0, None),
@@ -458,6 +440,7 @@ fn a_running_probes_reservation_follows_the_peak_its_job_exec_told() {
                 floor_mib: 2048,
             },
             expected: None,
+            est: Default::default(),
             bundle: String::new(),
             unit: None,
             record: forseti::attempt::Attempt::restored("j", 1, 0, 0, Some(5)),
@@ -565,10 +548,10 @@ fn the_available_memory_and_the_set_reserve_reach_the_hub() {
                 }
             ) == Next::Go
         );
-        // the read at the hello says the room
+        // the look at the hello says the room
         let hello_frames = out.take();
         assert_eq!(
-            wire::room_free(&hello_frames),
+            wire::state_free(&hello_frames),
             Some(16_384 - 1536 - 1024),
             "{hello_frames:?}"
         );
@@ -581,15 +564,9 @@ fn the_available_memory_and_the_set_reserve_reach_the_hub() {
             panic!("no probe-result: {frames:?}");
         };
         assert_eq!(*mem_available_mib, 16_384);
+        // a look that finds the memory as it was says nothing more: the `state` of the hello holds the figure
         assert!(s.ready(b) == Next::Go);
-        let frames = out.take();
-        let Some(Frame::Ready {
-            mem_available_mib, ..
-        }) = frames.first()
-        else {
-            panic!("no ready: {frames:?}");
-        };
-        assert_eq!(*mem_available_mib, 16_384);
+        assert!(wire::states(&out.take()).is_empty());
     })
     .unwrap();
 }
@@ -617,7 +594,7 @@ fn heavy_offer() -> Frame {
         expected: None,
         input_key: String::new(),
         grant_hint: None,
-        sizing: None,
+        est: Default::default(),
     }
 }
 
@@ -630,7 +607,7 @@ fn a_light_serve_holds_heavy_jobs_and_keeps_the_users_reserve() {
         let (mut s, out) = serve_tweaked(b, d.path(), |c| c.light = true);
         hello(b, &mut s);
         // the first read (at the hello) says the room
-        let free = wire::room_free(&out.take());
+        let free = wire::state_free(&out.take());
         assert_eq!(
             free,
             Some(16_384 - 1536 - forseti::LIGHT_RESERVE_MIB as i64)
@@ -773,7 +750,7 @@ fn an_attempt_runs_through_the_platform() {
                 expected: None,
                 input_key: String::new(),
                 grant_hint: None,
-                sizing: None,
+                est: Default::default(),
             },
         );
         let frames = out.take();
@@ -851,7 +828,7 @@ fn offer_and_start(b: &saman::Blocking, s: &mut Serve<Out>, out: &Out, spec: &fo
             expected: None,
             input_key: String::new(),
             grant_hint: None,
-            sizing: None,
+            est: Default::default(),
         },
     );
     let frames = out.take();
@@ -966,7 +943,7 @@ fn a_busy_pool_at_the_start_is_a_private_outputs_fact_in_the_result() {
                 expected: None,
                 input_key: String::new(),
                 grant_hint: None,
-                sizing: None,
+                est: Default::default(),
             },
         );
         assert!(matches!(out.take().first(), Some(Frame::Admit { .. })));
@@ -1093,7 +1070,7 @@ fn a_cancel_for_a_listed_attempt_kills_its_unit() {
                 expected: None,
                 input_key: String::new(),
                 grant_hint: None,
-                sizing: None,
+                est: Default::default(),
             },
         );
         s.handle(
@@ -1172,7 +1149,7 @@ fn a_log_chunk_carries_the_runners_read_time() {
                 expected: None,
                 input_key: String::new(),
                 grant_hint: None,
-                sizing: None,
+                est: Default::default(),
             },
         );
         s.handle(
@@ -1282,7 +1259,7 @@ fn offered_with_units(
             expected: None,
             input_key: String::new(),
             grant_hint: None,
-            sizing: None,
+            est: Default::default(),
         },
     );
     out.take();
@@ -1456,7 +1433,7 @@ fn offer(b: &saman::Blocking, s: &mut Serve<Out>) {
             expected: None,
             input_key: String::new(),
             grant_hint: None,
-            sizing: None,
+            est: Default::default(),
         },
     );
 }
@@ -1594,7 +1571,7 @@ fn the_ladder_never_evicts_a_health_canary() {
                 expected: None,
                 input_key: String::new(),
                 grant_hint: None,
-                sizing: None,
+                est: Default::default(),
             },
         );
         assert!(matches!(out.take().first(), Some(Frame::Admit { .. })));
@@ -1636,7 +1613,7 @@ fn offer_timing(b: &saman::Blocking, s: &mut Serve<Out>, id: &str) -> JobRef {
             expected: None,
             input_key: String::new(),
             grant_hint: None,
-            sizing: None,
+            est: super::warm_est(512),
         },
     );
     r
@@ -1921,7 +1898,7 @@ fn serve_runs_the_guard_before_admission_and_every_ten_minutes() {
         let base = s.disk.last_pass;
         saman::lock(&calls).disk_free = [10 * GB, 10 * GB, 10 * GB, 10 * GB, 90 * GB].into();
         s.disk.last_pass = base - Duration::from_secs(600);
-        s.room.refused_disk("w1", 0, Default::default()); // a job waits for disk: only then has the check a timer
+        s.link.refused("w1", true, false); // a job waits for disk: only then has the check a timer
         assert!(s.tick(b) == Next::Go);
         assert!(
             !eitri::fs::present(b, root.join("artifacts/older")),
@@ -2008,6 +1985,7 @@ fn a_pass_keeps_an_uncollected_job_folder_and_drops_a_collected_one() {
                 probe: false,
                 hold: Default::default(),
                 expected: None,
+                est: Default::default(),
                 bundle: "v1".into(),
                 unit: None,
                 record: forseti::attempt::Attempt::restored("j", 1, 0, 0, Some(0)),
@@ -2638,7 +2616,7 @@ fn an_offer_waits_with_output_busy_while_every_pool_folder_is_held() {
                     expected: None,
                     input_key: String::new(),
                     grant_hint: None,
-                    sizing: None,
+                    est: Default::default(),
                 },
             );
         };
@@ -2902,7 +2880,7 @@ fn running_j1(b: &saman::Blocking, d: &Path) -> Started {
 fn the_credit_window_stops_log_frames_while_pings_and_events_pass() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        let (mut s, out, _, _) = running_j1(b, d.path());
+        let (mut s, out, calls, _) = running_j1(b, d.path());
         let dir = attempts::dir(&d.path().join("root"), "j1", 1);
         eitri::replace_file(
             b,
@@ -2936,7 +2914,9 @@ fn the_credit_window_stops_log_frames_while_pings_and_events_pass() {
             outbox::CREDIT_WINDOW,
             "the window ends the log until the hub acknowledges"
         );
-        // a ping and a `ready` pass while the log waits
+        // a ping and a look pass while the log waits (the memory moved, so the look has a `state` to say)
+        saman::lock(&calls).psi_trigger = true;
+        saman::lock(&calls).used_mib = Some(500);
         s.handle(b, Frame::Ping { at: 1, ms: 1000 });
         s.ready(b);
         let frames = out.take();
@@ -2945,7 +2925,7 @@ fn the_credit_window_stops_log_frames_while_pings_and_events_pass() {
             "{frames:?}"
         );
         assert!(
-            frames.iter().any(|f| matches!(f, Frame::Ready { .. })),
+            frames.iter().any(|f| matches!(f, Frame::State { .. })),
             "{frames:?}"
         );
         s.handle(

@@ -48,6 +48,33 @@ pub enum Reason {
     ContentionOom,
 }
 
+impl Reason {
+    /// The reason as the hub's job store words a wait (`jobs why`).
+    pub fn wait_reason(&self) -> crate::model::WaitReason {
+        use crate::model::WaitReason;
+        match self {
+            Reason::Over {
+                signal,
+                pct,
+                target,
+            } => WaitReason::Pressure {
+                what: signal.pressure_name(),
+                value: *pct,
+                limit: *target,
+            },
+            Reason::NoFit { need_mib, free_mib } => WaitReason::NoRoom {
+                need_mib: *need_mib,
+                free_mib: *free_mib,
+            },
+            Reason::Drain { head } => WaitReason::HeadProtection(head.clone()),
+            Reason::Settle => WaitReason::Gap {
+                secs: WINDOW_MS / 1000,
+            },
+            Reason::ModeChange | Reason::ContentionOom => WaitReason::Busy,
+        }
+    }
+}
+
 /// The controller's state. Every state but `Fill` carries its reason.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -222,7 +249,7 @@ pub enum Action {
 }
 
 /// The terms of `free for jobs`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FreeTerms {
     pub avail_mib: u64,
     pub floor_mib: u64,
@@ -231,7 +258,7 @@ pub struct FreeTerms {
 }
 
 /// What a runner tells the hub about its controller: a hint, sent on change only.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StateFrame {
     pub state: State,
     pub free_for_jobs_mib: i64,

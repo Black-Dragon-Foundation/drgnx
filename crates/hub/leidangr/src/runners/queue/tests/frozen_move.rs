@@ -6,41 +6,32 @@ use super::disk_pins::frames_heard;
 use super::*;
 use crate::runners::job::phase::FrozenWhy;
 
-/// What a runner's load says when its last `ready` named no person at the machine (the tests' `ready` frames do not).
-fn loaded(ours_mib: u64, others_mib: u64, frozen: Vec<String>) -> RunnerLoad {
+/// What a runner's load says when its last `state` named no person at the machine (the tests' `state` frames do not). The
+/// hub has no figure for other programs' memory yet (the state frame has none): it says 0.
+fn loaded(ours_mib: u64, frozen: Vec<String>) -> RunnerLoad {
     RunnerLoad {
         ours_mib,
-        others_mib,
+        others_mib: 0,
         frozen,
         mode: forseti::ceiling::Mode::Away,
     }
 }
 
-/// Runner RUNNER's `ready` with AVAIL MiB available: our jobs use 3000 MiB there, the rest of the machine 20000.
+/// Runner RUNNER's `state` with AVAIL MiB available and FREE_MIB free for jobs: our jobs need 3000 MiB there.
 fn ready_avail(q: &Queue, runner: &str, free_mib: i64, avail: u64, now: u64) {
-    // as a runner's read: the room first, then the `ready` that carries the same facts
-    settle_room(q, runner, free_mib, now);
-    ready_alone(q, runner, avail, now);
+    say_state(q, runner, now, false, None, |s| {
+        s.free_mib = free_mib;
+        s.avail_mib = avail;
+        s.need_mib = 3000;
+    });
 }
 
-/// [`ready_avail`]'s `ready` alone: no room goes with it.
+/// [`ready_avail`]'s `state` with the room as it was: only the available memory changes.
 fn ready_alone(q: &Queue, runner: &str, avail: u64, now: u64) {
-    let name = runner.to_string();
-    let running = q.core(move |st| st.attempts.held(&name));
-    let f = Frame::Ready {
-        mem_available_mib: avail,
-        free_cpu: 8.0,
-        psi: Default::default(),
-        running,
-        slots: vec![],
-        images: vec![],
-        on_battery: false,
-        sampled_ms: 0,
-        ours_mib: 3000,
-        others_mib: 20_000,
-        mode: forseti::ceiling::Mode::Away,
-    };
-    frame(q, runner, f, now);
+    say_state(q, runner, now, false, None, |s| {
+        s.avail_mib = avail;
+        s.need_mib = 3000;
+    });
 }
 
 /// Runner `r1` froze attempt R for the load, its time box having 3000 s left.
@@ -88,12 +79,9 @@ fn a_ready_carries_the_load_to_the_queue() {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, true);
             let _r = x1_on_r1(&q);
-            assert_eq!(q.load("r1").await.unwrap(), Some(loaded(0, 0, vec![])));
+            assert_eq!(q.load("r1").await.unwrap(), Some(loaded(0, vec![])));
             ready_avail(&q, "r1", 100, 7000, 105);
-            assert_eq!(
-                q.load("r1").await.unwrap(),
-                Some(loaded(3000, 20_000, vec![]))
-            );
+            assert_eq!(q.load("r1").await.unwrap(), Some(loaded(3000, vec![])));
         })
     })
     .unwrap();
@@ -127,7 +115,7 @@ fn a_froze_frame_makes_the_job_frozen_in_the_store() {
             );
             assert_eq!(
                 q.load("r1").await.unwrap(),
-                Some(loaded(3000, 20_000, vec!["x1".to_string()]))
+                Some(loaded(3000, vec!["x1".to_string()]))
             );
         })
     })
@@ -198,9 +186,8 @@ fn a_frozen_job_stays_while_no_runner_has_room() {
             let r = x1_on_r1(&q);
             froze(&q, &r, 105);
             add(&q, "r2", 600);
-            hello(&q, "r2", true, 110);
-            // r2's room (1000 MiB) is under the job's reservation (3000)
-            ready(&q, "r2", 1000, &[], &[], 110);
+            // r2's room (10 MiB) is under what the hub holds for the job (its need, 64: the runner's grant is the runner's)
+            hello_free(&q, "r2", true, 10, 110);
             q.tick(111);
             assert_eq!(q.row_on_owner("x1").unwrap().machine.as_deref(), Some("r1"));
             assert!(matches!(phase(&q, "x1"), Phase::Frozen { .. }));

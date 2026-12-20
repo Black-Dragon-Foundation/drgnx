@@ -1215,7 +1215,7 @@ impl<W: Write + 'static> Serve<W> {
     pub(super) fn disk_check_due(&self) -> bool {
         // timer: peer-may-vanish: a writer outside drgnx fills the disk with no notice, no event says it, and only a job or
         // an offer that waits for disk has a reason to look; with none waiting there is no timer
-        self.room.disk_waiting()
+        self.link.disk_waiting()
             && !self.disk.pass.running()
             && self
                 .disk
@@ -2024,7 +2024,7 @@ mod tests {
                 forseti::Priority::P3,
                 None,
                 String::new(),
-                None,
+                Default::default(),
             );
             let sent = saman::lock(&out).clone();
             let mut frames = FrameReader::new(std::io::BufReader::new(std::io::Cursor::new(sent)));

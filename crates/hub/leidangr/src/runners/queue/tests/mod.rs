@@ -46,6 +46,8 @@ mod retention;
 mod retry_settings;
 mod rk;
 mod sandbox_feature;
+mod says;
+use says::*;
 mod sizing;
 mod state_hold;
 mod writer;
@@ -201,6 +203,21 @@ fn finished_on(q: &Queue, runner: &str, id: &str, verdict: &str, now: u64) {
 
 /// Runner RUNNER's frame F, read on its current link, at NOW.
 fn frame(q: &Queue, runner: &str, f: Frame, now: u64) -> Vec<Outcome> {
+    if matches!(f, Frame::HelloOk { .. }) {
+        SAYS.with(|s| {
+            let mut s = s.borrow_mut();
+            let generation = s
+                .remove(&says_key(q, runner))
+                .map_or(0, |e| e.generation + 1);
+            s.insert(
+                says_key(q, runner),
+                Says {
+                    generation,
+                    ..Says::default()
+                },
+            );
+        });
+    }
     let link = link_of(q, runner);
     q.on_link(
         LinkEvent::Frame {
@@ -219,6 +236,11 @@ fn link_of(q: &Queue, runner: &str) -> u64 {
 }
 
 fn hello(q: &Queue, runner: &str, linger: bool, now: u64) {
+    hello_free(q, runner, linger, 8000, now);
+}
+
+/// [`hello`], the runner's first state saying FREE_MIB free for jobs.
+fn hello_free(q: &Queue, runner: &str, linger: bool, free_mib: i64, now: u64) {
     let f = Frame::HelloOk {
         version: PROTO_VERSION,
         bundle: String::new(),
@@ -232,85 +254,81 @@ fn hello(q: &Queue, runner: &str, linger: bool, now: u64) {
     };
     frame(q, runner, f, now);
     // the runner says its room with its first read, at the hello
-    settle_room(q, runner, 8000, now);
+    settle_room(q, runner, free_mib, now);
 }
 
 fn ready(q: &Queue, runner: &str, free_mib: i64, slots: &[String], images: &[&str], now: u64) {
     ready_listing(q, runner, free_mib, slots, images, now, None);
 }
 
-/// What a runner of this test says of its room: its own pure core ([`forseti::attempt::RoomOut`]), the free memory it last
-/// read, and what it holds.
-type RunnerRoom = (
-    forseti::attempt::RoomOut,
-    i64,
-    Vec<forseti::attempt::HeldRow>,
-);
-
-thread_local! {
-    static ROOMS: std::cell::RefCell<std::collections::BTreeMap<String, RunnerRoom>> = Default::default();
-    /// What each test runner's disk has for jobs, as its next machine read says it (none: it says nothing of its disk).
-    static DISKS: std::cell::RefCell<std::collections::BTreeMap<String, forseti::attempt::DiskRoom>> = Default::default();
-}
-
-/// Runner RUNNER's disk, from its next machine read on: FREE_MIB free and a stop floor of STOP_MIB.
-fn set_disk(runner: &str, free_mib: u64, stop_mib: u64) {
-    DISKS.with(|d| {
-        d.borrow_mut().insert(
-            runner.to_string(),
-            forseti::attempt::DiskRoom { free_mib, stop_mib },
-        );
+/// Runner RUNNER changes what it says by CHANGE and sends a `state` at NOW, with a version newer than its last, when
+/// that differs from what it said before (or always, with FORCE). RUNNING: the attempts it lists (default: the ones the
+/// hub holds there).
+fn say_state(
+    q: &Queue,
+    runner: &str,
+    now: u64,
+    force: bool,
+    running: Option<Vec<JobRef>>,
+    change: impl FnOnce(&mut Said),
+) {
+    let name = runner.to_string();
+    let running = running.unwrap_or_else(|| q.core(move |st| st.attempts.held(&name)));
+    let sent = SAYS.with(|s| {
+        let mut s = s.borrow_mut();
+        let e = s.entry(says_key(q, runner)).or_default();
+        let before = e.said.clone();
+        let mut now_said = before.clone().unwrap_or_default();
+        change(&mut now_said);
+        if !force && before.as_ref() == Some(&now_said) {
+            return None;
+        }
+        e.counter += 1;
+        e.said = Some(now_said.clone());
+        let version = forseti::attempt::Version {
+            epoch: 1 + e.generation,
+            counter: e.counter,
+        };
+        Some(state_frame_at(version, &now_said, running))
     });
+    if let Some(f) = sent {
+        frame(q, runner, f, now);
+    }
 }
 
-/// Runner RUNNER says room ROOM at NOW.
+/// Runner RUNNER says room ROOM at NOW, at the version the room has (what the runner says after it goes on from there).
 fn send_room(q: &Queue, runner: &str, room: forseti::attempt::RoomView, now: u64) {
-    let f = Frame::Room {
-        version: room.version,
-        free_mib: room.free_mib,
-        stopped: room.stopped,
-        held: room.held,
-        waits: room.waits,
-        disk: room.disk,
-        disk_waits: room.disk_waits,
-        wanted: room.wanted,
-    };
+    let name = runner.to_string();
+    let running = q.core(move |st| st.attempts.held(&name));
+    let f = SAYS.with(|s| {
+        let mut s = s.borrow_mut();
+        let e = s.entry(says_key(q, runner)).or_default();
+        let mut said = e.said.clone().unwrap_or_default();
+        said.free_mib = room.free_mib;
+        said.stopped = room.stopped;
+        said.disk = room.disk;
+        e.counter = e.counter.max(room.version.counter);
+        e.said = Some(said.clone());
+        state_frame_at(room.version, &said, running)
+    });
     frame(q, runner, f, now);
 }
 
 /// Runner RUNNER reads its machine at NOW: FREE_MIB free for jobs, STOPPED if its ladder stops admissions. It says its
-/// room when that changed since the last one it said (a runner says nothing when nothing changed).
+/// state when that changed since the last one it said (a runner says nothing when nothing changed).
 fn read_room(q: &Queue, runner: &str, free_mib: i64, stopped: bool, now: u64) {
-    let room = ROOMS.with(|r| {
-        let mut r = r.borrow_mut();
-        let e = r
-            .entry(runner.to_string())
-            .or_insert_with(|| (forseti::attempt::RoomOut::new(1, 64), 0, vec![]));
-        e.1 = free_mib;
-        let held = e.2.clone();
-        let disk = DISKS.with(|d| d.borrow().get(runner).copied());
-        e.0.changed(free_mib, stopped, held, disk)
+    let disk = DISKS.with(|d| d.borrow().get(runner).copied());
+    say_state(q, runner, now, false, None, |s| {
+        s.free_mib = free_mib;
+        s.stopped = stopped;
+        s.disk = disk;
     });
-    if let Some(room) = room {
-        send_room(q, runner, room, now);
-    }
 }
 
-/// Runner RUNNER holds RESERVE_MIB for JOB from NOW (the admission): its room says so, as the runner's does.
-fn hold_room(q: &Queue, runner: &str, job: &str, reserve_mib: u64, now: u64) {
-    let free = ROOMS.with(|r| {
-        let mut r = r.borrow_mut();
-        let e = r
-            .entry(runner.to_string())
-            .or_insert_with(|| (forseti::attempt::RoomOut::new(1, 64), 0, vec![]));
-        e.2.retain(|h| h.job != job);
-        e.2.push(forseti::attempt::HeldRow {
-            job: job.into(),
-            reserve_mib,
-        });
-        e.1
-    });
-    read_room(q, runner, free, false, now);
+/// Runner RUNNER holds RESERVE_MIB for JOB from NOW (the admission): the controller's free memory is the same, so
+/// its state says nothing new.
+fn hold_room(q: &Queue, runner: &str, _job: &str, _reserve_mib: u64, now: u64) {
+    say_state(q, runner, now, false, None, |_| {});
 }
 
 /// Runner RUNNER's room is FREE_MIB at NOW (see [`read_room`]).
@@ -318,22 +336,13 @@ fn settle_room(q: &Queue, runner: &str, free_mib: i64, now: u64) {
     read_room(q, runner, free_mib, false, now);
 }
 
-/// Runner RUNNER refuses JOB, which it sizes at NEED_MIB, for room at NOW, its admission counting FREE_MIB: the room that
-/// follows the refusal, with the need.
-fn refuse_room(q: &Queue, runner: &str, job: &str, need_mib: u64, free_mib: i64, now: u64) {
-    let room = ROOMS.with(|r| {
-        let mut r = r.borrow_mut();
-        let e = r
-            .entry(runner.to_string())
-            .or_insert_with(|| (forseti::attempt::RoomOut::new(1, 64), 0, vec![]));
-        e.1 = free_mib;
-        e.0.refused(job, need_mib, free_mib)
-    });
-    send_room(q, runner, room, now);
+/// Runner RUNNER refuses a job for room at NOW, its admission counting FREE_MIB: the state that follows the refusal.
+fn refuse_room(q: &Queue, runner: &str, _job: &str, _need_mib: u64, free_mib: i64, now: u64) {
+    say_state(q, runner, now, true, None, |s| s.free_mib = free_mib);
 }
 
-/// [`ready`] as a truthful runner sends it: it lists the attempts it said it holds started. RUNNING: a list of the
-/// test's own (a runner that lost its attempts), instead.
+/// [`ready`] as a truthful runner sends it: its state with the slots and images it holds warm, and the attempts it said
+/// it holds started. RUNNING: a list of the test's own (a runner that lost its attempts), instead.
 fn ready_listing(
     q: &Queue,
     runner: &str,
@@ -343,24 +352,32 @@ fn ready_listing(
     now: u64,
     running: Option<Vec<JobRef>>,
 ) {
-    let name = runner.to_string();
-    let running = running.unwrap_or_else(|| q.core(move |st| st.attempts.held(&name)));
-    let f = Frame::Ready {
-        mem_available_mib: 7000,
-        free_cpu: 8.0,
-        psi: Default::default(),
-        running,
-        slots: slots.to_vec(),
-        images: images.iter().map(|i| i.to_string()).collect(),
-        on_battery: false,
-        sampled_ms: 0,
-        ours_mib: 0,
-        others_mib: 0,
-        mode: forseti::ceiling::Mode::Away,
-    };
-    // as a runner's read: the room first, then the `ready` that carries the same facts
-    settle_room(q, runner, free_mib, now);
-    frame(q, runner, f, now);
+    let disk = DISKS.with(|d| d.borrow().get(runner).copied());
+    say_state(q, runner, now, running.is_some(), running, |s| {
+        s.free_mib = free_mib;
+        s.slots = slots.to_vec();
+        s.images = images.iter().map(|i| i.to_string()).collect();
+        s.on_battery = false;
+        s.disk = disk;
+    });
+}
+
+/// Runner RUNNER says its state with ON_BATTERY, SLOTS and IMAGES at NOW.
+fn state_with(
+    q: &Queue,
+    runner: &str,
+    free_mib: i64,
+    slots: &[&str],
+    images: &[&str],
+    on_battery: bool,
+    now: u64,
+) {
+    say_state(q, runner, now, false, None, |s| {
+        s.free_mib = free_mib;
+        s.slots = slots.iter().map(|x| x.to_string()).collect();
+        s.images = images.iter().map(|x| x.to_string()).collect();
+        s.on_battery = on_battery;
+    });
 }
 
 /// Job ID (its command `make ID`, so each job has its own history key) of priority OWN needing MEM_MIN MiB; any
@@ -844,21 +861,7 @@ fn mac_goes_quiet(b: &saman::Blocking, on_battery: bool) -> (tempfile::TempDir, 
         Session::start("m1", idle(), q.route(), q.link_events()),
     );
     hello(&q, "m1", true, 100);
-    let f = Frame::Ready {
-        mem_available_mib: 8192,
-        free_cpu: 8.0,
-        psi: Default::default(),
-        running: vec![],
-        slots: vec![],
-        images: vec![],
-        on_battery,
-        sampled_ms: 0,
-        ours_mib: 0,
-        others_mib: 0,
-        mode: forseti::ceiling::Mode::Away,
-    };
-    frame(&q, "m1", f, 100);
-    settle_room(&q, "m1", 8192, 100);
+    state_with(&q, "m1", 8192, &[], &[], on_battery, 100);
     let mut s = job("x1", Priority::P3, 64);
     s.spec.os = Os::Macos;
     s.place.image = None;
@@ -888,8 +891,15 @@ fn a_job_needing_a_missing_package_waits_with_the_install_line() {
                 Session::start("m1", idle(), q.route(), q.link_events()),
             );
             hello(&q, "m1", true, 100);
-            assert_eq!(q.available_mib_on_owner("m1"), None);
-            ready(&q, "m1", 8192, &[], &[], 100);
+            assert_eq!(
+                q.available_mib_on_owner("m1"),
+                Some(0),
+                "the hello's state says no available memory"
+            );
+            say_state(&q, "m1", 100, false, None, |s| {
+                s.free_mib = 8192;
+                s.avail_mib = 7000;
+            });
             // what the runner list counts the room for jobs from
             assert_eq!(q.available_mib_on_owner("m1"), Some(7000));
             let mut s = job("x1", Priority::P3, 64);

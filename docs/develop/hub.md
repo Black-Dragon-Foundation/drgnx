@@ -5140,7 +5140,9 @@ runner's admission: admitted, the job starts (`Ticked.starts`; the job layer hol
 it frees the room); refused, the pick is made again without this machine, so the job may still go to a runner.
 `Pick::Runner` offers it there (a new attempt, a random nonce, `Placed` into the attempt state machine, an `offer`
 frame); `Pick::Wait` is the job's `Waits(Why::Machines(…))` in the job store: every machine with its refusal, its
-class (`Transient`, `NeedsUser(command)`, `Never`) and when it was last heard from. A runner's last `ready` is its budget
+class (`Transient`, `NeedsUser(command)`, `Never`) and when it was last heard from. (Protocol 11: the runner's `ready` and
+`room` frames are one `state` frame, the controller's word; where this page says `ready` or `room`, read `state`. The hub
+keeps its `ReadyNow` and `RoomView` views built from it until the pull replaces the offer; `others_mib` is 0 for now.) A runner's last `ready` is its budget
 (free memory and CPU, with every attempt it admitted counted from its admission) and the slots and images it holds. The
 runner is the one admitter of memory: the hub does not pass a runner by for want of room and does not subtract an offer
 from the budget. A runner that has no room refuses (`NoRoom` with its own numbers), and its `room` frame that follows says

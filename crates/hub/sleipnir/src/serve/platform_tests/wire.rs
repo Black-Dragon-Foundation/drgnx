@@ -1,31 +1,38 @@
-//! `serve`'s frames that say how the runner stands (hub isolation, items 19 and 21): the `room` frame and the `watch` of a
+//! `serve`'s frames that say how the runner stands (hub isolation, items 19 and 21): the `state` frame and the `watch` of a
 //! `pong`. test-pattern: [D] `serve` driven by hand over the fake platform; no clock, no thread.
 
 use super::*;
 
-/// When the machine was read for the first `ready` among FRAMES, ms.
-pub(super) fn ready_sampled(frames: &[Frame]) -> Option<u64> {
+/// The free memory for jobs of the first `state` among FRAMES.
+pub(super) fn state_free(frames: &[Frame]) -> Option<i64> {
     frames.iter().find_map(|f| match f {
-        Frame::Ready { sampled_ms, .. } => Some(*sampled_ms),
+        Frame::State { frame, .. } => Some(frame.free_for_jobs_mib),
         _ => None,
     })
 }
 
-/// The free memory of the first `room` among FRAMES.
-pub(super) fn room_free(frames: &[Frame]) -> Option<i64> {
-    frames.iter().find_map(|f| match f {
-        Frame::Room { free_mib, .. } => Some(*free_mib),
-        _ => None,
-    })
+/// Each `state` among FRAMES: its version, its free memory for jobs and whether it holds.
+pub(super) fn states(frames: &[Frame]) -> Vec<(forseti::attempt::Version, i64, bool)> {
+    frames
+        .iter()
+        .filter_map(|f| match f {
+            Frame::State { version, frame, .. } => Some((
+                *version,
+                frame.free_for_jobs_mib,
+                !matches!(frame.state, forseti::control::State::Fill),
+            )),
+            _ => None,
+        })
+        .collect()
 }
 
 /// [D] (hub isolation, item 21; proof run 10i: a job held for room by a runner that is short for another reason waits
 /// for ever; the order is forced: `serve` driven by hand, each machine read is the test's own `ready` call, no clock) An
-/// offer refused for room is followed by a `room` with a newer version and the admission's own count; no `room` at a read
-/// while the machine stays as short; one `room` with a newer version when the memory rises (the hub offers again
-/// there, and only there); none while it stays above. The version only grows.
+/// offer refused for room holds the controller, and the look that follows says it in a `state` with a newer version; no
+/// `state` at a look while the machine stays as short; one `state` with a newer version when the memory rises (the hub
+/// offers again there, and only there); none while it stays above. The version only grows.
 #[test]
-fn the_runner_says_room_on_a_change_with_a_version_that_only_grows() {
+fn the_state_frame_is_sent_on_change_only_with_a_version_that_only_grows() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let runtime = d.path().join("run");
@@ -73,7 +80,7 @@ fn the_runner_says_room_on_a_change_with_a_version_that_only_grows() {
                 expected: None,
                 input_key: String::new(),
                 grant_hint: None,
-                sizing: None,
+                est: Default::default(),
             }
         };
         s.handle(b, offer("j1"));
@@ -88,38 +95,27 @@ fn the_runner_says_room_on_a_change_with_a_version_that_only_grows() {
             )),
             "{sent:?}"
         );
-        let rooms = |frames: &[Frame]| -> Vec<(forseti::attempt::Version, i64)> {
-            frames
-                .iter()
-                .filter_map(|f| match f {
-                    Frame::Room {
-                        version, free_mib, ..
-                    } => Some((*version, *free_mib)),
-                    _ => None,
-                })
-                .collect()
-        };
-        // the refusal is followed by the room as the admission counted it
-        let refused = rooms(&sent);
-        assert_eq!(refused.len(), 1, "{sent:?}");
-        assert!(
-            matches!(sent.last(), Some(Frame::Room { .. })),
-            "the room follows the refusal: {sent:?}"
-        );
-        let mut last = refused[0].0;
-        // still short: the reads say nothing
+        // a job with no rows says nothing of its need to the controller (it counts a small estimate), so the lock's refusal
+        // changes no state: what the hub hears is the free memory of the next look that finds it changed
+        let mut told = wire::states(&sent);
+        assert!(s.ready(b) == Next::Go);
+        told.extend(wire::states(&out.take()));
+        let mut last = told
+            .last()
+            .map_or(forseti::attempt::Version::first(0), |t| t.0);
+        // still short: the looks say nothing
         for _ in 0..2 {
             assert!(s.ready(b) == Next::Go);
             assert!(
-                rooms(&out.take()).is_empty(),
-                "a room while the machine is as short"
+                wire::states(&out.take()).is_empty(),
+                "a state while the machine is as short"
             );
         }
-        // another process frees the memory: the next read says so, once, with a newer version
+        // another process frees the memory: the next look says so, once, with a newer version
         *saman::lock(&avail) = 30_000;
         assert!(s.ready(b) == Next::Go);
         let sent = out.take();
-        let more = rooms(&sent);
+        let more = wire::states(&sent);
         assert_eq!(more.len(), 1, "{sent:?}");
         assert!(
             more[0].0 > last,
@@ -127,24 +123,21 @@ fn the_runner_says_room_on_a_change_with_a_version_that_only_grows() {
         );
         assert!(
             more[0].1 >= 20_000,
-            "the room covers the refused need: {more:?}"
+            "the state covers the refused need: {more:?}"
         );
-        assert!(
-            matches!(sent.first(), Some(Frame::Room { .. })),
-            "the room goes before the `ready` of its read: {sent:?}"
-        );
+        assert!(!more[0].2, "the controller fills again: {more:?}");
         last = more[0].0;
         for _ in 0..2 {
             assert!(s.ready(b) == Next::Go);
             assert!(
-                rooms(&out.take()).is_empty(),
-                "a second room while it stays above"
+                wire::states(&out.take()).is_empty(),
+                "a second state while it stays above"
             );
         }
         // the memory falls again: that is a change too, and the version still grows
         *saman::lock(&avail) = 8_000;
         assert!(s.ready(b) == Next::Go);
-        let fell = rooms(&out.take());
+        let fell = wire::states(&out.take());
         assert_eq!(fell.len(), 1);
         assert!(fell[0].0 > last);
     })
@@ -209,7 +202,7 @@ fn a_runner_that_refused_a_job_for_room_reads_the_machine_again_with_nothing_sta
                 expected: None,
                 input_key: String::new(),
                 grant_hint: None,
-                sizing: None,
+                est: Default::default(),
             },
         );
         out.take();
@@ -228,19 +221,13 @@ fn a_runner_that_refused_a_job_for_room_reads_the_machine_again_with_nothing_sta
         s.last_frame = stund::Instant::now();
         assert!(s.tick(b) == Next::Go);
         let sent = out.take();
-        let room = sent.iter().find_map(|f| match f {
-            Frame::Room {
-                free_mib, waits, ..
-            } => Some((*free_mib, waits.clone())),
-            _ => None,
-        });
-        let (free, waits) = room.unwrap_or_else(|| panic!("no room after the read: {sent:?}"));
-        assert!(free >= 20_000, "the room covers the refused need: {free}");
-        assert!(
-            waits.is_empty(),
-            "the refused job is no wait now: {waits:?}"
-        );
-        // the wait is gone: the idle runner has no timer again
+        let free =
+            wire::state_free(&sent).unwrap_or_else(|| panic!("no state after the read: {sent:?}"));
+        assert!(free >= 20_000, "the state covers the refused need: {free}");
+        // the hub withdraws the job that waited: it is no wait now, and the idle runner has no timer again
+        s.handle(b, Frame::Cancel { r: jr() });
+        assert!(s.tick(b) == Next::Go);
+        out.take();
         assert!(
             s.next_wait() > super::super::READY_EVERY,
             "an idle runner with no wait: {:?}",
@@ -304,7 +291,7 @@ fn the_hubs_cancel_of_a_refused_job_ends_its_wait_and_the_timer() {
                 expected: None,
                 input_key: String::new(),
                 grant_hint: None,
-                sizing: None,
+                est: Default::default(),
             },
         );
         assert!(s.ready(b) == Next::Go);
@@ -316,14 +303,14 @@ fn the_hubs_cancel_of_a_refused_job_ends_its_wait_and_the_timer() {
         );
         // the hub stopped the job: its message is the event
         s.handle(b, Frame::Cancel { r: jr() });
-        assert_eq!(s.next_wait(), Duration::ZERO, "the read of the room is due");
+        assert_eq!(s.next_wait(), Duration::ZERO, "the look is due");
         assert!(s.tick(b) == Next::Go);
         let sent = out.take();
-        let waits = sent.iter().find_map(|f| match f {
-            Frame::Room { waits, .. } => Some(waits.clone()),
-            _ => None,
-        });
-        assert_eq!(waits, Some(vec![]), "the room says no wait: {sent:?}");
+        let held = wire::states(&sent);
+        assert!(
+            held.last().is_none_or(|(_, _, holds)| !holds),
+            "the state no longer holds for the withdrawn job: {sent:?}"
+        );
         assert!(
             s.next_wait() > super::super::READY_EVERY,
             "no wait, no timer: {:?}",
@@ -335,10 +322,10 @@ fn the_hubs_cancel_of_a_refused_job_ends_its_wait_and_the_timer() {
 
 /// [D] (hub isolation, item 25; proof run 10j2: one job at its limit stopped the ladder's admissions, every offer was
 /// refused many times a second and the health canary with them) An offer refused for the ladder's stop says so with its
-/// typed reason, so the hub holds it off the runner; the hub's health canary is never refused for it; and the room says
-/// it is stopped, and says when the stop is over, once, after the `ready` of the read where it is over. Driven by hand: no clock.
+/// typed reason, so the hub holds it off the runner; the hub's health canary is never refused for it. Driven by hand:
+/// no clock.
 #[test]
-fn the_ladders_stop_refuses_with_its_reason_never_the_canary_and_its_end_is_told_once() {
+fn the_ladders_stop_refuses_with_its_reason_never_the_canary() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, _, _) = serve(b, d.path());
@@ -364,7 +351,7 @@ fn the_ladders_stop_refuses_with_its_reason_never_the_canary_and_its_end_is_told
                 expected: None,
                 input_key: String::new(),
                 grant_hint: None,
-                sizing: None,
+                est: Default::default(),
             }
         };
         let stopped = |f: &Frame| {
@@ -375,15 +362,6 @@ fn the_ladders_stop_refuses_with_its_reason_never_the_canary_and_its_end_is_told
                     ..
                 }
             )
-        };
-        let stopped_rooms = |frames: &[Frame]| -> Vec<bool> {
-            frames
-                .iter()
-                .filter_map(|f| match f {
-                    Frame::Room { stopped, .. } => Some(*stopped),
-                    _ => None,
-                })
-                .collect()
         };
         s.stop_admitting = true;
         s.handle(b, offer("j1", false));
@@ -397,13 +375,6 @@ fn the_ladders_stop_refuses_with_its_reason_never_the_canary_and_its_end_is_told
             sent.iter().any(|f| matches!(f, Frame::Admit { .. })),
             "{sent:?}"
         );
-        // the machine read finds the ladder calm (the fake machine has room): the first room says it admits, with the
-        // admitted canary held; none after while nothing changes
-        assert!(s.ready(b) == Next::Go);
-        let sent = out.take();
-        assert_eq!(stopped_rooms(&sent), vec![false], "{sent:?}");
-        assert!(s.ready(b) == Next::Go);
-        assert!(stopped_rooms(&out.take()).is_empty());
     })
     .unwrap();
 }
@@ -534,7 +505,7 @@ fn an_admission_asks_for_the_next_read_and_the_read_clears_it() {
                 expected: None,
                 input_key: String::new(),
                 grant_hint: None,
-                sizing: None,
+                est: Default::default(),
             },
         );
         let sent = out.take();

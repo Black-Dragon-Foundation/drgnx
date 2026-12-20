@@ -99,7 +99,7 @@ impl Queue {
                     input_key: String::new(),
                     grant_hint: None,
                     expected: None,
-                    sizing: None,
+                    est: Default::default(),
                 });
             }
             Self::started_ack(st, &canary_job, &jb::Site::Runner(name.into()));
@@ -547,16 +547,6 @@ impl Queue {
         }
     }
 
-    /// Runner NAME's `ready` read FREE_CPU cores free: a core more than at its last busy refusal may be the one that the
-    /// refused jobs wait for (a program that is not ours ended; no job of ours finished). A runner admits whole cores.
-    fn busy_cpu_rose(st: &mut Core, name: &str, free_cpu: f64) {
-        if let Some(r) = st.runners.get_mut(name)
-            && free_cpu >= r.busy_cpu + 1.0
-        {
-            r.busy_held.clear();
-        }
-    }
-
     /// Runner NAME answered another offer (it admitted one, or refused one): the jobs it refused because its admission had
     /// no place for the offer ([`WaitReason::Busy`]) are offered to it again; the other busy refusals stay.
     fn busy_answered(st: &mut Core, name: &str) {
@@ -565,45 +555,11 @@ impl Queue {
         }
     }
 
-    /// The `room` VIEW of runner NAME: taken when it is newer than the last, which it then replaces whole (the memory the
-    /// hub plans with is that room's free memory). Says whether it was taken.
-    fn take_room(st: &mut Core, name: &str, view: forseti::attempt::RoomView) -> bool {
-        let Some(r) = st.runners.get_mut(name) else {
-            return false;
-        };
-        let taken = match &mut r.room {
-            Some(cur) => cur.take(view),
-            none @ None => {
-                *none = Some(view);
-                true
-            }
-        };
-        if taken && let (Some(rd), Some(v)) = (r.ready.as_mut(), r.room.as_ref()) {
-            rd.budget.mem_mib = v.free_mib;
-        }
-        taken
-    }
-
     /// An attempt finished on runner NAME, or its link is new: the jobs it refused for a pressure are offered to it again.
     fn mem_may_end(st: &mut Core, name: &str) {
         if let Some(r) = st.runners.get_mut(name) {
             r.pressure_held.clear();
         }
-    }
-
-    /// Runner NAME's `ready` read PSI: the jobs it refused for a pressure over its limit stay held while that figure is
-    /// still over the limit; one that fell under it is offered again. An event of the runner's own sample, never a timer.
-    fn pressure_may_end(st: &mut Core, name: &str, psi: &forseti::Psi) {
-        let Some(r) = st.runners.get_mut(name) else {
-            return;
-        };
-        r.pressure_held.retain(|_, why| {
-            let WaitReason::Pressure { what, limit, .. } = why else {
-                return true;
-            };
-            // a figure that is not read ends the hold, as it does on the runner ([`forseti::Psi::holds`])
-            psi.holds(what, *limit)
-        });
     }
 
     /// Runner NAME's state changed (a new link, its battery, its switches): what it refused for a reason that does not end
@@ -821,10 +777,35 @@ impl Queue {
                 {
                     rr.probe_held.insert(job.clone(), held.clone());
                 }
-                // it has no room for this job now, or its memory ladder stops admissions: nothing is kept here. The
-                // runner's `room` frame that follows the refusal says what it has, and the job is offered again only where
-                // a newer room covers its need ([`forseti::attempt::RoomView::offerable`]), never for a tick or a loop of
-                // offers (proof run 10i: 90 offers in a minute, up to 10 a second)
+                // it has no room (or no disk) for this job now: the refusal's own need is kept in the room view (until the
+                // pull replaces the view, the next task), and the job is offered again only where a newer state covers it
+                // ([`forseti::attempt::RoomView::offerable`]), never for a tick or a loop of offers (proof run 10i: 90
+                // offers in a minute, up to 10 a second)
+                if current
+                    && !is_canary(&job)
+                    && let Some(room) = st.runners.get_mut(runner).and_then(|rr| rr.room.as_mut())
+                {
+                    let row = |need_mib: u64| forseti::attempt::WaitRow {
+                        job: job.clone(),
+                        need_mib,
+                    };
+                    match &reason {
+                        Some(WaitReason::NoRoom { need_mib, .. }) => {
+                            room.waits.retain(|w| w.job != job);
+                            room.waits.push(row(*need_mib));
+                        }
+                        Some(WaitReason::DiskNeed {
+                            need_mib,
+                            reserved_mib,
+                            ..
+                        }) => {
+                            room.disk_waits.retain(|w| w.job != job);
+                            room.disk_waits
+                                .push(row(need_mib.saturating_add(*reserved_mib)));
+                        }
+                        _ => {}
+                    }
+                }
                 // (its pressure over a limit: held until a `ready` reads the figure under it, or a job ends there)
                 if let Some(held @ WaitReason::Pressure { .. }) = &reason
                     && current
@@ -855,7 +836,6 @@ impl Queue {
                     && let Some(rr) = st.runners.get_mut(runner)
                     && !matches!(class_of(held, runner, Some(&rr.state)), Class::Never)
                 {
-                    rr.busy_cpu = rr.ready.as_ref().map_or(0.0, |rd| rd.budget.cpu);
                     rr.busy_held.insert(job.clone(), held.clone());
                 }
                 // a refusal that does not end by itself (its light-only mode, a mode, an OS) or ends with the machine's own
@@ -903,49 +883,132 @@ impl Queue {
             // what a job may take there and what it holds, as the runner counts it: taken when its version is newer than the
             // last (an older one, from before a hello or a restart, changes nothing). A room that lets more in, or ends its
             // stop, may make a waiting job offerable: the queue places again. One that lets less in does not.
-            Frame::Room {
+            // the runner's controller told its state (the allocator design, 5.3.9): a hint, sent on change only, taken when its
+            // version is newer than the last (an older one, from before a hello or a restart, changes nothing). A state that
+            // lets more in, or ends a hold, may make a waiting job offerable: the queue places again. One that lets less
+            // in does not. The room and the ready views are made from it until the pull replaces them (the next task).
+            Frame::State {
                 version,
-                free_mib,
-                stopped,
-                held,
-                waits,
+                frame,
+                slots,
+                images,
+                on_battery,
                 disk,
-                disk_waits,
-                wanted,
+                ..
             } => {
+                // a hold for a pressure is no stop: the refusals for it are held by `pressure_held`, and a forced job is
+                // offered past it; every other hold, a shed and a freeze stop the offers
+                let stopped = matches!(
+                    frame.state,
+                    forseti::control::State::Hold(
+                        forseti::control::Reason::NoFit { .. }
+                            | forseti::control::Reason::Settle
+                            | forseti::control::Reason::Drain { .. }
+                            | forseti::control::Reason::ModeChange
+                            | forseti::control::Reason::ContentionOom
+                    ) | forseti::control::State::Shed { .. }
+                        | forseti::control::State::Freeze { .. }
+                );
+                let held_over = matches!(
+                    frame.state,
+                    forseti::control::State::Hold(forseti::control::Reason::Over { .. })
+                );
+                // what the hub kept of its refusals stays while the need is above what the state says is free
+                let was = st.runners.get(runner).and_then(|r| r.room.as_ref());
+                let free = frame.free_for_jobs_mib;
+                let waits = was.map_or_else(Vec::new, |w| {
+                    w.waits
+                        .iter()
+                        .filter(|x| i64::try_from(x.need_mib).is_ok_and(|n| n > free))
+                        .cloned()
+                        .collect()
+                });
+                let disk_waits = was.map_or_else(Vec::new, |w| {
+                    w.disk_waits
+                        .iter()
+                        .filter(|x| {
+                            disk.is_none_or(|d| d.free_mib < d.stop_mib.saturating_add(x.need_mib))
+                        })
+                        .cloned()
+                        .collect()
+                });
                 let view = forseti::attempt::RoomView {
                     version,
-                    free_mib,
+                    free_mib: free,
                     stopped,
-                    held,
+                    held: vec![],
                     waits,
                     disk,
                     disk_waits,
-                    wanted,
-                };
-                // only a room that lets more in can end a busy hold: one that lets less in (a refusal's own room says
-                // the memory it counted; a read that fell) changes nothing the refused jobs wait for
-                let holds = |v: &forseti::attempt::RoomView| {
-                    v.held.iter().map(|h| h.reserve_mib).sum::<u64>()
+                    wanted: vec![],
                 };
                 let more = match st.runners.get(runner).and_then(|r| r.room.as_ref()) {
                     None => true,
                     Some(was) => {
                         view.free_mib > was.free_mib
                             || (was.stopped && !view.stopped)
-                            || holds(&view) < holds(was)
                             || view.disk.map(|d| d.free_mib) > was.disk.map(|d| d.free_mib)
                     }
                 };
-                if Self::take_room(st, runner, view) {
-                    if more {
-                        Self::room_may_end(st, runner);
-                    }
-                    // the memory this runner says it has may let a job frozen on it go on, and another runner that has
-                    // room takes a job another froze for other programs' load
-                    self.thaw_frozen(b, st, runner, now, out);
-                    self.move_frozen(b, st, now, out);
+                if st
+                    .runners
+                    .get(runner)
+                    .and_then(|r| r.room.as_ref())
+                    .is_some_and(|was| was.version >= view.version)
+                {
+                    return;
                 }
+                if !held_over && let Some(r) = st.runners.get_mut(runner) {
+                    // no pressure holds the runner now: what it refused for one is offered again
+                    r.pressure_held.clear();
+                }
+                let was_stopped = st
+                    .runners
+                    .get(runner)
+                    .and_then(|r| r.room.as_ref())
+                    .is_some_and(|was| was.stopped);
+                if was_stopped
+                    && !stopped
+                    && let Some(r) = st.runners.get_mut(runner)
+                {
+                    // a runner that fills again may take what it refused for threads or other busy reasons
+                    r.busy_held.clear();
+                }
+                if st
+                    .runners
+                    .get(runner)
+                    .and_then(|r| r.ready.as_ref())
+                    .is_some_and(|was| was.on_battery != on_battery)
+                {
+                    Self::never_may_end(st, runner);
+                }
+                if let Some(r) = st.runners.get_mut(runner) {
+                    let mem = view.free_mib;
+                    r.room = Some(view);
+                    r.ready = Some(ReadyNow {
+                        // a state frame has no read time: the hub's arrival time stands for it
+                        sampled_ms: Some(now.saturating_mul(1000)),
+                        budget: forseti::Budget {
+                            mem_mib: mem,
+                            // the CPU is the controller's word: a runner that holds on it says so in its state
+                            cpu: f64::from(u32::MAX),
+                        },
+                        available_mib: frame.terms.avail_mib,
+                        slots,
+                        images,
+                        on_battery,
+                        ours_mib: frame.need_mib,
+                        others_mib: 0,
+                        mode: frame.mode,
+                    });
+                }
+                if more {
+                    Self::room_may_end(st, runner);
+                }
+                // the memory this runner says it has may let a job frozen on it go on, and another runner that has room
+                // takes a job another froze for other programs' load
+                self.thaw_frozen(b, st, runner, now, out);
+                self.move_frozen(b, st, now, out);
                 return;
             }
             Frame::Tests { r, progress } => {
@@ -1086,58 +1149,6 @@ impl Queue {
                     );
                     self.carry(b, st, fx, None, now, out);
                 }
-                return;
-            }
-            Frame::Ready {
-                mem_available_mib,
-                free_cpu,
-                psi,
-                slots,
-                images,
-                on_battery,
-                sampled_ms,
-                ours_mib,
-                others_mib,
-                mode,
-                ..
-            } => {
-                Self::pressure_may_end(st, runner, &psi);
-                Self::busy_cpu_rose(st, runner, free_cpu);
-                if st
-                    .runners
-                    .get(runner)
-                    .and_then(|r| r.ready.as_ref())
-                    .is_some_and(|was| was.on_battery != on_battery)
-                {
-                    Self::never_may_end(st, runner);
-                }
-                if let Some(r) = st.runners.get_mut(runner) {
-                    // the runner's time to the hub's, by its last clock reading
-                    let skew = r.skew.map_or(0, |s| s.ms);
-                    let sampled_ms =
-                        (sampled_ms > 0).then(|| sampled_ms.saturating_add_signed(-skew));
-                    r.ready = Some(ReadyNow {
-                        sampled_ms,
-                        budget: forseti::Budget {
-                            mem_mib: r.room.as_ref().map_or(0, |v| v.free_mib),
-                            cpu: free_cpu,
-                        },
-                        available_mib: mem_available_mib,
-                        slots,
-                        images,
-                        on_battery,
-                        ours_mib,
-                        others_mib,
-                        mode,
-                    });
-                }
-                // the memory this runner reports may let a job frozen on it go on (the thaw is the store's decision), and
-                // another runner that has room takes a job another froze for other programs' load
-                self.thaw_frozen(b, st, runner, now, out);
-                self.move_frozen(b, st, now, out);
-                // the machine's sample only: an attempt ends by an event of its own (`finished`, `refuse`, the link's end, a
-                // `hello-ok` that does not name it), never by what this frame lacks. Its `running` list is not read: a
-                // runner that could not read its machine sends it empty (the fault of 2026-12-13: held attempts ended lost)
                 return;
             }
             Frame::KeyUse { r, name, at } => {

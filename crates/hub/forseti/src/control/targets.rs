@@ -32,6 +32,18 @@ pub enum Signal {
 }
 
 impl Signal {
+    /// The name `WaitReason::Pressure` and `jobs why` give the signal's pressure.
+    pub fn pressure_name(self) -> crate::model::PressureName {
+        match self {
+            Signal::MemSomeSystem
+            | Signal::MemFullWork
+            | Signal::MemSomeUser
+            | Signal::MemSomeOtherJobs => "memory",
+            Signal::CpuSomeUser | Signal::CpuSomeWork => "cpu",
+            Signal::IoFullSystem => "io",
+        }
+    }
+
     /// Whether the signal measures the user's session or the other jobs, not the machine or the work slice. Only these
     /// move `Slow` on to `Shed` or `Freeze` after four windows: a slowed job's own stall is the intended effect.
     pub fn senses_others(self) -> bool {

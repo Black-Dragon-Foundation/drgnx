@@ -744,6 +744,38 @@ impl Core {
         }
     }
 
+    /// The estimate of SPEC's key that an offer to MACHINE carries ([`forseti::estimate::of`]): the key's rows (every
+    /// machine's: a mode with no row of its own reads the others), its warm or cold mode there, and what the runners shed of
+    /// it (EVICTIONS times; the need at the last shed is not kept). A pure read of the history: nothing is kept.
+    pub(super) fn estimate_on(
+        &self,
+        spec: &JobSpec,
+        project: Option<&Value>,
+        machine: &str,
+        evictions: u32,
+    ) -> forseti::estimate::KeyEstimate {
+        let settings = self.settings_of(machine, project);
+        let rows = self.history_of(&forseti::history_key(spec));
+        let here: Vec<HistRow> = rows
+            .iter()
+            .filter(|r| r.machine == machine)
+            .cloned()
+            .collect();
+        let mode = match forseti::warm::mode(&here, &settings) {
+            forseti::WarmMode::Warm => forseti::estimate::RunMode::Warm,
+            forseti::WarmMode::Cold { .. } => forseti::estimate::RunMode::Cold,
+        };
+        forseti::estimate::of(
+            &rows,
+            mode,
+            &forseti::estimate::ShedHistory {
+                sheds: evictions,
+                last_need_mib: None,
+            },
+            settings.evict_max,
+        )
+    }
+
     /// The CPU time SPEC may use on MACHINE, in CPU seconds, from its history there ([`forseti::history::cpu_limit_s`]):
     /// none before ten cold passes. The wall time box stays the pack's: a loaded machine stretches a job's wall time, not
     /// its CPU time (a wall limit of three times a few quiet runs ended `xtask` on a loaded laptop, proof run 9).

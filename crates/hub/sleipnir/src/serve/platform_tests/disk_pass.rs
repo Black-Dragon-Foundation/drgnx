@@ -92,7 +92,7 @@ fn the_free_space_check_has_a_timer_only_while_something_waits_for_disk() {
             "an idle runner reports no disk at a tick: {frames:?}"
         );
         // an offer refused for disk waits: the check is due, and its report is the whole disk
-        s.room.refused_disk("w1", 0, Default::default());
+        s.link.refused("w1", true, false);
         assert!(s.disk_check_due());
         assert!(s.tick(b) == Next::Go);
         let frames = out.take();
@@ -101,7 +101,7 @@ fn the_free_space_check_has_a_timer_only_while_something_waits_for_disk() {
             "the check reports: {frames:?}"
         );
         // the job is admitted elsewhere or its need is covered: the wait ends, and so does the timer
-        s.room.admitted("w1");
+        s.link.released("w1");
         assert!(!s.disk_check_due());
     })
     .unwrap();

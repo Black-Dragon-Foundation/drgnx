@@ -5,7 +5,6 @@
 //! hides a start. test-pattern: [D] property, a temp `jobs.db` per case.
 
 use super::*;
-use forseti::attempt::{RoomView, Version};
 use proptest::prelude::*;
 
 /// One message of a random sequence.
@@ -49,7 +48,6 @@ struct Side {
     q: TestQueue,
     _rx: mpsc::UnboundedReceiver<LinkEvent>,
     _dir: tempfile::TempDir,
-    version: u64,
     free_mib: i64,
 }
 
@@ -74,7 +72,6 @@ fn side(b: &saman::Blocking) -> Side {
         q,
         _rx: rx,
         _dir: dir,
-        version: 0,
         free_mib: 8000,
     };
     s.say_room(8000, 100);
@@ -84,41 +81,18 @@ fn side(b: &saman::Blocking) -> Side {
 impl Side {
     /// Runner `r1` says its room: FREE_MIB, as a version newer than any before.
     fn say_room(&mut self, free_mib: i64, now: u64) {
-        self.version += 1;
         self.free_mib = free_mib;
-        let room = RoomView {
-            version: Version {
-                epoch: 1,
-                counter: self.version,
-            },
-            free_mib,
-            stopped: false,
-            held: vec![],
-            waits: vec![],
-            disk: None,
-            disk_waits: vec![],
-            wanted: vec![],
-        };
-        send_room(&self.q, "r1", room, now);
+        // always sent, at a version newer than any before (the runner's own counter is the one `ready` moves too)
+        say_state(&self.q, "r1", now, true, None, |s| s.free_mib = free_mib);
     }
 
     fn ready(&self, battery: bool, warm: bool, figure: u16, now: u64) {
-        let name = "r1".to_string();
-        let running = self.q.core(move |st| st.attempts.held(&name));
-        let f = Frame::Ready {
-            mem_available_mib: 4000 + u64::from(figure),
-            free_cpu: 8.0,
-            psi: Default::default(),
-            running,
-            slots: if warm { vec!["slot-a".into()] } else { vec![] },
-            images: if warm { vec![IMG.into()] } else { vec![] },
-            on_battery: battery,
-            sampled_ms: u64::from(figure),
-            ours_mib: 0,
-            others_mib: 0,
-            mode: forseti::ceiling::Mode::Away,
-        };
-        frame(&self.q, "r1", f, now);
+        say_state(&self.q, "r1", now, false, None, |s| {
+            s.avail_mib = 4000 + u64::from(figure);
+            s.slots = if warm { vec!["slot-a".into()] } else { vec![] };
+            s.images = if warm { vec![IMG.into()] } else { vec![] };
+            s.on_battery = battery;
+        });
     }
 
     /// The attempt of JOB, offered to `r1`, admitted, started and ended with a pass, as the runner's frames say it.

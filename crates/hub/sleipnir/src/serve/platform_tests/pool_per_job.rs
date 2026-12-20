@@ -37,7 +37,7 @@ fn start_job(
             expected: None,
             input_key: String::new(),
             grant_hint: None,
-            sizing: None,
+            est: crate::serve::warm_est(512),
         },
     );
     let frames = out.take();

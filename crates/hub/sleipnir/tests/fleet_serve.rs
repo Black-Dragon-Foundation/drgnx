@@ -298,7 +298,7 @@ impl Link {
             input_key: String::new(),
             grant_hint: None,
             expected: None,
-            sizing: None,
+            est: Default::default(),
         });
         let admitted = self.next("admit or refuse", |f| match f {
             Frame::Admit { r: a, .. } if a == r => Some(Ok(())),
@@ -565,8 +565,8 @@ mod serve {
         // A's job ends: A cleans its own
         release(b2, r1, prefix, "a1");
         assert_eq!(verdict(&a.finished(&a1)), "Pass");
-        a.next("ready after A's cleanup", |f| {
-            matches!(f, Frame::Ready { .. }).then_some(())
+        a.next("state after A's cleanup", |f| {
+            matches!(f, Frame::State { .. }).then_some(())
         });
         assert!(!exists(&ctr("za")), "A's ended container stayed");
         assert!(
@@ -617,8 +617,8 @@ mod serve {
                 log_offset: 0,
             });
             assert_eq!(verdict(&new.finished(&r)), "Pass");
-            new.next("ready after the cleanup", |f| {
-                matches!(f, Frame::Ready { .. }).then_some(())
+            new.next("state after the cleanup", |f| {
+                matches!(f, Frame::State { .. }).then_some(())
             });
             assert!(
                 !sh_status(b, r1, &format!("test -e {root}/bin/old")).0,

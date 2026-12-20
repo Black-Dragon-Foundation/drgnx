@@ -47,6 +47,9 @@ pub struct Meta {
     pub hold: forseti::sizing::HoldRule,
     #[serde(default)]
     pub expected: Option<Expected>,
+    /// The key's estimate the offer carried: the controller's figure for the job (its `owed` growth, a shed, a freeze).
+    #[serde(default)]
+    pub est: forseti::estimate::KeyEstimate,
     /// The `bin/<name>` folder whose `sleipnir` runs the attempt's job-exec.
     pub bundle: String,
     /// The unit, once started.

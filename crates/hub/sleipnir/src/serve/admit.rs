@@ -61,19 +61,17 @@ pub struct Offer<'a> {
     pub island: Option<forseti::Island>,
     /// The running jobs' declared disk need they have not used yet, GiB: admission counts it as taken (§4.8).
     pub disk_unused_gib: u64,
-    /// What the hub knows of the job's key (its estimate and the machine's settings); none: no history, the defaults.
-    pub basis: Option<forseti::Basis>,
-    /// The jobs of the probe slot running here now ([`forseti::size`] holds a probe while the settings' limit runs).
-    pub probes_running: u32,
+    /// The key's estimate the hub sent (all none: a key with no history).
+    pub est: forseti::estimate::KeyEstimate,
+    /// The guard of the job's slice, MiB: the machine's ceiling less the runaway margin ([`super::work::Ctx::guard_mib`]).
+    pub guard_mib: u64,
 }
 
-/// What an admitted offer holds: the grant, the `{jobs}` the job runs, and what its sizing was.
+/// What an admitted offer holds: the grant and the `{jobs}` the job runs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Admitted {
     pub grant: Grant,
     pub jobs: u32,
-    pub probe: bool,
-    pub why: forseti::SizeWhy,
 }
 
 /// The machine as an admission or a grow reads it: the caller's blocking token (the platform's reads are files and
@@ -115,7 +113,6 @@ pub fn admit(
         m.last_start_small = last.small;
         m.island = offer.island.clone();
         m.disk_unused_gib = offer.disk_unused_gib;
-        let budget = forseti::budget(&m, limits);
         let job = Job {
             id: JobId(offer.id.to_string()),
             spec: offer.spec.clone(),
@@ -128,20 +125,21 @@ pub fn admit(
             blocked_caller: false,
         };
         let exp = offer.expected.unwrap_or_else(|| unknown(offer.spec));
-        // every other check first (the memory is the grant's: it holds the job's need), then the grant
-        forseti::admit_with_need(&job, offer.priority, &exp, &m, &budget, limits, 0)
-            .map_err(Refused::wait)?;
-        let sized = forseti::size_for(
-            offer.basis.as_ref(),
-            offer.id,
-            offer.spec,
-            &m,
-            limits,
-            &budget,
-            offer.probes_running,
-        )
-        .map_err(Refused::wait)?;
-        let grant = sized.grant;
+        // the machine's own checks (the controller decided memory and pressure before this call), then the grant
+        forseti::admit::machine_checks(&job, &exp, &m, limits).map_err(Refused::wait)?;
+        let est_mib = offer.est.mem_p95_mib.unwrap_or(offer.spec.mem_mib.min);
+        let (grant, jobs) =
+            forseti::grant::grant_for(offer.spec, &offer.est, est_mib, offer.guard_mib);
+        // what other schedulers hold on this machine, counted under the lock: the one check that only the lock can make
+        // (the memory is the controller's: two schedulers, a hub and jobq, never both fit into the same memory)
+        let others = forseti::count_others(&m.others, &m.boot_id, &|_, _| true, "", m.now);
+        let free = m.mem_available_mib as i64 - limits.floor_mib as i64 - others as i64;
+        if free < grant.reserve_mib as i64 {
+            return Err(Refused::wait(WaitReason::NoRoom {
+                need_mib: grant.reserve_mib,
+                free_mib: free,
+            }));
+        }
         let pid = std::process::id();
         let start_time = probe
             .start_time(b2, pid)
@@ -160,12 +158,7 @@ pub fn admit(
             },
         )
         .map_err(|e| Refused::because(format!("the reservation can't be written: {e}")))?;
-        Ok(Admitted {
-            grant,
-            jobs: sized.jobs,
-            probe: sized.probe,
-            why: sized.why,
-        })
+        Ok(Admitted { grant, jobs })
     })
     .map_err(|e| Refused::because(format!("the admission lock: {e}")))?
 }
@@ -343,8 +336,8 @@ mod tests {
             let rs = Reservations::at(&p.runtime_dir);
             let (tx, rx) = mpsc::channel();
             let p2 = p.clone();
-            // a job with no history reserves its whole cap (the probe rule), 4 GiB here
-            let s = spec(2048);
+            // a job with no history reserves its minimum (the controller's estimate), 4 GiB here
+            let s = spec(4096);
             rs.with_admit_lock(b, || {
                 let s = s.clone();
                 saman::spawn_thread("admit-test", move |b| {
@@ -356,8 +349,8 @@ mod tests {
                         expected: None,
                         island: None,
                         disk_unused_gib: 0,
-                        basis: None,
-                        probes_running: 0,
+                        est: Default::default(),
+                        guard_mib: 7168,
                     };
                     tx.send(admit(
                         b,
@@ -401,8 +394,8 @@ mod tests {
                 expected: None,
                 island: None,
                 disk_unused_gib: 0,
-                basis: None,
-                probes_running: 0,
+                est: Default::default(),
+                guard_mib: 7168,
             };
             let refused = admit(
                 b,
@@ -437,77 +430,6 @@ mod tests {
         .unwrap();
     }
 
-    /// [D] (proof 10e: a probe held its whole 22528 MiB ceiling while it used a few GiB, and every other stage waited) A
-    /// job that waits for room starts once a running probe's reservation has followed its peak down: at its ceiling the
-    /// probe holds the room, at `peak × margin` it frees it.
-    #[test]
-    fn a_waiting_job_is_admitted_when_a_probes_reservation_follows_its_peak() {
-        saman::entry(|b| {
-            let d = tempfile::tempdir().unwrap();
-            let p = probe(b, d.path());
-            let s = spec(2048);
-            let offer = Offer {
-                id: "b1",
-                attempt: 1,
-                spec: &s,
-                priority: Priority::P3,
-                expected: None,
-                island: None,
-                disk_unused_gib: 0,
-                basis: None,
-                probes_running: 1,
-            };
-            let probe_job = |reserve_mib: u64| {
-                [RunningJob {
-                    id: JobId("a1".into()),
-                    priority: Priority::P3,
-                    started: 1000,
-                    reserve_mib,
-                    current_mib: 300,
-                    cores: 1,
-                    expected: unknown(&s),
-                    restartable: true,
-                    evicted_once: false,
-                    long_build: false,
-                }]
-            };
-            let lim = limits();
-            let platform = lp(&p);
-            // at its ceiling the probe holds the room: the waiting job's 4096 MiB does not fit
-            let at_ceiling = probe_job(7168);
-            let refused = admit(
-                b,
-                &here(b, &platform, &lim, "drgnx-hubA", &at_ceiling, 2000),
-                LastStart::default(),
-                &offer,
-            )
-            .unwrap_err();
-            assert!(
-                matches!(refused.reason, Some(WaitReason::NoRoom { .. })),
-                "{refused:?}"
-            );
-            // its peak so far is 300 MiB: its reservation is the floor, and the job is admitted
-            let followed = forseti::grant::held_mib(
-                7168,
-                300,
-                None,
-                &forseti::SizingSettings::default().hold(),
-            );
-            assert_eq!(followed, 2048);
-            let at_peak = probe_job(followed);
-            assert!(
-                admit(
-                    b,
-                    &here(b, &platform, &lim, "drgnx-hubA", &at_peak, 2000),
-                    LastStart::default(),
-                    &offer
-                )
-                .is_ok()
-            );
-        })
-        .unwrap();
-    }
-
     /// [D] A fake runner shares its host's pressure files and disk, so a test build takes the machine's pressure,
     /// disk and available memory from `test-machine.json` in the runner folder when one is there: a busy, nearly
     /// full host neither refuses nor admits a fleet row's job, and the profile's limits stay as strict as ever.
@@ -530,8 +452,8 @@ mod tests {
             expected: None,
             island: None,
             disk_unused_gib: 0,
-            basis: None,
-            probes_running: 0,
+            est: Default::default(),
+            guard_mib: 7168,
         };
         let facts = |json: &str| {
             eitri::replace_file(b,

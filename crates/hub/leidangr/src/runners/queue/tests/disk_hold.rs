@@ -84,6 +84,7 @@ fn a_disk_refusal_keeps_the_job_off_until_a_room_covers_what_the_runner_said() {
                 101,
             );
             send_room(&q, "r1", room, 101);
+            set_disk("r1", 60 * 1024, 20 * 1024);
             for now in 101..106 {
                 ready(&q, "r1", 8001, &[], &[], now);
                 assert_eq!(
@@ -108,6 +109,7 @@ fn a_disk_refusal_keeps_the_job_off_until_a_room_covers_what_the_runner_said() {
                 )
                 .unwrap();
             send_room(&q, "r1", room, 106);
+            set_disk("r1", 90 * 1024, 20 * 1024);
             ready(&q, "r1", 8001, &[], &[], 106);
             assert_eq!(placed(&q, 106).as_deref(), Some("r1"));
         })

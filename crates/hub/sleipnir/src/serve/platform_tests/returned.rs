@@ -55,7 +55,7 @@ fn an_ends_returned_chunks_wait_for_the_writer_at_the_mark_and_finished_follows_
                 expected: None,
                 input_key: String::new(),
                 grant_hint: None,
-                sizing: None,
+                est: Default::default(),
             },
         );
         s.handle(

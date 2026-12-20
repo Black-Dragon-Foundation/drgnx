@@ -693,19 +693,16 @@ struct Remote {
     /// link ([`Queue::probe_may_end`]). Event-driven: no timer clears it.
     probe_held: BTreeMap<String, WaitReason>,
     /// The jobs it refused for a pressure over its limit ([`WaitReason::Pressure`]), each with its reason: none is
-    /// offered to it again until a job ends there, its link is new ([`Queue::mem_may_end`]), or a `ready` reads the
-    /// pressure under its limit ([`Queue::pressure_may_end`]). A refusal for room is not here: the room says it
+    /// offered to it again until a job ends there, its link is new ([`Queue::mem_may_end`]), or a `state` says that no
+    /// pressure holds it. A refusal for room is not here: the room says it
     /// ([`Runner::room`]). Event-driven: no timer retries it, and no offer loop.
     pressure_held: BTreeMap<String, WaitReason>,
     /// The jobs it refused for a reason that its own running jobs end: its threads or its slot family are in use
     /// ([`WaitReason::Threads`], [`WaitReason::State`]), its island or an output folder is busy ([`WaitReason::IslandBusy`],
     /// [`WaitReason::OutputBusy`]), or its admission has no place for the offer ([`WaitReason::Busy`]). None is offered
-    /// to it again until an attempt finishes there, its link is new, it says a newer room, or its `ready` reads a core
-    /// more free than at the refusal ([`Queue::busy_may_end`]); a `Busy` one also ends when it answers another offer.
+    /// to it again until an attempt finishes there, its link is new, or it says a newer state that fills again ([`Queue::busy_may_end`]); a `Busy` one also ends when it answers another offer.
     /// Event-driven: no timer retries it, and no offer loop (the concurrency audit, C3).
     busy_held: BTreeMap<String, WaitReason>,
-    /// The free CPU its last `ready` said when it last refused a job for [`Runner::busy_held`].
-    busy_cpu: f64,
     /// The jobs it refused for a reason that does not end by itself ([`Class::Never`]: its light-only mode, a mode, an
     /// OS), each with its reason: the job is no candidate there, and its `why` says so, until the runner's state
     /// changes: a new link, or a change of its battery ([`Queue::never_may_end`]). Event-driven: no timer clears it.
@@ -1984,7 +1981,6 @@ impl Queue {
                 probe_held: BTreeMap::new(),
                 pressure_held: BTreeMap::new(),
                 busy_held: BTreeMap::new(),
-                busy_cpu: 0.0,
                 room: None,
                 never_held: BTreeMap::new(),
                 hello_link: 0,

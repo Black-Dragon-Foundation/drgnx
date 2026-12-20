@@ -1,4 +1,4 @@
-{"scenario": "runners/list-carries-the-presence-of-the-machine", "requires": ["v1", "test-hooks"], "doc": "[B] A runner's `ready` says whether a person works at its machine (`mode`: `present` or `away`, absent: away). runners/list shows it as the row's `presence` (absent until the runner has reported). The hub never decides it: the runner's logind source does."}
+{"scenario": "runners/list-carries-the-presence-of-the-machine", "requires": ["v1", "test-hooks"], "doc": "[B] A runner's `state` says whether a person works at its machine (`mode`: `present` or `away`, absent: away). runners/list shows it as the row's `presence` (absent until the runner has reported). The hub never decides it: the runner's logind source does."}
 {"do": "root"}
 {"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "role": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
 {"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
@@ -6,6 +6,6 @@
 {"do": "expect", "conn": "r1", "json": {"t": "hello", "hub_id": "hub"}, "within_ms": 10000}
 {"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": 6, "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
 {"do": "expect", "conn": "r1", "json": {"t": "named", "attempts": []}, "within_ms": 10000}
-{"do": "send", "conn": "r1", "json": {"t": "ready", "free_mib": 5000, "mem_available_mib": 14000, "ours_mib": 4000, "others_mib": 9000, "mode": "present"}}
+{"do": "send", "conn": "r1", "json": {"t": "state", "version": {"epoch": 1, "counter": 1}, "frame": {"state": "fill", "free_for_jobs_mib": 5000, "mode": "present", "role": "dedicated", "ceiling_mib": 0, "need_mib": 4000, "terms": {"avail_mib": 14000, "floor_mib": 0, "reserve_mib": 0, "owed_mib": 0}}}}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "poll", "conn": "c", "json": {"id": 1, "method": "runners/list", "params": {}}, "expect": {"id": 1, "result": {"runners": {"$contains": [{"name": "r1", "presence": "present"}]}, "at": {"store": "runners", "instance_id": "$string"}}}, "within_ms": 10000}

@@ -26,7 +26,7 @@ pub use testprogress::{RunningTest, TestProgress};
 /// and `foreign` (runner disk spec §6.2). 6: `pins` carries `user`, the user's pins apart from a queued job's (an old runner
 /// would take them as queued pins, which a quota takes); `probe-result`'s facts carry `net`, the host's interfaces
 /// (runner networking design §4.3). 7: the `room` frame (runners repair batch 3). 8: the `room` carries the disk (`disk`, `disk_waits`), and the `disk` report is the whole item set (`items`, no `gone`), each item with its exclusive and shared bytes, family and sizing (batch 4). 10: the `disk-policy` frame has no `folder_cap` (the folder cap and the trim at release are gone, output-folder review step 5).
-/// 11: `hello-ok` carries `ceiling_mib`, the machine's one ceiling for a job (allocator design 5.3.7); `ready` carries `mode`, whether a person works at the machine (5.5).
+/// 11: `hello-ok` carries `ceiling_mib`, the machine's one ceiling for a job (allocator design 5.3.7); the `state` frame (the controller's state, `free for jobs`, the mode and the role; on change only) replaces `ready` and `room`, and the `offer` carries the key's estimate in place of its sizing basis (5.2, 5.3).
 pub const PROTO_VERSION: u32 = 11;
 
 #[cfg(test)]
@@ -36,8 +36,7 @@ mod shape;
 mod tests {
     use super::*;
     use forseti::{
-        Expect, Expected, Grant, JobSpec, JobTrust, Kind, Lane, Priority, Psi, Range, WaitReason,
-        Weight,
+        Expect, Expected, Grant, JobSpec, JobTrust, Kind, Lane, Priority, Range, WaitReason, Weight,
     };
     use proptest::prelude::*;
     use secrecy::SecretString;
@@ -265,21 +264,37 @@ mod tests {
                     hint: None,
                 }],
             },
-            Frame::Ready {
-                mem_available_mib: 5376,
-                free_cpu: 3.5,
-                psi: Psi {
-                    mem_some10: 1.5,
-                    ..Psi::default()
+            Frame::State {
+                version: forseti::attempt::Version {
+                    epoch: 9,
+                    counter: 3,
+                },
+                frame: forseti::control::StateFrame {
+                    state: forseti::control::State::Hold(forseti::control::Reason::Over {
+                        signal: forseti::control::Signal::MemSomeSystem,
+                        pct: 1.4,
+                        target: 1.0,
+                    }),
+                    free_for_jobs_mib: 14_100,
+                    mode: forseti::ceiling::Mode::Present,
+                    role: forseti::MachineRole::Shared,
+                    ceiling_mib: 26_112,
+                    need_mib: 9_200,
+                    terms: forseti::control::FreeTerms {
+                        avail_mib: 20_000,
+                        floor_mib: 1_536,
+                        reserve_mib: 4_096,
+                        owed_mib: 264,
+                    },
                 },
                 running: vec![r()],
                 slots: vec!["s1".into()],
                 images: vec!["fedora@sha256:00".into()],
                 on_battery: true,
-                sampled_ms: 1_700_000_000_123,
-                ours_mib: 4000,
-                others_mib: 9000,
-                mode: forseti::ceiling::Mode::Present,
+                disk: Some(forseti::attempt::DiskRoom {
+                    free_mib: 90_000,
+                    stop_mib: 20_480,
+                }),
             },
             Frame::Froze {
                 r: r(),
@@ -310,7 +325,14 @@ mod tests {
                 priority: Priority::P3,
                 input_key: "k1".into(),
                 grant_hint: Some(grant),
-                sizing: None,
+                est: forseti::estimate::KeyEstimate {
+                    mem_p95_mib: Some(700),
+                    wall_p50_s: Some(60.0),
+                    wall_p95_s: Some(90.0),
+                    cpu_p50: Some(1.5),
+                    par_peak: Some(4),
+                    protected: false,
+                },
                 expected: Some(Expected {
                     minutes: 2.0,
                     cpu: 1.0,
@@ -673,31 +695,6 @@ mod tests {
                 }),
             },
             Frame::Ceiling { mib: 26_112 },
-            Frame::Room {
-                version: forseti::attempt::Version {
-                    epoch: 9,
-                    counter: 3,
-                },
-                free_mib: 22_060,
-                stopped: false,
-                held: vec![forseti::attempt::HeldRow {
-                    job: "j1".into(),
-                    reserve_mib: 512,
-                }],
-                waits: vec![forseti::attempt::WaitRow {
-                    job: "j2".into(),
-                    need_mib: 30_000,
-                }],
-                disk: Some(forseti::attempt::DiskRoom {
-                    free_mib: 90_000,
-                    stop_mib: 20_480,
-                }),
-                disk_waits: vec![],
-                wanted: vec![forseti::attempt::WaitRow {
-                    job: "j2".into(),
-                    need_mib: 30_000,
-                }],
-            },
             Frame::Ping { at: 7, ms: 7_001 },
             Frame::Pong {
                 at: 8,

@@ -21,33 +21,6 @@ pub(super) enum NoTrigger {
     Platform,
 }
 
-/// The pressures that offers were refused for, each with its limit: the runner reads `ready` on the beat while any is
-/// still over its limit, and the hub offers a refused job again when its own figure has fallen (a refusal for CPU and one
-/// for IO are two holds, each ended by its own figure: the concurrency audit, C15).
-#[derive(Debug, Default)]
-pub(super) struct PressureHolds(std::collections::BTreeMap<&'static str, f64>);
-
-impl PressureHolds {
-    /// An offer was refused because figure WHAT was over LIMIT.
-    pub(super) fn refused(&mut self, what: &'static str, limit: f64) {
-        self.0.insert(what, limit);
-    }
-
-    /// The machine was read as PSI: each figure that is under its limit now, or that is not given, is let go
-    /// ([`forseti::Psi::holds`]).
-    pub(super) fn read(&mut self, psi: &forseti::Psi) {
-        self.0.retain(|what, limit| psi.holds(what, *limit));
-    }
-
-    /// Whether a figure is still over its limit: `ready` is read on the beat.
-    pub(super) fn any(&self) -> bool {
-        !self.0.is_empty()
-    }
-}
-
-/// The stall that wakes the memory-pressure trigger, µs: `some` tasks stalled 150 ms in one window.
-pub(super) const PRESSURE_STALL_US: u64 = 150_000;
-
 /// How many times an attempt's end may fail before the runner gives it up (`Closed{Swept}`).
 pub(super) const END_TRIES: u32 = 5;
 
@@ -110,20 +83,26 @@ impl<W: std::io::Write + 'static> Serve<W> {
             wait = wait.min(TICK);
         }
         if let Some(every) = self.disk.next_check
-            && self.room.disk_waiting()
+            && self.link.disk_waiting()
         {
             wait = wait.min(left(every, self.disk.last_pass));
+        }
+        // timer: a deadline the design sets (5.3.3): the settle after a start of a job with no history rows ends at a time;
+        // no event says that it passed
+        for at in [self.link.settle_at, self.link.window_at]
+            .into_iter()
+            .flatten()
+        {
+            wait = wait.min(Duration::from_millis(
+                at.saturating_sub(super::control_link::ctl_ms()),
+            ));
         }
         // timer: peer-may-vanish: a process outside drgnx's jobs frees memory with no event (a pressure trigger fires when
         // pressure rises, never when it falls), and only a job refused for room has a reason to look; with none waiting
         // there is no timer, and the read that finds the room grown ends the wait (proof run ipf8b)
-        if self.room.room_waiting() {
-            wait = wait.min(left(READY_EVERY, self.last_ready));
-        }
-        // timer: no-event-source: a job refused for a pressure over its limit waits for that figure to fall, and no event says
-        // that it fell (a pressure trigger fires when pressure rises, never when it falls); the read that finds it under the
-        // limit ends the wait, with no job running or room waiting (the install proof of 2026-12-16)
-        if self.pressure_over.any() {
+        // (the same for a pressure over its limit: no event says that it fell, and the look that finds it under ends the
+        // wait: the install proof of 2026-12-16)
+        if self.link.room_waiting() {
             wait = wait.min(left(READY_EVERY, self.last_ready));
         }
         // timer: no-event-source: a job frozen for other programs' load goes on when the hub sees the memory calm again, in a
@@ -177,13 +156,10 @@ impl<W: std::io::Write + 'static> Serve<W> {
         b: &saman::Blocking,
         wake: impl Fn() -> bool + Send + 'static,
     ) {
-        // `some` tasks stalled 150 ms in a window; the window is the probe's (2 s)
-        self.platform.arm_pressure(
-            b,
-            crate::linux::probe::Stall::Some,
-            PRESSURE_STALL_US,
-            Box::new(wake),
-        );
+        // one trigger for each signal of the controller's targets, as early as the smallest hold target; the window is the
+        // probe's (2 s)
+        self.platform
+            .arm_pressure(b, &self.control_watches(), Box::new(wake));
     }
 
     /// Arms the platform's source of presence: each change of the machine's sessions is an [`super::Event::Presence`].

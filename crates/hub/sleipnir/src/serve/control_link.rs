@@ -1,0 +1,704 @@
+//! The controller in `serve` (the allocator design, 5.1, 5.3): `serve` keeps one [`forseti::control::Ctl`], builds
+//! [`Facts`] from one look at the machine, runs the pure [`step`] for each event and does the actions. This file owns the
+//! look's PSI windows (a pressure is the growth of a `total` counter over a window of at least 2 s, never `avg10`), the
+//! facts, the version of the `state` frame, and the dispatch of the actions that this part of the work does (the frame
+//! and the settle timer; the other actions come with the tasks that own them).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
+use std::path::Path;
+
+use forseti::attempt::{DiskRoom, Version, epoch};
+use forseti::control::{
+    Action, Ctl, Event, Facts, Next as NextJob, Pressure, Running, Signal, StateFrame, Targets,
+    WINDOW_MS, step,
+};
+use forseti::{JobId, WaitReason};
+
+use super::{Next, Serve, now_ms};
+
+/// The controller's clock, ms: the installed clock's monotonic time, so a window or a deadline never follows a change of
+/// the wall clock (and a test's virtual clock moves it).
+pub(super) fn ctl_ms() -> u64 {
+    u64::try_from(stund::now().as_millis()).unwrap_or(u64::MAX)
+}
+use crate::linux::probe::{JobRead, PressureRead, Stall, Watch, WatchFile};
+use crate::proto::{Frame, JobRef};
+
+/// The file in the runner's root that keeps the epoch of its last start.
+const EPOCH_FILE: &str = "state-epoch";
+
+/// The kernel's window of a pressure trigger, µs ([`crate::linux::probe::PSI_WINDOW_US`]).
+const WINDOW_US: f64 = (WINDOW_MS * 1000) as f64;
+
+/// The stall of a trigger for a target of PCT percent of a window, µs (at least 1 ms).
+fn stall_of_pct(pct: f64) -> u64 {
+    ((pct * WINDOW_US / 100.0).round() as u64).max(1000)
+}
+
+/// The share of a window of DT_MS ms in which a counter that rose from PREV to NOW µs stalled, percent.
+pub(super) fn pct(prev: u64, now: u64, dt_ms: u64) -> f64 {
+    if dt_ms == 0 {
+        return 0.0;
+    }
+    (now.saturating_sub(prev) as f64 * 100.0 / (dt_ms as f64 * 1000.0)).min(100.0)
+}
+
+/// The triggers for TARGETS: for each signal that a file can say, the smallest hold target of the three stage sets (a
+/// trigger that fires early wakes the loop once more than needed, never too late).
+pub(super) fn watches(t: &Targets) -> Vec<Watch> {
+    let mut least: BTreeMap<Signal, f64> = BTreeMap::new();
+    for set in [&t.dedicated, &t.away, &t.present] {
+        for (sig, v) in &set.hold {
+            least
+                .entry(*sig)
+                .and_modify(|m| *m = m.min(*v))
+                .or_insert(*v);
+        }
+    }
+    least
+        .into_iter()
+        .filter_map(|(sig, v)| {
+            let (file, kind) = match sig {
+                Signal::MemSomeSystem => (WatchFile::MemorySystem, Stall::Some),
+                Signal::MemFullWork => (WatchFile::WorkMemory, Stall::Full),
+                Signal::MemSomeUser => (WatchFile::UserMemory, Stall::Some),
+                Signal::CpuSomeUser => (WatchFile::UserCpu, Stall::Some),
+                Signal::CpuSomeWork => (WatchFile::WorkCpu, Stall::Some),
+                Signal::IoFullSystem => (WatchFile::IoSystem, Stall::Full),
+                Signal::MemSomeOtherJobs => return None,
+            };
+            Some(Watch {
+                file,
+                kind,
+                stall_us: stall_of_pct(v),
+            })
+        })
+        .collect()
+}
+
+/// The windows of the pressure counters: the last read that is at least one window old, and the pressure it gave.
+#[derive(Debug, Default)]
+pub(super) struct Windows {
+    base: Option<(u64, PressureRead)>,
+    last: Pressure,
+}
+
+impl Windows {
+    /// The pressure as of the read R at NOW_MS, and whether R closed a window (a window is 2 s or more: a read that comes
+    /// sooner, an event of a trigger, gives the last pressure again and counts for no window).
+    pub(super) fn read(&mut self, now_ms: u64, r: &PressureRead) -> (Pressure, bool) {
+        let Some((at, base)) = &self.base else {
+            self.base = Some((now_ms, r.clone()));
+            return (self.last.clone(), false);
+        };
+        let dt = now_ms.saturating_sub(*at);
+        if dt < WINDOW_MS {
+            return (self.last.clone(), false);
+        }
+        let both = |f: fn(&PressureRead) -> [u64; 2]| {
+            let (a, b) = (f(base), f(r));
+            pct(a[0], b[0], dt).max(pct(a[1], b[1], dt))
+        };
+        let mut p = Pressure::default();
+        p.pct.insert(
+            Signal::MemSomeSystem,
+            pct(base.mem_some_system_us, r.mem_some_system_us, dt),
+        );
+        p.pct.insert(
+            Signal::MemFullWork,
+            pct(base.mem_full_work_us, r.mem_full_work_us, dt),
+        );
+        p.pct
+            .insert(Signal::MemSomeUser, both(|r| r.mem_some_user_us));
+        p.pct
+            .insert(Signal::CpuSomeUser, both(|r| r.cpu_some_user_us));
+        p.pct.insert(
+            Signal::CpuSomeWork,
+            pct(base.cpu_some_work_us, r.cpu_some_work_us, dt),
+        );
+        p.pct.insert(
+            Signal::IoFullSystem,
+            pct(base.io_full_system_us, r.io_full_system_us, dt),
+        );
+        for (id, now) in &r.jobs {
+            if let Some(was) = base.jobs.get(id) {
+                p.per_job_mem_some
+                    .insert(JobId(id.clone()), pct(was.mem_some_us, now.mem_some_us, dt));
+            }
+        }
+        self.last = p.clone();
+        self.base = Some((now_ms, r.clone()));
+        (p, true)
+    }
+}
+
+/// What the last look read, for the facts of the next event.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Last {
+    pub avail_mib: u64,
+    pub ceiling_mib: u64,
+    pub user_need_mib: u64,
+    pub swap: bool,
+    pub pressure: Pressure,
+    /// False: no pressure file was read (the controller runs on the estimates alone).
+    pub psi: bool,
+    pub jobs: BTreeMap<String, JobRead>,
+    pub slots: Vec<String>,
+    pub on_battery: bool,
+    pub disk: Option<DiskRoom>,
+}
+
+/// What rides beside the controller's frame in the `state` frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Side {
+    slots: Vec<String>,
+    images: Vec<String>,
+    on_battery: bool,
+    disk: Option<DiskRoom>,
+}
+
+/// The controller's state in `serve`: its one writer is [`Serve::control`].
+#[derive(Debug)]
+pub(super) struct Link {
+    /// The controller's own state; none until the first look.
+    ctl: Option<Ctl>,
+    pub(super) targets: Targets,
+    win: Windows,
+    pub(super) last: Option<Last>,
+    /// The mode the controller last saw.
+    mode: Option<forseti::ceiling::Mode>,
+    /// What rode beside the last frame sent.
+    side: Option<Side>,
+    /// The last job refused for memory or pressure, until it is admitted or withdrawn: the controller holds for it while
+    /// it does not fit (the pull replaces it).
+    pub(super) next: Option<NextJob>,
+    version: Version,
+    /// The end of the settle after a start of a job with no rows (a deadline the design sets: no event can say it).
+    pub(super) settle_at: Option<u64>,
+    /// The job whose offer armed that settle: if a later check refuses it, nothing started and the settle goes.
+    armed_by: Option<String>,
+    /// The end of the window that a state of one window holds for (a start, a change of mode): a deadline of the design.
+    pub(super) window_at: Option<u64>,
+    /// The jobs refused for a reason of the machine, until admitted or withdrawn.
+    waits: BTreeSet<String>,
+    /// Of those, the ones refused for the work disk: the disk check reads the free space for them.
+    disk_waits: BTreeSet<String>,
+    /// The jobs refused for a pressure: that wait ends at the look that finds the pressure under its target.
+    pressure_waits: BTreeSet<String>,
+    /// An offer is being judged: the `state` frame it makes goes after the offer's answer, so the hub reads the answer
+    /// first and the state that follows it.
+    pub(super) defer: bool,
+    /// The state a deferred frame stands for (the latest), sent when the answer is out.
+    owed: Option<(StateFrame, Last)>,
+}
+
+impl Link {
+    /// The link of a runner that starts at NOW_MS: its epoch is later than its last start's, kept in ROOT.
+    pub(super) fn start(b: &saman::Blocking, root: &Path, now_ms: u64) -> Link {
+        let file = root.join(EPOCH_FILE);
+        let stored = eitri::read_string(b, Path::new(&file), eitri::SMALL_FILE)
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0);
+        let e = epoch(now_ms, stored);
+        if let Err(err) = eitri::replace_file(b, Path::new(&file), e.to_string().as_bytes()) {
+            annall::eline!("sleipnir serve: the state's epoch: {err}");
+        }
+        Link {
+            ctl: None,
+            targets: Targets::default(),
+            win: Windows::default(),
+            last: None,
+            mode: None,
+            side: None,
+            next: None,
+            version: Version::first(e),
+            settle_at: None,
+            armed_by: None,
+            window_at: None,
+            waits: BTreeSet::new(),
+            disk_waits: BTreeSet::new(),
+            pressure_waits: BTreeSet::new(),
+            defer: false,
+            owed: None,
+        }
+    }
+
+    /// A job waits for disk: the disk check has a reason to read the free space again.
+    pub(super) fn disk_waiting(&self) -> bool {
+        !self.disk_waits.is_empty()
+    }
+
+    /// A job waits for room: the machine has a reason to be read again, as memory freed outside drgnx says nothing.
+    pub(super) fn room_waiting(&self) -> bool {
+        !self.waits.is_empty()
+    }
+
+    /// JOB was refused (for the disk when DISK).
+    pub(super) fn refused(&mut self, job: &str, disk: bool, pressure: bool) {
+        self.waits.insert(job.to_string());
+        if pressure {
+            self.pressure_waits.insert(job.to_string());
+        }
+        if disk {
+            self.disk_waits.insert(job.to_string());
+        }
+    }
+
+    /// JOB is admitted, or the hub withdrew it: it waits no more. Whether it did.
+    pub(super) fn released(&mut self, job: &str) -> bool {
+        if self.armed_by.as_deref() == Some(job) {
+            self.armed_by = None;
+        }
+        self.disk_waits.remove(job);
+        self.pressure_waits.remove(job);
+        if self.next.as_ref().is_some_and(|n| n.job.0 == job) {
+            self.next = None;
+        }
+        self.waits.remove(job)
+    }
+
+    /// A later check refused JOB, whose offer armed the settle: nothing started, so the settle ends.
+    pub(super) fn unstart(&mut self, job: &str) {
+        if self.armed_by.as_deref() == Some(job) {
+            self.armed_by = None;
+            self.settle_at = None;
+            if let Some(c) = self.ctl.as_mut() {
+                c.settle_until_ms = None;
+            }
+        }
+    }
+
+    /// A hello of the hub: what it wanted for an earlier link it offers again.
+    pub(super) fn forget_waits(&mut self) {
+        self.waits.clear();
+        self.disk_waits.clear();
+        self.pressure_waits.clear();
+        self.next = None;
+    }
+
+    /// A look found no pressure over its hold target: what was refused for a pressure waits no more (the state that says
+    /// so makes the hub offer it again).
+    fn pressure_under(&mut self) {
+        for j in std::mem::take(&mut self.pressure_waits) {
+            self.waits.remove(&j);
+            if self.next.as_ref().is_some_and(|n| n.job.0 == j) {
+                self.next = None;
+            }
+        }
+    }
+
+    /// Why the controller does not let a job start now: the reason of its state.
+    pub(super) fn why(&self) -> WaitReason {
+        use forseti::control::State;
+        match self.ctl.as_ref().map(|c| &c.state) {
+            Some(
+                State::Hold(r)
+                | State::Slow { reason: r, .. }
+                | State::Shed { reason: r, .. }
+                | State::Freeze { reason: r, .. },
+            ) => r.wait_reason(),
+            _ => WaitReason::Busy,
+        }
+    }
+}
+
+impl<W: Write + 'static> Serve<W> {
+    /// The facts of the machine now: the last look's figures, with a row for each attempt that holds memory here (an
+    /// admitted one that has not launched counts with no use: its estimate is `owed`), and NEXT, the job the hub offers.
+    fn facts(&self, last: &Last, next: Option<NextJob>) -> Facts {
+        let now = ctl_ms();
+        let running = self
+            .live
+            .values()
+            .filter(|l| !l.ended())
+            .map(|l| {
+                let started = l.meta.started();
+                let read = last.jobs.get(&l.meta.r.job);
+                Running {
+                    job: JobId(l.meta.r.job.clone()),
+                    priority: l.meta.priority,
+                    need_mib: read.map_or(
+                        if started.is_some() {
+                            l.meta.grant.reserve_mib
+                        } else {
+                            0
+                        },
+                        |j| j.need_mib,
+                    ),
+                    current_mib: read.map_or(0, |j| j.current_mib),
+                    est: l.meta.est,
+                    elapsed_s: started
+                        .map_or(0.0, |s| now_ms().saturating_sub(s * 1000) as f64 / 1000.0),
+                    acted: 0,
+                    slowed: false,
+                    frozen_since_ms: None,
+                    tokens: 1,
+                }
+            })
+            .collect();
+        Facts {
+            now_ms: now,
+            role: self.limits.role,
+            mode: self.presence.mode(),
+            avail_mib: last.avail_mib,
+            floor_mib: self.limits.floor_mib,
+            ceiling_mib: last.ceiling_mib,
+            user_need_mib: last.user_need_mib,
+            swap: last.swap,
+            cores: self.limits.cores_usable,
+            pressure: last.pressure.clone(),
+            running,
+            next,
+            head: None,
+            waiting: !self.offers_wait.is_empty(),
+            psi: last.psi,
+        }
+    }
+
+    /// Runs the controller for event E on the last look's figures, with NEXT the job offered; it commits the new state
+    /// and does the actions that are done here, and returns all of them. None: no look was read yet.
+    pub(super) fn ctl_step(
+        &mut self,
+        e: Event,
+        next: Option<NextJob>,
+    ) -> Option<(Vec<Action>, Next)> {
+        let last = self.link.last.clone()?;
+        // while a refused job waits, every look is judged for it: the controller holds until it fits
+        let offered = next.is_some();
+        let next = next.or_else(|| self.link.next.clone());
+        let facts = self.facts(&last, next);
+        let ctl = self.link.ctl.take().unwrap_or_else(|| {
+            let mut c = Ctl::start(&facts);
+            // a start that finds no slowed or frozen job has acted on nothing: no window of hold (a deviation from 5.3.1, which
+            // holds one window after any start)
+            if matches!(
+                c.state,
+                forseti::control::State::Hold(forseti::control::Reason::ModeChange)
+            ) {
+                c.state = forseti::control::State::Fill;
+            }
+            c
+        });
+        let sizing = self.control_sizing();
+        let (mut ctl, acts) = step(&ctl, &facts, &e, &self.link.targets, &sizing);
+        // a look that finds the refused job fitting starts nothing (the hub offers it again, and that offer's own
+        // judging starts it): it arms no settle
+        let acts: Vec<Action> = if offered {
+            acts
+        } else {
+            if !matches!(
+                &ctl.state,
+                forseti::control::State::Hold(forseti::control::Reason::Over { .. })
+            ) {
+                self.link.pressure_under();
+            }
+            if acts.iter().any(|a| matches!(a, Action::ArmSettle { .. })) {
+                ctl.settle_until_ms = None;
+            }
+            acts.into_iter()
+                .filter(|a| !matches!(a, Action::ArmSettle { .. }))
+                .collect()
+        };
+        // a state that holds for one window (a start, a change of mode) ends at the next window, which no event brings on an
+        // idle runner: a look is due then
+        self.link.window_at = match &ctl.state {
+            forseti::control::State::Hold(
+                forseti::control::Reason::ModeChange | forseti::control::Reason::ContentionOom,
+            ) => self.link.window_at.or(Some(facts.now_ms + WINDOW_MS)),
+            _ => None,
+        };
+        self.link.ctl = Some(ctl);
+        let mut out = Next::Go;
+        let mut sent = false;
+        for a in &acts {
+            match a {
+                Action::Send(frame) => {
+                    sent = true;
+                    if self.send_state(frame, &last) == Next::Stop {
+                        out = Next::Stop;
+                    }
+                }
+                Action::ArmSettle { at_ms } => self.link.settle_at = Some(*at_ms),
+                _ => {}
+            }
+        }
+        // the facts that ride beside the frame (the slots, the images, the battery and the disk) are the hub's too: a change
+        // of one of them sends the frame again, the same version rule
+        if !sent
+            && self.link.side != Some(self.side(&last))
+            && let Some(frame) = self.link.ctl.as_ref().and_then(|c| c.sent.clone())
+            && self.send_state(&frame, &last) == Next::Stop
+        {
+            out = Next::Stop;
+        }
+        Some((acts, out))
+    }
+
+    /// The settings the controller reads: the hub's, with a light runner's reserve for its user in every mode (the limits
+    /// hold it, as the laptop's rules set it).
+    fn control_sizing(&self) -> forseti::SizingSettings {
+        let mut s = self.sizing.clone();
+        if self.limits.light_only {
+            let mib = self.limits.reserve_user_mib;
+            s.dedicated_reserve_mib = mib;
+            s.reserve_mib = Some(mib);
+            s.away_reserve_mib = mib;
+        }
+        s
+    }
+
+    /// What rides beside the frame in the `state` frame.
+    fn side(&self, last: &Last) -> Side {
+        Side {
+            slots: last.slots.clone(),
+            images: self.images.iter().cloned().collect(),
+            on_battery: last.on_battery,
+            disk: last.disk,
+        }
+    }
+
+    /// The controller's start rule for the offered job R of SPEC with estimate EST, on the last look: none when the job may
+    /// start (a `Pull`), else why not. The health canary is never refused by it (its end is the runner's proof), and a job
+    /// started past its soft holds (`--force`) passes a pressure or a settle, never the memory.
+    pub(super) fn start_check(
+        &mut self,
+        r: &JobRef,
+        spec: &forseti::JobSpec,
+        est: forseti::estimate::KeyEstimate,
+    ) -> (Next, Option<super::admit::Refused>) {
+        let job = NextJob {
+            job: JobId(r.job.clone()),
+            est,
+        };
+        let Some((acts, sent)) = self.ctl_step(Event::JobWaiting, Some(job)) else {
+            let no = super::admit::Refused {
+                why: "the runner has not read its machine yet".into(),
+                reason: Some(WaitReason::Busy),
+            };
+            return (Next::Go, Some(no));
+        };
+        if acts.iter().any(|a| matches!(a, Action::ArmSettle { .. })) {
+            self.link.armed_by = Some(r.job.clone());
+        }
+        if spec.kind == forseti::Kind::Canary
+            || acts.iter().any(|a| matches!(a, Action::Pull { .. }))
+        {
+            return (sent, None);
+        }
+        let reason = self.link.why();
+        if spec.derived.forced
+            && matches!(reason, WaitReason::Pressure { .. } | WaitReason::Gap { .. })
+        {
+            return (sent, None);
+        }
+        let no = super::admit::Refused {
+            why: format!("{reason:?}"),
+            reason: Some(reason),
+        };
+        (sent, Some(no))
+    }
+
+    /// The machine could not be read: no look stands, so an offer is refused, and the hub hears a state that lets nothing
+    /// in (never a stale free memory).
+    pub(super) fn unread(&mut self) -> Next {
+        self.link.last = None;
+        let frame = StateFrame {
+            state: forseti::control::State::Hold(forseti::control::Reason::NoFit {
+                need_mib: 0,
+                free_mib: 0,
+            }),
+            free_for_jobs_mib: 0,
+            mode: self.presence.mode(),
+            role: self.limits.role,
+            ceiling_mib: 0,
+            need_mib: 0,
+            terms: Default::default(),
+        };
+        self.send_state(&frame, &Last::default())
+    }
+
+    /// The `state` frame of FRAME, with the facts of LAST the hub reads beside it.
+    fn send_state(&mut self, frame: &StateFrame, last: &Last) -> Next {
+        if self.link.defer {
+            self.link.owed = Some((frame.clone(), last.clone()));
+            return Next::Go;
+        }
+        self.link.version = self.link.version.next();
+        self.link.side = Some(self.side(last));
+        let running: Vec<JobRef> = self
+            .live
+            .values()
+            .filter(|l| l.meta.started().is_some())
+            .map(|l| l.meta.r.clone())
+            .collect();
+        let images = self.images.iter().cloned().collect();
+        self.send(&Frame::State {
+            version: self.link.version,
+            frame: frame.clone(),
+            running,
+            slots: last.slots.clone(),
+            images,
+            on_battery: last.on_battery,
+            disk: last.disk,
+        })
+    }
+
+    /// The offer's answer is out: the state that its judging made goes now.
+    pub(super) fn flush_state(&mut self) -> Next {
+        self.link.defer = false;
+        match self.link.owed.take() {
+            Some((frame, last)) => self.send_state(&frame, &last),
+            None => Next::Go,
+        }
+    }
+
+    /// The settle of a job with no rows is over (the deadline of `settle_at` passed): the controller may start the next.
+    pub(super) fn settle_tick(&mut self) -> Next {
+        if self.link.window_at.is_some_and(|at| ctl_ms() >= at) {
+            self.link.window_at = None;
+            self.ready_due = true;
+        }
+        if self.link.settle_at.is_some_and(|at| ctl_ms() >= at) {
+            self.link.settle_at = None;
+            return self
+                .ctl_step(Event::SettleDone, None)
+                .map_or(Next::Go, |(_, n)| n);
+        }
+        Next::Go
+    }
+
+    /// One look S of the machine is in: the figures for the facts, and the controller's event for it (a window when the
+    /// look closed one, else a plain read). A look with no machine says nothing: the hub's state stays as it was.
+    pub(super) fn looked(
+        &mut self,
+        m: &forseti::MachineState,
+        read: Option<PressureRead>,
+        pressure_level: Option<forseti::safety::Level>,
+        slots: Vec<String>,
+        disk: Option<DiskRoom>,
+    ) -> Next {
+        let ceiling_mib = super::work::ceiling_of(&self.limits, &self.sizing, m.mem_total_mib);
+        let (pressure, fresh, psi) = match &read {
+            Some(r) => {
+                let (p, fresh) = self.link.win.read(ctl_ms(), r);
+                (p, fresh, true)
+            }
+            None => {
+                // no pressure file (macOS): the platform's own memory-pressure level stands for memory some of the system
+                let mut p = Pressure::default();
+                let pct = match pressure_level {
+                    None | Some(forseti::safety::Level::Normal) => 0.0,
+                    Some(forseti::safety::Level::Tight) => 3.0,
+                    Some(forseti::safety::Level::Pressure) => 6.0,
+                    Some(forseti::safety::Level::Danger) => 20.0,
+                };
+                p.pct.insert(Signal::MemSomeSystem, pct);
+                (p, true, false)
+            }
+        };
+        let (avail_mib, user_need_mib, swap, jobs) = match &read {
+            Some(r) => (r.avail_mib, r.user_need_mib, r.swap, r.jobs.clone()),
+            None => (m.mem_available_mib, 0, false, BTreeMap::new()),
+        };
+        self.link.last = Some(Last {
+            avail_mib,
+            ceiling_mib,
+            user_need_mib,
+            swap,
+            pressure,
+            psi,
+            jobs,
+            slots,
+            on_battery: !m.on_ac,
+            disk,
+        });
+        // a change of the mode (a person came or left) acts on no job: its own event; else a window or a plain read
+        let mode = self.presence.mode();
+        let moved = self.link.mode.replace(mode).is_some_and(|was| was != mode);
+        let e = if moved {
+            Event::Presence(mode)
+        } else if fresh {
+            Event::Window
+        } else {
+            // a look inside a window moves no stage; it runs the start rule again on the new memory
+            Event::JobWaiting
+        };
+        self.ctl_step(e, None).map_or(Next::Go, |(_, n)| n)
+    }
+
+    /// The pressure triggers to arm at the start (the watchers of the targets): none armed means the loop reads on its
+    /// timer.
+    pub(super) fn control_watches(&self) -> Vec<Watch> {
+        watches(&self.link.targets)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(mem_us: u64) -> PressureRead {
+        PressureRead {
+            mem_some_system_us: mem_us,
+            ..PressureRead::default()
+        }
+    }
+
+    // [D] a pressure is the growth of the counter over a window, so a spike between two looks shows
+    #[test]
+    fn a_spike_between_looks_shows_as_pressure() {
+        let mut w = Windows::default();
+        assert!(!w.read(10_000, &read(0)).1, "the first read is the base");
+        // 100 ms of stall inside 2 s: 5 %, though the counter is flat before and after
+        let (p, fresh) = w.read(12_000, &read(100_000));
+        assert!(fresh);
+        let v = p.pct[&Signal::MemSomeSystem];
+        assert!((v - 5.0).abs() < 1e-9, "{v}");
+    }
+
+    // [D] a read inside a window gives the last pressure and closes no window
+    #[test]
+    fn a_read_inside_a_window_closes_none() {
+        let mut w = Windows::default();
+        w.read(0, &read(0));
+        let (_, fresh) = w.read(1_000, &read(900_000));
+        assert!(!fresh);
+    }
+
+    // [D] the user session's pressure is the larger of its two slices: cgroup pressure does not add
+    #[test]
+    fn the_user_pressure_is_the_larger_slice() {
+        let mut w = Windows::default();
+        w.read(0, &PressureRead::default());
+        let r = PressureRead {
+            mem_some_user_us: [20_000, 60_000],
+            ..PressureRead::default()
+        };
+        let (p, _) = w.read(2_000, &r);
+        assert!((p.pct[&Signal::MemSomeUser] - 3.0).abs() < 1e-9);
+    }
+
+    // [D] a restarted runner's first state is newer than its last, whatever its clock says
+    #[test]
+    fn a_restarted_runners_first_state_is_newer_than_its_last() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let first = Link::start(b, d.path(), 5_000);
+            // the clock went back: the stored epoch still wins
+            let again = Link::start(b, d.path(), 1_000);
+            assert!(again.version.next() > first.version.next());
+        })
+        .unwrap();
+    }
+
+    // [D] a trigger is as early as the smallest hold target
+    #[test]
+    fn the_triggers_follow_the_smallest_hold_target() {
+        let w = watches(&Targets::default());
+        let user = w.iter().find(|w| w.file == WatchFile::UserMemory).unwrap();
+        // 0.1 % of 2 s
+        assert_eq!(user.stall_us, 2_000);
+    }
+}

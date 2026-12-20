@@ -462,6 +462,7 @@ mod tests {
                 probe: false,
                 hold: Default::default(),
                 expected: None,
+                est: Default::default(),
                 bundle: "v1".into(),
                 unit: Some(format!("run-{job}-1")),
                 record,

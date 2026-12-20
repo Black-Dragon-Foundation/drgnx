@@ -166,9 +166,14 @@ impl Hub {
     }
 
     fn hello(&self) {
+        self.hello_as(forseti::MachineRole::Dedicated);
+    }
+
+    /// [`Self::hello`] for a machine of ROLE (a dedicated machine is always away: only another role has a person's mode).
+    fn hello_as(&self, role: forseti::MachineRole) {
         // the hub's order: the machine's role and keys first, then the hello
         self.send(&Frame::Machine {
-            role: forseti::MachineRole::Dedicated,
+            role,
             sizing: Box::default(),
         });
         self.send(&Frame::Hello {
@@ -213,7 +218,7 @@ fn offer(job: &str) -> Frame {
         expected: None,
         input_key: String::new(),
         grant_hint: None,
-        sizing: None,
+        est: super::warm_est(512),
     }
 }
 
@@ -718,7 +723,7 @@ fn a_committed_artifact_is_heard_while_the_books_of_its_end_are_held() {
             expected: None,
             input_key: String::new(),
             grant_hint: None,
-            sizing: None,
+            est: super::warm_est(512),
         });
         hub.next(b, "the admit", |f| {
             matches!(f, Frame::Admit { .. }).then_some(())
@@ -781,7 +786,7 @@ fn a_job_ends_while_two_artifact_commits_are_held() {
                 expected: None,
                 input_key: String::new(),
                 grant_hint: None,
-                sizing: None,
+                est: super::warm_est(512),
             });
             hub.next(b, "the admit", |f| {
                 matches!(f, Frame::Admit { r, .. } if r.job == job).then_some(())
@@ -887,10 +892,11 @@ fn a_failed_look_at_the_unit_does_not_end_the_attempt() {
     .unwrap();
 }
 
-/// [D] (batch 8) A pressure event of the platform is read as a `ready` with no timer: an idle runner that armed a
-/// trigger sends its `ready` after the hello, then none until the kernel's event comes, then one.
+/// [D] (batch 8) A pressure event of the platform is a look at the machine with no timer: an idle runner that armed a
+/// trigger sends its `state` after the hello, then none until the kernel's event comes; the event, with the stall it
+/// stands for in the counter, makes one.
 #[test]
-fn a_pressure_event_makes_the_runner_send_a_ready() {
+fn a_pressure_event_makes_the_runner_send_a_state() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let runtime = d.path().join("run");
@@ -898,17 +904,20 @@ fn a_pressure_event_makes_the_runner_send_a_ready() {
         let fake = Fake::new(runtime);
         saman::lock(&fake.calls).psi_trigger = true;
         let wake = fake.pressure_wake.clone();
+        let calls = fake.calls.clone();
         let hub = start(d.path(), fake);
         hub.hello();
-        let ready = |f: &Frame| matches!(f, Frame::Ready { .. }).then_some(());
-        hub.next(b, "the ready of the hello", ready);
+        let state = |f: &Frame| matches!(f, Frame::State { .. }).then_some(());
+        hub.next(b, "the state of the hello", state);
         assert!(
-            hub.next_within(b, Duration::from_secs(3), ready).is_none(),
-            "an idle runner with a trigger sends no ready on a timer"
+            hub.next_within(b, Duration::from_secs(3), state).is_none(),
+            "an idle runner with a trigger sends no state on a timer"
         );
+        // 20 % of a window stalled, over the hold target: the event's look says it
+        saman::lock(&calls).read.mem_some_system_us = 400_000;
         let fired = saman::lock(&wake).as_ref().map(|w| w());
         assert_eq!(fired, Some(true), "serve armed the trigger");
-        hub.next(b, "the ready after the pressure event", ready);
+        hub.next(b, "the state after the pressure event", state);
         hub.close(b);
     })
     .unwrap();
@@ -929,14 +938,18 @@ fn a_presence_change_reaches_the_ready_frame() {
         saman::lock(&fake.calls).psi_trigger = true;
         let wake = fake.presence_wake.clone();
         let hub = start(d.path(), fake);
-        hub.hello();
-        let mode = |f: &Frame| match f {
-            Frame::Ready { mode, .. } => Some(*mode),
-            _ => None,
+        hub.hello_as(forseti::MachineRole::Shared);
+        // the state that says MODE (the hello says more than one state before the look is read)
+        let says = |want: forseti::ceiling::Mode| {
+            move |f: &Frame| match f {
+                Frame::State { frame, .. } => (frame.mode == want).then_some(()),
+                _ => None,
+            }
         };
-        assert_eq!(
-            hub.next(b, "the ready of the hello", mode),
-            forseti::ceiling::Mode::Away
+        hub.next(
+            b,
+            "the state of the hello",
+            says(forseti::ceiling::Mode::Away),
         );
         let session = |locked: bool| Seen {
             sessions: vec![Session {
@@ -950,20 +963,34 @@ fn a_presence_change_reaches_the_ready_frame() {
         };
         let tell = |seen: Seen| saman::lock(&wake).as_ref().map(|w| w(seen));
         assert_eq!(tell(session(false)), Some(true), "serve armed the source");
-        assert_eq!(
-            hub.next(b, "the ready of a person's session", mode),
-            forseti::ceiling::Mode::Present
+        hub.next(
+            b,
+            "the state of a person's session",
+            says(forseti::ceiling::Mode::Present),
         );
-        // the same mode again: no ready, no timer
+        // the hold of one window that a change of mode makes ends by itself: the state that fills again
+        hub.next(b, "the end of the mode change's hold", |f| match f {
+            Frame::State { frame, .. } => (frame.mode == forseti::ceiling::Mode::Present
+                && frame.state == forseti::control::State::Fill)
+                .then_some(()),
+            _ => None,
+        });
+        // the same mode again: no state, no timer
         tell(session(false));
         assert!(
-            hub.next_within(b, Duration::from_secs(3), mode).is_none(),
-            "a session event that changes no mode sends no ready"
+            hub.next_within(
+                b,
+                Duration::from_secs(3),
+                says(forseti::ceiling::Mode::Present)
+            )
+            .is_none(),
+            "a session event that changes no mode sends no state"
         );
         tell(session(true));
-        assert_eq!(
-            hub.next(b, "the ready of the lock", mode),
-            forseti::ceiling::Mode::Away
+        hub.next(
+            b,
+            "the state of the lock",
+            says(forseti::ceiling::Mode::Away),
         );
         hub.close(b);
     })

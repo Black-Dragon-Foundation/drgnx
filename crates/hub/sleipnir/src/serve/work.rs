@@ -7,7 +7,7 @@ use super::attempts::{self, LOG, Meta};
 use super::calls::AttemptKey;
 use super::platform::{self, Platform};
 use super::{
-    BASE, CheckedOut, Config, OUTPUTS_MAX, PATCH_MAX, PoolLent, SyncIn, admit, note, now_ms, now_s,
+    BASE, CheckedOut, Config, OUTPUTS_MAX, PATCH_MAX, PoolLent, SyncIn, admit, note, now_s,
 };
 use crate::linux::jobexec;
 use crate::linux::reserve::Reservation;
@@ -114,15 +114,16 @@ pub(super) struct Hello {
     pub ceiling_mib: u64,
 }
 
-/// What a `ready` read of the machine (the values are this read's: the hub ages them by SAMPLED_MS).
+/// What a look at the machine read.
 pub(super) struct Sample {
     pub m: Result<forseti::MachineState, String>,
     /// Our running attempts with their memory in use now.
     pub running: Vec<RunningJob>,
-    pub sampled_ms: u64,
     pub slots: Vec<String>,
     /// The kernel's own memory-pressure level, on a platform that has one.
     pub pressure: Option<forseti::safety::Level>,
+    /// The counters of the pressure files and the jobs' figures, on a platform that reads them (the controller's look).
+    pub read: Option<crate::linux::probe::PressureRead>,
     /// What each running job's weights are set on, by job.
     pub units: BTreeMap<String, String>,
     /// What the work disk has for jobs: its free space and the stop floor of the policy (none: `statvfs` failed).
@@ -195,7 +196,6 @@ impl Ctx {
 
     /// The machine as a `ready` reads it, with STARTED our started attempts' records.
     pub(super) fn sample(&self, b: &saman::Blocking, started: &[Meta]) -> Sample {
-        let sampled_ms = now_ms();
         let m = self
             .platform
             .machine(b, now_s(), &self.limits)
@@ -220,9 +220,12 @@ impl Ctx {
         Sample {
             m,
             running,
-            sampled_ms,
             slots: slot::present(b, &self.cfg.root),
             pressure: self.platform.pressure(),
+            read: self.platform.pressure_read(
+                b,
+                &started.iter().map(|m| m.r.job.clone()).collect::<Vec<_>>(),
+            ),
             units,
             disk,
         }

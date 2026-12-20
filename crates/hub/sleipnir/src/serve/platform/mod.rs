@@ -315,21 +315,30 @@ pub trait Platform: Send + Sync {
     fn pressure(&self) -> Option<forseti::safety::Level> {
         None
     }
-    /// Whether the platform can wake the loop when this runner's memory pressure changes (a PSI trigger on its own
-    /// delegated cgroup's `memory.pressure`, or a macOS memory-pressure source). False: `ready` has a timer fallback.
+    /// Whether the platform can wake the loop when pressure rises (a PSI trigger armed, or a macOS memory-pressure
+    /// source). False: the controller runs on the estimates alone (`Facts.psi` is false).
     fn pressure_trigger(&self) -> bool {
         false
     }
-    /// Arms that trigger, a stall of STALL_US of KIND in the 2 s window of `probe::PSI_WINDOW_US`: WAKE is called at
-    /// each event (false: the loop is gone, the watcher ends). False: no trigger.
+    /// Arms the triggers WATCHES (each a stall of its size in the 2 s window of `probe::PSI_WINDOW_US`): WAKE is called
+    /// at each event (false: the loop is gone, the watcher ends). A trigger whose file is not there is left out. False:
+    /// no trigger armed.
     fn arm_pressure(
         &self,
         _b: &saman::Blocking,
-        _kind: crate::linux::probe::Stall,
-        _stall_us: u64,
+        _watches: &[crate::linux::probe::Watch],
         _wake: Box<dyn Fn() -> bool + Send>,
     ) -> bool {
         false
+    }
+    /// One look for the controller: the memory figures, the counters of the pressure files and, for each of JOBS, its
+    /// figures. None: this platform reads no pressure files (the controller then holds on the estimates alone).
+    fn pressure_read(
+        &self,
+        _b: &saman::Blocking,
+        _jobs: &[String],
+    ) -> Option<crate::linux::probe::PressureRead> {
+        None
     }
     /// Starts the platform's source of presence: WAKE is called with every session of the machine, once at the start and
     /// at each change (false: the loop is gone, the source ends). False: no source, so the machine is always away (a

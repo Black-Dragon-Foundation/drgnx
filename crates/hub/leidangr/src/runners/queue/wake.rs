@@ -82,7 +82,7 @@ impl LinkWake {
                 | Frame::Ping { .. }
                 | Frame::Pong { .. }
                 | Frame::Unknown => LinkWake::Never,
-                Frame::Ready { .. } | Frame::Room { .. } => LinkWake::ByKey,
+                Frame::State { .. } => LinkWake::ByKey,
                 _ => LinkWake::Always,
             },
             LinkEvent::LogGap { .. } | LinkEvent::Lost { .. } | LinkEvent::Bye { .. } => {

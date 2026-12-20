@@ -1,6 +1,6 @@
 //! The frames: what the hub and a runner say to each other (`docs/develop/sleipnir.md`, "The protocol").
 
-use forseti::{Expected, Grant, JobSpec, Priority, Psi, WaitReason};
+use forseti::{Expected, Grant, JobSpec, Priority, WaitReason};
 use secrecy::{ExposeSecret, SecretString};
 use serde::de::Error as _;
 use serde::ser::Error as _;
@@ -388,14 +388,17 @@ pub enum Frame {
         #[serde(default)]
         net: Vec<super::net::NetFact>,
     },
-    /// runner → hub, every 2 s and at every job end. What a job may take is not here: that is the `room` frame.
-    Ready {
-        /// As in `ProbeResult`: the memory the machine has available.
-        mem_available_mib: u64,
+    /// runner → hub, on every change of what the runner says of itself (never on a timer): the controller's state frame
+    /// (its state with the reason, `free for jobs`, the mode, the role, the ceiling, what its jobs need, and the terms of
+    /// `free for jobs`: the one place of every memory figure) and, beside it, what the controller does not own: the
+    /// attempts it runs, the slots and images that make a start warm, the battery, and what its disk has for jobs. The hub
+    /// replaces its copy whole and never changes it by a delta; it is a placement hint, and no permanent decision reads
+    /// it. VERSION (the runner's start epoch, then a counter) only grows, over a restart of the runner too: the hub takes
+    /// a `state` only if its version is newer than the last it took.
+    State {
         #[serde(default)]
-        free_cpu: f64,
-        #[serde(default)]
-        psi: Psi,
+        version: forseti::attempt::Version,
+        frame: forseti::control::StateFrame,
         #[serde(default)]
         running: Vec<JobRef>,
         #[serde(default)]
@@ -405,51 +408,9 @@ pub enum Frame {
         /// The machine runs on battery: a Mac that then goes quiet is asleep, not lost.
         #[serde(default)]
         on_battery: bool,
-        /// When the machine was read for these values, the runner's clock in ms (0: not said). A `ready` may be a
-        /// read old; the hub shows its age when it is older than one `ready` period (2 s).
-        #[serde(default)]
-        sampled_ms: u64,
-        /// What our jobs use now (their used memory, never their page cache), MiB.
-        #[serde(default)]
-        ours_mib: u64,
-        /// What the rest of the machine uses now: the machine's total less what is available less `ours_mib`, MiB.
-        #[serde(default)]
-        others_mib: u64,
-        /// Whether a person works at the machine (logind's sessions, see `serve::presence`). A `ready` follows each
-        /// change at once; `away` where the runner has no source of presence.
-        #[serde(default)]
-        mode: forseti::ceiling::Mode,
-    },
-
-    /// runner → hub, on every change of what a job may take here or of what the runner holds (an admission, an end, a
-    /// grow, a shrink, a refusal for room, the ladder's stop, a `hello`): the runner's own count, which the hub replaces
-    /// whole and never changes by a delta. VERSION (the runner's start epoch, then a counter) only grows, over a restart of the
-    /// runner too: the hub takes a `room` only if its version is newer than the last it took. The hub offers a job only
-    /// where FREE_MIB covers its need and the runner does not STOP admitting.
-    Room {
-        #[serde(default)]
-        version: forseti::attempt::Version,
-        #[serde(default)]
-        free_mib: i64,
-        /// The memory ladder stops admissions here, whatever is free.
-        #[serde(default)]
-        stopped: bool,
-        /// What the runner holds, by job (an admitted attempt from its admission).
-        #[serde(default)]
-        held: Vec<forseti::attempt::HeldRow>,
-        /// The jobs it refused for room, each with what it needs there by the runner's own sizing.
-        #[serde(default)]
-        waits: Vec<forseti::attempt::WaitRow>,
-        /// What its disk has for jobs: the free space it measured and its stop floor, the same version as the memory.
+        /// What its disk has for jobs: the free space it measured and its stop floor.
         #[serde(default)]
         disk: Option<forseti::attempt::DiskRoom>,
-        /// The jobs it refused for disk, each with what it needs there (its own need and the disk that admitted jobs reserve).
-        #[serde(default)]
-        disk_waits: Vec<forseti::attempt::WaitRow>,
-        /// The jobs it refused for room and has not admitted: unlike `waits` they stay until the job is admitted or the hub
-        /// withdraws it with a `cancel` (the hub sends one for each job it no longer offers here).
-        #[serde(default)]
-        wanted: Vec<forseti::attempt::WaitRow>,
     },
 
     // ---- placement
@@ -464,10 +425,9 @@ pub enum Frame {
         grant_hint: Option<Grant>,
         #[serde(default)]
         expected: Option<Expected>,
-        /// What the hub knows of the job's key for its sizing (the estimate, the warm mode and the machine's
-        /// settings): the runner sizes the grant from it and its own machine state. None: no history.
-        #[serde(default)]
-        sizing: Option<Box<forseti::Basis>>,
+        /// The estimate of the job's key in the run mode the hub predicts (`forseti::estimate`): an input of the
+        /// runner's controller, never a grant.
+        est: forseti::estimate::KeyEstimate,
     },
     /// runner → hub: admitted with this grant, and reserved.
     Admit {

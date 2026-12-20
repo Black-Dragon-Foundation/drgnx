@@ -146,19 +146,7 @@ pub fn admit_with_need(
     limits: &Limits,
     need_mib: u64,
 ) -> Result<(), WaitReason> {
-    timing(job, m)?;
-    if let Some(n) = limits.fixed_slots
-        && m.running.len() as u64 >= u64::from(n)
-    {
-        return Err(WaitReason::Threads);
-    }
-    // a machine admitted by count (no probe, or macOS) keeps the machine's own rules: light-only and the battery
-    if limits.light_only_at(m.now) && job.spec.heavy() {
-        return Err(WaitReason::LightOnly);
-    }
-    if limits.no_jobs_on_battery && !m.on_ac {
-        return Err(WaitReason::OnBattery);
-    }
+    count_and_power(job, m, limits)?;
     if limits.fixed_slots.is_some() {
         return Ok(());
     }
@@ -200,6 +188,50 @@ pub fn admit_with_need(
     if job.spec.derived.io_heavy {
         pressure("io", m.psi.io_full10, limits.psi.io_full10)?;
     }
+    disk_and_io(job, exp, m, limits)
+}
+
+/// The checks of a start that no memory or pressure figure decides, and that stay with the machine's own rules: the
+/// timing lane, the fixed slots, light-only, the battery, the work disk and the IO the disk can move. The runner's
+/// controller (`crate::control`) decides memory and pressure; this decides the rest.
+pub fn machine_checks(
+    job: &Job,
+    exp: &Expected,
+    m: &MachineState,
+    limits: &Limits,
+) -> Result<(), WaitReason> {
+    count_and_power(job, m, limits)?;
+    if limits.fixed_slots.is_some() {
+        return Ok(());
+    }
+    disk_and_io(job, exp, m, limits)
+}
+
+/// The timing lane, the fixed slots, light-only and the battery.
+fn count_and_power(job: &Job, m: &MachineState, limits: &Limits) -> Result<(), WaitReason> {
+    timing(job, m)?;
+    if let Some(n) = limits.fixed_slots
+        && m.running.len() as u64 >= u64::from(n)
+    {
+        return Err(WaitReason::Threads);
+    }
+    // a machine admitted by count (no probe, or macOS) keeps the machine's own rules: light-only and the battery
+    if limits.light_only_at(m.now) && job.spec.heavy() {
+        return Err(WaitReason::LightOnly);
+    }
+    if limits.no_jobs_on_battery && !m.on_ac {
+        return Err(WaitReason::OnBattery);
+    }
+    Ok(())
+}
+
+/// The work disk's health, its stop floor and the IO the disk can move.
+fn disk_and_io(
+    job: &Job,
+    exp: &Expected,
+    m: &MachineState,
+    limits: &Limits,
+) -> Result<(), WaitReason> {
     // the work disk's health (Task 28): a read-only flip holds every job that writes there; a heavy job also waits on
     // a network filesystem and on btrfs with under 4 GiB unallocated
     let health = &m.disk_health;

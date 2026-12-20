@@ -878,7 +878,7 @@ mod link {
                 input_key: String::new(),
                 grant_hint: None,
                 expected: None,
-                sizing: None,
+                est: Default::default(),
             });
             let admitted = a
                 .frame("admit or refuse", |f| match f {
@@ -1171,7 +1171,7 @@ mod cache_stats {
                 input_key: String::new(),
                 grant_hint: None,
                 expected: None,
-                sizing: None,
+                est: Default::default(),
             });
             a.frame("admit", |f| {
                 matches!(f, Frame::Admit { r: x, .. } if *x == r).then_some(())
@@ -1248,7 +1248,7 @@ mod progress {
                     input_key: String::new(),
                     grant_hint: None,
                     expected: None,
-                    sizing: None,
+                    est: Default::default(),
                 });
                 a.frame("admit", |f| {
                     matches!(f, Frame::Admit { r: x, .. } if *x == r).then_some(())
