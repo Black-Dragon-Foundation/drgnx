@@ -174,7 +174,7 @@ buffer's connection, and a notebook ends with that connection.
 
 ## The views
 
-A notebook had Sjá views the hub built (`notebook/views.rs`, switched off in the ratatoskr split and deleted): the editor only inserts the rows and binds keys, as for any hub-fed
+A notebook has Sjá views the hub builds (`notebook/views.rs`): the editor only inserts the rows and binds keys, as for any hub-fed
 view. `notebook/view {id, kind}` names the view of that kind for a notebook the connection owns (`{view}`); the editor then sends
 `view/env` for it, gets `view-patch` events, and ends it with `view/close`. A view is rebuilt when the notebook changes (a tail, the
 kernel's state, `notebook/sync`, `execute`, `save`, `clear`), at most once in 100 ms, and only while the editor shows it in some

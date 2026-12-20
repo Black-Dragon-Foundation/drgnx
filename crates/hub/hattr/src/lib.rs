@@ -782,7 +782,7 @@ pub struct RuntimeValues {
     /// `search.fresh-ms`: How long a query may embed the edits newer than the vectors, in ms (none: 150; 0: none).
     pub search_fresh_ms: Option<u64>,
     /// Which files Quick Open, Find and the text search list: `index` (the index's filters) or `real`
-    /// (the rows that listed them are deleted; the Living Document UI replaces them).
+    /// (the rows that listed them are switched off: `view/REPLACED.md`).
     pub search_ignore_rules: String,
     /// The plugins that run, in hook order (`agents.plugins`). A project's list replaces it
     /// ([`overrides::PER_PROJECT`]); a plugin runs only when the user approved it too (the hub's `plugins`).

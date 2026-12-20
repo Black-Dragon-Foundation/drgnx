@@ -2314,6 +2314,7 @@ and badges build on it). This is its contract.
   one landing nowhere, and an agent the hub has not named yet, are not shown. The subscription starts with a reset;
   each flush publishes the model and the rows again and only what changed goes out. Marks and colours are the
   editor's, by ordinal.
+  Tests: `work/presence/here/tests.rs`, scenario `work/presence-rows`.
 - **Durability:** none of its own. At start, before the recorded sessions resume, it is rebuilt from their steps'
   details (reads, searches, edits); a shell step's command is not stored, so its files come back with its next step.
 - New sources (Gleipnir's opens, part 3's own refinements) add a `source` value without changing this contract.
@@ -2477,7 +2478,7 @@ sent_to?, anchor}`, `comments/reply {comment, text}` → the reply, `comments/li
 
 ### The Work map
 
-> Switched off in the ratatoskr split (Wave 0b) and deleted: no code serves this section; it is the design that the Living Document UI replaces.
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
 
 The Work space's map (`work::map`): the hub feeds the pure map core `vegvisir` from its sources, lays each map view
 out, and sends the connection that shows it the view's model and rows.
@@ -2527,7 +2528,7 @@ out, and sends the connection that shows it the view's model and rows.
 
 ### The trail and the Timeline
 
-> Switched off in the ratatoskr split (Wave 0b) and deleted: no code serves this section; it is the design that the Living Document UI replaces.
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
 
 The Work space's trail (one session's steps, its conclusions among them) and Timeline (a lane per agent session) as
 rows built in the hub (`work::trail`, pure part `vegvisir::trail`), per display class like the map's ("Rows" below).
@@ -2699,7 +2700,7 @@ it builds for Android too).
 
 ### The wire: envs, patches, resyncs (`view`)
 
-> Switched off in the ratatoskr split (Wave 0b): only the terminals' `view/env`, `view/resync` and `view/ack` are served; the code of the rest of the view wire is deleted.
+> Switched off in the ratatoskr split (Wave 0b): only the terminals' `view/env`, `view/resync` and `view/ack` are served; the rest of the view wire is reference code, see `crates/hub/ratatoskr/src/view/REPLACED.md`.
 
 The hub keeps, per (connection, view, display class), the env the editor sent, the version and rows it last sent,
 and the images that editor holds (`view::Store`, pure, tested in every order of envs, rows, resyncs and restarts).
@@ -2784,7 +2785,7 @@ All of it is in memory only.
 
 ### The native view model (`view-model`)
 
-> Switched off in the ratatoskr split (Wave 0b) and deleted: no code serves this section; it is the design that the Living Document UI replaces.
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
 
 A view whose keys move a selection (the Work map first) also sends its **model**: what the editor's replica (Sjá, in
 Nidhogg) needs to answer every key in-process, never from the hub. The hub keeps, per (connection, view), the model
@@ -2941,9 +2942,9 @@ and `prefer`, a fingerprint. The MCP and CLI clients print the label where they 
 
 ### Text search as rows (`search/run`)
 
-> Switched off in the ratatoskr split (Wave 0b) and deleted: no code serves this section; it is the design that the Living Document UI replaces.
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
 
-The Search view's results are a row stream under the rules above (the deleted `view/search/`:
+The Search view's results are a row stream under the rules above (`crates/hub/ratatoskr/src/view/search/`:
 `mod.rs` the runs, `rows.rs` the rows and the model, `run.rs` the match ids, the carried unticks and the files'
 snapshots; the search itself is `hrafn::grep`).
 
@@ -3099,9 +3100,9 @@ snapshots; the search itself is `hrafn::grep`).
 
 ### Search writes (`search/edits`, `search/apply`, `search/undo`)
 
-> Switched off in the ratatoskr split (Wave 0b) and deleted: no code serves this section; it is the design that the Living Document UI replaces.
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
 
-The Search view's one write path (the deleted `view/search/edits.rs`, `apply.rs`): Replace All,
+The Search view's one write path (`crates/hub/ratatoskr/src/view/search/edits.rs`, `apply.rs`): Replace All,
 Replace This, Undo Replace and Symbol mode's rename go through it, so a write never lands behind an open buffer.
 
 - `search/edits {view, ids?, off?, replace?, edits?, root?}` makes the edit set: the matches of the view's search (all
@@ -3320,9 +3321,9 @@ The protocol, the token, TLS and pinning are in [vector-protocol.md](vector-prot
 
 ### Ranked file names as rows (`search/files`)
 
-> Switched off in the ratatoskr split (Wave 0b) and deleted: no code serves this section; it is the design that the Living Document UI replaces.
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
 
-Quick Open's and Find's candidates are a row stream too (the deleted `view/files.rs`; the list
+Quick Open's and Find's candidates are a row stream too (`crates/hub/ratatoskr/src/view/files.rs`; the list
 and the ranking are `hrafn::rank`).
 
 - `search/files {view, root, query, n?, ignore?, name?, exclude?}` stops the view's earlier query and answers
@@ -3351,9 +3352,9 @@ and the ranking are `hrafn::rank`).
 
 ### The Explorer's listing as a tree (`explorer/subscribe`)
 
-> Switched off in the ratatoskr split (Wave 0b) and deleted: no code serves this section; it is the design that the Living Document UI replaces.
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
 
-The Explorer's folders, listed by the hub as a model and rows (the deleted `view/explorer.rs`).
+The Explorer's folders, listed by the hub as a model and rows (`crates/hub/ratatoskr/src/view/explorer.rs`).
 
 - `explorer/subscribe {view, roots, expanded?, compact?, indent?, exclude?, only?, window?, around?}` stops the view's earlier listing and answers `{listing}`. A
   thread then reads each root (1 to 16 existing folders) and, inside it, each folder of `expanded` (at most 10000, no
@@ -3419,9 +3420,9 @@ The Explorer's folders, listed by the hub as a model and rows (the deleted `view
 
 ### The Buffers panel's rows (`buffers/set`)
 
-> Switched off in the ratatoskr split (Wave 0b) and deleted: no code serves this section; it is the design that the Living Document UI replaces.
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
 
-The Open list's rows, built by the hub from what the editor says is open (the deleted `view/buffers.rs`;
+The Open list's rows, built by the hub from what the editor says is open (`crates/hub/ratatoskr/src/view/buffers.rs`;
 the editor's side is `wb/drgnx-buffers.el`).
 
 - `buffers/set {view, ops}` applies OPS in order to the (connection, view)'s open buffers and answers `true`; every class
@@ -3443,10 +3444,10 @@ the editor's side is `wb/drgnx-buffers.el`).
 
 ### The Source Control view (`scm/*`, `git/*`)
 
-> Switched off in the ratatoskr split (Wave 0b): the code of the `scm/*` rows is deleted; the `git/*` actions stay, in `git_actions.rs`.
+> Switched off in the ratatoskr split (Wave 0b): the `scm/*` rows are reference code (`crates/hub/ratatoskr/src/view/REPLACED.md`); the `git/*` actions stay, in `git_actions.rs`.
 
 The side bar's Source Control rows: the repositories of the workspace, each one's changes and its commit graph, built
-by the hub (the deleted `view/scm.rs` and `view/scm/`; the methods are
+by the hub (`crates/hub/ratatoskr/src/view/scm.rs` and `view/scm/`; the methods are
 `runstav::methods::scm`; the editor's side is `modules/tools/drgnx-scm.el`). Git runs in the hub, never in Emacs.
 
 - `scm/subscribe {view, roots, active?, view_as}` starts the view: the hub finds the repositories under ROOTS on a
@@ -3486,10 +3487,10 @@ never a fixed time.
 
 ### The Outline panel's rows (`outline/set`)
 
-> Switched off in the ratatoskr split (Wave 0b) and deleted: no code serves this section; it is the design that the Living Document UI replaces.
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
 
 The Outline section's rows: the definitions of the file in the editor, built by the hub with Hrafn's parse
-(`hrafn::symbols::outline_text`; the deleted `view/outline.rs`; the editor's side is
+(`hrafn::symbols::outline_text`; `crates/hub/ratatoskr/src/view/outline.rs`; the editor's side is
 `wb/drgnx-outline.el`).
 
 - `outline/set {view, file?, folded?}` says the (connection, view) shows FILE now (absolute, at most 4096 bytes; none:
@@ -3520,7 +3521,7 @@ The Outline section's rows: the definitions of the file in the editor, built by 
 
 ### The minimap's labels and folds (`minimap/watch`)
 
-> Switched off in the ratatoskr split (Wave 0b) and deleted: no code serves this section; it is the design that the Living Document UI replaces.
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
 
 `minimap/watch {file, on}` says the editor shows FILE (absolute, its true name) in a minimap, or no longer. While a
 connection watches it, the hub sends it the file's definitions as the minimap's `labels` layer (`view/minimap.rs`):
@@ -3590,7 +3591,7 @@ its hash (module `editor/fold`, `drgnx-fold-remember`; [the guide](../guide/edit
 
 ### The agent panel's rows
 
-> Switched off in the ratatoskr split (Wave 0b) and deleted: no code serves this section; it is the design that the Living Document UI replaces.
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
 
 **Two views.** A panel is two hub views of one session (`view/panel.rs`): `agent-panel-top/SID` (`view_of_top`), the
 header, the chips and the strip, which the editor shows in the panel's header window; and `agent-panel/SID`
@@ -3677,8 +3678,8 @@ A note queued for the agent is a row there too (`c:q:N`, "queued N  text   (e ed
 `drgnx-agent-panel-queued` N, which the edit and drop commands read at point). The composer is not a row: it is a
 buffer of its own in the window under the transcript.
 
-The transcript of an agent session, as rows the panel only inserts (the deleted `view/panel.rs`;
-the rows themselves were the deleted `einherjar/src/session/rows.rs`, pure).
+The transcript of an agent session, as rows the panel only inserts (`crates/hub/ratatoskr/src/view/panel.rs`;
+the rows themselves are `einherjar/src/session/rows.rs`, pure).
 
 - **The view.** An editor that shows session SID's panel sends `view/env` for the view `agent-panel/SID`; the hub sends
   every class of it the rows of the session's last 200 entries, a reset first, then each change of the transcript as

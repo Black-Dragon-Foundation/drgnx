@@ -1764,7 +1764,7 @@ Go). The engine stays behind the module, so a bump or a swap touches nothing els
   named metavariable's text, and the rewrite template's expansion. Bytes that are not UTF-8 are skipped with a reason.
 - `Pattern::literals()` lists the pattern's names that are not metavariables (identifiers, symbols; never strings or
   numbers, which can be written several ways). A file that matches holds every one, so the view read only the files
-  holding the longest (its search was `hrafn::grep`, which `hrafn::exact` replaces; that view's code is deleted). The golden
+  holding the longest (its search was `hrafn::grep`, which `hrafn::exact` replaces: `view/REPLACED.md`). The golden
   test `the_pre_filter_never_drops_a_match` holds that over a corpus per language. `search/query`'s `pattern` mode
   runs it through `hrafn::exact::scan_pattern` (below).
 

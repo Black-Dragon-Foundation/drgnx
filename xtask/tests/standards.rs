@@ -201,6 +201,68 @@ fn reactive_with_dev_dep_on_glitnir(b: &saman::Blocking, ws: &Path, row: &str) {
     put(b, &table, text).unwrap();
 }
 
+/// Two files that break `no-env-home` (the fixture's `home.rs` does) under `crates/bad/src/gone/`.
+fn gone_folder(b: &saman::Blocking, ws: &Path) -> std::path::PathBuf {
+    let dir = ws.join("crates/bad/src/gone");
+    eitri::fs::create_dir_all(b, &dir).unwrap();
+    let home = get(b, ws.join("crates/bad/src/home.rs")).unwrap();
+    put(b, dir.join("a.rs"), &home).unwrap();
+    put(b, dir.join("b.rs"), &home).unwrap();
+    dir
+}
+
+#[test]
+fn a_folder_with_replaced_md_is_not_scanned() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let dir = gone_folder(b, ws.path());
+        let (_, out) = run(b, ws.path(), &[]);
+        assert!(
+            !lines(&out, "crates/bad/src/gone/a.rs", "[").is_empty(),
+            "{out}"
+        );
+        put(b, dir.join("REPLACED.md"), "# Replaced: not compiled\n").unwrap();
+        let (_, out) = run(b, ws.path(), &[]);
+        assert!(
+            lines(&out, "crates/bad/src/gone/a.rs", "[").is_empty(),
+            "{out}"
+        );
+        assert!(
+            lines(&out, "crates/bad/src/gone/b.rs", "[").is_empty(),
+            "{out}"
+        );
+        assert!(
+            !lines(&out, "crates/bad/src/home.rs", "[").is_empty(),
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn replaced_md_with_files_skips_only_the_listed_files() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let dir = gone_folder(b, ws.path());
+        put(
+            b,
+            dir.join("REPLACED.md"),
+            "# Replaced: not compiled\nfiles: a.rs   # b.rs stays\n",
+        )
+        .unwrap();
+        let (_, out) = run(b, ws.path(), &[]);
+        assert!(
+            lines(&out, "crates/bad/src/gone/a.rs", "[").is_empty(),
+            "{out}"
+        );
+        assert!(
+            !lines(&out, "crates/bad/src/gone/b.rs", "[").is_empty(),
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
 #[test]
 fn layer_dev_dependency_back_edge_fails_with_dev_true() {
     saman::entry(|b| {

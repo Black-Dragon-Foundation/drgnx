@@ -1,6 +1,6 @@
 //! Jupyter notebooks in the hub live in `bok`; this module re-exports it, so every `crate::notebook::…` path still
 //! holds.  [`rpc`] (the `notebook/*` methods, each a call on the hub's notebooks) stays here with the other handlers.
-//! The `notebook/views*` rows were switched off and are deleted.
+//! `notebook/views*` are switched off (`notebook/REPLACED.md`).
 
 pub use bok::*;
 

@@ -9,8 +9,8 @@
 //! - `feeds` (tests only): the work tracker fed through a real front: the flake register as the evidence watcher and
 //!   the groups gate feed it (`stjorn::flakes`), and the edit hook's reports (`records/edited`).
 //!
-//! The Work map, the trail, Timeline, Board, Flow and Schedule row builders were switched off in the ratatoskr split and
-//! are deleted; the Living Document UI replaces them.
+//! The Work map, the trail, Timeline, Board, Flow and Schedule row builders (`map.rs`, `trail.rs`, `schedule.rs` and the
+//! folders beside them) are switched off: see `REPLACED.md` in this folder.
 
 pub use starf::work::{
     asks, conclusions, detail, edit_lines, machines, presence, shell_read, specs, subagents,
