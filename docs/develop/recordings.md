@@ -435,7 +435,7 @@ milliseconds, the look moves off the reader thread.
 - `cargo test -p ratatoskr --lib` (pattern D): `recording::tests::strict_reaches_the_replayed_agents_command`
   (`DRGNX_REPLAY_STRICT=1` puts `--strict` on the replayer's command), `the_replayer_needs_the_recording_and_scratch_dirs`,
   `agents::launch::tests::a_replayed_launch_sees_the_recording_and_its_scratch_dir`, `recording_cli::tests`.
-- `cargo test -p domr --test replay_strict` (pattern C: the test is the hub): `strict_fails_a_replay_that_left_recorded_lines_unused`,
+- `cargo nextest run -p domr --test it -E 'test(/^replay_strict::/)'` (pattern C: the test is the hub): `strict_fails_a_replay_that_left_recorded_lines_unused`,
   `without_strict_the_same_replay_ends_clean`, `a_sigterm_ends_the_replay_as_stdin_closing_does`,
   `a_sigterm_does_not_count_the_hubs_notification_it_raced`, `a_replay_under_another_root_sends_its_own_paths`.
 - `test/unit/drgnx-record-cli-test.el` (`drgnx-record-cli/`): the lint fails on a planted key without printing it (needs

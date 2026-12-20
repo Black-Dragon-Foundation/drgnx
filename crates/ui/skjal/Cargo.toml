@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+autotests = false  # tests/main.rs is the one program of every tests/*.rs
 
 [dependencies]
 villa.workspace = true
@@ -26,6 +27,11 @@ raun.workspace = true
 proptest.workspace = true
 draugr.workspace = true
 serde_json.workspace = true
+
+# every tests/*.rs as a module of one program: `cargo nextest run -p skjal --test it -E 'test(/^<file>::/)'`
+[[test]]
+name = "it"
+path = "tests/main.rs"
 
 [lints]
 workspace = true

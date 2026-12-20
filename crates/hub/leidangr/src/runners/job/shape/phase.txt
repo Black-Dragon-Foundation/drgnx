@@ -45,6 +45,7 @@ Ended.how.Denied.InputUnreachable.why.CantStart.why.InputsMaking.inputs[][].Wait
 Ended.how.Denied.InputUnreachable.why.CantStart.why.InputsMaking.machine
 Ended.how.Denied.InputUnreachable.why.CantStart.why.IoBandwidth.free_mbps
 Ended.how.Denied.InputUnreachable.why.CantStart.why.IoBandwidth.need_mbps
+Ended.how.Denied.InputUnreachable.why.CantStart.why.MergeWaiting.output
 Ended.how.Denied.InputUnreachable.why.CantStart.why.NoRoom.free_mib
 Ended.how.Denied.InputUnreachable.why.CantStart.why.NoRoom.need_mib
 Ended.how.Denied.InputUnreachable.why.CantStart.why.NotAllowed[].class
@@ -84,6 +85,7 @@ Ended.how.Denied.InputsMaking.inputs[][].Waiting.on
 Ended.how.Denied.InputsMaking.machine
 Ended.how.Denied.IoBandwidth.free_mbps
 Ended.how.Denied.IoBandwidth.need_mbps
+Ended.how.Denied.MergeWaiting.output
 Ended.how.Denied.NoRoom.free_mib
 Ended.how.Denied.NoRoom.need_mib
 Ended.how.Denied.NotAllowed[].class
@@ -145,6 +147,7 @@ Ended.how.NoMachine[].reason.InputUnreachable.why.CantStart.why.InputsMaking.inp
 Ended.how.NoMachine[].reason.InputUnreachable.why.CantStart.why.InputsMaking.machine
 Ended.how.NoMachine[].reason.InputUnreachable.why.CantStart.why.IoBandwidth.free_mbps
 Ended.how.NoMachine[].reason.InputUnreachable.why.CantStart.why.IoBandwidth.need_mbps
+Ended.how.NoMachine[].reason.InputUnreachable.why.CantStart.why.MergeWaiting.output
 Ended.how.NoMachine[].reason.InputUnreachable.why.CantStart.why.NoRoom.free_mib
 Ended.how.NoMachine[].reason.InputUnreachable.why.CantStart.why.NoRoom.need_mib
 Ended.how.NoMachine[].reason.InputUnreachable.why.CantStart.why.NotAllowed[].class
@@ -184,6 +187,7 @@ Ended.how.NoMachine[].reason.InputsMaking.inputs[][].Waiting.on
 Ended.how.NoMachine[].reason.InputsMaking.machine
 Ended.how.NoMachine[].reason.IoBandwidth.free_mbps
 Ended.how.NoMachine[].reason.IoBandwidth.need_mbps
+Ended.how.NoMachine[].reason.MergeWaiting.output
 Ended.how.NoMachine[].reason.NoRoom.free_mib
 Ended.how.NoMachine[].reason.NoRoom.need_mib
 Ended.how.NoMachine[].reason.NotAllowed[].class
@@ -247,6 +251,7 @@ Ended.how.WaitedPast.machines[].reason.InputUnreachable.why.CantStart.why.Inputs
 Ended.how.WaitedPast.machines[].reason.InputUnreachable.why.CantStart.why.InputsMaking.machine
 Ended.how.WaitedPast.machines[].reason.InputUnreachable.why.CantStart.why.IoBandwidth.free_mbps
 Ended.how.WaitedPast.machines[].reason.InputUnreachable.why.CantStart.why.IoBandwidth.need_mbps
+Ended.how.WaitedPast.machines[].reason.InputUnreachable.why.CantStart.why.MergeWaiting.output
 Ended.how.WaitedPast.machines[].reason.InputUnreachable.why.CantStart.why.NoRoom.free_mib
 Ended.how.WaitedPast.machines[].reason.InputUnreachable.why.CantStart.why.NoRoom.need_mib
 Ended.how.WaitedPast.machines[].reason.InputUnreachable.why.CantStart.why.NotAllowed[].class
@@ -286,6 +291,7 @@ Ended.how.WaitedPast.machines[].reason.InputsMaking.inputs[][].Waiting.on
 Ended.how.WaitedPast.machines[].reason.InputsMaking.machine
 Ended.how.WaitedPast.machines[].reason.IoBandwidth.free_mbps
 Ended.how.WaitedPast.machines[].reason.IoBandwidth.need_mbps
+Ended.how.WaitedPast.machines[].reason.MergeWaiting.output
 Ended.how.WaitedPast.machines[].reason.NoRoom.free_mib
 Ended.how.WaitedPast.machines[].reason.NoRoom.need_mib
 Ended.how.WaitedPast.machines[].reason.NotAllowed[].class
@@ -359,6 +365,7 @@ Ready.why.Card.InputUnreachable.why.CantStart.why.InputsMaking.inputs[][].Waitin
 Ready.why.Card.InputUnreachable.why.CantStart.why.InputsMaking.machine
 Ready.why.Card.InputUnreachable.why.CantStart.why.IoBandwidth.free_mbps
 Ready.why.Card.InputUnreachable.why.CantStart.why.IoBandwidth.need_mbps
+Ready.why.Card.InputUnreachable.why.CantStart.why.MergeWaiting.output
 Ready.why.Card.InputUnreachable.why.CantStart.why.NoRoom.free_mib
 Ready.why.Card.InputUnreachable.why.CantStart.why.NoRoom.need_mib
 Ready.why.Card.InputUnreachable.why.CantStart.why.NotAllowed[].class
@@ -398,6 +405,7 @@ Ready.why.Card.InputsMaking.inputs[][].Waiting.on
 Ready.why.Card.InputsMaking.machine
 Ready.why.Card.IoBandwidth.free_mbps
 Ready.why.Card.IoBandwidth.need_mbps
+Ready.why.Card.MergeWaiting.output
 Ready.why.Card.NoRoom.free_mib
 Ready.why.Card.NoRoom.need_mib
 Ready.why.Card.NotAllowed[].class
@@ -455,6 +463,7 @@ Ready.why.Machines[].reason.InputUnreachable.why.CantStart.why.InputsMaking.inpu
 Ready.why.Machines[].reason.InputUnreachable.why.CantStart.why.InputsMaking.machine
 Ready.why.Machines[].reason.InputUnreachable.why.CantStart.why.IoBandwidth.free_mbps
 Ready.why.Machines[].reason.InputUnreachable.why.CantStart.why.IoBandwidth.need_mbps
+Ready.why.Machines[].reason.InputUnreachable.why.CantStart.why.MergeWaiting.output
 Ready.why.Machines[].reason.InputUnreachable.why.CantStart.why.NoRoom.free_mib
 Ready.why.Machines[].reason.InputUnreachable.why.CantStart.why.NoRoom.need_mib
 Ready.why.Machines[].reason.InputUnreachable.why.CantStart.why.NotAllowed[].class
@@ -494,6 +503,7 @@ Ready.why.Machines[].reason.InputsMaking.inputs[][].Waiting.on
 Ready.why.Machines[].reason.InputsMaking.machine
 Ready.why.Machines[].reason.IoBandwidth.free_mbps
 Ready.why.Machines[].reason.IoBandwidth.need_mbps
+Ready.why.Machines[].reason.MergeWaiting.output
 Ready.why.Machines[].reason.NoRoom.free_mib
 Ready.why.Machines[].reason.NoRoom.need_mib
 Ready.why.Machines[].reason.NotAllowed[].class

@@ -1,6 +1,5 @@
 //! Task 11: `realisation`, `set_edges`, `query`, roles, `snapshot` / `restore` (§4.1, §5.1).
-mod fixture;
-use fixture::*;
+use crate::fixture::*;
 use smidja::*;
 
 fn size(r: &Realisation, reg: Region) -> u32 {

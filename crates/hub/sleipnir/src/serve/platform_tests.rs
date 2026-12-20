@@ -204,6 +204,7 @@ mod cleanup_pass;
 mod copies;
 mod disk_owners;
 mod disk_pass;
+mod gone_entries;
 mod idle;
 mod net_watch;
 mod one_writer;

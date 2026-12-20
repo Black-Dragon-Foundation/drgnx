@@ -1,6 +1,6 @@
 //! Model objects: a patch dirties only the readers of the fields it changed.
 
-mod common;
+use crate::common;
 
 use std::cell::Cell;
 use std::rc::Rc;

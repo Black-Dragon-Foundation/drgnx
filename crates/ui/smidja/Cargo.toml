@@ -6,6 +6,7 @@ rust-version = "1.93"
 license = "GPL-3.0-or-later"
 description = "Smidja, the workbench model: regions, center groups, tabs, selection, focus, folds and layouts as intents"
 publish = false
+autotests = false  # tests/main.rs is the one program of every tests/*.rs
 
 [lib]
 crate-type = ["rlib"]
@@ -17,6 +18,11 @@ kvardi.workspace = true
 [dev-dependencies]
 eitri.workspace = true  # the scans of `tests/read.rs` read the crate's own sources
 saman.workspace = true  # the blocking token those reads take
+
+# every tests/*.rs as a module of one program: `cargo nextest run -p smidja --test it -E 'test(/^<file>::/)'`
+[[test]]
+name = "it"
+path = "tests/main.rs"
 
 [lints]
 workspace = true

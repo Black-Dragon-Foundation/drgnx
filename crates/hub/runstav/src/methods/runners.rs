@@ -675,8 +675,9 @@ pub struct MachineDisk {
     /// btrfs's unallocated bytes, on a btrfs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub btrfs_unallocated: Option<u64>,
-    /// The quota the runner's last disk pass could not meet: it removed nothing for it, and this names the biggest item
-    /// that stays (held by a running job, a pin or its `min-age`).
+    /// The budget (the quota, a kind's `max`, `total`) the runner's last disk pass could not meet: it removed no live item
+    /// for it, and this names the biggest item that stays (held by a running job, a pin or its `min-age`) and the biggest
+    /// pool folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_short: Option<QuotaShort>,
     /// Each filesystem the runner's folders live on, as its adapters read them (the runner folder's first).
@@ -703,16 +704,23 @@ pub struct MachineDisk {
     pub items: Vec<DiskEntry>,
 }
 
-/// A quota that no removal can meet (bytes): OVER stay above it although everything that may go would go.
+/// A budget that no removal can meet (bytes): OVER stay above it although everything that may go would go.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct QuotaShort {
+    /// Which budget: `quota`, `total`, or `max/KIND` (a kind's hard `max`, `max/output`).
+    pub budget: String,
     pub over: u64,
     /// The biggest item that stays (its disk register id), and its size.
     pub holder: String,
     pub holder_bytes: u64,
     /// What holds it.
     pub held_by: HeldBy,
+    /// The biggest pool folder that stays (its disk register id), and its size: what the user may remove.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool_bytes: Option<u64>,
 }
 
 /// What holds the biggest item that stays over an unmet quota.

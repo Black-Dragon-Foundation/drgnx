@@ -4,7 +4,7 @@
 //!
 //! test-pattern: timing (real time on purpose; files in the sandbox's temp HOME).
 
-mod scene;
+use crate::scene;
 
 use skra::{DocId, Event, EventId, Journal, JournalPos, Op, Record, Segment, Version, WriterId};
 

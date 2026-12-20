@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+autotests = false  # tests/main.rs is the one program of every tests/*.rs
 
 [dependencies]
 vag = { path = "../crates/std/vag", version = "0.1.0" }
@@ -33,6 +34,11 @@ forseti = { path = "../crates/hub/forseti", version = "0.1.0" }
 leidangr = { path = "../crates/hub/leidangr", version = "0.1.0" }
 sleipnir = { path = "../crates/hub/sleipnir", version = "0.1.0", default-features = false, features = ["linux", "sync"] }
 toml_edit.workspace = true
+
+# every tests/*.rs as a module of one program: `cargo nextest run -p xtask --test it -E 'test(/^<file>::/)'`
+[[test]]
+name = "it"
+path = "tests/main.rs"
 
 [lints]
 workspace = true

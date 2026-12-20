@@ -1,6 +1,6 @@
 //! The clean open (design §4.1 to §4.3): fresh, current, forward in one transaction, and the checks before the commit.
 
-use crate::common::*;
+use super::common::*;
 use rusqlite::Connection;
 use urdr::schema::{
     APPLICATION_ID, By, Class, Opened, Place, RebuildWhy, Refill, RefuseWhy, Root, Schema, Step,

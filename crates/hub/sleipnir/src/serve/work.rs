@@ -576,11 +576,16 @@ impl Ctx {
         out
     }
 
-    /// The walks the released folders owe ([`outputs::Pool::settle_writable`]): each gives its files their write bits, after
+    /// The merges that wait ([`outputs::Pool::settle_layers`]) and the walks the released folders owe
+    /// ([`outputs::Pool::settle_writable`]): each gives its files their write bits, after
     /// the job's result is sent. Returns the folder ids and the seconds each took.
     pub(super) fn settle_folders(&self, b: &saman::Blocking) -> Vec<(String, f64)> {
-        self.pool(b)
-            .map_or_else(Vec::new, |mut pool| pool.settle_writable(b))
+        self.pool(b).map_or_else(Vec::new, |mut pool| {
+            // the merges first: a merged folder owes its walk
+            let mut done = pool.settle_layers(b);
+            done.extend(pool.settle_writable(b));
+            done
+        })
     }
 
     /// The output a pooled job of SPEC would wait on: every folder of its partition is held and no new one may be
@@ -590,7 +595,7 @@ impl Ctx {
         &self,
         b: &saman::Blocking,
         spec: &forseti::JobSpec,
-    ) -> Option<String> {
+    ) -> Option<forseti::WaitReason> {
         // a scratch view takes no folder: it never waits for one
         if !outputs::pooled(&spec.derived, spec.trust)
             || spec.derived.outputs_mode == forseti::OutputsMode::Scratch
@@ -598,12 +603,19 @@ impl Ctx {
             return None;
         }
         let pool = self.pool(b)?;
-        spec.derived
+        let (d, key) = spec
+            .derived
             .outputs
             .iter()
             .filter(|d| d.reuse == forseti::Reuse::Always)
-            .find(|d| pool.busy(b, &outputs::key_of(spec, d, &[]), &spec.name))
-            .map(|d| d.name.clone())
+            .map(|d| (d, outputs::key_of(spec, d, &[])))
+            .find(|(_, key)| pool.busy(b, key, &spec.name))?;
+        let output = d.name.clone();
+        Some(if pool.merge_waits(b, &key) {
+            forseti::WaitReason::MergeWaiting { output }
+        } else {
+            forseti::WaitReason::OutputBusy { output }
+        })
     }
 
     /// The attempt's reservation passes to its job-exec (PID), which outlives this `serve`.

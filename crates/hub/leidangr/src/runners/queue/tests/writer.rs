@@ -21,6 +21,14 @@ fn polled<F: Future + Unpin>(f: &mut F) -> Option<F::Output> {
     }
 }
 
+/// Waits until the owner has ended every message it took. A message answers its asker from inside itself, so the test door
+/// (`job_on_owner` and the like) returns while the owner still has that message in hand (`kinds.in_hand()`, `ended()`
+/// not yet counted). A test that reads the owner's progress or its message in hand first waits on the end of the owner's
+/// batch: the settle's reply is sent after every message of the batch has ended, and it is an event, not a timer.
+fn owner_idle(q: &Queue) {
+    q.settle_owner(false);
+}
+
 /// The time the tests' jobs and machines are at (seconds since the epoch).
 const T0: u64 = 100;
 
@@ -502,6 +510,7 @@ fn an_ask_past_its_bound_gets_store_too_slow() {
             });
             assert!(polled(&mut ask).is_none(), "the answer waits for the ack");
             q.job_on_owner("xt");
+            owner_idle(&q);
             // the owner ended messages in the first window (the read above): it made progress, so the bound is on the
             // silence of the window after it, with the owner idle and the writer held
             clock.advance(jb::ASK_ACK_BOUND + std::time::Duration::from_secs(1));
@@ -580,6 +589,8 @@ fn an_ask_past_its_bound_names_the_message_the_owner_is_in() {
             });
             assert!(polled(&mut ask).is_none(), "the answer waits for the ack");
             q.job_on_owner("xb");
+            // the owner must have ended the read's message, or its end would clear the `finished` below
+            owner_idle(&q);
             // the owner is in a `finished` message and stays there
             q.kinds.begin("finished");
             // the messages the owner ended before this (the reads above) count as progress of the first window

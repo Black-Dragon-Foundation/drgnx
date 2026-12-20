@@ -1,9 +1,7 @@
 //! T1 tests of the bell, idle inhibit, xdg-foreign handles, activation tokens and sessions against nh-recorder.
 //! `NH_RECORDER` names the recorder binary; each test starts its own with a temporary `XDG_RUNTIME_DIR`.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 use rustix::process::Signal;
 use skel::api::*;
 use skel::event::*;
@@ -54,7 +52,7 @@ fn session_state(shell: &mut WaylandShell) -> u32 {
     }
 }
 
-mod extras {
+mod extras_cases {
     use super::*;
 
     #[test]

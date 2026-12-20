@@ -1,13 +1,11 @@
 //! T1 tests of outputs and scale against nh-recorder.
 //! The harness is `common/mod.rs`.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 use skel::api::ShellBackend;
 use skel::event::{Kind, Record, ShellEvent};
 
-mod scale {
+mod scale_cases {
     use super::*;
     use kvardi::Px;
 

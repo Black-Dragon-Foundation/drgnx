@@ -687,10 +687,17 @@ pub async fn disk(f: &Front, _: &Caller, p: DiskParams) -> Result<Disks, Error> 
             quota: v.quota,
             btrfs_unallocated: v.btrfs_unallocated,
             quota_short: v.quota_short.as_ref().map(|q| QuotaShort {
+                budget: match q.budget {
+                    forseti::disk::plan::Budget::Quota => "quota".into(),
+                    forseti::disk::plan::Budget::Total => "total".into(),
+                    forseti::disk::plan::Budget::Max(k) => format!("max/{}", k.name()),
+                },
                 over: q.over,
                 holder: q.holder.clone(),
                 holder_bytes: q.holder_bytes,
                 held_by: held_by(q.held_by),
+                pool: q.pool.as_ref().map(|f| f.id.clone()),
+                pool_bytes: q.pool.as_ref().map(|f| f.bytes),
             }),
             fs: v.fs.iter().map(|r| disk_fs(r, v.reclaim_still_s)).collect(),
             ephemeral: v.ephemeral,

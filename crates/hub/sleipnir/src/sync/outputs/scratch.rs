@@ -9,7 +9,7 @@
 //!
 //! A scratch folder that is not a layer is a folder of the partition with the mark [`MARK`] in it: `select` never lends it,
 //! and a folder with the mark that no job holds at the runner's start is trashed whole ([`trash_unfinished`]), as a folder
-//! of a merge that did not end is. A layer that no job holds at the runner's start is removed with it.
+//! of a merge that did not end is. A layer is on its folder's record, and the restart settles it there.
 
 use super::*;
 
@@ -58,10 +58,11 @@ pub(super) fn mark(b: &saman::Blocking, dir: &Path) -> Result<(), BorrowError> {
 
 impl Pool {
     /// The scratch lease L ended (a pass, a red, any other end): nothing of it stays, and the folder it viewed is as it was.
-    /// A layer is removed and never merged; a scratch folder goes whole, with its register item.
+    /// A layer closes as not good and is never merged; a scratch folder goes whole, with its register item.
     pub fn release_scratch(&mut self, b: &saman::Blocking, l: Lease) -> villa::Result<()> {
-        if let Some(layer) = &l.layer {
-            self.remove_layer(b, layer);
+        // a view is a layer on record that never merges: it closes as not good, and a merge of other layers may follow
+        if l.layer.is_some() {
+            self.release_layer(b, l, ("", &[]), (false, None))?;
             return Ok(());
         }
         // the lease's own hold on the folder ends first: a removal waits for a folder that is held
@@ -99,8 +100,8 @@ fn idle(b: &saman::Blocking, dir: &Path) -> bool {
     })
 }
 
-/// At the runner's start: every scratch folder and every layer that no
-/// job holds are removed whole. Returns how many.
+/// At the runner's start: every scratch folder that no job holds is removed whole (the layers are the folders' records':
+/// [`crate::sync::guard::restart`]). Returns how many.
 pub fn trash_unfinished(b: &saman::Blocking, reg: &mut Register) -> usize {
     let mut acted = 0;
     let dirs: Vec<(String, PathBuf)> = reg
@@ -115,21 +116,6 @@ pub fn trash_unfinished(b: &saman::Blocking, reg: &mut Register) -> usize {
     for (id, dir) in dirs {
         if marked(b, &dir) && idle(b, &dir) {
             drop_folder(b, reg, &id);
-            acted += 1;
-            continue;
-        }
-        let layers = subdirs(b, &dir.join("layers"));
-        if layers.is_empty() || !idle(b, &dir) {
-            continue;
-        }
-        for layer in layers {
-            if let Ok(rel) = layer.strip_prefix(reg.root())
-                && let Err(e) = remove_beneath(b, reg.root(), rel)
-                && e.kind() != io::ErrorKind::NotFound
-            {
-                annall::eline!("the output pool: layer {}: {e}", layer.display());
-                continue;
-            }
             acted += 1;
         }
     }

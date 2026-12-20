@@ -125,7 +125,8 @@ fn a_killed_writer_reopens_with_whole_events_only() {
         let d = dir(b, &sb, "killed");
         let spec = draugr::spawn::Spec {
             program: std::env::current_exe().expect("this test binary"),
-            args: ["--exact", "child_writer", "--nocapture"]
+            // the test's name in the one test program `it`: this file's module, then the test
+            args: ["--exact", "log::child_writer", "--nocapture"]
                 .iter()
                 .map(Into::into)
                 .collect(),

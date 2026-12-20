@@ -1,8 +1,7 @@
 //! Task 22: drags (§6.4): a tab dropped on a zone and a divider dragged. The caller says what is under the pointer
 //! (`Over`) and where the cards are (`Cards`); `smidja` holds the drop rules only.
 //! test-pattern: example rows over a hand-made card layout, at scale 1 and 2.
-mod fixture;
-use fixture::*;
+use crate::fixture::*;
 use smidja::drag::DropCommand;
 use smidja::val::Val;
 use smidja::*;

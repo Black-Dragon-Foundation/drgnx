@@ -351,6 +351,11 @@ pub struct Pins {
     /// pinned one. The hub names them ([`merged_ids`]); a family names its instances like the other sets ([`names`]).
     #[serde(default)]
     pub merged: BTreeSet<String>,
+    /// The measured cost (whole seconds, `max(cpu_s, wall_s)` of its build) of each artifact copy the runner holds, by its
+    /// register id: the hub's artifact table is its one holder, and the runner's plan values the copy by it in place of
+    /// its kind's prior (the disk plan review of 2026-12-20, option B). An artifact with no measured build is not named.
+    #[serde(default)]
+    pub costs: BTreeMap<String, u64>,
 }
 
 /// Which rule of the guard's order for the output pool's folders chose one: the folder holds nothing, no stage borrowed
@@ -521,17 +526,20 @@ pub struct DiskReport {
     /// What other programs hold on the disk (spec §5.5): listed, never planned.
     #[serde(default)]
     pub foreign: Vec<Foreign>,
-    /// The owner's quota that the runner's last pass could not meet: it removed nothing for it, and this names what holds
-    /// the rest (none: met, or no quota).
+    /// The budget (the owner's quota, a kind's `max`, `total`) that the runner's last pass could not meet: it removed no
+    /// live item for it, and this names what holds the rest and the biggest pool folder (none: every budget met).
     #[serde(default)]
     pub quota_short: Option<QuotaShort>,
 }
 
-/// A quota that no removal can meet ([`plan::Shortfall`] on the wire): OVER bytes stay above it although everything that
-/// may go would go; HOLDER (an item id) is the biggest item that stays, HOLDER_BYTES its size, held by a running job, a
-/// pin or its `min-age`, as HELD_BY says.
+/// A budget that no removal can meet ([`plan::Shortfall`] on the wire): BUDGET (the quota, a kind's `max`, `total`) stays
+/// OVER bytes above it although everything that may go would go, and the pass removed no live item for it; HOLDER (an item
+/// id) is the biggest item that stays, HOLDER_BYTES its size, held by a running job, a pin or its `min-age`, as HELD_BY
+/// says; POOL is the biggest pool folder that stays.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuotaShort {
+    #[serde(default)]
+    pub budget: plan::Budget,
     pub over: u64,
     pub holder: String,
     pub holder_bytes: u64,
@@ -539,6 +547,8 @@ pub struct QuotaShort {
     /// The clone family of the holder, when it has one: the quota takes a family whole or not at all.
     #[serde(default)]
     pub family: Option<String>,
+    #[serde(default)]
+    pub pool: Option<plan::PoolFolder>,
 }
 
 /// Disk use that is not drgnx's, as a runner reads it: the container engine's total, a path of `disk.report-paths`.

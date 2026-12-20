@@ -102,8 +102,10 @@ hosts = ["index.crates.io:443", "static.crates.io:443"]
 # The runner downloads the crates of the lock files itself (`[fetch.list]` below, the store of crates first), into
 # `crates/NAME-VERSION.crate`; these steps run after it, with no network: each crate is unpacked into the vendored folder
 # (`vendor/NAME-VERSION/`, with the `.cargo-checksum.json` that cargo reads: no file sums, the package's own sum), and
-# `vendor-config.toml` is the source replacement that `prepare` points at the folder.
-steps = [["sh", "-c", 'set -eu; cd "$0"; mkdir -p vendor; for c in crates/*.crate; do [ -e "$c" ] || continue; n=$(basename "$c" .crate); tar -xzf "$c" -C vendor; printf "\173\"files\":\173\175,\"package\":\"%s\"\175" "$(sha256sum "$c" | cut -d" " -f1)" > "vendor/$n/.cargo-checksum.json"; done; printf "[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.vendored-sources]\ndirectory = \"vendor\"\n" > vendor-config.toml', "{out}"]]
+# `vendor-config.toml` is the source replacement that `prepare` points at the folder. Last, every vendored file and folder
+# gets one fixed time (the epoch): a copy made again then has the times of the last one, so a build script that watches
+# a folder (`rerun-if-changed`) does not see the unpack as a change and run again.
+steps = [["sh", "-c", 'set -eu; cd "$0"; mkdir -p vendor; for c in crates/*.crate; do [ -e "$c" ] || continue; n=$(basename "$c" .crate); tar -xzf "$c" -C vendor; printf "\173\"files\":\173\175,\"package\":\"%s\"\175" "$(sha256sum "$c" | cut -d" " -f1)" > "vendor/$n/.cargo-checksum.json"; done; printf "[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.vendored-sources]\ndirectory = \"vendor\"\n" > vendor-config.toml; find vendor -print0 | xargs -0 touch -h -d @0', "{out}"]]
 # A stage that writes a `Cargo.lock` (`writes`) runs because its lock is stale: it gets `deps-cargo-resolve`, the same
 # vendoring without `--locked`, which resolves on the fetch's own copy of the tree what the manifests need (cargo keeps
 # the locked versions and takes a new one only for a new member or dependency, as `cargo update --workspace` does). Every
@@ -162,4 +164,6 @@ probe-roots = ["/.cargo", "/+stable", "/rust-toolchain", "/rust-toolchain.toml",
 # (the stage's `compile-exes.tsv` names the exact paths; this reads a path it does not list)
 build-script-from-exe = '/build/(?:[^/]+-|[^/]+/)([0-9a-f]{16})/(?:out/)?build[-_]script'
 rerun-if-changed = '^cargo::?rerun-if-changed=(.*)$'
-build-step = 'cargo nextest archive'
+# the build step is cargo's own build of the test programs; nextest's build after it runs the same command and finds
+# every unit fresh (the run step runs the programs from the target folder: no archive is made)
+build-step = 'cargo test .*--no-run'

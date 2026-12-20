@@ -108,7 +108,8 @@ fn wrapper(b: &saman::Blocking, dir: &Path) -> PathBuf {
         b,
         &path,
         format!(
-            "#!/bin/sh\nRTSK_SCRIPTED_HUB=1 exec '{}' --exact scripted_hub --nocapture\n",
+            // the test's name in the one test program `it`: this file's module, then the test
+            "#!/bin/sh\nRTSK_SCRIPTED_HUB=1 exec '{}' --exact harness::scripted_hub --nocapture\n",
             exe.display()
         ),
     )

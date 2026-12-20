@@ -1,6 +1,5 @@
 //! Task 5: focus, overlays, region intents (§4.3, §9.1).
-mod fixture;
-use fixture::*;
+use crate::fixture::*;
 use smidja::*;
 
 fn ov(wb: &mut Draft, w: WinId, k: OverlayKind) -> OverlayId {

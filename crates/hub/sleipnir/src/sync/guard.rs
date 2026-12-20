@@ -56,8 +56,8 @@ pub fn plan_pass(
     plan_pass_noted(reg, policy, pass, pins).0
 }
 
-/// [`plan_pass`], and the quota's [`fplan::Shortfall`] when the items that may go cannot meet it (the plan then takes
-/// nothing for the quota).
+/// [`plan_pass`], and the first [`fplan::Shortfall`]: a budget (the quota, a kind's `max`, `total`) that the items that
+/// may go cannot meet (the plan then takes no live item for it).
 pub fn plan_pass_noted(
     reg: &Register,
     policy: &DiskPolicy,
@@ -66,6 +66,7 @@ pub fn plan_pass_noted(
 ) -> (Vec<fplan::Evict>, Option<fplan::Shortfall>) {
     let items = reg.kept();
     let (mut out, short) = fplan::plan_noted(pass, &items, pins, policy);
+    let short = short.into_iter().next();
     if !pass.idle {
         return (out, short);
     }
@@ -570,7 +571,7 @@ pub(crate) fn wait_free(
 
 /// Whether a process holds ITEM's claim, or its maker's lock ([`lock_rel`]). An item with no claim, or a claim path that
 /// is not there, has no live holder; a probe that fails is taken as live (nothing is done to an item that may be read).
-fn claim_live(b: &saman::Blocking, reg: &Register, id: &str) -> bool {
+pub(crate) fn claim_live(b: &saman::Blocking, reg: &Register, id: &str) -> bool {
     let Some((item, rel)) = reg.get(id) else {
         return false;
     };
@@ -858,13 +859,20 @@ pub fn restart(b: &saman::Blocking, reg: &mut Register) -> usize {
             continue;
         }
         let hold_live = claim_live(b, reg, &id);
-        if let Err(e) = reg.folder_event(b, &id, None, |_| FolderEvent::Restart { hold_live }) {
+        // a layer is live while its lock is held: the record closes the others (10.3)
+        let live_layers = super::outputs::live_layers(b, reg.root(), &id, &folder);
+        if let Err(e) = reg.folder_event(b, &id, None, |_| FolderEvent::Restart {
+            hold_live,
+            live_layers,
+        }) {
             tracing::warn!(id, error = %e, "the disk guard: a folder's record could not be restarted");
             continue;
         }
         acted += 1;
         if folder.phase == Phase::Changing(Op::Merge) {
             super::outputs::trash_whole(b, reg, &id);
+        } else if let Some(now) = reg.folder(&id) {
+            super::outputs::sweep_layers(b, reg.root(), &id, &now);
         }
     }
     for (id, state) in reg.states() {

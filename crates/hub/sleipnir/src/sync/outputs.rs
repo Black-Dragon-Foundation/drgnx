@@ -129,9 +129,12 @@ pub struct Lease {
 }
 
 impl Lease {
-    /// The file whose lock marks the folder held: the job's `job-exec` locks it too ([`hold_for_job`]).
+    /// The file whose lock marks the folder (a layer: the layer) held: the job's `job-exec` locks it too ([`hold_for_job`]).
     pub fn hold_path(&self) -> PathBuf {
-        self.dir.join("hold")
+        match &self.layer {
+            Some(l) => l.lock_path(),
+            None => self.dir.join("hold"),
+        }
     }
 }
 
@@ -295,7 +298,7 @@ mod writers;
 mod writers_tests;
 
 pub use folders::*;
-pub use layer::{End, Layer, Pooled, Why, trash_whole};
+pub use layer::{End, Layer, Pooled, Why, live_layers, sweep_layers, trash_whole};
 pub use scratch::{LeaseKind, trash_unfinished};
 
 /// A folder `select` chose and holds.
@@ -374,6 +377,13 @@ impl Pool {
             .join(component(&k.output))
     }
 
+    /// The folder of pool item ID.
+    fn dir_of(&self, id: &str) -> PathBuf {
+        self.root
+            .join(POOL)
+            .join(id.strip_prefix(ID_PREFIX).unwrap_or(id))
+    }
+
     fn id_of(&self, dir: &Path) -> String {
         let rel = dir.strip_prefix(self.root.join(POOL)).unwrap_or(dir);
         format!("{ID_PREFIX}{}", rel.display())
@@ -396,6 +406,8 @@ impl Pool {
         let mut used = BTreeSet::new();
         let mut reg = Register::open(b, &self.root)?;
         // the folders no job holds (their `hold` is ours, exclusive), with what `pick::decide` asks of each
+        let mut waiting = false;
+        let (mut unread, mut shared_in): (Vec<bool>, Vec<bool>) = (vec![], vec![]);
         let mut free: Vec<Picked> = vec![];
         let mut facts: Vec<Folder> = vec![];
         // the folders the stage holds in this partition, free or held by a job
@@ -404,13 +416,25 @@ impl Pool {
         for dir in scratch::lendable(b, &part) {
             let Some(n) = number(&dir) else { continue };
             // a merge that is not ended: the folder is trashed at the restart, never lent; a folder owed its walk (the write
-            // bits of its files) waits for it, so no job meets a read-only folder
-            if reg.folder(&self.id_of(&dir)).is_some_and(|f| {
+            // bits of its files) waits for it, so no job meets a read-only folder; a folder with a good layer closed takes no
+            // new layer until it is merged (`merge-waiting`)
+            let rec = reg.folder(&self.id_of(&dir));
+            if rec.as_ref().is_some_and(|f| {
                 f.phase == forseti::disk::folder::Phase::Changing(forseti::disk::folder::Op::Merge)
                     || f.phase == forseti::disk::folder::Phase::Settling
             }) {
                 continue;
             }
+            if rec.as_ref().is_some_and(|f| f.merge_waiting()) {
+                // the folder still counts as the stage's own: it is merged soon, and no new folder may be made for it
+                if !stage.is_empty() && Pool::stage_of(&reg, &self.id_of(&dir)) == stage {
+                    own += 1;
+                }
+                waiting = true;
+                continue;
+            }
+            // layers read a shared folder and no job writes in it in place: its `hold` is nobody's
+            let shared = rec.is_some_and(|f| f.phase == forseti::disk::folder::Phase::Shared);
             let hold = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
                 .map_err(|e| io_err("a folder's lock", e))?;
             let meta = self.meta_of(b, &mut reg, &dir);
@@ -418,8 +442,9 @@ impl Pool {
             if mine {
                 own += 1;
             }
-            if try_lock(b, &hold, FlockOperation::NonBlockingLockExclusive)
-                .map_err(|e| io_err("a folder's lock", e))?
+            if shared
+                || try_lock(b, &hold, FlockOperation::NonBlockingLockExclusive)
+                    .map_err(|e| io_err("a folder's lock", e))?
             {
                 let unclaimed = meta.stage.is_empty();
                 facts.push(Folder {
@@ -429,8 +454,11 @@ impl Pool {
                     distance: Self::distance(&meta, tree),
                     same_worktree: !worktree.is_empty() && meta.worktree == worktree,
                     seq: reg.used_seq(&self.id_of(&dir)),
-                    takeable: copy_free(b, &dir)?,
+                    takeable: false,
                 });
+                // what makes it takeable is known once the way of the pool is: a layer needs no free `seed`, a write in place does
+                unread.push(shared || copy_free(b, &dir)?);
+                shared_in.push(shared);
                 free.push(Picked {
                     n,
                     dir,
@@ -443,6 +471,19 @@ impl Pool {
                 });
             }
         }
+        // a pool whose file system overlays runs every job as a layer over a folder no job writes in place: a free folder, or a
+        // shared one, takes a layer whatever else reads it
+        let overlay = kind == LeaseKind::Keep
+            && free
+                .first()
+                .is_some_and(|f| self.way(b, &f.dir) == Method::Overlay);
+        for (i, f) in facts.iter_mut().enumerate() {
+            f.takeable = if overlay {
+                true
+            } else {
+                unread[i] && !shared_in[i]
+            };
+        }
         let staged = !stage.is_empty();
         let room = if staged {
             own < self.max
@@ -451,11 +492,19 @@ impl Pool {
         };
         // the choice is `pick::decide`: a folder to write in (no job and no copy holds it), or a new folder that copies one
         // (a copy is a read: the seed need only be one no job holds); a scratch is always a copy of its share's folder
+        let owner = Owner {
+            stage: stage.to_string(),
+            share: share.to_string(),
+            worktree: worktree.to_string(),
+        };
         let decision = match kind {
             LeaseKind::Scratch => Decision::Copy(pick::scratch_seed(&facts)),
             LeaseKind::Keep => pick::decide(staged, room, &facts),
         };
         let seed = match decision {
+            Decision::Take(i, pick) if overlay => {
+                return self.layered(b, &mut reg, owner, free, (i, pick));
+            }
             Decision::Take(i, pick) => {
                 let mut p = free.swap_remove(i);
                 p.pick = pick;
@@ -465,8 +514,11 @@ impl Pool {
                 return Ok(p);
             }
             Decision::Busy => {
-                return Err(BorrowError::Busy(WaitReason::OutputBusy {
-                    output: k.output.clone(),
+                let output = k.output.clone();
+                return Err(BorrowError::Busy(if waiting {
+                    WaitReason::MergeWaiting { output }
+                } else {
+                    WaitReason::OutputBusy { output }
                 }));
             }
             Decision::Copy(seed) => seed,
@@ -481,7 +533,7 @@ impl Pool {
             None => (Method::Cold, None),
         };
         if let (Method::Overlay, Some(i)) = (way, seed) {
-            return self.layered(b, free, i);
+            return self.layered(b, &mut reg, owner, free, (i, Pick::New));
         }
         let plain = way == Method::Copy;
         // the seed is read-locked (`seed`, shared) and let go of by `hold`: the copy comes after the choice, and a job that
@@ -555,11 +607,11 @@ impl Pool {
             if mine {
                 own += 1;
             }
-            // a folder owed its walk is lent when the walk ends: it is busy until then
-            if reg
-                .folder(&self.id_of(&dir))
-                .is_some_and(|f| f.phase == forseti::disk::folder::Phase::Settling)
-            {
+            // a folder owed its walk is lent when the walk ends, and one with a good layer closed takes a layer when it is
+            // merged: it is busy until then
+            if reg.folder(&self.id_of(&dir)).is_some_and(|f| {
+                f.phase == forseti::disk::folder::Phase::Settling || f.merge_waiting()
+            }) {
                 continue;
             }
             let free = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
@@ -577,6 +629,17 @@ impl Pool {
         } else {
             own >= self.max
         }
+    }
+
+    /// Whether a folder of K's partition has a good layer closed and waits for its merge: a job that is busy waits for it.
+    pub fn merge_waits(&self, b: &saman::Blocking, k: &PoolSlot) -> bool {
+        let Ok(reg) = Register::open(b, &self.root) else {
+            return false;
+        };
+        scratch::lendable(b, &self.partition(k)).iter().any(|d| {
+            reg.folder(&self.id_of(d))
+                .is_some_and(|f| f.merge_waiting())
+        })
     }
 
     /// A folder for output K, which DECL declares, of the job on worktree WORKTREE whose source SRC holds TREE (path
@@ -672,7 +735,10 @@ impl Pool {
                     .folder(&at.id)
                     .is_some_and(|f| f.phase != forseti::disk::folder::Phase::Free)
                 {
-                    reg.folder_event(b2, &at.id, None, |_| Event::Restart { hold_live: false })?;
+                    reg.folder_event(b2, &at.id, None, |_| Event::Restart {
+                        hold_live: false,
+                        live_layers: vec![],
+                    })?;
                 }
                 // lent: the content is unknown until the job ends well, so a crash leaves a folder the next borrow touches whole
                 let owner = Owner {
@@ -1128,6 +1194,7 @@ pub fn note_layer(lend: &mut serde_json::Value, ends: &[(String, End)]) {
         if let (Some(e), Some(o)) = (end, f.as_object_mut()) {
             match e {
                 End::Merged { .. } => o.insert("layer_end".into(), "merged".into()),
+                End::Closed { .. } => o.insert("layer_end".into(), "closed".into()),
                 End::Discarded { why } => {
                     o.insert("layer_why".into(), why.text().into());
                     o.insert("layer_end".into(), "discarded".into())
@@ -1857,8 +1924,8 @@ mod tests {
             let planned: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
             assert_eq!(planned, [dead_id.as_str()], "{plan:?}");
             assert_eq!(short, None);
-            // a quota below even the live folder: the newest folder of a stage never goes while free items can (the dead
-            // one goes), and the shortfall names the live one; a user's pin holds it the same
+            // a quota below even the live folder: the newest folder of a stage never goes, no live item goes for a quota
+            // that stays unmet, and the shortfall names the live one; a user's pin holds it the same
             pol.quota = Some(1);
             let (plan, short) = crate::sync::guard::plan_pass_noted(&reg, &pol, &pass, &pins);
             let planned: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();

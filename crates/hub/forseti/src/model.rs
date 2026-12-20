@@ -741,6 +741,11 @@ pub enum WaitReason {
     OutputBusy {
         output: String,
     },
+    /// A folder of the stage's output pool has a good layer closed and waits for its merge, and no other folder may be
+    /// taken or made: OUTPUT is the output's name.
+    MergeWaiting {
+        output: String,
+    },
     /// A heavy job whose key has no cold row waits for the machine's probe slot (the job-sizing design §5.4): KEY is
     /// the history key of the probe that runs.
     Probe {

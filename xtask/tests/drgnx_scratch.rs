@@ -4,7 +4,7 @@
 //! test-pattern: pure (D): the pack text is read at build time; nothing runs.
 
 use forseti::Canon;
-use toml_edit::{Array, DocumentMut, value};
+use toml_edit::{DocumentMut, value};
 use vordr::jobs::{FILE, JobPack, lint, load};
 
 const REAL: &str = include_str!("../../.drgnx/jobs.toml");
@@ -128,8 +128,7 @@ fn scratch_mismatches(p: &JobPack) -> Vec<String> {
     bad
 }
 
-/// Drgnx's own pack with the scratch keys: the test stage and the doc-test stage view the build stage's folder, and the
-/// conformance artifact builds in it after the build stage.
+/// Drgnx's own pack with the scratch keys on the test stage and the doc-test stage too: they view the build stage's folder.
 fn real_pack_with_scratch() -> String {
     let mut doc: DocumentMut = REAL.parse().unwrap();
     for t in doc["stage"].as_array_of_tables_mut().unwrap().iter_mut() {
@@ -138,29 +137,35 @@ fn real_pack_with_scratch() -> String {
             t["outputs-mode"] = value("scratch");
         }
     }
-    for t in doc["artifact"].as_array_of_tables_mut().unwrap().iter_mut() {
-        if t["name"].as_str() == Some("conformance-bin") {
-            t["outputs-share"] = value("compiled");
-            t["outputs-mode"] = value("scratch");
-            t["after"] = value(Array::from_iter(["build"]));
-        }
-    }
     doc.to_string()
 }
 
-// [D] drgnx's pack with the scratch keys passes its own rule, and the conformance artifact is built after the build stage
-// for each shard that uses it.
+// [D] drgnx's pack with the scratch keys passes its own rule.
 #[test]
 fn drgnxs_pack_with_the_scratch_keys_has_followers_that_match_their_producer() {
     let text = real_pack_with_scratch();
     assert_eq!(errs(&text), "", "the pack with the keys lints clean");
     let p = loaded(&text);
     assert_eq!(scratch_mismatches(&p), Vec::<String>::new());
-    for s in p
+}
+
+// [D] drgnx's own pack as it is: the conformance shards are scratch followers of the build stage (held-inputs findings
+// 2026-12-20, P1), each needs `build`, and their cargo flags are build's, so their view of build's folder holds every unit
+// they need, fresh.
+#[test]
+fn drgnxs_conformance_shards_are_scratch_followers_of_the_build_stage() {
+    use forseti::OutputsMode::Scratch;
+    assert_eq!(errs(REAL), "", "the pack lints clean");
+    let p = loaded(REAL);
+    assert_eq!(scratch_mismatches(&p), Vec::<String>::new());
+    let shards: Vec<_> = p
         .stages
         .iter()
-        .filter(|s| s.uses.iter().any(|u| u.artifact == "conformance-bin"))
-    {
+        .filter(|s| s.name.starts_with("conformance-"))
+        .collect();
+    assert_eq!(shards.len(), 3, "the three shards");
+    for s in shards {
+        assert_eq!(s.outputs_mode, Scratch, "{} keeps a folder", s.name);
         assert!(
             s.needs.iter().any(|n| n == "build"),
             "{} needs {:?}",

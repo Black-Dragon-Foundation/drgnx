@@ -3,7 +3,7 @@
 //!
 //! `#[ignore]`: it needs `kwin_wayland`, `dbus-run-session` and `kscreen-doctor` (the GUI image
 //! `localhost/drgnx-gui`) and `/dev/udmabuf` for KWin's software device (`kb/memory/kwin-needs-render-node.md`). Run it
-//! there with `cargo nextest run -p drgnx --test kwin --run-ignored only`.
+//! there with `cargo nextest run -p drgnx --test it -E 'test(/^kwin::/)' --run-ignored only`.
 
 use raun::proc::TestChild;
 use std::ffi::OsStr;

@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! DRGNX_TEST_BUNDLE=runtime/target/bundle/x86_64 DRGNX_TEST_FOREIGN_IMAGE=docker.io/library/alpine@sha256:… \
-//!   cargo test -p sleipnir --test bundle_host -- --ignored
+//!   cargo nextest run -p sleipnir --test it -E 'test(/^bundle_host::/)' --run-ignored only
 //! ```
 #![cfg(target_os = "linux")]
 

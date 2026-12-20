@@ -1,9 +1,7 @@
 //! T1 tests of the pointer against nh-recorder: motion in device pixels, scroll frames, cursor shapes and press serials.
 //! The harness is `common/mod.rs`.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 use skel::api::{NHSHELL_CURSOR_POINTER, NHSHELL_CURSOR_TEXT, ShellBackend, WindowDesc};
 use skel::event::*;
 use skel::wayland::WaylandShell;

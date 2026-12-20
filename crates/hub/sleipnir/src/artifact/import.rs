@@ -194,14 +194,34 @@ impl Import {
         part.commit(b, reg, now)
     }
 
-    /// The stream's archive unpacked into PART.
+    /// The stream's archive unpacked into PART, each entry with the time the source sent (its own there): a build that
+    /// reads the copy sees no change where none was. tar sets a file's time; a folder's time is set last, when every
+    /// entry in it is written.
     fn unpack_into(&self, b: &saman::Blocking, part: &Path) -> villa::Result<()> {
         let f = eitri::fs::open(b, &self.file).map_err(|e| io_err(&self.file, e))?;
         let mut a = tar::Archive::new(f);
         a.set_preserve_permissions(true);
-        a.set_preserve_mtime(false);
+        a.set_preserve_mtime(true);
         a.set_unpack_xattrs(false);
-        a.unpack(part).map_err(|e| io_err(part, e))
+        let mut dirs = vec![];
+        for entry in a.entries().map_err(|e| io_err(part, e))? {
+            let mut entry = entry.map_err(|e| io_err(part, e))?;
+            if entry.header().entry_type().is_dir()
+                && let Ok(t) = entry.header().mtime()
+            {
+                let rel = entry.path().map_err(|e| io_err(part, e))?.into_owned();
+                dirs.push((rel, t));
+            }
+            entry.unpack_in(part).map_err(|e| io_err(part, e))?;
+        }
+        for (rel, t) in dirs {
+            let at = part.join(&rel);
+            let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(t);
+            eitri::fs::open(b, &at)
+                .and_then(|d| d.set_times(std::fs::FileTimes::new().set_modified(when)))
+                .map_err(|e| io_err(&at, e))?;
+        }
+        Ok(())
     }
 
     /// The folder of this copy as a maker of the artifact: `imports/<name>` (its part is `imports/<name>/part`).
@@ -636,6 +656,72 @@ mod tests {
                 b"a"
             );
             assert!(reg.get(&item_id(Variant::Gate, "p", &k)).is_some());
+        })
+        .unwrap();
+    }
+
+    /// Sets the access and modification times of P to SECS.
+    fn set_times(p: &Path, secs: i64) {
+        use rustix::fs::{AtFlags, CWD, Timespec, Timestamps, utimensat};
+        let t = Timespec {
+            tv_sec: secs,
+            tv_nsec: 0,
+        };
+        let ts = Timestamps {
+            last_access: t,
+            last_modification: t,
+        };
+        utimensat(CWD, p, &ts, AtFlags::empty()).unwrap();
+    }
+
+    // [D] tmpfs roots (the held-inputs findings of 2026-12-20, P4): a copy from another machine keeps the times its
+    // files and folders have at the source, for every folder kind; the stream of one folder is still one stream. A
+    // build that reads the copy (cargo's `rerun-if-changed` on a vendored folder) then sees no change where none was.
+    #[test]
+    fn a_copy_keeps_the_times_its_files_and_folders_have_at_the_source() {
+        use std::os::unix::fs::MetadataExt;
+        saman::entry(|b2| {
+            let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let store = Store::at(a.path());
+            let mut reg = Register::open(b2, a.path()).unwrap();
+            let k = key('e');
+            let part = store
+                .begin(b2, "p", Variant::Gate, "fetch", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            let file = part.path().join("vendor/c-1.0/src/lib.rs");
+            eitri::fs::create_dir_all(b2, file.parent().unwrap()).unwrap();
+            eitri::replace_file(b2, &file, b"fn f() {}").unwrap();
+            set_times(&file, 1000);
+            set_times(&part.path().join("vendor/c-1.0/src"), 2000);
+            let done = part.commit(b2, &mut reg, 10).unwrap();
+            let digest = content_digest(b2, &done).unwrap();
+            let (mut tar, mut again) = (vec![], vec![]);
+            write_tar(b2, &done, &mut tar).unwrap();
+            write_tar(b2, &done, &mut again).unwrap();
+            assert_eq!(again, tar, "one folder, one stream");
+            let there_store = Store::at(b.path());
+            let mut there_reg = Register::open(b2, b.path()).unwrap();
+            let mut i = Import::begin(
+                &there_store,
+                "p",
+                Variant::Gate,
+                "fetch",
+                &k,
+                tar.len() as u64,
+                &digest,
+            )
+            .unwrap();
+            i.write(b2, 0, &tar).unwrap();
+            let there = i.finish(b2, &mut there_reg, 20).unwrap();
+            let mtime = |p: &str| {
+                eitri::fs::symlink_metadata(b2, there.join(p))
+                    .unwrap()
+                    .mtime()
+            };
+            assert_eq!(mtime("vendor/c-1.0/src/lib.rs"), 1000, "the file's time");
+            assert_eq!(mtime("vendor/c-1.0/src"), 2000, "the folder's time");
         })
         .unwrap();
     }

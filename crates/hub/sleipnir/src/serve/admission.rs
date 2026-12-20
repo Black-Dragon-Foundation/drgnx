@@ -162,10 +162,17 @@ impl Ctx {
         {
             return refuse(o.r, why, None);
         }
-        if let Some(output) = self.outputs_busy(b, &o.spec) {
-            let why =
-                format!("every build folder of its `{output}` output is held by running jobs");
-            return refuse(o.r, why, Some(forseti::WaitReason::OutputBusy { output }));
+        if let Some(reason) = self.outputs_busy(b, &o.spec) {
+            let why = match &reason {
+                forseti::WaitReason::MergeWaiting { output } => {
+                    format!("the folder of its `{output}` output waits for a merge")
+                }
+                forseti::WaitReason::OutputBusy { output } => {
+                    format!("every build folder of its `{output}` output is held by running jobs")
+                }
+                _ => "its output folders are not free".to_string(),
+            };
+            return refuse(o.r, why, Some(reason));
         }
         // the one floor is the policy's stop floor: admission reads the measured free space, and no pass that runs holds a job
         let mut limits = self.limits;

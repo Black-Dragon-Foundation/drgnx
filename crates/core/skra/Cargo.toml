@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+autotests = false  # tests/main.rs is the one program of every tests/*.rs
 
 [dependencies]
 villa.workspace = true
@@ -23,6 +24,11 @@ annall.workspace = true
 proptest.workspace = true
 draugr.workspace = true
 vag = { path = "../../std/vag", version = "0.1.0" }
+
+# every tests/*.rs as a module of one program: `cargo nextest run -p skra --test it -E 'test(/^<file>::/)'`
+[[test]]
+name = "it"
+path = "tests/main.rs"
 
 [[bench]]
 name = "history_open"

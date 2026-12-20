@@ -4,9 +4,7 @@
 //! commits that are not counted (5), an ack in the middle of a wait (6) and readiness without any compositor event (7).
 //! The harness is `common/mod.rs`.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 use glitnir::geom::Rect;
 use kvardi::Px;
 use skel::api::{
@@ -153,7 +151,7 @@ fn acked(log: &str, serial: u32) -> bool {
     log.contains(&format!("\"ack_serial\":{serial}"))
 }
 
-mod pacer {
+mod pacer_cases {
     use super::*;
 
     /// Path 1: an ack goes out with a commit that has no damage.  It asks for no callback and no feedback, so the

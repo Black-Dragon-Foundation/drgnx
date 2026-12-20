@@ -199,9 +199,10 @@ proptest! {
         prop_assert!(out.len() <= max_removals as usize);
         let now_ours = ours(&w.items);
         let counted = freed(&w.items, &removed);
-        match short {
-            // a quota the plan could not meet takes the free items and tells the shortfall
+        match short.into_iter().next() {
+            // a quota the plan could not meet takes no live item and tells the shortfall
             Some(s) => {
+                prop_assert!(out.is_empty(), "{out:?} went for a quota that stays unmet");
                 prop_assert!(s.over > 0);
                 prop_assert!(s.holder.is_some() || w.items.iter().all(|i| i.bytes + i.shared == 0));
             }
@@ -236,10 +237,13 @@ fn a_family_with_a_pinned_member_stays_whole_and_the_shortfall_names_it() {
         now: NOW,
     };
     let (out, short) = plan_noted(&pass, &entries, &pins, &p);
-    // the free item goes all the same; the family stays whole
-    let ids: Vec<&str> = out.iter().map(|e| e.id.as_str()).collect();
-    assert_eq!(ids, ["other"], "{out:?}");
-    let holder = short.and_then(|s| s.holder).expect("a holder");
+    // the quota stays unmet: the free item stays too (the disk plan review of 2026-12-20); the family stays whole
+    assert!(out.is_empty(), "{out:?}");
+    let holder = short
+        .into_iter()
+        .next()
+        .and_then(|s| s.holder)
+        .expect("a holder");
     assert_eq!(holder.id, "clone");
     assert_eq!(holder.family.as_deref(), Some("fam"));
     assert_eq!(holder.by, super::plan::HeldBy::UserPin);

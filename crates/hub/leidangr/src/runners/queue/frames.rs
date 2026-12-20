@@ -1305,7 +1305,23 @@ impl Queue {
                 _ => {}
             }
         }
-        st.disk.pins_for(runner, &needed, &running)
+        // the measured cost of each artifact copy there, from the artifact table (its one holder): the runner's plan values
+        // the copy by it in place of a prior
+        let costs = astore::on(&st.store, runner)
+            .into_iter()
+            .filter_map(|(k, _)| {
+                let row = astore::row(&st.store, &k.project, &k.key, k.variant)?;
+                (row.cost_s > 0.0).then(|| {
+                    let id = forseti::artifact::item_id(
+                        k.variant,
+                        &k.project,
+                        &forseti::ArtifactKey(k.key.clone()),
+                    );
+                    (id, row.cost_s.round() as u64)
+                })
+            })
+            .collect();
+        st.disk.pins_for(runner, &needed, &running, costs)
     }
 
     /// RUNNER hears its pins, once it said hello on its current link (before, it can't read them).

@@ -61,6 +61,7 @@ impl Refusal {
                     | WaitReason::Busy
                     | WaitReason::IoBandwidth { .. }
                     | WaitReason::OutputBusy { .. }
+                    | WaitReason::MergeWaiting { .. }
                     | WaitReason::StoreBehind { .. }
             )
     }

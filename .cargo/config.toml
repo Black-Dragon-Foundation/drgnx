@@ -6,4 +6,9 @@ xtask = "run -p xtask --"
 # no other unstable tokio API is used. macOS builds are unchanged. A `RUSTFLAGS` in the environment replaces this table;
 # the dump then says "task dump: not built in" and everything else builds as before.
 [target.'cfg(target_os = "linux")']
-rustflags = ["--cfg", "tokio_unstable"]
+# Linux builds also compress the debug sections at the link (zlib; std's backtrace reader decodes zlib only): the test
+# programs are smaller on disk. The table matches only Linux targets, so a wasm build (target_os "wasi") takes neither flag.
+# The linker: no setting here. On x86_64-unknown-linux-gnu rustc links with its own LLD (`rust-lld`, the default since
+# Rust 1.90), which takes the flag above; `xtask/tests/build_profile.rs` reads `Linker: LLD` from a test program's
+# `.comment` section. Other targets (aarch64 Linux, the musl bundle, macOS) keep their target's default linker.
+rustflags = ["--cfg", "tokio_unstable", "-C", "link-arg=-Wl,--compress-debug-sections=zlib"]

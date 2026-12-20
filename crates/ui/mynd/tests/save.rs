@@ -2,7 +2,7 @@
 //! receipt with `Document::saved` back on the UI thread, and shows a refusal as a notice.
 //! test-pattern: documents from files in the sandbox's HOME; edit, save, settle, then read the file and the notices.
 
-mod common;
+use crate::common;
 
 use common::engine;
 use mynd::Documents;

@@ -721,8 +721,9 @@ the lock's protected paths (`las::PROTECTED_RO`: `.claude`, `.envrc`, `mise.toml
 
 Git runs here as everywhere in sleipnir: hardened, with no global config. The user's `core.excludesFile` is still
 honoured: it is read as data from their global config files (and the repository's) with `git config --file`, and
-passed to `ls-files`. Files the user ignores never enter the overlay. `capture::a_globally_ignored_file_never_enters_the_overlay`
-(`tests/capture_home.rs`, alone in its binary since it sets `HOME`) checks this through the real `~/.gitconfig` lookup.
+passed to `ls-files`. Files the user ignores never enter the overlay. `capture_home::capture::a_globally_ignored_file_never_enters_the_overlay`
+(`tests/capture_home.rs`; it runs its body in a child of the test program that has its own `HOME`) checks this through
+the real `~/.gitconfig` lookup.
 
 ### The hardened git (`sync::git`)
 
@@ -809,7 +810,8 @@ job-exec started). A job that writes the tree reads its own copy, so its hold en
 
 Locks can't be handed to job-exec: a systemd-run unit inherits no file descriptor. A lock belongs to its open file description, which a
 child forked by another thread shares until it execs: a `try_*` can see a lock held a moment after its holder let it
-go. So the locks' test (`tests/slot_locks.rs`) runs alone in its own binary, where no other thread spawns git.
+go. So the locks' test (`tests/slot_locks.rs`) runs in a process of its own (nextest gives each test one), where no
+other thread spawns git.
 
 `register(reg, paths, key, n, now)` puts the instance's slot (`slot:<id>-<n>`, at `slots/<id>-<n>`) in the disk register
 on lease, and touches it on every use. A slot owns its checkout only: build output is the stage's declared outputs
@@ -1013,7 +1015,8 @@ An artifact is a build output a later job uses; the runner builds it itself and 
   project's artifact never serves another's job.
 - **Copies** (`artifact::export`, `artifact::import`, `serve::copies`; artifact placement spec §6.2): the hub relays an
   artifact from one runner to another. The source makes the artifact's stream a staging file under `exports/` (a
-  folder's tar, entries in path order with their modes and no times or owners; an image's `podman save --format
+  folder's tar, entries in path order with their modes and times and no owners, and the target keeps the times, so a
+  build that reads the copy sees no change where none was; an image's `podman save --format
   oci-archive`), on a thread, as its own register item `export:<variant>:<project>:<key>` whose folder is
   `exports/<name>/{claim,stream.tar}`: the item is `Making` before the first byte, the maker and each copy that reads
   the stream hold `claim` shared (the guard never removes a stream a copy reads), and a second maker that finds a live
@@ -1162,31 +1165,44 @@ attempt ends. A running job's `mem-peak` file (written by job-exec) sets what it
   (`forseti::share::choose`, overlay first for every stage, then reflink, copy, cold): a layer over the folder that is
   removed and never merged, or a new folder with the mark `scratch` that `select` never lends and the end removes with its
   register item, or an empty marked folder when the share has none. A follower leaves the partition, the register and the
-  viewed folder as they were. At the runner's start (`guard::restart` calls `trash_unfinished`) a marked folder and a layer
-  that no job holds (`hold` and `seed` both free) are removed, so a crash leaves nothing, and a second restart acts on none.
-- **A folder as a lower layer** (`sync::outputs::layer`). The job's container mounts the idle folder's `data` as podman's
-  overlay volume (`-v DATA:/outputs/NAME:O,upperdir=U,workdir=W`); `U` and `W` are in the folder's own `layers/lK/`, so
-  every rename of the merge stays on one file system. The lease holds the folder's `seed` lock shared for the job's life,
-  so no job writes in the folder and other layers may read it. The folder is not touched until the job ends. At the end
-  (under the partition's lock) the layer is **merged** or **discarded**:
-  - *Merged* when the job ended well and the lease is the last reader (the exclusive `seed` lock is taken). The merge
-    is renames only: a whiteout deletes the lower entry, an opaque directory replaces it, a directory that is not in
-    the folder moves whole, a directory that is merges into it, a file or link replaces. The folder is then exactly
-    the view the job saw at its end: its own files that the job did not touch, plus the layer. Cargo's fingerprints judged
-    that view for the job's tree, so the folder takes the job's source record (`manifest`, `times`) as one unit, in the
-    same step; its stage stays. A next job at that tree builds nothing.
-  - *Discarded*, with a typed reason, when another layer still reads the folder (`read-by-others`), when the job did not
-    end well (`not-finished`) or when the merge failed (`merge-failed`, and the folder is trashed). The attempt's `lend`
-    names it (`layered_over`, `layer_end`, `layer_why`), so a build that did not keep its work has its reason.
-  - *Restart story.* Before its first rename the merge writes the file `merging` in the folder (an atomic write). A folder
-    with that mark is never lent, and the runner's start (`guard::restart`) trashes it whole: a half-merged folder is no
-    view of any tree. A layer that was never merged is only files in `layers/`; the folder's own record shows nothing of it.
-  - A job that wants the folder while a merge runs does not wait: the merge holds the `seed` lock exclusive, so the folder is
-    not takeable, and the job takes another idle folder or starts cold.
+  viewed folder as they were. At the runner's start (`guard::restart` calls `trash_unfinished`) a marked folder that no job holds (`hold` and `seed` both free) is
+  removed; a layer is on its folder's record, which the restart settles. A crash leaves nothing, and a second restart acts on none.
+- **A folder as a lower layer: the shared lower** (`sync::outputs::layer`; review `docs/specs/drgnx/2026-12-19-output-folder-life-review.md`,
+  section 10). On a file system with overlay, **every job of a pooled output runs as a layer**, the first one too: the job's
+  container mounts the folder's `data` as podman's overlay volume (`-v DATA:/outputs/NAME:O,upperdir=U,workdir=W`); `U` and `W`
+  are in the folder's own `layers/lK/`, so every rename of the merge stays on one file system. A job never writes in the
+  folder's `data` in place; the folder changes only by a merge, at a moment when no layer is open, so a second job of the stage
+  takes a layer over the same warm folder, not a new cold one. A folder that no job has yet (the first of a stage) is made cold
+  and lent in place, as without overlay; where the file system has no overlay the lend is the old one (`Lent`, one job, in place).
+  - *The record* (`forseti::disk::folder`, the one writer `Register::folder_event`). A folder with layers is `Shared`; its
+    `layers` list holds each layer as `Open { owner }` or `Closed { source, good }` (open ones in the order they began, closed
+    ones after them in the order they closed). `LayerOpen` is written under the partition's lock in the same step that takes the
+    layer (`Pool::layered`), so no release merges a folder before the layer is on record. The folder keeps its owner and content.
+    The lease holds the layer's own `lock` (shared; the job's `job-exec` takes it too, `Lease::hold_path`).
+  - *Close and merge.* At the job's end `LayerClose` records `good` (the job ended well and wrote something besides its used
+    list) and the source record. When no layer is open: the **newest good closed layer** (by close order) is merged
+    (`MergeBegin`, renames only: a whiteout deletes the lower entry, an opaque directory replaces it, a directory that is not
+    in the folder moves whole, a directory that is merges into it, a file or link replaces; `MergeEnd` with the job's source
+    record as one unit), the other layers are removed with no copy, and the folder owes its walk (`Settling`: the files keep the
+    modes the job's tool gave them). With none good, `LayersDropped`: the layers are removed and the lower stays as it was. The
+    attempt's `lend` names the end (`layer_end`: `merged`, `closed`, `discarded`, with `layer_why` `not-finished`,
+    `no-evidence` or `merge-failed`, and the folder is trashed on a failed merge). The merge runs in the release of the last
+    open layer, under the partition's lock (the `outputs-merge` row); `Pool::settle_layers` runs the ones a restart left (the
+    hello and every job end call it before `settle_writable`).
+  - *Merge waiting.* A folder with a good layer closed takes **no new layer** (`Folder::merge_waiting`), so overlapping jobs
+    cannot keep the merge away: the next job of the stage takes another free folder, or a new one, and when it must wait the
+    reason is `MergeWaiting` (`jobs why`: "the folder of its output waits for a merge"; the folder counts as busy for
+    `outputs_busy`).
+  - *Restart story* (`guard::restart`; read from the record, never from file presence). An open layer whose `lock` no process
+    holds closes as not good; then no layer open and none good: the layers are dropped and the lower stays; one good layer
+    closed: the folder stays `Shared` and the next `settle_layers` merges it. `Changing(Merge)` is trashed whole, as before. The
+    layer folders the record does not name are removed (`sweep_layers`). A restart twice is a restart once.
+  - A scratch view over a folder is a layer on record that always closes as not good: it blocks a merge while it reads the
+    folder and is removed at its end (`release_scratch`).
   - Where the merged view differs from what the job saw: a job that wrote through a hard link into the lower file in
-    place (copy-up gives the layer its own inode, so the lower file stays and the layer's wins: the same view); files
-    that changed in the folder while the job ran (none: the `seed` lock keeps every writer out); a rename of a lower
-    directory (the kernel answers `EXDEV`, no redirect is made, so the tool copies, as on any overlay).
+    place (copy-up gives the layer its own inode, so the lower file stays and the layer's wins: the same view); a rename of a
+    lower directory (the kernel answers `EXDEV`, no redirect is made, so the tool copies, as on any overlay). Each job sees the
+    lower as it was when its layer opened.
 - **The file-system matrix** (`tests/fs_matrix.rs`, stage `fsmatrix`). One mounted ext4, xfs and btrfs
   (`tooling/fs-matrix-setup.sh`) run the same life of a folder: a file system that clones clones, ext4 starts a layer and
   merges it. The folder with the mounts is the runner's own word: `fs-matrix = "PATH"` under `[features]` of its
@@ -1246,8 +1262,9 @@ attempt ends. A running job's `mem-peak` file (written by job-exec) sets what it
   directory that holds a file of the tree gets the newest mtime of the files below it, so a new or changed file (mtime now)
   moves its directory and every parent to the tree root. A directory that held a file of the manifest which the tree no
   longer has gets mtime now, with its parents. A directory with no tree file is left as it is.
-- **Writers of a folder (2026-12-19).** A prune and a layer merge change a folder only under `hold`, then `seed`
-  exclusive: a folder that a layer or a copy reads is left as it is (`prune_unused` takes `seed` too). Nothing trims part
+- **Writers of a folder (2026-12-19).** A prune changes a folder only under `hold`, then `seed`
+  exclusive: a folder that a layer or a copy reads is left as it is (`prune_unused` takes `seed` too). A layer merge changes
+  a folder only when its record has no layer open, under the partition's lock. Nothing trims part
   of a folder (no `folder-cap`, no `drop-order`): the disk guard drops whole idle folders and the quota's shortfall says
   what stays. A prune or a merge that cannot finish, or a merge that replaced a folder of the prune rule, records the
   folder as unknown
@@ -1262,7 +1279,7 @@ attempt ends. A running job's `mem-peak` file (written by job-exec) sets what it
   (`Pool::settle_writable`) takes the folder's `hold`, makes its files and folders writable by their owner
   (`make_writable`, no link followed) and records `settle-end`; its content is as it was. The serve's log names the time
   as `outputs-writable`. A restart leaves a settling folder as it is (the hello runs the walk again), because a walk
-  changes modes only. A layered folder needs no walk: its merge changes the modes it needs.
+  changes modes only. A layer that merged brings its files with the modes the job's tool gave them, so the merged folder owes the walk too (`Pool::finish_layers` records `settle-begin` after the merge); a dropped layer changed nothing and owes none.
 - **Where results are read.** `LaunchReq::pooled` carries the leased `data/` paths; `prepare` mounts them
   (`output_mounts`). The runner reads the build output from the lease, never from the slot. A `mount` output also gets an
   empty mountpoint in the source.
@@ -1702,23 +1719,38 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
 - **The quota is enforced by events only.** `why_due` also gives `Quota` when what drgnx keeps is over the owner's quota (a
   job's end, a commit, a pull); a pass the check interval's timer starts plans with no quota (the timer exists for
   writers outside drgnx, which send no event, and they do not change drgnx's own bytes).
-- **A quota that cannot be met takes the free items, and says so.** Step 2 of the plan (`forseti::disk::plan::plan_noted`)
+- **An artifact copy is valued by its measured cost.** The hub's pins carry the cost of each artifact copy on the runner
+  (`forseti::disk::Pins::costs`, whole seconds, from the hub's artifact table, its one holder: `Queue::disk_pins`). The
+  plan, a `reclaim` and the `disk` report's values read an item's cost from there (`forseti::disk::value::with_costs`),
+  in place of its kind's prior; the runner keeps no copy of its own. A copy fetched from another machine has no build
+  of its own, so before this every artifact was valued by the prior, and a 0.7 GB input that cost minutes looked as
+  cheap per byte as anything else.
+- **A budget that cannot be met takes no live item, and says so.** Step 2 of the plan (`forseti::disk::plan::plan_noted`)
   removes what is free (not active, not pinned, not queued, not the newest pool folder of a stage, not within `min-age`),
   the items that are cheap to make again first. In one class the role that is most over its budget goes first: the quota
   is split between the roles (`forseti::disk::roles::role_budgets`) in the ratio of what their newest folders hold, so no
-  setting exists. A newest folder never goes for a quota. When the free items cannot cover the bytes over the quota, it
-  returns a `Shortfall` after it took them, naming the biggest item that stays (with its role) and what holds it (`HeldBy`: a running job, a queued job,
+  setting exists. A newest folder never goes for a quota. When the free items cannot cover the bytes over the quota, the
+  step takes only the dead items (`PlanPins::dead`) and none of the live ones: they would be lost for nothing, and what
+  the next check needs is among them (the desktop's passes took the gate's inputs again and again for a `total` that the
+  newest folders kept unmet). Steps 4 (a kind's `max`) and 5 (`total`) follow the same rule; steps 1 and 3 (free space)
+  do not. Each unmet budget is a `Shortfall` (`Budget`: quota, max of a kind, total), naming the biggest pool folder that
+  stays (`PoolFolder`) and the biggest item that stays (with its role) and what holds it (`HeldBy`: a running job, a queued job,
   the newest pool folder of its stage (`PlanPins::newest`, which yields as a queued job's pin does), the user's pin, the
   item's `min-age`, or the blob store); the words are `HeldBy::words`, the same on the log, in `runner disk` and in a
-  job's wait text. The runner keeps it (`DiskState::short`), tells the log
+  job's wait text. The runner keeps the first of a pass (`DiskState::short`), tells the log
   once per holder, and carries it in the `disk` report (`quota_short`; `runner disk`, the machine block of `jobs
   status`, and the wait text of a job refused meanwhile show it). Before each removal for the quota, `carry_out` reads the
   quota from the register again, so a quota that is met by now takes nothing more.
 - **An item whose folder is gone leaves the register.** A planned item at rest whose every path is missing (a folder
   removed by hand) is forgotten in the same pass (`forget_if_gone`): removed, 0 bytes freed, no ratio learns from it.
   The register (`register.json` under the runner folder, one writer: `Register::change`) is the only record of what
-  drgnx keeps; a runner restart reads it, it does not scan the disk (only `reconcile`, at a timer pass, drops items whose
-  folder is gone and adds unknown folders).
+  drgnx keeps; a runner restart does not scan the disk for unknown folders (only `reconcile`, at a timer pass, adds
+  those). `Register::forget_gone` drops every item (a pool folder too) at rest, held or planned whose every folder is
+  gone, with 0 bytes freed. It runs at the start of `serve` (after the restart steps) and before each pass that plans,
+  so a runner folder that moved to a disk with no pool never has its recorded bytes counted for the quota, and no real
+  item goes for them. An entry whose maker is alive (its maker's lock or the folder's `hold` is held: the entry comes
+  before the folder, R1) is never dropped. `reconcile` uses the same rule. The free-space timer runs only while a job or an offer waits for
+  disk, so an idle runner depends on these two events.
 - **Warm pool folders follow the toolchain.** The hub's pins carry `toolchain:sha256:<hex>` for each running or queued
   job (the key its pool folders are partitioned by: an image artifact's key, or a pulled image's platform digest). The
   plan keeps the newest folder of a stage only for such a toolchain, and for the toolchain each output's pool used last
