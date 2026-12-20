@@ -269,19 +269,11 @@ fn rank(mut values: Vec<u64>, pct: usize) -> u64 {
 
 /// The class of each of ROWS (oldest first). A row is cold when it borrowed no folder at the same epoch, or it is
 /// censored, or it measured one of the key's heavy units at 80 % or more of that unit's known peak. The known peaks
-/// come from the rows that are cold by the first two reasons.
+/// come from the rows that borrowed no folder at the same epoch and are not censored: a censored run stopped early, so
+/// its unit peaks are known of nothing, and a class must not change when the prune drops that row.
 pub fn classify(rows: &[HistRow], s: &SizingSettings) -> Vec<Class> {
     let first = |r: &HistRow| r.sz.reuse != Reuse::SameEpoch || r.sz.censored_mem;
-    let mut known: BTreeMap<&str, u64> = BTreeMap::new();
-    for r in rows.iter().filter(|r| usable(r) && first(r)) {
-        for (name, peak) in &r.sz.units {
-            let e = known.entry(name.as_str()).or_default();
-            *e = (*e).max(*peak);
-        }
-    }
-    let mut by_peak: Vec<(&str, u64)> = known.iter().map(|(n, p)| (*n, *p)).collect();
-    by_peak.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-    let heavy: Vec<(&str, u64)> = by_peak.into_iter().take(s.heavy_units).collect();
+    let heavy = heavy_units(rows.iter().filter(|r| usable(r)), s);
     rows.iter()
         .map(|r| {
             let heavy_measured = r.sz.units.iter().any(|(n, p)| {
@@ -296,6 +288,26 @@ pub fn classify(rows: &[HistRow], s: &SizingSettings) -> Vec<Class> {
             }
         })
         .collect()
+}
+
+/// The heavy units of ROWS with their known peaks, biggest first, at most `heavy-units` of them: the one rule of
+/// [`classify`] and the estimate. Only a row that borrowed no folder at the same epoch and is not censored knows a
+/// unit's peak (a censored run stopped early).
+fn heavy_units<'a>(
+    rows: impl Iterator<Item = &'a HistRow>,
+    s: &SizingSettings,
+) -> Vec<(&'a str, u64)> {
+    let mut known: BTreeMap<&str, u64> = BTreeMap::new();
+    for r in rows.filter(|r| r.sz.reuse != Reuse::SameEpoch && !r.sz.censored_mem) {
+        for (name, peak) in &r.sz.units {
+            let e = known.entry(name.as_str()).or_default();
+            *e = (*e).max(*peak);
+        }
+    }
+    let mut by_peak: Vec<(&str, u64)> = known.into_iter().collect();
+    by_peak.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    by_peak.truncate(s.heavy_units);
+    by_peak
 }
 
 /// The estimate of one source's ROWS (any order): known when one is cold, else none.
@@ -355,10 +367,11 @@ fn known(rows: &[HistRow], s: &SizingSettings, source: Source) -> Option<Estimat
         .map(|(n, p)| (n.to_string(), p))
         .collect();
     units.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    let heavy = units
-        .iter()
-        .take(s.heavy_units)
-        .map(|u| u.0.clone())
+    // the heavy units by classify's rule: only cold rows that are not censored know a unit's peak (a censored run
+    // stopped early); `units` keeps the censored peaks, the lower bounds they are
+    let heavy = heavy_units(cold_rows.iter().copied(), s)
+        .into_iter()
+        .map(|(n, _)| n.to_string())
         .collect();
     let mut par: Vec<f64> = cold_rows
         .iter()

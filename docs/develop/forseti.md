@@ -271,7 +271,8 @@ a timer or a count of runs.
 - **The window estimate** (`estimate::window_of(&Rows, &SizingSettings)`, pure): `Known` (a cold window and its envelope, the warm
   figure, the units, the parallelism, the source: this machine, a neighbour key, another machine), `Partial` (warm rows
   only) or `Unknown` (no rows, or only disturbed ones). A *cold* row borrowed no folder at the same epoch, or is
-  censored, or measured a heavy unit at 80 % of its known peak. The envelope is the biggest sample of the last
+  censored, or measured a heavy unit at 80 % of its known peak. Known peaks come only from cold rows that are not
+  censored (a censored run stopped early), so a class does not change when the prune drops a censored row. The envelope is the biggest sample of the last
   `cold-runs` cold rows; it never falls with age.
 - **The need** (`grant::need(est, n, unit_mib)`): `max(256 MiB + sum of the n biggest unit peaks, the biggest cold
   sample at jobs ≤ n)`. `grant::size(est, ctx, settings)` picks the largest `{jobs}` whose `need × cap-margin` fits
