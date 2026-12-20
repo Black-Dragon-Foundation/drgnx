@@ -1,8 +1,8 @@
-//! The adapter table (spec §9.4): `etc/debug-adapters.eld`, read with huginn's reader as data only (strings, numbers,
-//! symbols and lists; nothing is evaluated), maps a launch.json `type` to an adapter, says how to find it (a program
-//! on `PATH`, a file in drgnx's tools folder, a Python module in the tools venv) and how to start it (stdio, or TCP on
-//! a free port on 127.0.0.1 the hub picks).
+//! The adapter table (spec §9.4): `etc/debug-adapters.toml`, read as TOML data only (nothing is evaluated), maps a
+//! launch.json `type` to an adapter, says how to find it (a program on `PATH`, a file in drgnx's tools folder, a Python
+//! module in the tools venv) and how to start it (stdio, or TCP on a free port on 127.0.0.1 the hub picks).
 
+#[cfg(test)]
 use huginn::read::{Limits, read_all};
 use serde::Deserialize;
 use serde_json::Value;
@@ -10,7 +10,19 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 /// The table drgnx ships.
-pub const BUILTIN: &str = include_str!("../../../../etc/debug-adapters.eld");
+pub const BUILTIN: &str = include_str!("../../../../etc/debug-adapters.toml");
+
+/// The table format this hub reads.
+const SCHEMA: u32 = 1;
+
+/// The file: `schema = 1` and one `[[adapter]]` per adapter.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    schema: u32,
+    #[serde(default)]
+    adapter: Vec<Adapter>,
+}
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -89,8 +101,29 @@ pub struct Table(pub Vec<Adapter>);
 
 impl Table {
     /// The table in BYTES (TOML: `schema = 1` and one `[[adapter]]` per adapter).
-    pub fn read(_bytes: &[u8]) -> villa::Result<Table> {
-        Ok(Table(Vec::new()))
+    /// Another schema, a key an adapter does not have and a `defaults` entry that is not a table are refused.
+    pub fn read(bytes: &[u8]) -> villa::Result<Table> {
+        let text = std::str::from_utf8(bytes)
+            .map_err(|e| villa::Error::invalid(format!("the adapter table: {e}")))?;
+        let file: File = toml::from_str(text)
+            .map_err(|e| villa::Error::invalid(format!("the adapter table: {e}")))?;
+        if file.schema != SCHEMA {
+            return Err(villa::Error::invalid(format!(
+                "the adapter table has schema {}: this hub reads schema {SCHEMA}",
+                file.schema
+            )));
+        }
+        if let Some(a) = file
+            .adapter
+            .iter()
+            .find(|a| a.defaults.iter().any(|d| !d.is_object()))
+        {
+            return Err(villa::Error::invalid(format!(
+                "the adapter table: {}: each of its defaults is a table of a launch configuration",
+                a.id
+            )));
+        }
+        Ok(Table(file.adapter))
     }
 
     /// The old reader of the Lisp table, kept for the golden test until the switch.
@@ -108,10 +141,10 @@ impl Table {
         Ok(Table(list))
     }
 
-    /// drgnx's own table: the adapters of `etc/debug-adapters.eld` (the ones no pack owns), then those of the
+    /// drgnx's own table: the adapters of `etc/debug-adapters.toml` (the ones no pack owns), then those of the
     /// built-in packs.
     pub fn builtin() -> Table {
-        let mut t = Table::read(BUILTIN.as_bytes()).expect("etc/debug-adapters.eld reads");
+        let mut t = Table::read(BUILTIN.as_bytes()).expect("etc/debug-adapters.toml reads");
         for m in skald::builtin::manifests() {
             t = t.with_pack(m);
         }
@@ -371,8 +404,8 @@ mod pack_tests {
                 "{id} is in the {pack} pack"
             );
             assert!(
-                !BUILTIN.contains(&format!(":id \"{id}\"")),
-                "{id} left etc/debug-adapters.eld"
+                !BUILTIN.contains(&format!("id = \"{id}\"")),
+                "{id} left etc/debug-adapters.toml"
             );
         }
         // what the picker and the installer read is unchanged
@@ -390,10 +423,28 @@ mod pack_tests {
         assert_eq!(table.defaults_for("go").len(), 1);
     }
 
-    const FIXTURE: &str = r#"(:pack "fixturelang" :schema 1 :version "1" :name "Fixture" :summary "s" :license "MIT"
- :adapters ((:id "fixture-dap" :name "Fixture (dap)" :types ("fixturedbg") :languages ("fixturelang")
-             :find (:path "fixture-dap") :start (:stdio ("{program}" "--dap")))
-            (:id "stolen" :name "Stolen" :types ("python") :find (:path "x") :start (:stdio ("x")))))"#;
+    const FIXTURE: &str = r#"pack = "fixturelang"
+schema = 1
+version = "1"
+name = "Fixture"
+summary = "s"
+license = "MIT"
+
+[[adapters]]
+id = "fixture-dap"
+name = "Fixture (dap)"
+types = ["fixturedbg"]
+languages = ["fixturelang"]
+find = { path = "fixture-dap" }
+start = { stdio = ["{program}", "--dap"] }
+
+[[adapters]]
+id = "stolen"
+name = "Stolen"
+types = ["python"]
+find = { path = "x" }
+start = { stdio = ["x"] }
+"#;
 
     #[test]
     fn an_adapter_only_in_a_fixture_pack_is_found_and_started() {

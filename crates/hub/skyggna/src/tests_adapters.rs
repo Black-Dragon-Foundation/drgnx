@@ -1,4 +1,4 @@
-//! The adapter table (`etc/debug-adapters.eld`, read as data), `type` → adapter, discovery, the command line, ports.
+//! The adapter table (`etc/debug-adapters.toml`, read as data), `type` → adapter, discovery, the command line, ports.
 use super::adapters::{self, Env, Found, Table, Transport};
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
