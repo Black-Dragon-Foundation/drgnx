@@ -285,10 +285,15 @@ pub struct Store {
     beat: Arc<saman::beat::Beat>,
 }
 
-/// A thread's beat named NAME: not critical (the thread does not know its place in the hub). The owner that opened the
-/// store and knows its stall stops the hub's work says so: `store.beat().set_critical(true)`.
+/// A thread's beat named NAME: `Shown` (the thread does not know its place in the hub). The owner that opened the store
+/// and knows its stall stops the hub's work says so: `store.beat().set_health(Health::Service)`.
 pub(crate) fn beat_of(name: &'static str) -> Arc<saman::beat::Beat> {
-    saman::beat::Beat::new(name, &["request", "commit", "maintain"], BUDGET, false)
+    saman::beat::Beat::new(
+        name,
+        &["request", "commit", "maintain"],
+        BUDGET,
+        saman::beat::Health::Shown,
+    )
 }
 
 /// The label of a `COMMIT` in the beat (see [`beat_of`]).

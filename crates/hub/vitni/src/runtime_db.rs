@@ -137,8 +137,8 @@ pub fn open_on(
     // wait): the hub lock lets one hub run and an ended process holds no lock, so it is a real fault and the start ends
     // with it
     let (store, handle) = urdr::Store::spawn_on(b, spec(), disks).map_err(fail)?;
-    // a request of runtime.db that stands still stops the hub's work: the watchdog counts its stall
-    store.beat().set_critical(true);
+    // a request of runtime.db that stands still stops the hub's work: the watchdog says `degraded`, it holds no ping
+    store.beat().set_health(saman::beat::Health::Service);
     Ok((store, handle))
 }
 

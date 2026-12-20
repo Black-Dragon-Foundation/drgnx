@@ -15,7 +15,7 @@
 //! Each beat's time without progress is counted here, from the looks, never from the beat's own clock: the age a beat
 //! reports is only used the first time it is seen.
 
-use saman::beat::{BeatNow, State};
+use saman::beat::{BeatNow, Health, State};
 use serde_json::{Value, json};
 use std::time::Duration;
 use stund::real::Instant;
@@ -48,6 +48,10 @@ pub(crate) enum Act {
     UncountHang,
     /// End the process with EXIT now (the forced end): launchd has no watchdog, so a hub that stays stalled ends itself.
     ForcedEnd(crate::Exit),
+    /// The `Service` beat of this name stalled: it is `degraded` in `status` until it moves ([`Act::Recovered`]).
+    Degraded(&'static str),
+    /// The `Service` beat of this name moves again.
+    Recovered(&'static str),
 }
 
 /// What the watch saw of one beat at its last look.
@@ -156,7 +160,7 @@ impl Watch {
         let stalled: Vec<&BeatNow> = beats
             .iter()
             .enumerate()
-            .filter(|(i, b)| b.critical && self.is_stalled(*i, b))
+            .filter(|(i, b)| b.health != Health::Shown && self.is_stalled(*i, b))
             .map(|(_, b)| b)
             .collect();
         let mut acts = Vec::new();

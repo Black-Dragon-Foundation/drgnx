@@ -131,7 +131,7 @@ pub struct ReportNow {
 }
 
 impl OwnerReport {
-    /// A report whose beat is called NAME (critical: the queue's owner thread is what the hub's jobs wait on).
+    /// A report whose beat is called NAME (`Service`: the queue's owner thread is what the hub's jobs wait on; its stall is `degraded`, never a held ping).
     pub fn new(name: &'static str) -> OwnerReport {
         OwnerReport {
             phase: AtomicU8::new(0),
@@ -143,7 +143,12 @@ impl OwnerReport {
             queued_at: std::sync::Mutex::default(),
             behind_depth: AtomicU64::new(0),
             behind_since_ms: AtomicU64::new(0),
-            beat: crate::beat::Beat::new(name, PHASE_LABELS, BEAT_BUDGET, true),
+            beat: crate::beat::Beat::new(
+                name,
+                PHASE_LABELS,
+                BEAT_BUDGET,
+                crate::beat::Health::Service,
+            ),
         }
     }
 

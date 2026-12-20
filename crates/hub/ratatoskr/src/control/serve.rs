@@ -8,7 +8,7 @@ use super::notify::Notifier;
 use super::watch::{Act, Watch};
 use super::{Control, Log, Published, Stop};
 use runstav::control::{LINE_WITHIN, MAX_CLIENTS, MAX_LINE, answer_line};
-use saman::beat::{Beat, BeatNow, State};
+use saman::beat::{Beat, BeatNow, Health, State};
 use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
@@ -127,7 +127,12 @@ pub(super) fn start(
     let at_limit = hangs.recent(wall_secs()) >= hangs::LIMIT;
     let (drain_tx, drain_rx) = channel();
     let (notice_tx, notice_rx) = tokio::sync::mpsc::channel(8);
-    let own = Beat::new("control", &["serve"], Duration::from_secs(1), true);
+    let own = Beat::new(
+        "control",
+        &["serve"],
+        Duration::from_secs(1),
+        Health::Process,
+    );
     own.busy(0);
     let log = Log::start();
     if at_limit {
@@ -155,6 +160,7 @@ pub(super) fn start(
             if launchd { watch.launchd() } else { watch }
         },
         hangs,
+        degraded: Vec::new(),
         drains: Vec::new(),
         drain_rx,
         log,
@@ -214,6 +220,9 @@ struct Server {
     own: Arc<Beat>,
     watch: Watch,
     hangs: Hangs,
+    /// The `Service` beats that stand still now: written only by the acts of [`Watch::look`] (this thread), read by `status`.
+    /// Nothing is stored: the list is derived from the beats at each look, so a restart starts with none.
+    degraded: Vec<&'static str>,
     drains: Vec<Drain>,
     drain_rx: Receiver<Drain>,
     log: Log,
@@ -394,7 +403,7 @@ impl Server {
         let late: Vec<&str> = beats
             .iter()
             .enumerate()
-            .filter(|(i, b)| b.critical && self.watch.is_stalled(*i, b))
+            .filter(|(i, b)| b.health == Health::Process && self.watch.is_stalled(*i, b))
             .map(|(_, b)| b.name)
             .collect();
         json!({"ok": late.is_empty(), "late": late})
@@ -418,7 +427,11 @@ impl Server {
                     "progress": b.progress,
                     "age_ms": b.age.as_millis() as u64,
                     "budget_ms": b.budget.as_millis() as u64,
-                    "critical": b.critical,
+                    "health": match b.health {
+                        Health::Process => "process",
+                        Health::Service => "service",
+                        Health::Shown => "shown",
+                    },
                     "stale": self.watch.is_stalled(i, b),
                 })
             })
@@ -445,6 +458,9 @@ impl Server {
             "fds": p.fds.load(Ordering::Relaxed),
             "fd_limit": p.fd_limit.load(Ordering::Relaxed),
             "stalled": self.watch.stalled(),
+            // the `Service` beats that stand still now (a store, the runners' queue, a child, a link): the hub lives, and
+            // the part is stuck until it moves or the user restarts the hub
+            "degraded": self.degraded,
             // the hub's own work that holds the runtime (a task dump): never a silent excuse
             "own_work": crate::stacks::own::own_json(
                 saman::stall::own_now(stund::real::instant()),
@@ -489,6 +505,15 @@ impl Server {
                 Act::UncountHang => {
                     self.hangs.remove_last();
                     self.log.info("the stall ended: the hang is not counted".into());
+                }
+                Act::Degraded(name) => {
+                    if !self.degraded.contains(&name) {
+                        self.degraded.push(name);
+                    }
+                }
+                Act::Recovered(name) => {
+                    self.degraded.retain(|d| *d != name);
+                    self.log.info(format!("{name} moves again: no longer degraded"));
                 }
                 Act::ForcedEnd(exit) => {
                     self.log

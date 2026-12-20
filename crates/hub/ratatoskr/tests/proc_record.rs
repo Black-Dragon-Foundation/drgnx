@@ -340,7 +340,12 @@ fn a_held_writer_never_holds_a_spawn_and_its_beat_says_so() {
             // SAFETY: getppid(2) has no memory effects.
             let group = unsafe { libc::getppid() };
             let changes = draugr::groups::subscribe();
-            let beat = saman::beat::Beat::new("proc-record-test", &["write"], LIMIT, false);
+            let beat = saman::beat::Beat::new(
+                "proc-record-test",
+                &["write"],
+                LIMIT,
+                saman::beat::Health::Shown,
+            );
             let (tx, mut synced) = watch::channel(0);
             let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
             let hold = Arc::new(AtomicBool::new(true));

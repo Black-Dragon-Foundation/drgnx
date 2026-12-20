@@ -955,9 +955,14 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             None => std::future::pending().await,
         }
     });
-    // the accept loop's beat (critical): its interval ticks inside the loop's `select!`, so a runtime that stops
+    // the accept loop's beat (`Process`): its interval ticks inside the loop's `select!`, so a runtime that stops
     // running this task stops the beat
-    let accept_beat = saman::beat::Beat::new("accept", &["serve"], Duration::from_secs(1), true);
+    let accept_beat = saman::beat::Beat::new(
+        "accept",
+        &["serve"],
+        Duration::from_secs(1),
+        saman::beat::Health::Process,
+    );
     accept_beat.busy(0);
     // a task on the runtime: the hub's own work that holds the runtime (a task dump) makes it late, which is no stall
     accept_beat.set_runtime_bound(true);
@@ -1461,8 +1466,8 @@ async fn open_store(
     .await
     .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())?;
-    // a batch of work.db that stands still stops the hub's work: the watchdog counts its stall
-    writer.beat().set_critical(true);
+    // a batch of work.db that stands still stops the hub's work: the watchdog says `degraded`, it holds no ping
+    writer.beat().set_health(saman::beat::Health::Service);
     // the writer runs the rule before it serves anything: a tick's answer comes after it
     handle.tick().await;
     match handle.status().last_open {

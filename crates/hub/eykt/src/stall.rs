@@ -242,7 +242,8 @@ fn start_to(
         .iter()
         .take(workers.clamp(1, CANARY_NAMES.len()))
         .map(|name| {
-            let beat = saman::beat::Beat::new(name, &["tick"], threshold, true);
+            let beat =
+                saman::beat::Beat::new(name, &["tick"], threshold, saman::beat::Health::Process);
             // a canary is late while the hub's own work (a task dump) holds the runtime: that is not judged
             beat.set_runtime_bound(true);
             beat
