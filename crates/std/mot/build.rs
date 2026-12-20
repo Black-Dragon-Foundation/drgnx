@@ -1,12 +1,10 @@
-//! Generates the `Token` enum from `themes/tokens.eld`: the file is the table, the enum cannot drift from it.
+//! Generates the `Token` enum from `themes/tokens.toml`: the file is the table, the enum cannot drift from it.
 
-#[path = "src/sexp.rs"]
-mod sexp;
+#[path = "src/table.rs"]
+mod table;
 
 use std::os::fd::AsFd;
 use std::path::Path;
-
-use sexp::Item;
 
 fn pascal(name: &str) -> String {
     name.split('-')
@@ -24,44 +22,32 @@ fn main() -> villa::Result<()> {
 }
 
 fn generate(b: &saman::Blocking) -> villa::Result<()> {
-    annall::cli_out("cargo::rerun-if-changed=themes/tokens.eld")?;
+    annall::cli_out("cargo::rerun-if-changed=themes/tokens.toml")?;
+    annall::cli_out("cargo::rerun-if-changed=src/table.rs")?;
     let root = stig::var("CARGO_MANIFEST_DIR")
         .ok_or_else(|| villa::Error::internal("The build has no CARGO_MANIFEST_DIR."))?;
     let themes = Path::new(&root).join("themes");
-    let path = themes.join("tokens.eld");
+    let path = themes.join("tokens.toml");
     let dir = eitri::open_path(b, &themes, eitri::Kind::Dir).map_err(|e| {
         villa::Error::io("The themes folder could not be opened.").with_detail(format!("{e:?}"))
     })?;
     let bytes =
-        eitri::read_regular(b, dir.fd.as_fd(), Path::new("tokens.eld"), 1 << 20).map_err(|e| {
+        eitri::read_regular(b, dir.fd.as_fd(), Path::new("tokens.toml"), 1 << 20).map_err(|e| {
             villa::Error::io(format!("{} could not be read.", path.display()))
                 .with_detail(format!("{e:?}"))
         })?;
-    let forms = sexp::parse(&String::from_utf8_lossy(&bytes))
-        .map_err(|e| villa::Error::invalid(format!("tokens.eld:{}: {}", e.line, e.message)))?;
-    let Some(Item::List(items)) = forms.first() else {
-        return Err(villa::Error::invalid("tokens.eld holds no form."));
-    };
+    let rows = table::parse_tokens(&String::from_utf8_lossy(&bytes))?;
     let mut variants = String::new();
     let mut all = String::new();
     let mut names = String::new();
     let mut kinds = String::new();
     let mut docs = String::new();
-    for item in items {
-        let Item::List(e) = item else { continue };
-        let [Item::Atom(name), Item::Atom(kind), Item::Str(doc)] = e.as_slice() else {
-            return Err(villa::Error::invalid(
-                "tokens.eld: an entry is not (name kind \"doc\").",
-            ));
-        };
-        let kind = match kind.as_str() {
-            "colour" => "Kind::Colour",
-            "metric" => "Kind::Metric",
-            other => {
-                return Err(villa::Error::invalid(format!(
-                    "tokens.eld: `{name}` has the kind `{other}`: colour or metric."
-                )));
-            }
+    for table::TokenRow { name, kind, doc } in &rows {
+        // parse_tokens refused every other kind
+        let kind = if kind == "colour" {
+            "Kind::Colour"
+        } else {
+            "Kind::Metric"
         };
         let v = pascal(name);
         variants += &format!("    /// {doc}\n    {v},\n");
@@ -71,7 +57,7 @@ fn generate(b: &saman::Blocking) -> villa::Result<()> {
         docs += &format!("            Token::{v} => {doc:?},\n");
     }
     let out = format!(
-        "/// A token of the kit: a colour or a metric a theme gives a value (generated from `themes/tokens.eld`).\n\
+        "/// A token of the kit: a colour or a metric a theme gives a value (generated from `themes/tokens.toml`).\n\
          #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]\n\
          pub enum Token {{\n{variants}}}\n\n\
          impl Token {{\n\
