@@ -488,7 +488,8 @@ registry) and a registry package with no checksum are refused, by the package's 
 The fetch is then two steps in one job: the runner downloads the list itself, through a proxy of its own (the hosts of
 the fetch; a package that the runner's store of files holds already is linked, not downloaded: a lock change fetches
 only the new packages), and then the preset's `steps` run in the container with **no network** (for `cargo`: unpack the
-crates into the vendored folder). The resolving fetch (`deps-cargo-resolve`) has no list: it needs the network for the
+crates into the vendored folder, then give every vendored file and folder one fixed time, so that a copy made again
+does not make cargo run the build scripts that watch a vendored folder again). The resolving fetch (`deps-cargo-resolve`) has no list: it needs the network for the
 resolver, and runs its own `resolve-steps`.
 
 A stage with `deps` has no `hosts`: the network belongs to the fetch. `deps` needs a `preset` and a `toolchain`. A preset

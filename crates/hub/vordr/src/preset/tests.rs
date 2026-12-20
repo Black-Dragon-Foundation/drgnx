@@ -527,7 +527,7 @@ fn the_cargo_unpack_gives_every_vendored_path_one_fixed_time() {
         .collect::<Vec<_>>()
         .join(" ; ");
     let fixed = line
-        .find("find vendor -exec touch -h -d @0 {} +")
+        .find("find vendor -print0 | xargs -0 touch -h -d @0")
         .unwrap_or_else(|| panic!("no fixed time on the vendored paths: {line}"));
     let written = line.rfind(".cargo-checksum.json").unwrap();
     assert!(
