@@ -182,8 +182,8 @@ impl Probe {
             io_full10: self.pressure(b, "io")?.full.map(|f| f.avg10).unwrap_or(0.0),
             // the user's apps are read apart on a shared machine, where a person works
             app_mem_some10: match limits.role {
-                forseti::MachineRole::Shared => self.app_pressure(b)?.map(|p| p.some.avg10),
-                forseti::MachineRole::Dedicated => None,
+                MachineRole::Shared => self.app_pressure(b)?.map(|p| p.some.avg10),
+                MachineRole::Dedicated => None,
             },
         };
         let m = MachineState {
