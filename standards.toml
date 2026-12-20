@@ -88,7 +88,6 @@ einherjar = { clean = true, state = true }
 vegvisir = { clean = true, state = true }
 hrafn-embed = { clean = true, state = true }
 hermod = { clean = true, state = true }
-huginn = { clean = true, state = true }
 hlidskjalf = { clean = true, state = true }
 vefr = { clean = true, state = true }
 skra = { clean = true, state = true }
@@ -971,38 +970,39 @@ restart = "read from the file"
 writers = ["crates/hub/urdr/", "crates/hub/norn/"]
 
 # The layers: a crate may not depend on these, directly or through other workspace crates (cargo metadata).
-# Settings files are read through skipan and key profiles through lykill: the UI crates do not read huginn themselves.
+# Settings files are read through skipan and key profiles through lykill: the UI crates do not edit TOML files
+# themselves (no `toml_edit`).
 # The token table has no settings: it sits under glitnir, skel, sja and smidja, which may use it (the switch is skipan's).
 [[layer]]
 crate = "mot"
-may_not_depend = ["skipan", "huginn"]
+may_not_depend = ["skipan", "toml_edit"]
 
 [[layer]]
 crate = "glitnir"
-may_not_depend = ["huginn"]
+may_not_depend = ["toml_edit"]
 
 # The view crates draw in logical units and never call Glitnir (scale-zoom): only the compositor takes pixels.
 [[layer]]
 crate = "sja"
-may_not_depend = ["huginn", "glitnir"]
+may_not_depend = ["toml_edit", "glitnir"]
 
 [[layer]]
 crate = "smidja"
-may_not_depend = ["huginn", "glitnir"]
+may_not_depend = ["toml_edit", "glitnir"]
 
 [[layer]]
 crate = "skel"
-may_not_depend = ["huginn"]
+may_not_depend = ["toml_edit"]
 
 # The text stack takes its fonts as a plain value (`FontSettings`); the editor maps its settings in (`app/src/fonts.rs`).
 # It knows no settings store, no hub wire and no view crate.
 [[layer]]
 crate = "stafr"
-may_not_depend = ["skipan", "runstav", "smidja", "huginn"]
+may_not_depend = ["skipan", "runstav", "smidja", "toml_edit"]
 
 [[layer]]
 crate = "ritari"
-may_not_depend = ["huginn"]
+may_not_depend = ["toml_edit"]
 
 # ui-never-waits (data-flow design 5): a UI crate holds no database and no store crate; it asks the hub, and the answer
 # comes back through saman's UiQueue.

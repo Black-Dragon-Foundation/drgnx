@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 use super::Finding;
 
 /// Why the file at REL (relative to the repository) may not exist, or none when it may.
-pub(super) fn refused(_rel: &str) -> Option<&'static str> {
-    None
+pub(super) fn refused(rel: &str) -> Option<&'static str> {
+    (rel.ends_with(".eld") || rel.ends_with(".elc")).then_some(
+        "a Lisp data file: drgnx's data is TOML with a `schema` number and one typed reader in its owner crate",
+    )
 }
 
 /// Every file of the tree that the rule refuses.

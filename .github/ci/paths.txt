@@ -36,7 +36,7 @@ CONTRIBUTING.md               -
 funding.json                  -
 
 # bite cases (changes.sh --self-test): PATHS | REQUEST | SELECTOR | RUN | PARTIAL
-test crates/core/huginn/src/lib.rs       | -        | -                | ALL   | false
+test crates/core/rodd/src/lib.rs         | -        | -                | ALL   | false
 test Cargo.lock                     | -        | -                | ALL   | false
 test .github/workflows/ci.yml               | -        | -                | ALL   | false
 test test/container/nidhogg.sh              | -        | -                | ALL   | false
@@ -46,5 +46,5 @@ test SECURITY.md,LICENSES/GPL-3.0.txt       | -        | -                | -   
 test docs/develop/hub.md                    | -        | -                | ALL   | false
 test crates/hub/hrista/fuzz_targets/line.rs      | -        | -                | rt-fuzz | false
 # narrowed dispatches: what the change needs and the run leaves out makes the run partial
-test crates/core/huginn/src/lib.rs       | rt-linux | -                | rt-linux | true
+test crates/core/rodd/src/lib.rs         | rt-linux | -                | rt-linux | true
 test SECURITY.md                            | rt-linux | -                | rt-linux | false
