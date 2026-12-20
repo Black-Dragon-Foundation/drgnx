@@ -16,6 +16,8 @@ pub(super) struct Said {
     pub(super) slots: Vec<String>,
     pub(super) images: Vec<String>,
     pub(super) on_battery: bool,
+    /// The machine's one ceiling for a job (0: none said).
+    pub(super) ceiling_mib: u64,
 }
 
 #[derive(Default)]
@@ -72,7 +74,7 @@ pub(super) fn state_frame_at(
             free_for_jobs_mib: said.free_mib,
             mode: forseti::ceiling::Mode::Away,
             role: forseti::MachineRole::Dedicated,
-            ceiling_mib: 0,
+            ceiling_mib: said.ceiling_mib,
             need_mib: said.need_mib,
             terms: FreeTerms {
                 avail_mib: said.avail_mib,

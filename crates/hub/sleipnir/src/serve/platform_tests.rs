@@ -199,6 +199,7 @@ fn start_on<W: Write>(
 }
 
 mod act;
+mod admission;
 mod backlog;
 mod cleanup_pass;
 mod copies;
@@ -212,10 +213,13 @@ mod one_writer;
 mod parallel_record;
 mod pool_per_job;
 mod pool_sizing;
+mod presence;
+mod priority;
 mod psi;
 mod pulls;
 mod ready;
 mod record;
+mod reread;
 mod returned;
 mod trigger;
 mod wire;

@@ -206,6 +206,37 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    // [D] pure (the allocator design, spec step 9): a key of the old sizing rules, which the controller replaced, is
+    // refused with its name, in the whole table and in a machine's own
+    #[test]
+    fn a_dead_key_is_refused_with_its_name() {
+        for key in [
+            "cap-margin",
+            "reserve-margin",
+            "warm-reserve",
+            "hold-margin",
+            "hold-floor",
+            "probe-start",
+            "unit-mib",
+            "light-cap",
+            "oom-bump",
+            "free-share",
+            "settle",
+            "danger-settle",
+        ] {
+            let whole = for_machine(&json!({ key: 1 }), "laptop");
+            assert!(
+                whole.as_ref().is_err_and(|e| e.to_string().contains(key)),
+                "{key}: {whole:?}"
+            );
+            let own = for_machine(&json!({"machine": {"laptop": { key: 1 }}}), "laptop");
+            assert!(
+                own.as_ref().is_err_and(|e| e.to_string().contains(key)),
+                "{key}: {own:?}"
+            );
+        }
+    }
+
     // [D] pure: the table of §5.9 decodes; a machine's own keys go over the user's; a wrong key or value names itself
     #[test]
     fn the_sizing_table_decodes_per_machine() {

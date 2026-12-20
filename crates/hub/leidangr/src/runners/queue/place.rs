@@ -467,7 +467,7 @@ impl Queue {
                 continue;
             };
             if rr.waiting_told != Some(yes) {
-                rr.session.send(Frame::JobWaiting { yes });
+                rr.session.send(Frame::JobWaiting { yes, head: None });
                 rr.waiting_told = Some(yes);
             }
             if rr.head_told != told {

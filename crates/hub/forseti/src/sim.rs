@@ -232,6 +232,7 @@ pub fn control_run(m: &ControlMachine, jobs: &[ControlJob], horizon_s: u64) -> C
                     acted: 0,
                     slowed: false,
                     frozen_since_ms: None,
+                    frozen_for: None,
                     tokens: 1,
                 }
             })

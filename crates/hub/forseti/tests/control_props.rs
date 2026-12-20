@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 use forseti::ceiling::{self, Mode};
 use forseti::control::{
-    Action, Ctl, Event, Facts, Head, KeyEstimate, Next, Pressure, Reason, Running, Signal, State,
-    Targets, cache_margin, est_mib, free_for_jobs, owed, step,
+    Action, Ctl, Event, Facts, Head, KeyEstimate, Next, Pressure, Reason, RoomHead, Running,
+    Signal, State, Targets, admit_room, cache_margin, est_mib, free_for_jobs, owed, step,
 };
 use forseti::model::{JobId, MachineRole, Priority};
 use forseti::sizing::SizingSettings;
@@ -102,6 +102,7 @@ struct Live {
     run_ms: u64,
     slowed: bool,
     frozen_since: Option<u64>,
+    frozen_for: Option<Priority>,
 }
 
 impl Live {
@@ -224,6 +225,7 @@ impl World {
                     acted: 0,
                     slowed: l.slowed,
                     frozen_since_ms: l.frozen_since,
+                    frozen_for: l.frozen_for,
                     tokens: u32::from(l.frozen_since.is_none()),
                 })
                 .collect(),
@@ -241,6 +243,14 @@ impl World {
         }
     }
 
+    /// The hub's head that waits for room: the first queued job of the highest priority.
+    fn room_head(&self) -> Option<RoomHead> {
+        self.queue.iter().min_by_key(|p| p.prio).map(|p| RoomHead {
+            prio: Priority::from_number(p.prio),
+            need_mib: if p.rows { p.p95 } else { cache_margin(0) },
+        })
+    }
+
     /// One step with its checks, then the actions applied to the model; returns the actions.
     fn feed(&mut self, e: &Event) -> Result<Vec<Action>, TestCaseError> {
         let f = self.facts();
@@ -253,11 +263,18 @@ impl World {
                 Action::Pull { .. } => self.start_pulled(&f),
                 Action::Slow { job, .. } => self.set(job, |l| l.slowed = true),
                 Action::Unslow { job } => self.set(job, |l| l.slowed = false),
-                Action::Freeze { job, .. } => {
+                Action::Freeze { job, for_prio, .. } => {
                     let now = self.now;
-                    self.set(job, |l| l.frozen_since = Some(now));
+                    let why = *for_prio;
+                    self.set(job, |l| {
+                        l.frozen_since = Some(now);
+                        l.frozen_for = why;
+                    });
                 }
-                Action::Thaw { job } => self.set(job, |l| l.frozen_since = None),
+                Action::Thaw { job } => self.set(job, |l| {
+                    l.frozen_since = None;
+                    l.frozen_for = None;
+                }),
                 Action::Shed { job } | Action::KillPresent { job } => {
                     self.running.retain(|l| l.id != *job);
                 }
@@ -290,6 +307,7 @@ impl World {
                 run_ms: 0,
                 slowed: false,
                 frozen_since: None,
+                frozen_for: None,
             });
         }
     }
@@ -401,7 +419,8 @@ impl World {
             Op::Tick(ms) => self.tick(*ms),
             Op::Enqueue(p) => {
                 self.queue.push(p.clone());
-                self.deliver(Event::JobWaiting)
+                self.deliver(Event::JobWaiting)?;
+                self.deliver(Event::Head(self.room_head()))
             }
             Op::Presence(p) => {
                 self.mode = if *p { Mode::Present } else { Mode::Away };
@@ -446,8 +465,10 @@ impl World {
                     slowed,
                     "start reads the slowed jobs from the facts"
                 );
+                prop_assert_eq!(a.room_head, None, "the head is not stored");
                 self.ctl = a;
-                Ok(())
+                // the hub sends its head again after the hello
+                self.deliver(Event::Head(self.room_head()))
             }
             Op::Head(h) => {
                 self.head = h.clone();
@@ -554,6 +575,15 @@ fn check(
             prop_assert!(
                 fits(f, s, cand),
                 "invariant 1/3: a start fits (free and ceiling)"
+            );
+            // one room formula: the job the controller pulls is never refused for room by the runner's admission,
+            // which reads the state frame the controller sends (the manager's call, 2026-12-20)
+            let frame = n.sent.as_ref().expect("a step sends its state");
+            prop_assert_eq!(
+                admit_room(cand, 0, frame),
+                Ok(()),
+                "admission and the state frame never disagree: {:?}",
+                frame
             );
             prop_assert!(
                 !stage_over(&tg.hold, f, true),
@@ -735,9 +765,62 @@ fn check(
         );
     }
 
+    // P1-P3 (the priority-room design, 8): a slow or freeze for a head names only a job of a lower priority than an
+    // urgent or gate head, a priority freeze needs swap, and priority never kills
+    for a in acts {
+        let room_job = match a {
+            Action::Freeze {
+                job,
+                for_prio: Some(p),
+                ..
+            } => Some((job, *p)),
+            Action::Slow { job, .. } => n.room.as_ref().map(|r| (job, r.prio)),
+            _ => None,
+        };
+        if let Some((job, p)) = room_job {
+            let r = f.running.iter().find(|r| r.job == *job).unwrap();
+            let h = n.room_head;
+            prop_assert!(
+                h.is_some_and(|h| h.takes_room() && h.prio == p),
+                "P1: a room act needs an urgent or gate head of that priority: {h:?}"
+            );
+            prop_assert!(
+                r.priority < p,
+                "P1: a room act names a job of a lower priority"
+            );
+            if matches!(a, Action::Freeze { .. }) {
+                prop_assert!(f.swap, "P3: no priority freeze without swap");
+                // rule 3: the candidates can free what the head lacks
+                let h = h.unwrap();
+                let (free, _) = free_for_jobs(f, s);
+                let cands: u64 = f
+                    .running
+                    .iter()
+                    .filter(|r| r.priority < p && !r.est.protected)
+                    .map(|r| r.need_mib)
+                    .sum();
+                prop_assert!(
+                    cands as i64 >= (h.need_mib + cache_margin(h.need_mib)) as i64 - free,
+                    "P3: a priority freeze only when the candidates can free the head's need"
+                );
+            }
+        }
+        if let Action::Shed { job } | Action::KillPresent { job } = a {
+            prop_assert!(
+                !f.running
+                    .iter()
+                    .any(|r| r.job == *job && r.frozen_for.is_some()),
+                "P2: priority never kills: a priority-frozen job is not killed"
+            );
+        }
+    }
+
     // 11. slow does not feed shed
     for a in acts {
-        if matches!(a, Action::Shed { .. } | Action::Freeze { .. }) {
+        if matches!(
+            a,
+            Action::Shed { .. } | Action::Freeze { for_prio: None, .. }
+        ) {
             let direct = stage_over(&tg.shed, f, true) || stage_over(&tg.freeze, f, true);
             // the others: the user session's signals at their slow targets, and the other jobs' memory some at the
             // slow target of memory some (the table has no target of its own for them)
@@ -758,6 +841,13 @@ fn check(
     for a in acts {
         if let Action::Thaw { job } = a {
             let r = f.running.iter().find(|r| r.job == *job).unwrap();
+            // P4: a priority freeze past `freeze-max` thaws, whatever the memory (priority never kills)
+            let past_max = r
+                .frozen_since_ms
+                .is_some_and(|s| f.now_ms.saturating_sub(s) >= FREEZE_MAX_MS);
+            if r.frozen_for.is_some() && past_max {
+                continue;
+            }
             prop_assert!(
                 !stage_over(&tg.hold, f, true),
                 "invariant 12: a thaw needs the pressure under the hold targets"
@@ -835,11 +925,48 @@ proptest! {
         w.queue.clear();
         w.head = None;
         w.pressure = Pressure::default();
+        w.deliver(Event::Head(None))?;
         for _ in 0..80 {
             w.apply(&Op::Window([0; 6], 0))?;
         }
         prop_assert_eq!(&w.ctl.state, &State::Fill, "every trace reaches Fill when the pressure is calm");
         prop_assert!(w.ctl.slowed.is_empty());
         prop_assert!(w.running.iter().all(|l| l.frozen_since.is_none()), "every frozen job thaws");
+    }
+
+    /// [D] One room formula (the manager's call, 2026-12-20): for any machine and any job, the runner's admission, read
+    /// from the `state` frame the controller sends, says the job fits exactly when the controller's start rule does.
+    #[test]
+    fn admission_and_the_state_frame_never_disagree(
+        dedicated in any::<bool>(),
+        present in any::<bool>(),
+        avail in 0u64..30_000,
+        reserve in 1024u64..6000,
+        needs in proptest::collection::vec(0u64..6000, 0..5),
+        job in plan(),
+    ) {
+        let mut w = World::new(dedicated, present, false, true, reserve);
+        for (i, need) in needs.iter().enumerate() {
+            w.running.push(Live {
+                id: JobId(format!("r{i}")),
+                plan: Plan { p95: *need, rows: true, ..job.clone() },
+                run_ms: job.wall_s * 1000,
+                slowed: false,
+                frozen_since: None,
+                frozen_for: None,
+            });
+        }
+        let mut f = w.facts();
+        f.avail_mib = avail;
+        let c = Ctl { state: State::Fill, ..Ctl::start(&f) };
+        let (n, _) = step(&c, &f, &Event::Window, &w.targets, &w.settings);
+        let frame = n.sent.expect("a step sends its state");
+        let est = est_of(&job);
+        prop_assert_eq!(
+            admit_room(&est, 0, &frame).is_ok(),
+            fits(&f, &w.settings, &est),
+            "the frame: {:?}",
+            frame
+        );
     }
 }

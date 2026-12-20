@@ -46,6 +46,9 @@ pub enum Reason {
     ModeChange,
     /// The work slice had a contention OOM.
     ContentionOom,
+    /// A job of priority PRIO waits for room here, and the controller makes it room from running jobs of a lower priority
+    /// (the priority-room design, 2026-12-20): it slows, then freezes them; it never kills for priority.
+    PriorityRoom { prio: Priority },
 }
 
 impl Reason {
@@ -70,7 +73,9 @@ impl Reason {
             Reason::Settle => WaitReason::Gap {
                 secs: WINDOW_MS / 1000,
             },
-            Reason::ModeChange | Reason::ContentionOom => WaitReason::Busy,
+            Reason::ModeChange | Reason::ContentionOom | Reason::PriorityRoom { .. } => {
+                WaitReason::Busy
+            }
         }
     }
 }
@@ -124,6 +129,36 @@ pub struct Ctl {
     pub tokens: u32,
     /// The last frame sent: a frame goes out only when it differs.
     pub sent: Option<StateFrame>,
+    /// The head that waits for room here, from the hub's last `job waiting` (`Event::Head`); not stored: after a restart
+    /// the hub sends it again (the priority-room design, 7).
+    pub room_head: Option<RoomHead>,
+    /// The room the controller makes for that head; none: it makes none now.
+    pub room: Option<RoomAct>,
+}
+
+/// What the controller does for a head that waits for room: the head's priority and when it acted last (the next stage
+/// waits one window). The jobs it slowed are `Ctl::slowed` (a room starts only in a state with none slowed, and a
+/// pressure ends it): they are unslowed when the room is made or the head goes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoomAct {
+    pub prio: Priority,
+    pub acted_ms: u64,
+}
+
+/// The head of the hub's queue that waits for room on this runner: its priority and its `mem_p95`, MiB (the hub's
+/// `job waiting` frame).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomHead {
+    pub prio: Priority,
+    pub need_mib: u64,
+}
+
+impl RoomHead {
+    /// Whether a head of this priority may take room from running jobs: only `urgent` (P1) and `gate` (P2) heads (the
+    /// user, 2026-12-20).
+    pub fn takes_room(&self) -> bool {
+        self.prio >= Priority::P2
+    }
 }
 
 /// A running job as the controller sees it.
@@ -141,6 +176,8 @@ pub struct Running {
     pub acted: u32,
     pub slowed: bool,
     pub frozen_since_ms: Option<u64>,
+    /// The freeze was for a waiting head of this priority (a priority freeze); none: a freeze for pressure, or no freeze.
+    pub frozen_for: Option<Priority>,
     pub tokens: u32,
 }
 
@@ -197,6 +234,9 @@ pub enum Event {
     SettleDone,
     ReRead,
     JobWaiting,
+    /// The hub's head that waits for room here changed (`job waiting` with its priority and need; none: `no-job`, or a
+    /// `job waiting` with no head).
+    Head(Option<RoomHead>),
     Presence(Mode),
     Role(MachineRole),
     Settings,
@@ -231,6 +271,8 @@ pub enum Action {
     Freeze {
         job: JobId,
         reclaim_mib: u64,
+        /// A priority freeze: for a waiting head of this priority; none: a freeze for pressure.
+        for_prio: Option<Priority>,
     },
     Thaw {
         job: JobId,
@@ -346,6 +388,21 @@ pub fn fits(est: &KeyEstimate, min_mib: u64, frame: &StateFrame, free_mib: i64) 
     }
 }
 
+/// The one room check of a runner's admission: whether a job with estimate EST, which declares at least MIN_MIB, fits
+/// the room that the controller's last state FRAME says (`free for jobs` and the ceiling). The runner's admission, the
+/// controller's start rule and the hub's placement hint read this one formula, so they never disagree (the manager's
+/// call, 2026-12-20: one room formula, owned by forseti). Err: the job waits for room, with its need and the free figure.
+pub fn admit_room(
+    _est: &KeyEstimate,
+    _min_mib: u64,
+    _frame: &StateFrame,
+) -> Result<(), crate::model::WaitReason> {
+    Err(crate::model::WaitReason::NoRoom {
+        need_mib: 0,
+        free_mib: 0,
+    })
+}
+
 /// The growth that young jobs still have: `owed-share × Σ (est − need)⁺` over running jobs younger than their `wall_p95`.
 pub fn owed(f: &Facts, s: &SizingSettings) -> u64 {
     let k = Knobs::of(s);
@@ -420,6 +477,8 @@ impl Ctl {
             cooldown,
             tokens: f.cores,
             sent: None,
+            room_head: None,
+            room: None,
         }
     }
 }

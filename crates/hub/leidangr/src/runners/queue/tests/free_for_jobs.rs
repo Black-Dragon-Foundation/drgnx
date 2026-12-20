@@ -1,0 +1,55 @@
+//! `free for jobs` is one formula (the allocator design, 5.6, F9): the machine line and `jobs why` show the figure of
+//! the runner's last `state` frame exactly, never a figure of their own; a wait for a pressure names the signal, its
+//! value and the target of the mode. test-pattern: [D] pure, the queue fed by hand on the virtual clock.
+
+use super::*;
+
+// [D] pure (F9): the runner says 4321 MiB free for jobs with 20 000 MiB available: its machine line shows 4321, and a job
+// that needs more waits with the same 4321 in `jobs why`
+#[test]
+fn free_for_jobs_is_one_formula() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            say_state(&q, "r1", 100, false, None, |s| {
+                s.free_mib = 4321;
+                s.avail_mib = 20_000;
+            });
+            let block = q.machine_block_on_owner(100);
+            let line = block.iter().find(|l| l.name == "r1").expect("r1's line");
+            assert_eq!(line.free_mib, 4321, "{line:?}");
+            q.submit_on_owner(job("x1", Priority::P3, 9000), 100);
+            q.tick(100);
+            let waiting = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
+            assert!(waiting.contains("4321 MiB is free for jobs"), "{waiting}");
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (5.6): a runner whose controller holds for memory pressure over the away target says why in the target's
+// words: the signal, its value and the target of the mode
+#[test]
+fn jobs_why_names_the_signal_and_target() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            // the test runner's hold: memory some of the system at 2 %, over the target 1 %, on a dedicated machine (away)
+            say_state(&q, "r1", 100, false, None, |s| s.over = true);
+            q.submit_on_owner(job("x1", Priority::P3, 64), 100);
+            q.tick(100);
+            let waiting = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
+            assert!(
+                waiting.contains("memory pressure 2.0 % is over the away target 1 %"),
+                "{waiting}"
+            );
+        })
+    })
+    .unwrap();
+}

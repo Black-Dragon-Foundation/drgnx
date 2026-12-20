@@ -329,6 +329,7 @@ impl Cx<'_> {
                         acts.push(Action::Freeze {
                             job: r.job.clone(),
                             reclaim_mib: r.need_mib,
+                            for_prio: None,
                         });
                         n.cooldown
                             .entry(r.job.clone())

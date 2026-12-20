@@ -180,6 +180,39 @@ fn job_waiting_is_sent_on_change() {
     .unwrap();
 }
 
+// [D] pure (the priority-room design, 3): `job-waiting` names the best job that waits for the runner by priority, with
+// its `mem_p95`; a better head that comes later is told again (a change), and no head when none waits
+#[test]
+fn job_waiting_carries_the_head_priority_and_need() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (mut lines, _answer) = add_heard(&q, "r1");
+            hello(&q, "r1", true, 100);
+            q.tick(100);
+            heard(&q, "r1", &mut lines, 1).await;
+            q.submit_on_owner(job("bulk", Priority::P4, 9000), 101);
+            q.tick(101);
+            let f = heard(&q, "r1", &mut lines, 2).await;
+            let w = of(&f, "job-waiting");
+            assert_eq!(w.len(), 1, "{f:?}");
+            assert_eq!(w[0]["yes"], true);
+            assert_eq!(w[0]["head"]["prio"], serde_json::json!(Priority::P4));
+            assert_eq!(w[0]["head"]["need_mib"], 9000, "{f:?}");
+            // an urgent job comes: it is the head now, and the runner hears it
+            q.submit_on_owner(job("urgent", Priority::P1, 12_000), 102);
+            q.tick(102);
+            let f = heard(&q, "r1", &mut lines, 3).await;
+            let w = of(&f, "job-waiting");
+            assert_eq!(w.len(), 1, "{f:?}");
+            assert_eq!(w[0]["head"]["prio"], serde_json::json!(Priority::P1));
+            assert_eq!(w[0]["head"]["need_mib"], 12_000, "{f:?}");
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: the head that no pull serves drains on ONE runner after `head-wait` (6 s): the one that finishes it first (a
 // tie: the first name); only that runner hears `no-job` with the head, and when the head is placed it hears it end
 #[test]

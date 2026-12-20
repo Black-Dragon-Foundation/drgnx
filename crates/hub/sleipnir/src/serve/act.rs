@@ -75,7 +75,9 @@ impl<W: Write + 'static> Serve<W> {
             } => self.slow_job(job, Some(*memory_high_mib)),
             Action::Unslow { job } => self.slow_job(job, None),
             Action::Shed { job } | Action::KillPresent { job } => self.shed(job),
-            Action::Freeze { job, reclaim_mib } => {
+            Action::Freeze {
+                job, reclaim_mib, ..
+            } => {
                 self.freeze(job, *reclaim_mib, why, need_of(job));
             }
             Action::Thaw { job } => self.thaw(job),
@@ -182,6 +184,7 @@ impl<W: Write + 'static> Serve<W> {
                         since_ms,
                         box_left_s,
                         by: None,
+                        for_prio: None,
                     })
                 }
                 Err(e) => {

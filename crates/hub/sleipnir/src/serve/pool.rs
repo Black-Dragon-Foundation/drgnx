@@ -335,6 +335,7 @@ impl<W: Write + 'static> Serve<W> {
                 }),
                 parallel: e.parallel,
                 unit_mib,
+                frozen: l.control.frozen_since_ms.is_some(),
             });
         }
         let room = forseti::alloc::Room {

@@ -215,3 +215,91 @@ fn a_restart_reattaches_a_running_stage_through_hello() {
     })
     .unwrap();
 }
+
+/// The `.rs` files under DIR, recursively.
+fn rust_files(b: &saman::Blocking, dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if eitri::fs::is_dir(b, &path) {
+            rust_files(b, &path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+// [D] pure (the allocator design, spec step 8): the hub runs no admission of its own: no file of the hub's runners calls
+// forseti's admission, its budget, the count of other schedulers or the role's fixed limits; the one admitter of every
+// machine, this one too, is its `serve`
+#[test]
+fn the_hub_runs_no_admission() {
+    saman::entry(|b| {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![];
+        rust_files(b, &src, &mut files);
+        assert!(files.len() > 10, "{src:?}");
+        // built from pieces so that this file does not match itself
+        let banned = [
+            ["forseti::", "admit"].concat(),
+            ["forseti::", "Budget"].concat(),
+            ["count_", "others"].concat(),
+            ["Limits::", "for_role"].concat(),
+        ];
+        let mut hits = vec![];
+        for f in &files {
+            let text = eitri::read_string(b, f, eitri::SMALL_FILE * 64).unwrap_or_default();
+            for word in &banned {
+                if text.contains(word.as_str()) {
+                    hits.push(format!("{}: {word}", f.display()));
+                }
+            }
+        }
+        assert!(hits.is_empty(), "{hits:#?}");
+    })
+    .unwrap();
+}
+
+// [D] pure (the allocator design, spec step 8; the manager's call, 2026-12-20): a job that acts in place is a job of
+// this machine's own `serve`: it waits until that serve's controller has room for it and is offered to it, never
+// started by a count or a reservation of the hub's; its ceiling is the one that serve says in its `state`
+#[test]
+fn the_local_runner_takes_its_ceiling_from_serve() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let pinned = |id: &str, mib: u64| {
+                let mut s = job(id, Priority::P3, mib);
+                s.spec.local_only = true;
+                s
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            local_runner(&q, &[]);
+            say_state(&q, LOCAL, 100, false, None, |s| {
+                s.free_mib = 30_000;
+                s.ceiling_mib = 10_000;
+            });
+            // over the ceiling serve says: it is not offered
+            q.submit_on_owner(pinned("big", 12_000), 100);
+            // under it: offered to this machine's own serve, never started in place
+            q.submit_on_owner(pinned("small", 2000), 100);
+            let t = q.tick(100);
+            assert!(t.starts.is_empty(), "started in place: {:?}", t.starts);
+            assert!(
+                q.core(|st| st.attempts.current("big").is_none()),
+                "a job over serve's ceiling was offered"
+            );
+            assert!(
+                q.core(|st| st.attempts.current("small").is_some()),
+                "the in-place job was not offered to this machine's serve"
+            );
+            assert_eq!(
+                q.row_on_owner("small").unwrap().machine.as_deref(),
+                Some(LOCAL)
+            );
+        })
+    })
+    .unwrap();
+}

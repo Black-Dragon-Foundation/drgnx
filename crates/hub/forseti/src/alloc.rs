@@ -25,6 +25,8 @@ pub struct PoolJob {
     pub parallel: Option<f64>,
     /// The memory one more token of this job takes, MiB (its unit peak).
     pub unit_mib: u64,
+    /// The controller froze it (the allocator design, 5.3.5): it holds no token, not even its first process's.
+    pub frozen: bool,
 }
 
 /// What the pool may give.

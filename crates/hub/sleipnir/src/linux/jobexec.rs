@@ -215,6 +215,9 @@ pub struct Control {
     pub pct: u32,
     /// The job's need at the freeze, MiB.
     pub need_mib: u64,
+    /// A priority freeze: for a waiting head of this priority (the priority-room design, 4); none: a freeze for pressure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub for_prio: Option<forseti::Priority>,
     /// The controller killed it (a shed or the one-job kill): it is never acted on again while it ends.
     pub killed: bool,
 }

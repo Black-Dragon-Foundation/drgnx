@@ -197,6 +197,7 @@ fn a_frozen_attempt_stays_frozen_through_a_lost_link_by_the_runners_list() {
                     since_ms: 0,
                     box_left_s: 500,
                     by: Some("ana".into()),
+                    for_prio: None,
                 },
                 102,
             );

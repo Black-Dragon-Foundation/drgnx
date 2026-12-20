@@ -23,7 +23,7 @@ fn here() -> Seen {
 
 /// A `serve` of ROLE (PRESENT: a person is at it; SWAP: it has swap) on the manual clock, with attempt `j1` running and
 /// the base of the pressure windows read. The attempt's folder comes back with it.
-fn running_j1(
+pub(super) fn running_j1(
     b: &saman::Blocking,
     d: &Path,
     role: MachineRole,
@@ -67,7 +67,7 @@ fn running_j1(
 }
 
 /// One 2 s window: the counters grow by GROW, then `serve` looks.
-fn window(
+pub(super) fn window(
     b: &saman::Blocking,
     (s, out): (&mut Serve<Out>, &Out),
     clock: &stund::Manual,
@@ -80,7 +80,7 @@ fn window(
     out.take()
 }
 
-fn on_clock() -> stund::Manual {
+pub(super) fn on_clock() -> stund::Manual {
     let clock = stund::Manual::default();
     clock.advance(Duration::from_secs(3600));
     clock

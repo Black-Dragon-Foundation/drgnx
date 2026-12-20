@@ -14,6 +14,7 @@ fn job(id: &str, p: Priority, dependents: u32, remaining_s: f64, parallel: Optio
         remaining_s,
         parallel,
         unit_mib: 1024,
+        frozen: false,
     }
 }
 
@@ -108,6 +109,18 @@ fn waiting_p12_jobs_keep_their_cores_and_every_job_keeps_one_token() {
     assert_eq!(share(&many, &room(1)).tokens, vec![1, 1, 1]);
 }
 
+/// [D] pure (the allocator design, 5.3.5: a freeze takes back the job's tokens): a frozen job holds no token, not even its
+/// first process's, and its share goes to the jobs that run.
+#[test]
+fn a_frozen_job_has_no_token() {
+    let mut cold = job("frozen", Priority::P2, 0, 100.0, Some(8.0));
+    cold.frozen = true;
+    let warm = job("runs", Priority::P4, 0, 100.0, Some(8.0));
+    let s = share(&[cold, warm], &room(6));
+    assert_eq!(s.tokens, vec![0, 6]);
+    assert_eq!(s.spare_cores, 0);
+}
+
 #[derive(Debug, Clone)]
 struct Spec {
     p: u8,
@@ -132,6 +145,7 @@ fn jobs_of(specs: &[Spec]) -> Vec<PoolJob> {
             remaining_s: f64::from(s.remaining),
             parallel: s.parallel.map(f64::from),
             unit_mib: s.unit,
+            frozen: false,
         })
         .collect()
 }

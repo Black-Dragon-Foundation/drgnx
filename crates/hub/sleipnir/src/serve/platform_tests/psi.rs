@@ -85,7 +85,13 @@ fn a_job_refused_for_pressure_makes_the_runner_read_until_the_figure_is_under_it
         );
         // the hub says a job waits that this runner could take: while the controller holds, a read is owed on the beat,
         // not at the ping
-        s.handle(b, Frame::JobWaiting { yes: true });
+        s.handle(
+            b,
+            Frame::JobWaiting {
+                yes: true,
+                head: None,
+            },
+        );
         s.ready(b);
         out.take();
         assert!(

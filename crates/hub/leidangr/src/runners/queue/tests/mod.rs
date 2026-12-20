@@ -9,6 +9,7 @@ mod disk_pins;
 mod disk_policy;
 mod events;
 mod events_props;
+mod free_for_jobs;
 mod frozen_move;
 mod health_relink;
 mod health_unknown;

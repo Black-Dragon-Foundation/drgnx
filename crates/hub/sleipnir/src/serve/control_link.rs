@@ -361,6 +361,7 @@ impl<W: Write + 'static> Serve<W> {
                         .control
                         .frozen_since_ms
                         .map(|s| now.saturating_sub(wall.saturating_sub(s))),
+                    frozen_for: None,
                     tokens: 1,
                 }
             })

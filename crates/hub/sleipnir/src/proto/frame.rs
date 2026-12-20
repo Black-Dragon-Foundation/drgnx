@@ -143,6 +143,9 @@ pub struct FrozenInfo {
     /// Seconds of its time box left, as at the report.
     #[serde(default)]
     pub box_left_s: u64,
+    /// A priority freeze: for a waiting head of this priority (the priority-room design, 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_prio: Option<forseti::Priority>,
 }
 
 /// One artifact a runner holds, in its `inventory`: the project it was built for, its key, its variant (artifact
@@ -445,10 +448,14 @@ pub enum Frame {
         #[serde(default)]
         head: Option<forseti::control::Head>,
     },
-    /// hub → runner, on change and after each `hello-ok`: whether a job waits that this runner could take by placement.
+    /// hub → runner, on change and after each `hello-ok`: whether a job waits that this runner could take by placement,
+    /// and the best of them by priority, with its `mem_p95` (the priority-room design, 3): the controller makes room for
+    /// an `urgent` or `gate` head from jobs of a lower priority.
     JobWaiting {
         #[serde(default)]
         yes: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head: Option<forseti::control::RoomHead>,
     },
     /// runner → hub: the attempt is in (its folder and record are made), with the grant its job holds.
     Admit {
@@ -704,6 +711,10 @@ pub enum Frame {
         /// 0): the answer to a `freeze` frame.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<String>,
+        /// A priority freeze: for a waiting head of this priority (the priority-room design, 4); none: a freeze for
+        /// pressure, or the user's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        for_prio: Option<forseti::Priority>,
     },
     /// runner → hub: the runner's controller thawed the attempt it froze; it was frozen FROZEN_MS in all. Frozen time is
     /// not run time: the hub adds it to the attempt's time box.

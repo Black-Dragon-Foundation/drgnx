@@ -1005,7 +1005,7 @@ impl<W: Write + 'static> Serve<W> {
             }
             // the hub has no job for the pull: the pull stands; the frame only tells the head
             Frame::NoJob { head } => self.head_told_step(head),
-            Frame::JobWaiting { yes } => self.job_waiting(yes),
+            Frame::JobWaiting { yes, .. } => self.job_waiting(yes),
             Frame::SyncHave {
                 r,
                 repo,
@@ -1405,6 +1405,7 @@ impl<W: Write + 'static> Serve<W> {
                             since_ms: 0,
                             box_left_s,
                             by: Some(by),
+                            for_prio: None,
                         });
                     }
                     Err(e) => {

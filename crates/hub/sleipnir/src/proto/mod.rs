@@ -31,7 +31,9 @@ pub use testprogress::{RunningTest, TestProgress};
 /// `offer` carries the key's estimate in place of its sizing basis (5.2, 5.3); `froze` carries the controller's figures
 /// (`need_mib`, `signal`, `pct`, `since_ms`) in place of the ladder's, and a hello's frozen attempt the same; the `thawed`
 /// frame says the controller let a frozen job go on, with its frozen time (allocator design 5.3.5).
-pub const PROTO_VERSION: u32 = 12;
+/// 14: `job-waiting` carries the head (`head`: its priority and `mem_p95`), and `froze` and a hello's frozen attempt carry
+/// `for_prio`, the priority of the head a priority freeze was for (the priority-room design, 3 and 4).
+pub const PROTO_VERSION: u32 = 14;
 
 #[cfg(test)]
 mod shape;
@@ -239,6 +241,7 @@ mod tests {
                     frozen: Some(FrozenInfo {
                         by: Some("ana".into()),
                         box_left_s: 60,
+                        for_prio: Some(Priority::P2),
                         ..Default::default()
                     }),
                 }],
@@ -314,6 +317,7 @@ mod tests {
                 since_ms: 1_700_000_000_000,
                 box_left_s: 3000,
                 by: None,
+                for_prio: Some(Priority::P1),
             },
             Frame::Froze {
                 r: r(),
@@ -323,6 +327,7 @@ mod tests {
                 since_ms: 0,
                 box_left_s: 3000,
                 by: Some("user".into()),
+                for_prio: None,
             },
             Frame::Thawed {
                 r: r(),
@@ -366,7 +371,13 @@ mod tests {
                 })),
             },
             Frame::NoJob { head: None },
-            Frame::JobWaiting { yes: true },
+            Frame::JobWaiting {
+                yes: true,
+                head: Some(forseti::control::RoomHead {
+                    prio: Priority::P1,
+                    need_mib: 15_000,
+                }),
+            },
             Frame::Admit { r: r(), grant },
             Frame::Refuse {
                 r: r(),
