@@ -106,6 +106,49 @@ fn a_need_that_fails_ends_its_consumer_in_the_same_write() {
     .unwrap();
 }
 
+// [D] tmpfs file: a paused dependent still hears of its needs' ends, also after a restart (the index of waiting jobs is
+// built again from the paused phase), and its resume holds it for the need that is left
+#[test]
+fn the_store_tells_a_paused_dependent_that_its_needs_ended() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(job("xa", &[]), &ctx(100)).unwrap();
+        s.submit(job("xb", &[]), &ctx(100)).unwrap();
+        s.submit(job("xc", &["xa", "xb"]), &ctx(100)).unwrap();
+        let paused = s.apply("xc", Event::Paused { by: "you".into() }, &ctx(101));
+        assert!(paused.is_ok(), "a dependent can be paused: {paused:?}");
+        placed(&mut s, "xa", Site::Local, 102);
+        s.apply("xa", Event::verdict(Verdict::Pass), &ctx(103))
+            .unwrap();
+        assert_eq!(
+            phase(&s, "xc"),
+            Phase::Held(Held::Paused {
+                by: "you".into(),
+                at: 101,
+                needs: vec!["xb".into()]
+            }),
+            "the pass of xa leaves the list"
+        );
+        let mut s = reload(b, t.path());
+        let resumed = s.apply("xc", Event::Resumed, &ctx(104));
+        assert!(resumed.is_ok(), "{resumed:?}");
+        assert_eq!(phase(&s, "xc"), Phase::Held(Held::Needs(vec!["xb".into()])));
+        s.apply("xc", Event::Paused { by: "you".into() }, &ctx(105))
+            .unwrap();
+        let mut s = reload(b, t.path());
+        placed(&mut s, "xb", Site::Local, 106);
+        s.apply("xb", Event::verdict(Verdict::Red), &ctx(107))
+            .unwrap();
+        assert!(
+            matches!(phase(&s, "xc"), Phase::Ended(End { how: How::Need { ref job, .. }, .. }) if job == "xb"),
+            "a failed need ends the paused dependent after a restart: {:?}",
+            phase(&s, "xc")
+        );
+    })
+    .unwrap();
+}
+
 // [D] pure (review finding 2): a need the store doesn't hold is refused at submit, naming it (never read as met)
 #[test]
 fn a_need_the_store_does_not_hold_is_refused() {

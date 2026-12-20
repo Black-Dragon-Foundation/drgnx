@@ -29,6 +29,18 @@ fn paused_job() -> Job {
     j.phase = Phase::Held(Held::Paused {
         by: "you".into(),
         at: 300,
+        needs: vec![],
+    });
+    j
+}
+
+/// A dependent paused with NEEDS left (it needs xa and xb).
+fn paused_dependent(needs: &[&str]) -> Job {
+    let mut j = job("x1", &["xa", "xb"]);
+    j.phase = Phase::Held(Held::Paused {
+        by: "you".into(),
+        at: 300,
+        needs: needs.iter().map(|n| n.to_string()).collect(),
     });
     j
 }
@@ -52,8 +64,69 @@ fn a_queued_job_paused_is_held_with_its_pauser() {
         r.unwrap().0,
         Phase::Held(Held::Paused {
             by: "you".into(),
-            at: 300
+            at: 300,
+            needs: vec![]
         })
+    );
+}
+
+// [D] pure: a job that waits for other jobs is paused too, and keeps the needs that are left (fault: `jobs pause` refused
+// a dependent, "can't be paused now: waits for job …")
+#[test]
+fn a_job_that_waits_for_another_is_paused_and_keeps_its_needs() {
+    let mut j = job("x1", &["xa", "xb"]);
+    j.phase = Phase::Held(Held::Needs(vec!["xa".into(), "xb".into()]));
+    let r = transition(&j, &pause(), &ctx(300));
+    assert!(r.is_ok(), "a dependent can be paused: {r:?}");
+    let (p, fx) = r.unwrap();
+    assert_eq!(p, paused_dependent(&["xa", "xb"]).phase);
+    assert_eq!(fx, vec![]);
+    assert_eq!(
+        Held::Paused {
+            by: "you".into(),
+            at: 300,
+            needs: vec!["xb".into()]
+        }
+        .needs(),
+        ["xb".to_string()],
+        "the store's index of waiting jobs reads the needs of a paused dependent"
+    );
+}
+
+// [D] pure: while it is paused, a need that passes leaves its list, and a need that fails ends it as a need's failure
+#[test]
+fn a_need_that_ends_while_paused_leaves_the_list_and_a_failed_one_ends_the_job() {
+    let passed = Event::NeedEnded {
+        job: "xa".into(),
+        verdict: forseti::Verdict::Pass,
+    };
+    let r = transition(&paused_dependent(&["xa", "xb"]), &passed, &ctx(400));
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(r.unwrap().0, paused_dependent(&["xb"]).phase);
+    let failed = Event::NeedEnded {
+        job: "xb".into(),
+        verdict: forseti::Verdict::Red,
+    };
+    let r = transition(&paused_dependent(&["xb"]), &failed, &ctx(410));
+    assert!(r.is_ok(), "{r:?}");
+    let (p, _) = r.unwrap();
+    assert!(
+        matches!(&p, Phase::Ended(e) if matches!(&e.how, super::phase::How::Need { job, .. } if job == "xb")),
+        "a failed need ends the paused job: {p:?}"
+    );
+}
+
+// [D] pure: resume holds a paused dependent for the needs that are left, and queues it when none is left
+#[test]
+fn resume_of_a_paused_dependent_waits_for_the_needs_left() {
+    let r = transition(&paused_dependent(&["xb"]), &Event::Resumed, &ctx(500));
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(r.unwrap().0, Phase::Held(Held::Needs(vec!["xb".into()])));
+    let r = transition(&paused_dependent(&[]), &Event::Resumed, &ctx(500));
+    assert!(r.is_ok(), "{r:?}");
+    assert!(
+        matches!(r.unwrap().0, Phase::Ready { since: 500, .. }),
+        "no need left: ready"
     );
 }
 

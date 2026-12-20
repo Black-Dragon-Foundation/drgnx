@@ -247,6 +247,69 @@ fn the_hello_lists_no_attempt_whose_record_is_closed() {
     .unwrap();
 }
 
+/// [D] (fault: an attempt the hub forgot was listed at every hello for a day, "which the hub never gave it: ignored") A
+/// kept result is in no `serve`'s memory (it is not live), so the hub's list must reach it in its folder: one the list does
+/// not name is closed as dropped by the hub and is listed no more; one the list names stays kept for the hub's `done`.
+#[test]
+fn a_kept_attempt_the_hubs_list_does_not_name_is_closed() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _out, _, up) = running_j1(b, d.path());
+        s.handle(b, Frame::Cancel { r: jr() });
+        saman::lock(&up).clear();
+        assert!(s.pump(b, true) == Next::Go);
+        assert_eq!(
+            on_disk(b, d.path()),
+            Phase::Kept {
+                cause: Cause::Cancelled
+            }
+        );
+        // the hub names it: kept still
+        s.handle(
+            b,
+            Frame::Named {
+                attempts: vec![jr()],
+            },
+        );
+        assert_eq!(
+            on_disk(b, d.path()),
+            Phase::Kept {
+                cause: Cause::Cancelled
+            },
+            "a kept attempt the hub names waits for its done"
+        );
+        drop(s);
+        // a serve that starts again, and a hub that does not name it
+        let (mut s2, out2, _, _) = again(b, d.path(), up.clone());
+        hello(b, &mut s2);
+        out2.take();
+        s2.handle(b, Frame::Named { attempts: vec![] });
+        assert_eq!(
+            on_disk(b, d.path()),
+            Phase::Closed {
+                why: Release::HubDropped
+            },
+            "the hub's list does not name it: closed"
+        );
+        drop(s2);
+        let (mut s3, out3, _, _) = again(b, d.path(), up);
+        hello(b, &mut s3);
+        let listed = out3
+            .take()
+            .into_iter()
+            .find_map(|f| match f {
+                Frame::HelloOk { attempts, .. } => Some(attempts),
+                _ => None,
+            })
+            .expect("a hello-ok");
+        assert!(
+            listed.iter().all(|a| a.r != jr()),
+            "an attempt the hub dropped is not listed again"
+        );
+    })
+    .unwrap();
+}
+
 /// [D] A cancel of an attempt that never launched ends it at once: it is collecting with no launch, then its result
 /// (cancelled) is kept for the hub.
 #[test]

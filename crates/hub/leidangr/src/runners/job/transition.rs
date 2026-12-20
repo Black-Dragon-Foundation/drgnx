@@ -644,6 +644,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             Phase::Held(Held::Paused {
                 by: by.clone(),
                 at: now,
+                needs: vec![],
             }),
             vec![],
         )),

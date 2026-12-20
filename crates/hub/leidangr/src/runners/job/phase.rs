@@ -120,8 +120,21 @@ pub enum Held {
     /// placement spec §5.3): a copy or a build of each runs.
     Inputs { machine: String, waits: Vec<String> },
     /// BY paused it at AT (`jobs pause`): placement skips it until `jobs resume`, whatever the machines have. It has no
-    /// deadline of its own: it waits for the user.
-    Paused { by: String, at: u64 },
+    /// deadline of its own: it waits for the user. NEEDS are the jobs it still waits for (paused from [`Held::Needs`]):
+    /// their ends still come to it, and `jobs resume` holds it for the ones left.
+    Paused {
+        by: String,
+        at: u64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        needs: Vec<String>,
+    },
+}
+
+impl Held {
+    /// The jobs that it waits for and that have not ended: of [`Held::Needs`], and of a [`Held::Paused`] dependent.
+    pub fn needs(&self) -> &[String] {
+        &[]
+    }
 }
 
 /// Why a job that may be placed is not placed yet.

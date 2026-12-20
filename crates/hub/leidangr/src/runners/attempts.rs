@@ -1355,6 +1355,53 @@ mod tests {
         );
     }
 
+    // [D] pure (fault 2026-12-19T20:03:58Z: `jobs stop` of a job on a runner whose link was down, while `runner bench` ran;
+    // the hub ended the job at once and forgot the attempt, so the runner was never told and its later hellos listed the
+    // attempt as one "the hub never gave it"): a cancel while detached keeps the attempt open and cancelled, the cancel
+    // goes to the runner at its hello, and a grace that ends first ends it cancelled, never requeued
+    #[test]
+    fn a_cancel_while_detached_is_sent_at_the_runners_hello() {
+        let detached = || {
+            let mut c = running(600, true);
+            c.step(150, Event::LinkLost { runner: A.into() });
+            c
+        };
+        let mut c = detached();
+        let e = c.step(160, Event::Cancel { job: "j1".into() });
+        assert_eq!(e, [], "no verdict while the runner can't be told");
+        assert!(
+            matches!(state(&c), AttemptState::Detached { .. }),
+            "{:?}",
+            state(&c)
+        );
+        let e = hello(&mut c, listed(ListedState::Running));
+        assert!(
+            e.contains(&Effect::SendCancel {
+                runner: A.into(),
+                r: r1()
+            }),
+            "the runner hears the cancel at its hello: {e:?}"
+        );
+        let mut c = detached();
+        c.step(160, Event::Cancel { job: "j1".into() });
+        let e = c.step(
+            750,
+            Event::GraceEnded {
+                job: "j1".into(),
+                attempt: 1,
+            },
+        );
+        assert_eq!(
+            e,
+            [Effect::Verdict {
+                job: "j1".into(),
+                attempt: 1,
+                result: cancelled()
+            }],
+            "a grace that ends first ends it cancelled"
+        );
+    }
+
     // [D] pure: rows from two attempts, the later one's results winning; the counts are the union's
     #[test]
     fn union_with_latest_attempt_winning() {
