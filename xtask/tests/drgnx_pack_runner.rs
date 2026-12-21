@@ -42,30 +42,75 @@ impl Registry for NoRegistry {
     }
 }
 
-/// The repository's pack, with the toolchain's image (an artifact the runner builds) replaced by a digest: the planner
-/// needs no registry.
+/// The repository's pack, with each toolchain's image (an artifact the runner builds from a Containerfile that the test's
+/// tree does not hold) replaced by a digest: the planner needs no registry.
 fn found(b: &saman::Blocking) -> Found {
-    let text = include_str!("../../.drgnx/jobs.toml").replace(
-        "image = { artifact = \"ci-rust-image\" }",
-        &format!("image = \"registry.example/ci@sha256:{D}\""),
-    );
+    let mut text = include_str!("../../.drgnx/jobs.toml").to_string();
+    for image in ["ci-rust-image", "ci-fleet-image"] {
+        text = text.replace(
+            &format!("image = {{ artifact = \"{image}\" }}"),
+            &format!("image = \"registry.example/ci@sha256:{D}\""),
+        );
+    }
     jobpack::discover(b, Role::Author, &Text(text))
         .unwrap()
         .unwrap()
 }
 
+/// The fake runner's image folder (`fleet-runner-image`, which the `fleet` stage uses), as the tree holds it.
+const FAKE_RUNNER: [(&str, &[u8]); 8] = [
+    (
+        "test/runners/fake-runner/Containerfile",
+        include_bytes!("../../test/runners/fake-runner/Containerfile"),
+    ),
+    (
+        "test/runners/fake-runner/fleet-cloud-init",
+        include_bytes!("../../test/runners/fake-runner/fleet-cloud-init"),
+    ),
+    (
+        "test/runners/fake-runner/fleet-cloud-init.service",
+        include_bytes!("../../test/runners/fake-runner/fleet-cloud-init.service"),
+    ),
+    (
+        "test/runners/fake-runner/fleet-linger.path",
+        include_bytes!("../../test/runners/fake-runner/fleet-linger.path"),
+    ),
+    (
+        "test/runners/fake-runner/fleet-linger.service",
+        include_bytes!("../../test/runners/fake-runner/fleet-linger.service"),
+    ),
+    (
+        "test/runners/fake-runner/fleet-load-base.service",
+        include_bytes!("../../test/runners/fake-runner/fleet-load-base.service"),
+    ),
+    (
+        "test/runners/fake-runner/fleet-nolinger.path",
+        include_bytes!("../../test/runners/fake-runner/fleet-nolinger.path"),
+    ),
+    (
+        "test/runners/fake-runner/fleet-nolinger.service",
+        include_bytes!("../../test/runners/fake-runner/fleet-nolinger.service"),
+    ),
+];
+
 fn plan(b: &saman::Blocking, f: &Found, role: Role, names: &[&str]) -> Vec<Planned> {
     // a lock with one registry package: a fetch of the cargo preset reads it for its download list
     let lock = "version = 4\n\n[[package]]\nname = \"dep\"\nversion = \"1.0.0\"\n\
                 source = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"abcd\"\n";
-    let tree = MapTree(BTreeMap::from([
+    let mut tree = MapTree(BTreeMap::from([
         ("src/a.c".to_string(), b"int main(){}".to_vec()),
         ("Cargo.lock".to_string(), lock.as_bytes().to_vec()),
     ]));
-    let listing = vec![
+    let mut listing = vec![
         ("src/a.c".to_string(), "b1".to_string()),
         ("Cargo.lock".to_string(), "b2".to_string()),
     ];
+    // the image artifacts that a stage uses (not a toolchain's, which `found` gives as a digest) are keyed by their
+    // Containerfile and what it copies: the real files
+    for (path, bytes) in FAKE_RUNNER {
+        tree.0.insert(path.to_string(), bytes.to_vec());
+        listing.push((path.to_string(), format!("f{}", listing.len())));
+    }
     let files: Vec<TreeFile> = listing
         .iter()
         .map(|(p, h)| TreeFile::new(p.clone(), 0o100644, h.clone()))
