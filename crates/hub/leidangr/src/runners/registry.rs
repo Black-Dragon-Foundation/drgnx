@@ -2554,6 +2554,7 @@ mod tests {
                         ("sleipnir", &vec![7u8; 2_000_000]),
                         ("drgnx-key", &vec![1u8; 1_000_000]),
                         ("drgnx-njosn", b"njosn"),
+                        ("drgnx-view", b"view"),
                         ("drgnx-px-x86_64-linux-musl", &vec![1u8; 1_000_000]),
                     ]),
                     "the start's copy was recorded (the version holds every file)"

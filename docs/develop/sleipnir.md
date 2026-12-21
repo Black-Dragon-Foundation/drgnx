@@ -601,7 +601,7 @@ hub's `JobNetwork` (docs/develop/hub.md). A sidecar's image is imported from the
 
 ## The runner bundle
 
-`bash xtask/runner-bundle.sh [--arch x86_64|aarch64]` builds `sleipnir`, `drgnx-key`, the recorder `drgnx-njosn` and the relay sidecar `drgnx-px` (kept in the bundle as `drgnx-px-<arch>-linux-musl`) static (Rust's
+`bash xtask/runner-bundle.sh [--arch x86_64|aarch64]` builds `sleipnir`, `drgnx-key`, the recorder `drgnx-njosn`, the view wrapper `drgnx-view` and the relay sidecar `drgnx-px` (kept in the bundle as `drgnx-px-<arch>-linux-musl`) static (Rust's
 self-contained musl targets, release) into `target/bundle/<arch>/`, and checks each with `file`. The host's
 architecture is the default; `install.sh` builds that one, and CI's container lane builds both. `ring` (the TLS of
 `bifrost`'s client, which `sleipnir` downloads with) compiles C for the musl target: when no `CC_<triple>` is set and
@@ -1545,7 +1545,7 @@ The hub and a runner talk over the hub's SSH sessions to the runner: the control
 and stdout) carries every job's frames, its logs and its keys; the bulk channels carry `blob` and `bundle` frames in
 the same format. A test (`proto::shape`) keeps the wire's shape and the number together: it hashes the sources of the
 frames, and a change of a shape without a new `PROTO_VERSION` and a new row of its table fails. The health canary
-also proves the bundle: a runner that runs from a bundle without `drgnx-key` or `drgnx-njosn` refuses the canary with
+also proves the bundle: a runner that runs from a bundle without `drgnx-key`, `drgnx-njosn` or `drgnx-view` refuses the canary with
 the file's name, and the health check fails with that text. `PROTO_VERSION` is checked at `hello`: a runner of another version answers with its own, and the
 hub copies its bundle before it sends work. Version 6: `pins` carries `user` (the user's pins, which the runner's plan
 keeps over the owner's quota; a queued job's need is `pinned` only) and the `probe-result`'s facts carry `net`.
@@ -1650,6 +1650,16 @@ The three `units` frames, for a stage that keeps pass records per unit, have two
    key). The hub keys every unit by its programs (the output key) and answers `units-plan` with the command to run and
    `views` (the resolved `forseti::unitkey::UnitView` of each unit that runs, which the runner binds as they are), or
    `skip`.
+
+The runner keeps one state for each waiting attempt (`serve::phase::Phase`, one `transition`, no I/O in it): `ParkedListed`
+(waits for the plan after the listing), `Building` (the build runs on the attempt's class), `Hashing` (the container lists
+and hashes the programs: the folders are overlay layers, so the container's merged view is the source) and `ParkedBuilt`
+(waits for the plan after the digests). The events are the plan, the build's end, the hashes, the deadline and the stop;
+each state has a reason (`reason()`), and every state ends at a pass, a red, a run or a cancel. The states are in memory:
+a restarted runner has none, and the hub's attempt ends as for any lost attempt. A runner that makes no views, and a stage
+with no output keys, never build first: a plan with `then: build` runs the job whole. A red build ends the attempt red
+(its log is the attempt's log, appended at the build's end) and sends no second `units`. A cancelled build is not killed:
+it runs to its end and its answer finds no state.
 
 A frame of an older protocol has none of the new fields: `output` is `None`, `phase` is `listed`, `programs`, `no_key`
 and `views` are empty and `then` is `None`, so an older runner or hub keeps the declared keys. A probe's facts carry

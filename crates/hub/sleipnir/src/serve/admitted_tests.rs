@@ -444,6 +444,13 @@ fn a_canary_is_refused_naming_a_bundle_helper_that_is_missing() {
         };
         assert!(why.contains("drgnx-njosn"), "{why}");
         eitri::replace_file(b, &bundle.join("drgnx-njosn"), b"n").unwrap();
+        // the view wrapper is a helper too
+        let third = canary(&mut s, "c3");
+        let Some(Frame::Refuse { why, .. }) = third.first() else {
+            panic!("a canary against a bundle without drgnx-view: {third:?}");
+        };
+        assert!(why.contains("drgnx-view"), "{why}");
+        eitri::replace_file(b, &bundle.join("drgnx-view"), b"v").unwrap();
         let second = canary(&mut s, "c2");
         assert!(
             matches!(second.first(), Some(Frame::Admit { .. })),
