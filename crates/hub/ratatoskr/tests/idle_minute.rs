@@ -295,6 +295,9 @@ fn idle_minute(runner: bool) {
         let (log, base) = (root.log_dir(), root.dir.path().to_path_buf());
         let mut before = BTreeMap::new();
         files(b, &base, &log, &mut before, &base);
+        // the hub's stderr before the minute: a line the minute adds (a warning of the hub, or of the in-process local
+        // runner, whose thread is not on the test's sequencer) is quoted in the failure, so the writer is named
+        let stderr_at_start = eitri::fs::read_to_string(b, base.join("hub-1.err")).unwrap_or_default();
 
         // the minute in steps of a second: after each one the files are read again, so a file that changed is tied to the
         // step (and the origins woken in it) where it changed first
@@ -342,8 +345,12 @@ fn idle_minute(runner: bool) {
         let mut named: Vec<String> = writes.iter().map(|(p, _)| (*p).to_string()).collect();
         named.sort();
         if wrote != named {
+            let stderr_now = eitri::fs::read_to_string(b, base.join("hub-1.err")).unwrap_or_default();
+            let added = stderr_now
+                .strip_prefix(stderr_at_start.as_str())
+                .unwrap_or(stderr_now.as_str());
             problems.push(format!(
-                "the files that changed in an idle minute: {wrote:?}; the files WRITES names: {named:?}; each file changed first at (second, origins woken then): {first_change:?}"
+                "the files that changed in an idle minute: {wrote:?}; the files WRITES names: {named:?}; each file changed first at (second, origins woken then): {first_change:?}; the hub's stderr lines written in the minute: {added:?}"
             ));
         }
         assert!(
