@@ -40,19 +40,27 @@ pub(super) enum Deadline {
 }
 
 /// What RX gives within BOUND on the hub's clock (stund's: the hub's own, or a test's `stund::Manual`, which this thread
-/// may have inherited).
+/// may have inherited), and within BOUND of real time: [`Waited::Late`] names the deadline that ended it.
 pub(super) fn recv_until<T>(
     b: &saman::Blocking,
     rx: &mpsc::Receiver<T>,
     bound: std::time::Duration,
 ) -> Waited<T> {
     let until = crate::clock::now() + bound;
+    // and on the system's clock: a lost answer ends the wait also while a virtual clock stands still
+    let real_until = crate::clock::real_now() + bound;
     loop {
         match saman::recv_timeout(b, rx, LOOK) {
             Ok(v) => return Waited::Got(v),
             Err(mpsc::RecvTimeoutError::Disconnected) => return Waited::Gone,
             Err(mpsc::RecvTimeoutError::Timeout) if crate::clock::now() >= until => {
                 return Waited::Late(Deadline::Virtual);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) if crate::clock::real_now() >= real_until => {
+                tracing::debug!(
+                    "runners: a wait for the job store's writer ended at its real deadline: a lost answer"
+                );
+                return Waited::Late(Deadline::Real);
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
@@ -389,7 +397,11 @@ impl Writer {
             Waited::Gone
         };
         self.state = match waited {
-            Waited::Late(_) => {
+            Waited::Late(d) => {
+                tracing::warn!(
+                    deadline = ?d,
+                    "runners: the job store's writer did not end within its bound"
+                );
                 self.thread = Some(thread);
                 let (call, since) = self.shared.call();
                 WriterState::Stuck { since, call }

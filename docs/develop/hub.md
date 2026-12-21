@@ -4947,7 +4947,10 @@ only. `get`, `rev` and `jobs` read both maps.
     ask from a thread with no runtime (the hub's start, the hand-fed tests) has the same bound and error: it blocks on
     the reply with a deadline on the `stund` clock (`saman::owner::Mailbox::ask_within`), with no tokio timer. The
     thread parks until the reply wakes it or the deadline passes (a virtual clock's timer, else the real deadline):
-    it never looks at a fixed interval.
+    it never looks at a fixed interval. The real deadline ends the wait too, under a virtual clock that stands still:
+    a lost answer fails a test in real seconds, and its error says "a lost answer" (not the bound of the virtual
+    clock). The store's own bounded waits (its flush, pause and close: `job::writer::recv_until`) take the earlier of
+    the two deadlines in the same way, and `Waited::Late` names which one ended them.
   - No ack for more than 2 s while a batch waits is a stall of "jobs.db's writer": one warning in the log and one
     `notice` (key `jobs-writer-stall`) for the episode; the ack clears it.
   - The owner's report has a second wait figure, `head_wait_ms`: how long the message at the head of its mailbox
