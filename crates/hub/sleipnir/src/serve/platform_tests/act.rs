@@ -270,8 +270,8 @@ fn a_freeze_the_platform_refuses_is_undone() {
     .unwrap();
 }
 
-/// [D] (audit D9: act, check, then record) A refused freeze counts no freeze and no act: the record after the undo is
-/// the record before the freeze, whole.
+/// [D] (audit D9: act, check, then record) A refused freeze counts no freeze and no act: the record counts only the acts
+/// that took (the slow before it, the shed after it).
 #[test]
 fn a_refused_freeze_counts_no_freeze() {
     saman::entry(|b| {
@@ -287,7 +287,9 @@ fn a_refused_freeze_counts_no_freeze() {
         }
         assert!(saman::lock(&calls).paused.contains(&"j1".to_string()));
         let rec = Control::read(b, &dir);
-        assert!(rec.freezes == 0 && rec.acted == 0, "{rec:?}");
+        // the ladder goes on past the refused freeze (its slow before, its shed after): those acts count, the freeze not
+        let others = u32::from(rec.slowed) + u32::from(rec.killed);
+        assert!(rec.freezes == 0 && rec.acted == others, "{rec:?}");
     })
     .unwrap();
 }
