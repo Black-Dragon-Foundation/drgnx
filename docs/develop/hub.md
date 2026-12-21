@@ -5325,7 +5325,9 @@ appends them to the job's text. `Queue::wait_notices` keeps only what it said la
 on is said every 5 minutes (`REPEAT_S`); a job that stops waiting leaves it. (`rq_wait`, migration 18, was dropped in
 22.) `jobs check --wait` repeats a wait the same way
 (`jobs_cli::follow_check`). `place_line` and `places` give the `jobs --once` place lines (`JobsStatus.waiters`);
-`MachineLine.notes` holds a machine's btrfs line and its alarm. A stuck report is `waits::write_report`
+`MachineLine.notes` holds a machine's btrfs line and its alarm. A machine line's jobs, the drain's victims and its
+busy test read `Core::on_runners`: what each placing expected (`OnMachine`), on the runner the store's phase names
+(audit D3: no second map of where a job is). A stuck report is `waits::write_report`
 (`<state>/reports/<time>-<job>.txt`, one notice naming it).
 
 **Switches** (`LocalRunner`, `runners/switch`): `battery_ok` and `heavy_until` (the laptop-only mode;

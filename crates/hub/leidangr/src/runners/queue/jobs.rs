@@ -257,9 +257,9 @@ impl Queue {
     /// ([`jb::Room`]). One already counted stays as it is.
     fn rebuild_on(&self, st: &mut Core, now: u64) {
         for j in st.store.live_all_arcs() {
-            let Some(name) = j.phase.runner().map(String::from) else {
+            if j.phase.runner().is_none() {
                 continue;
-            };
+            }
             if st.on.contains_key(&j.id) {
                 continue;
             }
@@ -273,7 +273,6 @@ impl Queue {
             st.on.insert(
                 j.id.clone(),
                 OnMachine {
-                    machine: name,
                     since: room.since,
                     expected_s: room.expected_s,
                     need_mib: room.reserve_mib,

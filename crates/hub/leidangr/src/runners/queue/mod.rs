@@ -792,11 +792,11 @@ pub struct RunnerLoad {
     pub mode: forseti::ceiling::Mode,
 }
 
-/// A job given to, or running on, a runner, as the machine lines count it: since when (its `job`, then its start), how
-/// long it is expected to take there, and what it needed when it was given.
+/// What the placing of a job on a runner expected of it, as the machine lines count it: since when (its `job`, then its
+/// start), how long it is expected to take there, and what it needed when it was given. Which runner holds it is the
+/// store's phase, never kept here ([`Core::on_runners`]).
 #[derive(Clone, Debug)]
 struct OnMachine {
-    machine: String,
     since: u64,
     expected_s: f64,
     need_mib: u64,

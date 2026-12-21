@@ -110,7 +110,8 @@ pub(crate) struct Core {
     /// The last runs of each history key on each machine (`rq_history`), and what placement learned from all of them.
     pub(super) history: BTreeMap<String, BTreeMap<String, Vec<HistRow>>>,
     pub(super) learned: Learned,
-    /// The jobs on runners, as backfill counts them.
+    /// What each job's placing on a runner expected of it, by job (read through [`Core::on_runners`]: where it is, is
+    /// the store's phase).
     pub(super) on: BTreeMap<String, OnMachine>,
     /// The head of the queue's order (the first queued job of the highest effective priority) that no pull gave a job
     /// yet, and since when (the queue's clock, seconds): after `head-wait` the hub chooses one runner to drain for it
@@ -411,6 +412,30 @@ impl Core {
     /// Job ID, while it is live (not ended).
     pub(super) fn job(&self, id: &str) -> Option<QJob> {
         self.store.get(id).filter(|j| j.phase.ended().is_none())
+    }
+
+    /// The runner job ID is placed on, as the store's phase says (the one truth of where a job is); none: on no runner.
+    pub(super) fn runner_of(&self, id: &str) -> Option<String> {
+        self.job(id)?.phase.runner().map(String::from)
+    }
+
+    /// The jobs on runners as backfill, the drains and the machine lines count them, each with its runner and what its
+    /// placing expected (audit D3: [`Core::on`] keeps only the placing's figures; where the job is, is the store's, so
+    /// an entry the store no longer holds on a runner counts nowhere).
+    pub(super) fn on_runners(&self) -> Vec<(String, &String, &OnMachine)> {
+        self.on
+            .iter()
+            .filter_map(|(id, o)| Some((self.runner_of(id)?, id, o)))
+            .collect()
+    }
+
+    /// The jobs [`Core::on_runners`] counts on runner MACHINE.
+    pub(super) fn on_runner(&self, machine: &str) -> Vec<(&String, &OnMachine)> {
+        self.on_runners()
+            .into_iter()
+            .filter(|(m, _, _)| m == machine)
+            .map(|(_, id, o)| (id, o))
+            .collect()
     }
 
     /// Runner NAME's link as the hub last saw it: its round trip and clock skew from the last `pong`, and when any frame

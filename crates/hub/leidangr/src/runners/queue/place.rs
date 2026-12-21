@@ -350,9 +350,9 @@ impl Queue {
                     .filter(|k| *k != whole && upkeep(st, k))
                     .collect()
             } else {
-                st.on
-                    .iter()
-                    .filter(|(k, o)| o.machine == on && **k != whole && upkeep(st, k))
+                st.on_runner(&on)
+                    .into_iter()
+                    .filter(|(k, _)| **k != whole && upkeep(st, k))
                     .map(|(k, _)| k.clone())
                     .collect()
             };
@@ -1242,7 +1242,7 @@ impl Queue {
                 .iter()
                 .any(|r| r.id.0 != *id)
         } else {
-            st.on.iter().any(|(k, o)| o.machine == *on && k != id)
+            st.on_runner(on).iter().any(|(k, _)| *k != id)
         };
         busy.then(|| Why::Drain(on.clone()))
     }
@@ -1297,7 +1297,6 @@ impl Queue {
         st.on.insert(
             id.clone(),
             OnMachine {
-                machine: name.into(),
                 since: now,
                 expected_s,
                 need_mib: job.spec.mem_mib.min,
