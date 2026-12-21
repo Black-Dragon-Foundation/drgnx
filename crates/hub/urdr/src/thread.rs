@@ -1316,6 +1316,31 @@ mod tests {
         .unwrap();
     }
 
+    /// The drop of a store's last handle off a runtime thread ends the store and joins its thread: the lease is free when
+    /// the drop returns, so the file opens again at once with no `Leased` (the owner goes first, a handle last).
+    #[test]
+    fn a_store_whose_last_handle_is_dropped_opens_again_at_once() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let spec = |path: std::path::PathBuf| StoreSpec {
+                path,
+                mode: Mode::ReadWrite { file_mode: 0o600 },
+                schema: Some(&TABLE_T),
+            };
+            let file = dir.path().join("t.db");
+            let (store, h) = Store::spawn(b, spec(file.clone())).unwrap();
+            let more = h.clone();
+            drop(store);
+            drop(h);
+            drop(more);
+            match Store::spawn(b, spec(file)) {
+                Ok((again, _h)) => again.shutdown(),
+                Err(e) => panic!("the file did not open again after the last handle's drop: {e}"),
+            }
+        })
+        .unwrap();
+    }
+
     /// A store opened on the file again after a runtime thread's holder ended the old one (its `shutdown`, on a blocking
     /// class) never meets the old thread: the close is done before the file opens.
     #[test]
