@@ -1575,8 +1575,9 @@ The runner's end of the hub's control channel. On a cloud machine `--watchdog DI
 watchdog"). `--allow-own-account` and `--allow-admin` are what the user allowed at `runner add` (kept in the runner's
 record): the Mac contract reads them; Linux takes an administrator's login without them. The role and the reserve
 are no flags (`--profile`, `--reserve-mib` and `--reserve-threads` are refused): the hub sends a `machine` frame
-(`role`, and the machine's `jobs.sizing` keys as `sizing`) before each `hello` and at each change, and `serve` applies
-it at once (`forseti::Limits::with_reserve`; a shared machine reads `reserve-mib`, `reserve-threads` and
+(`role`, and the machine's `jobs.sizing` keys as `sizing`) before each `hello` and at each change (`runner set`, and
+every change of the settings: the hub's `apply_settings` tells the queue, `Queue::sizing_changed`, which sends the frame
+on every linked session; an equal frame after the hello changes nothing), and `serve` applies it at once (`forseti::Limits::with_reserve`; a shared machine reads `reserve-mib`, `reserve-threads` and
 `away-reserve-mib`, a dedicated one `dedicated-reserve-mib` and `dedicated-reserve-threads`; a memory reserve between 1
 and 1023 is refused). Until one arrives `serve` is `shared` with the default keys. When the machine's ceiling changes
 after the `hello-ok`, `serve` writes the pool's `memory.max` once and sends a `ceiling` frame; the hub takes its `mib`

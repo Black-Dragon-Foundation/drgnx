@@ -607,10 +607,15 @@ impl Front {
         .collect()
     }
 
-    /// The provider table in effect (the settings files and the global overrides) is the gateway's.
+    /// The provider table in effect (the settings files and the global overrides) is the gateway's, and the runners hear
+    /// their `jobs.sizing` keys as they stand now (each `serve` keeps a copy of its own keys: the settings' change is its
+    /// event, so the hub and the runner never size with two values).
     pub fn apply_settings(&self) {
         if let Err(e) = self.gate.apply(&self.settings.current().loaded.providers) {
             tracing::warn!("the settings' provider table does not apply: {}", e.message);
+        }
+        if let Ok(q) = crate::exec::queue(self) {
+            q.sizing_changed();
         }
     }
 

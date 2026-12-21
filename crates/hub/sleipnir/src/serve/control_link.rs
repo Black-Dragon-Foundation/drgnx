@@ -831,6 +831,11 @@ impl<W: Write + 'static> Serve<W> {
         role: forseti::MachineRole,
         sizing: forseti::SizingSettings,
     ) -> Next {
+        // the hub sends the frame at each change of its settings, which may not touch this machine's keys: an equal frame
+        // after the hello changes nothing
+        if self.hello && role == self.limits.role && sizing == self.sizing {
+            return Next::Go;
+        }
         let (limits, ceiling) = match self.ctx().limits_for(b, role, &sizing) {
             Ok(l) => l,
             Err(e) => {

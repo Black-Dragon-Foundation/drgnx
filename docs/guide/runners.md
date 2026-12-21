@@ -173,7 +173,7 @@ use: a running job's folder, its checkout and build folder, what a queued job wi
   `jobs.sizing` keys (`reserve-mib`, `reserve-threads`, `away-reserve-mib`, `dedicated-reserve-mib`,
   `dedicated-reserve-threads`; `[jobs.sizing.machine.NAME]`, see `docs/guide/jobs.md`), and that setting is the one
   place the value lives. The hub sends the role and the keys to the runner in a `machine` frame at each link and at
-  each change.
+  each change, also when you edit the settings file: a running runner takes the new value with no new link.
 - **Presence.** On a shared machine, drgnx knows whether you are there. You are there when you have a session at the
   machine that is active, not locked and not idle: a graphical or text-console login, or an SSH login with a terminal.
   The hub's own SSH login has no terminal, so it never counts. `ratatoskr runner list` shows `present` or `away` on the

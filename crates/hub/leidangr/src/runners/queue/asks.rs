@@ -721,7 +721,18 @@ impl Queue {
 
     /// The `jobs.sizing` settings changed (the hub's settings event): each linked runner hears one `machine` frame with
     /// its keys as they stand now, on its session (no new link). Told: the settings' event waits for nothing.
-    pub fn sizing_changed(&self) {}
+    pub fn sizing_changed(&self) {
+        self.tell_owner(|_, _, st| {
+            let frames: Vec<(Session, Frame)> = st
+                .runners
+                .iter()
+                .map(|(name, r)| (r.session.clone(), st.machine_frame(name, r.r.role)))
+                .collect();
+            for (session, frame) in frames {
+                session.send(frame);
+            }
+        });
+    }
 
     /// How many jobs are offered to, or running on, runner NAME.
     pub async fn runner_jobs(&self, name: &str) -> villa::Result<u32> {
