@@ -193,11 +193,6 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "The least number of tokens an Anthropic clear of old tool results must free to be worth it.",
     ),
     setting(
-        "agents.hook-fallback",
-        S,
-        "What the hook does with a read or a search over code that `code` answers: enforce (refuse) or relaxed (allow, and log).",
-    ),
-    setting(
         "agents.ended-days",
         S,
         "Days an ended session's row is kept.",
@@ -700,8 +695,6 @@ pub struct RuntimeValues {
     pub agents_clear_trigger: u32,
     pub agents_clear_keep: u32,
     pub agents_clear_at_least: u32,
-    /// `agents.hook-fallback`: `enforce` or `relaxed`.
-    pub agents_hook_fallback: String,
     pub agents_ended_days: u32,
     pub agents_checkpoint_cap: u64,
     pub agents_job_memory: String,

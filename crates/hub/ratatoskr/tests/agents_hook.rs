@@ -1394,6 +1394,65 @@ fn the_native_grep_is_judged_as_the_shells_grep_and_a_glob_is_allowed() {
     assert_eq!((v.rule.as_str(), out), ("relaxed-deny-name", None));
 }
 
+/// A native Read call as the hook gets it.
+fn read_call(tool_input: Value) -> Value {
+    json!({"tool_name": "Read", "cwd": ORG, "tool_input": tool_input})
+}
+
+/// Task 24a. The native Read tool over a served file is refused with the `code op=read` call that has the same lines;
+/// a file Hrafn does not hold (no grammar, ignored, binary) and a path outside the roots are allowed; the relax setting
+/// lets the Read through, named, as it does the searches.
+#[test]
+fn a_read_of_a_rust_file_is_refused_with_the_same_range_as_code_read() {
+    let cx = org(&["runners-a3b"]);
+    let file = format!("{W}/crates/x/src/lib.rs");
+    let (v, out) = decide_grep(
+        &read_call(json!({"file_path": file, "offset": 40, "limit": 21})),
+        &cx,
+    );
+    assert_eq!(v.rule, "deny-read-file", "{v:?}");
+    let out = out.expect("a refusal prints a deny");
+    assert!(
+        out.contains("mcp__drgnx__code op=read")
+            && out.contains("crates/x/src/lib.rs")
+            && out.contains("40-60")
+            && out.contains(W),
+        "{out}"
+    );
+    // the whole file: no lines in the call
+    let (v, out) = decide_grep(&read_call(json!({"file_path": file})), &cx);
+    assert_eq!(v.rule, "deny-read-file");
+    assert!(!out.expect("a deny").contains("\\\"lines\\\""));
+    assert_eq!(
+        grep_files(&read_call(json!({"file_path": file})), &cx),
+        [file.clone()]
+    );
+    // a path the project does not serve
+    let (v, out) = decide_grep(&read_call(json!({"file_path": "/etc/hosts"})), &cx);
+    assert_eq!((v.rule.as_str(), out), ("allow", None));
+    // the relax setting: allowed, and the log names the rule
+    let relaxed = Context {
+        search_relaxed: true,
+        ..org(&["runners-a3b"])
+    };
+    let (v, out) = decide_grep(&read_call(json!({"file_path": file})), &relaxed);
+    assert_eq!((v.rule.as_str(), out), ("relaxed-deny-read-file", None));
+}
+
+/// Task 24a. A file Hrafn does not hold (its grammar is missing, git ignores it, it is binary) is read with the Read tool.
+#[test]
+fn a_read_of_a_file_with_no_grammar_is_allowed() {
+    let file = format!("{W}/crates/x/src/local.dat");
+    let held = org(&["runners-a3b"]);
+    let call = read_call(json!({"file_path": file}));
+    assert_eq!(decide_grep(&call, &held).0.rule, "deny-read-file");
+    let unheld = Context {
+        unheld: vec![file.clone()],
+        ..org(&["runners-a3b"])
+    };
+    assert_eq!(decide_grep(&call, &unheld).0.rule, "allow");
+}
+
 /// B1, decisions 4 and 5. Before a refusal the hook asks Hrafn whether it holds the file: a file it does not hold (git
 /// ignores it, a secret, a binary) is allowed, as a native Grep call and as a shell command. `command_files` and
 /// `grep_files` name the files to ask about.

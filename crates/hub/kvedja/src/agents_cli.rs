@@ -370,13 +370,13 @@ fn hook_call(
     if event == HookEvent::RecordOnly {
         return 0;
     }
-    // a native Grep call has no command: its pattern is what the log shows
-    let cmd = input["tool_input"][if event == HookEvent::PreGrep {
-        "pattern"
+    // a native Grep call has no command: its pattern is what the log shows (a native Read's: its file)
+    let cmd = if event == HookEvent::PreGrep {
+        let ti = &input["tool_input"];
+        ti["pattern"].as_str().or(ti["file_path"].as_str())
     } else {
-        "command"
-    }]
-    .as_str()
+        input["tool_input"]["command"].as_str()
+    }
     .unwrap_or_default()
     .to_owned();
     let cwd = input["cwd"].as_str().unwrap_or_default().to_owned();

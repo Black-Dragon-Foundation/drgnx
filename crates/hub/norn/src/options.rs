@@ -215,7 +215,6 @@ pub mod deny {
         "agents.default",
         "agents.history",
         "agents.history-providers",
-        "agents.hook-fallback",
         "agents.hook-generators",
         "agents.hook-rules",
         "agents.hook-rules-off",

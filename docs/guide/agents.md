@@ -79,7 +79,7 @@ for each, asks once, and writes the process skills, the block and the hook entri
 
 The session-start bootstrap (the line about `work op=next`) goes in only for an agent whose files hold drgnx's MCP
 server, in your user files or in the project's. Turning the tools back on after a pause is these steps, never a copy
-of a saved settings file (a saved file may lack an entry that a newer setup writes, such as the `Grep|Glob` hook):
+of a saved settings file (a saved file may lack an entry that a newer setup writes, such as the `Grep|Glob|Read` hook):
 
 1. Move the memory files into the records, once: `ratatoskr records adopt` with the files of `kb/memory/` (the report
    names every refused file). The records replace Claude's auto-memory (see [Memory and research](memory.md)).
@@ -105,7 +105,7 @@ changed entry as drift.
 |---|---|---|
 | `pre-bash` | before a shell command | judges it by the rules below; a refusal names the call to make instead |
 | `pre-monitor` | before a Monitor | the wait rule only (a Monitor already runs in the background) |
-| `pre-grep` | before a Grep or Glob | judges a Grep as the shell's grep (a file list or a count is allowed; a content search over code is refused); a Glob lists names and is always allowed (`allow-glob`) |
+| `pre-grep` | before a Grep, Glob or Read | judges a Grep as the shell's grep (a file list or a count is allowed; a content search over code is refused); a Glob lists names and is always allowed (`allow-glob`); a Read of a file that Hrafn holds is refused (`deny-read-file`) and names the `code op=read` call with the same lines (a file Hrafn does not hold is allowed) |
 | `pre-edit` | before an Edit, Write or NotebookEdit | refuses a file that is a mirror of the hub's records, and takes the claim on it |
 | `post-bash` | after a shell command | reports to the hub the files it changed outside the tools (`records/edited`), with a note when it was source |
 | `post-edit` | after an Edit or Write | reports the file (`records/edited`) |
@@ -153,7 +153,7 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
   wait or build; neither is `cargo fmt`. Prose is not read: a heredoc's body and a commit's `-m` text may say
   "while … do", and a `while read` loop reads a stream.
 - **The relax switch.** `agents.hook-search = "relaxed"` lets the search refusals (`deny-name`, `deny-def`, `deny-body`,
-  `deny-regex`, `deny-headings`, `deny-pipe`, `deny-read`) through for a session that needs grep: the command runs, and the
+  `deny-regex`, `deny-headings`, `deny-pipe`, `deny-read`, `deny-read-file`) through for a session that needs grep: the command runs, and the
   log names the rule as `relaxed-RULE`. The edit, wait, build and mirror refusals stay. Default `enforce`.
 - **Mirrors and claims.** A shell command that names a mirror of the hub's records (a plan or a spec) takes a claim on it
   for the session; a claim is a lease held until `session-end` releases it, with no time window. When the hub ended it

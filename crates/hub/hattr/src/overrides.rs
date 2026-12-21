@@ -181,13 +181,6 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
         "agents.clear-trigger" => values.agents_clear_trigger = de(v)?,
         "agents.clear-keep" => values.agents_clear_keep = de(v)?,
         "agents.clear-at-least" => values.agents_clear_at_least = de(v)?,
-        "agents.hook-fallback" => {
-            let s: String = de(v)?;
-            if !["enforce", "relaxed"].contains(&s.as_str()) {
-                return Err(refused("", "\"enforce\" or \"relaxed\""));
-            }
-            values.agents_hook_fallback = s;
-        }
         "agents.ended-days" => values.agents_ended_days = de(v)?,
         "agents.checkpoint-cap" => values.agents_checkpoint_cap = de(v)?,
         "agents.job-memory" => values.agents_job_memory = de(v)?,
@@ -465,7 +458,6 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         "agents.clear-trigger" => json!(values.agents_clear_trigger),
         "agents.clear-keep" => json!(values.agents_clear_keep),
         "agents.clear-at-least" => json!(values.agents_clear_at_least),
-        "agents.hook-fallback" => json!(values.agents_hook_fallback),
         "agents.ended-days" => json!(values.agents_ended_days),
         "agents.checkpoint-cap" => json!(values.agents_checkpoint_cap),
         "agents.job-memory" => json!(values.agents_job_memory),

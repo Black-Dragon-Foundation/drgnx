@@ -60,7 +60,6 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `agents.relaunch-limit` | no | a spend guard: a repository may not raise it |
 | `agents.outside-manager` | no | decides whether an outside manager starts hub-run workers |
 | `agents.clear-trigger`, `agents.clear-keep`, `agents.clear-at-least` | no | decide what the gateway cuts from an agent's context |
-| `agents.hook-fallback` | no | decides whether the hook refuses a read of code that `code` answers |
 | `agents.ended-days` | yes | how long ended sessions are kept |
 | `agents.net-hosts` | no | the hosts a granted network reaches |
 | `agents.container-images` | no | the images a job runs in |
@@ -165,10 +164,6 @@ Without `--project` only your levels (user, machine, default) count. A key a rep
   `memory`, `hub`, `tx`; each result carries its mark). An Anthropic upstream clears them itself (and must free at least
   `clear-at-least` tokens); another upstream gets them masked by the gateway. After a clear the hub sends the agent the
   full text of a range again, not "unchanged". They are yours only: a repository cannot set them.
-
-- **`agents.hook-fallback`** (default `enforce`): with `enforce`, the hook refuses a read of a source file and a search over
-  code that `code` answers, and names the `code` call to make. With `relaxed` it allows them and writes to the hook log
-  that it did. It is yours only: a repository cannot set it.
 
 - **`work.loop-records-need-manager`** (default `false`): when it is on, only a manager writes the loop's records
   (`dispatch`, `work op=ruling`); a worker's call is refused. It is yours only: a repository cannot set it.

@@ -925,12 +925,6 @@ impl Settings {
         )
     }
 
-    /// Whether the hook enforces its refusal of a read or a search over code that `code` answers
-    /// (`agents.hook-fallback` is `enforce`), read from the settings in memory at each call.
-    pub fn hook_fallback_enforced(&self) -> bool {
-        self.values_for(None).agents_hook_fallback == "enforce"
-    }
-
     /// The calls after which an agent's seen range is sent in full again (`workbench.seen-max-calls`), read from the
     /// settings in memory at each call.
     pub fn workbench_seen_max_calls(&self) -> u64 {

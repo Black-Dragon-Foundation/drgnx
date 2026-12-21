@@ -260,7 +260,6 @@ outside-manager = true
 clear-trigger = 60000
 clear-keep = 4
 clear-at-least = 10000
-hook-fallback = "enforce"
 ended-days = 7
 checkpoint-cap = 2147483648
 job-memory = "4G"
