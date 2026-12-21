@@ -17,7 +17,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use forseti::disk::folder::{Event as FolderEvent, Op, Phase};
+use forseti::disk::folder::{Event as FolderEvent, Phase};
 use forseti::disk::plan::{self as fplan, Pass, PlanPins};
 use forseti::disk::policy::DiskPolicy;
 use forseti::disk::state::{Event, ItemState, RestartStep, on_restart};
@@ -863,8 +863,9 @@ pub fn restart(b: &saman::Blocking, reg: &mut Register) -> usize {
     let mut acted = 0;
     let now = epoch_s();
     // a pool folder's record first (output-folder review 6.6): a lent folder that no `job-exec` holds crashed, a change
-    // that did not end is interrupted; a merge that did not end is trashed whole, as a folder that cannot be trusted. The
-    // item state is set in the same transition, so the item pass below finds `Held` only for a job that is alive.
+    // that did not end is interrupted, except a merge, which resumes from its record (each entry is in one place after
+    // each rename). The item state is set in the same transition, so the item pass below finds `Held` only for a job that
+    // is alive.
     let ids: Vec<String> = reg.states().into_iter().map(|(id, _)| id).collect();
     for id in ids {
         let Some(folder) = reg.folder(&id) else {
@@ -886,9 +887,9 @@ pub fn restart(b: &saman::Blocking, reg: &mut Register) -> usize {
             continue;
         }
         acted += 1;
-        if folder.phase == Phase::Changing(Op::Merge) {
-            super::outputs::trash_whole(b, reg, &id);
-        } else if let Some(now) = reg.folder(&id) {
+        // a merge that did not end stays `Changing(Merge)` and resumes (the settle scheduler's resumable merges): the
+        // layers the record no longer names (merged by a `MergeStep`) go like any other
+        if let Some(now) = reg.folder(&id) {
             super::outputs::sweep_layers(b, reg.root(), &id, &now);
         }
     }

@@ -232,6 +232,22 @@ comes from these keys:
 | `cache-margin-mib` | 1024 | the memory over a job's need kept for the file cache (a frozen job goes on only with this much more free) |
 | `head-wait-windows` | 3 | the windows (2 s each) the head of the queue waits before one runner drains for it |
 | `owed-share` | 1.0 | the share of the young jobs' growth still to come that a runner keeps back from new jobs |
+| `merge` | see below | the merges of a runner's build-output folders: how many run at once and when (a machine's own; a project may not change it) |
+
+`[jobs.sizing.merge]` (or `[jobs.sizing.machine.NAME.merge]`) sets how a runner merges the layers of its build-output
+folders. A folder that a waiting job needs merges first (the highest priority, then the job with the most jobs after it);
+merges run in parallel while the disk's IO pressure stays under `io-target`, and a merge no job waits for runs only
+while the disk is quiet:
+
+| Key | Default | What it sets |
+|---|---|---|
+| `io-target` | 30 | the IO full pressure, percent, under which one more merge may run at once |
+| `quiet` | `{ enter = 10, leave = 20 }` | a merge no job waits for starts under `enter` percent and stops at `leave` |
+| `rise-pct` | 50 | a merge whose file calls are this much slower than that folder's usual makes one merge less run at once |
+| `step` | 1 | how many more merges may run at once after a merge that ended well |
+| `max` | 4 | the most merges at once |
+| `stack-max` | 8 | the most layers a new job stacks on instead of waiting for a merge (the file system may allow fewer) |
+| `drain-at` | half the stack bound, at least 2 | the stack depth at which a folder takes no new stacked job until its merge |
 
 `jobs why J` shows the sizing of a job's key, from the same figure that its grant holds: `estimate for a cold run: memory
 p95 17000 MiB, wall p95 600 s, parallelism 6` (or `unknown`), the `need` (`need: 17000 MiB (the memory p95 of its key)`,

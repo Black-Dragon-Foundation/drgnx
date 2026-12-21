@@ -472,9 +472,18 @@ impl Queue {
                 }
                 _ => None,
             };
+            let demand = Self::demand_of(st, &name);
             let Some(rr) = st.runners.get_mut(&name) else {
                 continue;
             };
+            // the demand for its pool folders (the settle scheduler's rule 1): on change; a new link's runner starts with
+            // none, so an empty demand goes only after one that was not
+            if rr.demand_told.as_deref().unwrap_or_default() != demand.as_slice() {
+                rr.session.send(Frame::Demand {
+                    folders: demand.clone(),
+                });
+                rr.demand_told = Some(demand);
+            }
             let told_room = (yes, room.get(&name).copied());
             if rr.waiting_told != Some(told_room) {
                 rr.session.send(Frame::JobWaiting {

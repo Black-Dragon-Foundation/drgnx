@@ -37,6 +37,7 @@ mod frame_loop;
 mod launch;
 #[cfg(test)]
 mod loop_tests;
+mod merges;
 mod net_link;
 pub mod outbox;
 mod parallel;
@@ -586,6 +587,8 @@ pub struct Serve<W: Write + 'static> {
     settle_due: bool,
     /// The owed settle's class refused it (full): it waits for a call's end, an event, and is never lost.
     settle_refused: bool,
+    /// The settle scheduler's executor: its budget and the merge calls in flight (their one owner).
+    merges: merges::Merges,
     /// An offer was refused for the work disk's health (read-only, btrfs with no space to allocate) and no offer was admitted
     /// since: every disk event reports the disk, so the hub hears when the disk is fine again (an event, never a timer).
     health_owed: bool,
@@ -749,6 +752,7 @@ impl<W: Write + 'static> Serve<W> {
             ready_due: false,
             settle_due: false,
             settle_refused: false,
+            merges: merges::Merges::new(),
             health_owed: false,
             dirty: BTreeSet::new(),
             unit_dirty: BTreeSet::new(),
@@ -963,6 +967,7 @@ impl<W: Write + 'static> Serve<W> {
             // the hub has no job for the pull: the pull stands; the frame only tells the head
             Frame::NoJob { head } => self.head_told_step(head),
             Frame::JobWaiting { yes, head } => self.job_waiting(yes, head),
+            Frame::Demand { folders } => self.demand_told(b2, folders),
             Frame::SyncHave {
                 r,
                 repo,
@@ -1239,6 +1244,8 @@ impl<W: Write + 'static> Serve<W> {
         if self.looked(&m, s.read, s.pressure, s.slots, s.disk) == Next::Stop {
             return Next::Stop;
         }
+        // the settle scheduler's quiet band follows the same look's IO pressure
+        self.merges_pressure_looked();
         // the pool after the controller: its token total of this look sizes the fifos (5.3.4); memory is the controller's
         // start rule alone, never a second gate on tokens (5.3.3, 5.7)
         self.pool_tick(&m);

@@ -164,7 +164,7 @@ impl Ctx {
         }
         if let Some(reason) = self.outputs_busy(b, &o.spec) {
             let why = match &reason {
-                forseti::WaitReason::MergeWaiting { output } => {
+                forseti::WaitReason::MergeWaiting { output, .. } => {
                     format!("the folder of its `{output}` output waits for a merge")
                 }
                 forseti::WaitReason::OutputBusy { output } => {

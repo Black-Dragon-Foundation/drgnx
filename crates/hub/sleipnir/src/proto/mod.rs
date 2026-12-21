@@ -52,7 +52,10 @@ pub use testprogress::{RunningTest, TestProgress};
 /// tree the hub froze), so the runner's admission and its launch key a pool folder from the same ids; it has no
 /// `derived.unit_mib` (no estimate read it since the one estimator); the `machine` frame's sizing has no `cold_runs`,
 /// `keep_warm`, `keep_for_s` or `heavy_units` (the one estimator reads its rows).
-pub const PROTO_VERSION: u32 = 19;
+/// 21 (20 is the version of another branch): the frame `demand` (hub → runner: per pool folder, the jobs that wait for
+/// its merge, their highest priority and most dependents; the settle scheduler's rule 1), the `machine` frame's sizing
+/// carries `merge` (the settle's targets and settings), and `merge-waiting` names its `folders`.
+pub const PROTO_VERSION: u32 = 21;
 
 #[cfg(test)]
 mod shape;
@@ -391,6 +394,14 @@ mod tests {
                 })),
             },
             Frame::NoJob { head: None },
+            Frame::Demand {
+                folders: vec![forseti::settle::Demand {
+                    folder: "output:p/private/author/t/target/o1".into(),
+                    priority: Priority::P2,
+                    dependents: 3,
+                    waiting: 2,
+                }],
+            },
             Frame::JobWaiting {
                 yes: true,
                 head: Some(forseti::control::RoomHead {

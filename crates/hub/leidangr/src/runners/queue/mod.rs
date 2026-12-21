@@ -684,6 +684,9 @@ struct Remote {
     waiting_told: Option<(bool, Option<forseti::control::RoomHead>)>,
     /// The head the runner was last told (`no-job` or `job`): sent again only when it changes.
     head_told: Option<forseti::control::Head>,
+    /// The demand for its pool folders the runner was last told (`demand`, read from `busy_held`): sent again only when it
+    /// changes. None: nothing told on this link (the runner's demand is empty).
+    demand_told: Option<Vec<forseti::settle::Demand>>,
     /// The input keys its attempts synced, newest last (at most [`SYNCED_KEPT`]): their bytes are there.
     synced: Vec<String>,
     /// The features its last probe offered (`probe-result`): what it has as a candidate (none before its first probe).
@@ -2027,6 +2030,7 @@ impl Queue {
                 pull: None,
                 waiting_told: None,
                 head_told: None,
+                demand_told: None,
                 busy_held: BTreeMap::new(),
                 never_held: BTreeMap::new(),
                 hello_link: 0,

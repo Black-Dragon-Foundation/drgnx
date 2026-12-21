@@ -279,6 +279,11 @@ pub struct Pool {
     /// failure.
     #[cfg(test)]
     on_sync: Option<CopyProbe>,
+    /// A test's file system stacks this deep (the probe's `ShareFacts::stack_max`, which a test build does not run).
+    #[cfg(test)]
+    stack_probe: u32,
+    /// The settle's settings (`jobs.sizing.merge`): the stack bound and the drain mark.
+    merge: forseti::settle::Settings,
 }
 
 /// A test's seam in [`Pool`]: called with the new folder before its clone starts.
@@ -321,7 +326,7 @@ mod writers;
 mod writers_tests;
 
 pub use folders::*;
-pub use layer::{End, Ended, Layer, Pooled, Why, live_layers, sweep_layers, trash_whole};
+pub use layer::{End, Ended, Finish, Layer, Pooled, Why, live_layers, sweep_layers, trash_whole};
 pub use offer::keys_of;
 pub use scratch::{LeaseKind, trash_unfinished};
 
@@ -365,6 +370,9 @@ impl Pool {
             on_unlocked: None,
             #[cfg(test)]
             on_sync: None,
+            #[cfg(test)]
+            stack_probe: 0,
+            merge: forseti::settle::Settings::default(),
         })
     }
 
@@ -372,6 +380,12 @@ impl Pool {
     /// (`share-copy-cap`).
     pub fn with_copy_cap(mut self, copy_cap: u64) -> Pool {
         self.copy_cap = copy_cap;
+        self
+    }
+
+    /// The pool with the settle's SETTINGS (`jobs.sizing.merge`: the stack bound and the drain mark).
+    pub fn with_merge(mut self, settings: forseti::settle::Settings) -> Pool {
+        self.merge = settings;
         self
     }
 
@@ -472,11 +486,13 @@ impl Pool {
         flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e))?;
         let mut used = BTreeSet::new();
         let mut reg = Register::open(b, &self.root)?;
-        // P6 B: a follower's view stacks on the build of its share whose merge waits (its layer over the folder's files),
-        // opened here and mounted once the lock is free
+        // P6 B: a follower's view stacks on the build of its share whose merge waits, and a writer on its stage's chain
+        // under the drain mark (the settle scheduler's rule 2); opened here and mounted once the lock is free
         if stack
-            && kind == LeaseKind::Scratch
-            && let Some(s) = self.stackable(b, &reg, &part, share)
+            && let Some(s) = match kind {
+                LeaseKind::Scratch => self.stackable(b, &reg, &part, share),
+                LeaseKind::Keep => self.stackable_writer(b, &reg, &part, (stage, can.stack_max)),
+            }
             && self.way(b, can, &s.0) == Method::Overlay
         {
             let owner = Owner {
@@ -503,7 +519,7 @@ impl Pool {
         used.extend(subdirs(b, &part).iter().filter_map(|d| number(d)));
         for dir in scratch::lendable(b, &part) {
             let Some(n) = number(&dir) else { continue };
-            // a merge that is not ended: the folder is trashed at the restart, never lent; a folder owed its walk (the write
+            // a merge that is not ended: never lent (it resumes from its record); a folder owed its walk (the write
             // bits of its files) waits for it, so no job meets a read-only folder; a folder with a good layer closed takes no
             // new layer until it is merged (`merge-waiting`)
             let rec = reg.folder(&self.id_of(&dir));
@@ -622,7 +638,10 @@ impl Pool {
                 let output = k.output.clone();
                 // a wait for a folder of the share that comes soon names its merge, as the wait for the stage's own
                 return Err(BorrowError::Busy(if waiting || soon {
-                    WaitReason::MergeWaiting { output }
+                    WaitReason::MergeWaiting {
+                        output,
+                        folders: waited,
+                    }
                 } else {
                     WaitReason::OutputBusy { output }
                 }));

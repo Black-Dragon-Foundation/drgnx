@@ -109,8 +109,48 @@ fn output_reasons() -> Vec<forseti::WaitReason> {
         },
         forseti::WaitReason::MergeWaiting {
             output: "target".into(),
+            folders: vec!["output:p/private/author/t/target/o1".into()],
         },
     ]
+}
+
+// [D] pure (the settle scheduler, rule 1): the hub's hold of a job for a merge is the demand it tells the runner: per
+// folder the hold names, the highest priority of the jobs that wait, the most dependents and how many wait; the settle's
+// end gives the jobs back, and the demand is empty again
+#[test]
+fn a_merge_waiting_hold_is_the_runners_demand() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            let folder = "output:p/private/author/t/target/o1".to_string();
+            busy_refused(
+                &q,
+                &forseti::WaitReason::MergeWaiting {
+                    output: "target".into(),
+                    folders: vec![folder.clone()],
+                },
+            );
+            assert_eq!(
+                q.demand_on_owner("r1"),
+                vec![forseti::settle::Demand {
+                    folder,
+                    priority: Priority::P3,
+                    dependents: 0,
+                    waiting: 1,
+                }]
+            );
+            frame(&q, "r1", Frame::OutputsFree { folders: 1 }, 106);
+            assert!(
+                q.demand_on_owner("r1").is_empty(),
+                "the settle's end gave the job back"
+            );
+        })
+    })
+    .unwrap();
 }
 
 // [D] pure (desktop, 2026-12-21: a `nextest` job waits for its share's folder, which settles or merges after build's
@@ -162,6 +202,7 @@ fn a_job_that_waits_for_a_merge_stops_and_is_not_offered_again() {
                 &q,
                 &forseti::WaitReason::MergeWaiting {
                     output: "target".into(),
+                    folders: vec![],
                 },
             );
             q.stop_on_owner("x1", "test", 106).unwrap();

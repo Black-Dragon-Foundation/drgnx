@@ -1280,10 +1280,12 @@ attempt ends.
     `MergeEnd`, the owed walk and the renames to `gone-*`, as one unit. A release walks its own upper for the evidence
     before it takes the lock. An offer's check (`Pool::busy`) takes no partition lock at all: it reads the register, and the
     borrow decides again under the lock. Tests: `sync::outputs::lock_hold_tests`.
-  - *Merge waiting.* A folder with a good layer closed takes **no new layer** (`Folder::merge_waiting`), so overlapping jobs
-    cannot keep the merge away: the next job of the stage takes another free folder, or a new one, and when it must wait the
-    reason is `MergeWaiting` (`jobs why`: "the folder of its output waits for a merge"; the folder counts as busy for
-    `outputs_busy`). A **follower** of the folder's share (a scratch view: the tests that run what `build` built) waits with
+  - *Merge waiting.* A folder with a good layer closed takes no new layer of its own (`Folder::merge_waiting`): a writer
+    of its stage **stacks** on that layer's chain while the chain is under its drain mark (the settle scheduler's rule 2,
+    `Pool::stackable_writer`). Past the mark, or where no stack mounts (a probe's `stack_max` of 0), overlapping jobs
+    cannot keep the merge away: the next job of the stage takes another free folder, or a new one, and when it must wait
+    the reason is `MergeWaiting { output, folders }` (`jobs why`: "the folder of its output waits for a merge"; the folder
+    counts as busy for `outputs_busy`, and `folders` names the folders whose merge it waits for: the hub's demand). A **follower** of the folder's share (a scratch view: the tests that run what `build` built) waits with
     the same reason while a folder of its share runs its merge or owes its walk, or waits for its merge while a writer waits
     too (`Pool::view_waits`, asked at the offer): a view taken then would read the folder without the build it follows, or an
     older folder. The settle's end reads the offers again, so the follower starts when the merge and the walk are done.
@@ -1293,7 +1295,7 @@ attempt ends.
     partition's lock. The kernel lets it go at every end of the attempt: a release, a stop or a cancel, a launch that
     failed, an end given up, a `serve` that restarted (the attempt it takes back has no lease). The release writes only the
     good close (with its evidence, while it holds the lock). Every other close is the one step `Pool::close_gone_layers`,
-    in each settle (`Pool::end_layers`): under the partition's lock, every open layer whose lock no process holds (the test
+    in each look of the settle (`Pool::settle_facts`) and before each merge (`Pool::merge_folder`): under the partition's lock, every open layer whose lock no process holds (the test
     of `live_layers`, which the restart uses too) closes as not good, and the folder's layers then merge or drop as above.
     A drop also makes the folder lendable, so the settle's end says `outputs-free` for it too. The settle is owed whenever
     an attempt leaves the live map (`Serve::forget`, the one way out of it) and whenever a job is refused for
@@ -1326,7 +1328,8 @@ attempt ends.
     a writer of the folder's stage that must wait for the merge (`MergeWaiting`) records `WriterWaits` on the folder, so no
     new view stacks on it and the merge begins when the open views end; `MergeBegin` and a restart end the wait.
   - *The settle scheduler* (spec of record, approved by the user 2026-12-22: "just give the builder the full dynamic
-    design"; pure core `forseti::settle`, executor `sync::outputs::sched`). Desktop, 2026-12-21 18:52 UTC: one job ran
+    design"; pure core `forseti::settle`, the first loop of the control-loops standard and its shared types in `styri`;
+    executor `serve::merges`). Desktop, 2026-12-21 18:52 UTC: one job ran
     with 14.7 GiB free while three builders waited for `target` merges that ran one after the other in register order
     (o12: 241.7 s). The settle no longer merges every waiting folder in one call. It is built as the controller is
     ([forseti.md](forseti.md), "The controller"), in five named parts:
@@ -1337,27 +1340,36 @@ attempt ends.
       `Signal::IoFullSystem` of the last 2 s window), never a second read of `/proc/pressure`; the merge's log line
       gives that share at the merge's start and end, read on the owner. The **demand** has one owner, the hub: its holds of this runner's jobs
       (`busy_held`, `MergeWaiting`). A refusal for `MergeWaiting` names the folders whose merge would let the job start
-      (`WaitReason::MergeWaiting { output, folders }`), and on each change of `busy_held` for the runner the hub sends
-      the frame `demand` (protocol bump to the next free version at commit time, one conformance case): per folder, the highest effective priority of the jobs
+      (`WaitReason::MergeWaiting { output, folders }`, from `Pool::merge_waits_on` and `Pool::view_waits_on` at the
+      offer and from the borrow), and when the demand read from `busy_held` changes the hub sends the frame `demand`
+      at its next pass (`Queue::demand_of`, told as `job-waiting` is; protocol 21): per folder, the highest effective priority of the jobs
       that wait for it, the most `dependents` (the critical path: the jobs of its check that wait for that job) and
       the count of waiting jobs. The frame replaces the last one whole, so `serve` keeps no list of its own that can
       go stale. The runner's own starts that met a merge (`Serve::waiting_starts`) are demand too, with their spec's
       priority and `dependents`.
     - **Step** (`settle::step(state, facts, event, targets, settings) -> (state, actions)`): one pure function, no
-      clock, file or I/O. Events: `Look` (a demand frame, a layer closed, a start that waits), `MergeEnded { folder,
-      calls, entries, io }`, `MergeYielded`, `MergeFailed`, `Restart`. The state is the budget only (`limit` and the
-      `Reason` of its last change); it holds no folder state.
-    - **Targets and settings** (`jobs.outputs.merge.*`, each with a default; the retry-counts rule): `io-target`
-      (the IO full share, percent, under which the budget may grow; default 30), `quiet-target` (under which a merge
-      with no demand may run; default 10), `rise-pct` (a per-call time this much over the folder's learned rate counts
-      as a rise; default 50), `step` (default 1), `max` (default 4), `stack-max` (default 8) and `drain-at` (default:
-      half the stack bound, at least 2). They reach the runner as `jobs.sizing.control` does.
-    - **Actions** (`settle::Action`, each with a `Reason` that `jobs why` shows on the jobs that wait for the folder):
-      `Merge { folder, demanded }`, `Yield { folder }`, `Drop { folder }`, `Drain { folder }`, `Limit { n }`.
-    - **Executor** (`sync::outputs::sched`, through `acted`: act, check, then record): a merge is one call per folder on
-      the class `serve-merge`; its record steps take the partition's lock and let it go (as now). The schedule has one
-      owner, the pool's record plus the executor's calls; nothing else holds folder state. Nothing blocks the serve
-      loop (the stall rule): the look, the step and the start of a call run on the owner; the merges run on the class.
+      clock, file or I/O. Events: `Look` (a demand frame, a layer closed, a start that waits, a controller look that
+      moves the quiet band's answer), `MergeEnded { folder, tally, prior }`, `MergeYielded`, `MergeFailed`, `Restart`.
+      The state is the budget only (`limit` and the `Reason` of its last change); it holds no folder state. The events
+      of the merges that ended since the last look wait for the next look's facts and are stepped in order at its end;
+      the budget follows each, and the actions come from the last step (the look's).
+    - **Targets and settings** (the table `jobs.sizing.merge`, a machine's own too, each key with a default; the
+      retry-counts rule): `io-target` (the IO full share, percent, under which the budget may grow; default 30),
+      `quiet` (a band of two levels, `{ enter = 10, leave = 20 }`: a merge with no demand starts under `enter` and
+      yields at `leave`, so it does not flap at one level), `rise-pct` (a per-call time this much over the folder's
+      learned rate counts as a rise; default 50), `step` (default 1), `max` (default 4), `stack-max` (default 8) and
+      `drain-at` (default: half the stack bound, at least 2). They reach the runner in the `machine` frame's sizing,
+      as `jobs.sizing.control` does; a project may not change them (`SizingSettings::only_safer`).
+    - **Actions** (`settle::Action`, each a `styri::Decision` with its `Reason`, whose code and words the runner's log
+      gives for each decision): `Merge { folder, demanded }`, `Yield { folder }`, `Drop { folder }`,
+      `Drain { folder }`, `Limit { n }`.
+    - **Executor** (`serve::merges`): the look is one call on the class `serve-settle` (the owed walks, then
+      `Pool::settle_facts`); its end runs the step on the owner; a merge (or a drop) is one call per folder on the
+      class `serve-merge` (`Ctx::merge_one`, `Pool::merge_folder`), a yield sets that call's stop flag, and its end
+      owes the next look; a merge or a drop that ended says `outputs-free`. Its record steps take the partition's lock
+      and let it go. The schedule has one owner, the pool's record plus the executor's calls; nothing else holds folder
+      state. Nothing blocks the serve loop (the stall rule): the step and the start of a call run on the owner; the
+      look and the merges run on their classes.
 
     The rules of `step`:
     1. **Demand first.** A folder that a waiting job needs is merged first, in the order: the highest priority of its
@@ -1369,8 +1381,9 @@ attempt ends.
        the job's own upper. The chain of a layer is the layer and, through `over`, the layers below it. A stack stands
        while its depth (the chain's length plus one) is under the folder's **stack bound**: the lower of what the file
        system can mount and `stack-max`. What it can mount is the probe's, never a constant: `share::probe` mounts
-       real stacks of growing depth on the pool's file system, with lower paths as long as a pool layer's, until the
-       mount refuses or the kernel's limit is reached, and the facts carry `ShareFacts::stack_max` (0: no stacking).
+       real stacks of growing depth (2, 4, … 64) on the pool's file system, in the same process as its overlay probe,
+       with lower paths as long as a pool layer's, until the mount refuses (the kernel's limit on a mount's options
+       among them), and the facts carry `ShareFacts::stack_max` (0: no stacking).
        `stack-max` (default 8) bounds it further because a deep overlay slows every lookup in the job: each name is
        looked up in each lower until it is found, so a stack of 8 lowers can cost up to 8 lookups for each file
        the tool opens. **Drain** (no starvation): a busy folder may always have a layer open, so its merge never
@@ -1388,12 +1401,16 @@ attempt ends.
     4. **Cheapest useful work first.** A folder's cost is the entries of its chain (counted by the release's walk of its
        upper, `LayerState::Closed { entries }`) times its learned seconds per entry: per call kind, the calls per
        entry times the seconds per call, from the folder's last merges (`Folder::rates`, an average that each
-       `MergeEnd` writes through `Register::folder_event`, its one writer). A folder with no rates costs its entries.
+       `MergeEnd` writes through `Register::folder_event`, its one writer), plus one commit for each layer of its chain
+       (the `sync` kind, `MergeRates::sync_s`). The commit is never a cost per entry: its time follows what the other
+       jobs left to write, not the merge's entries (desktop, 2026-12-21: 90 s for 76 entries, 4 s for 5,276). A sync
+       that rose still lowers the budget (rule 3). A folder with no rates costs its entries.
        A folder whose closed layers are all not good is dropped at once (`LayersDropped`, no renames), outside the
        budget.
     5. **Housekeeping only when quiet.** A merge with no waiting job starts only while the IO full share is under
-       `quiet-target` and the budget has room after the demanded merges. A running housekeeping merge **yields** when a
-       demanded merge needs its slot or the pressure goes over `quiet-target`: the executor's cancel ends it between two
+       the quiet band's `enter` and the budget has room after the demanded merges; with no pressure file the disk counts
+       as quiet. A running housekeeping merge **yields** when a demanded merge needs its slot or the pressure reaches
+       the band's `leave`: the executor's stop flag ends it between two
        entries (`merge_into` checks it), it syncs what it moved, and the folder stays `Changing(Merge)` with no call: a
        **paused merge**. A paused merge keeps every borrower off its folder, so a demand for it resumes it first,
        ahead of other demand of the same priority (it is half done). Else the next quiet look resumes it.
@@ -1410,6 +1427,7 @@ attempt ends.
 
     Tests (red first, one per rule): `settle::tests` (`demand_orders_by_priority_then_dependents_then_count`,
     `the_budget_grows_under_the_target_and_falls_on_a_rise`, `equal_demand_goes_cheapest_first`,
+    `a_long_sync_does_not_inflate_the_cost_per_entry`,
     `housekeeping_waits_for_quiet_and_yields_to_demand`, `a_folder_with_no_good_layer_drops_outside_the_budget`,
     `a_demand_for_a_paused_merge_resumes_it_first`, `a_busy_folder_drains_at_its_mark_and_merges`), a
     `sim` run of the desktop mix next to the controller's (`sim::settle_run`), and in sleipnir
@@ -1417,8 +1435,11 @@ attempt ends.
     `a_yielded_merge_resumes_and_ends_as_one_merge`, `a_restart_resumes_a_merge_from_its_record`.
   - *Restart story* (`guard::restart`; read from the record, never from file presence). An open layer whose `lock` no process
     holds closes as not good; then no layer open and none good: the layers are dropped and the lower stays; one good layer
-    closed: the folder stays `Shared` and the next `settle_layers` merges it. `Changing(Merge)` is trashed whole, as before. The
-    layer folders the record does not name are removed (`sweep_layers`). A restart twice is a restart once.
+    closed: the folder stays `Shared` and the scheduler's first look merges it. `Changing(Merge)` stays as it is: the
+    folder is a paused merge (no borrower takes it), and the scheduler resumes it from its record (`Folder::merge`, the
+    layers left in its chain); the layer folders of the chain's steps done are gone from the record. The layer folders
+    the record does not name are removed (`sweep_layers`). The scheduler's budget starts at 1 (`Event::Restart`). A
+    restart twice is a restart once.
   - A scratch view over a folder is a layer on record that always closes as not good: it blocks a merge while it reads the
     folder and is removed at its end (`release_scratch`).
   - Where the merged view differs from what the job saw: a job that wrote through a hard link into the lower file in
@@ -1709,6 +1730,7 @@ does not parse.
 | `preempting`, `idle` | runner → hub | when; since when (a cloud machine's watchdog said it is idle: the hub's idle stop reads it, runner backends design 3.4) |
 | `ceiling` | runner → hub | `mib`: the machine's ceiling changed after the `hello-ok` (a new `machine` frame); the hub takes it as the runner's ceiling |
 | `outputs-free` | runner → hub | `folders`: a settle of the output pool ended (merges and walks) and that many folders are lendable; the hub gives back the jobs it refused for an output folder (`output-busy`, `merge-waiting`) |
+| `demand` | hub → runner | `folders`: per pool folder that a held job's `merge-waiting` names, `{folder, priority, dependents, waiting}` (the highest effective priority of the jobs that wait for its merge, the most dependents of one of them, how many wait); the settle scheduler's demand, on change (protocol 21; an empty one only after one that was not) |
 | `disk` | runner → hub | `forseti::disk::DiskReport`: free and total bytes, what drgnx keeps, the owner's quota, btrfs's unallocated bytes, the use per kind, the items changed since the last report and the ids gone; after `hello-ok` (all items) and after every guard pass |
 | `pins` | hub → runner | `forseti::disk::Pins`: what is in use (active) and what queued jobs and the user keep (pinned); sent at every change (hello, a report, a commit, a job that enters the queue or ends); the runner keeps the last in `pins.json` and plans with it while no hub speaks to it |
 | `evict` / `evicted` | hub → runner / back | the user's `runner reclaim` order (the hub sends none after a report): its number, the item ids, why; each outcome (`Evicted`), with the order's number, or none for the runner's own pass |
