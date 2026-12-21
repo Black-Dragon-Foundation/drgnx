@@ -119,7 +119,7 @@ impl CoordTool for MemoryWrite {
                         && mem::find(tx.sql(), &f.scope, &f.name)?.is_none()
                         && let Some(like) = mem::near(tx.sql(), &f)?
                     {
-                        return Err(crate::store::CoordError::Refused(format!(
+                        return Err(norn::store::CoordError::Refused(format!(
                             "a memory like this one exists: {} ({}). Write under that name to update it, or set new=true to keep both",
                             like.fields.name, like.fields.description
                         )));

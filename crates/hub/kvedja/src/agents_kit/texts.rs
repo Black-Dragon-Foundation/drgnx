@@ -104,7 +104,7 @@ mod tests {
         let missing: Vec<_> = named
             .iter()
             .filter(|(_, tool, op)| {
-                !norn::tools::table::TOOL_TABLE
+                !verk::table::TOOL_TABLE
                     .iter()
                     .any(|r| r.tool == tool && r.op == op)
             })
