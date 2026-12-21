@@ -857,20 +857,41 @@ impl Sessions {
     }
 
     /// Who session SID is, as its `asession` row says now: its role (a row with no role is a worker's), its profile and
-    /// that profile's provider. None when it has no row (or the store is not open). Read at each bind and at each tool
-    /// call's role check, never kept: the row is the one record of who a session is, and a restart keeps it (F6).
+    /// that profile's provider. None when it has no row (or no store is open yet). A row that cannot be read (a failed
+    /// read, a role it does not know) gives the least role, a chat's, which changes no record (F6, decision 2). Read at
+    /// each bind and at each tool call's role check, never kept: the row is the one record of who a session is, and a
+    /// restart keeps it.
     pub async fn recorded_who(&self, sid: &str) -> Option<norn::matrix::Who> {
-        let db = self.store.get()?.db.clone();
-        let (role, profile) = match einherjar::session::store::recorded_who(&db, sid).await {
+        let least = norn::matrix::Who {
+            role: Some(norn::matrix::Role::Chat),
+            agent: None,
+            provider: None,
+        };
+        // no store open: the hub holds no session yet (no socket binds before it opens), so there is no row to read
+        let store = self.store.get()?;
+        let (role, profile) = match einherjar::session::store::recorded_who(&store.db, sid).await {
             Ok(row) => row?,
             Err(e) => {
-                tracing::warn!(sid, "cannot read a session's row: {e}");
-                return None;
+                tracing::warn!(
+                    sid,
+                    "cannot read a session's row: it gets the least role: {e}"
+                );
+                return Some(least);
             }
         };
-        let role = role
-            .and_then(|r| serde_json::from_value(serde_json::Value::String(r)).ok())
-            .unwrap_or(norn::matrix::Role::Worker);
+        let role = match role {
+            None => norn::matrix::Role::Worker,
+            Some(r) => match serde_json::from_value(serde_json::Value::String(r)) {
+                Ok(role) => role,
+                Err(e) => {
+                    tracing::warn!(
+                        sid,
+                        "a session's row names no known role: it gets the least role: {e}"
+                    );
+                    return Some(least);
+                }
+            },
+        };
         let provider = self
             .front
             .get()
