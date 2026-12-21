@@ -318,6 +318,8 @@ fn unit_req(name: &str, id: &str, log: &Path, argv: Vec<String>) -> unit::UnitRe
         env: vec![],
         argv,
         binds_to: None,
+        // as a keyed job's unit: no swap, so a row with keys passes job-exec's swap check
+        keyed: true,
     }
 }
 
@@ -550,104 +552,6 @@ fn the_island_moves_running_work_and_back() {
         slices::island_on(b, &p.manager, ROOT, None, by_systemd, &said).unwrap();
         assert_eq!(status_field(b, pid, "Cpus_allowed_list"), all, "and back");
         slices::stop(b, &slices::job_slice(ROOT, "i1").unwrap()).unwrap();
-    })
-    .unwrap();
-}
-
-/// [C] The cap's step against a job that holds memory it can't give back (tmpfs, no swap), as jobq spike 3 measured
-/// it: `MemoryHigh` drops at once, `MemoryMax` comes down a step at a time, and the step that crosses the job's use
-/// ends in a kernel OOM (`oom_kill` grows: the verdict is `oom`), while the slice's pressure stays below oomd's 80 %.
-#[test]
-#[ignore = "runner-host"]
-fn throttle_stays_below_oomd() {
-    saman::entry(|b| {
-        let j = job_dir(b);
-        slices::ensure_tree(b, ROOT).unwrap();
-        let p = probe(b);
-        let root = format!("{ROOT}.slice");
-        let js = slices::job_slice(ROOT, "s3").unwrap();
-        let (mut high, mut max) = (2048u64, 2048u64);
-        slices::set(
-            b,
-            &root,
-            &[
-                ("MemoryHigh", format!("{high}M")),
-                ("MemoryMax", format!("{max}M")),
-            ],
-        )
-        .unwrap();
-        let fill = "head -c 768M /dev/zero > /tmp/fill && exec sleep 600";
-        let log = j.dir.join("s3.log");
-        unit::start(
-            b,
-            &unit_req(
-                "sltest-s3-1",
-                "s3",
-                &log,
-                podman_run(b, "s3", &j.source, &j.target, "1G", &["sh", "-c", fill]),
-            ),
-        )
-        .unwrap();
-        running_pid(b, "sltest-run-s3");
-        let before = skuld::wait_until("the job holds 768 MiB", 120, || {
-            p.cgroup(b, &js).ok().filter(|s| s.current >= 768 << 20)
-        });
-        assert_eq!(before.oom_kill, 0);
-        // the cap toward 128 MiB, one tick at a time, until the kernel steps in
-        let target = 128;
-        let mut steps = 0;
-        while p.cgroup(b, &js).map(|s| s.oom_kill).unwrap_or(0) == 0 && steps < 8 {
-            let w = forseti::safety::cap_step(high, max, target, 1024);
-            assert!(w.max <= max && w.high == target, "{w:?}");
-            slices::set(b, &root, &[("MemoryHigh", format!("{}M", w.high))]).unwrap();
-            slices::set(b, &root, &[("MemoryMax", format!("{}M", w.max))]).unwrap();
-            (high, max) = (w.high, w.max);
-            steps += 1;
-            if max < 768 {
-                break;
-            }
-        }
-        let after = skuld::wait_until("the kernel's OOM in the job slice", 60, || {
-            p.cgroup(b, &js).ok().filter(|s| s.oom_kill > 0)
-        });
-        let full = p
-            .cgroup(b, &root.replace(".slice", "-work.slice"))
-            .ok()
-            .and_then(|s| s.memory_pressure.full)
-            .map(|f| f.avg10)
-            .unwrap_or(0.0);
-        assert!(
-            full < 80.0,
-            "the work slice's full pressure {full} reached oomd's limit"
-        );
-        assert_eq!(
-            forseti::classify::classify(&forseti::classify::ExitEvidence {
-                oom_kill_grew: after.oom_kill > 0,
-                exit_code: Some(137),
-                ..Default::default()
-            }),
-            forseti::Verdict::Oom
-        );
-        assert_eq!(
-            steps, 2,
-            "1 GiB steps from 2048 MiB: 1024, then 640 (target + 512), which crosses 768"
-        );
-        // the cap off first: under it the tmpfs the job still holds keeps the root slice at its limit, and podman's own
-        // cleanup in it can't run
-        slices::set(
-            b,
-            &root,
-            &[
-                ("MemoryHigh", "infinity".into()),
-                ("MemoryMax", "infinity".into()),
-            ],
-        )
-        .unwrap();
-        slices::stop(b, &js).unwrap();
-        // after the kernel's OOM under the root's cap podman kept reporting the container as running for minutes, so it
-        // is removed by force here rather than waited on
-        drop(podman(b, &["rm", "-f", "-t", "0", "sltest-run-s3"]));
-        skuld::wait_until("sltest-run-s3 removed", 120, || gone(b, "sltest-run-s3"));
     })
     .unwrap();
 }

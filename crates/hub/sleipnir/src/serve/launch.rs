@@ -427,7 +427,7 @@ impl<W: Write + 'static> Serve<W> {
         )
     }
 
-    /// Attempt R's launch did L: on success its record, the start gap's last start and the images here; the hub hears
+    /// Attempt R's launch did L: on success its record and the images here; the hub hears
     /// `started`. A failed one has its result: its log is sent, then its end.
     fn launched(&mut self, r: &JobRef, l: Launched) -> Next {
         let key = (r.job.clone(), r.attempt);
@@ -440,10 +440,6 @@ impl<W: Write + 'static> Serve<W> {
                 slot_held,
                 lent,
             } => {
-                self.last_start = forseti::LastStart {
-                    at: Some(at),
-                    small: meta.expected.as_ref().is_some_and(forseti::admit::small),
-                };
                 self.images.extend(ran_in);
                 if let Some(l) = self.live.get_mut(&key) {
                     l.meta = *meta;

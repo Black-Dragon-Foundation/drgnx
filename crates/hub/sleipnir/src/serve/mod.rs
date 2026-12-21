@@ -60,7 +60,6 @@ mod watch;
 mod work;
 
 use crate::linux::jobexec;
-use crate::linux::resize;
 use crate::proto::{
     AttemptState, Frame, FrameWriter, JobRef, Key, ManifestEntry, Missing, PROTO_VERSION, Sha256,
 };
@@ -69,7 +68,7 @@ use crate::sync::capture::Entry;
 use crate::sync::outputs;
 use crate::sync::slot;
 use attempts::Meta;
-use forseti::{JobId, Limits, MachineRole, RunningJob, Verdict};
+use forseti::{Limits, MachineRole, Verdict};
 use platform::Platform;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -544,7 +543,6 @@ pub struct Serve<W: Write + 'static> {
     /// each tick until one is answered. Never kept past this `serve`: the hub attaches again at its next hello.
     owed_attach: BTreeMap<(String, u32), (JobRef, u64)>,
     hello: bool,
-    last_start: forseti::LastStart,
     /// The machine's job-sizing settings (the controller's targets and knobs among them).
     sizing: forseti::SizingSettings,
     /// The ceiling the hub was last told (`hello-ok`'s, then each [`Frame::Ceiling`]), MiB; 0: none yet.
@@ -560,18 +558,6 @@ pub struct Serve<W: Write + 'static> {
     /// The jobs the user's `jobs pause` froze (the hub's `freeze`): only the hub's `thaw` lets such a job go. The
     /// controller's own freezes are in each attempt's record ([`jobexec::Control`]).
     paused: Vec<String>,
-    /// The CPU weights set on job slices (the others are at systemd's default).
-    weights: BTreeMap<String, u32>,
-    /// The `IOWeight` set on each unit (set once per change).
-    io_weights: BTreeMap<String, u32>,
-    /// A P1–P2 offer was refused for CPU since the last `ready`.
-    p12_waiting: bool,
-    /// The most cores such a refused offer needs (the jobserver leaves them tokens first).
-    p12_cores: u32,
-    /// The jobs whose IO the runner capped under pressure, and the cap's device (`io.max`).
-    io_capped: Vec<JobId>,
-    /// The last failure of a cap, as said: the same one is not said again until a cap succeeds.
-    io_cap_said: Option<String>,
     last_ready: Instant,
     /// The log said that `ready` runs on a timer (no pressure trigger): once per runner ([`Serve::ready_wake`]).
     fallback_said: bool,
@@ -718,8 +704,9 @@ impl<W: Write + 'static> Serve<W> {
         if cfg.light {
             base = base.light_runner();
         }
-        let mut limits = cfg.limits(base, &sizing)?;
-        limits.io_device_mbps = platform.io_device_mbps();
+        let limits = cfg.limits(base, &sizing)?;
+        let mut link = control_link::Link::start(b, &cfg.root, now_s().saturating_mul(1000));
+        link.targets = sizing.control.clone().with_io_pct(limits.io_full_pct);
         let exe = cfg.exe_path()?;
         let bundle = installed_bundle(&cfg.root, &exe)
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
@@ -739,19 +726,12 @@ impl<W: Write + 'static> Serve<W> {
             parked: BTreeMap::new(),
             owed_attach: BTreeMap::new(),
             hello: false,
-            last_start: forseti::LastStart::default(),
             sizing,
             ceiling_told: 0,
             runner_weights: None,
             pool_jobs: BTreeMap::new(),
             offers_wait: std::collections::VecDeque::new(),
             paused: Vec::new(),
-            weights: BTreeMap::new(),
-            io_weights: BTreeMap::new(),
-            p12_waiting: false,
-            p12_cores: 0,
-            io_capped: Vec::new(),
-            io_cap_said: None,
             last_ready: now,
             fallback_said: false,
             end_tries: BTreeMap::new(),
@@ -761,7 +741,7 @@ impl<W: Write + 'static> Serve<W> {
             last_pump: None,
             watch: None,
             watch_off: None,
-            link: control_link::Link::start(b, &root, now_s().saturating_mul(1000)),
+            link,
             ready_due: false,
             settle_due: false,
             health_owed: false,
@@ -826,12 +806,6 @@ impl<W: Write + 'static> Serve<W> {
     /// [`Serve::load_running`] of FOUND, this hub's attempts in the folder as a scan found them.
     fn take_running(&mut self, found: Vec<attempts::Found>) {
         for f in found {
-            if f.meta.started() > self.last_start.at {
-                self.last_start = forseti::LastStart {
-                    at: f.meta.started(),
-                    small: f.meta.expected.as_ref().is_some_and(forseti::admit::small),
-                };
-            }
             // a build that ended while no `serve` ran is taken up too: its end (the artifact's commit) is still owed
             let owes_commit = f.state == AttemptState::Finished
                 && !f.meta.record.ended()
@@ -1236,8 +1210,8 @@ impl<W: Write + 'static> Serve<W> {
             "ready",
             None,
             move |b| ctx.sample(b, &started),
-            |s, b, done| match done {
-                Ok(sample) => s.readied(b, sample),
+            |s, _, done| match done {
+                Ok(sample) => s.readied(sample),
                 Err(e) => {
                     annall::eline!("sleipnir serve: the machine read: {e}");
                     Next::Go
@@ -1247,7 +1221,7 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     /// The machine read S: what it sets off here, and `ready`.
-    fn readied(&mut self, b2: &saman::Blocking, s: Sample) -> Next {
+    fn readied(&mut self, s: Sample) -> Next {
         let mut m = match s.m {
             Ok(m) => m,
             Err(e) => {
@@ -1257,26 +1231,14 @@ impl<W: Write + 'static> Serve<W> {
             }
         };
         m.running = s.running;
-        // an admitted attempt that has not launched holds its reserve from its admission: the budget counts it, but the
-        // pool and the weights (they work on `m`) never see it before it starts
-        let waiting: Vec<Meta> = self
-            .live
-            .values()
-            .filter(|l| l.meta.started().is_none() && !l.ended())
-            .map(|l| l.meta.clone())
-            .collect();
-        let mut held = m.clone();
-        held.running.extend(work::running_of(&waiting, |_| None));
-        let b = forseti::budget(&held, &self.limits);
-        self.weigh(&m.running, &s.units);
-        self.io_tick(b2, &m, &s.units);
         // the controller reads the same look: its event, and the `state` frame when the frame changed; the offers that
         // waited for a first look are judged on it
         if self.looked(&m, s.read, s.pressure, s.slots, s.disk) == Next::Stop {
             return Next::Stop;
         }
-        // the pool after the controller: its token total of this look sizes the fifos (5.3.4)
-        self.pool_tick(&m, &b);
+        // the pool after the controller: its token total of this look sizes the fifos (5.3.4); memory is the controller's
+        // start rule alone, never a second gate on tokens (5.3.3, 5.7)
+        self.pool_tick(&m);
         self.offers_go()
     }
 
@@ -1392,37 +1354,6 @@ impl<W: Write + 'static> Serve<W> {
         );
     }
 
-    /// Running P4–P5 jobs yield CPU while a P1–P2 offer was refused for CPU since the last `ready`
-    /// ([`resize::weights`]); a weight is set only when it changes (on the control class; UNITS: what each job's
-    /// weights are set on).
-    fn weigh(&mut self, ours: &[RunningJob], units: &BTreeMap<String, String>) {
-        // a job the controller slowed keeps its weight of 1 until it lets it go
-        let running: Vec<(String, forseti::Priority)> = ours
-            .iter()
-            .filter(|r| !self.slowed(&r.id.0))
-            .filter_map(|r| Some((units.get(&r.id.0)?.clone(), r.priority)))
-            .collect();
-        let want = resize::weights(&running, std::mem::take(&mut self.p12_waiting));
-        self.weights.retain(|u, _| want.iter().any(|(w, _)| w == u));
-        for (unit, w) in want {
-            if self
-                .weights
-                .get(&unit)
-                .copied()
-                .unwrap_or(resize::WEIGHT_NORMAL)
-                == w
-            {
-                continue;
-            }
-            // set from now; a weight that could not be set is tried again at the next `ready`
-            self.weights.insert(unit.clone(), w);
-            let slice = unit.clone();
-            self.pool_write(pool::Order::JobWeight { slice, cpu: w }, move |s| {
-                s.weights.remove(&unit);
-            });
-        }
-    }
-
     /// Writes REASON in DIR, then kills job ID's command (on the control class, holding attempt KEY when one is
     /// named; FIRST, when one is given, writes in DIR before: the controller's record of a shed): job-exec sees it end
     /// and writes the verdict the reason names.
@@ -1455,100 +1386,6 @@ impl<W: Write + 'static> Serve<W> {
                 Next::Go
             },
         );
-    }
-
-    /// IO as a budget: every running job's `IOWeight` follows its priority, and under IO pressure the lowest-priority
-    /// `io_heavy` job is capped (`io.max`) until the pressure falls ([`forseti::io::steps`]). A weight or cap the
-    /// platform can't set is said once, never silently dropped. The weights and caps are set on the control class
-    /// (UNITS: what each job's weights are set on).
-    fn io_tick(
-        &mut self,
-        _b: &saman::Blocking,
-        m: &forseti::MachineState,
-        units: &BTreeMap<String, String>,
-    ) {
-        let running: Vec<(String, forseti::Priority)> = m
-            .running
-            .iter()
-            .filter_map(|r| Some((units.get(&r.id.0)?.clone(), r.priority)))
-            .collect();
-        self.io_weights
-            .retain(|u, _| running.iter().any(|(w, _)| w == u));
-        for (unit, p) in running {
-            let w = forseti::io::weight_of(p);
-            if self.io_weights.get(&unit) == Some(&w) {
-                continue;
-            }
-            // tried: a platform without weights is said once, not at every `ready`
-            self.io_weights.insert(unit.clone(), w);
-            self.pool_write(pool::Order::JobIo { slice: unit, io: w }, |_| {});
-        }
-        let jobs: Vec<forseti::io::IoJob> = m
-            .running
-            .iter()
-            .map(|r| forseti::io::IoJob {
-                id: r.id.clone(),
-                priority: r.priority,
-                io_heavy: self
-                    .live
-                    .values()
-                    .any(|l| l.meta.r.job == r.id.0 && l.meta.spec.derived.io_heavy),
-                expected_mbps: r.expected.io_p95_mbps,
-            })
-            .collect();
-        self.io_capped.retain(|j| jobs.iter().any(|x| x.id == *j));
-        let steps = forseti::io::steps(
-            m.psi.io_full10,
-            self.limits.io_full_pct,
-            &self.io_capped,
-            &jobs,
-        );
-        for step in steps {
-            let platform = self.platform.clone();
-            match step {
-                // capped from now; a cap that could not be set is lifted from the list, and tried again
-                forseti::io::IoStep::Cap { job, mbps } => {
-                    self.io_capped.push(job.clone());
-                    self.call(
-                        &calls::CONTROL,
-                        "io-cap",
-                        None,
-                        {
-                            let id = job.0.clone();
-                            move |b: &saman::Blocking| platform.io_cap(b, &id, Some(mbps))
-                        },
-                        move |s, _b, done| {
-                            match done.and_then(|c| c) {
-                                Ok(()) => {
-                                    s.io_cap_said = None;
-                                    annall::eline!(
-                                        "sleipnir serve: IO pressure caps {job} at {mbps:.0} MiB/s"
-                                    );
-                                }
-                                Err(e) => {
-                                    // a failure that stands is said once, not at every sample
-                                    let text = e.to_string();
-                                    if s.io_cap_said.as_deref() != Some(text.as_str()) {
-                                        annall::eline!("sleipnir serve: {text}");
-                                        s.io_cap_said = Some(text);
-                                    }
-                                    s.io_capped.retain(|j| *j != job);
-                                }
-                            }
-                            Next::Go
-                        },
-                    );
-                }
-                forseti::io::IoStep::Lift(job) => {
-                    self.io_capped.retain(|j| *j != job);
-                    self.control("io-lift", move |b| {
-                        if let Err(e) = platform.io_cap(b, &job.0, None) {
-                            annall::eline!("sleipnir serve: {e}");
-                        }
-                    });
-                }
-            }
-        }
     }
 
     /// WORK on the control class as the call LABEL, holding no attempt: a change whose end only says what failed.

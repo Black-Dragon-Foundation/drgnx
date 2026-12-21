@@ -77,8 +77,6 @@ pub(crate) fn machine(role: MachineRole) -> MachineState {
         disk_unused_gib: 0,
         disk_health: Default::default(),
         on_ac: true,
-        last_start: None,
-        last_start_small: false,
         running: vec![],
         features: vec![],
         reachable: true,

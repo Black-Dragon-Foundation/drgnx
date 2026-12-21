@@ -1,6 +1,7 @@
 //! The machine's jobserver (Task 10a): one GNU make fifo that every job taking part builds with.
 //!
-//! The pool holds [`forseti::jobserver::tokens`] tokens, recomputed on every admission tick. A rise writes tokens into
+//! The pool holds the job's share of the controller's token total ([`forseti::alloc::share`]), recomputed on every
+//! look. A rise writes tokens into
 //! the fifo; a fall takes tokens back only as the jobs return them, never by killing work. A job gets the fifo
 //! bind-mounted and `MAKEFLAGS`/`CARGO_MAKEFLAGS` naming it ([`FLAGS`]); cargo, rustc's codegen and `make` take a token
 //! for every process they start beyond their first. The fifo is the `fifo:` form of `--jobserver-auth`.

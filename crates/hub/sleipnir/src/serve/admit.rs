@@ -5,10 +5,7 @@
 
 use super::platform::Platform;
 use forseti::control::StateFrame;
-use forseti::{
-    Expected, Grant, Job, JobId, JobSpec, JobState, LastStart, Limits, Priority, RunningJob,
-    WaitReason,
-};
+use forseti::{Grant, Job, JobId, JobSpec, JobState, Limits, Priority, RunningJob, WaitReason};
 
 /// Why an offer is refused: the text for the hub's log, and `forseti`'s reason when it gave one.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,23 +30,12 @@ impl Refused {
     }
 }
 
-/// An unknown job's expected figures: ten minutes at its grant's cores, no memory history.
-pub fn unknown(spec: &JobSpec) -> Expected {
-    Expected {
-        minutes: 10.0,
-        cpu: f64::from(spec.cores.min),
-        mem_p95_mib: None,
-        io_p95_mbps: None,
-    }
-}
-
 /// What is offered.
 pub struct Offer<'a> {
     pub id: &'a str,
     pub attempt: u32,
     pub spec: &'a JobSpec,
     pub priority: Priority,
-    pub expected: Option<Expected>,
     /// The machine's timing island and the timing job on it (`serve --island`); none: no timing lane.
     pub island: Option<forseti::Island>,
     /// The running jobs' declared disk need they have not used yet, GiB: admission counts it as taken (§4.8).
@@ -79,9 +65,9 @@ pub struct Here<'a> {
     pub now: u64,
 }
 
-/// Admits OFFER on the machine HERE, whose last start was LAST: the machine's own checks on the machine as it reads
-/// now, the room by the one formula on the controller's frame ([`forseti::control::admit_room`]), then the grant.
-pub fn admit(here: &Here<'_>, last: LastStart, offer: &Offer) -> Result<Admitted, Refused> {
+/// Admits OFFER on the machine HERE: the machine's own checks on the machine as it reads now, the room by the one
+/// formula on the controller's frame ([`forseti::control::admit_room`]), then the grant.
+pub fn admit(here: &Here<'_>, offer: &Offer) -> Result<Admitted, Refused> {
     let Here {
         b,
         probe,
@@ -94,8 +80,6 @@ pub fn admit(here: &Here<'_>, last: LastStart, offer: &Offer) -> Result<Admitted
         .machine(b, now, limits)
         .map_err(|e| Refused::because(format!("the machine can't be read: {e}")))?;
     m.running = ours.to_vec();
-    m.last_start = last.at;
-    m.last_start_small = last.small;
     m.island = offer.island.clone();
     m.disk_unused_gib = offer.disk_unused_gib;
     let job = Job {
@@ -109,9 +93,8 @@ pub fn admit(here: &Here<'_>, last: LastStart, offer: &Offer) -> Result<Admitted
         disturbed: false,
         blocked_caller: false,
     };
-    let exp = offer.expected.unwrap_or_else(|| unknown(offer.spec));
     // the machine's own checks (pressure is the controller's), the room by the frame's one formula, then the grant
-    forseti::admit::machine_checks(&job, &exp, &m, limits).map_err(Refused::wait)?;
+    forseti::admit::machine_checks(&job, &m, limits).map_err(Refused::wait)?;
     // a health check's canary (`true`, at most 256 MiB, a minute) proves that the runner runs a job: it passes the room,
     // which a loaded machine holds for long (the runner faults of 2026-12-20: every canary was turned down under load, so
     // the check could never tell); the machine's own checks (the battery, the disk) still hold it
@@ -120,7 +103,8 @@ pub fn admit(here: &Here<'_>, last: LastStart, offer: &Offer) -> Result<Admitted
             .map_err(Refused::wait)?;
     }
     let est_mib = offer.est.mem_p95_mib.unwrap_or(offer.spec.mem_mib.min);
-    let (grant, jobs) = forseti::grant::grant_for(offer.spec, est_mib, offer.guard_mib);
+    let (grant, jobs) =
+        forseti::grant::grant_for(offer.spec, est_mib, offer.guard_mib, limits.cores_usable);
     Ok(Admitted { grant, jobs })
 }
 
@@ -274,18 +258,12 @@ mod tests {
                 attempt: 1,
                 spec: &big,
                 priority: Priority::P3,
-                expected: None,
                 island: None,
                 disk_unused_gib: 0,
                 est: Default::default(),
                 guard_mib: 7168,
             };
-            let refused = admit(
-                &here(b, &lp(&p), &limits, &frame),
-                LastStart::default(),
-                &offer,
-            )
-            .unwrap_err();
+            let refused = admit(&here(b, &lp(&p), &limits, &frame), &offer).unwrap_err();
             assert!(
                 matches!(
                     refused.reason,
@@ -298,14 +276,7 @@ mod tests {
                 spec: &small,
                 ..offer
             };
-            assert!(
-                admit(
-                    &here(b, &lp(&p), &limits, &frame),
-                    LastStart::default(),
-                    &offer
-                )
-                .is_ok()
-            );
+            assert!(admit(&here(b, &lp(&p), &limits, &frame), &offer).is_ok());
             assert!(
                 eitri::fs::read_dir(b, d.path().join("run"))
                     .unwrap()
@@ -343,29 +314,19 @@ mod tests {
                 attempt: 1,
                 spec: &canary,
                 priority: Priority::P1,
-                expected: None,
                 island: None,
                 disk_unused_gib: 0,
                 est: Default::default(),
                 guard_mib: 7168,
             };
-            let got = admit(
-                &here(b, &lp(&p), &limits, &frame),
-                LastStart::default(),
-                &offer,
-            );
+            let got = admit(&here(b, &lp(&p), &limits, &frame), &offer);
             assert!(got.is_ok(), "{got:?}");
             let test = spec(64);
             let offer = Offer {
                 spec: &test,
                 ..offer
             };
-            let refused = admit(
-                &here(b, &lp(&p), &limits, &frame),
-                LastStart::default(),
-                &offer,
-            )
-            .unwrap_err();
+            let refused = admit(&here(b, &lp(&p), &limits, &frame), &offer).unwrap_err();
             assert!(
                 matches!(refused.reason, Some(WaitReason::NoRoom { .. })),
                 "{refused:?}"
@@ -393,7 +354,6 @@ mod tests {
             attempt: 1,
             spec: &small,
             priority: Priority::P3,
-            expected: None,
             island: None,
             disk_unused_gib: 0,
             est: Default::default(),
@@ -412,7 +372,6 @@ mod tests {
         assert_eq!(
             admit(
                 &here(b, &lp(&p), &real, &roomy()),
-                LastStart::default(),
                 &offer("q1")
             )
             .map(|_| ()),
@@ -424,7 +383,6 @@ mod tests {
         assert_eq!(
             admit(
                 &here(b, &lp(&p), &real, &roomy()),
-                LastStart::default(),
                 &offer("q2")
             )
             .unwrap_err()
@@ -438,7 +396,6 @@ mod tests {
         facts("{");
         let e = admit(
             &here(b, &lp(&p), &real, &roomy()),
-            LastStart::default(),
             &offer("q3"),
         )
         .unwrap_err();
@@ -458,7 +415,6 @@ mod tests {
         ));
         let e = admit(
             &here(b, &lp(&wp), &ws, &roomy()),
-            LastStart::default(),
             &offer("q4"),
         )
         .unwrap_err();

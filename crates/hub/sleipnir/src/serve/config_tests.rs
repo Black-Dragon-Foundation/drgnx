@@ -101,8 +101,8 @@ fn the_local_runners_flags_are_parsed_and_the_config_reads_back() {
     .unwrap();
 }
 
-/// [D] (Task 23) `--io-pct N` is the IO gate's limit, 1 to 100: it reaches the limits `serve` admits under; none
-/// given keeps the role's; 0, 101 and words are refused at the start
+/// [D] (Task 23) `--io-pct N` is the controller's IO hold target, 1 to 100: it reaches the limits `serve` holds the
+/// controller to; none given keeps the control table's; 0, 101 and words are refused at the start
 #[test]
 fn the_io_limit_is_parsed_checked_and_reaches_admission() {
     saman::entry(|b| {
@@ -121,7 +121,7 @@ fn the_io_limit_is_parsed_checked_and_reaches_admission() {
         );
         let c = with(&["--io-pct", "35"]).unwrap();
         assert_eq!(c.io_pct, Some(35));
-        assert_eq!(c.limits(base, &keys).unwrap().io_full_pct, 35.0);
+        assert_eq!(c.limits(base, &keys).unwrap().io_full_pct, Some(35.0));
         for bad in ["0", "101", "lots", "-3"] {
             assert!(with(&["--io-pct", bad]).is_err(), "{bad}");
         }

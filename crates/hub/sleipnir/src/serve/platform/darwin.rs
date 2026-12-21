@@ -133,8 +133,6 @@ impl Platform for DarwinPlatform {
                 .map(|r| r.health())
                 .unwrap_or_default(),
             on_ac: probe::on_ac(&batt),
-            last_start: None,
-            last_start_small: false,
             running: vec![],
             features: vec![],
             reachable: true,

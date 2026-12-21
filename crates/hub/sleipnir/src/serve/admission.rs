@@ -47,7 +47,6 @@ struct OfferIn {
     island: Option<forseti::Island>,
     /// Our started attempts' records and folders.
     started: Vec<(Meta, PathBuf)>,
-    last_start: forseti::LastStart,
     /// The controller's last `state` frame: the room the admission reads, by the one formula.
     frame: forseti::control::StateFrame,
 }
@@ -60,8 +59,6 @@ enum OfferOut {
     Waited {
         r: JobRef,
         no: admit::Refused,
-        priority: forseti::Priority,
-        cores_min: u32,
         est: forseti::estimate::KeyEstimate,
         /// The job's `mem.min`: the controller judges a job that waits for room with it, as the admission did.
         mem_min: u64,
@@ -70,7 +67,6 @@ enum OfferOut {
     Admitted {
         dir: PathBuf,
         meta: Box<Meta>,
-        unit_peaks: Vec<u64>,
         /// The key's measured parallelism (`Estimate::Known::parallel`): the most tokens its job can use.
         parallel: Option<f64>,
     },
@@ -180,11 +176,11 @@ impl Ctx {
         }
         // the one floor is the policy's stop floor: admission reads the measured free space, and no pass that runs holds a job
         let mut limits = self.limits;
-        // a job the user or an agent started past its soft holds (`jobs start --force`): the battery, the pressure and
-        // the start gap are passed, and a probe waits for no probe slot. Memory, cores and the disk floor stay.
+        // a job the user or an agent started past its soft holds (`jobs start --force`): the battery is passed, and a
+        // probe waits for no probe slot. Memory, cores and the disk floor stay.
         let forced = o.spec.derived.forced;
         if forced {
-            limits = limits.forced();
+            limits.no_jobs_on_battery = false;
         }
         if let Ok(df) = self.platform.df(b, &self.cfg.root) {
             limits.disk.stop_below_gb = self
@@ -209,14 +205,11 @@ impl Ctx {
             attempt: o.r.attempt,
             spec: &o.spec,
             priority: o.priority,
-            expected: o.expected,
             island: o.island.clone(),
             disk_unused_gib,
             est: o.est,
             guard_mib: self.guard_mib(b, 0),
         };
-        // the key's units are not carried by the estimate: the pool's cap per token waits for the jobserver's own task
-        let unit_peaks: Vec<u64> = vec![];
         let parallel = o.est.par_peak.map(f64::from);
         let here = admit::Here {
             b,
@@ -226,15 +219,13 @@ impl Ctx {
             ours: &ours,
             now: now_s(),
         };
-        let admitted = admit::admit(&here, o.last_start, &offer);
+        let admitted = admit::admit(&here, &offer);
         let admitted = match admitted {
             Err(no) => {
                 return OfferOut::Waited {
-                    cores_min: o.spec.cores.min,
                     mem_min: o.spec.mem_mib.min,
                     r: o.r,
                     no,
-                    priority: o.priority,
                     est: o.est,
                 };
             }
@@ -278,7 +269,6 @@ impl Ctx {
         OfferOut::Admitted {
             dir,
             meta: Box::new(meta),
-            unit_peaks,
             parallel,
         }
     }
@@ -367,7 +357,6 @@ impl<W: Write + 'static> Serve<W> {
                 .filter(|l| l.meta.started().is_some() || !l.ended())
                 .map(|l| (l.meta.clone(), l.dir.clone()))
                 .collect(),
-            last_start: self.last_start,
             frame,
         };
         self.admit_call(o)
@@ -415,18 +404,9 @@ impl<W: Write + 'static> Serve<W> {
             OfferOut::Waited {
                 r,
                 no,
-                priority,
-                cores_min,
                 est,
                 mem_min,
             } => {
-                // a P1–P2 job waiting for CPU: the running P4–P5 jobs yield at the next `ready`
-                if no.reason == Some(forseti::WaitReason::Threads)
-                    && matches!(priority, forseti::Priority::P1 | forseti::Priority::P2)
-                {
-                    self.p12_waiting = true;
-                    self.p12_cores = self.p12_cores.max(cores_min);
-                }
                 // a check after the controller's refused it: nothing started, so its settle ends
                 if !matches!(no.reason, Some(forseti::WaitReason::Gap { .. })) {
                     self.link.unstart(&r.job);
@@ -493,7 +473,6 @@ impl<W: Write + 'static> Serve<W> {
             OfferOut::Admitted {
                 dir,
                 meta,
-                unit_peaks,
                 parallel,
             } => {
                 let r = meta.r.clone();
@@ -504,11 +483,9 @@ impl<W: Write + 'static> Serve<W> {
                 self.waited.remove(&r.job);
                 self.health_owed = false;
                 if takes_part {
-                    // what the pool knows of the job from its admission to its end: its units and its bound
-                    self.pool_jobs.insert(
-                        r.job.clone(),
-                        super::pool::Entry::admitted(unit_peaks, parallel),
-                    );
+                    // what the pool knows of the job from its admission to its end: its bound
+                    self.pool_jobs
+                        .insert(r.job.clone(), super::pool::Entry::admitted(parallel));
                 }
                 self.mark(&r.job, "admitted", "");
                 self.link.released(&r.job);

@@ -300,8 +300,6 @@ impl Platform for Fake {
             disk_unused_gib: 0,
             disk_health,
             on_ac: !saman::lock(&self.calls).on_battery,
-            last_start: None,
-            last_start_small: false,
             running: vec![],
             features: self.features.clone(),
             reachable: true,
@@ -309,12 +307,7 @@ impl Platform for Fake {
         })
     }
     fn limits(&self, _b: &saman::Blocking, role: MachineRole) -> Limits {
-        // the start gap lets a real machine's memory show after a start; the fake's shows none, so it has no gap, and a
-        // test with several jobs in a row never waits for one in real time
-        Limits {
-            start_gap_s: 0,
-            ..Limits::for_role(role, 32_768, 8)
-        }
+        Limits::for_role(role, 32_768, 8)
     }
     fn boot_id(&self, _b: &saman::Blocking) -> String {
         self.boot_id.clone()

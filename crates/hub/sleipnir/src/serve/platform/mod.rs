@@ -142,14 +142,6 @@ pub fn build_net_off(text: &str) -> bool {
     off
 }
 
-/// What the runner's disk can move, MiB/s: `device_mbps = N` under `[io]` of its `runner.conf`; none: unknown (admission
-/// counts no IO and the machine's state says so).
-pub fn io_device_mbps(text: &str) -> Option<f64> {
-    conf_number(text, "io", "device_mbps")
-        .map(|n| n as f64)
-        .filter(|n| *n > 0.0)
-}
-
 /// The number KEY is set to under `[SECTION]` of a `runner.conf` (a TOML subset: `key = N` lines under a table header);
 /// anything else is ignored.
 fn conf_number(text: &str, section: &str, key: &str) -> Option<u64> {
@@ -297,10 +289,6 @@ pub trait Platform: Send + Sync {
     ) -> villa::Result<()> {
         Ok(())
     }
-    /// Caps job ID's IO at MBPS MiB/s (`io.max`), or lifts the cap (none).
-    fn io_cap(&self, _b: &saman::Blocking, _id: &str, _mbps: Option<f64>) -> villa::Result<()> {
-        Ok(())
-    }
     /// Hands key NAME's VALUE to the job helper of the attempt in DIR. `NotFound` or `ConnectionRefused`: the helper
     /// isn't listening yet (the key waits); any other error ends the key.
     fn hand_key(&self, b: &saman::Blocking, dir: &Path, name: &str, value: &[u8])
@@ -444,10 +432,6 @@ pub trait Platform: Send + Sync {
         _attempt: &str,
     ) -> villa::Result<()> {
         Ok(())
-    }
-    /// What the runner's disk can move, MiB/s (`runner.conf` `[io] device_mbps`); none: unknown.
-    fn io_device_mbps(&self) -> Option<f64> {
-        None
     }
     /// Where resource telemetry reads (the machine's files, its cgroup tree) and its GPU reader, where there is one;
     /// none on a platform that has no such files (no series there, and no error).

@@ -1,90 +1,8 @@
-//! Admission: the machine's budget, the checks a job must pass to start, its grant, and head protection (the head's
-//! reservation, [`crate::backfill`]).
+//! Admission's machine checks: the rules of a start that no memory or pressure figure decides. The runner's controller
+//! (`crate::control`) decides memory, CPU and pressure (the allocator design, 5.3); this decides the rest.
 
-use crate::backfill::{Reservation, backfill_ok};
 use crate::disk::hold::disk_hold;
-use crate::model::{
-    Expected, Job, JobId, Lane, Limits, MachineState, Priority, RunningJob, WaitReason,
-};
-
-/// The least time between two starts on one machine by default ([`Limits::start_gap_s`]).
-pub const START_GAP_S: u64 = 10;
-/// A job whose history peaks under this is small: two small jobs in a row start with no gap.
-pub const SMALL_PEAK_MIB: u64 = 1024;
-
-/// Whether EXP's history says the job peaks under [`SMALL_PEAK_MIB`].
-pub fn small(exp: &Expected) -> bool {
-    exp.mem_p95_mib.is_some_and(|p| p < SMALL_PEAK_MIB)
-}
-
-/// What a machine can still give: memory (may be negative) and CPU (cores).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Budget {
-    pub mem_mib: i64,
-    pub cpu: f64,
-}
-
-/// The memory a running job of ours holds beyond what it already uses (which `MemAvailable` has lost):
-/// `(reserve − current)⁺` at every age. The reservation is what the controller counted for the job, so its
-/// unused rest is the room the job may still grow into; counting the whole reservation while young counted the used
-/// part twice.
-pub(crate) fn held_beyond_use(rj: &RunningJob, _now: u64) -> u64 {
-    rj.reserve_mib.saturating_sub(rj.current_mib)
-}
-
-/// The CPU a running job counts: its expected mean, or its grant's cores when it has no history.
-pub(crate) fn cpu_counted(rj: &RunningJob) -> f64 {
-    if rj.expected.known() {
-        rj.expected.cpu
-    } else {
-        f64::from(rj.cores)
-    }
-}
-
-/// The running jobs use less than half their grants on average.
-fn mostly_idle(running: &[RunningJob]) -> bool {
-    if running.is_empty() {
-        return false;
-    }
-    let used: f64 = running
-        .iter()
-        .map(|r| cpu_counted(r) / f64::from(r.cores.max(1)))
-        .sum();
-    used / (running.len() as f64) < 0.5
-}
-
-fn pressure(what: &'static str, value: f64, limit: f64) -> Result<(), WaitReason> {
-    if value < limit {
-        Ok(())
-    } else {
-        Err(WaitReason::Pressure { what, value, limit })
-    }
-}
-
-/// `mem = MemAvailable − floor − reserve_user − Σ ours held beyond use`: another program's memory shows only as a lower
-/// `MemAvailable` (no other scheduler keeps files to count); `cpu = cores_usable − Σ expected CPU`, an unknown job
-/// counting its grant's cores.
-pub fn budget(m: &MachineState, limits: &Limits) -> Budget {
-    let ours: u64 = m.running.iter().map(|r| held_beyond_use(r, m.now)).sum();
-    let mem_mib = m.mem_available_mib as i64
-        - limits.floor_mib as i64
-        - limits.reserve_user_mib as i64
-        - ours as i64;
-    // while a timing job holds the island, work has the other cores; the timing job's own CPU is the island's
-    let held = m
-        .island
-        .as_ref()
-        .and_then(|i| i.busy.as_ref().map(|j| (i.cpus, j)));
-    let island = held.map_or(0.0, |(cpus, _)| f64::from(cpus));
-    let used: f64 = m
-        .running
-        .iter()
-        .filter(|r| held.is_none_or(|(_, j)| r.id != *j))
-        .map(cpu_counted)
-        .sum();
-    let cpu = f64::from(limits.cores_usable) - island - used;
-    Budget { mem_mib, cpu }
-}
+use crate::model::{Job, Lane, Limits, MachineState, WaitReason};
 
 /// The timing lane (design §5.6): an island run needs the machine's island, free; a whole-machine run needs the
 /// machine empty (its drain, [`crate::drain`], has emptied it). Work passes.
@@ -115,115 +33,21 @@ pub fn heavy_by_leave(limits: &Limits, m: &MachineState) -> bool {
     limits.light_only && !limits.light_only_at(m.now)
 }
 
-/// Whether `job` may start on `m` now. The checks, in order: the timing lane ([`timing`]); the count (fixed
-/// slots); a light-only machine refuses a heavy job (`Mode`); power; the gap since the last start; memory
-/// (`budget ≥ mem_min`); CPU (`budget ≥` the expected CPU, with overcommit while the running jobs are mostly idle);
-/// the PSI limits (memory, the user's apps, CPU for every job; IO only for an `io_heavy` job); the disk: the stop
-/// floor stays free after the job's need ([`disk_hold`]). `_eff` is the job's effective priority; F1's checks don't
-/// read it.
-pub fn admit(
-    job: &Job,
-    eff: Priority,
-    exp: &Expected,
-    m: &MachineState,
-    budget: &Budget,
-    limits: &Limits,
-) -> Result<(), WaitReason> {
-    admit_with_need(job, eff, exp, m, budget, limits, job.spec.mem_mib.min)
-}
-
-/// [`admit`] with the memory the job needs given (a shell whose memory decision is the controller's passes 0 here).
-pub fn admit_with_need(
-    job: &Job,
-    _eff: Priority,
-    exp: &Expected,
-    m: &MachineState,
-    budget: &Budget,
-    limits: &Limits,
-    need_mib: u64,
-) -> Result<(), WaitReason> {
-    count_and_power(job, m, limits)?;
-    if limits.fixed_slots.is_some() {
-        return Ok(());
-    }
-    // the gap lets the last start's memory show before this one is judged; two small jobs in a row need none
-    let gap = if small(exp) && m.last_start_small {
-        0
-    } else {
-        limits.start_gap_s
-    };
-    if let Some(last) = m.last_start {
-        let since = m.now.saturating_sub(last);
-        if since < gap {
-            return Err(WaitReason::Gap { secs: gap - since });
-        }
-    }
-    if budget.mem_mib < need_mib as i64 {
-        return Err(WaitReason::NoRoom {
-            need_mib,
-            free_mib: budget.mem_mib,
-        });
-    }
-    let need_cpu = if exp.known() {
-        exp.cpu
-    } else {
-        f64::from(job.spec.cores.min)
-    };
-    let mut cpu = budget.cpu;
-    if limits.overcommit > 1.0 && mostly_idle(&m.running) {
-        cpu += (limits.overcommit - 1.0) * f64::from(limits.cores_usable);
-    }
-    if cpu < need_cpu {
-        return Err(WaitReason::Threads);
-    }
-    // memory and CPU pressure are the controller's (`crate::control`); IO stays a hold of `io_heavy` jobs
-    if job.spec.derived.io_heavy {
-        pressure("io", m.psi.io_full10, limits.io_full_pct)?;
-    }
-    disk_and_io(job, exp, m, limits)
-}
-
-/// The checks of a start that no memory or pressure figure decides, and that stay with the machine's own rules: the
-/// timing lane, the fixed slots, light-only, the battery, the work disk and the IO the disk can move. The runner's
-/// controller (`crate::control`) decides memory and pressure; this decides the rest.
-pub fn machine_checks(
-    job: &Job,
-    exp: &Expected,
-    m: &MachineState,
-    limits: &Limits,
-) -> Result<(), WaitReason> {
-    count_and_power(job, m, limits)?;
-    if limits.fixed_slots.is_some() {
-        return Ok(());
-    }
-    disk_and_io(job, exp, m, limits)
-}
-
-/// The timing lane, the fixed slots, light-only and the battery.
-fn count_and_power(job: &Job, m: &MachineState, limits: &Limits) -> Result<(), WaitReason> {
+/// The checks of a start that stay with the machine's own rules, in order: the timing lane ([`timing`]); a light-only
+/// machine refuses a heavy job (`LightOnly`); the battery; the work disk's health and its stop floor ([`disk_hold`]).
+pub fn machine_checks(job: &Job, m: &MachineState, limits: &Limits) -> Result<(), WaitReason> {
     timing(job, m)?;
-    if let Some(n) = limits.fixed_slots
-        && m.running.len() as u64 >= u64::from(n)
-    {
-        return Err(WaitReason::Threads);
-    }
-    // a machine admitted by count (no probe, or macOS) keeps the machine's own rules: light-only and the battery
     if limits.light_only_at(m.now) && job.spec.heavy() {
         return Err(WaitReason::LightOnly);
     }
     if limits.no_jobs_on_battery && !m.on_ac {
         return Err(WaitReason::OnBattery);
     }
-    Ok(())
+    disk(job, m, limits)
 }
 
-/// The work disk's health, its stop floor and the IO the disk can move.
-fn disk_and_io(
-    job: &Job,
-    exp: &Expected,
-    m: &MachineState,
-    limits: &Limits,
-) -> Result<(), WaitReason> {
+/// The work disk's health and its stop floor.
+fn disk(job: &Job, m: &MachineState, limits: &Limits) -> Result<(), WaitReason> {
     // the work disk's health (Task 28): a read-only flip holds every job that writes there; a heavy job also waits on
     // a network filesystem and on btrfs with under 4 GiB unallocated
     let health = &m.disk_health;
@@ -241,52 +65,22 @@ fn disk_and_io(
     // the stop floor stays free after the job's need and the need of the jobs admitted before it that have not written
     // yet; the floor is the runner's policy (`limits.disk`), a pass that runs holds nothing
     let mib = |gib: u64| gib.saturating_mul(1024);
-    if let Some(why) = disk_hold(
+    match disk_hold(
         mib(m.disk_free_gb),
         mib(u64::from(job.spec.disk_gib)),
         mib(m.disk_unused_gib),
         mib(limits.disk.stop_below_gb),
     ) {
-        return Err(why);
-    }
-    crate::io::fits(limits, &m.running, exp)
-}
-
-/// Head protection, as the head's reservation ([`crate::backfill`]): a job that [`admit`] lets start on `machine`
-/// waits as `HeadProtection(head)` while the reservation holds it there ([`backfill_ok`]). With no reservation, nothing
-/// is held.
-pub fn head_protection(
-    job: &JobId,
-    eff: Priority,
-    machine: &str,
-    expected_s: f64,
-    reservation: Option<&Reservation>,
-    now: u64,
-) -> Result<(), WaitReason> {
-    match reservation {
-        Some(r) if !backfill_ok(job, eff, machine, expected_s, r, now) => {
-            Err(WaitReason::HeadProtection(r.job.clone()))
-        }
-        _ => Ok(()),
+        Some(why) => Err(why),
+        None => Ok(()),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::MachineRole;
-
-    use crate::model::{Island, Range};
+    use crate::model::{Island, JobId, MachineRole, Priority, Range};
     use crate::testkit::{job, machine, running};
-
-    fn known(cpu: f64, p95: u64) -> Expected {
-        Expected {
-            minutes: 10.0,
-            cpu,
-            mem_p95_mib: Some(p95),
-            io_p95_mbps: None,
-        }
-    }
 
     /// Job NAME in the timing lane: on the island (PINNED cores), or the whole machine (none).
     fn timing(name: &str, pinned: Option<u8>) -> Job {
@@ -306,67 +100,13 @@ mod tests {
         });
         m.running = vec![running("t1", Priority::P3, m.now - 60, 512, 512)];
         let t2 = timing("t2", Some(4));
-        let b = budget(&m, &lim);
-        assert_eq!(
-            admit(&t2, Priority::P3, &known(1.0, 512), &m, &b, &lim),
-            Err(WaitReason::IslandBusy)
-        );
+        assert_eq!(machine_checks(&t2, &m, &lim), Err(WaitReason::IslandBusy));
         // a work job is no timing job: it doesn't wait for the island
         let w = job("w", Priority::P3, 0);
-        assert_eq!(
-            admit(&w, Priority::P3, &known(1.0, 512), &m, &b, &lim),
-            Ok(())
-        );
+        assert_eq!(machine_checks(&w, &m, &lim), Ok(()));
         m.island.as_mut().unwrap().busy = None;
         m.running.clear();
-        let b = budget(&m, &lim);
-        assert_eq!(
-            admit(&t2, Priority::P3, &known(1.0, 512), &m, &b, &lim),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn work_cpu_budget_shrinks_while_timing_runs() {
-        // [D] pure (design §5.6): while a timing job holds the island, work has the other cores only; the timing
-        // job's own CPU is the island's, not counted twice
-        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 24);
-        let mut m = machine(MachineRole::Dedicated);
-        m.running = vec![
-            running("t1", Priority::P3, m.now - 60, 512, 512),
-            running("w1", Priority::P3, m.now - 60, 512, 512),
-        ];
-        // busy jobs (3 of their 4 cores): no overcommit
-        for r in &mut m.running {
-            r.expected.cpu = 3.0;
-        }
-        m.island = Some(Island {
-            cpus: 12,
-            busy: None,
-        });
-        assert_eq!(budget(&m, &lim).cpu, 18.0);
-        m.island.as_mut().unwrap().busy = Some(JobId("t1".into()));
-        assert_eq!(budget(&m, &lim).cpu, 24.0 - 12.0 - 3.0);
-        // a work job wanting more than the rest waits for cores (it would fit the whole machine's 18)
-        let mut big = job("big", Priority::P3, 0);
-        big.spec.cores.min = 10;
-        let b = budget(&m, &lim);
-        assert_eq!(
-            admit(
-                &big,
-                Priority::P3,
-                &Expected {
-                    minutes: 10.0,
-                    cpu: 10.0,
-                    mem_p95_mib: Some(512),
-                    io_p95_mbps: None
-                },
-                &m,
-                &b,
-                &lim
-            ),
-            Err(WaitReason::Threads)
-        );
+        assert_eq!(machine_checks(&t2, &m, &lim), Ok(()));
     }
 
     #[test]
@@ -376,50 +116,18 @@ mod tests {
         // empty
         let lim = Limits::for_role(MachineRole::Dedicated, 32768, 24);
         let mut m = machine(MachineRole::Dedicated);
-        let b = budget(&m, &lim);
         let island_run = timing("t", Some(4));
         assert_eq!(
-            admit(&island_run, Priority::P3, &known(1.0, 512), &m, &b, &lim),
+            machine_checks(&island_run, &m, &lim),
             Err(WaitReason::NoIsland)
         );
         let whole = timing("t", None);
-        assert_eq!(
-            admit(&whole, Priority::P3, &known(1.0, 512), &m, &b, &lim),
-            Ok(())
-        );
+        assert_eq!(machine_checks(&whole, &m, &lim), Ok(()));
         m.running = vec![running("w1", Priority::P5, m.now - 60, 512, 512)];
-        let b = budget(&m, &lim);
         assert_eq!(
-            admit(&whole, Priority::P3, &known(1.0, 512), &m, &b, &lim),
+            machine_checks(&whole, &m, &lim),
             Err(WaitReason::DrainWaits)
         );
-    }
-
-    #[test]
-    fn a_job_holds_its_unused_reservation_at_every_age() {
-        // [D] pure (design §0.3 R1): `MemAvailable` has already lost what a job uses, so it holds only the rest of its
-        // reservation, young or old; past its reservation it holds nothing more.
-        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
-        let mut m = machine(MachineRole::Dedicated);
-        m.mem_available_mib = 20_000;
-        m.running = vec![running("r", Priority::P4, m.now - 100, 4000, 500)];
-        assert_eq!(budget(&m, &lim).mem_mib, 20_000 - 2048 - 3500);
-        m.running[0].started = m.now - 300;
-        assert_eq!(budget(&m, &lim).mem_mib, 20_000 - 2048 - 3500);
-        m.running[0].current_mib = 6000;
-        assert_eq!(budget(&m, &lim).mem_mib, 20_000 - 2048);
-    }
-
-    #[test]
-    fn a_young_job_holds_only_what_it_has_not_used() {
-        // [D] pure: the slots-v2 double count (failure #3). A job 10 s old using 3 GiB of a 4 GiB reservation holds
-        // 1 GiB, not 4.
-        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
-        let mut m = machine(MachineRole::Dedicated);
-        m.mem_available_mib = 20_480;
-        m.running = vec![running("r", Priority::P4, m.now - 10, 4096, 3072)];
-        assert_eq!(held_beyond_use(&m.running[0], m.now), 1024);
-        assert_eq!(budget(&m, &lim).mem_mib, 20_480 - 2048 - 1024);
     }
 
     #[test]
@@ -429,77 +137,9 @@ mod tests {
         let mut m = machine(MachineRole::Shared);
         m.on_ac = false;
         let ws = Limits::for_role(MachineRole::Shared, 32768, 16);
-        let b = budget(&m, &ws);
-        assert_eq!(
-            admit(&j, Priority::P3, &known(1.0, 512), &m, &b, &ws),
-            Err(WaitReason::OnBattery)
-        );
+        assert_eq!(machine_checks(&j, &m, &ws), Err(WaitReason::OnBattery));
         let ded = Limits::for_role(MachineRole::Dedicated, 32768, 16);
-        let b = budget(&m, &ded);
-        assert_eq!(
-            admit(&j, Priority::P3, &known(1.0, 512), &m, &b, &ded),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn a_forced_job_passes_the_battery_but_not_the_memory() {
-        // [D] pure (`jobs start --force`): the soft holds are passed, the hard limits stay
-        let j = job("j", Priority::P3, 0);
-        let mut m = machine(MachineRole::Shared);
-        m.on_ac = false;
-        let ws = Limits::for_role(MachineRole::Shared, 32768, 16);
-        let b = budget(&m, &ws);
-        assert!(admit(&j, Priority::P3, &known(1.0, 512), &m, &b, &ws).is_err());
-        let forced = ws.forced();
-        let b = budget(&m, &forced);
-        assert_eq!(
-            admit(&j, Priority::P3, &known(1.0, 512), &m, &b, &forced),
-            Ok(())
-        );
-        // memory is no soft hold: a job that needs more than the machine has still waits
-        let mut big = job("big", Priority::P3, 0);
-        big.spec.mem_mib = Range {
-            min: 40_000,
-            max: 40_000,
-        };
-        let b = budget(&m, &forced);
-        assert!(matches!(
-            admit(&big, Priority::P3, &known(1.0, 512), &m, &b, &forced),
-            Err(WaitReason::NoRoom { .. })
-        ));
-    }
-
-    #[test]
-    fn workstation_never_overcommits() {
-        // [D] pure. Three running jobs granted 4 cores each use 1 on average: mostly idle.
-        let j = job("j", Priority::P3, 0);
-        let mut m = machine(MachineRole::Shared);
-        m.running = (0..3)
-            .map(|i| running(&format!("r{i}"), Priority::P4, m.now - 1000, 512, 512))
-            .collect();
-        let ws = Limits::for_role(MachineRole::Shared, 32768, 16);
-        let b = budget(&m, &ws);
-        assert_eq!(b.cpu, 12.0 - 3.0);
-        assert_eq!(
-            admit(&j, Priority::P3, &known(10.0, 512), &m, &b, &ws),
-            Err(WaitReason::Threads)
-        );
-        let ded = Limits::for_role(MachineRole::Dedicated, 32768, 12);
-        let b = budget(&m, &ded);
-        assert_eq!(
-            admit(&j, Priority::P3, &known(10.0, 512), &m, &b, &ded),
-            Ok(())
-        );
-        // Not idle (each uses 3 of its 4): no overcommit on a dedicated machine either.
-        for r in &mut m.running {
-            r.expected.cpu = 3.0;
-        }
-        let b = budget(&m, &ded);
-        assert_eq!(
-            admit(&j, Priority::P3, &known(10.0, 512), &m, &b, &ded),
-            Err(WaitReason::Threads)
-        );
+        assert_eq!(machine_checks(&j, &m, &ded), Ok(()));
     }
 
     #[test]
@@ -507,7 +147,6 @@ mod tests {
         // [D] pure (§4.8): the stop floor (20 GB) stays free after the job's need and the running jobs' unused need,
         // on a disk of any size (the old 10 % rule is gone)
         let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
-        let exp = known(1.0, 512);
         let mut j = job("j", Priority::P3, 0);
         let mut m = machine(MachineRole::Dedicated);
         let mut at = |total: u64, free: u64, unused: u64, need: u32| {
@@ -515,8 +154,7 @@ mod tests {
             m.disk_free_gb = free;
             m.disk_unused_gib = unused;
             j.spec.disk_gib = need;
-            let b = budget(&m, &lim);
-            admit(&j, Priority::P3, &exp, &m, &b, &lim)
+            machine_checks(&j, &m, &lim)
         };
         assert_eq!(at(100, 30, 0, 10), Ok(()));
         let need = |free_gib: u64, need_gib: u64, reserved_gib: u64| {
@@ -545,19 +183,14 @@ mod tests {
         // [D] pure (Task 28): btrfs with under 4 GiB unallocated holds a job that writes the disk hard, not others
         let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
         let mut m = machine(MachineRole::Dedicated);
-        let b = budget(&m, &lim);
         let mut heavy = job("h", Priority::P3, 0);
         heavy.spec.derived.io_heavy = true;
         let light = job("l", Priority::P3, 0);
-        let exp = known(1.0, 512);
         m.disk_health.unallocated = Some(4 << 30);
-        assert_eq!(admit(&heavy, Priority::P3, &exp, &m, &b, &lim), Ok(()));
+        assert_eq!(machine_checks(&heavy, &m, &lim), Ok(()));
         m.disk_health.unallocated = Some((4 << 30) - 1);
-        assert_eq!(
-            admit(&heavy, Priority::P3, &exp, &m, &b, &lim),
-            Err(WaitReason::DiskAlloc)
-        );
-        assert_eq!(admit(&light, Priority::P3, &exp, &m, &b, &lim), Ok(()));
+        assert_eq!(machine_checks(&heavy, &m, &lim), Err(WaitReason::DiskAlloc));
+        assert_eq!(machine_checks(&light, &m, &lim), Ok(()));
     }
 
     #[test]
@@ -566,18 +199,13 @@ mod tests {
         let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
         let mut m = machine(MachineRole::Dedicated);
         m.disk_health.network = true;
-        let b = budget(&m, &lim);
         let mut heavy = job("h", Priority::P3, 0);
         heavy.spec.derived.io_heavy = true;
-        let exp = known(1.0, 512);
         assert_eq!(
-            admit(&heavy, Priority::P3, &exp, &m, &b, &lim),
+            machine_checks(&heavy, &m, &lim),
             Err(WaitReason::DiskNetwork)
         );
-        assert_eq!(
-            admit(&job("l", Priority::P3, 0), Priority::P3, &exp, &m, &b, &lim),
-            Ok(())
-        );
+        assert_eq!(machine_checks(&job("l", Priority::P3, 0), &m, &lim), Ok(()));
     }
 
     #[test]
@@ -586,66 +214,10 @@ mod tests {
         let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
         let mut m = machine(MachineRole::Dedicated);
         m.disk_health.read_only = true;
-        let b = budget(&m, &lim);
         assert_eq!(
-            admit(
-                &job("l", Priority::P3, 0),
-                Priority::P3,
-                &known(1.0, 512),
-                &m,
-                &b,
-                &lim
-            ),
+            machine_checks(&job("l", Priority::P3, 0), &m, &lim),
             Err(WaitReason::DiskReadOnly)
         );
-    }
-
-    #[test]
-    fn the_io_gate_holds_only_io_heavy_jobs() {
-        // [D] pure: IO pressure past the limit holds a job marked io_heavy and no other
-        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
-        let mut m = machine(MachineRole::Dedicated);
-        m.psi.io_full10 = 50.0;
-        let b = budget(&m, &lim);
-        let light = job("l", Priority::P3, 0);
-        assert_eq!(
-            admit(&light, Priority::P3, &known(1.0, 512), &m, &b, &lim),
-            Ok(())
-        );
-        let mut heavy_io = job("h", Priority::P3, 0);
-        heavy_io.spec.derived.io_heavy = true;
-        assert!(matches!(
-            admit(&heavy_io, Priority::P3, &known(1.0, 512), &m, &b, &lim),
-            Err(WaitReason::Pressure { what: "io", .. })
-        ));
-    }
-
-    #[test]
-    fn an_io_threshold_setting_reaches_admission() {
-        // [D] pure: the runner's `--io-pct 35` (the desktop's) is the limit admission reads
-        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16)
-            .with_io_pct(Some(35.0))
-            .unwrap();
-        assert_eq!(lim.io_full_pct, 35.0);
-        let mut j = job("h", Priority::P3, 0);
-        j.spec.derived.io_heavy = true;
-        let mut m = machine(MachineRole::Dedicated);
-        m.psi.io_full10 = 30.0;
-        let b = budget(&m, &lim);
-        assert_eq!(
-            admit(&j, Priority::P3, &known(1.0, 512), &m, &b, &lim),
-            Ok(())
-        );
-        m.psi.io_full10 = 35.0;
-        assert!(matches!(
-            admit(&j, Priority::P3, &known(1.0, 512), &m, &b, &lim),
-            Err(WaitReason::Pressure { what: "io", limit, .. }) if limit == 35.0
-        ));
-        let base = Limits::for_role(MachineRole::Dedicated, 32768, 16);
-        assert_eq!(base.with_io_pct(None).unwrap(), base);
-        for bad in [0.0, -1.0, 100.5, f64::NAN] {
-            assert!(base.with_io_pct(Some(bad)).is_err(), "{bad}");
-        }
     }
 
     #[test]
@@ -654,23 +226,13 @@ mod tests {
         let mut lim = Limits::for_role(MachineRole::Shared, 32768, 16);
         lim.light_only = true;
         let m = machine(MachineRole::Shared);
-        let b = budget(&m, &lim);
         let light = job("l", Priority::P3, 0);
-        assert_eq!(
-            admit(&light, Priority::P3, &known(1.0, 512), &m, &b, &lim),
-            Ok(())
-        );
+        assert_eq!(machine_checks(&light, &m, &lim), Ok(()));
         let mut heavy = job("h", Priority::P3, 0);
         heavy.spec.weight = crate::model::Weight::Heavy;
-        assert_eq!(
-            admit(&heavy, Priority::P3, &known(1.0, 512), &m, &b, &lim),
-            Err(WaitReason::LightOnly)
-        );
+        assert_eq!(machine_checks(&heavy, &m, &lim), Err(WaitReason::LightOnly));
         lim.light_only = false;
-        assert_eq!(
-            admit(&heavy, Priority::P3, &known(1.0, 512), &m, &b, &lim),
-            Ok(())
-        );
+        assert_eq!(machine_checks(&heavy, &m, &lim), Ok(()));
     }
 
     #[test]
@@ -684,100 +246,9 @@ mod tests {
         let m = machine(MachineRole::Shared);
         let mut heavy = job("h", Priority::P3, 0);
         heavy.spec.weight = crate::model::Weight::Heavy;
-        let b = budget(&m, &lim);
-        assert_eq!(
-            admit(&heavy, Priority::P3, &known(1.0, 512), &m, &b, &lim),
-            Err(WaitReason::LightOnly)
-        );
+        assert_eq!(machine_checks(&heavy, &m, &lim), Err(WaitReason::LightOnly));
         let lifted = lim.with_heavy_until(Some(m.now + 60));
-        let b = budget(&m, &lifted);
-        assert_eq!(
-            admit(&heavy, Priority::P3, &known(1.0, 512), &m, &b, &lifted),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn memory_and_the_gap_between_starts() {
-        // [D] pure
-        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
-        let exp = known(1.0, 512);
-        let j = job("j", Priority::P3, 0);
-        let mut m = machine(MachineRole::Dedicated);
-        m.last_start = Some(m.now - 4);
-        let b = budget(&m, &lim);
-        assert_eq!(
-            admit(&j, Priority::P3, &exp, &m, &b, &lim),
-            Err(WaitReason::Gap { secs: 6 })
-        );
-        m.last_start = Some(m.now - START_GAP_S);
-        m.mem_available_mib = 2048 + 1000;
-        let b = budget(&m, &lim);
-        assert_eq!(
-            admit(&j, Priority::P3, &exp, &m, &b, &lim),
-            Err(WaitReason::NoRoom {
-                need_mib: 1024,
-                free_mib: 1000
-            })
-        );
-    }
-
-    #[test]
-    fn small_jobs_start_back_to_back() {
-        // [D] pure (design §5.3 item 3): no gap between two jobs whose history peaks under 1 GiB.
-        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
-        let j = job("j", Priority::P3, 0);
-        let mut m = machine(MachineRole::Dedicated);
-        m.last_start = Some(m.now - 1);
-        m.last_start_small = true;
-        let b = budget(&m, &lim);
-        assert_eq!(
-            admit(&j, Priority::P3, &known(1.0, 512), &m, &b, &lim),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn a_job_without_history_keeps_the_gap() {
-        // [D] pure
-        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
-        assert_eq!(lim.start_gap_s, 10);
-        let j = job("j", Priority::P3, 0);
-        let mut m = machine(MachineRole::Dedicated);
-        m.last_start = Some(m.now - 1);
-        m.last_start_small = true;
-        let b = budget(&m, &lim);
-        let unknown = Expected {
-            minutes: 10.0,
-            cpu: 1.0,
-            mem_p95_mib: None,
-            io_p95_mbps: None,
-        };
-        assert_eq!(
-            admit(&j, Priority::P3, &unknown, &m, &b, &lim),
-            Err(WaitReason::Gap { secs: 9 })
-        );
-    }
-
-    #[test]
-    fn a_small_job_after_a_big_one_waits() {
-        // [D] pure: the gap lets the last start's memory show before the next is judged; only two small ones skip it.
-        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
-        let j = job("j", Priority::P3, 0);
-        let mut m = machine(MachineRole::Dedicated);
-        m.last_start = Some(m.now - 1);
-        m.last_start_small = false;
-        let b = budget(&m, &lim);
-        assert_eq!(
-            admit(&j, Priority::P3, &known(1.0, 512), &m, &b, &lim),
-            Err(WaitReason::Gap { secs: 9 })
-        );
-        // and a big job after a small one waits too
-        m.last_start_small = true;
-        assert_eq!(
-            admit(&j, Priority::P3, &known(1.0, SMALL_PEAK_MIB), &m, &b, &lim),
-            Err(WaitReason::Gap { secs: 9 })
-        );
+        assert_eq!(machine_checks(&heavy, &m, &lifted), Ok(()));
     }
 
     /// [D] pure (Task 31): the machine's per-job ceiling is a setting that must be above 0 MiB.
@@ -799,17 +270,10 @@ mod tests {
         let mut m = machine(MachineRole::Shared);
         m.on_ac = false;
         let lim = Limits::for_role(MachineRole::Shared, 32768, 16);
-        let b = budget(&m, &lim);
-        assert_eq!(
-            admit(&j, Priority::P3, &known(1.0, 100), &m, &b, &lim),
-            Err(WaitReason::OnBattery)
-        );
+        assert_eq!(machine_checks(&j, &m, &lim), Err(WaitReason::OnBattery));
         assert!(!on_battery_run(&lim, &m));
         let ok = lim.with_battery_ok(true);
-        assert_eq!(
-            admit(&j, Priority::P3, &known(1.0, 100), &m, &b, &ok),
-            Ok(())
-        );
+        assert_eq!(machine_checks(&j, &m, &ok), Ok(()));
         assert!(on_battery_run(&ok, &m));
         m.on_ac = true;
         assert!(!on_battery_run(&ok, &m));
@@ -829,77 +293,11 @@ mod tests {
         lim.light_only = true;
         let until = m.now + 600;
         let lim = lim.with_heavy_until(Some(until));
-        let b = budget(&m, &lim);
         assert!(j.spec.heavy());
-        assert_eq!(
-            admit(&j, Priority::P3, &known(1.0, 100), &m, &b, &lim),
-            Ok(())
-        );
+        assert_eq!(machine_checks(&j, &m, &lim), Ok(()));
         assert!(heavy_by_leave(&lim, &m));
         m.now = until;
-        assert_eq!(
-            admit(&j, Priority::P3, &known(1.0, 100), &m, &b, &lim),
-            Err(WaitReason::LightOnly)
-        );
+        assert_eq!(machine_checks(&j, &m, &lim), Err(WaitReason::LightOnly));
         assert!(!heavy_by_leave(&lim, &m));
-    }
-
-    #[test]
-    fn fixed_slots_admit_by_count() {
-        // [D] pure: no memory, power, PSI or disk reading counts.
-        let lim = Limits::fixed_slots(2);
-        let j = job("j", Priority::P3, 0);
-        let mut m = machine(MachineRole::Shared);
-        m.mem_available_mib = 0;
-        m.on_ac = false;
-        m.disk_free_gb = 0;
-        m.running = vec![running("a", Priority::P3, m.now - 5, 512, 512)];
-        let b = budget(&m, &lim);
-        assert_eq!(
-            admit(&j, Priority::P3, &known(1.0, 512), &m, &b, &lim),
-            Ok(())
-        );
-        m.running
-            .push(running("b", Priority::P3, m.now - 5, 512, 512));
-        assert_eq!(
-            admit(&j, Priority::P3, &known(1.0, 512), &m, &b, &lim),
-            Err(WaitReason::Threads)
-        );
-    }
-
-    #[test]
-    fn admission_counts_expected_io() {
-        // [D] pure (Task 10b): the running jobs' expected IO and this one's must fit what the device moves; a machine
-        // whose device is unknown counts nothing, and a job with no history counts nothing
-        let mut lim = Limits::for_role(MachineRole::Dedicated, 32768, 24);
-        let mut m = machine(MachineRole::Dedicated);
-        let mut busy = running("r1", Priority::P3, m.now - 60, 512, 512);
-        busy.expected.io_p95_mbps = Some(80.0);
-        m.running = vec![busy];
-        let b = budget(&m, &lim);
-        let j = job("j", Priority::P3, 0);
-        let io = |mbps| Expected {
-            io_p95_mbps: Some(mbps),
-            ..known(1.0, 512)
-        };
-        assert_eq!(
-            admit(&j, Priority::P3, &io(30.0), &m, &b, &lim),
-            Ok(()),
-            "the device is unknown: nothing is counted"
-        );
-        lim.io_device_mbps = Some(100.0);
-        assert_eq!(
-            admit(&j, Priority::P3, &io(30.0), &m, &b, &lim),
-            Err(WaitReason::IoBandwidth {
-                need_mbps: 30.0,
-                free_mbps: 20.0
-            })
-        );
-        assert_eq!(admit(&j, Priority::P3, &io(15.0), &m, &b, &lim), Ok(()));
-        assert_eq!(
-            admit(&j, Priority::P3, &known(1.0, 512), &m, &b, &lim),
-            Ok(()),
-            "a job with no IO history is not held back"
-        );
     }
 }

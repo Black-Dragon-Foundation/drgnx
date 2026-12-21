@@ -213,8 +213,8 @@ none and keeps PSI (`the_platforms_pressure_event_holds_the_offers`).
 jobs (`exec/container.rs` calls it with `RunnerArgs::local(owner_tag)`) and by the runners. It is pure and builds on every
 target, so a hub on macOS uses it too. Fixed for every job: `--rm`, `--pull=never`, `--userns=keep-id`,
 `--cap-drop=all`, `--security-opt=no-new-privileges`, `--read-only`, `--tmpfs /tmp`, the pids and memory limits
-(the pids limit is one per MiB of the memory cap, at least 512: `podman::pids_for`), and `--cpus` only where a setting
-asks for a CPU cap (`Caps.cpus`: `agents-job-cpus`, the bench). A runner's job has no CPU quota: it shares the CPU by
+(the pids limit is one per MiB of the memory cap, at least 512: `podman::pids_for`), and `--cpus` only for the bench
+(`Caps.cpus`). A runner's job, and a container job on the hub's machine, has no CPU quota: it shares the CPU by
 the runner slice's `cpu.weight` and its jobserver tokens (the allocator design, 5.3.4); its grant's cores size only its
 `{jobs}` (the installed c42 gave every job `--cpus 1`),
 `--memory-swap` equal to `--memory`, `--oom-score-adj=1000`, `--cgroup-conf=memory.oom.group=1`, `--network=none`, a
@@ -317,7 +317,8 @@ into each ancestor's `cgroup.subtree_control` from the user manager down, then t
 ### A job's unit (`linux::unit`)
 
 Each attempt is a transient user service in its job slice: `unit::start(UnitReq)` runs `systemd-run --user --collect`
-with `OOMScoreAdjust=900`, `OOMPolicy=kill`, `MemorySwapMax=0`, `RuntimeMaxSec` and `StandardOutput=append:` /
+with `OOMScoreAdjust=900`, `OOMPolicy=kill`, `MemorySwapMax=0` for a keyed job only (`UnitReq::keyed`: its keys never
+reach swap; any other job may swap, approved by the user 2026-12-21), `RuntimeMaxSec` and `StandardOutput=append:` /
 `StandardError=append:` the attempt's log, optionally `BindsTo=` another unit. The unit outlives its starter (the
 runner's `serve`, jobq's daemon, a dropped link), and nothing passes through a pipe that could break. Its environment
 (`--setenv`) is visible in `systemctl show`, so no secret ever goes there. `stop`, `active` and `list(prefix)` read and
@@ -879,12 +880,12 @@ jobserver. Each job whose preset says `jobserver = true` (the `cargo` preset doe
 per job, so `serve` knows which tokens each job holds and can steer them to the job that finishes the check soonest. What
 `serve` keeps of such a job is one entry of `Serve::pool_jobs` (its measured unit peaks, its first cap, its measured
 parallelism, its fifo, its tokens), made at its admission and dropped, with its folder, at its end. On every look,
-after the controller's step, `serve` shares the controller's token total (the allocator design, 5.3.4: one more token
-for each window under the CPU target of the work slice, half while over it, capped by the mode's cores) with
-`forseti::alloc::share`: work-conserving, each job bounded by its measured parallelism, ordered by priority, then the
-jobs that wait for it (`Derived::dependents`, counted by `leidangr` from the `needs` graph), then the time one more token
-saves; every job that is not frozen keeps its first process, and a frozen job holds no token; the cores a refused P1-P2
-offer needs are left. There is no other count of cores (no `cores − Σ expected`). A rise writes tokens; a fall reads back only the tokens in the fifo and leaves the rest owed until the jobs
+after the controller's step, `serve` shares the controller's token total (the allocator design, 5.3.4, approved by the
+user 2026-12-21: the free cores, the work slice's cpuset less the mode's reserve threads; our own CPU contention never
+lowers it) with `forseti::alloc::share`: work-conserving, each job bounded by its measured parallelism, ordered by
+priority, then the jobs that wait for it (`Derived::dependents`, counted by `leidangr` from the `needs` graph), then the
+time one more token saves (from the key's `wall_p50`); every job that is not frozen keeps its first process, and a
+frozen job holds no token. There is no other count of cores (no `cores − Σ expected`). A rise writes tokens; a fall reads back only the tokens in the fifo and leaves the rest owed until the jobs
 return them, so no work is killed.
 
 The tokens do not move the cap. A job's memory cap is the fixed guard of its start (see "The pool: the one cgroup writer"):
@@ -912,12 +913,9 @@ IO is a budget too. Each running job's `IOWeight` follows its priority (`forseti
 50), set through systemd like the CPU weight. Weights act only under `io.cost` or BFQ: `linux::io::probe` reads which
 the runner's disk has (the longest mount point in `/proc/self/mountinfo`, the partition's disk in `/sys/class/block`),
 `report` says so in words, and a disk with neither is reported, never silently ignored. `sleipnir setup io --root DIR`
-(as root) turns `io.cost` on for the disk under DIR. Admission counts the running jobs' expected MiB/s
-(`Expected::io_p95_mbps`, the p95 of `io_mib ÷ wall_s` from the history; `result.json` carries `io_mib` from the
-cgroup's `io.stat`) against `[io] device_mbps` of `runner.conf` (`WaitReason::IoBandwidth`); no figure, nothing counted.
-Under IO pressure (`io full avg10` above its limit) `forseti::io::steps` caps the lowest-priority `io_heavy` job at half
-its expected IO (50 MiB/s without history), one job a tick, in its `io.max`, and lifts the caps at half the limit. The disk guard removes them
-(below).
+(as root) turns `io.cost` on for the disk under DIR. IO pressure is the controller's: the runner's `--io-pct` is the
+`IoFullSystem` share of its dedicated and away hold sets (the 2026-12-21 utilization audit, M1); there is no IO
+bandwidth count and no `io.max` cap.
 
 ### The escape rows
 
@@ -1936,7 +1934,7 @@ of the hub's process, and the cross-path test runs one gate job through it and t
 with no unit yet (admitted, not yet started) is `running` while this `serve` holds it: serve's own memory of what it
 admitted is that state's one owner (`attempts::scan_held`), so a second `hello` in the gap between `admit` and `start`
 keeps it alive, and a restarted `serve`, which holds nothing, lists it `lost`. A `ready`
-follows, then one at each admission, refusal for room and job end, and at each memory-pressure event (a PSI trigger, `some 150000 2000000`, on the runner's own cgroup `memory.pressure`; `probe::arm_or_fallback`). Where the cgroup is not delegated or the platform has none (a Mac for now), one every 2 s while an attempt is started, and one log line says so; an idle runner has no periodic read (the decision of 2026-12-15): the hub gets fresh numbers by events, at the hello, at each admission, at each refusal for room (it carries fresh numbers), at each end and at each pressure event. The beats that remain (a retest, an unanswered attach, the telemetry push, the watchdog's files, the loop with no folder watch) are the DEBT rows of `serve/platform_tests/idle.rs`, each with a `// timer:` reason in `serve/wait.rs`, an owner plan and a test that it still beats. The read: free memory and CPU from `forseti::budget` over the live machine
+follows, then one at each admission, refusal for room and job end, and at each memory-pressure event (a PSI trigger, `some 150000 2000000`, on the runner's own cgroup `memory.pressure`; `probe::arm_or_fallback`). Where the cgroup is not delegated or the platform has none (a Mac for now), one every 2 s while an attempt is started, and one log line says so; an idle runner has no periodic read (the decision of 2026-12-15): the hub gets fresh numbers by events, at the hello, at each admission, at each refusal for room (it carries fresh numbers), at each end and at each pressure event. The beats that remain (a retest, an unanswered attach, the telemetry push, the watchdog's files, the loop with no folder watch) are the DEBT rows of `serve/platform_tests/idle.rs`, each with a `// timer:` reason in `serve/wait.rs`, an owner plan and a test that it still beats. The read: the controller's `free for jobs` over the live machine
 (this hub's running attempts counted; another program only through the lower `MemAvailable`), PSI, the running attempts, the slots
 present (the folders under `<root>/slots`, sorted: `sync::slot::present`) and the images the attempts this `serve`
 started ran in. The hub counts a start warm where both are there.

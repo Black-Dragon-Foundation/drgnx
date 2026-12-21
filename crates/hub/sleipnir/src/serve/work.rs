@@ -6,9 +6,7 @@
 use super::attempts::{self, LOG, Meta};
 use super::calls::AttemptKey;
 use super::platform::{self, Platform};
-use super::{
-    BASE, CheckedOut, Config, OUTPUTS_MAX, PATCH_MAX, PoolLent, SyncIn, admit, note, now_s,
-};
+use super::{BASE, CheckedOut, Config, OUTPUTS_MAX, PATCH_MAX, PoolLent, SyncIn, note, now_s};
 use crate::linux::jobexec;
 use crate::linux::result::ResultJson;
 use crate::proto::{JobRef, Sha256};
@@ -17,7 +15,7 @@ use crate::sync::mirror::Mirror;
 use crate::sync::outputs;
 use crate::sync::slot::{self, Overlay, SlotFamily};
 use forseti::{JobId, Kind, Limits, RunningJob, Verdict};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::Arc;
@@ -50,7 +48,13 @@ pub(super) fn running_of(metas: &[Meta], current: impl Fn(&str) -> Option<u64>) 
                 reserve_mib,
                 current_mib: current(&m.r.job).unwrap_or(0),
                 cores: m.grant.cores,
-                expected: m.expected.unwrap_or_else(|| admit::unknown(&m.spec)),
+                // a job with no history: ten minutes at its grant's cores, no memory figure (`known` is false)
+                expected: m.expected.unwrap_or(forseti::Expected {
+                    minutes: 10.0,
+                    cpu: f64::from(m.spec.cores.min),
+                    mem_p95_mib: None,
+                    io_p95_mbps: None,
+                }),
                 restartable: m.spec.restartable,
                 evicted_once: false,
                 long_build: m.spec.kind == Kind::Build,
@@ -89,8 +93,6 @@ pub(super) struct Sample {
     pub pressure: Option<forseti::safety::Level>,
     /// The counters of the pressure files and the jobs' figures, on a platform that reads them (the controller's look).
     pub read: Option<crate::linux::probe::PressureRead>,
-    /// What each running job's weights are set on, by job.
-    pub units: BTreeMap<String, String>,
     /// What the work disk has for jobs: its free space and the stop floor of the policy (none: `statvfs` failed).
     pub disk: Option<forseti::attempt::DiskRoom>,
 }
@@ -135,7 +137,6 @@ impl Ctx {
             base = base.light_runner();
         }
         let mut next = self.cfg.limits(base, sizing)?;
-        next.io_device_mbps = self.limits.io_device_mbps;
         if self.cfg.light {
             next.no_jobs_on_battery = self.limits.no_jobs_on_battery;
             next.heavy_until = self.limits.heavy_until;
@@ -166,10 +167,6 @@ impl Ctx {
             .machine(b, now_s(), &self.limits)
             .map_err(|e| e.to_string());
         let running = running_of(started, |id| self.platform.current_mib(b, id));
-        let units = running
-            .iter()
-            .filter_map(|r| Some((r.id.0.clone(), self.platform.weight_unit(b, &r.id.0)?)))
-            .collect();
         // the disk as the room says it: the measured free space and the one floor, the policy's
         let disk = self.platform.df(b, &self.cfg.root).ok().map(|df| {
             let stop = self.disk_policy_for(b, df.total).stop_floor;
@@ -187,7 +184,6 @@ impl Ctx {
                 b,
                 &started.iter().map(|m| m.r.job.clone()).collect::<Vec<_>>(),
             ),
-            units,
             disk,
         }
     }

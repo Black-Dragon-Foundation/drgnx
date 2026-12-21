@@ -51,8 +51,6 @@ pub struct LinuxPlatform {
     end_tries: u32,
     /// The kind of storage (`[disk] ephemeral`, `hosted`).
     storage: super::Storage,
-    /// What the disk can move, MiB/s (`[io] device_mbps`).
-    io_device_mbps: Option<f64>,
     /// The timing slice's partition fallback was said (once per runner).
     partition_said: AtomicBool,
     /// A PSI trigger on the runner's own cgroup is armed ([`Platform::arm_pressure`]).
@@ -96,7 +94,6 @@ impl LinuxPlatform {
             max_slots: super::max_slots(&conf),
             end_tries: super::end_tries(&conf),
             storage: super::storage(&conf),
-            io_device_mbps: super::io_device_mbps(&conf),
             exe: exe.to_path_buf(),
             partition_said: AtomicBool::new(false),
             psi_armed: AtomicBool::new(false),
@@ -127,7 +124,6 @@ impl LinuxPlatform {
             max_slots: crate::sync::slot::DEFAULT_MAX_SLOTS,
             end_tries: crate::serve::wait::END_TRIES,
             storage: super::Storage::default(),
-            io_device_mbps: None,
             features: vec![],
             partition_said: AtomicBool::new(false),
             psi_armed: AtomicBool::new(false),
@@ -798,6 +794,7 @@ impl Platform for LinuxPlatform {
                     dir.display().to_string(),
                 ],
                 binds_to: None,
+                keyed,
             },
         )?;
         let pid = run::systemctl_ok(b, &["show", "--property=MainPID", "--value", &unit])
@@ -1000,30 +997,6 @@ impl Platform for LinuxPlatform {
         crate::linux::slices::set(b, &name, props)
     }
 
-    fn io_cap(&self, b: &saman::Blocking, id: &str, mbps: Option<f64>) -> villa::Result<()> {
-        let mountinfo = eitri::read_string(
-            b,
-            std::path::Path::new("/proc/self/mountinfo"),
-            eitri::SMALL_FILE,
-        )
-        .unwrap_or_default();
-        let sys = crate::linux::io::Sys {
-            mountinfo: &mountinfo,
-            sysfs: Path::new("/sys"),
-            cgroup: Path::new("/sys/fs/cgroup"),
-        };
-        let dev = crate::linux::io::device_of(b, &sys, &self.root).ok_or_else(|| {
-            villa::Error::unavailable("the runner's folder is on no block device".to_string())
-        })?;
-        let max = crate::linux::io::max_file(&resize::container_cgroup(b, &self.container(id))?);
-        let line = match mbps {
-            Some(m) => crate::linux::io::max_line(&dev, m),
-            None => crate::linux::io::lift_line(&dev),
-        };
-        eitri::write_in_place(b, std::path::Path::new(&max), AsRef::<[u8]>::as_ref(&line))
-            .map_err(|e| villa::Error::io(format!("{}: {e}", max.display())))
-    }
-
     fn hand_key(
         &self,
         b: &saman::Blocking,
@@ -1185,10 +1158,6 @@ impl Platform for LinuxPlatform {
 
     fn end_tries(&self) -> u32 {
         self.end_tries
-    }
-
-    fn io_device_mbps(&self) -> Option<f64> {
-        self.io_device_mbps
     }
 
     fn telemetry_source(

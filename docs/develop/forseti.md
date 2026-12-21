@@ -32,7 +32,7 @@ progress-watched job, a user's server), it leaves the `Site::Local` candidate al
 all, is offered to runners only, this machine's own (`local`) among them, so a stage is never `Site::Local`. The
 queue's start is a typed `Ask` (the placement, the keys, the machine and the lane), never JSON. A job is heavy only when it is marked so: `weight: Weight::Heavy`, read by `JobSpec::heavy()`; any other job
 is light. `Derived::io_heavy` marks a job that writes the disk hard (the pack declares it): only such a job waits on
-IO pressure.
+a network or nearly full btrfs work disk.
 
 `project` is a `ProjectId`: the id the hub's project registry assigned (`ratatoskr`'s `runners::projects`),
 never a folder name or a pack's `:project`; empty when the job's tree is in no registered project (such a job never
@@ -44,8 +44,7 @@ run wrote.
 evicted once, disturbed, or has a blocked caller.
 
 `MachineState` is one machine as its probe read it: role, boot id, memory total and available, PSI, disk free and
-total, the running jobs' declared disk need not yet written (`disk_unused_gib`), power, the last start, the running
-jobs and features.
+total, the running jobs' declared disk need not yet written (`disk_unused_gib`), power, the running jobs and features.
 
 `Limits` are the machine's thresholds, never constants in the code:
 
@@ -54,18 +53,19 @@ jobs and features.
 | floor | 2 GiB | 1.5 GiB |
 | the user's reserve | none (0 MiB, 0 threads) | 4 GiB and 4 threads (out of `cores_usable`) |
 
-`Limits::with_reserve(mib, threads)` replaces the reserve for any role (the machine's `jobs.sizing` keys of that role;
-none keeps the role's value). A memory reserve above 0 is at least `MIN_RESERVE_MIB` = 1 GiB;
-0 keeps the floor alone. The memory is taken from `admit::budget`; the threads come out of `cores_usable`, which admission
-and the jobserver pool count (at least one core stays).
-| IO limit (`io_full_pct`, `avg10`) | IO `full` 10 % | IO `full` 5 % |
-| CPU overcommit | up to 1.5 × while the jobs are mostly idle | none |
 | on battery | runs | no jobs |
 | disk (`Limits::disk`) | §4.8's `DiskRules::standard()`, below | the same |
 | light only | no | no (the laptop as a runner sets `light_only`) |
 
-`Limits::with_io_pct(pct)` sets the IO limit from the runner's `--io-pct` (the desktop passes 35). `Limits::fixed_slots(n)`
-admits by count only. jobq fills `Limits` from its own configuration.
+`Limits::with_reserve(mib, threads)` replaces the reserve for any role (the machine's `jobs.sizing` keys of that role;
+none keeps the role's value). A memory reserve above 0 is at least `MIN_RESERVE_MIB` = 1 GiB; 0 keeps the floor alone.
+The controller takes the memory reserve out of `free for jobs` and the threads out of its token total (at least one
+token stays). On a dedicated machine the floor is no term of `free for jobs`: the cache margin is its one margin (M6 of
+the 2026-12-21 utilization audit, the manager's call).
+
+`io_full_pct` is the runner's `--io-pct` (the desktop passes 35), the one store of the IO target: none keeps the
+controller's table value. `control::Targets::with_io_pct` puts it in the dedicated and away hold sets as their
+`IoFullSystem` share (M1 of the audit, the manager's call). jobq fills `Limits` from its own configuration.
 
 **The toolcheck** (`toolcheck`): `Derived::tools` are the programs a job's image must have (its project file's
 `tools`). They are the job's, not its command's: each executor runs the job's final command through
@@ -195,51 +195,26 @@ the attempt's own state, `Version` and `DiskRoom`.
 
 The properties in `tests/props.rs`: `inheritance_is_monotone` (no job falls below its own priority or below a
 waiter's, and raising one job never lowers another), `a_maker_goes_with_the_highest_consumer_that_waits_for_it`,
-`the_order_never_puts_a_lower_priority_ahead`, `a_higher_priority_that_fits_is_never_held_behind_a_lower_one` (one tick
-on one machine: a job that fits and is not held for the head starts, and a job that starts beside the head's
-reservation is over by the head's start) and `no_starvation` (a job a minute arrives and one starts, so
-higher work never stops; every job still starts within three promotions, its expected time and the backlog).
+`the_order_never_puts_a_lower_priority_ahead`, `a_higher_priority_that_fits_is_never_held_behind_a_lower_one` and
+`no_starvation` (a job a minute arrives and one starts, so higher work never stops).
 
-## Admission (`admit`)
+## The machine's own checks (`admit`)
 
-The model is a partitionable slot (jobq §5.4): each machine is one pool of cores, memory and disk, and each job
-carves its share at start.
+Memory, CPU and IO pressure are the controller's start rule (`control`, below; the allocator design 5.3.3 and 5.10:
+one admission path). `admit` keeps only the checks that are the machine's own rules:
 
-- **`budget(m, limits)`**:
-  - `mem = MemAvailable − floor − reserve_user − Σ ours`. One of our running jobs counts
-    `(reserve − current)⁺` from its first second, since what it uses is already gone from `MemAvailable` and its
-    reservation (at least its p95 peak × 1.1) leaves it room to grow; counting the whole reservation while young counted
-    the used part twice. Another scheduler's job counts only through the lower `MemAvailable`.
-  - `cpu = cores_usable − Σ expected CPU`: a job's mean from history, or its grant's cores when it has none
-    (`Expected::known()` is false).
-- **`admit(job, eff, exp, m, budget, limits)`** checks, in this order, and answers the first `WaitReason` that holds
-  it back:
-  1. with `fixed_slots(n)`: the count alone (`Threads` at `n` running), and nothing else;
-  2. a `light_only` machine refuses a heavy job (`Mode`); power: `OnBattery` when the limits say no jobs on battery;
-  3. `Limits::start_gap_s` (10 s) since the last start (`Gap`), except between two small jobs: none when the job's
-     history peaks under `SMALL_PEAK_MIB` (1 GiB) and so did the last started job's (`MachineState::last_start_small`,
-     from the scheduler's `LastStart`). A job without history keeps the gap. The hub feeds each job's history into
-     admission: its own machine's admission and the `expected` of a runner's offer both come from the job's runs there
-     (else elsewhere);
-  4. memory: `budget ≥ mem_min` (`NoRoom`);
-  5. CPU: `budget ≥` the job's expected CPU (its `cores.min` with no history), plus `(overcommit − 1) × cores_usable`
-     while the running jobs use less than half their grants on average (`Threads`);
-  6. the IO gate: an `io_heavy` job waits while IO `full` is at its limit (`Pressure` naming `io`). The memory and CPU
-     pressures are the controller's hold targets (`control`), not admission's;
-  7. the disk: `disk::hold::disk_hold(free, need, reserved, stop)`, the stop floor free after the job's need and the
-     running jobs' unused need (`DiskFloorStop` when free space is under the floor, `DiskNeed` with the numbers when the
-     need does not fit above it). It reads the measured free space only: no disk pass holds a job. The runner's policy
-     sets the floor (`limits.disk.stop_below_gb` is taken from `DiskPolicy::stop_floor` at each offer).
+- **`machine_checks(job, m, limits)`**, in this order, answers the first `WaitReason` that holds a start back: the
+  timing lane; a light-only machine refuses a heavy job (`LightOnly`); `OnBattery` when the limits say no jobs on
+  battery; the work disk's health (`DiskReadOnly`; for an `io_heavy` job also `DiskNetwork` and a btrfs disk short of
+  unallocated space); the disk's stop floor: `disk::hold::disk_hold(free, need, reserved, stop)` after the job's need
+  and the running jobs' unused need (`DiskFloorStop`, `DiskNeed`). It reads the measured free space only: no disk pass
+  holds a job. The runner's policy sets the floor (`limits.disk.stop_below_gb` from `DiskPolicy::stop_floor`).
+- **`on_battery_run`** and **`heavy_by_leave`** say whether a start ran only because `battery_ok` or `heavy_until`
+  allowed it (its record and `jobs why` say so).
 
-  8. IO bandwidth: the running jobs' expected MiB/s plus this job's must fit `limits.io_device_mbps` (`runner.conf`
-     `[io] device_mbps`); with no figure, or a job without IO history, nothing is counted (`IoBandwidth`).
-
-  `eff` is the job's effective priority; none of F1's checks reads it.
-- **`admit_with_need(job, eff, exp, m, budget, limits, need_mib)`**: `admit` with the memory the job needs now (check 4
-  reads `need_mib`, not `mem_min`); `admit` is it with `mem_min`.
-- **`head_protection(job, eff, machine, expected_s, reservation, now)`**: the head's reservation applied to a start
-  that `admit` allows: while `backfill_ok` refuses it, the job waits as `WaitReason::HeadProtection(head)`. With no
-  reservation nothing is held. (F1's version, a hold after 600 s of waiting, is replaced by backfill.)
+There is no start gap, no budget, no CPU overcommit, no IO bandwidth count, no fixed slots and no head reservation here
+(the 2026-12-21 old-code audit, C1, C2 and C6): the controller's settle, `free for jobs`, its token total and its
+backfill on the draining runner replace them.
 
 ## Sizing a job (`history`, `estimate`, `warm`, `grant`, `rerun`, `sizing`)
 
@@ -283,10 +258,12 @@ a timer or a count of runs.
   stays, as the lower bound it is.
 - **The warm mode** (`warm::mode`, `predict`): a key earns the warm figure when its last `warm-hits` warm predictions were
   all hits; the mode is a function of the rows.
-- **The `oom` re-run** (`rerun::next(mode, max, prior, want_mib, ceiling_mib)`, pure): each re-run is strictly larger than
-  every earlier attempt: a larger cap first, then fewer `{jobs}` at the ceiling; else `NeedsMoreThanTheMachine`; and
-  `OomRerunsUsed` when the mode's count is used. The job store carries it out (`Event::Oom`, `Requeue::Oom`,
-  `Job::oom_grants`): its own counter, apart from `Job::attempt`.
+- **The `oom` re-run** (`rerun::next(mode, max, prior, ceiling_mib)`, pure; the allocator design 5.3.7): a count only.
+  Every job slice has the same static `memory.max` (5.4), so a re-run runs as the first attempt did. `smart` runs
+  again up to `oom-rerun-max`, then ends `NeedsMoreThanTheMachine`; the user's `off` and `once` end
+  `OomRerunsUsed` when their count is used; a protected job ends `NeedsMoreThanTheMachine` at once
+  (`rerun::machine_end`). The job store carries it out (`Event::Oom`, `Requeue::Oom`, `Job::oom_grants`): its own
+  counter, apart from `Job::attempt`.
 - **The settings** are `sizing::SizingSettings` (`jobs.sizing.*`), with `only_safer` for a repository's file. The
   controller's targets are `control::Targets` (`jobs.sizing.control`). The hub reads the user's table (and the machine's keys under it) and puts the
   project's own table, kept in the job's `Placement::sizing`, over it through `only_safer`: more `cold-runs`, fewer
@@ -295,8 +272,7 @@ a timer or a count of runs.
   `warm-reserve`, `hold-margin`, `hold-floor`, `probe-start`, `unit-mib`, `light-cap`, `oom-bump`, `free-share`,
   `settle`, `danger-settle`) are refused by name (`sizing_table::DEAD_KEYS`; the allocator design, step 9): the
   machine's controller replaced them, and `SizingSettings` has no field of them (the design's §5.7). The fixed figures
-  that remain are constants: `grant::UNIT_MIB`, `estimate::OOM_BUMP` and `rerun::CAP_MARGIN` (1.2, the `oom` re-run's
-  cap over its want).
+  that remain are constants: `grant::UNIT_MIB` and `estimate::OOM_BUMP`.
 - **A frozen job keeps its freeze when a `serve` starts**: the attempt's `control` record says the freeze stands, and
   the new controller thaws it by its own rule. An attempt whose `disturbed` mark says `paused` with no freeze in its
   record and no user's mark is unpaused at the start.
@@ -312,54 +288,18 @@ a timer or a count of runs.
 - **`why`** (`forseti::why`) words the sizing for `jobs why`: the estimate's state and source, the need at one job and
   at the run's `{jobs}`, the warm mode with its record (each prediction a hit or a miss), and each `oom` attempt with its
   end.
-- **The jobserver** (`jobserver::tokens(&PoolInput)`): the smaller of the CPU and the memory the machine can give the
-  pool, where the memory counts the biggest unit peaks (`PoolInput::units`), less the cores a waiting P1-P2 job needs, at
-  least 1. `sleipnir` keeps the fifos (`Derived::jobserver` jobs take part), one for each job.
-- **The allocation** (`alloc`, pure): `share(&[PoolJob], &Room)` says how many parallel processes each pool job holds:
-  work-conserving, each job bounded by `ceil(parallel)` (else the room's cores), by priority, then dependents
-  (`Derived::dependents`), then the time one more token saves, with the memory of one token the job's unit peak; every
-  job keeps its first process. `room_mib` is the one computation of the memory room (the budget plus what the jobs hold
-  beyond their use), for the sharing and for the check of a cap raise. `pool_cap(base, tokens, units, unit_mib, hard)`
-  is the cap those tokens need; `sleipnir` raises the cap before it writes the tokens. `after_waiting(room, needs)` takes
-  the needs of the jobs that wait for room (the room's refusals) out of the pool's room, smallest first, as many as it
-  covers: the running jobs give tokens and memory back for a job that would otherwise start only after them.
+- **The allocation** (`alloc`, pure): `share(&[PoolJob], total)` says how many parallel processes each pool job holds
+  out of the controller's token total (5.3.4: the free cores): work-conserving, each job bounded by `ceil(parallel)`
+  (else the whole total), by priority, then dependents (`Derived::dependents`), then the time one more token saves;
+  every job that is not frozen keeps its first process, and a frozen job holds none. No memory term sizes the tokens:
+  memory is the start rule's alone. `sleipnir` keeps the fifos (`Derived::jobserver` jobs take part), one for each job.
+- **The grant's `{jobs}`** (`grant::grant_for(spec, est_mib, guard_mib, machine_cores)`): the key's `par_peak` within
+  the pack's `cores` range, never above the machine's cores; the jobserver's tokens bound what runs (the 2026-12-21
+  old-code audit, L13). A pass whose parallelism reached its tokens (`RowSizing::tokens`, `rq_history.tokens_max`) was
+  bound by them and gives no `par_peak`.
 
-## The jobserver and IO (`jobserver`, `io`)
-- `io::weight_of` (P1 1000, P2 500, P3 200, P4 100, P5 50), `io::fits(limits, running, exp)` (admission's IO check) and
-  `io::steps(pressure, limit, capped, jobs)` (the live cap: the lowest-priority `io_heavy` job at half its expected IO,
-  one a tick; lifted at half the limit). `Expected::io_p95_mbps` is the p95 of `HistRow::io_mib ÷ wall_s` (`rq_history.io_mib`,
-  migration 15).
+## Drains (`drain`)
 
-## Backfill (`backfill`)
-
-Slurm's backfill, jobq §5.6 phase 3: the scheduler reserves the head job's start, and a smaller job may start before
-it only if it is expected to end first.
-
-- **`reservation(order, eff, m, running_ends)`**: the head is the first job in `order` of the highest priority there;
-  no other job reserves, so a P4 or P5 reservation never holds P1–P3 work. `order` lists the jobs that could start
-  but for room, each with its `Need` (`Need::of(job, exp)`: its minimum memory, its expected CPU or minimum cores, as
-  `admit` checks them). `m` lists the machines that may take the head with their budgets now. On each the head's
-  start is the earliest of now and the running jobs' expected ends at which it fits `budget_at`; it reserves the
-  machine where that comes soonest (ties: the name first in order), as `backfill::Reservation { job, priority,
-  machine, at }`. None when it fits nowhere even once every running job has ended.
-- **`budget_at(m, now_budget, running_ends, t)`**: the budget at `t`: each running job whose end has come gives back
-  what the budget counts for it now (its use, what it holds beyond use, its CPU). A running job with no end listed
-  gives nothing back; one past its end gives it back at once. Overcommit isn't counted.
-- **`backfill_ok(job, eff, machine, expected_s, r, now)`**: another machine, the head itself and a job of higher
-  priority than the head's always pass; otherwise the job must end by `r.at` (`expected_end(now, expected_s)`, rounded
-  up to the second). So what backfill starts has given back what it took by `r.at`, and the head's start never moves.
-
-`no_priority_le_3_job_delayed_by_a_reservation` and `backfill_never_delays_the_heads_start` (properties) check both
-rules, and that the same inputs in any machine order give the same reservation.
-
-## Eviction and drains (`evict`, `drain`)
-
-- **`may_evict(victim, claimant, now)`**: a P1 or P2 claimant may evict a job at least two priorities below it, and
-  only one that is restartable, has run less than half its expected time, and was never evicted before. A job is
-  evicted at most once.
-- **`preempt_victims(claimant, m, need_mib, now, misses_2min_goal)`**: newest first, until what they free (their use
-  plus what the budget held for them) covers the need; nothing when the claimant wouldn't miss its 2-minute start
-  goal, or when evicting every candidate still wouldn't free enough.
 - **Drains** for whole-machine runs: one starts only with no P1–P2 work pending (`drain_may_start`), pauses while P1
   work is there (`drain_paused`), is given up after 1800 s (`drain_abandon`), and may evict running P5 jobs after
   900 s (`drain_may_evict_p5`). A timing run that has started is never stopped.
@@ -370,9 +310,6 @@ A hub and jobq share the laptop; a runner and jobq the desktop; two hubs may sha
 them (the allocator design, step 8): another program's memory counts only through the lower `MemAvailable` that each
 controller reads, and each `serve` admits on its own controller's `state` frame (`control::admit_room`, the one room
 formula). The hub's own machine runs a `serve` as well, so the hub has no admission of its own.
-
-`admitted_reservations_never_exceed_the_budget` (a property) checks that what one scheduler admits stays within the
-machine's budget; `a_job_is_evicted_at_most_once` checks the eviction limit over repeated rounds.
 
 ## One record per attempt (`attempt`)
 
@@ -441,8 +378,11 @@ head), calls `step` on each event and does the `Action`s through the pool. Times
   than `free for jobs`. After two windows with no claimant, the last slow is undone (reverse order), whatever the hold
   targets and the slowed job's own stall say (`Ctl::under_windows` counts them). A frozen job thaws when the pressure
   is under the hold targets and `avail > need + cache_margin`; its cooldown is `2 × 2^(freezes−1)` windows; one frozen longer than `freeze-max` is killed once.
-- **Tokens** (AIMD): once per window plus one while the work slice's CPU some is under its hold target and a job can
-  use one, halved while over, at most `cores − reserve-threads`.
+- **Tokens** (5.3.4, approved by the user 2026-12-21): the token total is the free cores, `cores − reserve threads`
+  of the mode (the user's need in present mode), at least 1, where `cores` is the work slice's cpuset (a timing island's
+  cores are not ours). Our own CPU contention never halves it. `step` sends `Action::Tokens` on any event whose
+  total differs from the last. On a dedicated runner CPU pressure never holds a start (the dedicated hold set has no
+  `CpuSomeWork`); shared and present keep it.
 - **A change of mode or role** writes the runner slice weights and the token total and holds one window; it never
   slows, sheds, freezes or kills. **The bounded re-read** is armed once per window only while the state is not `Fill`
   and a job waits. A `StateFrame` goes out only when it differs from the last one sent (`Ctl.sent`).
@@ -454,20 +394,9 @@ from the settings; `jobs.sizing.control` is the targets table.
 
 ## Memory safety (`safety`)
 
-The pure half of jobq §5.5's four layers; the shell writes the top slice's `MemoryHigh` and `MemoryMax` every 2 s
-and reads the PSI files every second.
-
-- **The cap.** `static_ceiling(role, mem_total)` bounds it while no scheduler runs (dedicated `MemTotal − 3 GiB`,
-  shared `MemTotal − 8 GiB`). `cap_target(ours_used, MemAvailable, reserve_user, floor, ceiling)` is
-  `ours_used + MemAvailable − reserve_user − floor`, never above the ceiling. `cap_step(high, max, target, step)`:
-  raising writes `MemoryMax = target + 512 MiB` first, then `MemoryHigh = target`; lowering writes `MemoryHigh =
-  target` at once, then brings `MemoryMax` down by at most one step toward `target + 512 MiB`. The step is
-  `STEP_MIB`, 1 GiB per tick: the oomd spike found nothing against it (lowering `MemoryMax` past use gives a kernel
-  OOM within the tick, which classifies cleanly).
-- **Pressure** is the controller's (`control`, above): the memory ladder and its triggers are gone.
-
-`cap_never_exceeds_the_static_ceiling` (a property) runs the cap tick after tick from the ceiling: `MemoryHigh`
-never passes it, `MemoryMax` never by more than 512 MiB, and `MemoryMax` never comes down more than a step.
+`safety::Level` is a Mac's memory-pressure level (`Normal`, `Tight`, `Pressure`, `Danger`): without a pressure file the
+controller reads it as its memory row. The ceiling is one formula (`ceiling::machine`), and every job slice's
+`memory.max` is static (the allocator design 5.4); the old moving cap is gone.
 
 ## Kill classes (`classify`)
 
@@ -650,13 +579,10 @@ crashed back into the group: a `Culprit::Row` for up to 15 done rows, a `Culprit
 more rows than four runs can tell apart. With no per-row lines there are no done rows, so `halves` cuts the chunk in two,
 again until every part is one row.
 
-## The replay (`sim`)
+## The controller's simulation (`sim`)
 
-`replay(arrivals, machines, policy)` runs past arrivals (time, job, expected figures) through a policy and reports the
-makespan, the mean wait and `cache_saved_s`. `Policy::FixedSlots(n)` is a pool of n slots, first come first served;
-`Policy::Capacity` starts a job where it finishes first among machines with room for its cores and memory, still first
-come first served. Neither models eviction, drains or the ladder; `cache_saved_s` is the run time of repeats within a
-day, never of a gate, a fresh job or a timing run, an estimate (those jobs still run in the replay).
+`sim::control_run` runs the controller over a desktop mix of jobs (the allocator's checks of 6.2). The old replay
+of fixed slots is gone.
 
 ## The result cache's key (`cachekey`)
 

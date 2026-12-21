@@ -305,8 +305,8 @@ pub struct Derived {
     /// runner ([`crate::history::cpu_limit_s`]); none: no limit but the pack's wall time box.
     #[serde(default)]
     pub cpu_s: Option<u64>,
-    /// The job writes the disk hard (a build, a cold test build): only such jobs wait on IO pressure
-    /// ([`crate::admit::admit`]'s IO gate). The pack declares it.
+    /// The job writes the disk hard (a build, a cold test build): only such jobs wait on a network filesystem or a btrfs
+    /// disk with little unallocated ([`crate::admit::machine_checks`]). The pack declares it.
     #[serde(default)]
     pub io_heavy: bool,
     /// The selector dialect that renders `select` (`dialect::Dialect::name`): part of a suite's history key, so two
@@ -327,7 +327,7 @@ pub struct Derived {
     #[serde(default)]
     pub container: bool,
     /// The job was started past its soft holds (`jobs start --force`): the hub sets it at each offer, and the machine's
-    /// admission reads its limits as [`Limits::forced`] gives them. The job's record names who forced it.
+    /// admission passes its battery rule for it. The job's record names who forced it.
     #[serde(default)]
     pub forced: bool,
     /// The programs the job's image must have (its pack's and its stage's `tools`): the executor looks each up in the
@@ -345,11 +345,11 @@ pub struct Derived {
     /// tells the hub how far the run is. None: no reader.
     #[serde(default)]
     pub progress: Option<String>,
-    /// The job takes part in the machine's jobserver ([`crate::jobserver`]): it gets its fifo and `MAKEFLAGS`, so its
-    /// build parallelism follows the budget while it runs. The pack declares it.
+    /// The job takes part in the machine's jobserver ([`crate::alloc`]): it gets its fifo and `MAKEFLAGS`, so its build
+    /// parallelism follows the controller's token total while it runs. The pack declares it.
     #[serde(default)]
     pub jobserver: bool,
-    /// The memory one unit of the job's work takes, MiB ([`crate::admit::jobs_for`]); none: the default.
+    /// The memory one unit of the job's work takes, MiB ([`crate::grant::need`]); none: the default.
     #[serde(default)]
     pub unit_mib: Option<u64>,
     /// The jobs of its check that wait for this one, transitively (a build before nextest and conformance): the
@@ -547,14 +547,6 @@ pub struct RunningJob {
     pub long_build: bool,
 }
 
-/// A machine's last start: when, and whether its job was small ([`crate::admit::small`]: two small jobs in a row need
-/// no gap between their starts). The scheduler keeps it; [`MachineState`] carries it into admission.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LastStart {
-    pub at: Option<u64>,
-    pub small: bool,
-}
-
 /// One machine as its probe read it at `now`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MachineState {
@@ -575,10 +567,6 @@ pub struct MachineState {
     #[serde(default)]
     pub disk_health: crate::disk::DiskHealth,
     pub on_ac: bool,
-    pub last_start: Option<u64>,
-    /// The job started at `last_start` was small ([`crate::admit::small`]): a small job after it needs no gap.
-    #[serde(default)]
-    pub last_start_small: bool,
     pub running: Vec<RunningJob>,
     pub features: Vec<String>,
     pub reachable: bool,
@@ -885,31 +873,23 @@ pub struct Limits {
     pub floor_mib: u64,
     /// Memory kept for the person at the machine.
     pub reserve_user_mib: u64,
-    /// Threads kept for the person at the machine (already taken out of `cores_usable`).
+    /// Threads kept for the person at the machine when present (`reserve-threads`): the controller's token cap takes
+    /// them out of the cores (the allocator design, 5.3.4), nothing else does.
     pub reserve_user_threads: u32,
+    /// The machine's cores, all of them: no reserve is taken out here (the allocator design, 5.1).
     pub cores_usable: u32,
-    /// The IO steps' limit, IO `full avg10` in percent: over it the lowest-priority `io_heavy` job is capped
-    /// ([`crate::io::steps`]). The runner's `--io-pct` sets it ([`Limits::with_io_pct`]). The controller's memory and CPU
-    /// targets are the sizing settings' `control` table, never a limit here.
-    pub io_full_pct: f64,
+    /// The controller's IO hold target, IO `full avg10` of the system in percent, as the runner's `--io-pct` set it
+    /// ([`Limits::with_io_pct`]): the ONE store of a machine's IO limit (the manager's call, 2026-12-21). None: the
+    /// control table's value for the role and mode (the allocator design, 5.3.2).
+    #[serde(default)]
+    pub io_full_pct: Option<f64>,
     /// The disk rules (§4.8): admission keeps `stop_below_gb` free after the job's need.
     #[serde(default)]
     pub disk: crate::disk::DiskRules,
     /// Only light jobs start here (the laptop as a runner).
     #[serde(default)]
     pub light_only: bool,
-    /// CPU overcommit allowed while the running jobs are mostly idle (1.0: none).
-    pub overcommit: f64,
     pub no_jobs_on_battery: bool,
-    /// Admission by count only (a hub with no Linux probe): at most this many jobs.
-    pub fixed_slots: Option<u32>,
-    /// The least time between two starts, unless both are small ([`crate::admit::small`]).
-    #[serde(default = "default_start_gap_s")]
-    pub start_gap_s: u64,
-    /// What the runner's disk can move, MiB/s (the runner's setting `io-mbps`): admission counts the running jobs'
-    /// expected IO against it ([`crate::io::fits`]). None: unknown, nothing is counted and `jobs why` says so.
-    #[serde(default)]
-    pub io_device_mbps: Option<f64>,
     /// The most memory one job may be given on this machine, MiB (the runner's setting `max_job_mib`): a grant from
     /// history above it is clamped ([`crate::admit::size`]), a request above it is refused. None: no ceiling.
     #[serde(default)]
@@ -920,19 +900,15 @@ pub struct Limits {
     pub heavy_until: Option<u64>,
 }
 
-fn default_start_gap_s() -> u64 {
-    crate::admit::START_GAP_S
-}
-
 impl Limits {
     /// The design's values for a role (runners design §6.5, jobq §5.4):
     ///
-    /// - `dedicated`: floor 2 GiB, no user reserve, every core, the IO steps at IO full 10 %, overcommit 1.5;
-    /// - `shared`: floor 1.5 GiB, the user's 4 GiB and 4 threads, the IO steps at IO full 5 %, no overcommit, no jobs
-    ///   on battery.
+    /// - `dedicated`: floor 2 GiB, no user reserve;
+    /// - `shared`: floor 1.5 GiB, the user's 4 GiB and 4 threads (taken by the controller only while the user is
+    ///   present), no jobs on battery.
     ///
-    /// Both take §4.8's disk rules ([`crate::disk::DiskRules::standard`]) and every job. `mem_total_mib` isn't read
-    /// by F1's values.
+    /// Both count every core, take §4.8's disk rules ([`crate::disk::DiskRules::standard`]) and every job.
+    /// `mem_total_mib` isn't read by these values.
     pub fn for_role(role: MachineRole, _mem_total_mib: u64, cores: u32) -> Limits {
         match role {
             MachineRole::Dedicated => Limits {
@@ -941,14 +917,10 @@ impl Limits {
                 reserve_user_mib: 0,
                 reserve_user_threads: 0,
                 cores_usable: cores.max(1),
-                io_full_pct: 10.0,
+                io_full_pct: None,
                 disk: crate::disk::DiskRules::standard(),
                 light_only: false,
-                overcommit: 1.5,
                 no_jobs_on_battery: false,
-                fixed_slots: None,
-                start_gap_s: crate::admit::START_GAP_S,
-                io_device_mbps: None,
                 max_job_mib: None,
                 heavy_until: None,
             },
@@ -956,17 +928,12 @@ impl Limits {
                 role,
                 floor_mib: 1536,
                 reserve_user_mib: 4096,
-                // what is taken out of the cores, so that the reserve can be set again from them ([`Limits::with_reserve`])
-                reserve_user_threads: cores.max(1) - cores.saturating_sub(4).max(1),
-                cores_usable: cores.saturating_sub(4).max(1),
-                io_full_pct: 5.0,
+                reserve_user_threads: 4.min(cores.saturating_sub(1)),
+                cores_usable: cores.max(1),
+                io_full_pct: None,
                 disk: crate::disk::DiskRules::standard(),
                 light_only: false,
-                overcommit: 1.0,
                 no_jobs_on_battery: true,
-                fixed_slots: None,
-                start_gap_s: crate::admit::START_GAP_S,
-                io_device_mbps: None,
                 max_job_mib: None,
                 heavy_until: None,
             },
@@ -1021,9 +988,9 @@ impl Limits {
 
     /// These limits with the reserve for the user set to MIB and THREADS (the `jobs.sizing` keys `reserve-mib` and
     /// `reserve-threads` of the machine; none keeps the profile's value). It holds for every profile: a dedicated machine
-    /// keeps none by default and may be given one. The memory is taken from the budget ([`crate::admit::budget`]), the
-    /// threads out of the cores admission and the jobserver pool count (`cores_usable`, at least one stays). A memory
-    /// reserve above 0 is at least [`MIN_RESERVE_MIB`]; 0 keeps only the floor.
+    /// keeps none by default and may be given one. The controller takes the memory from what is free for jobs and the
+    /// threads from its token cap while the user is present (the allocator design, 5.3.3, 5.3.4); at least one core
+    /// stays. A memory reserve above 0 is at least [`MIN_RESERVE_MIB`]; 0 keeps only the floor.
     pub fn with_reserve(self, mib: Option<u64>, threads: Option<u32>) -> villa::Result<Limits> {
         let mut out = self;
         if let Some(n) = mib {
@@ -1035,26 +1002,13 @@ impl Limits {
             out.reserve_user_mib = n;
         }
         if let Some(t) = threads {
-            let cores = self.cores_usable.saturating_add(self.reserve_user_threads);
-            out.reserve_user_threads = t.min(cores.saturating_sub(1));
-            out.cores_usable = (cores - out.reserve_user_threads).max(1);
+            out.reserve_user_threads = t.min(self.cores_usable.saturating_sub(1));
         }
         Ok(out)
     }
 
-    /// These limits for a job started with `jobs start --force`: its soft holds are passed (the battery rule, the gap
-    /// between starts). The hard limits stay: memory, cores, the disk floor and the light-only mode. The job still runs
-    /// in its container, under its memory limit and the controller.
-    pub fn forced(self) -> Limits {
-        Limits {
-            no_jobs_on_battery: false,
-            start_gap_s: 0,
-            ..self
-        }
-    }
-
-    /// These limits with the IO gate's limit (IO `full avg10`, percent) set to PCT (`runner add --io-pct`; the
-    /// desktop passes 35); none keeps the profile's. Refused outside (0, 100].
+    /// These limits with the controller's IO hold target (IO `full avg10`, percent) set to PCT (`runner add --io-pct`;
+    /// the desktop passes 35); none keeps the role's. Refused outside (0, 100].
     pub fn with_io_pct(self, pct: Option<f64>) -> villa::Result<Limits> {
         let Some(p) = pct else {
             return Ok(self);
@@ -1064,30 +1018,10 @@ impl Limits {
                 "the IO limit is a percent above 0 and at most 100, not {p}"
             )));
         }
-        let mut l = self;
-        l.io_full_pct = p;
-        Ok(l)
-    }
-
-    /// Admission by count: at most `n` jobs at once, with no memory, PSI or disk reading (a macOS hub's own machine).
-    pub fn fixed_slots(n: u32) -> Limits {
-        Limits {
-            role: MachineRole::Shared,
-            floor_mib: 0,
-            reserve_user_mib: 0,
-            reserve_user_threads: 0,
-            cores_usable: n.max(1),
-            io_full_pct: 100.0,
-            disk: crate::disk::DiskRules::standard(),
-            light_only: false,
-            overcommit: 1.0,
-            no_jobs_on_battery: false,
-            fixed_slots: Some(n),
-            start_gap_s: crate::admit::START_GAP_S,
-            io_device_mbps: None,
-            max_job_mib: None,
-            heavy_until: None,
-        }
+        Ok(Limits {
+            io_full_pct: Some(p),
+            ..self
+        })
     }
 }
 
@@ -1104,26 +1038,20 @@ mod tests {
         assert_eq!(d.reserve_user_threads, 0);
         assert_eq!(d.cores_usable, 24);
         assert!(!d.no_jobs_on_battery);
-        assert_eq!(d.overcommit, 1.5);
         assert_eq!(d.disk, crate::disk::DiskRules::standard());
         assert!(!d.light_only);
-        assert_eq!(d.fixed_slots, None);
 
+        // a shared machine counts every core: its reserve threads are the controller's to take, while present (M3)
         let w = Limits::for_role(MachineRole::Shared, 32768, 16);
         assert_eq!(w.reserve_user_mib, 4096);
         assert_eq!(w.reserve_user_threads, 4);
-        assert_eq!(w.cores_usable, 12);
+        assert_eq!(w.cores_usable, 16);
         assert!(w.no_jobs_on_battery);
-        assert_eq!(w.overcommit, 1.0);
-        assert_eq!(w.io_full_pct, 5.0);
-
-        let f = Limits::fixed_slots(4);
-        assert_eq!(f.fixed_slots, Some(4));
     }
 
-    /// [D] The reserve for the user can be set, to no less than 1024 MiB (or 0), and the budget takes it.
+    /// [D] The reserve for the user can be set, to no less than 1024 MiB (or 0).
     #[test]
-    fn a_workstation_reserve_is_set_and_the_budget_takes_it() {
+    fn a_workstation_reserve_is_set() {
         let w = Limits::for_role(MachineRole::Shared, 7168, 4);
         let small = w.with_reserve(Some(1024), None).unwrap();
         assert_eq!(small.reserve_user_mib, 1024);
@@ -1132,54 +1060,34 @@ mod tests {
         let e = w.with_reserve(Some(MIN_RESERVE_MIB - 1), None).unwrap_err();
         assert!(e.message().contains("1024"), "{e}");
         assert_eq!(w.with_reserve(Some(0), None).unwrap().reserve_user_mib, 0);
-
-        // the CI Mac of round 17: 5376 MiB available
-        let m = MachineState {
-            mem_available_mib: 5376,
-            ..crate::testkit::machine(MachineRole::Shared)
-        };
-        assert_eq!(crate::admit::budget(&m, &w).mem_mib, 5376 - 1536 - 4096);
-        assert_eq!(crate::admit::budget(&m, &small).mem_mib, 5376 - 1536 - 1024);
     }
 
-    /// [D] A reserve on a dedicated machine lowers its budget by exactly that much, memory and cores; the threads leave
-    /// `cores_usable` (what admission and the jobserver pool count) and one core always stays; a shared machine's own
-    /// defaults come back with no setting.
+    /// [D] A reserve on a dedicated machine is kept as set and never leaves the cores (the controller takes it, M3);
+    /// one core always stays for jobs; a shared machine's own defaults come back with no setting.
     #[test]
-    fn a_reserve_on_a_dedicated_machine_lowers_its_budget_by_exactly_that_much() {
+    fn a_reserve_never_leaves_the_cores() {
         let d = Limits::for_role(MachineRole::Dedicated, 65_536, 24);
-        let m = MachineState {
-            mem_available_mib: 20_000,
-            ..crate::testkit::machine(MachineRole::Dedicated)
-        };
-        let before = crate::admit::budget(&m, &d);
         let kept = d.with_reserve(Some(2048), Some(2)).unwrap();
         assert_eq!(
             (kept.reserve_user_mib, kept.reserve_user_threads),
             (2048, 2)
         );
-        assert_eq!(kept.cores_usable, 22);
-        let after = crate::admit::budget(&m, &kept);
-        assert_eq!(after.mem_mib, before.mem_mib - 2048);
-        assert_eq!(after.cpu, before.cpu - 2.0);
-        // the pool: one token per core of the budget, so two fewer
-        let pool = |b: crate::admit::Budget| {
-            crate::jobserver::tokens(&crate::jobserver::PoolInput {
-                units: vec![],
-                budget: b,
-                pool_cpu: 0.0,
-                pool_mib: 0,
-                unit_mib: 1,
-                waiting_p12_cores: 0,
-            })
-        };
-        assert_eq!(pool(after) + 2, pool(before));
-        // one core stays, and the profile's own values hold with no setting
-        assert_eq!(d.with_reserve(None, Some(99)).unwrap().cores_usable, 1);
+        assert_eq!(kept.cores_usable, 24);
+        assert_eq!(
+            d.with_reserve(None, Some(99)).unwrap().reserve_user_threads,
+            23
+        );
         let w = Limits::for_role(MachineRole::Shared, 32_768, 16);
         assert_eq!(w.with_reserve(None, None).unwrap(), w);
         let two = w.with_reserve(Some(2048), Some(2)).unwrap();
-        assert_eq!((two.reserve_user_mib, two.cores_usable), (2048, 14));
+        assert_eq!(
+            (
+                two.reserve_user_mib,
+                two.reserve_user_threads,
+                two.cores_usable
+            ),
+            (2048, 2, 16)
+        );
     }
 
     #[test]

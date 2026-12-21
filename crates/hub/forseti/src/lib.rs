@@ -8,7 +8,6 @@ pub mod admit;
 pub mod alloc;
 pub mod artifact;
 pub mod attempt;
-pub mod backfill;
 pub mod bisect;
 pub mod cachekey;
 pub mod caches;
@@ -20,13 +19,10 @@ pub mod dialect;
 pub mod disk;
 pub mod drain;
 pub mod estimate;
-pub mod evict;
 pub mod fair;
 pub mod filterset;
 pub mod grant;
 pub mod history;
-pub mod io;
-pub mod jobserver;
 pub mod learn;
 pub mod model;
 pub mod outputs;
@@ -50,7 +46,6 @@ pub mod why;
 #[cfg(test)]
 mod testkit;
 
-pub use admit::{Budget, admit, admit_with_need, budget, head_protection};
 pub use estimate::{Estimate, Rows};
 pub use grant::Basis;
 // `history::Reuse` stays in its module: at the root `outputs::Reuse` is the name.
@@ -59,22 +54,19 @@ pub use artifact::{
     image_allowed, image_entry_ok, period_index, period_of, toolchain_identity,
 };
 pub use caches::{CacheSpec, Sharing, StatsSpec};
+pub use classify::{ExitEvidence, classify};
 pub use dialect::{Dialect, DialectSpec};
+pub use drain::{drain_abandon, drain_may_evict_p5, drain_may_start, drain_paused};
+pub use fair::{Drr, FairOwner};
+pub use history::{HistRow, expected, history_key, sibling_keys};
 pub use history::{Predicted, RowSizing};
+pub use learn::{Ewma, Learned, Warmth};
+pub use model::*;
 pub use outputs::{OutputDecl, OutputsMode, Point, PruneDecl, Reuse, TrimDecl};
 pub use rerun::{OomEnd, OomGrant, Rerun};
 pub use row::{Row, RowClass, RowVerdict};
 pub use sizing::{RerunMode, SizingSettings};
 pub use warm::{WarmMode, predict};
-// `backfill::Reservation` stays in its module: the head's reserved start, a name of that module only.
-pub use backfill::{Need, backfill_ok, budget_at, expected_end, reservation};
-pub use classify::{ExitEvidence, classify};
-pub use drain::{drain_abandon, drain_may_evict_p5, drain_may_start, drain_paused};
-pub use evict::{may_evict, preempt_victims};
-pub use fair::{Drr, FairOwner};
-pub use history::{HistRow, expected, history_key, sibling_keys};
-pub use learn::{Ewma, Learned, Warmth};
-pub use model::*;
 // `place::Send` stays in its module: at the root, a glob import would shadow the `Send` trait.
 pub use place::{
     Accept, Candidate, CloudTerms, FinishEstimate, NeedSeen, NeedState, Pick, PlaceCtx,
@@ -82,4 +74,4 @@ pub use place::{
     why_here,
 };
 pub use priority::{check_no_cycle, effective_priorities, ordered_priority, promote, queue_order};
-pub use safety::{CapOrder, CapWrite, Level, cap_step, cap_target, static_ceiling};
+pub use safety::Level;

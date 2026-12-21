@@ -154,9 +154,8 @@ use: a running job's folder, its checkout and build folder, what a queued job wi
   still over twice its share goes whole between jobs. A job's private caches (every cache of a job with a network) go
   when the job ends.
 - **Slots and IO.** Several worktrees of one project each get their own checkout on a runner, as many
-  as the free disk holds (at most 16; `[slots] max_slots = N` lowers it). To tell drgnx what your disk moves, so it
-  doesn't start jobs that would saturate it, put `[io] device_mbps = N` (MiB/s) in `runner.conf`. No job starts while
-  the machine's IO pressure (`full avg10`) is above the runner's limit: `ratatoskr runner add HOST --io-pct N` or
+  as the free disk holds (at most 16; `[slots] max_slots = N` lowers it). No job starts while the machine's IO
+  pressure (`full`, over the controller's 2 s window) is above the runner's limit: `ratatoskr runner add HOST --io-pct N` or
   `ratatoskr runner profile NAME --io-pct N` sets it (1 to 100; without it, the role's). IO priority needs the
   `io.cost` controller: `sleipnir setup io --root <runner folder>`, as root, turns it on, and the runner says when the
   disk has none.

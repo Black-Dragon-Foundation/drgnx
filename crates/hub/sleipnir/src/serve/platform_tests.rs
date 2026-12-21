@@ -2155,33 +2155,22 @@ fn a_quota_line_that_is_no_number_is_unknown_and_says_so() {
     .unwrap();
 }
 
-/// [D] (Tasks 9, 10b) `runner.conf` sets the slot family's most instances (`[slots] max_slots`, 16 without) and what the
-/// disk moves (`[io] device_mbps`, none without): both read the same table subset as the quota, nothing else counts, and
-/// a runner that does not know its disk counts no IO.
+/// [D] (Task 9) `runner.conf` sets the slot family's most instances (`[slots] max_slots`, 16 without): it reads the
+/// same table subset as the quota, and nothing else counts.
 #[test]
-fn the_runner_conf_sets_slots_and_io() {
-    saman::entry(|b| {
-        use super::platform::{io_device_mbps, max_slots};
-        let conf = "[slots]\nmax_slots = 6\n\n[io]\ndevice_mbps = 450\n";
-        assert_eq!(max_slots(conf), 6);
-        assert_eq!(io_device_mbps(conf), Some(450.0));
-        assert_eq!(max_slots(""), crate::sync::slot::DEFAULT_MAX_SLOTS);
-        assert_eq!(
-            max_slots("[slots]\nmax_slots = 0\n"),
-            crate::sync::slot::DEFAULT_MAX_SLOTS
-        );
-        assert_eq!(
-            max_slots("[disk]\nmax_slots = 6\n"),
-            crate::sync::slot::DEFAULT_MAX_SLOTS
-        );
-        assert_eq!(io_device_mbps(""), None);
-        assert_eq!(io_device_mbps("[io]\ndevice_mbps = 0\n"), None);
-        // a platform that does not know the disk leaves admission's limits without a figure
-        let d = tempfile::tempdir().unwrap();
-        let (s, _, _, _) = serve(b, d.path());
-        assert_eq!(s.limits.io_device_mbps, None);
-    })
-    .unwrap();
+fn the_runner_conf_sets_slots() {
+    use super::platform::max_slots;
+    let conf = "[slots]\nmax_slots = 6\n\n[io]\ndevice_mbps = 450\n";
+    assert_eq!(max_slots(conf), 6);
+    assert_eq!(max_slots(""), crate::sync::slot::DEFAULT_MAX_SLOTS);
+    assert_eq!(
+        max_slots("[slots]\nmax_slots = 0\n"),
+        crate::sync::slot::DEFAULT_MAX_SLOTS
+    );
+    assert_eq!(
+        max_slots("[disk]\nmax_slots = 6\n"),
+        crate::sync::slot::DEFAULT_MAX_SLOTS
+    );
 }
 
 /// [D] (spec §6.2) A report carries its round, which grows, the runner's profile, and the hash of the policy the runner

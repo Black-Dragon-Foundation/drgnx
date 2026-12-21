@@ -1632,8 +1632,9 @@ mod drill {
 
     /// A set of jobs spreads over a fleet of two within 0.6 × the same set's wall on one runner of that fleet, in
     /// the same run (so the bound needs no wall-clock constant). A runner runs one job at a time and the jobs are
-    /// short, so the set is bound by the gap between two starts on a machine ([`forseti::admit::START_GAP_S`]): one
-    /// runner needs (SET − 1) gaps, two about half as many. SET keeps one runner's gaps within half of the row's wait.
+    /// short and have no rows, so the set is bound by the controller's one start of a job with no rows per window
+    /// ([`forseti::control::WINDOW_MS`]): one runner needs (SET − 1) windows, two about half as many. SET keeps one
+    /// runner's windows within half of the row's wait.
     #[test]
     #[ignore = "timing: fleet throughput"]
     fn a_set_spreads_over_two_runners_within_its_bound() {
@@ -1642,7 +1643,7 @@ mod drill {
         }
         saman::entry(|b| {
             saman::Executor::new(2).unwrap().block_on(async move {
-                const SET: usize = (WAIT / 2 / forseti::admit::START_GAP_S) as usize + 1;
+                const SET: usize = (WAIT / 2 / (forseti::control::WINDOW_MS / 1000)) as usize + 1;
                 let clock = stund::real::instant;
                 let one = set_wall(b, "set1", &["r1"], SET, &clock).await;
                 let two = set_wall(b, "set2", &["r1", "r2"], SET, &clock).await;
