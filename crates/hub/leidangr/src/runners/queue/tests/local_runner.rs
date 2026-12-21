@@ -116,7 +116,7 @@ fn an_in_place_kind_is_never_offered_to_a_runner() {
 }
 
 // [D] pure (runners rebuild, item 3: the laptop's light rules): this machine's own runner hears the user's live
-// switches (battery, heavy hold, job ceiling) in a `rules` frame: at its hello, and at every change, so its serve holds
+// switches (battery, heavy hold) in a `rules` frame: at its hello, and at every change, so its serve holds
 // a heavy stage as the in-place path did
 #[test]
 fn the_laptops_switches_reach_its_runner_as_rules() {
@@ -133,7 +133,6 @@ fn the_laptops_switches_reach_its_runner_as_rules() {
                 SwitchParams {
                     battery_ok: Some(true),
                     heavy_for_min: Some(30),
-                    max_job_mib: Some(2048),
                     ..SwitchParams::default()
                 },
                 100,
@@ -142,7 +141,10 @@ fn the_laptops_switches_reach_its_runner_as_rules() {
             assert_eq!(then.len(), 1, "{then:?}");
             assert_eq!(then[0]["battery_ok"], true, "{then:?}");
             assert_eq!(then[0]["heavy_until"], 100 + 30 * 60, "{then:?}");
-            assert_eq!(then[0]["max_job_mib"], 2048, "{then:?}");
+            assert!(
+                then[0].get("max_job_mib").is_none(),
+                "the ceiling is the machine's key, no switch: {then:?}"
+            );
             // a read changes nothing and sends nothing
             q.switches_on_owner(SwitchParams::default(), 101);
             assert!(

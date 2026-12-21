@@ -5223,7 +5223,8 @@ A supervisor restarts the thread when `run_on` returns (after `Redial::delay(n)`
 `Hooks.platform` (the machine's own, `platform::native`; a test's, `exec::fake_platform(&[features])`). Its probe
 `features` are what this machine has: whether it has podman is read from them (`Queue::local_podman`, none until the
 probe is `Ready`, then a wait as `Transient`), never from a probe of the hub's own. The switches (`battery_ok`,
-`heavy_until`, `max_job_mib`) are sent as a `rules` frame at its `hello` and on each change.
+`heavy_until`) are sent as a `rules` frame at its `hello` and on each change. The per-job ceiling is no switch: it is the
+machine's `jobs.sizing` key `max-job-mib`, which only `serve` reads (allocator design 5.8.7).
 
 **Which jobs may be placed where** (`queue/place.rs`): a job of an in-place kind (a session's, a sealed one, a keyed
 one, a progress-watched one, a user's server; `ExecSpec::in_place()` sets `JobSpec.local_only`) has the `Site::Local`
@@ -5314,14 +5315,14 @@ on is said every 5 minutes (`REPEAT_S`); a job that stops waiting leaves it. (`r
 `MachineLine.notes` holds a machine's btrfs line and its alarm. A stuck report is `waits::write_report`
 (`<state>/reports/<time>-<job>.txt`, one notice naming it).
 
-**Switches** (`LocalRunner`, `runners/switch`): `battery_ok`, `heavy_until` (the laptop-only mode; `Limits::light_only_at`)
-and `max_job_mib` (`admit::size_capped`) are atomics read at every admission try (`LocalRunner::limits`), so a change
+**Switches** (`LocalRunner`, `runners/switch`): `battery_ok` and `heavy_until` (the laptop-only mode;
+`Limits::light_only_at`) are atomics read at every admission try (`LocalRunner::switches`), so a change
 reaches jobs already waiting. The method is the user's connection only, except reading. `jobs` (`LocalRunner::jobs_on`,
 default on) is the pause of the runner `local` (`runners/pause`, "Runners: the registry"): `Queue::local_refusal` refuses
 every job first with `WaitReason::PausedByUser` and `Class::NeedsUser("ratatoskr runner resume local")`, no input is
 built or copied here (`cost_on`'s machines, `make_inputs`'s held jobs), and a job whose only other refusals are not
-transient waits with no deadline (`Why::awaits_switch`). The one store of the four switches (`jobs`, `battery-ok`,
-`heavy-until`, `max-job-mib`) is this machine's registry record (`Record::paused` and `Record::local`, the name `local`),
+transient waits with no deadline (`Why::awaits_switch`). The one store of the three switches (`jobs`, `battery-ok`,
+`heavy-until`) is this machine's registry record (`Record::paused` and `Record::local`, the name `local`),
 written only by `Registry::switch` and `Registry::pause` through `Store::put` in a registry turn; then the queue gets
 its copy (`Queue::switches`, `Queue::set_paused`), and the local runner's atomics are that copy, which admission reads.
 At the hub's start the record is read before the queue opens (`Hooks::local`, `registry::seed_local`), so a paused
@@ -5708,7 +5709,7 @@ graph's own door is shut to every other class (`write::runners::an_agent_write_o
 seam: `UrdrStore` in the hub, `MemStore` in tests.
 
 The record is the one store of every runner fact the user sets (`registry/pause.rs`). The hub's own machine has a record
-too, the name `local` (`Record::local`: `battery_ok`, `heavy_until`, `max_job_mib`, and its per-project features in
+too, the name `local` (`Record::local`: `battery_ok`, `heavy_until`, and its per-project features in
 `enabled`); it has no host and is never linked, so `Registry::runners` lists the store without it. `Record::paused`
 (`Paused { by, at }`) is the user's pause: `runners/pause` and `runners/resume` (`Registry::pause`, `Registry::resume`;
 the matrix row `runner.switch`) write it through `Store::put` in a registry turn, and then give the queue its

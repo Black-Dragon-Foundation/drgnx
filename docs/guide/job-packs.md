@@ -124,8 +124,8 @@ Do not size a stage by hand: the runner sizes it from what the stage used before
 - A stage has **no memory line**. A `mem` line is refused by name when the stage is planned: the limits are automatic.
   The ceiling of a job is the machine's room, and its figure comes from the stage's measured runs (the biggest need the
   cold runs showed, times a margin of 1.2; an `oom` run counts as its peak times 1.5, and a run that was disturbed counts
-  for nothing). A stage with no run yet starts at 1024 MiB, or, if its class is not `light`, as a probe that starts at
-  11264 MiB, never over what the machine can give. These figures are fixed: the machine's controller replaced their
+  for nothing). A stage with no run yet has no figure: on a machine that is away or dedicated its estimate is the cache
+  margin (`cache-margin-mib`), and on a present machine half the machine's ceiling. These rules are fixed: the machine's controller replaced their
   `jobs.sizing` keys. The same stage on another tree size lends its runs first. An `oom` re-runs at once, larger, up to the
   machine's room.
 - `cores` is left out for a stage that compiles: the default is one core up to the cores the machine can give, learned down
@@ -142,10 +142,11 @@ Do not size a stage by hand: the runner sizes it from what the stage used before
   `CARGO_BUILD_JOBS={jobs}` word, and a jobs flag with `{jobs}` of a command of the script (not one after that command's
   `--`). `{jobs}` still sizes the job's memory. The job's `result.json` has a
   `parallel` record (its tokens and most compilers at once).
-- The first run of a stage that needs much memory has no cold row. It reserves its whole `MAX` and runs alone with the
-  other such stages (one at a time per machine, `jobs.sizing.probes`): `jobs why` says `probe`. After one cold run the
-  stage is sized from its own numbers. A run that ends `oom` goes back to the queue with a larger cap, or with fewer
-  `{jobs}` when the cap is at its limit, and ends `oom` only when the machine cannot give more (`jobs.sizing.oom-rerun`).
+- The first run of a stage has no rows. Nothing is reserved for it: on a machine that is away or dedicated at most one
+  such start goes in each settle window, so the machine's controller sees what it does before the next (`jobs why` says
+  `no rows`). After one run the stage is sized from its own numbers. A run that ends `oom` goes back to the queue with a
+  larger cap, or with fewer `{jobs}` when the cap is at its limit, and ends `oom` only when the machine cannot give
+  more (`jobs.sizing.oom-rerun`).
 
 ## Where `/tmp` lives
 
@@ -275,9 +276,8 @@ each time (a row of a split): the next job would find its units gone. The cargo 
 `check` and `clippy` (`used-units`, the 16-digit unit hash in `debug/deps`, `debug/build`, `debug/.fingerprint`); a
 command of any other `cargo` subcommand runs as it is.
 
-A job that is a **probe** (heavy, with no recorded peak) reserves 11264 MiB at first. Every running job, a probe or
-not, then holds what its peak needs: the peak times 1.25, never under 2048 MiB, and for a key with
-history never under its recorded p95 peak at that margin. The memory it does not hold goes back to the queue at once.
+No job holds memory it does not use: the machine's controller counts what its jobs need now and the growth still to
+come of its young jobs (`free for jobs`, [jobs](jobs.md), "How a job is sized").
 
 A stage reaches its output folders through its preset (the `cargo` preset sets `CARGO_TARGET_DIR`), or by name with
 `{out:NAME}`. `{build}` and a bare `{out}` are an artifact build's own folders: a stage that names one is refused with

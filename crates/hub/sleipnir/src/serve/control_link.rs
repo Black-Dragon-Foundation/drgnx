@@ -805,26 +805,16 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     /// The hub's live switches for a light runner, from the next admission on: jobs may start on battery, the
-    /// laptop-only mode ends at HEAVY_UNTIL, the per-job memory ceiling. Any other runner keeps its own rules.
-    pub(super) fn rules(
-        &mut self,
-        battery_ok: bool,
-        heavy_until: Option<u64>,
-        max_job_mib: Option<u64>,
-    ) -> Next {
+    /// laptop-only mode ends at HEAVY_UNTIL. Any other runner keeps its own rules.
+    pub(super) fn rules(&mut self, battery_ok: bool, heavy_until: Option<u64>) -> Next {
         if !self.cfg.light {
             annall::eline!("sleipnir serve: rules are a light runner's: ignored here");
             return Next::Go;
         }
-        let next = self
+        self.limits = self
             .limits
             .with_battery_ok(battery_ok)
-            .with_heavy_until(heavy_until)
-            .with_max_job_mib(max_job_mib);
-        match next {
-            Ok(l) => self.limits = l,
-            Err(e) => annall::eline!("sleipnir serve: rules refused: {e}"),
-        }
+            .with_heavy_until(heavy_until);
         Next::Go
     }
 

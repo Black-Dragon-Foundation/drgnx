@@ -122,7 +122,7 @@ long it has been idle: `output pool/…: 2048 MiB, idle 3d`). A job that runs in
 session's, a sealed or keyed one, a server) starts only when this machine's runner `local` has room for it by its
 controller's last state, the same room that runner gives its own jobs; while it waits, `jobs why J` names what the
 controller says (its state, or the memory the job needs and the memory free for jobs). The laptop's own rules hold
-(light jobs only, no jobs on battery, the per-job ceiling). `jobs why J` says when a job started on battery because
+(light jobs only, no jobs on battery). `jobs why J` says when a job started on battery because
 `battery_ok` allowed it.
 
 Your servers (a job you start with no time box, as the editor's language servers are) run on this machine at once and
@@ -170,9 +170,11 @@ it opened or whose stages ended.
 ratatoskr runner switch                                   # show them
 ratatoskr runner switch --battery-ok on|off               # jobs may start on battery (flagged in their records); off pauses (the default)
 ratatoskr runner profile local --heavy-until 2h           # laptop-only mode: heavy jobs may run here for 2 h (a day at most); 0 ends it now
-ratatoskr runner switch --max-job-mib 12288               # the most memory one job is given here; 0 removes the ceiling
 ratatoskr runner switch --jobs on|off                     # off: this machine takes no job at all; on is the default
 ```
+
+The most memory one job is given here is no switch: it is the machine's key `jobs.sizing.machine.local.max-job-mib`
+("More machine keys", below), the same key as on every runner.
 
 Your own connection changes them. An agent's session is judged by the permissions matrix row `runner.switch`, which is never for every agent by default (the `agents.matrix` setting can allow it for a role); `runner bench` and `runner unbench` use the row `runner.bench` in the same way, and the hub logs a WARN line that names who did it. The laptop keeps its 2 GiB for you in
 laptop-only mode, and every try reads the current switches, so a change reaches jobs already waiting.
@@ -195,21 +197,21 @@ mode that has run out by then is over). Your own servers (the editor's language 
 ## How a job is sized
 
 A job is given the memory, the cores and the `{jobs}` its own earlier runs showed it needs ([job packs](job-packs.md),
-"Memory, cores and `{jobs}`"). A stage with no cold run yet (a run that built from nothing) is a *probe*: it reserves its
-whole cap and waits until the machine holds all of it (`jobs why` says `probe`); one probe runs at a time per machine. A
-run that ends `oom` goes back to the queue with a larger cap, or fewer `{jobs}`; it ends `oom` for good when the machine
+"Memory, cores and `{jobs}`"). A stage whose key has no runs at all starts under the settle rule: on a machine that is
+away or dedicated, at most one such start goes in each settle window, so the controller sees what the first one does
+before the next; on a machine that is present its estimate is half the machine's ceiling (`jobs why` says `no rows`).
+Nothing is reserved for it. A run that ends `oom` goes back to the queue with a larger cap, or fewer `{jobs}`; it ends `oom` for good when the machine
 cannot give more (`needs more than the machine gives`) or the re-runs the setting allows are used. An end the kernel
 caused for a crowd of jobs, not for this job's own limit, is `contention-oom`: it goes back to the queue against
 `evict-max` and teaches no cap. A job a runner stopped to make room for another (it was `evicted` before) is `shed`.
 
 The setting `jobs.sizing` is one table (user level; a repository's `.drgnx/settings.toml` may only make the rules
-safer: more `cold-runs`, fewer `probes`, a higher `owed-share`, a shorter `freeze-max`). Every key is optional, and
+safer: more `cold-runs`, fewer retries, a higher `owed-share`, a shorter `freeze-max`). Every key is optional, and
 `[jobs.sizing.machine.NAME]` puts the same keys over the table for one machine:
 
 ```toml
 [jobs.sizing]
 oom-rerun = "smart"     # "off", "once" or "smart"; `oom-rerun-max = 3` bounds smart
-probes = 1              # stages with no cold run, at a time, on one machine
 freeze-max = "10m"      # the longest freeze before the one-job kill
 
 [jobs.sizing.control.away]        # the runner's controller: dedicated, away or present
@@ -230,16 +232,16 @@ comes from these keys:
 
 `jobs why J` shows the sizing of a job's key: `estimate: known from this machine: envelope 17000 MiB over the last 3 cold
 runs …` (or `unknown`, `partial`, and a source on another machine or tree-size bucket), the `need` at one job and at the
-`{jobs}` of its last run, the `probe` line while it has no cold run, the `warm mode` with each warm run as a hit or a
-miss, and one `oom re-run` line for each attempt that ended `oom`.
+`{jobs}` of its last run, the `no rows` line while its key has no runs at all, the `warm mode` with each warm run as a
+hit or a miss, and one `oom re-run` line for each attempt that ended `oom`.
 
 A project's own `.drgnx/settings.toml` may set `jobs.sizing` too, but only to make the rules safer; a lower `owed-share`,
 for one, is ignored and the hub's log names it.
 
 The keys `cap-margin`, `reserve-margin`, `warm-reserve`, `hold-margin`, `hold-floor`, `probe-start`, `unit-mib`,
-`light-cap`, `oom-bump`, `free-share`, `settle` and `danger-settle` are gone: each machine's controller replaced them. A
-table that still has one is refused with the key's name (`jobs.sizing.cap-margin: the machine's controller replaced this
-key …: remove it`).
+`light-cap`, `oom-bump`, `free-share`, `settle`, `danger-settle`, `probes` and `heavy-share` are gone: each machine's
+controller replaced them. A table that still has one is refused with the key's name (`jobs.sizing.cap-margin: the
+machine's controller replaced this key …: remove it`).
 
 **Free for jobs.** Each machine has one number for the memory its jobs may still use: *free for jobs* = available −
 floor − reserve − owed (the growth still to come of its young jobs). The machine's controller computes it, and every view
@@ -425,10 +427,10 @@ record (`jobs why J`) and one WARN line of the hub say `user`, or `agent NAME (s
   disk, trust) refuses with the reason. A job that runs is not moved: the command is refused and its reason names
   `--restart`. `jobs move J --machine M --restart` stops the attempt that runs and queues the job again on M; the job's
   record notes the restart: who asked, when, the attempt it ended and the machine it ran on.
-- `jobs start J --force` offers the waiting job J to a machine past the soft holds: a pressure over its limit, the
-  battery, a probe slot that waits and the memory reserved for the head of the queue. The hard limits still hold: a
-  machine that has no podman, the wrong architecture, no disk or no trust still refuses, and the job still runs in its
-  container with its memory limit, under the memory guard. The runner's own room check is not a soft hold: a runner that has less memory free than the job
+- `jobs start J --force` offers the waiting job J to a machine past the soft holds: a pressure over its limit and the
+  battery. The hard limits still hold: a machine that has no podman, the wrong architecture, no disk or no trust still
+  refuses, and the job still runs in its container with its memory limit (the machine's ceiling less the runaway
+  margin), under the machine's controller. The runner's own room check is not a soft hold: a runner that has less memory free than the job
   needs (for example "needs 512 MiB; -5551 MiB free") refuses it again, and `--force` says so in its reply.
 - `jobs pause J` holds a queued job (placement skips it; `jobs why J` names who paused it) or freezes a running job's attempt
   (the cgroup freezer; its time box keeps running). A job that waits for other jobs can be paused too: it keeps the jobs

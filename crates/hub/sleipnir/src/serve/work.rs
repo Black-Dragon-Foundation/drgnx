@@ -107,7 +107,6 @@ pub(super) fn ceiling_of(
     let s = forseti::SizingSettings {
         reserve_mib: Some(limits.reserve_user_mib),
         reserve_threads: Some(limits.reserve_user_threads),
-        max_job_mib: limits.max_job_mib.or(sizing.max_job_mib),
         ..sizing.clone()
     };
     forseti::ceiling::machine(mem_total_mib, limits.floor_mib, limits.role, &s)
@@ -140,7 +139,6 @@ impl Ctx {
         if self.cfg.light {
             next.no_jobs_on_battery = self.limits.no_jobs_on_battery;
             next.heavy_until = self.limits.heavy_until;
-            next.max_job_mib = self.limits.max_job_mib;
         }
         let ceiling = match self.platform.machine(b, now_s(), &next) {
             Ok(m) => ceiling_of(&next, sizing, m.mem_total_mib),

@@ -38,7 +38,10 @@ pub use testprogress::{RunningTest, TestProgress};
 /// `probe-result` carry no reservation figures (the machine's `others` and the scheduler mode go, allocator step 8); the
 /// `state` frame's reasons carry `Over` with the mode's target and the signal `mem-some-outside` (step 9, 5.3.2); the
 /// `machine` frame's sizing has no dead keys and none of the old grant's fields (step 9, spec 5.7).
-pub const PROTO_VERSION: u32 = 14;
+/// 15: the frames `fetch` (no sender, no reader) and `draining` (no sender) are gone; `rules` has no `max_job_mib` (the
+/// machine's `max-job-mib` key in the `machine` frame is the one store, allocator design 5.8.7); the `machine` frame's
+/// sizing has no `probes` and no `heavy_share_pct` (no rule read them).
+pub const PROTO_VERSION: u32 = 15;
 
 #[cfg(test)]
 mod shape;
@@ -515,17 +518,12 @@ mod tests {
                 result: serde_json::json!({"verdict": "Pass", "counts": {"ran": 3}}),
             },
             Frame::Cancel { r: r() },
-            Frame::Fetch {
-                r: r(),
-                path: "reports/junit.xml".into(),
-            },
             Frame::Attach {
                 r: r(),
                 log_offset: 4096,
             },
             Frame::Done { r: r() },
             Frame::Preempting { at: 5 },
-            Frame::Draining,
             Frame::Idle { since: 6 },
             Frame::Disk(Box::new(disk_report())),
             Frame::Pins {
@@ -723,12 +721,10 @@ mod tests {
             Frame::Rules {
                 battery_ok: true,
                 heavy_until: Some(1_700_000_000),
-                max_job_mib: Some(12_288),
             },
             Frame::Rules {
                 battery_ok: false,
                 heavy_until: None,
-                max_job_mib: None,
             },
             Frame::Machine {
                 role: forseti::MachineRole::Shared,

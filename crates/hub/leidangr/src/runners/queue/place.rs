@@ -561,10 +561,9 @@ impl Queue {
         effs: &HashMap<JobId, Priority>,
     ) -> Result<Grant, WaitReason> {
         let spec = &job.spec;
-        let (_, _, max_job) = self.local.switches();
         if let Admission::Fixed(n) = self.local.admission() {
             let running = st.local_running(effs).len();
-            return crate::runners::local::by_count(spec, running, n, max_job);
+            return crate::runners::local::by_count(spec, running, n);
         }
         let r = st.runners.get(LOCAL);
         let Some(rd) = r.and_then(|r| r.ready.as_ref()) else {
@@ -583,7 +582,7 @@ impl Queue {
         let cores = r
             .and_then(|r| r.probe_facts.as_ref())
             .map_or(u32::MAX, |p| p.cores);
-        crate::runners::local::in_place(&job.id, spec, &est, &rd.state, pulling, max_job, cores)
+        crate::runners::local::in_place(&job.id, spec, &est, &rd.state, pulling, cores)
     }
 
     /// The machines that might take JOB (QJOB in the store): this machine (a keyed job's keys reach it through the
@@ -716,7 +715,6 @@ impl Queue {
             // link
             if at.is_some()
                 && let Some(why) = r.busy_held.get(&job.id.0)
-                && !(forced && matches!(why, WaitReason::Probe { .. }))
             {
                 off.push(refusal(name, why.clone(), Class::Transient, None));
                 continue;
@@ -852,7 +850,7 @@ impl Queue {
         let Some(r) = st.runners.get(LOCAL) else {
             return true;
         };
-        let (battery_ok, _, _) = self.local.switches();
+        let (battery_ok, _) = self.local.switches();
         matches!(r.state, RunnerState::Ready)
             && (battery_ok || !r.ready.as_ref().is_some_and(|n| n.on_battery))
     }

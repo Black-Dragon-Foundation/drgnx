@@ -1548,9 +1548,6 @@ pub struct SwitchParams {
     /// The laptop-only mode: heavy jobs may run here for this many minutes (at most 1440); 0 ends it now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heavy_for_min: Option<u32>,
-    /// The most memory one job may be given here, MiB; 0 removes the ceiling.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_job_mib: Option<u64>,
     /// This machine takes jobs (true, the default) or none: with false every job waits for a runner, and a job fixed to
     /// this machine waits with the word that names the switch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1567,8 +1564,6 @@ pub struct Switches {
     /// The laptop-only mode's end (epoch seconds), when it is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heavy_until: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_job_mib: Option<u64>,
     /// This machine's role, its current mode and its controller's state (its own runner's last state frame); none
     /// before the first.
     #[serde(default, skip_serializing_if = "Option::is_none")]

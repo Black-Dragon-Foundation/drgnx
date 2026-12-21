@@ -1,7 +1,7 @@
 # sleipnir: the runner
 
 `crates/hub/sleipnir` is what runs jobs on a machine: the hub's own (local) machine, the user's other machines
-over SSH, and jobq's. It is a library, shared by the hub, the runners and jobq, and the `sleipnir` binary (its modes: `serve`, `job-exec`, `job-helper`, `bench`, `git-receive`, `credential-helper`), with `drgnx-key` beside it.
+over SSH. It is a library, shared by the hub and the runners, and the `sleipnir` binary (its modes: `serve`, `job-exec`, `job-helper`, `bench`, `git-receive`, `credential-helper`), with `drgnx-key` beside it.
 The scheduling decisions are [`forseti`](forseti.md)'s; sleipnir reads the machine for them and carries them out.
 
 ## Features
@@ -708,16 +708,6 @@ build gets none. job-exec reads the file after the job ended into `ResultJson.ca
 stats, and the verdict is not touched. The hub takes `cache` from the `Finished` frame's result (`queue::cache_of`) into
 the job's `End.cache` (`Event::Verdict`), and `jobs/why` and the stage row carry it as `CacheHits {hits, misses, rate_pct}`
 (`job::cache_hits`).
-
-### jobq's shim (`linux::shim`)
-
-jobq's binary answers to `argv[0] == "podman"` and calls `shim::rewrite(argv, env)`: on the first `run` or `create`
-(also `container run|create`; global options before it, with their values, are skipped) it inserts
-`--cgroup-parent=<the job's slice> --oom-score-adj=1000 --cgroup-conf=memory.oom.group=1 --label <k>=<v>` right
-after the subcommand, and `--memory-swap` equal to `--memory` when only the latter is given (it reads podman's run
-options up to the image, so the image's own `-m` is never taken for podman's). Without a slice in the environment it
-changes nothing. A score given on the command line stays after ours and wins; ours is the highest, so the shim never
-lowers one.
 
 ## Sync
 
@@ -1461,6 +1451,8 @@ Version 11: `hello-ok` carries `ceiling_mib`, the machine's one ceiling for a jo
 Version 12: `froze` and a listed attempt's `frozen` carry the controller's figures (`need_mib`, the `signal` over its
 target and its `pct`, `since_ms`) in place of the ladder's load numbers; the new frame `thawed` (runner to hub) says the
 controller let a frozen job go on, with `frozen_ms`, the time it was frozen.
+Version 15: the frames `fetch` and `draining` are gone (neither had both ends); `rules` has no `max_job_mib` (the
+machine's `max-job-mib` key is the one store); the `machine` frame's sizing has no `probes` and no `heavy_share_pct`.
 
 **The host's network facts** (`proto::net`, `linux::netfacts`; runner networking design §4.3). `probe-result`'s `Facts`
 has `net`: one `NetFact` per interface that is no loopback: its name, kind (`ethernet`, `wireguard`, `tun`, `bridge`,
@@ -1504,7 +1496,7 @@ does not parse.
 | `pull` | runner → hub | the controller is in `fill` and asks for a job (protocol 11; replaces `offer`'s start): the `version` of its last state and its `free_for_jobs_mib`. It stands until a `job` answers it or a state that is not `fill` ends it (both sides end it at the same frames). When the answer of a job is out (`admit` or `refuse`) and the controller is still in `fill`, the runner pulls again |
 | `job` / `no-job` / `job-waiting` | hub → runner | `job` answers a pull: the spec, its priority, the frozen input key, the expected time, the estimate of the key and the head (when it is for this runner to drain for); `no-job` carries the head only (`drain_here` on the one runner chosen after `head-wait`, none otherwise); `job-waiting` says `yes` when a queued job could run here, with `head` (`prio`, `need_mib`: the first waiting job of the highest priority that could run here; absent when none waits), on change and after each `hello-ok` |
 | `admit` / `refuse` | runner → hub | the grant of the job that was admitted (its folder and record exist); why not (text, and `forseti`'s `WaitReason`): the checks that no pull can know (output folders, slot family, the lock, the disk). The controller never refuses a `job` |
-| `rules` | hub → runner | the hub's live switches for a light runner (the hub's own machine, `Config.light`): `battery_ok`, `heavy_until` (the laptop-only mode's end) and `max_job_mib`; sent after `hello-ok` and at every change, from the next admission on. Any other runner ignores it |
+| `rules` | hub → runner | the hub's live switches for a light runner (the hub's own machine, `Config.light`): `battery_ok` and `heavy_until` (the laptop-only mode's end; the per-job ceiling is no switch: `serve` reads the machine's `max-job-mib` key from the `machine` frame); sent after `hello-ok` and at every change, from the next admission on. Any other runner ignores it |
 | `sync-have` / `sync-need` / `blob` / `bundle` / `origin-fetch` | both | the repository's mirror id, the commit, tree and overlay manifest (paths as raw bytes); the missing blobs and commit, and the mirror's ref tips; a blob's chunk at its offset of its total; a bundle chunk at its offset, each with the bundle's hash; a fetch from the project's origin (with `cred`: through the key of that name, sent before it) |
 | `start` / `started` | hub → runner / back | the image, plain variables, the allowed hosts, the pinned names (`pins`, `[[name, address]]`, none from an older hub), the row parser; the unit |
 | `units-ask` / `units` / `units-plan` | hub → runner / back / hub → runner | a stage that keeps pass records per unit: before `start` the hub sends the stage's units command (empty: nothing to list); at the start of the job the runner runs it in the job's container and answers its output as `NAME DIR DEP…` lines (or an `err`); the hub keys the units, asks its records, and answers the command to run in its place, `skip` (every unit has a record: nothing runs, the attempt passes without its row expectations), or none (run the job as it is). A runner that does not know `units-ask` runs the job whole |
@@ -1514,8 +1506,9 @@ does not parse.
 | `key` | hub → runner | a key's name and value (below) |
 | `key-use` | runner → hub | the key a job asked for, and when |
 | `finished` | runner → hub | the attempt's `result.json`: the only source of a verdict |
-| `cancel`, `fetch`, `attach`, `done` | hub → runner | stop the attempt; send a file of it; after a reconnect, stream its log from the hub's offset and its end; the hub has the result, so the attempt's folder may go |
-| `preempting`, `draining`, `idle` | runner → hub | when, since when |
+| `cancel`, `attach`, `done` | hub → runner | stop the attempt; after a reconnect, stream its log from the hub's offset and its end; the hub has the result, so the attempt's folder may go |
+| `preempting`, `idle` | runner → hub | when; since when (a cloud machine's watchdog said it is idle: the hub's idle stop reads it, runner backends design 3.4) |
+| `ceiling` | runner → hub | `mib`: the machine's ceiling changed after the `hello-ok` (a new `machine` frame); the hub takes it as the runner's ceiling |
 | `disk` | runner → hub | `forseti::disk::DiskReport`: free and total bytes, what drgnx keeps, the owner's quota, btrfs's unallocated bytes, the use per kind, the items changed since the last report and the ids gone; after `hello-ok` (all items) and after every guard pass |
 | `pins` | hub → runner | `forseti::disk::Pins`: what is in use (active) and what queued jobs and the user keep (pinned); sent at every change (hello, a report, a commit, a job that enters the queue or ends); the runner keeps the last in `pins.json` and plans with it while no hub speaks to it |
 | `evict` / `evicted` | hub → runner / back | the user's `runner reclaim` order (the hub sends none after a report): its number, the item ids, why; each outcome (`Evicted`), with the order's number, or none for the runner's own pass |
@@ -1546,7 +1539,8 @@ are no flags (`--profile`, `--reserve-mib` and `--reserve-threads` are refused):
 it at once (`forseti::Limits::with_reserve`; a shared machine reads `reserve-mib`, `reserve-threads` and
 `away-reserve-mib`, a dedicated one `dedicated-reserve-mib` and `dedicated-reserve-threads`; a memory reserve between 1
 and 1023 is refused). Until one arrives `serve` is `shared` with the default keys. When the machine's ceiling changes
-after the `hello-ok`, `serve` writes the pool's `memory.max` once and sends a `ceiling` frame. The runner's own `runner.conf` has `[retry] end_tries = N` (5): how many times an
+after the `hello-ok`, `serve` writes the pool's `memory.max` once and sends a `ceiling` frame; the hub takes its `mib`
+as the runner's ceiling at once (the `oom` rule reads it), as it takes the `hello-ok`'s `ceiling_mib`. The runner's own `runner.conf` has `[retry] end_tries = N` (5): how many times an
 attempt's end may fail before the runner gives the attempt up (`Platform::end_tries`). `--io-pct N` (1 to 100; `runner add|profile --io-pct`, kept in the runner's record) is the IO gate's limit:
 no job starts while the machine's IO `full avg10` is above it (`forseti::Limits::with_io_pct`; none keeps the profile's;
 `serve` refuses to start on a value outside 1 to 100). `--island CPUS` is the timing island (design §5.6): `serve` refuses to start unless it is whole L3 groups

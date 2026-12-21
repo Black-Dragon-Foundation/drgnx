@@ -58,7 +58,6 @@ fn this_machines_switches_are_kept_in_its_record_and_seed_a_new_hub() {
                     SwitchParams {
                         jobs: Some(false),
                         battery_ok: Some(true),
-                        max_job_mib: Some(4096),
                         heavy_for_min: Some(90),
                     },
                     "user",
@@ -70,7 +69,6 @@ fn this_machines_switches_are_kept_in_its_record_and_seed_a_new_hub() {
             let local = record_of(&r, LOCAL).await.expect("a record for local");
             assert_eq!(local.paused.as_ref().map(|p| p.by.as_str()), Some("user"));
             assert!(local.local.battery_ok);
-            assert_eq!(local.local.max_job_mib, Some(4096));
             assert_eq!(local.local.heavy_until, Some(NOW + 90 * 60));
             let names: Vec<String> = r
                 .reg
@@ -87,7 +85,7 @@ fn this_machines_switches_are_kept_in_its_record_and_seed_a_new_hub() {
             assert!(!fresh.jobs_on(), "paused after the restart");
             assert_eq!(
                 fresh.switches(),
-                (true, Some(NOW + 90 * 60), Some(4096)),
+                (true, Some(NOW + 90 * 60)),
                 "as set, after the restart"
             );
             let row = r.reg.resume(LOCAL).await.unwrap();

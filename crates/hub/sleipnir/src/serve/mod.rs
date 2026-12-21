@@ -1033,8 +1033,7 @@ impl<W: Write + 'static> Serve<W> {
             Frame::Rules {
                 battery_ok,
                 heavy_until,
-                max_job_mib,
-            } => self.rules(battery_ok, heavy_until, max_job_mib),
+            } => self.rules(battery_ok, heavy_until),
             Frame::Done { r } => self.done(&r),
             Frame::Key(k) => self.key(k),
             Frame::Pins { pins } => self.pins(pins),

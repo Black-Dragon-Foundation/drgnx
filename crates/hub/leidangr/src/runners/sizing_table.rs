@@ -27,17 +27,6 @@ fn span_s(v: &Value) -> Result<u64, String> {
     Ok(n.saturating_mul(by))
 }
 
-/// A share in percent: a number, or a text like `25%`.
-fn percent(v: &Value) -> Result<f64, String> {
-    if let Some(n) = v.as_f64() {
-        return Ok(n);
-    }
-    v.as_str()
-        .and_then(|t| t.strip_suffix('%'))
-        .and_then(|t| t.trim().parse().ok())
-        .ok_or_else(|| "a share: a number of percent or a text like \"25%\"".to_string())
-}
-
 fn whole(v: &Value) -> Result<u64, String> {
     v.as_u64().ok_or_else(|| "a whole number".to_string())
 }
@@ -101,8 +90,6 @@ fn from_value(base: &SizingSettings, v: &Value) -> Result<SizingSettings, String
             "heavy-units" => s.heavy_units = whole(v).map_err(at)? as usize,
             "keep-warm" => s.keep_warm = whole(v).map_err(at)? as usize,
             "keep-for" => s.keep_for_s = span_s(v).map_err(at)?,
-            "probes" => s.probes = count(v).map_err(at)?,
-            "heavy-share" => s.heavy_share_pct = percent(v).map_err(at)? as u64,
             "evict-max" => s.evict_max = count(v).map_err(at)?,
             "infra-setup-max" => s.infra_setup_max = count(v).map_err(at)?,
             "stall-max" => s.stall_max = count(v).map_err(at)?,
@@ -131,7 +118,7 @@ fn from_value(base: &SizingSettings, v: &Value) -> Result<SizingSettings, String
 
 /// The keys of the old sizing rules that the machine's controller replaced (the allocator design, step 9): refused by
 /// name, in the whole table and in a machine's own.
-const DEAD_KEYS: [&str; 12] = [
+const DEAD_KEYS: [&str; 14] = [
     "cap-margin",
     "reserve-margin",
     "warm-reserve",
@@ -144,6 +131,8 @@ const DEAD_KEYS: [&str; 12] = [
     "free-share",
     "settle",
     "danger-settle",
+    "probes",
+    "heavy-share",
 ];
 
 /// The keys that are a machine's own: the whole table never sets them, only `machine.<NAME>`.
@@ -226,6 +215,8 @@ mod tests {
             "free-share",
             "settle",
             "danger-settle",
+            "probes",
+            "heavy-share",
         ] {
             let whole = for_machine(&json!({ key: 1 }), "laptop");
             assert!(
@@ -246,21 +237,16 @@ mod tests {
         let v = json!({
             "owed-share": 1.3,
             "keep-for": "7d",
-            "heavy-share": "30%",
             "oom-rerun": "once",
             "control": {"away": {"slow": {"mem-some-system": 7.0}}},
             "freeze-max": "15m",
-            "machine": {"desktop": {"probes": 2, "control": {"dedicated": {"shed": {"mem-full-work": 30.0}}}}},
+            "machine": {"desktop": {"evict-max": 1, "control": {"dedicated": {"shed": {"mem-full-work": 30.0}}}}},
         });
         let user = for_machine(&v, "laptop").unwrap();
         assert_eq!(user.owed_share, 1.3);
         assert_eq!(user.keep_for_s, 7 * 86_400);
-        assert_eq!(user.heavy_share_pct, 30);
         assert_eq!(user.oom_rerun, RerunMode::Once);
-        assert_eq!(
-            user.probes, 4,
-            "the default: an upper bound of the probes that fit"
-        );
+        assert_eq!(user.evict_max, 2, "the default");
         use forseti::control::Signal;
         assert_eq!(user.control.away.slow[&Signal::MemSomeSystem], 7.0);
         assert_eq!(
@@ -270,7 +256,7 @@ mod tests {
         );
         assert_eq!(user.freeze_max_s, 900);
         let desk = for_machine(&v, "desktop").unwrap();
-        assert_eq!(desk.probes, 2);
+        assert_eq!(desk.evict_max, 1);
         assert_eq!(desk.owed_share, 1.3);
         assert_eq!(desk.control.dedicated.shed[&Signal::MemFullWork], 30.0);
         assert_eq!(
@@ -350,7 +336,7 @@ mod tests {
             Some(2048)
         );
         let wrap = 1u64 << 32;
-        for key in ["stall-max", "bundle-tries", "oom-rerun-max", "probes"] {
+        for key in ["stall-max", "bundle-tries", "oom-rerun-max", "evict-max"] {
             let e = for_machine(&json!({ key: wrap }), "x").unwrap_err();
             assert!(e.to_string().contains(key), "{e}");
         }
@@ -369,22 +355,22 @@ mod tests {
     }
 
     // [D] pure: a project's table may make the rules safer and never looser than the user's or the machine's own
-    // (design §5.9): a lower `owed-share`, a longer `freeze-max` and more `probes` are refused by name; a higher
-    // `owed-share` and more `cold-runs` hold; a key the project leaves out is the machine's
+    // (design §5.9): a lower `owed-share`, a longer `freeze-max` and more `stall-max` re-runs are refused by name; a
+    // higher `owed-share` and more `cold-runs` hold; a key the project leaves out is the machine's
     #[test]
     fn a_project_table_cannot_loosen_the_machines() {
         let user = json!({
             "owed-share": 1.3,
-            "machine": {"desktop": {"owed-share": 1.5, "freeze-max": "5m", "probes": 1}},
+            "machine": {"desktop": {"owed-share": 1.5, "freeze-max": "5m", "stall-max": 1}},
         });
-        // the desktop asks 1.5; the project asks less, a longer freeze and more probes: all refused
-        let loose = json!({"owed-share": 1.2, "freeze-max": "10m", "probes": 4, "cold-runs": 5});
+        // the desktop asks 1.5; the project asks less, a longer freeze and more re-runs: all refused
+        let loose = json!({"owed-share": 1.2, "freeze-max": "10m", "stall-max": 4, "cold-runs": 5});
         let (s, refused) = resolve(&user, Some(&loose), "desktop").unwrap();
         assert_eq!(s.owed_share, 1.5, "the machine's own value holds");
         assert_eq!(s.freeze_max_s, 300);
-        assert_eq!(s.probes, 1);
+        assert_eq!(s.stall_max, 1);
         assert_eq!(s.cold_runs, 5, "more cold runs is safer: taken");
-        assert_eq!(refused, ["probes", "owed-share", "freeze-max"]);
+        assert_eq!(refused, ["stall-max", "owed-share", "freeze-max"]);
         // the same table on another machine: the user's 1.3 is the bar
         let (s, refused) = resolve(&user, Some(&json!({"owed-share": 1.4})), "laptop").unwrap();
         assert_eq!(s.owed_share, 1.4);

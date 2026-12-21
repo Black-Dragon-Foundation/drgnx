@@ -178,7 +178,7 @@ impl Link {
         prefix: &str,
     ) -> Link {
         let serve = format!(
-            "{root}/bin/{bundle}/sleipnir serve --root {root} --prefix {prefix} --hub-id {hub} --profile dedicated"
+            "{root}/bin/{bundle}/sleipnir serve --root {root} --prefix {prefix} --hub-id {hub}"
         );
         let mut child = support::start(
             b2,
@@ -263,9 +263,14 @@ impl Link {
         out
     }
 
+    /// The machine's role (`dedicated`, as the hub sends it from the runner's record) and the default sizing, then
     /// `hello`, and the runner's answer: linger, its attempts, its bundle.
     fn hello(&mut self) -> (bool, Vec<AttemptInfo>, String) {
         let hub = self.hub.clone();
+        self.send(&Frame::Machine {
+            role: forseti::MachineRole::Dedicated,
+            sizing: Box::default(),
+        });
         self.send(&Frame::Hello {
             version: sleipnir::proto::PROTO_VERSION,
             hub_id: hub,

@@ -1,8 +1,8 @@
-//! `sleipnir`, the runner: a library shared by the hub, the runners and jobq, and the `sleipnir` binary.
+//! `sleipnir`, the runner: a library shared by the hub and the runners, and the `sleipnir` binary.
 //!
 //! Features (`docs/develop/sleipnir.md`):
 //! - `linux`: the machine probe, the reservation files and the executor (`linux`). Blocking, std, rustix and serde
-//!   only, never tokio. The pure parts (the podman argv, the shim, the parsers, `result.json`) build on every target;
+//!   only, never tokio. The pure parts (the podman argv, the parsers, `result.json`) build on every target;
 //!   the parts that talk to systemd and the cgroup files build on `target_os = "linux"` only. It needs `sync`: the disk
 //!   guard's stop floor (`linux::disk`) reads the runner's register, so `linux` alone must build with it.
 //! - `sync`: a job's inputs frozen at submit, the hardened git (the only way sleipnir runs git), and the checkout

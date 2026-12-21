@@ -574,7 +574,7 @@ fn a_light_serve_holds_heavy_jobs_and_keeps_the_users_reserve() {
 }
 
 /// [D] The hub's `rules` change a light `serve`'s admission from the next offer: the laptop-only mode's end lets the
-/// heavy offer in, and the battery switch and the per-job ceiling reach its limits; another runner ignores them.
+/// heavy offer in, and the battery switch reaches its limits; another runner ignores them.
 #[test]
 fn rules_change_a_light_serves_admission_and_no_others() {
     saman::entry(|b| {
@@ -587,17 +587,12 @@ fn rules_change_a_light_serves_admission_and_no_others() {
                 Frame::Rules {
                     battery_ok: true,
                     heavy_until: Some(now_s() + 3600),
-                    max_job_mib: Some(8192),
                 }
             ) == Next::Go
         );
         assert_eq!(
-            (
-                s.limits.no_jobs_on_battery,
-                s.limits.max_job_mib,
-                s.limits.light_only
-            ),
-            (false, Some(8192), true)
+            (s.limits.no_jobs_on_battery, s.limits.light_only),
+            (false, true)
         );
         out.take();
         s.handle(b, heavy_offer());
@@ -612,14 +607,10 @@ fn rules_change_a_light_serves_admission_and_no_others() {
                 Frame::Rules {
                     battery_ok: false,
                     heavy_until: None,
-                    max_job_mib: None,
                 }
             ) == Next::Go
         );
-        assert_eq!(
-            (s.limits.no_jobs_on_battery, s.limits.max_job_mib),
-            (true, None)
-        );
+        assert!(s.limits.no_jobs_on_battery);
 
         let other = tempfile::tempdir().unwrap();
         let (mut s, _) = serve_tweaked(b, other.path(), |_| {});
@@ -630,7 +621,6 @@ fn rules_change_a_light_serves_admission_and_no_others() {
             Frame::Rules {
                 battery_ok: true,
                 heavy_until: Some(now_s() + 3600),
-                max_job_mib: Some(8192),
             },
         );
         assert_eq!(s.limits, before);

@@ -1,4 +1,4 @@
-{"scenario": "runners/hello-ok-carries-the-ceiling", "requires": ["v1", "test-hooks"], "doc": "[B] A runner's `hello-ok` carries `ceiling_mib`, the machine's one ceiling for a job (allocator design 5.3.7): the hub reads that figure as it is and computes none of its own. The hub takes a `hello-ok` with the figure and goes on to name the attempts it holds, and a later `state` with other free memory changes nothing."}
+{"scenario": "runners/hello-ok-carries-the-ceiling", "requires": ["v1", "test-hooks"], "doc": "[B] A runner's `hello-ok` carries `ceiling_mib`, the machine's one ceiling for a job (allocator design 5.3.7): the hub reads that figure as it is and computes none of its own. The hub takes a `hello-ok` with the figure and goes on to name the attempts it holds, and a later `state` with other free memory changes nothing. A `ceiling` frame (the machine's ceiling changed there) is the runner's new figure: the hub takes it on the same link."}
 {"do": "root"}
 {"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "role": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 32768, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
 {"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
@@ -7,5 +7,6 @@
 {"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": "$proto", "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": [], "ceiling_mib": 26112}}
 {"do": "expect", "conn": "r1", "json": {"t": "named", "attempts": []}, "within_ms": 10000}
 {"do": "send", "conn": "r1", "json": {"t": "state", "version": {"epoch": 1, "counter": 1}, "frame": {"state": "fill", "free_for_jobs_mib": 1000, "mode": "away", "role": "dedicated", "ceiling_mib": 26112, "need_mib": 0, "terms": {"avail_mib": 7000, "floor_mib": 0, "reserve_mib": 0, "owed_mib": 0}}}}
+{"do": "send", "conn": "r1", "json": {"t": "ceiling", "mib": 20480}}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "poll", "conn": "c", "json": {"id": 1, "method": "runners/list", "params": {}}, "expect": {"id": 1, "result": {"runners": {"$contains": [{"name": "r1"}]}, "at": {"store": "runners", "instance_id": "$string"}}}, "within_ms": 10000}

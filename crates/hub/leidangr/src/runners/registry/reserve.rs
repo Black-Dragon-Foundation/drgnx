@@ -340,7 +340,7 @@ mod tests {
     #[test]
     fn a_reserve_is_written_under_the_machine_and_only_there() {
         use serde_json::json;
-        let mut t = json!({"owed-share": 1.3, "machine": {"mac": {"probes": 2}}});
+        let mut t = json!({"owed-share": 1.3, "machine": {"mac": {"evict-max": 2}}});
         let set = ReserveEdit {
             mib: Edit::Set(2048),
             threads: Edit::Set(2),
@@ -350,7 +350,7 @@ mod tests {
         apply_reserve(&mut t, "desktop", set).unwrap();
         assert_eq!(
             t,
-            json!({"owed-share": 1.3, "machine": {"mac": {"probes": 2},
+            json!({"owed-share": 1.3, "machine": {"mac": {"evict-max": 2},
                 "desktop": {"reserve-mib": 2048, "reserve-threads": 2, "dedicated-reserve-mib": 4096}}})
         );
         let got = crate::runners::sizing_table::for_machine(&t, "desktop").unwrap();
@@ -381,7 +381,7 @@ mod tests {
         apply_reserve(&mut t, "desktop", none).unwrap();
         assert_eq!(
             t,
-            json!({"owed-share": 1.3, "machine": {"mac": {"probes": 2}}})
+            json!({"owed-share": 1.3, "machine": {"mac": {"evict-max": 2}}})
         );
         // nothing set yet: a null table becomes one
         let mut n = serde_json::Value::Null;
