@@ -312,6 +312,12 @@ impl Pool {
             return None;
         }
         let upper = dir.join(LAYERS).join(&lid).join("upper");
+        #[cfg(test)]
+        if let Some(probe) = &self.on_unlocked
+            && let Err(e) = probe(b, &dir)
+        {
+            annall::eline!("the output pool: {id}: a test's probe: {e}");
+        }
         match merge_into(b, &dir.join("data"), &upper) {
             Ok(entries) => {
                 let worktree = worktree.to_string();
@@ -458,6 +464,12 @@ impl Pool {
         flock(&l.hold, FlockOperation::Unlock).map_err(|e| io_err("a layer's lock", e))?;
         let mut reg = Register::open(b, &self.root)?;
         let rule = Pool::prune_of(&reg, &l.id);
+        #[cfg(test)]
+        if let Some(probe) = &self.on_unlocked
+            && let Err(e) = probe(b, &l.dir)
+        {
+            annall::eline!("the output pool: {}: a test's probe: {e}", l.id);
+        }
         // evidence: the job wrote something besides its used list; a prune folder it replaced or removed in its layer leaves
         // no warm build, so no source is recorded (the layer is merged all the same)
         let wrote = finished && super::writers::built_here(b, &layer.upper, rule.as_ref());

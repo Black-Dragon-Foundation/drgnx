@@ -272,6 +272,9 @@ pub struct Pool {
     /// then.
     #[cfg(test)]
     on_copy: Option<CopyProbe>,
+    /// A test's look at a step that holds no partition lock (a merge's copy, a release's walk), with its folder.
+    #[cfg(test)]
+    on_unlocked: Option<CopyProbe>,
 }
 
 /// A test's seam in [`Pool`]: called with the new folder before its clone starts.
@@ -286,6 +289,8 @@ mod folders_tests;
 mod layer;
 #[cfg(test)]
 mod layer_tests;
+#[cfg(test)]
+mod lock_hold_tests;
 #[cfg(test)]
 mod making_tests;
 mod record;
@@ -340,6 +345,8 @@ impl Pool {
             way: None,
             #[cfg(test)]
             on_copy: None,
+            #[cfg(test)]
+            on_unlocked: None,
         })
     }
 
