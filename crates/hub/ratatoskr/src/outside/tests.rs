@@ -2564,7 +2564,7 @@ fn an_outside_managers_digest_is_in_its_inbox() {
 fn only_a_manager_binding_has_the_managers_nine_in_its_list() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            use norn::tools::{MANAGER_TOOLS, ToolTier};
+            use verk::{MANAGER_TOOLS, ToolTier};
             let w = world().await;
             // the hub's start gives the sessions the front (its settings)
             w.f.mcp.bind_search(&w.f);
@@ -2613,7 +2613,7 @@ fn only_a_manager_binding_has_the_managers_nine_in_its_list() {
 fn a_role_change_tells_the_live_bridge_its_list_changed() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            use norn::tools::ToolTier;
+            use verk::ToolTier;
             let w = world().await;
             // the hub's start gives the sessions the front (its settings)
             w.f.mcp.bind_search(&w.f);

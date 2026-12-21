@@ -1855,7 +1855,7 @@ impl Sessions {
                 );
             if let Some(l) = saman::lock(&self.outside_live).get(&n) {
                 l.caller.send_if_modified(|c| {
-                    let moved = c.kind == norn::tools::surface::Kind::Bound && c.manager != manager;
+                    let moved = c.kind == verk::surface::Kind::Bound && c.manager != manager;
                     if moved {
                         c.manager = manager;
                     }

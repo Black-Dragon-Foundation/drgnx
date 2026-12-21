@@ -269,7 +269,7 @@ fn the_surface_has_a_body_for_every_op() {
 /// bridge, at every tier; the others are refused with the one text that says who has them; a role change moves the list.
 #[test]
 fn only_a_manager_binding_is_served_the_managers_nine() {
-    use crate::tools::MANAGER_TOOLS;
+    use crate::MANAGER_TOOLS;
     for tier in TIERS {
         let worker = Caller::bound(tier, false);
         let manager = worker.clone().with_manager(true);

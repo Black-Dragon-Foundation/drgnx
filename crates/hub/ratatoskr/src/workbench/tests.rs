@@ -200,7 +200,7 @@ fn agent_in(
         )
         .unwrap();
     let pid = kid.id();
-    let hash = norn::tools::identity::start_hash(crate::peer::start_of(pid as i32).unwrap());
+    let hash = norn::identity::start_hash(crate::peer::start_of(pid as i32).unwrap());
     (kid, AgentId(format!("ext:{kind}:{pid}-{hash}")))
 }
 
