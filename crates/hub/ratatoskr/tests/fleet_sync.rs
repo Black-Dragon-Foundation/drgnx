@@ -389,6 +389,7 @@ fn queue_on(
             exec_root: dir.join("exec"),
             local: LocalRunner::new(b, Admission::Fixed(1), dir),
             store: dir.join("runtime.db"),
+            disks: urdr::disk::Disks::default(),
         },
     );
     q.adopt_on_owner("xbusy", Priority::P1, now());

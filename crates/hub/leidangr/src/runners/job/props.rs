@@ -684,7 +684,7 @@ impl Run {
     fn reopen(&mut self, b: &saman::Blocking) {
         let closed = self.store.close(b, super::CLOSE_BOUND);
         assert!(
-            matches!(closed, super::WriterState::Ended { .. }),
+            matches!(closed, urdr::StoreState::Ended(_)),
             "the old writer ends: {closed:?}"
         );
         self.store.reopen(b).unwrap();
@@ -703,13 +703,7 @@ impl Run {
         self.store.seal();
         let state = self.store.close(b, std::time::Duration::ZERO);
         assert!(
-            matches!(
-                state,
-                super::WriterState::Stuck {
-                    call: super::WriterCall::Held,
-                    ..
-                }
-            ),
+            matches!(state, urdr::StoreState::Stuck { .. }),
             "a held writer past the bound is stuck: {state:?}"
         );
         assert!(
@@ -727,12 +721,7 @@ impl Run {
         );
         // the forced end: the process ends, and the writer with it, with no commit of what it held
         hold.crash();
-        assert_eq!(
-            self.store.join_writer(b),
-            super::WriterState::Ended {
-                reason: super::WriterEnd::Crashed
-            }
-        );
+        self.store.join_writer();
         assert_eq!(
             self.store.store_state(),
             urdr::StoreState::Ended(urdr::state::End::Panicked),

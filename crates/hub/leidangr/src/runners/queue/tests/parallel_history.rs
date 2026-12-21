@@ -20,6 +20,7 @@ fn a_jobserver_jobs_parallelism_is_in_its_history_row_and_the_next_estimate() {
                         exec_root: dir.path().to_path_buf(),
                         local: one_slot_runner(b, dir.path()),
                         store: dir.path().join("jobs.db"),
+                        disks: urdr::disk::Disks::default(),
                     },
                 )
                 .0

@@ -1,20 +1,21 @@
-//! The one writer of `jobs.db` (hub supervisor design, "S3b-2 stage 2"). The queue's owner thread decides from memory and
-//! stages each turn's rows in one [`Batch`]; the writer thread `jobs-writer` owns the writing connection, commits the
-//! batches (a group of up to [`GROUP`] in one transaction, `synchronous = FULL`), publishes the change of each on the bus,
-//! and then acknowledges the last batch it committed: it stores the number in [`Shared::acked`] and wakes the owner. Any
-//! failure aborts the whole group: nothing of it is acknowledged or published, the writer ends and says why
-//! ([`Shared::failure`]); the owner ends with it.
+//! The commit path of `jobs.db` (store batch 6c). The queue's owner thread decides from memory and stages each turn's rows
+//! in one [`Batch`]; the batch goes to the file's urdr store ([`urdr::Store`]) as one write with no answer
+//! ([`urdr::Handle::enqueue`]), and the store thread commits it in a group of up to [`GROUP`] writes in one transaction
+//! (`OnFail::EndStore`, `Commit::Durable`). After each commit the store's publish hook puts the change of each committed
+//! batch on the bus; then the store's acks move and its wake ([`urdr::Writes::on_acks`]) wakes the owner. A failed group
+//! ends the store: nothing of it is acknowledged or published, the store's state says why, and the owner ends with it.
 //!
 //! A [`Sink::Inline`] commits each batch on the caller's thread at once, for the tests of the store itself.
 //!
-//! The writer is an entity with one owner, the store, and one state type ([`WriterState`]); a writer thread holds its
-//! file's lease ([`Lease`]) until its connection is closed, so a second writer of one file cannot open beside it.
+//! The urdr store holds the file's lease (`<file>.writer`) until its connection is closed, so a second writer of one file
+//! cannot open beside it; its state ([`urdr::StoreState`]) is the commit path's one state.
 
 #[cfg(any(test, feature = "test-support"))]
 use super::publish::Changes;
 use super::publish::STORE;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 /// How often a bounded wait for the writer looks at the clock again (a wait on a channel has no clock of its own).
@@ -62,77 +63,6 @@ pub(super) fn recv_within<T>(
     }
 }
 
-/// Why the writer thread ended.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum WriterEnd {
-    /// It was told to end ([`Writer::close`]), after every batch sent before.
-    Closed,
-    /// A group did not commit: the error. Nothing of the group is acknowledged.
-    Failed(String),
-    /// A test's crash between the queue and the ack ([`Pause::crash`]): what it held is not committed.
-    Crashed,
-    /// Its thread panicked.
-    Panicked,
-}
-
-/// What the writer thread is doing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WriterCall {
-    /// It waits for a message.
-    Idle,
-    /// It commits a group whose last batch is SEQ.
-    Commit { seq: u64 },
-    /// It runs a read over its connection.
-    Read,
-    /// A test holds it ([`Writer::pause`]).
-    Held,
-}
-
-/// The writer's state, as its owner (the store) sees it. Its one writer is [`Writer`] itself.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum WriterState {
-    /// It takes batches.
-    Open,
-    /// It was told to end after the batches sent before, at SINCE ([`super::store::clock_ms`]).
-    Closing { since: u64 },
-    /// Its thread has ended and is joined: its connection is closed and its file's lease is free.
-    Ended { reason: WriterEnd },
-    /// The close's bound passed and its thread is alive in CALL, which began at SINCE: it keeps its connection and its
-    /// file's lease until it ends.
-    Stuck { since: u64, call: WriterCall },
-}
-
-/// A file's lease: the exclusive lock of `<file>.writer`, held by its writer thread from before the open of its
-/// connection until that connection is closed (the lock goes with the descriptor, or with the process). While it is held,
-/// no other writer of the file opens, in this process or another: the lock is the open file's, not the process's.
-pub(super) struct Lease {
-    /// Held, never read: the lock lives as long as this descriptor.
-    _lock: std::fs::File,
-}
-
-impl Lease {
-    /// The lease of the file at PATH; refused while another writer holds it.
-    pub(super) fn take(b: &saman::Blocking, path: &Path) -> villa::Result<Lease> {
-        let abs = std::path::absolute(path).map_err(villa::Error::from)?;
-        let mut name = abs.into_os_string();
-        name.push(".writer");
-        let lock = PathBuf::from(name);
-        let f = eitri::open_lock(b, &lock, 0o600)
-            .map_err(|e| villa::Error::unavailable(format!("{}: {e}", lock.display())))?;
-        match f.try_lock() {
-            Ok(()) => Ok(Lease { _lock: f }),
-            Err(std::fs::TryLockError::WouldBlock) => Err(villa::Error::new(
-                villa::Kind::Conflict,
-                format!(
-                    "{} has a writer that has not ended: a second one does not open",
-                    path.display()
-                ),
-            )),
-            Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
-        }
-    }
-}
-
 /// A write of the queue's own rows, run by the writer in its transaction.
 pub type RowOp = Box<dyn FnOnce(&urdr::Connection) -> Result<(), urdr::Error> + Send>;
 
@@ -164,54 +94,27 @@ impl Batch {
     }
 }
 
-/// What the writer and the owner share.
+/// What the store thread and the owner share: the facts a commit hands to the owner after its ack, and the owner's wake.
+/// None of it is a state of the store (that is [`urdr::StoreState`]) or of a job (that is the job store's).
+#[derive(Default)]
 pub struct Shared {
-    /// The last batch the writer committed and published.
-    pub acked: AtomicU64,
-    failure: Mutex<Option<String>>,
+    /// The owner's wake, and the flushes that wait for the next ack ([`Shared::wake`]).
     wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
-    /// The checks that ended in a commit and are not told yet: the writer fills it in the transaction that ends them, the
-    /// owner takes them after the ack ([`Shared::take_ended`]).
+    waiters: Mutex<Vec<mpsc::Sender<()>>>,
+    /// The checks that ended in a commit and are not told yet: the store thread fills it in the transaction that ends
+    /// them, the owner takes them after the ack ([`Shared::take_ended`]).
     ended: Mutex<Vec<runstav::methods::runners::CheckEnded>>,
-    /// The checks (by id) that a commit opened or whose stage jobs ended: the writer fills it in the transaction, and its
-    /// publish point names them on the bus ([`transition`]).
+    /// The checks (by id) that a commit opened or whose stage jobs ended: filled in the transaction, and the publish hook
+    /// names them on the bus ([`transition`]).
     touched: Mutex<std::collections::BTreeSet<String>>,
-    /// What the thread does now, and since when ([`super::store::clock_ms`]): written by the thread only.
-    call: Mutex<(WriterCall, u64)>,
-    /// Why the thread ended: written by the thread only, as it ends.
-    end: Mutex<Option<WriterEnd>>,
-}
-
-impl Default for Shared {
-    fn default() -> Shared {
-        Shared {
-            acked: AtomicU64::new(0),
-            failure: Mutex::new(None),
-            wake: Mutex::new(None),
-            ended: Mutex::new(vec![]),
-            touched: Mutex::new(Default::default()),
-            call: Mutex::new((WriterCall::Idle, 0)),
-            end: Mutex::new(None),
-        }
-    }
+    /// The changes of the batches of the running group that wrote jobs (version, ids), in order: each batch's write adds
+    /// its own in the transaction, and the publish hook takes them after the commit.
+    staged: Mutex<Vec<(u64, Vec<String>)>>,
+    /// The bus the commits publish on, once the hub gives one.
+    bus: Mutex<Option<straumr::Bus>>,
 }
 
 impl Shared {
-    /// What the writer thread does now, and since when.
-    pub fn call(&self) -> (WriterCall, u64) {
-        *saman::lock(&self.call)
-    }
-
-    /// The thread is in CALL from now on.
-    fn in_call(&self, call: WriterCall) {
-        *saman::lock(&self.call) = (call, super::store::clock_ms());
-    }
-
-    /// The thread ends, for WHY.
-    fn ends(&self, why: WriterEnd) {
-        *saman::lock(&self.end) = Some(why);
-    }
-
     /// A check ended in the transaction the writer runs now.
     pub fn push_ended(&self, e: runstav::methods::runners::CheckEnded) {
         saman::lock(&self.ended).push(e);
@@ -232,27 +135,28 @@ impl Shared {
         std::mem::take(&mut *saman::lock(&self.ended))
     }
 
-    /// Why the writer ended, when a group failed.
-    pub fn failure(&self) -> Option<String> {
-        saman::lock(&self.failure).clone()
-    }
-
-    /// The writer (or the owner, when it cannot send) says why no batch will be acknowledged any more, and wakes the owner.
-    pub fn fail_with(&self, why: String) {
-        *saman::lock(&self.failure) = Some(why);
-        self.wake();
-    }
-
     /// Whether a commit ended a check that the owner has not taken.
     pub fn has_ended(&self) -> bool {
         !saman::lock(&self.ended).is_empty()
     }
 
-    fn wake(&self) {
+    /// The store's acks moved or the store ended: the owner is woken, and every flush that waits looks again.
+    pub(super) fn wake(&self) {
         let f = saman::lock(&self.wake).clone();
         if let Some(f) = f {
             f();
         }
+        for w in saman::lock(&self.waiters).drain(..) {
+            // a flush that stopped waiting dropped its receiver: nothing to tell
+            saman::delivered(w.send(()), "a flush's wake");
+        }
+    }
+
+    /// A receiver that hears the next [`Shared::wake`] (a flush's wait).
+    pub(super) fn next_wake(&self) -> mpsc::Receiver<()> {
+        let (tx, rx) = mpsc::channel();
+        saman::lock(&self.waiters).push(tx);
+        rx
     }
 
     /// What runs on each ack and on a failure: it wakes the owner.
@@ -261,25 +165,38 @@ impl Shared {
     }
 }
 
-enum Wmsg {
-    Batch(Batch),
-    Bus(straumr::Bus),
-    /// The writer says it is here (every batch before is committed and acknowledged), then blocks until the sender of the
-    /// receiver is dropped (the tests hold it).
-    Pause(mpsc::Receiver<()>, mpsc::Sender<()>),
-    /// The writer ends after the messages before it; it answers when it is done.
-    Close(mpsc::Sender<()>),
-    /// A read over the connection, after every batch sent before it.
-    Post(Post),
+/// The file's urdr store, which commits the batches: its thread owns the writing connection and the file's lease.
+pub struct Writer {
+    store: urdr::Store,
+    handle: urdr::Handle,
+    acks: urdr::writes::Acks,
+    /// The number of the store's first write (the start's read and its epoch): batch N is the store's write `base + N`,
+    /// as only the owner hands writes to this store.
+    base: urdr::Seq,
+    /// The hub's disks, which the store is on (and the next store of the file after a restart).
+    disks: urdr::disk::Disks,
+    pub shared: Arc<Shared>,
+    /// A test's crash ([`Pause::crash`]): the store thread panics before its next commit.
+    #[cfg(any(test, feature = "test-support"))]
+    crash: Arc<AtomicBool>,
 }
 
-/// The thread that owns the writing connection, and its state ([`WriterState`], written here only).
-pub struct Writer {
-    tx: mpsc::Sender<Wmsg>,
-    /// Some until the thread is joined ([`WriterState::Ended`]).
-    thread: Option<std::thread::JoinHandle<()>>,
-    state: WriterState,
-    pub shared: Arc<Shared>,
+/// What a send of a batch came to.
+pub(super) enum Sent {
+    /// The batch is the store's; POSTS are the reads the full queue refused after its write (they go with the next batch).
+    Taken { posts: Vec<Post> },
+    /// The channel is full: the batch, whole, back to the owner's open batch (it goes with the next seal).
+    Full(Batch),
+    /// The store has ended: its state says why.
+    Ended,
+}
+
+/// The error of an urdr store as the job store gives it: a writer of the file that has not ended is a conflict.
+fn of_store(e: urdr::Error) -> villa::Error {
+    match e {
+        urdr::Error::Leased { .. } => villa::Error::new(villa::Kind::Conflict, e.to_string()),
+        other => super::store::db(other),
+    }
 }
 
 /// While it lives, the writer thread takes no batch (a test holds it to look at a store whose writer is slow).
@@ -296,8 +213,8 @@ impl Pause {
         self.0.take();
     }
 
-    /// The process ends here, for the writer: it ends with no commit of what it was sent while held (a test's crash between
-    /// the queue and the ack).
+    /// The process ends here, for the store thread: it ends with no commit of what it was sent while held (a test's crash
+    /// between the queue and the ack): it panics before its next commit.
     #[cfg(test)]
     pub fn crash(mut self) {
         if let Some(hold) = self.0.take() {
@@ -306,212 +223,284 @@ impl Pause {
     }
 }
 
+/// What the store's first write found in the file: its state (with the epoch of this start written) and the outbox's
+/// effects.
+pub(super) struct Started {
+    pub mem: super::load::Loaded,
+    pub epoch: u64,
+    pub found: urdr::outbox::Start,
+}
+
 impl Writer {
-    /// The writer thread over C, the connection to the file whose LEASE it holds until C is closed.
-    pub(super) fn start(c: urdr::Connection, lease: Lease) -> villa::Result<Writer> {
-        let (tx, rx) = mpsc::channel();
+    /// The urdr store of the `jobs.db` at PATH on DISKS (the hub's), and what its first write found: the file's state, read
+    /// and its epoch written in one transaction on the store thread. Refused (`Conflict`) while another writer of the file
+    /// lives (the store's lease).
+    pub(super) fn start(
+        b: &saman::Blocking,
+        path: &Path,
+        disks: &urdr::disk::Disks,
+    ) -> villa::Result<(Writer, Started)> {
         let shared = Arc::new(Shared::default());
         let s = shared.clone();
-        let thread = saman::spawn_thread("jobs-writer", move |b| {
-            // the connection is closed when `run` returns, and only then is the lease free
-            run(b, c, rx, s);
-            drop(lease);
-        })?;
-        Ok(Writer {
-            tx,
-            thread: Some(thread),
-            state: WriterState::Open,
-            shared,
-        })
+        let publish: urdr::writes::Publish = Arc::new(move |c, _done, _took| {
+            // the changes of the group's batches, staged by their writes in the transaction that just committed
+            let versions = std::mem::take(&mut *saman::lock(&s.staged));
+            let bus = saman::lock(&s.bus).clone();
+            transition(c, bus.as_ref(), versions, &s);
+        });
+        let w = shared.clone();
+        #[cfg_attr(not(any(test, feature = "test-support")), expect(unused_mut))]
+        let mut writes = urdr::Writes {
+            on_fail: urdr::OnFail::EndStore,
+            group: GROUP,
+            publish: Some(publish),
+            on_acks: Some(Arc::new(move || w.wake())),
+            ..Default::default()
+        };
+        #[cfg(any(test, feature = "test-support"))]
+        let crash = Arc::new(AtomicBool::new(false));
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let crashed = crash.clone();
+            writes.before_commit = Some(Arc::new(move |_| {
+                assert!(
+                    !crashed.load(Ordering::SeqCst),
+                    "a test's crash: the store thread ends before this commit"
+                );
+            }));
+        }
+        let spec = urdr::StoreSpec {
+            path: path.to_path_buf(),
+            mode: urdr::Mode::ReadWrite { file_mode: 0o600 },
+            schema: Some(&crate::jobs_db::SCHEMA),
+        };
+        let (store, handle) =
+            urdr::Store::spawn_writes(b, spec, disks, saman::beat::Health::Service, writes)
+                .map_err(of_store)?;
+        // the start: the file's state read and the epoch written, in the store's first write; its answer after the commit
+        let slot: Arc<Mutex<Option<villa::Result<Started>>>> = Arc::default();
+        let put = slot.clone();
+        let base = handle
+            .enqueue(move |c| {
+                // the outbox first, then the file's state: the order of the open before the store thread
+                let started = urdr::outbox::on_start(c, STORE)
+                    .map_err(super::store::db)
+                    .and_then(|found| {
+                        let (mem, epoch) = super::store::Store::start_from(c)?;
+                        Ok(Started { mem, epoch, found })
+                    });
+                let refused = started
+                    .as_ref()
+                    .err()
+                    .map(|e| urdr::Error::Refused(e.message().to_string()));
+                *saman::lock(&put) = Some(started);
+                refused.map_or(Ok(()), Err)
+            })
+            .map_err(of_store)?;
+        let (tx, rx) = mpsc::channel();
+        let take = slot.clone();
+        handle
+            .after_commit_post(base, move |_| {
+                saman::delivered(tx.send(saman::lock(&take).take()), "the job store's start");
+            })
+            .map_err(of_store)?;
+        // a failed start ends the store (`EndStore`): its read is dropped unrun, and the state says why
+        let started = match saman::recv(b, &rx) {
+            Ok(Some(started)) => started?,
+            Ok(None) | Err(_) => {
+                return Err(match saman::lock(&slot).take() {
+                    Some(Err(e)) => e,
+                    _ => villa::Error::unavailable(format!(
+                        "{}: the job store did not start: {:?}",
+                        path.display(),
+                        store.state()
+                    )),
+                });
+            }
+        };
+        let acks = handle.acks();
+        Ok((
+            Writer {
+                store,
+                handle,
+                acks,
+                base,
+                disks: disks.clone(),
+                shared,
+                #[cfg(any(test, feature = "test-support"))]
+                crash,
+            },
+            started,
+        ))
     }
 
-    /// Its state now.
-    pub fn state(&self) -> &WriterState {
-        &self.state
+    /// The hub's disks the store is on.
+    pub(super) fn disks(&self) -> &urdr::disk::Disks {
+        &self.disks
     }
 
-    /// B is the writer's to commit. False when the writer has ended.
-    pub fn send(&self, b: Batch) -> bool {
-        self.tx.send(Wmsg::Batch(b)).is_ok()
+    /// The store's state now: the commit path's one state.
+    pub fn state(&self) -> urdr::StoreState {
+        self.store.state()
     }
 
-    /// P runs over the connection after every batch sent before it.
-    pub fn post(&self, p: Post) {
-        // a writer that has ended drops it: the reader gets no answer
-        drop(self.tx.send(Wmsg::Post(p)));
+    /// The last batch the store committed and published.
+    pub fn acked(&self) -> u64 {
+        self.acks.borrow().saturating_sub(self.base)
+    }
+
+    /// How many requests wait in the store's queue (its bound is [`urdr::QUEUE`]).
+    pub fn queued(&self) -> usize {
+        self.handle.queued()
+    }
+
+    /// Batch B (numbered by the owner) handed to the store, with its reads after its commit. Never a wait: a full queue
+    /// gives the batch back whole, and a read the queue refuses after its write is given back to go with the next batch
+    /// (which commits after this one, so the read still sees it).
+    pub(super) fn send(&self, b: Batch) -> Sent {
+        let Batch {
+            seq,
+            version,
+            ids,
+            ops,
+            posts,
+        } = b;
+        let rows: Arc<Mutex<Option<Vec<RowOp>>>> = Arc::new(Mutex::new(Some(ops)));
+        let body = rows.clone();
+        let shared = self.shared.clone();
+        let staged = version.map(|v| (v, ids.clone()));
+        let sent = self.handle.enqueue(move |c| {
+            for op in saman::lock(&body).take().unwrap_or_default() {
+                op(c).map_err(|e| {
+                    tracing::error!("runners: the job store's batch {seq} fails: {e}");
+                    urdr::Error::Refused(format!("batch {seq}: {e}"))
+                })?;
+            }
+            if let Some(change) = staged {
+                saman::lock(&shared.staged).push(change);
+            }
+            Ok(())
+        });
+        let at = match sent {
+            Ok(at) => at,
+            Err(urdr::Error::Full) => {
+                return Sent::Full(Batch {
+                    seq,
+                    version,
+                    ids,
+                    ops: saman::lock(&rows).take().unwrap_or_default(),
+                    posts,
+                });
+            }
+            Err(e) => {
+                tracing::error!("runners: the job store takes no batch: {e}");
+                return Sent::Ended;
+            }
+        };
+        if at != self.base + seq {
+            tracing::error!(
+                "runners: the job store's batch {seq} is its write {at}, not {}: another writer hands writes to it",
+                self.base + seq
+            );
+        }
+        if posts.is_empty() {
+            return Sent::Taken { posts };
+        }
+        let reads: Arc<Mutex<Vec<Post>>> = Arc::new(Mutex::new(posts));
+        let run = reads.clone();
+        match self.handle.after_commit_post(at, move |c| {
+            for p in std::mem::take(&mut *saman::lock(&run)) {
+                p(c);
+            }
+        }) {
+            Ok(()) => Sent::Taken { posts: vec![] },
+            Err(_) => Sent::Taken {
+                posts: std::mem::take(&mut *saman::lock(&reads)),
+            },
+        }
     }
 
     /// Every commit from now on is published on BUS.
     pub fn bus(&self, bus: straumr::Bus) {
-        saman::delivered(self.tx.send(Wmsg::Bus(bus)), "the writer's bus");
+        *saman::lock(&self.shared.bus) = Some(bus);
     }
 
-    /// The writer takes no batch until the returned guard is dropped. This returns when the writer is held: every batch sent
-    /// before is committed and acknowledged by then (a test's look at a slow disk; the wait is bounded).
-    pub fn pause(&self, b: &saman::Blocking) -> Pause {
-        let (hold, wait) = mpsc::channel();
+    /// P runs on the store thread after the commit of batch SEQ (and every one before it). A full queue refuses it.
+    pub(super) fn post(&self, seq: u64, p: Post) -> villa::Result<()> {
+        self.handle
+            .after_commit_post(self.base + seq, p)
+            .map_err(of_store)
+    }
+
+    /// The store thread takes no batch until the returned guard is dropped. This returns when the thread is held: every
+    /// batch up to SEQ is committed and acknowledged by then (a test's look at a slow disk; the wait is bounded).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn pause(&self, b: &saman::Blocking, seq: u64) -> Pause {
+        let (hold, wait) = mpsc::channel::<()>();
         let (reached, here) = mpsc::channel();
-        saman::delivered(
-            self.tx.send(Wmsg::Pause(wait, reached)),
-            "the writer's pause",
+        let crash = self.crash.clone();
+        let posted = self.post(
+            seq,
+            Box::new(move |_| {
+                saman::delivered(reached.send(()), "the store's pause reached");
+                // held until the guard is dropped (the sender ends: the wait fails, which is the release); a message on it
+                // is a test's crash ([`Pause::crash`]): the next commit does not happen
+                if let Ok(Ok(())) = saman::entry(|b| saman::recv(b, &wait)) {
+                    tracing::debug!("runners: the job store ends at a test's crash");
+                    crash.store(true, Ordering::SeqCst);
+                }
+            }),
         );
+        if let Err(e) = posted {
+            tracing::debug!("runners: the job store's pause was not taken: {e}");
+            return Pause::none();
+        }
         if recv_within(b, &here, super::store::CLOSE_BOUND).is_none() {
-            tracing::debug!("runners: the job store's writer did not reach its pause");
+            tracing::debug!("runners: the job store did not reach its pause");
         }
         Pause(Some(hold))
     }
 
-    /// The writer is told to end after every batch sent before this call, and waited for at most BOUND on the hub's
-    /// clock: `Ended` (its thread joined, with the reason it recorded) or `Stuck` (alive past the bound, in the call it
-    /// is in). A thread that ended without the close's answer (a failure, a crash) is `Ended`: the join returns at once.
-    pub fn close(&mut self, b: &saman::Blocking, bound: std::time::Duration) -> WriterState {
-        let Some(thread) = self.thread.take() else {
-            return self.state.clone();
-        };
-        if self.state == WriterState::Open {
-            self.state = WriterState::Closing {
-                since: super::store::clock_ms(),
-            };
-        }
-        let (done, wait) = mpsc::channel();
-        let waited = if self.tx.send(Wmsg::Close(done)).is_ok() {
-            recv_until(b, &wait, bound)
-        } else {
-            Waited::Gone
-        };
-        self.state = match waited {
-            Waited::Late => {
-                self.thread = Some(thread);
-                let (call, since) = self.shared.call();
-                WriterState::Stuck { since, call }
-            }
-            Waited::Got(()) | Waited::Gone => WriterState::Ended {
-                reason: self.joined(b, thread),
-            },
-        };
-        self.state.clone()
-    }
-
-    /// A writer told to end ([`Writer::close`]) is waited for with no bound: `Ended`. Only the forced end's wait calls it
-    /// (the process ends first when the writer does not).
-    pub fn join(&mut self, b: &saman::Blocking) -> WriterState {
-        if let Some(thread) = self.thread.take() {
-            self.state = WriterState::Ended {
-                reason: self.joined(b, thread),
-            };
-        }
-        self.state.clone()
-    }
-
-    /// THREAD, which has ended or ends now, joined: why it ended.
-    fn joined(&self, b: &saman::Blocking, thread: std::thread::JoinHandle<()>) -> WriterEnd {
-        match saman::join(b, thread) {
-            Ok(()) => saman::lock(&self.shared.end)
-                .clone()
-                .unwrap_or(WriterEnd::Closed),
-            Err(_) => {
-                tracing::error!("runners: the job store's writer thread ended in a panic");
-                WriterEnd::Panicked
+    /// The store is told to end after every batch sent before this call, and waited for at most BOUND on the hub's clock:
+    /// `Ended` (its thread joined, with its own end) or `Stuck` (alive past the bound, in the call it runs).
+    pub fn close(&self, b: &saman::Blocking, bound: std::time::Duration) -> urdr::StoreState {
+        let stopper = self.store.stopper();
+        stopper.ask();
+        let until = crate::clock::now() + bound;
+        // no event says on the hub's clock that the thread has ended: the end is looked at every LOOK until the bound (a
+        // protocol deadline: the hub's stop gives it). Nothing is ever sent here; the sender lives so that each wait is LOOK.
+        let (_none, look) = mpsc::channel::<()>();
+        while !stopper.ended() && crate::clock::now() < until {
+            match saman::recv_timeout(b, &look, LOOK) {
+                Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
+        // ended: the join gives the thread's own end at once; else `Stuck`, and the forced end's join follows
+        self.store.close(std::time::Duration::ZERO)
+    }
+
+    /// A store whose close was `Stuck`, waited for with no bound: `Ended`. Only the forced end's wait calls it (the
+    /// process ends first when the thread does not).
+    pub fn join(&self) -> urdr::StoreState {
+        self.store.join()
     }
 }
 
 impl Drop for Writer {
     fn drop(&mut self) {
-        // a drop never waits: the owner's `close` is the one end. A stuck thread keeps its connection and its file's lease
-        // until it ends; a thread still open ends when `tx` drops with this value (it commits what was sent, then ends).
-        match &self.state {
-            WriterState::Stuck { since, call } => tracing::error!(
-                "runners: the job store's writer is dropped stuck in {call:?} since {since} ms: its file stays leased \
-                 until it ends"
-            ),
-            WriterState::Open | WriterState::Closing { .. } if self.thread.is_some() => {
-                tracing::error!(
-                    "runners: the job store's writer is dropped without its close: it ends after what it was sent, and \
-                     its file stays leased until then"
-                );
-            }
-            _ => {}
+        // a drop never waits on a stuck thread: the owner's `close` is the one end, and a stuck thread keeps its file's
+        // lease until it ends
+        if let urdr::StoreState::Stuck { since_ms, call } = self.store.state() {
+            tracing::error!(
+                "runners: the job store is dropped stuck in {call} since {since_ms} ms: its file stays leased until it ends"
+            );
         }
     }
 }
 
-/// The writer's loop.
-fn run(b2: &saman::Blocking, c: urdr::Connection, rx: mpsc::Receiver<Wmsg>, shared: Arc<Shared>) {
-    let mut bus: Option<straumr::Bus> = None;
-    let mut next = saman::recv(b2, &rx).ok();
-    while let Some(m) = next.take() {
-        match m {
-            Wmsg::Bus(b) => bus = Some(b),
-            Wmsg::Post(p) => {
-                shared.in_call(WriterCall::Read);
-                p(&c);
-            }
-            Wmsg::Pause(wait, reached) => {
-                shared.in_call(WriterCall::Held);
-                saman::delivered(reached.send(()), "the writer's pause reached");
-                // held until the guard is dropped (the sender ends: `recv` fails, which is the release); a message on it is
-                // a test's crash ([`Pause::crash`]): the writer ends with no commit of what waits
-                if saman::recv(b2, &wait).is_ok() {
-                    tracing::debug!("runners: the job store's writer ends at a test's crash");
-                    shared.ends(WriterEnd::Crashed);
-                    return;
-                }
-            }
-            Wmsg::Close(done) => {
-                shared.ends(WriterEnd::Closed);
-                saman::delivered(done.send(()), "the writer's close");
-                return;
-            }
-            Wmsg::Batch(first) => {
-                let mut group = vec![first];
-                // the batches already queued, up to the group's size; another message ends the group
-                while group.len() < GROUP {
-                    match rx.try_recv() {
-                        Ok(Wmsg::Batch(b)) => group.push(b),
-                        Ok(other) => {
-                            next = Some(other);
-                            break;
-                        }
-                        Err(_) => break,
-                    }
-                }
-                let last = group.last().map_or(0, |b| b.seq);
-                let versions: Vec<(u64, Vec<String>)> = group
-                    .iter()
-                    .filter_map(|b| b.version.map(|v| (v, b.ids.clone())))
-                    .collect();
-                let posts: Vec<Post> = group
-                    .iter_mut()
-                    .flat_map(|b| std::mem::take(&mut b.posts))
-                    .collect();
-                shared.in_call(WriterCall::Commit { seq: last });
-                if let Err(e) = commit(&c, group) {
-                    tracing::error!("runners: the job store's writer stops: {e}");
-                    shared.ends(WriterEnd::Failed(e.clone()));
-                    shared.fail_with(e);
-                    return;
-                }
-                transition(&c, bus.as_ref(), versions, &shared);
-                // the reads that waited for this commit see it
-                for p in posts {
-                    p(&c);
-                }
-                shared.acked.store(last, Ordering::Release);
-                shared.wake();
-            }
-        }
-        shared.in_call(WriterCall::Idle);
-        if next.is_none() {
-            next = saman::recv(b2, &rx).ok();
-        }
-    }
-    // every sender is gone (the store was dropped): what was sent is committed
-    shared.ends(WriterEnd::Closed);
-}
-
-/// GROUP's batches in one transaction: all or none.
+/// GROUP's batches in one transaction: all or none (the inline sink's commit).
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn commit(c: &urdr::Connection, group: Vec<Batch>) -> Result<(), String> {
     let tx = c
         .unchecked_transaction()
@@ -566,7 +555,7 @@ pub(super) fn transition(
 
 /// Where a store's batches are committed.
 pub(super) enum Sink {
-    /// The writer thread.
+    /// The file's urdr store.
     Thread(Writer),
     /// The caller's thread, at once (the tests of the store itself): every batch is committed when it is sent.
     #[cfg(any(test, feature = "test-support"))]
@@ -574,6 +563,9 @@ pub(super) enum Sink {
         c: urdr::Connection,
         changes: Changes,
         shared: Arc<Shared>,
+        /// The last batch committed, and why a commit failed (then no batch commits any more).
+        acked: u64,
+        failed: Option<String>,
     },
 }
 
@@ -586,74 +578,132 @@ impl Sink {
         }
     }
 
-    /// B sent; false when the writer has ended. Inline, the batch is committed before this returns.
-    pub(super) fn send(&mut self, b: Batch) -> Result<bool, String> {
+    /// B handed over ([`Writer::send`]). Inline, the batch is committed before this returns.
+    pub(super) fn send(&mut self, b: Batch) -> Sent {
         match self {
-            Sink::Thread(w) => Ok(w.send(b)),
+            Sink::Thread(w) => w.send(b),
             #[cfg(any(test, feature = "test-support"))]
-            Sink::Inline { c, changes, shared } => {
+            Sink::Inline {
+                c,
+                changes,
+                shared,
+                acked,
+                failed,
+            } => {
+                if failed.is_some() {
+                    return Sent::Ended;
+                }
                 let mut b = b;
                 let (seq, versions) = (
                     b.seq,
                     b.version.map(|v| (v, b.ids.clone())).into_iter().collect(),
                 );
                 let posts = std::mem::take(&mut b.posts);
-                commit(c, vec![b])?;
+                if let Err(e) = commit(c, vec![b]) {
+                    tracing::error!("runners: the job store's inline commit fails: {e}");
+                    *failed = Some(e);
+                    return Sent::Ended;
+                }
                 transition(c, changes.bus(), versions, shared);
                 for p in posts {
                     p(c);
                 }
-                shared.acked.store(seq, Ordering::Release);
-                Ok(true)
+                *acked = seq;
+                Sent::Taken { posts: vec![] }
             }
         }
     }
 
-    /// P runs over the connection after every batch sent before it (at once, inline).
-    pub(super) fn post(&self, p: Post) {
+    /// P runs over the connection after batch SEQ and every one before it (at once, inline).
+    pub(super) fn post(&self, seq: u64, p: Post) -> villa::Result<()> {
         match self {
-            Sink::Thread(w) => w.post(p),
+            Sink::Thread(w) => w.post(seq, p),
             #[cfg(any(test, feature = "test-support"))]
-            Sink::Inline { c, .. } => p(c),
+            Sink::Inline { c, .. } => {
+                p(c);
+                Ok(())
+            }
+        }
+    }
+
+    /// The last batch committed.
+    pub(super) fn acked(&self) -> u64 {
+        match self {
+            Sink::Thread(w) => w.acked(),
+            #[cfg(any(test, feature = "test-support"))]
+            Sink::Inline { acked, .. } => *acked,
+        }
+    }
+
+    /// How many requests wait in the store's queue (none inline).
+    pub(super) fn queued(&self) -> usize {
+        match self {
+            Sink::Thread(w) => w.queued(),
+            #[cfg(any(test, feature = "test-support"))]
+            Sink::Inline { .. } => 0,
+        }
+    }
+
+    /// Why no batch commits any more: a failed group, or a store thread that panicked.
+    pub(super) fn failure(&self) -> Option<String> {
+        match self {
+            Sink::Thread(w) => match w.state() {
+                urdr::StoreState::Ended(urdr::state::End::Failed(why)) => Some(why),
+                urdr::StoreState::Ended(urdr::state::End::Panicked) => {
+                    Some("the job store's thread panicked".into())
+                }
+                _ => None,
+            },
+            #[cfg(any(test, feature = "test-support"))]
+            Sink::Inline { failed, .. } => failed.clone(),
         }
     }
 
     /// [`Writer::close`] (the inline sink has no thread: it is `Ended` at once).
-    pub(super) fn close(&mut self, b: &saman::Blocking, bound: std::time::Duration) -> WriterState {
+    pub(super) fn close(
+        &self,
+        b: &saman::Blocking,
+        bound: std::time::Duration,
+    ) -> urdr::StoreState {
         match self {
             Sink::Thread(w) => w.close(b, bound),
             #[cfg(any(test, feature = "test-support"))]
-            Sink::Inline { .. } => WriterState::Ended {
-                reason: WriterEnd::Closed,
-            },
+            Sink::Inline { .. } => urdr::StoreState::Ended(urdr::state::End::Closed),
         }
     }
 
     /// [`Writer::join`].
-    pub(super) fn join(&mut self, b: &saman::Blocking) -> WriterState {
+    pub(super) fn join(&self) -> urdr::StoreState {
         match self {
-            Sink::Thread(w) => w.join(b),
+            Sink::Thread(w) => w.join(),
             #[cfg(any(test, feature = "test-support"))]
-            Sink::Inline { .. } => WriterState::Ended {
-                reason: WriterEnd::Closed,
-            },
+            Sink::Inline { .. } => urdr::StoreState::Ended(urdr::state::End::Closed),
         }
     }
 
-    /// [`Writer::state`] (the inline sink is always open).
-    pub(super) fn state(&self) -> WriterState {
+    /// [`Writer::state`] (the inline sink is always ready).
+    pub(super) fn state(&self) -> urdr::StoreState {
         match self {
-            Sink::Thread(w) => w.state().clone(),
+            Sink::Thread(w) => w.state(),
             #[cfg(any(test, feature = "test-support"))]
-            Sink::Inline { .. } => WriterState::Open,
+            Sink::Inline { .. } => urdr::StoreState::Ready,
         }
     }
 
-    /// A pause of the thread, or of nothing (inline).
+    /// The hub's disks of the store (none inline).
+    pub(super) fn disks(&self) -> Option<&urdr::disk::Disks> {
+        match self {
+            Sink::Thread(w) => Some(w.disks()),
+            #[cfg(any(test, feature = "test-support"))]
+            Sink::Inline { .. } => None,
+        }
+    }
+
+    /// A pause of the store thread after batch SEQ, or of nothing (inline).
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn pause(&self, b: &saman::Blocking) -> Pause {
+    pub(super) fn pause(&self, b: &saman::Blocking, seq: u64) -> Pause {
         match self {
-            Sink::Thread(w) => w.pause(b),
+            Sink::Thread(w) => w.pause(b, seq),
             Sink::Inline { .. } => Pause::none(),
         }
     }
@@ -793,7 +843,7 @@ mod tests {
             // a drop does not wait for the writer: the file is free again after the close
             assert!(matches!(
                 s.close(b, super::super::store::CLOSE_BOUND),
-                super::WriterState::Ended { .. }
+                urdr::StoreState::Ended(_)
             ));
             drop(s);
             let mut again = Store::open_writer(b, &file).unwrap();
@@ -1017,13 +1067,7 @@ mod tests {
             drop(stop);
             saman::join(b2, mover).unwrap();
             assert!(
-                matches!(
-                    closed,
-                    super::WriterState::Stuck {
-                        call: super::WriterCall::Held,
-                        ..
-                    }
-                ),
+                matches!(closed, urdr::StoreState::Stuck { .. }),
                 "the held writer did not end within the bound: {closed:?}"
             );
             assert!(
@@ -1032,17 +1076,15 @@ mod tests {
             );
             hold.release();
             assert_eq!(
-                s.join_writer(b2),
-                super::WriterState::Ended {
-                    reason: super::WriterEnd::Closed
-                }
+                s.join_writer(),
+                urdr::StoreState::Ended(urdr::state::End::Closed)
             );
         })
         .unwrap();
     }
 
-    // [D] pure (red 2 of `hs2-r1`): a writer that ended at a crash before it read the close (its answer's sender went with
-    // it) is `Ended` with the crash as its reason, at once: never read as a writer past its bound.
+    // [D] pure (red 2 of `hs2-r1`): a store thread that ended at a crash before it read the close is `Ended(Panicked)`
+    // (the crash is a panic before the commit), at once: never read as a writer past its bound.
     #[test]
     fn a_writer_that_ended_at_a_crash_closes_as_ended() {
         saman::entry(|b| {
@@ -1056,9 +1098,7 @@ mod tests {
             // the clock stands still: only an answer or the thread's end ends this wait
             assert_eq!(
                 s.close(b, super::super::store::CLOSE_BOUND),
-                super::WriterState::Ended {
-                    reason: super::WriterEnd::Crashed
-                }
+                urdr::StoreState::Ended(urdr::state::End::Panicked)
             );
             assert!(
                 Store::open_writer(b, &dir.path().join("jobs.db")).is_ok(),
@@ -1081,16 +1121,7 @@ mod tests {
             s.enter(job("xa", &[]), None, &ctx(100)).unwrap();
             s.seal();
             let state = s.close(b, std::time::Duration::ZERO);
-            assert!(
-                matches!(
-                    state,
-                    super::WriterState::Stuck {
-                        call: super::WriterCall::Held,
-                        ..
-                    }
-                ),
-                "{state:?}"
-            );
+            assert!(matches!(state, urdr::StoreState::Stuck { .. }), "{state:?}");
             let second = Store::open_writer(b, &file)
                 .err()
                 .expect("a second writer is refused");
@@ -1098,10 +1129,8 @@ mod tests {
             assert!(s.reopen(b).is_err(), "the store's own reopen is refused");
             hold.release();
             assert_eq!(
-                s.join_writer(b),
-                super::WriterState::Ended {
-                    reason: super::WriterEnd::Closed
-                }
+                s.join_writer(),
+                urdr::StoreState::Ended(urdr::state::End::Closed)
             );
             s.reopen(b).expect("the reopen after the end");
             assert!(s.get("xa").is_some(), "the held batch was committed");
@@ -1231,7 +1260,7 @@ mod tests {
             })
             .unwrap();
             prop_assert!(
-                matches!(closed, super::super::WriterState::Ended { .. }),
+                matches!(closed, urdr::StoreState::Ended(_)),
                 "the writer ends: {:?}",
                 closed
             );

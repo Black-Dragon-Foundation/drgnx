@@ -313,6 +313,7 @@ fn a_queue_whose_last_handle_drops_on_its_owner_thread_frees_the_lease_before_th
                 dir.path(),
             ),
             store: dir.path().join("jobs.db"),
+            disks: urdr::disk::Disks::default(),
         };
         // every shared handle dropped while the owner is in its batch: the owner thread holds the queue
         let weak = Arc::downgrade(&q);
@@ -350,6 +351,7 @@ fn a_queue_owner_dropped_without_end_panics() {
                     dir.path(),
                 ),
                 store: dir.path().join("jobs.db"),
+                disks: urdr::disk::Disks::default(),
             },
         )
         .unwrap();
@@ -367,9 +369,12 @@ fn an_end_of_another_file_does_not_open_this_one() {
         assert!(first.ended().is_none(), "a writer that runs has no end");
         first.close(b2, jb::CLOSE_BOUND);
         let ended = first.ended().expect("a joined writer has its end");
-        let refused = jb::Store::open_writer_after(b2, &b.path().join("jobs.db"), &ended);
+        let disks = urdr::disk::Disks::default();
+        let refused = jb::Store::open_writer_after(b2, &b.path().join("jobs.db"), &ended, &disks);
         assert_eq!(refused.err().map(|e| e.kind()), Some(villa::Kind::Conflict));
-        assert!(jb::Store::open_writer_after(b2, &a.path().join("jobs.db"), &ended).is_ok());
+        assert!(
+            jb::Store::open_writer_after(b2, &a.path().join("jobs.db"), &ended, &disks).is_ok()
+        );
     })
     .unwrap();
 }
@@ -781,9 +786,7 @@ fn a_closed_store_holds_no_connection_to_its_file() {
         assert_eq!(writers_of(b, &file), 1, "open");
         assert_eq!(
             store.close(b, jb::CLOSE_BOUND),
-            jb::WriterState::Ended {
-                reason: jb::WriterEnd::Closed
-            },
+            urdr::StoreState::Ended(urdr::state::End::Closed),
             "the writer ended in time"
         );
         assert_eq!(writers_of(b, &file), 0, "closed");

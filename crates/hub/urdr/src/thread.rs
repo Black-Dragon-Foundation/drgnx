@@ -18,8 +18,8 @@ use std::time::Duration;
 use stund::Instant;
 use tokio::sync::{mpsc, oneshot, watch};
 
-/// The bound of a store's queue.
-pub(crate) const QUEUE: usize = 256;
+/// The bound of a store's queue (an owner that hands over writes reads [`Handle::queued`] against it).
+pub const QUEUE: usize = 256;
 
 /// How many background requests wait for the thread at most, the one that runs not counted: a background caller that
 /// finds the room taken waits for it (its own backpressure), an interactive caller never does.

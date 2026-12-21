@@ -49,7 +49,7 @@ pub use rusqlite::{Connection, Transaction, params_from_iter};
 pub use saman::owner::Stopper;
 pub use schema::Schema;
 pub use state::StoreState;
-pub use thread::{Handle, Lane, READERS, Store};
+pub use thread::{Handle, Lane, QUEUE, READERS, Store};
 pub use writes::{OnAcks, OnFail, OpenOutcome, OpenRule, Seq, Writes};
 
 pub type Result<T> = std::result::Result<T, Error>;
