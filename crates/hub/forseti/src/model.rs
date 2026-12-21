@@ -722,11 +722,6 @@ pub enum WaitReason {
     /// What the job needs is on no allow-list of its project: each entry that is missing, with the words that name it and
     /// the command that allows it (`ratatoskr jobs allow PROJECT CLASS VALUE`). Never empty.
     NotAllowed(Vec<AllowNeed>),
-    /// The running jobs' expected IO, with this one's, is more than the runner's disk can move.
-    IoBandwidth {
-        need_mbps: f64,
-        free_mbps: f64,
-    },
     /// Every folder of the stage's output pool is held by a running job (`sleipnir::sync::outputs`); OUTPUT is the
     /// output's name.
     OutputBusy {

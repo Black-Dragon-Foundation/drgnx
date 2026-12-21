@@ -69,10 +69,6 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::State { dir, holder } => {
             format!("{} is held by job {holder}", dir.display())
         }
-        WaitReason::IoBandwidth {
-            need_mbps,
-            free_mbps,
-        } => format!("needs {need_mbps:.0} MiB/s of disk bandwidth; {free_mbps:.0} MiB/s is free"),
         WaitReason::IslandBusy => "the timing island is busy".into(),
         WaitReason::NoIsland => {
             "its machine has no timing island (a whole-machine run asks for whole_machine)".into()
