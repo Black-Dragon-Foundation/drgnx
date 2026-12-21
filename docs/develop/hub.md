@@ -5197,7 +5197,9 @@ learns of it (a job with no rows arms the settle). A runner hears `job-waiting` 
 placement filter for it, and `head`: the first waiting job of the highest effective priority that passes it, with its
 need there, `Queue::tell_runners`) on change and after each `hello-ok`; its controller makes room from lower-priority
 jobs for an urgent or gate head (the priority room, `docs/develop/sleipnir.md`), and the store shows a job it froze so as
-`FrozenWhy::Priority`. The head (the first waiting job of the highest effective
+`FrozenWhy::Priority`; while the room holds the runner, the jobs it holds wait with `WaitReason::PriorityRoom` ("its
+runner keeps room for a waiting job of priority 1"), not with a busy runner's words. The head (the first waiting job of
+the highest effective
 priority) that no pull served for `head-wait` (three windows, 6 s; the one timer of this, `Deadline::HeadWait`) drains
 on ONE runner, the one where it finishes earliest (`forseti::finish_with`): only that runner hears `no-job` with
 `head.drain_here`; every other runner keeps its pulls (`Queue::tell_runners`). A runner's `admit` is answered with

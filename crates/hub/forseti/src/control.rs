@@ -73,9 +73,10 @@ impl Reason {
             Reason::Settle => WaitReason::Gap {
                 secs: WINDOW_MS / 1000,
             },
-            Reason::ModeChange | Reason::ContentionOom | Reason::PriorityRoom { .. } => {
-                WaitReason::Busy
-            }
+            Reason::ModeChange | Reason::ContentionOom => WaitReason::Busy,
+            Reason::PriorityRoom { prio } => WaitReason::PriorityRoom {
+                prio: prio.number(),
+            },
         }
     }
 }
@@ -159,6 +160,9 @@ pub struct Ctl {
 pub struct RoomAct {
     pub prio: Priority,
     pub acted_ms: u64,
+    /// The free for jobs when it acted, MiB: what a freeze truly freed is the rise from it (the user's choice A,
+    /// 2026-12-21), never the frozen jobs' need on paper.
+    pub free_mib: i64,
 }
 
 /// The head of the hub's queue that waits for room on this runner: its priority and its `mem_p95`, MiB (the hub's
@@ -247,6 +251,8 @@ pub enum Event {
     JobEnded(JobId),
     Killed(JobId),
     Thawed(JobId),
+    /// The platform refused the freeze of a job (`serve` undid its record): the job runs, and no state names it frozen.
+    FreezeFailed(JobId),
     /// A change of the work slice's `memory.events`.
     WorkEvents {
         oom_grew: bool,

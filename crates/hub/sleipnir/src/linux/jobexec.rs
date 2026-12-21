@@ -779,14 +779,13 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
                     }
                     // wait for the next word; the bounds with no event are the guard's next reading, the time box and the
                     // look at the job's memory ([`jobwait::PEAK_EVERY`])
-                    let at = t0.elapsed();
-                    let within = jobwait::PEAK_EVERY
-                        .min(next.saturating_sub(at))
-                        .min(boxed.saturating_sub(at));
+                    let within =
+                        wait_bound(t0.elapsed(), next, boxed, ctl.frozen_since_ms.is_some());
                     match &wait {
                         Some(w) => {
                             w.until(b, within);
                         }
+                        // timer: deadline — a kernel with no pidfd gives the job's end no event; the wait is the loop's bound
                         None => stund::sleep_blocking(within.min(jobwait::NO_PIDFD_EVERY)),
                     }
                 }
@@ -1106,12 +1105,42 @@ fn judge_run(
     }
 }
 
+/// How long job-exec's wait may last at AT (the job's run time): the look at the job's memory
+/// ([`jobwait::PEAK_EVERY`]), the time box BOXED and the progress guard's next reading NEXT, which a FROZEN job does not
+/// read: its reading is no bound (it stays in the past while the job is frozen, and a bound of zero is a spin). The thaw
+/// writes the `control` record, a file moved into the attempt's folder, which wakes the wait.
+fn wait_bound(at: Duration, next: Duration, boxed: Duration, frozen: bool) -> Duration {
+    let guard = if frozen {
+        Duration::MAX
+    } else {
+        next.saturating_sub(at)
+    };
+    jobwait::PEAK_EVERY.min(guard).min(boxed.saturating_sub(at))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     mod oom;
     mod rk;
+
+    /// [D] pure (the freeze hang of 2026-12-21: job-exec's main thread spun at 83 % of a core while its job was frozen)
+    /// A frozen job's guard is not read, so its passed reading is no bound: the wait still waits (the look at the memory,
+    /// the box); an unfrozen job's passed reading is due at once.
+    #[test]
+    fn a_frozen_jobs_wait_never_spins_on_the_guards_passed_reading() {
+        let (at, next, boxed) = (
+            Duration::from_secs(100),
+            Duration::from_secs(60),
+            Duration::from_secs(3600),
+        );
+        assert_eq!(wait_bound(at, next, boxed, true), jobwait::PEAK_EVERY);
+        assert_eq!(wait_bound(at, next, boxed, false), Duration::ZERO);
+        // the box bounds a frozen job's wait too
+        let near = Duration::from_millis(100_300);
+        assert_eq!(wait_bound(at, next, near, true), Duration::from_millis(300));
+    }
 
     fn spec(log: &Path) -> JobExec {
         JobExec {

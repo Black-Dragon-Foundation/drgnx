@@ -56,6 +56,15 @@ fn jobs_why_names_the_missing_pull_not_memory() {
     .unwrap();
 }
 
+// [D] pure (the freeze hang of 2026-12-21: every job waited "its runner is answering other offers" while a priority room
+// held the runner) A priority room's hold is worded as the room kept for the waiting job, never as a busy runner
+#[test]
+fn a_priority_rooms_hold_names_the_room_not_a_busy_runner() {
+    let text = super::super::words::wait_text(&forseti::WaitReason::PriorityRoom { prio: 1 });
+    assert!(text.contains("priority 1"), "{text}");
+    assert!(!text.contains("answering other offers"), "{text}");
+}
+
 // [D] pure (5.6): a runner whose controller holds for memory pressure over the away target says why in the target's
 // words: the signal, its value and the target of the mode
 #[test]

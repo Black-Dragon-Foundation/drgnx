@@ -42,10 +42,14 @@ pub struct Calls {
     pub start_limits: Vec<(String, Vec<(String, String)>)>,
     /// The jobs frozen (the controller's freeze, the user's pause), in order.
     pub paused: Vec<String>,
+    /// Whether the fake's pause fails (podman's error): the freeze is asked and refused.
+    pub pause_fails: bool,
     /// The jobs let go on after a freeze.
     pub unpaused: Vec<String>,
     /// Each reclaim asked of a frozen job: the job and the MiB.
     pub reclaimed: Vec<(String, u64)>,
+    /// The MiB each reclaim truly frees: the fake's available memory rises by it (0: a reclaim that moves nothing).
+    pub reclaim_frees_mib: u64,
     /// The cleanup passes started.
     pub cleanups: usize,
     /// The thread each cleanup pass ran on, by name.
@@ -434,7 +438,11 @@ impl Platform for Fake {
         Ok(())
     }
     fn pause(&self, _b: &saman::Blocking, id: &str) -> villa::Result<()> {
-        saman::lock(&self.calls).paused.push(id.to_string());
+        let mut c = saman::lock(&self.calls);
+        c.paused.push(id.to_string());
+        if c.pause_fails {
+            return Err(villa::Error::io(format!("podman pause {id}: refused")));
+        }
         Ok(())
     }
     fn unpause(&self, _b: &saman::Blocking, id: &str) -> villa::Result<()> {
@@ -442,9 +450,11 @@ impl Platform for Fake {
         Ok(())
     }
     fn reclaim(&self, _b: &saman::Blocking, id: &str, _file: &str, mib: u64) -> villa::Result<()> {
-        saman::lock(&self.calls)
-            .reclaimed
-            .push((id.to_string(), mib));
+        let mut c = saman::lock(&self.calls);
+        c.reclaimed.push((id.to_string(), mib));
+        if c.reclaim_frees_mib > 0 {
+            *saman::lock(&self.avail_mib) += c.reclaim_frees_mib;
+        }
         Ok(())
     }
     fn weight_unit(&self, _b: &saman::Blocking, _id: &str) -> Option<String> {

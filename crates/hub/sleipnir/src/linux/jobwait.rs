@@ -6,7 +6,8 @@
 //!
 //! Three times have no event, and each is a bound on the wait, never a tick of its own:
 //! - the job's time box: a deadline the spec sets;
-//! - the progress guard's reading (`period_s`): a job that stalls writes and uses nothing, so no event says it;
+//! - the progress guard's reading (`period_s`): a job that stalls writes and uses nothing, so no event says it; a frozen
+//!   job's guard is not read, so its reading is no bound then (a passed reading was a bound of zero: a spin);
 //! - the peak of the job's memory ([`PEAK_EVERY`]): the kernel gives no word that `memory.current` grew (a `memory.high`
 //!   set ahead of the peak would give one, and would throttle the job: the livelock of proof run 10j2).
 

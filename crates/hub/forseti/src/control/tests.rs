@@ -1324,6 +1324,95 @@ fn the_freeze_follows_a_window_that_still_finds_no_room() {
     );
 }
 
+/// The room of `room_facts` after its freeze of `a` for a P1 head: the controller, and the facts one window after the
+/// freeze with `a` frozen (as `serve` says it) and FREED MiB more available (what the freeze and its reclaim truly freed).
+fn room_after_freeze(freed: u64) -> (Ctl, Facts) {
+    let mut f = room_facts();
+    let (n, _) = run(&room_ctl(&f, Priority::P1), &f, Event::Window);
+    f.running[0].slowed = true;
+    f.now_ms += WINDOW_MS;
+    let (n, a) = run(&n, &f, Event::Window);
+    assert!(
+        a.iter()
+            .any(|x| matches!(x, Action::Freeze { job, .. } if *job == id("a"))),
+        "{a:?}"
+    );
+    let since = f.now_ms;
+    f.running[0] = prio_frozen(f.running[0].clone(), since);
+    f.now_ms += WINDOW_MS;
+    f.avail_mib += freed;
+    (n, f)
+}
+
+/// [D] (the freeze hang of 2026-12-21; choice A, the user 2026-12-21) A freeze that frees nothing (no swap taken, its
+/// reclaim moved nothing) is seen one window later by the free memory that did not rise: the room thaws its frozen job
+/// and ends at once; it freezes nothing more, and nothing waits for `freeze-max`.
+#[test]
+fn a_room_whose_freeze_frees_nothing_thaws_and_ends_one_window_later() {
+    let (n, f) = room_after_freeze(0);
+    let (n2, a) = run(&n, &f, Event::Window);
+    assert!(a.contains(&Action::Thaw { job: id("a") }), "{a:?}");
+    assert!(
+        !a.iter().any(|x| matches!(x, Action::Freeze { .. })),
+        "{a:?}"
+    );
+    assert_eq!(n2.room, None);
+    assert!(
+        !matches!(
+            n2.state,
+            State::Freeze { .. }
+                | State::Slow {
+                    reason: Reason::PriorityRoom { .. },
+                    ..
+                }
+        ),
+        "{:?}",
+        n2.state
+    );
+    assert!(
+        n2.cooldown[&id("a")].until_ms > f.now_ms,
+        "a thaw starts its cooldown"
+    );
+}
+
+/// [D] (choice A) A freeze whose memory truly left (the free memory rose) keeps its job frozen: the room goes on.
+#[test]
+fn a_room_whose_freeze_freed_memory_keeps_it() {
+    let (n, f) = room_after_freeze(2000);
+    let (_, a) = run(&n, &f, Event::Window);
+    assert!(!a.contains(&Action::Thaw { job: id("a") }), "{a:?}");
+}
+
+/// [D] (the freeze hang of 2026-12-21) A freeze the platform refused (`serve` undid the job's record): its job goes into
+/// its cooldown, no state names it frozen, and the room's next stage freezes another candidate, never it again.
+#[test]
+fn a_refused_freeze_puts_its_job_in_cooldown_and_the_room_moves_on() {
+    let mut f = room_facts();
+    let (n, _) = run(&room_ctl(&f, Priority::P1), &f, Event::Window);
+    f.running[0].slowed = true;
+    f.now_ms += WINDOW_MS;
+    let (n, _) = run(&n, &f, Event::Window);
+    // `a` is not frozen: the facts say it runs
+    let (n2, _) = run(&n, &f, Event::FreezeFailed(id("a")));
+    assert!(
+        n2.cooldown[&id("a")].until_ms > f.now_ms,
+        "{:?}",
+        n2.cooldown
+    );
+    assert!(
+        !matches!(&n2.state, State::Freeze { job, .. } if *job == id("a")),
+        "{:?}",
+        n2.state
+    );
+    f.now_ms += WINDOW_MS;
+    let (_, a) = run(&n2, &f, Event::Window);
+    assert!(
+        !a.iter()
+            .any(|x| matches!(x, Action::Freeze { job, .. } if *job == id("a"))),
+        "{a:?}"
+    );
+}
+
 #[test]
 fn no_freeze_when_candidates_cannot_free_the_head_need() {
     let mut f = room_facts();
@@ -1504,4 +1593,15 @@ fn the_room_ends_when_the_head_fits_and_unslows_its_jobs() {
     assert!(a.contains(&Action::Unslow { job: id("a") }), "{a:?}");
     assert_eq!(n1.room, None);
     assert!(n1.slowed.is_empty());
+}
+
+/// [D] (the freeze hang of 2026-12-21) The hold of a priority room is its own wait, with the waiting job's priority, not
+/// a busy runner's.
+#[test]
+fn a_priority_rooms_hold_is_its_own_wait_reason() {
+    let r = Reason::PriorityRoom { prio: Priority::P1 };
+    assert_eq!(
+        r.wait_reason(Mode::Away),
+        crate::model::WaitReason::PriorityRoom { prio: 1 }
+    );
 }

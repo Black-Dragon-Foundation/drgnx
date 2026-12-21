@@ -334,7 +334,7 @@ containers sit beside it in the job slice at 1000.
   attempt's folder (the scheduler's `kill_reason`) and a write of the slice's `memory.events` (an OOM kill counted) wake
   it, through one `poll`. Each wake it reads what it always read, so a missed word costs one bound, never a verdict.
   The bounds with no event: the time box (a deadline the spec sets), the progress guard's reading (`period_s`; a stalled
-  job writes nothing) and a look at the job's memory every second (`PEAK_EVERY`; the kernel says no word when
+  job writes nothing; no bound while the job is frozen, as the guard does not read then, `jobexec::wait_bound`) and a look at the job's memory every second (`PEAK_EVERY`; the kernel says no word when
   `memory.current` grows). Where there is no pidfd (a kernel before 5.3), the loop looks every 100 ms and says so once.
   On macOS the same `Wait` uses a kqueue (`mod macos`): `EVFILT_PROC` with `NOTE_EXIT` for the command's end and
   `EVFILT_VNODE` for a watched file, and the `until` deadline is the `kevent` timeout. `kvedja`'s `OsWake` uses the
@@ -2044,7 +2044,9 @@ priority, youngest, acted on least; never a protected job, the health canary or 
   `froze` frame (`need_mib`, `signal`, `pct`, `since_ms`, `box_left_s`). The thaw needs every pressure under its hold
   target and the memory available over the job's need and the cache margin (`cache-margin-mib`); the cooldown before a
   job may freeze again doubles with each freeze. The runner thaws the job itself and sends `thawed` (`frozen_ms`). A
-  freeze longer than `freeze-max` gets the one-job kill.
+  freeze longer than `freeze-max` gets the one-job kill. A freeze the platform refuses (`podman pause` fails) is undone:
+  the `control` record says the job runs again, the hub hears no `froze`, and the controller hears
+  `Event::FreezeFailed`: the job goes into its cooldown and no state names it frozen.
 - **The one-job kill** (present, no swap): the kill with the reason `evicted`, of the rank's first.
 
 **The priority room** (`docs/specs/drgnx/2026-12-20-priority-room-design.md`). `job-waiting` carries the runner's room
@@ -2058,8 +2060,12 @@ not protected, not near its end, not in its freeze cooldown; lowest priority, th
 the head still does not fit, freezes candidates in rank order until their need covers the lack (`Action::Freeze` with
 `for_prio`; the `control` record's `for_prio`, `froze.for_prio`, and in the hello list `FrozenInfo.for_prio`). It never
 kills for priority. The room ends, and its slowed jobs are unslowed, when the head fits (the controller pulls it), goes,
-changes, takes no room, or a hold target is over. A priority-frozen job thaws, in the reverse of the rank while the thaw
-rule holds, when no head of its freeze's priority or higher waits; at `freeze-max` it thaws whatever the memory, and its
+changes, takes no room, or a hold target is over. What a freeze freed is only what truly left: the freeze's
+`memory.reclaim` goes to the cgroup the job's processes are in, and the room counts the rise of free for jobs since it
+acted (`RoomAct::free_mib`), never the frozen jobs' need. With no rise one window after a freeze (no swap taken, the
+reclaim moved nothing) the room thaws its frozen jobs (each starts its cooldown) and ends at once, so a freeze that
+frees nothing holds the machine one window, not until `freeze-max` (choice A, the user 2026-12-21). A priority-frozen
+job thaws, in the reverse of the rank while the thaw rule holds, when no head of its freeze's priority or higher waits; at `freeze-max` it thaws whatever the memory, and its
 cooldown starts. The hub shows it as `FrozenWhy::Priority` ("frozen by its runner for a waiting P1 job").
 
 Each act is written first in the attempt's `control` record (`jobexec::Control`), then done, and a paused or killed job
