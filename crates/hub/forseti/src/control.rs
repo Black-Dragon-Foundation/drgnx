@@ -73,9 +73,10 @@ impl Reason {
             Reason::Settle => WaitReason::Gap {
                 secs: WINDOW_MS / 1000,
             },
-            Reason::ModeChange | Reason::ContentionOom | Reason::PriorityRoom { .. } => {
-                WaitReason::Busy
-            }
+            Reason::ModeChange | Reason::ContentionOom => WaitReason::Busy,
+            Reason::PriorityRoom { prio } => WaitReason::PriorityRoom {
+                prio: prio.number(),
+            },
         }
     }
 }
