@@ -184,11 +184,7 @@ fn repo_in(b: &saman::Blocking, dir: &std::path::Path, name: &str) -> std::path:
 }
 
 /// An agent process of KIND (a `sleep`) working in DIR: the child and its bridge identity `ext:KIND:PID-HASH`.
-fn agent_in(
-    b: &saman::Blocking,
-    kind: &str,
-    dir: &std::path::Path,
-) -> (std::process::Child, AgentId) {
+fn agent_in(b: &saman::Blocking, kind: &str, dir: &std::path::Path) -> (draugr::StdChild, AgentId) {
     let kid = crate::proc::Command::new("sleep")
         .arg("600")
         .current_dir(dir)
@@ -381,7 +377,7 @@ fn at_start_the_claims_of_a_gone_agent_end() {
 #[test]
 fn an_applied_clear_resets_the_sessions_seen_ledger() {
     use hefill::seen::{SeenEvent, SeenState, transition};
-    saman::entry(|b| {
+    saman::entry(|_b| {
         saman::block_on_current(async move {
             let w = world().await;
             let open = |key: &'static str| {

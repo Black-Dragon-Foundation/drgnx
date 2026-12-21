@@ -1425,7 +1425,7 @@ fn a_read_of_a_rust_file_is_refused_with_the_same_range_as_code_read() {
     assert!(!out.expect("a deny").contains("\\\"lines\\\""));
     assert_eq!(
         grep_files(&read_call(json!({"file_path": file})), &cx),
-        [file.clone()]
+        std::slice::from_ref(&file)
     );
     // a path the project does not serve
     let (v, out) = decide_grep(&read_call(json!({"file_path": "/etc/hosts"})), &cx);

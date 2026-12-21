@@ -366,7 +366,7 @@ async fn binding_of(front: &Front, key: &AgentId) -> Option<String> {
         .await
         .ok()?
         .ok()?;
-    let root = eykt::project::repo_of(&front.writer.db, &cwd)
+    let root = norn::project::folder::repo_of(&front.writer.db, &cwd)
         .await
         .ok()??
         .root;
