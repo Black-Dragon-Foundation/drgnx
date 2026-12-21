@@ -7,7 +7,8 @@ use super::super::transport::{Channel, Channels, Redial};
 use sleipnir::serve::platform::Platform;
 use sleipnir::serve::{self, Config};
 use std::os::unix::net::UnixStream;
-use std::sync::{Arc, Weak};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex, Weak};
 
 /// The platform `serve` runs on in a test: a double of the OS.
 /// It gets the token of the thread that runs `serve`.
@@ -20,8 +21,48 @@ pub(crate) struct Link {
     pub ended: tokio::sync::oneshot::Receiver<i32>,
 }
 
-/// `serve` on CFG in a thread of its own, over a socket pair; the channels the hub's session takes.
-pub(crate) fn link(cfg: &Config, platform: &Platforms) -> villa::Result<Link> {
+/// A line for the probe, and where the probe says that it wrote it.
+type ProbeLine = (String, tokio::sync::oneshot::Sender<()>);
+
+/// The running `serve`'s probe (`exec::Hooks::runner_probe`, the hub's `__test_runner_line`): a thread that `serve`'s
+/// own thread starts, which writes each line it is given as a line of the runner (`annall::err_line`), as `serve`'s own
+/// threads write theirs. One thread per `serve`: set at its start, and taken at its end, which ends the thread.
+#[derive(Default)]
+pub struct Probe(Mutex<Option<Sender<ProbeLine>>>);
+
+impl Probe {
+    /// TEXT written as a line by the running `serve`'s probe thread, and awaited: false when no `serve` runs.
+    pub async fn line(&self, text: &str) -> bool {
+        let (said, heard) = tokio::sync::oneshot::channel();
+        let sent = saman::lock(&self.0)
+            .as_ref()
+            .is_some_and(|probe| probe.send((text.to_string(), said)).is_ok());
+        sent && heard.await.is_ok()
+    }
+
+    /// The probe thread of the `serve` that runs on this thread, started from this thread, so that it carries what this
+    /// thread carries.
+    fn start(&self) -> villa::Result<()> {
+        let (lines, at_probe) = channel::<ProbeLine>();
+        saman::spawn_thread("local-runner-probe", move |b| {
+            while let Ok((text, said)) = saman::recv(b, &at_probe) {
+                annall::err_line(&text);
+                annall::done(said.send(()).map_err(|_| "gone"), "the runner's probe");
+            }
+        })?;
+        *saman::lock(&self.0) = Some(lines);
+        Ok(())
+    }
+
+    /// The end of the probe's thread, at the end of its `serve`.
+    fn end(&self) {
+        drop(saman::lock(&self.0).take());
+    }
+}
+
+/// `serve` on CFG in a thread of its own, over a socket pair, with PROBE's thread started from that thread; the
+/// channels the hub's session takes.
+pub(crate) fn link(cfg: &Config, platform: &Platforms, probe: &Arc<Probe>) -> villa::Result<Link> {
     let (hub, there) = UnixStream::pair().map_err(|e| villa::Error::io(e.to_string()))?;
     hub.set_nonblocking(true)
         .map_err(|e| villa::Error::io(e.to_string()))?;
@@ -30,9 +71,11 @@ pub(crate) fn link(cfg: &Config, platform: &Platforms) -> villa::Result<Link> {
         .try_clone()
         .map_err(|e| villa::Error::io(e.to_string()))?;
     let (done, ended) = tokio::sync::oneshot::channel();
-    let (cfg, platform) = (cfg.clone(), platform.clone());
+    let (cfg, platform, probe) = (cfg.clone(), platform.clone(), probe.clone());
     saman::spawn_thread("local-runner", move |b| {
+        annall::done(probe.start(), "the runner's probe");
         let rc = serve::run_on(b, cfg, input, there, |c| platform(b, c));
+        probe.end();
         annall::done(done.send(rc).map_err(|_| "ended"), "the local runner");
     })?;
     let (r, w) = hub.into_split();
@@ -53,14 +96,15 @@ pub(super) fn start(
     queue: &Arc<Queue>,
     cfg: Config,
     platform: Platforms,
+    probe: Arc<Probe>,
     runner: RemoteRunner,
 ) -> villa::Result<()> {
-    let first = link(&cfg, &platform)?;
+    let first = link(&cfg, &platform, &probe)?;
     let session = Session::start(LOCAL, first.channels, queue.route(), queue.link_events());
     queue.register_runner(runner, session);
     queue.keep_runner(crate::clock::spawn(
         "runners:local-runner",
-        supervise(Arc::downgrade(queue), cfg, platform, first.ended),
+        supervise(Arc::downgrade(queue), cfg, platform, probe, first.ended),
     ));
     Ok(())
 }
@@ -71,6 +115,7 @@ async fn supervise(
     queue: Weak<Queue>,
     cfg: Config,
     platform: Platforms,
+    probe: Arc<Probe>,
     mut ended: tokio::sync::oneshot::Receiver<i32>,
 ) {
     let mut lost = 0u32;
@@ -94,7 +139,7 @@ async fn supervise(
             let Some(q) = queue.upgrade().filter(|q| !q.is_stopped()) else {
                 return;
             };
-            match link(&cfg, &platform) {
+            match link(&cfg, &platform, &probe) {
                 Ok(next) => {
                     let session = Session::start(LOCAL, next.channels, q.route(), q.link_events());
                     annall::done(q.set_session(LOCAL, session).await, "the local runner");
