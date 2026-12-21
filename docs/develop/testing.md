@@ -186,6 +186,27 @@ recorded (`unit_rows`, `recordable`); the unit list is kept with the tree's key 
 the gate's stages from it. A tree no run listed has no unit list, so `jobs green` answers "no answer: run the check"
 (exit 2), never green. Jobs the hub runs in process (the local runner) run whole, with no records.
 
+### Output keys
+
+`forseti::unitkey` (pure) holds the keys of a stage with `keys = "output"` (`StageId.output`). Each unit has two keys:
+- the **tree key** `tree_key(scheme, fixed, tree, unit)`: it holds the frozen tree's id, so a hit needs the same tree and
+  no build;
+- the **output key** `output_key(...)`: a hash of four parts, which `KeyParts` keeps for `jobs why`:
+  - the **fixed part**: `StageId::fixed_part`, with the facts that the stage names and no recorder fields;
+  - the **scheme**: `scheme(view_program_digest)`, which holds `UNIT_KEYS_SCHEME` (raise it by hand in each change of
+    the key rules) and the digest of the `drgnx-view` program;
+  - the **view digest**: the view's entries and, for each tree file under them, the path, the mode and the blob (and the
+    commit id for a view with `git`);
+  - the **program digests**: the sorted `(path, sha256)` pairs of every output file that the view shows.
+
+A compiled program holds every compile-time input, so the key needs no dependency parse.
+
+The view rule: `resolve_view(spec, programs, closure)` is the one source of the key and of the runner's binds. A unit's
+view holds its folder, the stage files, its tree extras, its own executables, the non-test executables of the units in
+its dependency closure (never of a unit outside it), the output folders of its closure and its output extras. A change
+of any entry changes the key; a change of a file outside the view does not. A part that cannot be known (an output entry
+with no digest, `git` with no commit id) gives no key, and the unit gets a typed `Unkeyed` reason.
+
 ## Live notebook kernels
 
 `notebook::kernel::tests_live` (ignored rows) start a real ipykernel, over ipc and over loopback tcp: ready, `print`,

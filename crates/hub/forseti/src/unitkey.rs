@@ -9,6 +9,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use sha2::{Digest, Sha256};
+
+use crate::cachekey::Feed;
 use crate::passkey::TreeFile;
 use crate::recorded::Fact;
 
@@ -17,8 +20,16 @@ pub const UNIT_KEYS_SCHEME: &str = "unit-keys-v1";
 
 /// The scheme of a runner whose view program has the digest VIEW_PROGRAM_DIGEST: a different wrapper misses every old
 /// record.
-pub fn scheme(_view_program_digest: &str) -> String {
-    String::new()
+pub fn scheme(view_program_digest: &str) -> String {
+    let mut f = Feed(Sha256::new());
+    f.str("unit-keys-scheme");
+    f.str(UNIT_KEYS_SCHEME);
+    f.str(view_program_digest);
+    hex(f)
+}
+
+fn hex(f: Feed) -> String {
+    f.0.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// What the stage's pack says about the views of an output-keyed stage: the facts, the stage files and the extras.
@@ -140,32 +151,131 @@ pub struct KeyParts {
 /// in it). A program of a unit outside CLOSURE is in no view.
 pub fn resolve_view(
     spec: &ViewSpec,
-    _programs: &UnitPrograms,
-    _closure: &BTreeSet<String>,
+    programs: &UnitPrograms,
+    closure: &BTreeSet<String>,
 ) -> UnitView {
+    let mut tree: BTreeSet<String> = BTreeSet::from([spec.folder.clone()]);
+    tree.extend(spec.stage_files.iter().cloned());
+    let mut outputs = BTreeSet::new();
+    for p in &spec.extra {
+        match p {
+            ViewPath::Tree(t) => tree.insert(t.clone()),
+            ViewPath::Output(o) => outputs.insert(o.clone()),
+        };
+    }
+    let mut exes = BTreeSet::new();
+    for (unit, list) in &programs.by_unit {
+        if !closure.contains(unit) {
+            continue;
+        }
+        let own = *unit == spec.unit;
+        for p in list {
+            match p.kind {
+                ProgramKind::Test if own => {
+                    exes.insert((p.path.clone(), p.sha256.clone()));
+                }
+                ProgramKind::Bin => {
+                    exes.insert((p.path.clone(), p.sha256.clone()));
+                }
+                ProgramKind::Out => {
+                    outputs.insert(p.path.clone());
+                }
+                ProgramKind::Test => {}
+            }
+        }
+    }
     UnitView {
         unit: spec.unit.clone(),
-        ..UnitView::default()
+        tree: tree.into_iter().collect(),
+        git: spec.git,
+        outputs: outputs.into_iter().collect(),
+        exes: exes.into_iter().collect(),
     }
 }
 
 /// The tree key of UNIT at the tree TREE: it holds the scheme and the fixed part, so a hit needs the same tree.
-pub fn tree_key(_scheme: &str, _fixed: &str, _tree: &str, _unit: &str) -> String {
-    String::new()
+pub fn tree_key(scheme: &str, fixed: &str, tree: &str, unit: &str) -> String {
+    let mut f = Feed(Sha256::new());
+    f.str("unit-keys-tree-v1");
+    f.str(scheme);
+    f.str(fixed);
+    f.str(tree);
+    f.str(unit);
+    hex(f)
+}
+
+/// Whether the tree path PATH is the view entry ENTRY or below it.
+fn shown_by(entry: &str, path: &str) -> bool {
+    let e = entry.trim_end_matches('/');
+    path == e || path.strip_prefix(e).is_some_and(|r| r.starts_with('/'))
+}
+
+/// The digest of what a view shows of the tree: its entries and, for each file under them, the path, the mode and the
+/// blob; with `git`, the commit id too.
+fn view_digest(view: &UnitView, files: &[TreeFile], commit: Option<&str>) -> Option<String> {
+    let mut f = Feed(Sha256::new());
+    f.str("unit-keys-view-v1");
+    f.0.update([view.git as u8]);
+    if view.git {
+        f.str(commit?);
+    }
+    f.0.update((view.tree.len() as u64).to_le_bytes());
+    for e in &view.tree {
+        f.str(e);
+    }
+    f.0.update((view.outputs.len() as u64).to_le_bytes());
+    for o in &view.outputs {
+        f.str(o);
+    }
+    let mut shown: Vec<&TreeFile> = files
+        .iter()
+        .filter(|t| view.tree.iter().any(|e| shown_by(e, &t.path)))
+        .collect();
+    shown.sort_by(|a, b| a.path.cmp(&b.path));
+    f.0.update((shown.len() as u64).to_le_bytes());
+    for t in shown {
+        f.str(&t.path);
+        f.0.update(t.mode.unwrap_or(0).to_le_bytes());
+        f.str(&t.blob);
+    }
+    Some(hex(f))
 }
 
 /// The output key of the unit whose view is VIEW, at the tree FILES. OUT_DIGESTS are the digests of the output entries
 /// of the view; COMMIT is the job's commit id, which a view with `git` needs. None when a part cannot be known: an
 /// output entry with no digest, or `git` with no commit.
 pub fn output_key(
-    _scheme: &str,
-    _fixed: &str,
-    _view: &UnitView,
-    _files: &[TreeFile],
-    _out_digests: &[(String, String)],
-    _commit: Option<&str>,
+    scheme: &str,
+    fixed: &str,
+    view: &UnitView,
+    files: &[TreeFile],
+    out_digests: &[(String, String)],
+    commit: Option<&str>,
 ) -> Option<KeyParts> {
-    Some(KeyParts::default())
+    let view_part = view_digest(view, files, commit)?;
+    let mut programs: BTreeSet<(String, String)> = view.exes.iter().cloned().collect();
+    for o in &view.outputs {
+        let (_, digest) = out_digests.iter().find(|(p, _)| p == o)?;
+        programs.insert((o.clone(), digest.clone()));
+    }
+    let programs: Vec<(String, String)> = programs.into_iter().collect();
+    let mut f = Feed(Sha256::new());
+    f.str("unit-keys-output-v1");
+    f.str(scheme);
+    f.str(fixed);
+    f.str(&view_part);
+    f.0.update((programs.len() as u64).to_le_bytes());
+    for (path, sha) in &programs {
+        f.str(path);
+        f.str(sha);
+    }
+    Some(KeyParts {
+        fixed: fixed.to_string(),
+        scheme: scheme.to_string(),
+        view: view_part,
+        programs,
+        key: hex(f),
+    })
 }
 
 #[cfg(test)]

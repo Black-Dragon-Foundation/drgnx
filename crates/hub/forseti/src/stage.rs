@@ -67,9 +67,13 @@ pub struct StageId {
 
 impl StageId {
     /// The fixed part of every manifest key of this stage for the machine facts FACTS (only the facts the stage names
-    /// count); none for a stage that is not traced.
+    /// count); none for a stage that is neither traced nor output-keyed. An output-keyed stage has no recorder fields.
     pub fn fixed_part(&self, facts: &BTreeMap<String, String>) -> Option<String> {
-        let named = self.recorded.as_ref()?;
+        let named = self
+            .recorded
+            .as_ref()
+            .or(self.output.as_ref().map(|o| &o.facts))?;
+        let traced = self.recorded.is_some();
         let all = facts;
         // only the named facts. A fact that the machine could not say gives no key at all: a key must never be the same
         // for a machine whose fact is unknown and for one whose fact is known (audit R6)
@@ -91,8 +95,12 @@ impl StageId {
             toolchain_key: &self.toolchain,
             artifact_keys: &artifact_keys,
             facts: &facts,
-            recorder: all.get("recorder").map_or("", String::as_str),
-            trace_tables: &self.recorder_tables,
+            recorder: if traced {
+                all.get("recorder").map_or("", String::as_str)
+            } else {
+                ""
+            },
+            trace_tables: if traced { &self.recorder_tables } else { "" },
         }))
     }
 
@@ -133,6 +141,34 @@ impl StageId {
             words.dedup();
             for w in words {
                 f.str(w);
+            }
+        }
+        // an output-keyed stage keeps output keys: its records never mix with a declared stage's
+        if let Some(o) = &self.output {
+            f.str("output");
+            let mut words: Vec<&str> = o.facts.iter().map(|x| x.word()).collect();
+            words.sort();
+            words.dedup();
+            for w in words {
+                f.str(w);
+            }
+            f.str("stage-files");
+            for s in &o.stage_files {
+                f.str(s);
+            }
+            f.str("extra-all");
+            for p in &o.extra_all {
+                f.str(&format!("{p:?}"));
+            }
+            for (unit, list) in &o.extra {
+                f.str(unit);
+                for p in list {
+                    f.str(&format!("{p:?}"));
+                }
+            }
+            f.str("git");
+            for u in &o.git {
+                f.str(u);
             }
         }
         hex(f)
