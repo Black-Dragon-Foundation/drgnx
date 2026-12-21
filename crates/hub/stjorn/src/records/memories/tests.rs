@@ -282,13 +282,58 @@ fn a_memory_mirror_an_older_hub_made_is_ended_and_its_file_kept() {
                 .unwrap()
                 .contains(&p)
         );
+        let index = put(&f, "kb/memory/MEMORY.md", "# index\n").await;
+        super::super::mirror::attach(f.mirrors.lane(), &f.db, &index, &id, MEMORY, Some(&f.root))
+            .await
+            .unwrap();
+        let index_before = eitri::fs::read_to_string_async(&index).await.unwrap();
         render_all(f.mirrors.lane(), &f.db).await.unwrap();
         let live = super::super::mirror::live(&f.db).await.unwrap();
         assert!(!live.contains(&p), "{live:?}");
+        for path in [&p, &index] {
+            assert_eq!(
+                super::super::mirror::state(&f.db, path).await.unwrap(),
+                Some(super::super::mirror::State::Detached {
+                    why: super::super::mirror::DetachWhy::RecordOnly
+                }),
+                "{path:?}"
+            );
+        }
         assert!(
             eitri::fs::read_to_string_async(&p).await.is_ok(),
             "the file stays"
         );
+        assert_eq!(
+            eitri::fs::read_to_string_async(&index).await.unwrap(),
+            index_before,
+            "MEMORY.md keeps its bytes"
+        );
+    })
+}
+
+#[test]
+fn the_import_makes_one_record_per_file_and_names_each_refusal() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let mut paths = Vec::new();
+        for i in 0..5 {
+            let text = FACT.replace("desktop-builder", &format!("fact-{i}"));
+            paths.push(put(&f, &format!("kb/memory/fact-{i}.md"), &text).await);
+        }
+        let bad = put(&f, "kb/memory/bad.md", "no front matter here\n").await;
+        paths.push(bad.clone());
+        let r = adopt(f.mirrors.lane(), &f.db, &f.root, &paths, false, false)
+            .await
+            .unwrap();
+        assert_eq!(r.adopted.len(), 5);
+        assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
+        assert!(
+            r.problems[0].to_string().contains("bad.md"),
+            "{:?}",
+            r.problems
+        );
+        assert_eq!(r.adopted.len() + r.problems.len(), paths.len());
+        assert_eq!(count(&f, "memory").await, "5");
     })
 }
 

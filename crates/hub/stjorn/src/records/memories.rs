@@ -400,7 +400,7 @@ fn research_path(root: &Path, r: &Research) -> PathBuf {
 /// The follower's pass for research: every research a mirror at its file (made when it is new, rendered again when its
 /// record changed). A memory is a record only: it has no file mirror and there is no `MEMORY.md` render (the user,
 /// 2026-12-16: the records replace Claude's auto-memory). A mirror an older hub made of a memory file or of `MEMORY.md`
-/// is ended here (`detached`, `forgot`); its file stays as it is, and the hub never deletes it. With no adopted mirror
+/// is ended here (`detached`, `record-only`); its file stays as it is, and the hub never deletes it. With no adopted mirror
 /// there is no org folder, and nothing is rendered. How many mirrors were attached.
 pub async fn render_all(lane: &MirrorLane, db: &CoordDb) -> villa::Result<usize> {
     let live = super::mirror::live(db).await?;
@@ -410,7 +410,7 @@ pub async fn render_all(lane: &MirrorLane, db: &CoordDb) -> villa::Result<usize>
     for path in &live {
         if mirror_kind_of(&root, path) == Some(MEMORY) || *path == root.join("kb/memory/MEMORY.md")
         {
-            super::mirror::forget(lane, db, path, super::mirror::DetachWhy::Forgot).await?;
+            super::mirror::forget(lane, db, path, super::mirror::DetachWhy::RecordOnly).await?;
         }
     }
     let researches = db

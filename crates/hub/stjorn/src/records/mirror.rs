@@ -133,6 +133,8 @@ pub enum DetachWhy {
     Ignored,
     /// The file grew past [`super::MAX_RECORD_BYTES`].
     TooBig,
+    /// The record kind has no file (a memory is a record only); an older hub's mirror of it ended.
+    RecordOnly,
 }
 
 /// What the hub believes the file holds: its digest (none: no file), each piece's stamp in it, and the digests of the

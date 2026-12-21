@@ -197,7 +197,7 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   its stored edits in `mirror_edit`, its open claims in `mirror_claim` and the copies a privacy change kept in
   `held_copy` (norn `migrate18`). The state is `stjorn::records::mirror::State`: `rendering {target, stamps, expect,
   cause}` (committed before the file is written), `clean {rendered, stamps, renders}`, `applying {edit, author}` (the
-  bytes stored first), `held {why, edit}` and `detached {why: forgot | ignored | too-big}`. `mirror::put` is its only
+  bytes stored first), `held {why, edit}` and `detached {why: forgot | ignored | too-big | record-only}`. `mirror::put` is its only
   writer and refuses a move not in `mirror::EXITS`. The pieces' `data.records.mirror` mark is a write-through index of
   the row. Moves run one at a time, in order (the mirrors' queue).
 - **A held mirror's file is never written.** It waits only on the user: `agent-wrote` (a change made under an agent's
@@ -525,7 +525,7 @@ A memory and a research (`docs/research/<repo>/<file>.md`) are records (`norn::w
 so a render of an unchanged record is byte-equal to its file). **A memory has no file** (the user, 2026-12-16: the
 records replace Claude's auto-memory; they are the one store, and a file in context costs tokens): no mirror, no
 `MEMORY.md`, no hub write into `kb/memory/`. A mirror an older hub made of a memory file ends at the next pass
-(`detached`, `forgot`); the file stays as it is, and the hub deletes none.
+(`detached`, `record-only`); the file stays as it is, and the hub deletes none.
 
 - **Kinds.** Entities `memory`, `recap`, `dead_end`, `entity`, `source`, `research`, `finding`; links `anchors`,
   `rests_on`, `cites`, `supports`, `contradicts`, `derived_from`, `mentions`, `found_in`, `recap_of`, `dead_end_of`.
