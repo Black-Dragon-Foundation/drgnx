@@ -457,6 +457,7 @@ mod relay_keys {
             fs_matrix: None,
             installed_bundle: None,
             tmp: None,
+            view: None,
         }
     }
 

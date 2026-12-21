@@ -61,16 +61,46 @@ pub fn entry_name(exe: &Path) -> String {
         .collect()
 }
 
+fn json<T: Serialize>(v: &T) -> villa::Result<String> {
+    serde_json::to_string(v).map_err(|e| villa::Error::internal(format!("the view table: {e}")))
+}
+
 /// Writes the table into DIR: `mounts.json` from CLASSES, and for each program of PROGRAMS that is a test executable of
 /// the unit of one of VIEWS, the file of its path under CLASSES' output folder with the program's sha256 and that view,
 /// unchanged. No other entry is made and none is dropped.
 pub fn write_table(
-    _b: &saman::Blocking,
-    _dir: &Path,
-    _classes: &MountClasses,
-    _views: &[UnitView],
-    _programs: &[crate::proto::ProgramDigest],
+    b: &saman::Blocking,
+    dir: &Path,
+    classes: &MountClasses,
+    views: &[UnitView],
+    programs: &[crate::proto::ProgramDigest],
 ) -> villa::Result<()> {
+    let io = |what: &Path, e: std::io::Error| villa::Error::io(format!("{}: {e}", what.display()));
+    eitri::fs::create_dir_all(b, dir).map_err(|e| io(dir, e))?;
+    // a table that is written again holds the new plan only
+    for old in eitri::fs::read_dir(b, dir).map_err(|e| io(dir, e))? {
+        let old = old.map_err(|e| io(dir, e))?;
+        eitri::fs::remove_file(b, old.path()).map_err(|e| io(&old.path(), e))?;
+    }
+    let put = |name: String, text: String| -> villa::Result<()> {
+        let path = dir.join(name);
+        eitri::fs::write_atomic(b, &path, &text).map_err(|e| io(&path, e))
+    };
+    put(MOUNTS_FILE.into(), json(classes)?)?;
+    for p in programs
+        .iter()
+        .filter(|p| p.kind == forseti::unitkey::ProgramKind::Test)
+    {
+        let Some(view) = views.iter().find(|v| v.unit == p.unit) else {
+            continue;
+        };
+        let exe = Path::new(&classes.out_root).join(&p.path);
+        let entry = ExeEntry {
+            sha256: p.sha256.clone(),
+            view: view.clone(),
+        };
+        put(entry_name(&exe), json(&entry)?)?;
+    }
     Ok(())
 }
 

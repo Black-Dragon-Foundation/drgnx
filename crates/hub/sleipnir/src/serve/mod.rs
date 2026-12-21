@@ -55,6 +55,7 @@ mod telemetry_link;
 pub mod telemetry_nvml;
 pub mod telemetry_store;
 mod testfeed;
+mod units;
 mod wait;
 #[cfg_attr(not(target_os = "linux"), path = "watch_none.rs")]
 mod watch;
@@ -1555,7 +1556,11 @@ impl<W: Write + 'static> Serve<W> {
         let key = (r.job.clone(), r.attempt);
         let (dir, meta) = (l.dir.clone(), l.meta.clone());
         self.units_ask.remove(&key);
-        self.parked.remove(&key);
+        if let Some(phase) = self.parked.remove(&key) {
+            // the machine's end of a wait that the hub stopped: what the wait held goes with its prepared launch (a
+            // build or a hashing that is still running ends alone, and its answer finds no phase)
+            drop(phase.transition(phase::Event::Stop));
+        }
         self.waiting_starts.remove(&key);
         let started = meta.started().is_some();
         let cancel = forseti::attempt::Event::Cancel { at: now_s() };

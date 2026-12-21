@@ -323,7 +323,20 @@ pub struct RunnerArgs {
     /// A job's `/tmp` on disk (a pack's `tmp = "disk"`): this host folder, mounted `rw,Z` at `/tmp` in place of the
     /// default tmpfs, so a big fixture is no memory and no tmpfs quota ([[fedora45-tmp-usrquota]]). A runner only.
     pub tmp: Option<PathBuf>,
+    /// The view of an output-keyed stage's test processes: the wrapper and its table, mounted read-only. A runner only.
+    pub view: Option<ViewMounts>,
 }
+
+/// The job's own copy of the `drgnx-view` binary on the host, and the folder of its view table: mounted `ro,Z` at
+/// [`VIEW_HELPER`] and [`VIEW_TABLE`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewMounts {
+    pub helper: PathBuf,
+    pub table: PathBuf,
+}
+
+/// Where `drgnx-view` and its table appear.
+pub use crate::viewtable::{HELPER as VIEW_HELPER, TABLE_DIR as VIEW_TABLE};
 
 /// The variable that holds a job's deadline, in epoch seconds.
 pub const DEADLINE_ENV: &str = "DRGNX_JOB_DEADLINE";
@@ -342,6 +355,7 @@ impl RunnerArgs {
             fs_matrix: None,
             installed_bundle: None,
             tmp: None,
+            view: None,
         }
     }
 
@@ -358,6 +372,7 @@ impl RunnerArgs {
             fs_matrix: None,
             installed_bundle: None,
             tmp: None,
+            view: None,
         }
     }
 }
@@ -1125,6 +1140,13 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
     if let Some(k) = &req.keys {
         a.push("-v".into());
         a.push(format!("{}:{KEY_HELPER}:ro,Z", mount_source(&k.helper)?).into());
+    }
+    // the view of the test processes: the wrapper and the table the runner wrote (read-only, as the keys' helper is)
+    if let Some(v) = &ra.view {
+        a.push("-v".into());
+        a.push(format!("{}:{VIEW_HELPER}:ro,Z", mount_source(&v.helper)?).into());
+        a.push("-v".into());
+        a.push(format!("{}:{VIEW_TABLE}:ro,Z", mount_source(&v.table)?).into());
     }
     a.push("-w".into());
     a.push(if req.subdir.as_os_str().is_empty() {

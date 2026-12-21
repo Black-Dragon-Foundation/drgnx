@@ -52,8 +52,6 @@ pub(super) enum Event {
     Deadline,
     /// The hub stopped the attempt (cancel).
     Stop,
-    /// This runner started again.
-    Restart,
 }
 
 /// What the owner does. An act that ends the wait gives back the attempt's `P`.
@@ -76,11 +74,19 @@ pub(super) enum Act<P> {
     Red { prep: P },
     /// End as cancelled.
     Cancelled { prep: P },
-    /// End as an infra end of this runner (it restarted).
-    Restarted { prep: P },
 }
 
 impl<P> Phase<P> {
+    /// What the owner keeps for the attempt, in every state.
+    pub(super) fn prep(&self) -> &P {
+        match self {
+            Phase::ParkedListed { prep, .. }
+            | Phase::Building { prep, .. }
+            | Phase::Hashing { prep, .. }
+            | Phase::ParkedBuilt { prep, .. } => prep,
+        }
+    }
+
     /// When the attempt began to wait for the hub's plan, seconds; none while it works (the build, the hashing).
     pub(super) fn since(&self) -> Option<u64> {
         match self {
@@ -100,13 +106,113 @@ impl<P> Phase<P> {
 
     /// Why the attempt is not at an end: what it waits for. Every state has one.
     pub(super) fn reason(&self) -> &'static str {
-        ""
+        match self {
+            Phase::ParkedListed { .. } => "waits for the hub's plan after the listing",
+            Phase::Building { .. } => "the build runs",
+            Phase::Hashing { .. } => "the programs of the build are listed and hashed",
+            Phase::ParkedBuilt { .. } => "waits for the hub's plan after the digests",
+        }
     }
 
     /// The one writer: the next state (none: the attempt left the phases, its end or its run is in the acts) and what to
-    /// do.
-    pub(super) fn transition(self, _ev: Event) -> (Option<Phase<P>>, Vec<Act<P>>) {
-        (None, vec![])
+    /// do. An event that does not belong to the state changes nothing.
+    pub(super) fn transition(self, ev: Event) -> (Option<Phase<P>>, Vec<Act<P>>) {
+        match (self, ev) {
+            (
+                Phase::ParkedListed { prep, .. }
+                | Phase::Building { prep, .. }
+                | Phase::Hashing { prep, .. }
+                | Phase::ParkedBuilt { prep, .. },
+                Event::Stop,
+            ) => (None, vec![Act::Cancelled { prep }]),
+            (
+                Phase::ParkedListed { prep, output, .. },
+                Event::Plan {
+                    skip,
+                    build,
+                    argv,
+                    can_build,
+                },
+            ) => {
+                if skip {
+                    (None, vec![Act::Pass { prep }])
+                } else if build {
+                    // a build that cannot be done (no views here, or a stage with no output keys): the job runs whole
+                    match output {
+                        Some(output) if can_build => {
+                            (Some(Phase::Building { prep, output }), vec![Act::RunBuild])
+                        }
+                        _ => (None, vec![whole(prep)]),
+                    }
+                } else {
+                    (
+                        None,
+                        vec![Act::Launch {
+                            argv,
+                            prep,
+                            built: None,
+                        }],
+                    )
+                }
+            }
+            (
+                Phase::ParkedBuilt {
+                    prep,
+                    output,
+                    programs,
+                    ..
+                },
+                Event::Plan {
+                    skip, build, argv, ..
+                },
+            ) => {
+                if skip {
+                    (None, vec![Act::Pass { prep }])
+                } else if build {
+                    // a second build is no plan the round trip has: the job runs whole
+                    (None, vec![whole(prep)])
+                } else {
+                    (
+                        None,
+                        vec![Act::Launch {
+                            argv,
+                            prep,
+                            built: Some((output, programs)),
+                        }],
+                    )
+                }
+            }
+            (
+                Phase::ParkedListed { prep, .. } | Phase::ParkedBuilt { prep, .. },
+                Event::Deadline,
+            ) => (None, vec![whole(prep)]),
+            (Phase::Building { prep, output }, Event::BuildEnded { ok }) => {
+                if ok {
+                    (Some(Phase::Hashing { prep, output }), vec![Act::Hash])
+                } else {
+                    (None, vec![Act::Red { prep }])
+                }
+            }
+            (Phase::Hashing { prep, output }, Event::Hashed { at, programs }) => (
+                Some(Phase::ParkedBuilt {
+                    prep,
+                    since: at,
+                    output,
+                    programs,
+                }),
+                vec![],
+            ),
+            (state, _) => (Some(state), vec![]),
+        }
+    }
+}
+
+/// The act that runs the job as it is, with no plan's command and no view.
+fn whole<P>(prep: P) -> Act<P> {
+    Act::Launch {
+        argv: false,
+        prep,
+        built: None,
     }
 }
 

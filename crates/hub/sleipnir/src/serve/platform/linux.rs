@@ -23,6 +23,10 @@ use std::time::Duration;
 const PX_IMAGE_LIMIT: Duration = Duration::from_secs(60);
 /// How long a stage's units command may run before the job goes without pass records.
 const UNITS_LIMIT: Duration = Duration::from_secs(120);
+/// How long the build phase of an output-keyed stage may make no progress (no CPU, no bytes) before it is killed.
+const BUILD_LIMIT: Duration = Duration::from_secs(900);
+
+mod attempt;
 
 /// Linux: transient systemd user units in job slices, rootless podman containers, cgroups and PSI.
 pub struct LinuxPlatform {
@@ -62,6 +66,8 @@ pub struct LinuxPlatform {
     psi_armed: AtomicBool,
     /// The source of presence ([`Platform::arm_presence`]); its child ends when the platform is dropped.
     logind: std::sync::Mutex<Option<crate::linux::logind::Logind>>,
+    /// The bundle's `drgnx-view` makes its namespaces on this host (`--probe` passed): the runner can make views.
+    view_ok: bool,
 }
 
 impl LinuxPlatform {
@@ -105,6 +111,7 @@ impl LinuxPlatform {
             partition_said: AtomicBool::new(false),
             psi_armed: AtomicBool::new(false),
             logind: Default::default(),
+            view_ok: crate::view::host_probe(b, exe.parent().unwrap_or(Path::new("."))).0,
         })
     }
 
@@ -593,6 +600,13 @@ impl Platform for LinuxPlatform {
         ra.fs_matrix = self.fs_matrix.clone();
         ra.installed_bundle = self.installed_bundle();
         ra.render_node = self.probe.render_node(b, Path::new("/dev"));
+        // phase B of an output-keyed stage: its own copy of the wrapper, and the table the runner wrote
+        if let Some(v) = &req.view {
+            ra.view = Some(podman::ViewMounts {
+                helper: own_copy("drgnx-view")?,
+                table: v.table.clone(),
+            });
+        }
         // `tmp = "disk"`: /tmp is a folder of the attempt's own, registered with it and gone with it
         if meta.spec.derived.tmp_disk {
             let tmp = dir.join("tmp");
@@ -856,120 +870,7 @@ impl Platform for LinuxPlatform {
         req: &LaunchReq,
         argv: &[String],
     ) -> villa::Result<String> {
-        let (dir, meta) = (req.dir.as_path(), &req.meta);
-        let id = &meta.r.job;
-        // the listing's container is the attempt's (its run id): never another attempt's of the job
-        let run = meta.r.run_id();
-        let mut m = meta.clone();
-        m.spec.command = argv.to_vec();
-        m.spec.keys = vec![];
-        let mut ra = RunnerArgs::runner(&self.prefix, &self.hub_id, "job.slice");
-        ra.allowed = podman::allowed_for(
-            meta.spec.project.as_str(),
-            &self.features,
-            &self.kvm_projects,
-            self.build_net_off,
-            self.nested_offered(b),
-        );
-        ra.fs_matrix = self.fs_matrix.clone();
-        ra.installed_bundle = self.installed_bundle();
-        let plan = super::artifacts::prepare(
-            b,
-            &self.root,
-            dir,
-            &req.src,
-            &m.spec,
-            &super::artifacts::Attempt {
-                id: &format!("{id}.{}", meta.r.attempt),
-                pooled: &req.pooled,
-                jobs: meta.jobs,
-            },
-            &ra,
-        )?;
-        let out = match &plan {
-            super::artifacts::Plan::Host { argv, env, cwd } => {
-                let (Some(program), rest) = (argv.first(), argv.get(1..).unwrap_or_default())
-                else {
-                    return Err(villa::Error::invalid("the units command is empty"));
-                };
-                let env: Vec<(&str, &str)> =
-                    env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-                match cwd {
-                    Some(c) => {
-                        let mut args = vec![
-                            "-c".to_string(),
-                            "cd \"$1\" && shift && exec \"$@\"".to_string(),
-                            "sh".to_string(),
-                            c.display().to_string(),
-                            program.clone(),
-                        ];
-                        args.extend(rest.iter().cloned());
-                        run::limited(b, Path::new("sh"), &args, &env, UNITS_LIMIT)?
-                    }
-                    None => run::limited(b, Path::new(program), rest, &env, UNITS_LIMIT)?,
-                }
-            }
-            super::artifacts::Plan::Run(r) => {
-                let Some(image) = req.image.clone() else {
-                    return Err(villa::Error::invalid(
-                        "a runner job is a container job: it needs an image",
-                    ));
-                };
-                let caps = job_caps(req.guard_mib, image, req.pins.clone());
-                // the listing writes its tree as the stage does (`cargo metadata` may make a lock): its own layer
-                let units_layer = crate::linux::overlay::make(b, dir, "units")?;
-                let creq = ContainerReq {
-                    features: vec![],
-                    image: r.image.clone(),
-                    argv: r.argv.clone(),
-                    worktree: req.src.to_path_buf(),
-                    subdir: if meta.spec.cwd == Path::new(".") {
-                        PathBuf::new()
-                    } else {
-                        meta.spec.cwd.clone()
-                    },
-                    job: run.clone(),
-                    net: false,
-                    keys: None,
-                    runner: Some(RunnerMounts {
-                        writes_tree: false,
-                        overlay: Some(units_layer.clone()),
-                        outputs: r.outputs.clone(),
-                        caches: r.caches.clone(),
-                        git_ro: req.git_ro.clone(),
-                        jobserver: req.jobserver.clone(),
-                        trace: None,
-                        uses: r.uses.clone(),
-                        out: r.out.clone(),
-                        env: r.env.clone(),
-                    }),
-                };
-                let mut args = vec![];
-                for a in
-                    podman::argv(&creq, &caps, &ra).map_err(|r| villa::Error::invalid(r.message))?
-                {
-                    args.push(
-                        a.into_string()
-                            .map_err(|_| villa::Error::invalid("a podman argument is not UTF-8"))?,
-                    );
-                }
-                let name = podman::name_of(&ra.name_prefix, &run)
-                    .map_err(|r| villa::Error::invalid(r.message))?;
-                let out = run::limited(b, Path::new("podman"), &args, &[], UNITS_LIMIT);
-                // the listing's container is gone before the job's own starts under the same name
-                if let Err(e) = run::limited(
-                    b,
-                    Path::new("podman"),
-                    &["rm", "-f", &name],
-                    &[],
-                    run::SYSTEMCTL_LIMIT,
-                ) {
-                    annall::eline!("sleipnir serve: the units container {name}: {e}");
-                }
-                crate::linux::overlay::remove(b, &units_layer);
-                out?
-            }
-        };
+        let out = self.in_attempt(b, req, argv, UNITS_LIMIT)?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
             let tail: String = err
@@ -990,11 +891,32 @@ impl Platform for LinuxPlatform {
 
     fn run_phase(
         &self,
-        _b: &saman::Blocking,
-        _req: &LaunchReq,
-        _argv: &[String],
+        b: &saman::Blocking,
+        req: &LaunchReq,
+        argv: &[String],
     ) -> villa::Result<super::PhaseRun> {
-        Err(villa::Error::unavailable("not built yet"))
+        let out = self.in_attempt(b, req, argv, BUILD_LIMIT)?;
+        let mut log = out.stdout;
+        log.extend_from_slice(&out.stderr);
+        Ok(super::PhaseRun {
+            ok: out.status.success(),
+            log,
+        })
+    }
+
+    fn can_view(&self) -> bool {
+        self.view_ok
+    }
+
+    fn view_classes(
+        &self,
+        b: &saman::Blocking,
+        req: &LaunchReq,
+    ) -> villa::Result<Option<crate::viewtable::MountClasses>> {
+        if !self.view_ok {
+            return Ok(None);
+        }
+        self.classes_of(b, req)
     }
 
     fn active(&self, b: &saman::Blocking, unit: &str) -> bool {

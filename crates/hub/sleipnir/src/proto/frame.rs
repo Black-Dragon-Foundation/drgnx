@@ -1059,6 +1059,24 @@ impl Frame {
         }
     }
 
+    /// The second `units` answer of an output-keyed stage, after the build: the PROGRAMS with their digests, the units
+    /// that have a typed reason for no key (NO_KEY), or ERR when the programs could not be listed at all.
+    pub fn units_built(
+        r: JobRef,
+        programs: Vec<ProgramDigest>,
+        no_key: Vec<(String, forseti::unitkey::Unkeyed)>,
+        err: Option<String>,
+    ) -> Frame {
+        Frame::Units {
+            r,
+            text: String::new(),
+            err,
+            phase: UnitsPhase::Built,
+            programs,
+            no_key,
+        }
+    }
+
     /// The frame as a log line may show it, without its bytes; `None` for a `key` frame, which is never logged.
     pub fn loggable(&self) -> Option<String> {
         match self {

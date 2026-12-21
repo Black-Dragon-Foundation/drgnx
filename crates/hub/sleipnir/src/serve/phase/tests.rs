@@ -190,7 +190,6 @@ fn any_event() -> impl Strategy<Value = Event> {
         }),
         Just(Event::Deadline),
         Just(Event::Stop),
-        Just(Event::Restart),
     ]
 }
 
@@ -198,7 +197,8 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
     // [P] whatever the events: a state that is not an end says what it waits for; stop ends every state with its one
-    // act; a restart ends every state with its one act; and the plain end of the round trip (the build's end, the
+    // act (a restart has no case: the phases are in memory, a runner that starts again has none, and the hub ends the
+    // attempt as it ends any attempt this runner lost); and the plain end of the round trip (the build's end, the
     // hashing's end, the deadline) ends every sequence that began at the build.
     #[test]
     fn attempt_phases_always_end(
@@ -216,12 +216,9 @@ proptest! {
             state = next;
         }
         if let Some(p) = state {
-            let (stop, acts) = p.clone().transition(Event::Stop);
+            let (stop, acts) = p.transition(Event::Stop);
             prop_assert!(stop.is_none());
             prop_assert_eq!(acts, vec![Act::Cancelled { prep: () }]);
-            let (restart, acts) = p.transition(Event::Restart);
-            prop_assert!(restart.is_none());
-            prop_assert_eq!(acts, vec![Act::Restarted { prep: () }]);
         }
     }
 
