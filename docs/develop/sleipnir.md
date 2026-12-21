@@ -1494,6 +1494,8 @@ Version 15: the frames `fetch` and `draining` are gone (neither had both ends); 
 machine's `max-job-mib` key is the one store); the `machine` frame's sizing has no `probes` and no `heavy_share_pct`.
 Version 16: the new frame `outputs-free` (runner to hub, `folders`): a settle of the output pool ended, and the hub gives
 back the jobs it held off the runner for an output folder.
+Version 17: the `disk-policy` frame's kind rules carry `idle_s`, the age at which the runner's report reads an item of
+that kind as evictable (none: the kind never ages). A policy without it reads as none.
 
 **The host's network facts** (`proto::net`, `linux::netfacts`; runner networking design §4.3). `probe-result`'s `Facts`
 has `net`: one `NetFact` per interface that is no loopback: its name, kind (`ethernet`, `wireguard`, `tun`, `bridge`,

@@ -368,4 +368,19 @@ mod tests {
         })
         .unwrap();
     }
+
+    /// [D] pure (a temp repo, real git; the desktop's `unknown` folders under `git/`): a mirror that a sync made and no
+    /// job checked out yet is in the register as a mirror at once, never an `unknown` folder.
+    #[test]
+    fn a_made_mirror_is_in_the_register_as_a_mirror() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            Mirror::ensure(b, t.path(), "r").unwrap();
+            let reg = Register::open(b, t.path()).unwrap();
+            let (item, rel) = reg.get("mirror:r").expect("the mirror is registered");
+            assert_eq!(item.kind, forseti::disk::ItemKind::Mirror);
+            assert_eq!(rel, Path::new("git/r"));
+        })
+        .unwrap();
+    }
 }

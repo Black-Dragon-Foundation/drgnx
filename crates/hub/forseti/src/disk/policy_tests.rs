@@ -409,6 +409,22 @@ fn a_policy_of_an_older_hub_reads_with_the_default_share_copy_cap() {
     assert_eq!(old.share_copy_cap, crate::share::COPY_CAP_BYTES);
 }
 
+/// [D] pure (the wire): a policy of a hub that has no `idle_s` reads a kind with none (the kind never ages), and a
+/// policy that has it reads it back.
+#[test]
+fn a_policy_of_an_older_hub_reads_a_kind_with_no_idle_age() {
+    let p = builtin(900 * GB, MachineRole::Dedicated);
+    let mut doc = serde_json::to_value(&p).unwrap();
+    let kinds = doc["kinds"].as_object_mut().unwrap();
+    for k in kinds.values_mut() {
+        assert!(k.as_object_mut().unwrap().remove("idle_s").is_some());
+    }
+    let old: DiskPolicy = serde_json::from_value(doc).expect("an older policy reads");
+    assert_eq!(old.kind(ItemKind::Output).idle_s, None);
+    let new: DiskPolicy = serde_json::from_value(serde_json::to_value(&p).unwrap()).unwrap();
+    assert_eq!(new.kind(ItemKind::Output).idle_s, Some(DAY_S));
+}
+
 /// [D] pure: a resolved policy carries each kind's idle age, so a runner that took its policy from the hub reports the
 /// ages the policy says; a kind with no age stays pinned in it.
 #[test]
