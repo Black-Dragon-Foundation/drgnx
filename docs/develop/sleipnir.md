@@ -1,7 +1,7 @@
 # sleipnir: the runner
 
 `crates/hub/sleipnir` is what runs jobs on a machine: the hub's own (local) machine, the user's other machines
-over SSH, and jobq's. It is a library, shared by the hub, the runners and jobq, and the `sleipnir` binary (its modes: `serve`, `job-exec`, `job-helper`, `bench`, `git-receive`, `credential-helper`), with `drgnx-key` beside it.
+over SSH. It is a library, shared by the hub and the runners, and the `sleipnir` binary (its modes: `serve`, `job-exec`, `job-helper`, `bench`, `git-receive`, `credential-helper`), with `drgnx-key` beside it.
 The scheduling decisions are [`forseti`](forseti.md)'s; sleipnir reads the machine for them and carries them out.
 
 ## Features
@@ -707,16 +707,6 @@ build gets none. job-exec reads the file after the job ended into `ResultJson.ca
 stats, and the verdict is not touched. The hub takes `cache` from the `Finished` frame's result (`queue::cache_of`) into
 the job's `End.cache` (`Event::Verdict`), and `jobs/why` and the stage row carry it as `CacheHits {hits, misses, rate_pct}`
 (`job::cache_hits`).
-
-### jobq's shim (`linux::shim`)
-
-jobq's binary answers to `argv[0] == "podman"` and calls `shim::rewrite(argv, env)`: on the first `run` or `create`
-(also `container run|create`; global options before it, with their values, are skipped) it inserts
-`--cgroup-parent=<the job's slice> --oom-score-adj=1000 --cgroup-conf=memory.oom.group=1 --label <k>=<v>` right
-after the subcommand, and `--memory-swap` equal to `--memory` when only the latter is given (it reads podman's run
-options up to the image, so the image's own `-m` is never taken for podman's). Without a slice in the environment it
-changes nothing. A score given on the command line stays after ours and wins; ours is the highest, so the shim never
-lowers one.
 
 ## Sync
 
@@ -1463,6 +1453,8 @@ Version 11: `hello-ok` carries `ceiling_mib`, the machine's one ceiling for a jo
 Version 12: `froze` and a listed attempt's `frozen` carry the controller's figures (`need_mib`, the `signal` over its
 target and its `pct`, `since_ms`) in place of the ladder's load numbers; the new frame `thawed` (runner to hub) says the
 controller let a frozen job go on, with `frozen_ms`, the time it was frozen.
+Version 15: the frames `fetch` and `draining` are gone (neither had both ends); `rules` has no `max_job_mib` (the
+machine's `max-job-mib` key is the one store); the `machine` frame's sizing has no `probes` and no `heavy_share_pct`.
 
 **The host's network facts** (`proto::net`, `linux::netfacts`; runner networking design §4.3). `probe-result`'s `Facts`
 has `net`: one `NetFact` per interface that is no loopback: its name, kind (`ethernet`, `wireguard`, `tun`, `bridge`,
@@ -1516,8 +1508,9 @@ does not parse.
 | `key` | hub → runner | a key's name and value (below) |
 | `key-use` | runner → hub | the key a job asked for, and when |
 | `finished` | runner → hub | the attempt's `result.json`: the only source of a verdict |
-| `cancel`, `fetch`, `attach`, `done` | hub → runner | stop the attempt; send a file of it; after a reconnect, stream its log from the hub's offset and its end; the hub has the result, so the attempt's folder may go |
-| `preempting`, `draining`, `idle` | runner → hub | when, since when |
+| `cancel`, `attach`, `done` | hub → runner | stop the attempt; after a reconnect, stream its log from the hub's offset and its end; the hub has the result, so the attempt's folder may go |
+| `preempting`, `idle` | runner → hub | when; since when (a cloud machine's watchdog said it is idle: the hub's idle stop reads it, runner backends design 3.4) |
+| `ceiling` | runner → hub | `mib`: the machine's ceiling changed after the `hello-ok` (a new `machine` frame); the hub takes it as the runner's ceiling |
 | `disk` | runner → hub | `forseti::disk::DiskReport`: free and total bytes, what drgnx keeps, the owner's quota, btrfs's unallocated bytes, the use per kind, the items changed since the last report and the ids gone; after `hello-ok` (all items) and after every guard pass |
 | `pins` | hub → runner | `forseti::disk::Pins`: what is in use (active) and what queued jobs and the user keep (pinned); sent at every change (hello, a report, a commit, a job that enters the queue or ends); the runner keeps the last in `pins.json` and plans with it while no hub speaks to it |
 | `evict` / `evicted` | hub → runner / back | the user's `runner reclaim` order (the hub sends none after a report): its number, the item ids, why; each outcome (`Evicted`), with the order's number, or none for the runner's own pass |

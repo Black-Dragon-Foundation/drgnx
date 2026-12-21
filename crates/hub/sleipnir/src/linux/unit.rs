@@ -1,5 +1,5 @@
 //! A job attempt as a transient user service in its job slice (`systemd-run --user`). The service outlives whoever
-//! started it (the runner's `serve`, jobq's daemon, a link that dropped), writes its output to the attempt's log
+//! started it (the runner's `serve`, a link that dropped), writes its output to the attempt's log
 //! itself, and is collected when it ends.
 
 use super::run;
@@ -23,7 +23,7 @@ pub const JOB_EXEC_OOM_SCORE: u32 = 900;
 /// One attempt to start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnitReq {
-    /// The unit's name without `.service` (`drgnx-run-<id>-<attempt>`, `jobq-<id>`).
+    /// The unit's name without `.service` (`drgnx-run-<id>-<attempt>`).
     pub unit: String,
     pub id: String,
     pub attempt: u32,

@@ -332,10 +332,7 @@ fn lenient<'de, D: Deserializer<'de>>(d: D) -> Result<Option<WaitReason>, D::Err
 pub enum Frame {
     // ---- connection
     /// hub → runner, first on a new channel.
-    Hello {
-        version: u32,
-        hub_id: String,
-    },
+    Hello { version: u32, hub_id: String },
     /// runner → hub: who it is, whether its jobs outlive the link, its attempts, and what the contract finds missing
     /// (re-probed at every hello).
     HelloOk {
@@ -456,10 +453,7 @@ pub enum Frame {
         head: Option<forseti::control::RoomHead>,
     },
     /// runner → hub: the attempt is in (its folder and record are made), with the grant its job holds.
-    Admit {
-        r: JobRef,
-        grant: Grant,
-    },
+    Admit { r: JobRef, grant: Grant },
     /// runner → hub: the attempt could not start here, and why: a check that no pull can know (its output folders, its
     /// slot family, its disk, the lock). The hub holds that job off this runner until something there changes.
     Refuse {
@@ -491,9 +485,7 @@ pub enum Frame {
 
     /// runner → hub: the machine's ceiling changed (a new `machine` frame): MIB is the one figure of
     /// [`forseti::ceiling::machine`]; the `hello-ok`'s `ceiling_mib` is the first one.
-    Ceiling {
-        mib: u64,
-    },
+    Ceiling { mib: u64 },
 
     // ---- sync
     /// hub → runner: what the attempt's inputs are: the commit of repository REPO (its mirror's id) and the overlay
@@ -584,10 +576,7 @@ pub enum Frame {
     /// ARGV (the stage's `[units]` command) in the attempt's image and mounts and answers with `units`; it then waits
     /// for `units-plan` before it runs the job. A runner that does not know this frame ignores it and runs the job
     /// whole.
-    UnitsAsk {
-        r: JobRef,
-        argv: Vec<String>,
-    },
+    UnitsAsk { r: JobRef, argv: Vec<String> },
     /// runner → hub: what the units command printed (TEXT), or why it could not run (ERR): the hub then runs the job
     /// whole with no cache.
     Units {
@@ -628,10 +617,7 @@ pub enum Frame {
     /// hub → runner: the hub's copy of the attempt's log now ends at UPTO (the runner's offsets). The ack of the log's
     /// flow control: the runner sends an attempt's log only while the bytes it sent past the last ack are under its
     /// window ([`crate::serve::outbox::CREDIT_WINDOW`]), so a hub slow to read slows the logs and never its pings.
-    Logged {
-        r: JobRef,
-        upto: u64,
-    },
+    Logged { r: JobRef, upto: u64 },
     /// runner → hub, before `finished`: a piece of what the attempt gives back (`what`: `patch` or `outputs`, see
     /// `sync::returned`) at OFFSET of TOTAL bytes (its bytes follow), each with the whole's hash; the first piece also
     /// lists what was left out of it (path, why). TOTAL 0: nothing of that kind. `kept`: the whole is over its limit
@@ -685,9 +671,7 @@ pub enum Frame {
     },
     /// hub → runner: stop the attempt. For a job with no attempt here (the runner refused its offer for room) it
     /// withdraws the refusal: the job was stopped, ended or placed elsewhere, and the runner's wait row for it goes.
-    Cancel {
-        r: JobRef,
-    },
+    Cancel { r: JobRef },
     /// runner → hub: the runner's controller froze the attempt (the cgroup freezer, at once, with no round trip: a safety
     /// step) while the user is present, for the pressure SIGNAL at PCT percent; NEED_MIB is the job's need then, SINCE_MS
     /// the freeze's start (the runner's wall clock, ms). The hub's job store records it as a fact. The runner's controller
@@ -715,27 +699,14 @@ pub enum Frame {
     },
     /// runner → hub: the runner's controller thawed the attempt it froze; it was frozen FROZEN_MS in all. Frozen time is
     /// not run time: the hub adds it to the attempt's time box.
-    Thawed {
-        r: JobRef,
-        frozen_ms: u64,
-    },
+    Thawed { r: JobRef, frozen_ms: u64 },
     /// hub → runner: freeze the attempt for BY (`jobs pause`): the cgroup freezer, as the controller's freeze is; the
     /// runner answers with `froze` and BY, and thaws it only for the hub's `thaw`. An attempt the runner does not hold
     /// running changes nothing. A runner that does not know this frame ignores it: the hub's job stays `running`.
-    Freeze {
-        r: JobRef,
-        by: String,
-    },
+    Freeze { r: JobRef, by: String },
     /// hub → runner: let the attempt the user paused (`jobs resume`) go on. The controller's own freezes are the runner's:
     /// a `thaw` for one of them changes nothing.
-    Thaw {
-        r: JobRef,
-    },
-    /// hub → runner: send back a file of the attempt.
-    Fetch {
-        r: JobRef,
-        path: String,
-    },
+    Thaw { r: JobRef },
     /// hub → runner, after a `hello-ok` listed the attempt: stream its log from LOG_OFFSET (where the hub's copy
     /// ends), then its `finished` when it ends. A new attempt streams from 0 without it.
     Attach {
@@ -744,16 +715,15 @@ pub enum Frame {
         log_offset: u64,
     },
     /// hub → runner: the hub has recorded the attempt's result, so its folder may go at the next cleanup.
-    Done {
-        r: JobRef,
-    },
+    Done { r: JobRef },
 
     // ---- runner state
     Preempting {
         #[serde(default)]
         at: u64,
     },
-    Draining,
+    /// runner → hub: the machine is idle since SINCE (a cloud machine's watchdog said it; the hub's idle stop reads it,
+    /// the runner backends design 3.4).
     Idle {
         #[serde(default)]
         since: u64,
@@ -898,9 +868,7 @@ pub enum Frame {
         error: Option<String>,
     },
     /// hub → runner: copy COPY stops (an export closes; an import keeps its part for a resume).
-    CopyCancel {
-        copy: String,
-    },
+    CopyCancel { copy: String },
     /// runner → hub: copy COPY ended because another copy of the same artifact is being made on this runner now (an
     /// import folder or an export staging file that another process holds): the copy is not failed and its source is not
     /// gone; the hub's copy waits (`busy`) for the runner's `item-free` of ITEM (runner disk owners design, 3.4 and 3.5).
@@ -911,9 +879,7 @@ pub enum Frame {
     },
     /// runner → hub: ITEM, which a live maker of this runner held (a `copy-busy` named it), is free: made, ended or
     /// released. The one event that asks a busy copy again. Sent by the runner when its own maker ends.
-    ItemFree {
-        item: String,
-    },
+    ItemFree { item: String },
 
     // ---- resource telemetry (Task 38; `docs/develop/sleipnir.md`, "Resource telemetry")
     /// hub → runner: a viewer wants LEVEL's samples (IDS, none: all) every EVERY_MS at most; the runner clamps it to
@@ -927,9 +893,7 @@ pub enum Frame {
         every_ms: u64,
     },
     /// hub → runner: the viewer under ID is gone.
-    TelemetryUnwatch {
-        id: u64,
-    },
+    TelemetryUnwatch { id: u64 },
     /// runner → hub: samples for watch ID, batched per 16 ms, at EVERY_MS (the rate the runner settled on), and the
     /// markers since the last batch.
     Telemetry {
@@ -1027,7 +991,6 @@ impl Frame {
             | Frame::Thawed { r, .. }
             | Frame::Freeze { r, .. }
             | Frame::Thaw { r }
-            | Frame::Fetch { r, .. }
             | Frame::Attach { r, .. }
             | Frame::Done { r } => Some(r),
             _ => None,

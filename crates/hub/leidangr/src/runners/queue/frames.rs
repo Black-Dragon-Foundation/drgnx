@@ -1212,12 +1212,6 @@ impl Queue {
                     runner: runner.into(),
                 }
             }
-            Frame::Draining => {
-                if let Some(r) = st.runners.get_mut(runner) {
-                    r.state = RunnerState::Draining;
-                }
-                return;
-            }
             // the machine's ceiling changed there (a new `machine` frame): the runner's word, as at its hello
             Frame::Ceiling { mib } => {
                 if let Some(r) = st.runners.get_mut(runner) {
