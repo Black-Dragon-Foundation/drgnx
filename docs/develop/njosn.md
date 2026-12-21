@@ -123,7 +123,9 @@ How it is built (`nest.rs`, `forward.rs`):
   `complete: false`; the kernel's hangup ends them as complete as the tree knows.
 - **The tree decides where each event goes, when it decides the step.** No event asks the tree for its stream when it
   goes out. A call's notification gets `Output::Call { to, counted }`: every event of that call goes to stream `to`,
-  and a counted call holds the stream's end until its events are out. An answered call's events go out after the
+  and a counted call holds the stream's end until its events are out. Every call of a subscription is counted, also
+  while its install is pending: the `ADDFD` with `SEND` wakes the task before the tree has its result, so the task's
+  next call and its exit may come first (r06). An answered call's events go out after the
   answer, so its task may exit on another answering thread first; they still go to `to` (a task that is gone is in no
   stream). The task table gives each event that it makes (a `Born`, a `Gone`, a loss of a first sight) with its stream
   (`tasks::Routed`), read in the same step under the table's lock: a `Gone` gets its task's stream before the tree is
