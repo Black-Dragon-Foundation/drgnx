@@ -1656,6 +1656,43 @@ and `views` are empty and `then` is `None`, so an older runner or hub keeps the 
 `view` (the runner can make a per-unit view) and `view_digest` (the sha256 of its `drgnx-view` program); a runner with
 `view = false` gets the tree key only.
 
+### The view (`view`, `drgnx-view`)
+
+The view is a mount namespace for each test process of an output-keyed stage: it shows the process's unit only the
+entries that the unit's key holds (design `docs/specs/drgnx/2026-12-21-unit-keys-design.md`, section 6). The runner
+mounts the static binary `drgnx-view` (a binary of sleipnir, code in `sleipnir::view`, `view::sys` is its syscall seam)
+at `/run/drgnx/view` and the table at `/run/drgnx/view.d`, and sets the preset's `view-hook` variable (for cargo:
+`CARGO_TARGET_*_RUNNER`) to the binary, so each test starts as `drgnx-view EXE ARGS…`.
+
+- **The table** has one file for each unit executable, named by the sha256 of the executable's path (`entry_name`). It
+  holds the executable's sha256 and the `UnitView` that the hub resolved (the runner copies it, it computes no entry).
+  `mounts.json` (`MountClasses`) says which mount points of the container are the tree (`/work`), the output folder
+  (`/outputs`), the git folders, the covered cache and runner mounts, and the scratch folders.
+- **The steps** (`enter`): the wrapper reads its file, hashes the executable and compares (a mismatch ends with code 1 and
+  `drgnx view: EXE is not the program that was hashed`; no file: `... is no listed unit executable`). It then records
+  its capability sets, uid, gid and working folder; `unshare(CLONE_NEWUSER | CLONE_NEWNS)`; writes `deny` to
+  `setgroups`, then the identity `uid_map` and `gid_map`; makes the mounts private; replaces the tree and the output
+  folder each by a new tmpfs that holds only the unit's entries, as read-only mounts; covers the git folders (unless
+  `git = true`) and the cache and runner mounts with an empty read-only tmpfs; gives `/tmp` and `/dev/shm` a new tmpfs;
+  does `chdir` to the recorded folder again (without this, `..` from the old working folder reaches the full tree);
+  marks every descriptor above 2 close-on-exec; sets the capability sets back; writes the line
+  `drgnx view: unit U sees only: PATHS (…)` to stderr; and `exec`s the program through the descriptor that it hashed
+  (`execveat` with `AT_EMPTY_PATH`, so the program cannot change between the check and the exec). A failed step ends with
+  `drgnx view: cannot make the view of UNIT: STEP: ERRNO` and code 1.
+- **The mounts** use the kernel's detached mounts: `open_tree` clones a folder, `mount_setattr` sets read-only on the
+  clone only (the locked flags of the container's mounts stay as they are), `move_mount` puts it in its place. No folder
+  for staging is needed. An entry that is not in the tree shows nothing; an entry inside another entry is shown with it.
+- **A listing** (an argument in the preset's `view-skip-args`, for cargo `--list`) runs the checked program in the full
+  mount namespace: it names the tests and gives no result.
+- **The probe**: `drgnx-view --probe` ends 0 when the host lets the process make these namespaces. A runner's facts
+  carry the answer (`view`) and the sha256 of the binary (`view_digest`, `view::host_probe`, run next to the runner's own
+  program). A runner that answers false gets the tree key only (design M5).
+- **Written risks** (design 6.6 and 6.8): the test is one user namespace deeper (`setgroups` gives `EPERM`; files of
+  other host uids show as `nobody`); a program must be an ELF binary (`execveat` of a script on a close-on-exec
+  descriptor fails); the container's pid namespace is shared (`/proc/<pid>/root` reaches the full tree); the loopback is
+  shared. The programs are hashed at each start; `view::bench::enter_cost` (a row of `tests/view.rs`) measures the
+  time of one enter and the hash rate, and computes the wrapper's share of a stage against the 3 % budget of design 6.7.
+
 ## serve
 
 ```

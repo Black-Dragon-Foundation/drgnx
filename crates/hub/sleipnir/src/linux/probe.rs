@@ -1263,7 +1263,7 @@ pub fn judge(o: &Observed) -> Result<Facts, Vec<Missing>> {
         net: f.net.clone(),
         share: f.share,
         key_facts: o.key_facts.clone(),
-        // the view probe comes with `drgnx-view` (batch 4)
+        // set by `probe`, which runs the bundle's `drgnx-view`
         view: false,
         view_digest: String::new(),
     })
@@ -1338,7 +1338,7 @@ pub fn contract(b: &saman::Blocking, probe: &Probe, podman: &Path) -> Result<Fac
     )
     .is_ok_and(|s| s == "yes");
     let cpuset_by_systemd = systemd_user.is_ok() && probe.cpuset_by_systemd(b).unwrap_or(false);
-    judge(&Observed {
+    let facts = judge(&Observed {
         uid: rustix::process::getuid().as_raw(),
         systemd_user,
         podman_info,
@@ -1349,6 +1349,16 @@ pub fn contract(b: &saman::Blocking, probe: &Probe, podman: &Path) -> Result<Fac
         selinux: super::confined::context(b),
         late,
         key_facts: key_facts(b),
+    });
+    // whether this host makes a per-unit view: the `drgnx-view` of the bundle (next to this program) runs `--probe`
+    let bundle = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    facts.map(|mut f| {
+        if let Some(dir) = bundle {
+            (f.view, f.view_digest) = crate::view::host_probe(b, &dir);
+        }
+        f
     })
 }
 

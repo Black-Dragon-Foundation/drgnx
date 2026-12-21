@@ -389,8 +389,8 @@ fn setgroups_is_denied_and_the_gid_map_is_written() {
         let gid = words.last().unwrap();
         assert_eq!(words[0], "deny", "{text}");
         assert_eq!(
-            &words[1..4],
-            [gid, gid, &"1"],
+            words[1..4],
+            [*gid, *gid, "1"],
             "the gid map is the identity map: {text}"
         );
     })
