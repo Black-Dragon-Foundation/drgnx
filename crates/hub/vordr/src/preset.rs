@@ -200,6 +200,7 @@ const TOP: &[&str] = &[
     "unit-keys",
 ];
 const UNIT_KEYS: &[&str] = &["executables", "stage-files", "view-hook", "view-skip-args"];
+const VIEW_HOOK: &[&str] = &["env"];
 const TRACE: &[&str] = &[
     "exec-units",
     "compile-units",
@@ -441,9 +442,63 @@ fn argvs(cx: &mut Cx, item: &Item, key: &str) -> Vec<Vec<String>> {
 
 /// A preset's `[unit-keys]` table: `executables` (a command), `stage-files`, `view-hook` and `view-skip-args`.
 fn unit_keys_decl(cx: &mut Cx, item: &Item) -> Option<UnitKeys> {
-    let t = item.as_table_like()?;
+    let Some(t) = item.as_table_like() else {
+        cx.err(item.span(), "`unit-keys` is a table");
+        return None;
+    };
     cx.keys(t, &[UNIT_KEYS], "`[unit-keys]`");
-    None
+    let list = |cx: &mut Cx, k: &str| t.get(k).map(|i| strings(cx, i, k)).unwrap_or_default();
+    let executables = list(cx, "executables");
+    let stage_files = list(cx, "stage-files");
+    let view_skip_args = list(cx, "view-skip-args");
+    let mut hook = std::collections::BTreeMap::new();
+    let hook_span = t.get("view-hook").and_then(|h| h.span()).or(item.span());
+    match t.get("view-hook").and_then(|h| h.as_table_like()) {
+        Some(h) => {
+            cx.keys(h, &[VIEW_HOOK], "`view-hook`");
+            match h.get("env").and_then(|e| e.as_table_like()) {
+                Some(env) => {
+                    for (arch, v) in env.iter() {
+                        match v.as_str() {
+                            Some(var) if !var.is_empty() => {
+                                hook.insert(arch.to_string(), var.to_string());
+                            }
+                            _ => cx.err(
+                                v.span(),
+                                "a `view-hook` variable is the name of an environment variable",
+                            ),
+                        }
+                    }
+                }
+                None => cx.err(
+                    hook_span.clone(),
+                    "`view-hook` is `{ env = { ARCH = VARIABLE } }`",
+                ),
+            }
+        }
+        None => cx.err(
+            hook_span.clone(),
+            "`[unit-keys]` needs `view-hook = { env = { ARCH = VARIABLE } }`",
+        ),
+    }
+    if hook.is_empty() {
+        cx.err(
+            hook_span,
+            "`view-hook` names a variable for at least one architecture",
+        );
+    }
+    if executables.is_empty() {
+        cx.err(
+            item.span(),
+            "`[unit-keys]` needs `executables`, the command that lists the programs of the build",
+        );
+    }
+    Some(UnitKeys {
+        executables,
+        stage_files,
+        view_hook: ViewHook::Env(hook),
+        view_skip_args,
+    })
 }
 
 /// A preset's `[trace]` table: three table commands and five patterns; every key is needed.

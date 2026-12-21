@@ -382,18 +382,106 @@ pub fn keyed_uses(
 /// files (the preset's, and each word of its `build` and `run`: a word that names no tree file matches nothing), and
 /// the view keys `view-extra`, `view-extra-all` and `view-git`. None for a stage whose keys are declared.
 pub fn output_cfg(
-    _canon: &Canon,
-    _preset: Option<&vordr::preset::Preset>,
+    canon: &Canon,
+    preset: Option<&vordr::preset::Preset>,
 ) -> villa::Result<Option<forseti::unitkey::OutputCfg>> {
-    Ok(None)
+    use forseti::unitkey::{OutputCfg, ViewPath};
+    if !matches!(canon.get("keys"), Some(Canon::Str(k)) if k == "output") {
+        return Ok(None);
+    }
+    let Some(keys) = preset.and_then(|p| p.unit_keys.as_ref()) else {
+        return Err(villa::Error::invalid(
+            "a stage with `keys = \"output\"` needs a preset with a `[unit-keys]` table",
+        ));
+    };
+    fn words(c: &Canon, out: &mut Vec<String>) {
+        match c {
+            Canon::Str(s) => out.push(s.clone()),
+            Canon::List(l) => l.iter().for_each(|x| words(x, out)),
+            _ => {}
+        }
+    }
+    let list = |key: &str| {
+        let mut out = vec![];
+        if let Some(c) = canon.get(key) {
+            words(c, &mut out);
+        }
+        out
+    };
+    let path = |s: &str| match s.strip_prefix("out:") {
+        Some(o) => ViewPath::Output(o.to_string()),
+        None => ViewPath::Tree(s.to_string()),
+    };
+    let mut facts: Vec<forseti::recorded::Fact> = list("facts")
+        .iter()
+        .filter_map(|w| forseti::recorded::Fact::from_word(w))
+        .collect();
+    facts.sort();
+    facts.dedup();
+    let mut stage_files: Vec<String> = vec![];
+    for f in keys
+        .stage_files
+        .iter()
+        .cloned()
+        .chain(list("build"))
+        .chain(list("run"))
+    {
+        if !stage_files.contains(&f) {
+            stage_files.push(f);
+        }
+    }
+    let mut extra: Vec<(String, Vec<ViewPath>)> = match canon.get("view-extra") {
+        None => vec![],
+        Some(Canon::Plist(kv)) => kv
+            .iter()
+            .map(|(unit, v)| {
+                let mut ws = vec![];
+                words(v, &mut ws);
+                (unit.clone(), ws.iter().map(|w| path(w)).collect())
+            })
+            .collect(),
+        Some(_) => {
+            return Err(villa::Error::invalid(
+                "`view-extra` is a table of lists: { UNIT = [\"path\", \"out:path\"] }",
+            ));
+        }
+    };
+    extra.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(Some(OutputCfg {
+        facts,
+        stage_files,
+        extra_all: list("view-extra-all").iter().map(|w| path(w)).collect(),
+        extra,
+        git: list("view-git"),
+    }))
 }
 
 /// The programs of a build as the preset's `executables` command printed them: `UNIT<TAB>KIND<TAB>PATH` a line (KIND
 /// `test`, `bin` or `out`). A line that does not read refuses the whole listing, so no unit is keyed from half of it.
 pub fn read_programs(
-    _text: &str,
+    text: &str,
 ) -> Result<Vec<(String, forseti::unitkey::ProgramKind, String)>, forseti::unitkey::Unkeyed> {
-    Ok(vec![])
+    use forseti::unitkey::{ProgramKind, Unkeyed};
+    let mut out = vec![];
+    for line in text.lines().filter(|l| !l.is_empty()) {
+        let bad = || Unkeyed::ProgramsUnknown(line.to_string());
+        let mut f = line.split('\t');
+        let (Some(unit), Some(kind), Some(path), None) = (f.next(), f.next(), f.next(), f.next())
+        else {
+            return Err(bad());
+        };
+        let kind = match kind {
+            "test" => ProgramKind::Test,
+            "bin" => ProgramKind::Bin,
+            "out" => ProgramKind::Out,
+            _ => return Err(bad()),
+        };
+        if unit.is_empty() || path.is_empty() {
+            return Err(bad());
+        }
+        out.push((unit.to_string(), kind, path.to_string()));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
