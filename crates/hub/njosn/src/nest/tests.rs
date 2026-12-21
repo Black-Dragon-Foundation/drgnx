@@ -163,12 +163,12 @@ fn a_restarted_install_is_decided_afresh() {
         [Output::Serve(0)]
     );
     // the kernel removed notification 1; the call came again as 2: nothing is decided by that (its events go to the
-    // pending stream's queue, uncounted)
+    // pending stream's queue, counted there; the drop below removes the count with the subscription)
     assert_eq!(
         notified(&mut tr, p, 2),
         [Output::Call {
             to: Some(0),
-            counted: false
+            counted: true
         }]
     );
     assert_eq!(tr.state(0), Some(SubState::Pending { tid: 10, notif: 1 }));
@@ -203,9 +203,9 @@ fn a_notification_between_an_answer_and_its_result_does_not_undo_the_install() {
         notified(&mut tr, p, 2),
         [Output::Call {
             to: Some(sub),
-            counted: false
+            counted: true
         }],
-        "the task went on; nothing is decided"
+        "the task went on; nothing is decided, and its call holds the stream's end"
     );
     let out = tr.apply(Input::AddfdDone {
         task: p,
@@ -569,6 +569,9 @@ struct Exec {
     removed: bool,
     /// The decision of the install, for the model to compare.
     busy: bool,
+    /// What the kernel did with the install's `ADDFD` (step 2), told to the tree only at step 3: `SEND` wakes the task
+    /// first, so its next call may be notified in between.
+    addfd: Option<AddFd>,
 }
 
 impl Exec {
@@ -616,9 +619,12 @@ impl World {
             match (o, e) {
                 (Output::Call { to, counted }, Some(e)) => {
                     if counted {
-                        assert_eq!(
-                            to, self.ks[self.execs[e].who].cover,
-                            "a call is counted for the subscription that covers its task"
+                        // or for the pending subscription of an install that never took (a restarted install's call):
+                        // that subscription is dropped, and its count with it
+                        let cover = self.ks[self.execs[e].who].cover;
+                        assert!(
+                            to == cover || to.is_some_and(|s| !self.installed_ok.contains(&s)),
+                            "a call is counted for the subscription that covers its task ({to:?}, {cover:?})"
                         );
                         self.execs[e].counted = to;
                     }
@@ -755,17 +761,17 @@ fn step(w: &mut World, tree: &mut Tree, e: usize) -> bool {
             w.outputs(Some(e), out);
             // a refused install is answered with `continue`: the kernel gives `EBUSY`
             if w.execs[e].busy {
-                w.execs[e].step = 3;
+                w.execs[e].step = 4;
             }
             true
         }
         (Kind::Install, 2) => {
-            // the `ADDFD`: the kernel
-            let sub = w.execs[e].sub.expect("served");
+            // the `ADDFD`: the kernel. With `SEND` it answers the call, so the task runs again from here
             let removed = w.execs[e].removed;
             let result = if removed {
                 AddFd::Gone
             } else {
+                let sub = w.execs[e].sub.expect("served");
                 match w.execs[e].res {
                     Res::Ok => {
                         w.ks[who].cover = Some(sub);
@@ -779,6 +785,13 @@ fn step(w: &mut World, tree: &mut Tree, e: usize) -> bool {
                     Res::Failed => AddFd::Failed(libc::EBADF),
                 }
             };
+            w.execs[e].addfd = Some(result);
+            true
+        }
+        (Kind::Install, 3) => {
+            // the answering thread tells the tree what the kernel did, after the task may have run on
+            let sub = w.execs[e].sub.expect("served");
+            let result = w.execs[e].addfd.expect("the ADDFD was done");
             let out = tree.apply(Input::AddfdDone {
                 task,
                 notif,
@@ -788,7 +801,7 @@ fn step(w: &mut World, tree: &mut Tree, e: usize) -> bool {
             w.outputs(Some(e), out);
             true
         }
-        (Kind::Install, 3) => emitted(w, tree, e),
+        (Kind::Install, 4) => emitted(w, tree, e),
         _ => false,
     }
 }
@@ -879,6 +892,7 @@ fn run(ops: &[(u8, u8, u8)], picks: &[u8]) {
                             cover_at_answer: None,
                             removed: false,
                             busy: false,
+                            addfd: None,
                         });
                     }
                 }
@@ -903,6 +917,7 @@ fn run(ops: &[(u8, u8, u8)], picks: &[u8]) {
                         cover_at_answer: None,
                         removed: false,
                         busy: false,
+                        addfd: None,
                     });
                 }
                 _ => {}
@@ -916,7 +931,7 @@ fn run(ops: &[(u8, u8, u8)], picks: &[u8]) {
             && let Some(holder) = w
                 .execs
                 .iter()
-                .position(|x| x.kind == Kind::Install && x.step == 2)
+                .position(|x| x.kind == Kind::Install && matches!(x.step, 2 | 3))
         {
             c = holder;
         }
@@ -958,11 +973,32 @@ fn an_answered_open_whose_task_exits_first_still_reaches_its_stream() {
     let ops = [(2, 0, 0), (1, 0, 0), (3, 0, 0)];
     let picks = [
         0, // start the install
-        0, 0, 0, 0, // its notification, decision, answer, end
+        0, 0, 0, 0, 0, // its notification, decision, `ADDFD`, its result told, end
         0, // start the open
         0, 0, // its notification and answer: task 100 runs again
         1, // start the exit
         1, 1, 1, 1, 1, // its notification, answer, events, children, `Gone`
+        0, 0, 0, 0, 0, 0, // then the open's events, and the rest
+    ];
+    run(&ops, &picks);
+}
+
+// [D] pure (r06, b11-fz-rc1 and c43-pre1), one fixed order of the model: the install's `ADDFD` with `SEND` answers the
+// call, so task 100 runs on and its open is notified before the answering thread tells the tree the `ADDFD`'s result.
+// Then its exit runs to the tree's `Gone` before the open's events go out. The open is a call of the subscription: it
+// holds the stream's end, and its event reaches the stream.
+#[test]
+fn an_open_notified_before_the_install_result_is_told_still_reaches_its_stream() {
+    // install, open, exit, all by task 100 (the install's `ADDFD` succeeds)
+    let ops = [(2, 0, 0), (1, 0, 0), (3, 0, 0)];
+    let picks = [
+        0, // start the install
+        0, 0, 0, // its notification, decision, `ADDFD`: task 100 runs again
+        1, // start the open
+        1, 1, // its notification (the install is still pending in the tree) and its answer
+        0, 0, // the install's result is told, and the install ends
+        1, // start the exit
+        1, 1, 1, 1, 1, 1, // its notification, answer, events, children, `Gone`, end
         0, 0, 0, 0, 0, 0, // then the open's events, and the rest
     ];
     run(&ops, &picks);

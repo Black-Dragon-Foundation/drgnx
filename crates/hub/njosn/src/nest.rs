@@ -10,7 +10,8 @@
 //!   was seen to make counts from the moment it is learned, before its first call). `inflight` counts the calls of
 //!   members that are answered and not yet emitted. The end is an output of whichever input brings both to zero.
 //! - **A pending install is ended by the result of its answer only.** A notification of the installer while its install
-//!   is pending (a restart after a signal, or an answer that went out and woke the task first) decides nothing. The
+//!   is pending (a restart after a signal, or an answer that went out and woke the task first) decides nothing; its
+//!   call is counted in the subscription, so a woken task's next call holds the stream's end. The
 //!   listener holds the next install back until the result is applied (its install gate), so the next decision never
 //!   sees a membership that is about to be dropped.
 
@@ -236,12 +237,14 @@ impl Tree {
         if forks && let Some(r) = self.tasks.get_mut(&task.tid) {
             r.forks.push_back(covering);
         }
-        // a call is counted once its subscription has the fd: a pending one has only its installer, whose call is the
-        // install itself
+        // a call of a subscription is counted, also while it is pending: the `ADDFD` with `SEND` answers the install and
+        // wakes the task before its result is applied here, so the task's next call (and its exit) may come first, and
+        // its events must hold the stream's end (r06). A restarted install's call counted in a subscription that never
+        // takes is no harm: `drop_pending` removes the subscription with its count.
         let mut counted = false;
         if let Some(sub) = covering
             && let Some(s) = self.subs.get_mut(&sub)
-            && s.state == SubState::Installed
+            && matches!(s.state, SubState::Installed | SubState::Pending { .. })
         {
             s.inflight += 1;
             counted = true;
