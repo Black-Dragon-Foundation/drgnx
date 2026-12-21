@@ -539,11 +539,9 @@ impl Queue {
                 need_mib,
                 free_mib: free,
             }),
-            // it fits, but the runner has not asked: it waits for the pull
-            (Ok(()), None) => Some(WaitReason::NoRoom {
-                need_mib: min,
-                free_mib: free,
-            }),
+            // it fits, but the runner has not asked: it waits for the pull, never for memory (`jobs why` said "needs 512
+            // MiB; 18969 MiB is free")
+            (Ok(()), None) => Some(WaitReason::NoPull),
             (Ok(()), Some(_)) => None,
         }
     }

@@ -5188,7 +5188,10 @@ free-for-jobs figure). The pull stands, in `Remote::pull`, until a job answers i
 tick the jobs are placed in the queue's order; a runner is a candidate only if it has a standing pull that the job fits
 by the runner's own start rule (`forseti::control::fits`: free above the job's estimate and its cache margin, and the
 ceiling), so the first job of the order that fits gets the pull (`Queue::pull_refusal`; its words are `NoRoom` with the
-need and the free figure, or the reason of a state that is not `fill`). The controller never refuses a `job`; it only
+need and the free figure, the reason of a state that is not `fill`, or `NoPull` when the job fits and no pull stands:
+the runner settles after a start or answers an offer, and `jobs why` never words that as a lack of memory). A job whose
+least memory is over a runner's ceiling for one job is refused there (`BelowFloor`, a refusal that does not end by
+itself), and this machine's in-place admission says the same. The controller never refuses a `job`; it only
 learns of it (a job with no rows arms the settle). A runner hears `job-waiting` (`yes` when a waiting job passes the
 placement filter for it, and `head`: the first waiting job of the highest effective priority that passes it, with its
 need there, `Queue::tell_runners`) on change and after each `hello-ok`; its controller makes room from lower-priority

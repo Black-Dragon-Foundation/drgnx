@@ -115,11 +115,8 @@ pub fn in_place(
     let min = spec.mem_mib.min;
     forseti::control::admit_room(est, min, frame)?;
     if !pulling {
-        // it fits, but this machine's serve has not asked: it waits for the pull
-        return Err(WaitReason::NoRoom {
-            need_mib: min,
-            free_mib: frame.free_for_jobs_mib,
-        });
+        // it fits, but this machine's serve has not asked: it waits for the pull, never for memory
+        return Err(WaitReason::NoPull);
     }
     let guard = forseti::ceiling::hard(
         spec.mem_mib.max,
