@@ -528,28 +528,11 @@ fn read_json(
             _ => Err(not("not an object".into())),
         };
     }
-    // comments and trailing commas, nothing looser (the JSONC that Zed and VS Code read)
-    let opts = jsonc_parser::ParseOptions {
-        allow_comments: true,
-        allow_trailing_commas: true,
-        allow_loose_object_property_names: false,
-        allow_missing_commas: false,
-        allow_single_quoted_strings: false,
-        allow_hexadecimal_numbers: false,
-        allow_unary_plus_numbers: false,
-        allow_bare_decimal_point_numbers: false,
-        allow_extended_string_escapes: false,
-        allow_non_finite_numbers: false,
-    };
-    match jsonc_parser::parse_to_serde_value(&text, &opts) {
+    // comments and trailing commas, nothing looser: the one JSONC reader (the one Zed and VS Code files need)
+    match skyggna::launch::jsonc(&text) {
         Ok(Value::Object(m)) => Ok((Some(text), m, true)),
         Ok(_) => Err(not("not an object".into())),
-        Err(e) => Err(not(format!(
-            "line {} column {}: {}",
-            e.line_display(),
-            e.column_display(),
-            e.kind()
-        ))),
+        Err(e) => Err(not(format!("line {e}"))),
     }
 }
 
