@@ -1553,18 +1553,16 @@ impl Store {
         Ok(outcome)
     }
 
-    /// The hub started again: every live job's [`Event::HubRestarted`] (each in its own step), ALIVE saying
-    /// which jobs here still run. A second call changes nothing.
+    /// The hub started again: every live job's [`Event::HubRestarted`] (each in its own step), FOUND saying what the
+    /// kernel has of each job's process ([`super::adopt::of_job`] in the hub). A second call changes nothing.
     pub fn restart(
         &mut self,
-        alive: &dyn Fn(&str) -> bool,
+        found: &dyn Fn(&Job) -> super::phase::Found,
         ctx: &Ctx,
     ) -> villa::Result<Vec<(String, Effect)>> {
         let mut out = vec![];
         for j in self.live_all() {
-            let ev = Event::HubRestarted {
-                alive: alive(&j.id),
-            };
+            let ev = Event::HubRestarted { found: found(&j) };
             out.extend(self.apply(&j.id, ev, ctx)?);
         }
         Ok(out)

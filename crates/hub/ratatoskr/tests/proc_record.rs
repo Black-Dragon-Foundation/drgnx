@@ -93,16 +93,18 @@ async fn until_rows(
     .expect("the rows did not reach the expected set in time");
 }
 
+/// The rows are the hub's own live children minus the rows written: a job's group has none (store batch 6d: a job's
+/// process is jobs.db's alone).
 #[test]
-fn the_rows_are_the_live_groups_minus_the_rows_already_written() {
+fn the_rows_are_the_hubs_live_children_minus_the_rows_already_written() {
     let hub = |pid, start| (Owner::Hub, rec(pid, start));
     let written: BTreeSet<(i32, u64)> = [(10, 1), (11, 2)].into();
-    let live = [hub(11, 2), (Owner::JobStore, rec(12, 3))];
+    let live = [hub(11, 2), (Owner::JobStore, rec(12, 3)), hub(13, 4)];
     let d = diff(&written, &live);
     assert_eq!(
         d,
         Delta {
-            add: vec![(Owner::JobStore, rec(12, 3))],
+            add: vec![hub(13, 4)],
             remove: vec![(10, 1)],
         }
     );

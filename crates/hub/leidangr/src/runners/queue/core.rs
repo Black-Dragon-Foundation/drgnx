@@ -7,6 +7,35 @@ use super::*;
 /// A submit's reply: its own start, or why the job may not enter.
 pub(super) type SubmitReply = tokio::sync::oneshot::Sender<Result<Option<Slot>, String>>;
 
+/// Who says which jobs' processes here live at a restore.
+pub enum Alive {
+    /// The kernel, about each job's process in the job store ([`jb::adopt::kernel`]): the hub's one way.
+    Kernel,
+    /// These jobs' processes live, the others' are gone: a test's queue, whose jobs have no real process.
+    #[cfg(any(test, feature = "test-support"))]
+    Ids(std::collections::HashSet<String>),
+}
+
+impl Alive {
+    /// What it says of J, read on B.
+    pub(super) fn found(&self, b: &saman::Blocking) -> Box<dyn Fn(&jb::Job) -> jb::Found + '_> {
+        match self {
+            Alive::Kernel => {
+                let kernel = jb::adopt::kernel(b);
+                Box::new(move |j| jb::adopt::of_job(j, &kernel))
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            Alive::Ids(ids) => Box::new(move |j| {
+                if ids.contains(&j.id) {
+                    jb::Found::Alive
+                } else {
+                    jb::Found::Lost(jb::Lost::ProcessGone)
+                }
+            }),
+        }
+    }
+}
+
 /// What the owner thread takes, one batch at a time (`super::owner`). [`Core::handle`] takes the two that change the
 /// state alone; the others need the queue's own methods, so the owner runs them.
 pub(super) enum Msg {
@@ -37,10 +66,11 @@ pub(super) enum Msg {
     /// The job layer carried out these checks' ends: the store acknowledges them.
     Told(Vec<String>),
     /// The queue's restart story, read from the job store: the owner holds every other message until it has run.
+    /// Its answer: the jobs here whose process the restart adopted (the job layer watches them again).
     Restore {
         kept: Box<Kept>,
-        alive: std::collections::HashSet<String>,
-        reply: tokio::sync::oneshot::Sender<()>,
+        alive: Alive,
+        reply: tokio::sync::oneshot::Sender<std::collections::HashSet<String>>,
     },
     /// The job store's writer acknowledged a batch, or failed: what waited for the ack runs, or the owner ends.
     Acked,

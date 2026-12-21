@@ -2,6 +2,7 @@
 //! truth. [`phase`] is its state with the reason as data, [`transition`] the one rule that changes it, [`store`] the one
 //! writer that keeps each change in one transaction, [`render`] its words.
 
+pub mod adopt;
 pub mod blobs;
 pub mod check;
 pub mod checks_list;
@@ -22,8 +23,8 @@ pub mod writer;
 
 pub use passes::{Evidence, StageRef, UnitResult};
 pub use phase::{
-    CacheStats, Class, End, Failure, Held, How, Job, Kind, Phase, Proc, Refusal, Requeue, Room,
-    Site, Stop, Why, tail_of,
+    CacheStats, Class, End, Failure, Found, Held, How, Job, Kind, Lost, Phase, Proc, Refusal,
+    Requeue, Room, Site, Stop, Why, tail_of,
 };
 pub use publish::{Cmd, Outcome, STORE};
 pub use reason::{cache_hits, end_reason};
