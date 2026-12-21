@@ -615,7 +615,6 @@ async fn start_as(
     let kind = match p.kind.unwrap_or(ExecKind::Other) {
         ExecKind::Cargo => CheckKind::Cargo,
         ExecKind::Ert => CheckKind::Ert,
-        ExecKind::Domr => CheckKind::Domr,
         ExecKind::Other => CheckKind::Other,
         ExecKind::Container => CheckKind::Container,
         // refused at the registry's check (`exec/start` makes no input job)

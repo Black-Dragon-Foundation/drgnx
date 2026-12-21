@@ -1,4 +1,4 @@
-//! A job's summary (Task 11): cargo test, ERT and domr output read for failing names, at most 20 lines, as
+//! A job's summary (Task 11): cargo test and ERT output read for failing names, at most 20 lines, as
 //! `runstav::methods::exec::ExecSummary`.
 
 use super::CheckKind;
@@ -14,15 +14,13 @@ const MAX_LINE: usize = 300;
 /// The failing test names in TEXT (a job's whole log) for KIND, in order of appearance, each once.
 ///
 /// - cargo: `test NAME ... FAILED`;
-/// - ERT (batch): `   FAILED  12/340  NAME`;
-/// - domr: `FAIL NAME: what`.
+/// - ERT (batch): `   FAILED  12/340  NAME`.
 pub fn failing(kind: CheckKind, text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for line in text.lines() {
         let name = match kind {
             CheckKind::Cargo => cargo_name(line),
             CheckKind::Ert => ert_name(line),
-            CheckKind::Domr => domr_name(line),
             CheckKind::Other | CheckKind::Container => None,
         };
         if let Some(n) = name
@@ -50,11 +48,6 @@ fn ert_name(line: &str) -> Option<&str> {
         return None;
     }
     words.next()
-}
-
-fn domr_name(line: &str) -> Option<&str> {
-    let rest = line.strip_prefix("FAIL ")?;
-    Some(rest.split(':').next().unwrap_or(rest).trim()).filter(|n| !n.is_empty())
 }
 
 /// The summary of a job that ended with EXIT: the failing names and at most [`MAX_LINES`] lines of TEXT — the lines
@@ -201,12 +194,8 @@ mod tests {
     }
 
     #[test]
-    fn domr_failures() {
-        let log = "PASS a/b\nFAIL launch/x: expected y within 50 ms\nSKIP c/d (no bwrap)\nFAIL k/z: bad\nFAIL k/z: again\n";
-        assert_eq!(
-            failing(CheckKind::Domr, log),
-            vec!["launch/x".to_string(), "k/z".to_string()]
-        );
+    fn a_job_of_kind_other_names_no_failure() {
+        let log = "PASS a/b\nFAIL launch/x: expected y within 50 ms\ntest a ... FAILED\n";
         assert!(failing(CheckKind::Other, log).is_empty());
     }
 

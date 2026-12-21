@@ -11,7 +11,6 @@ impl CheckKind {
         match self {
             CheckKind::Cargo => "cargo",
             CheckKind::Ert => "ert",
-            CheckKind::Domr => "domr",
             CheckKind::Other => "other",
             CheckKind::Container => "container",
         }
@@ -22,7 +21,6 @@ impl CheckKind {
             "cargo" => CheckKind::Cargo,
             "ert" => CheckKind::Ert,
             "container" => CheckKind::Container,
-            "domr" => CheckKind::Domr,
             _ => CheckKind::Other,
         }
     }
@@ -33,7 +31,6 @@ pub(super) fn exec_kind(name: &str) -> ExecKind {
     match name {
         "cargo" => ExecKind::Cargo,
         "ert" => ExecKind::Ert,
-        "domr" => ExecKind::Domr,
         "container" => ExecKind::Container,
         _ => ExecKind::Other,
     }
@@ -49,7 +46,6 @@ mod tests {
         for k in [
             CheckKind::Cargo,
             CheckKind::Ert,
-            CheckKind::Domr,
             CheckKind::Other,
             CheckKind::Container,
         ] {

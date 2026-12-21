@@ -88,7 +88,6 @@ impl Starter {
 pub enum CheckKind {
     Cargo,
     Ert,
-    Domr,
     Other,
     Container,
 }

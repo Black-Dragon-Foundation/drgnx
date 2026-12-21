@@ -11,13 +11,13 @@ use crate::wire::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// What a job runs, for its summary's parser; `container` runs an allowed image (Task 11b).
+/// What a job runs, for its summary's parser; `container` runs an allowed image (Task 11b). A project runner's rows are
+/// a runner stage's (its pack's `regex:` parser), not a kind of local job.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ExecKind {
     Cargo,
     Ert,
-    Domr,
     Other,
     Container,
     /// An input of a stage: a fetch, image or command artifact's build (`artifact` names it).
@@ -69,7 +69,7 @@ pub enum ExecStatus {
 pub struct ExecSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<i32>,
-    /// The failing tests' names the parser found (cargo test, ERT, domr).
+    /// The failing tests' names the parser found (cargo test, ERT).
     #[serde(default, deserialize_with = "null_as_empty")]
     pub failing: Vec<String>,
     #[serde(default, deserialize_with = "null_as_empty")]
