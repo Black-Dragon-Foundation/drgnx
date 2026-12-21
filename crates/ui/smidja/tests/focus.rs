@@ -191,3 +191,56 @@ fn resize_clamps_left_200_480_right_320_560_bottom_120_to_half() {
         assert_eq!(now, got, "{r:?} {ask}");
     }
 }
+
+fn three_groups(wb: &mut Draft, w: WinId) -> (GroupId, GroupId, GroupId) {
+    let (g1, g2) = two_groups(wb, w);
+    let (_, g3) = wb.split(g2, Side::Right, U).expect("split");
+    (g1, g2, g3)
+}
+
+fn jumps(wb: &Draft, w: WinId) -> usize {
+    wb.overlays(w)
+        .iter()
+        .filter(|o| o.kind == OverlayKind::Jump)
+        .count()
+}
+
+#[test]
+fn jump_letters_follow_the_groups_in_tree_order() {
+    let (mut wb, w) = wb_1920();
+    let (g1, g2, g3) = three_groups(&mut wb, w);
+    let letters = wb.jump_letters(w).unwrap();
+    assert_eq!(letters, vec![('a', g1), ('b', g2), ('c', g3)]);
+    let groups = wb.groups(w);
+    assert_eq!(letters.iter().map(|(_, g)| *g).collect::<Vec<_>>(), groups);
+}
+
+#[test]
+fn jump_start_opens_one_jump_overlay() {
+    let (mut wb, w) = wb_1920();
+    three_groups(&mut wb, w);
+    wb.jump_start(w, U).unwrap();
+    wb.jump_start(w, U).unwrap();
+    assert_eq!(jumps(&wb, w), 1);
+}
+
+#[test]
+fn jump_to_a_letter_focuses_its_group_and_closes_the_overlay() {
+    let (mut wb, w) = wb_1920();
+    let (_, g2, _) = three_groups(&mut wb, w);
+    wb.jump_start(w, U).unwrap();
+    wb.jump_to(w, 'b', U).unwrap();
+    assert_eq!(focus(&wb, w), Focus::Center(g2));
+    assert_eq!(jumps(&wb, w), 0);
+}
+
+#[test]
+fn jump_to_an_unknown_letter_is_refused_and_keeps_the_focus() {
+    let (mut wb, w) = wb_1920();
+    three_groups(&mut wb, w);
+    wb.jump_start(w, U).unwrap();
+    let before = focus(&wb, w);
+    assert!(wb.jump_to(w, 'q', U).is_err());
+    assert_eq!(focus(&wb, w), before);
+    assert_eq!(jumps(&wb, w), 1, "the overlay stays");
+}

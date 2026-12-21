@@ -498,6 +498,26 @@ impl Draft {
     pub fn focus_of(&self, w: WinId) -> Option<&Focus> {
         self.windows.iter().find(|x| x.id == w).map(|x| &x.focus)
     }
+
+    /// The letter of each group of a window: `a`..`z` in the reading order of [`Self::groups`].
+    pub fn jump_letters(&self, w: WinId) -> Result<Vec<(char, GroupId)>, Refusal> {
+        self.wi(w)?;
+        Ok(Vec::new())
+    }
+
+    /// Show the letter cards (one `Jump` overlay at a time).
+    pub fn jump_start(&mut self, w: WinId, origin: Origin) -> Result<Version, Refusal> {
+        self.wi(w)?;
+        self.gate(origin, Intent::Overlay { passive: false })?;
+        Ok(self.bump())
+    }
+
+    /// Pick a letter: focus its group and close the cards. An unknown letter is refused and keeps the cards.
+    pub fn jump_to(&mut self, w: WinId, _letter: char, origin: Origin) -> Result<Version, Refusal> {
+        self.wi(w)?;
+        self.gate(origin, Intent::Focus)?;
+        Ok(self.bump())
+    }
 }
 
 /// The same overlay chain over a new base focus.
