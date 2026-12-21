@@ -514,7 +514,8 @@ fn the_merge_follows_whiteouts_and_opaque_directories_of_a_real_overlay() {
         };
         let t = d.path();
         crate::sync::share::open_work(b, &t.join("work/work"));
-        let moved = layer::merge_into(b, &t.join("lower"), &t.join("upper")).unwrap();
+        let mut old = layer::SetAside::in_folder(t.join("old"));
+        let moved = layer::merge_into(b, &t.join("lower"), &t.join("upper"), &mut old).unwrap();
         assert!(moved >= 4, "{moved}");
         let lower = t.join("lower");
         assert!(!eitri::fs::present(b, lower.join("gone")), "a whiteout deletes");

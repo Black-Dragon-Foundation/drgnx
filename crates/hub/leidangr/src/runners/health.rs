@@ -28,9 +28,10 @@ pub const CLOCK_JUDGE_MAX_MS: u64 = 5_000;
 /// WARN per call, and `runner list` shows it. Not a strike: the runner answers.
 pub const SLOW_CALL_S: u64 = 60;
 
-/// SLOW, the oldest call RUNNER's `serve` had in flight at its last `pong`, when it has run past [`SLOW_CALL_S`].
+/// SLOW, the oldest call RUNNER's `serve` had in flight at its last `pong`, when its time in its class's queue and on its
+/// thread together are past [`SLOW_CALL_S`].
 pub fn past_bound(slow: Option<&sleipnir::proto::SlowCall>) -> Option<&sleipnir::proto::SlowCall> {
-    slow.filter(|s| s.age_ms >= SLOW_CALL_S * 1000)
+    slow.filter(|s| s.age_ms.saturating_add(s.queued_ms) >= SLOW_CALL_S * 1000)
 }
 
 /// The WARN for SLOW on RUNNER, once per call: TOLD is the call last warned of, and becomes this one.
@@ -48,11 +49,26 @@ pub fn slow_warning(
         .as_deref()
         .map(|a| format!(" ({a})"))
         .unwrap_or_default();
-    Some(format!(
-        "runners: {runner}: serve's `{}`{attempt} runs for {} s",
-        slow.label,
-        slow.age_ms / 1000
-    ))
+    // the run time and the queue time apart: a call behind another in its class is no slow call itself
+    let queued = slow.queued_ms / 1000;
+    Some(if slow.age_ms == 0 {
+        format!(
+            "runners: {runner}: serve's `{}`{attempt} waits {queued} s in its class's queue",
+            slow.label
+        )
+    } else if queued > 0 {
+        format!(
+            "runners: {runner}: serve's `{}`{attempt} runs for {} s, after {queued} s in its class's queue",
+            slow.label,
+            slow.age_ms / 1000
+        )
+    } else {
+        format!(
+            "runners: {runner}: serve's `{}`{attempt} runs for {} s",
+            slow.label,
+            slow.age_ms / 1000
+        )
+    })
 }
 
 /// The runner's clock against the hub's, read NTP-style from one `ping`/`pong`: MS the runner's minus the hub's, and

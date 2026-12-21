@@ -53,8 +53,9 @@ impl<W: std::io::Write + 'static> Serve<W> {
         if self.ready_due && !self.running("ready") {
             return Duration::ZERO;
         }
-        // an owed settle of the pool folders starts when the one in flight ends (an event)
-        if self.settle_due && !self.running("settle") {
+        // an owed settle of the pool folders starts when the one in flight ends (an event); one its class refused waits for
+        // a call's end
+        if self.settle_due && !self.settle_refused && !self.running("settle") {
             return Duration::ZERO;
         }
         let now = super::now_s();

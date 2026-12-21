@@ -497,7 +497,8 @@ impl Core {
                 runstav::methods::runners::SlowCall {
                     label: s.label.clone(),
                     attempt: s.attempt.clone(),
-                    age_ms: s.age_ms,
+                    // the list shows the whole wait, the queue's part too; the WARN says them apart
+                    age_ms: s.age_ms.saturating_add(s.queued_ms),
                 }
             }),
             watch: r.watch.clone(),

@@ -583,6 +583,8 @@ pub struct Serve<W: Write + 'static> {
     /// A settle of the pool folders (the merges and the walks they owe) is due: a job ended while one ran, so the one in
     /// flight may not hold that job's folder. The end of the one in flight starts it (an event, no timer).
     settle_due: bool,
+    /// The owed settle's class refused it (full): it waits for a call's end, an event, and is never lost.
+    settle_refused: bool,
     /// An offer was refused for the work disk's health (read-only, btrfs with no space to allocate) and no offer was admitted
     /// since: every disk event reports the disk, so the hub hears when the disk is fine again (an event, never a timer).
     health_owed: bool,
@@ -745,6 +747,7 @@ impl<W: Write + 'static> Serve<W> {
             link,
             ready_due: false,
             settle_due: false,
+            settle_refused: false,
             health_owed: false,
             dirty: BTreeSet::new(),
             unit_dirty: BTreeSet::new(),
@@ -2000,7 +2003,11 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Stop;
         }
         // an owed settle of the pool folders (a job ended while one ran): the one in flight ended, so it starts now
-        if self.settle_due && !self.running("settle") && self.settle_folders(b) == Next::Stop {
+        if self.settle_due
+            && !self.settle_refused
+            && !self.running("settle")
+            && self.settle_folders(b) == Next::Stop
+        {
             return Next::Stop;
         }
         // timer: no kernel event says that the measured use of a started attempt changed (`memory.current` does not

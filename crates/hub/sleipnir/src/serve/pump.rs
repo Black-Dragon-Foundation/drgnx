@@ -894,7 +894,7 @@ impl<W: Write + 'static> Serve<W> {
         self.settle_due = false;
         let ctx = self.ctx();
         self.call(
-            &calls::GUARD,
+            &calls::SETTLE,
             "settle",
             None,
             move |b| ctx.settle_folders(b),
@@ -902,26 +902,64 @@ impl<W: Write + 'static> Serve<W> {
         )
     }
 
-    /// A settle's end DONE (its merges and walks, or its class's refusal).
+    /// A settle's end DONE (its merges and walks, or its class's refusal). A refused settle is owed again and waits for a
+    /// call's end (`settle_refused`), so it is never lost. After `outputs-free`, the files of the finished layers go
+    /// ([`Serve::remove_gone`]): the folders are free before any of them is deleted.
     pub(super) fn settled(
         &mut self,
         b: &saman::Blocking,
         done: villa::Result<Vec<(&'static str, String, f64)>>,
     ) -> Next {
-        let walks = done.unwrap_or_default();
+        let walks = match done {
+            Ok(walks) => walks,
+            Err(e) => {
+                annall::eline!("sleipnir serve: the settle is owed again: {e}");
+                self.settle_due = true;
+                self.settle_refused = true;
+                return Next::Go;
+            }
+        };
         for (phase, id, secs) in &walks {
             annall::eline!("sleipnir serve: {phase}: {id} took {secs:.1} s");
         }
-        if walks.is_empty() {
+        if !walks.is_empty() {
+            // the hub gives back the jobs refused for an output folder: a job that waits for its share's folder
+            // starts now, with no timer and no other job's end
+            let folders = u32::try_from(walks.len()).unwrap_or(u32::MAX);
+            if self.send(&Frame::OutputsFree { folders }) == Next::Stop {
+                return Next::Stop;
+            }
+            if self.ready(b) == Next::Stop {
+                return Next::Stop;
+            }
+        }
+        self.remove_gone()
+    }
+
+    /// The files of the output pool's finished layers removed, on the guard's class (the disk's one remover, at the idle
+    /// I/O class). One at a time; a refused or skipped one loses nothing: the files stay, and the next settle's end
+    /// removes them.
+    fn remove_gone(&mut self) -> Next {
+        if self.running("gone") {
             return Next::Go;
         }
-        // the hub gives back the jobs refused for an output folder: a job that waits for its share's folder
-        // starts now, with no timer and no other job's end
-        let folders = u32::try_from(walks.len()).unwrap_or(u32::MAX);
-        if self.send(&Frame::OutputsFree { folders }) == Next::Stop {
-            return Next::Stop;
-        }
-        self.ready(b)
+        let ctx = self.ctx();
+        self.call(
+            &calls::GUARD,
+            "gone",
+            None,
+            move |b| ctx.remove_gone(b),
+            |_, _, done| {
+                match done {
+                    Ok(0) => {}
+                    Ok(n) => {
+                        annall::eline!("sleipnir serve: outputs-gone: {n} finished layers removed")
+                    }
+                    Err(e) => annall::eline!("sleipnir serve: the finished layers wait: {e}"),
+                }
+                Next::Go
+            },
+        )
     }
 
     /// Attempt KEY's end F: the hub hears what it gives back, its rows and `finished`. The rows go as the writer takes

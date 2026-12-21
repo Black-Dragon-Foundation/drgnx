@@ -5727,9 +5727,12 @@ ago` (minutes after 120 s). Tests: `runners::queue::tests::link_health::` [D], `
 `runner_list_prints_ping_skew_and_last_heard`, conformance `runners/list-carries-link-health`.
 
 **A runner's slow call (`LinkHealth.slow`).** Each `pong` from `serve` names its oldest call in flight (`SlowCall
-{label, attempt, age_ms, call}`; none when no call runs), and the clock reading keeps it (`Remote.slow`).
-`health::past_bound` passes it on only at `SLOW_CALL_S` (60 s) or more: `link_health` carries it as `slow`, and
-`health::slow_warning` writes one WARN to the hub's log per call (`Remote.slow_told` holds the call last warned of).
+{label, attempt, age_ms, queued_ms, call}`: `age_ms` its time on its class's thread, 0 before it starts, `queued_ms` its
+time in its class's queue before that; none when no call runs), and the clock reading keeps it (`Remote.slow`).
+`health::past_bound` passes it on only at `SLOW_CALL_S` (60 s) or more of the two together: `link_health` carries it as
+`slow` (its `age_ms` the sum), and `health::slow_warning` writes one WARN to the hub's log per call (`Remote.slow_told`
+holds the call last warned of), with the two times apart ("runs for N s, after Q s in its class's queue", or "waits Q s
+in its class's queue"), so a call behind another of its class does not look slow itself.
 `runner list` prints `serve's `LABEL` (JOB.ATTEMPT) runs for N s` under the link line. The conformance hub has no
 runner, so the slow call has no conformance case; the tests are in `runners::queue::tests::link_health::` and
 `runner_cli::tests::`.

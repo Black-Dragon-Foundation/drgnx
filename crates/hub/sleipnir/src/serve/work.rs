@@ -520,6 +520,11 @@ impl Ctx {
         })
     }
 
+    /// The files of the output pool's finished layers removed ([`outputs::Pool::remove_gone`]); how many layers.
+    pub(super) fn remove_gone(&self, b: &saman::Blocking) -> usize {
+        self.pool(b).map_or(0, |mut pool| pool.remove_gone(b))
+    }
+
     /// The output a pooled job of SPEC would wait on: every folder of its partition is held and no new one may be
     /// made. Outputs tied to lock files are not asked here (the lock files are not read yet): a job that finds them
     /// busy at its start builds in folders of its own.

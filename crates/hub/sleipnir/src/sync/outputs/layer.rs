@@ -13,7 +13,10 @@
 //!   (`merge-waiting`), so overlapping jobs cannot keep the merge away.
 //! - **Discarded** (with a typed reason, [`Why`]) when the job did not end well, wrote nothing, or the merge failed.
 //!
-//! The merge is renames on one file system, never a copy of bytes. Before its first rename F is recorded as `Changing(Merge)`
+//! The merge is renames on one file system, never a copy of bytes and never an unlink: a lower entry that the layer
+//! replaces or deletes is renamed into the layer's `old` folder, and at the merge's end every layer folder is renamed to
+//! `layers/gone-*` under the partition's lock. Their files are deleted after the folder is free ([`Pool::remove_gone`],
+//! at the idle I/O class). Before its first rename F is recorded as `Changing(Merge)`
 //! in the register; a folder with that record at the runner's start, or after a failed merge, is trashed whole
 //! ([`trash_whole`], `guard::restart`).
 
@@ -34,6 +37,9 @@ use forseti::disk::folder::{Event, Owner};
 
 /// The folder under a pool folder that holds its jobs' layers.
 pub(super) const LAYERS: &str = "layers";
+
+/// The name start of a finished layer folder under [`LAYERS`]: its files wait for [`Pool::remove_gone`].
+const GONE: &str = "gone-";
 
 /// An output folder the pool lent an attempt, as the container's mount reads it: the output's name, the folder's `data`
 /// and, for a job under a layer, the layer.
@@ -109,11 +115,6 @@ impl Layer {
             lower: None,
             dir,
         }
-    }
-
-    /// Layer ID of pool folder F.
-    fn named(f: &Path, id: &str) -> Layer {
-        Layer::at(f.join(LAYERS).join(id))
     }
 
     /// The file whose shared lock marks the layer live: the lease holds it, and the job's `job-exec` takes it too.
@@ -223,27 +224,48 @@ fn ensure_writable(b: &saman::Blocking, dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// P removed, whatever it is. A folder a tool left read-only inside is made writable (that folder's own files and folders
-/// only) when the first removal is refused.
-fn remove_any(b: &saman::Blocking, p: &Path) -> io::Result<()> {
-    match kind(b, p) {
-        None => Ok(()),
-        Some(t) if t.is_dir() => match eitri::fs::remove_dir_all(b, p) {
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-                ensure_writable(b, p)?;
-                make_writable(b, p);
-                eitri::fs::remove_dir_all(b, p)
-            }
-            r => r,
-        },
-        Some(_) => eitri::fs::remove_file(b, p),
+/// Where a merge sets aside the lower entries that the layer replaces or deletes: the folder `old` of the merged layer,
+/// one numbered entry each. The merge unlinks nothing (desktop, 2026-12-21: the unlinks of GBs of replaced test binaries
+/// held the folder in its merge for 75 to 211 s); the finished layers' removal deletes them after the folder is free.
+pub(super) struct SetAside {
+    dir: PathBuf,
+    next: u64,
+}
+
+impl SetAside {
+    /// Entries go into DIR (made at the first one).
+    pub(super) fn in_folder(dir: PathBuf) -> SetAside {
+        SetAside { dir, next: 0 }
+    }
+
+    /// P, an entry of the lower, moved into the folder, whatever it is; nothing there is fine. A directory that moves to
+    /// another parent must be writable by its owner (its `..` changes).
+    fn take(&mut self, b: &saman::Blocking, p: &Path) -> io::Result<()> {
+        let Some(t) = kind(b, p) else {
+            return Ok(());
+        };
+        if self.next == 0 {
+            eitri::fs::create_dir_all(b, &self.dir)?;
+        }
+        if t.is_dir() {
+            ensure_writable(b, p)?;
+        }
+        let to = self.dir.join(self.next.to_string());
+        self.next += 1;
+        eitri::fs::rename(b, p, &to)
     }
 }
 
 /// The layer UPPER merged into LOWER (the pool folder's `data`): a whiteout deletes, an opaque directory replaces, a
 /// directory that is not in LOWER moves whole, a directory that is merges into it, a file or a link replaces. Renames
-/// only, so each entry is on the file system of LOWER. Returns the entries it moved or removed.
-pub(super) fn merge_into(b: &saman::Blocking, lower: &Path, upper: &Path) -> io::Result<u64> {
+/// only, so each entry is on the file system of LOWER; what a layer entry replaces or deletes goes into OLD, never
+/// unlinked here. Returns the entries it moved or set aside.
+pub(super) fn merge_into(
+    b: &saman::Blocking,
+    lower: &Path,
+    upper: &Path,
+    old: &mut SetAside,
+) -> io::Result<u64> {
     let mut moved = 0;
     // an entry is added to LOWER or removed from it: it needs this mode, and only the folders the merge visits are changed
     ensure_writable(b, lower)?;
@@ -252,21 +274,21 @@ pub(super) fn merge_into(b: &saman::Blocking, lower: &Path, upper: &Path) -> io:
         let (from, to) = (e.path(), lower.join(e.file_name()));
         let m = eitri::fs::symlink_metadata(b, &from)?;
         if whiteout(&m) {
-            remove_any(b, &to)?;
+            old.take(b, &to)?;
             moved += 1;
         } else if m.is_dir() {
             let there = kind(b, &to);
             if there.is_some_and(|t| t.is_dir()) && !opaque(b, &from) {
-                moved += merge_into(b, &to, &from)?;
+                moved += merge_into(b, &to, &from, old)?;
                 eitri::fs::set_permissions(b, &to, m.permissions())?;
                 set_times(b, &to, &m)?;
                 continue;
             }
-            remove_any(b, &to)?;
+            old.take(b, &to)?;
             eitri::fs::rename(b, &from, &to)?;
             moved += 1;
         } else {
-            remove_any(b, &to)?;
+            old.take(b, &to)?;
             eitri::fs::rename(b, &from, &to)?;
             moved += 1;
         }
@@ -286,23 +308,45 @@ impl Pool {
         remove_layer_dir(b, &self.root, &l.dir);
     }
 
-    /// Every layer folder of pool folder DIR removed (the layers the record names are the caller's to read first).
-    fn remove_layers_of(&self, b: &saman::Blocking, dir: &Path) {
+    /// Every layer folder of pool folder DIR that is not yet finished renamed to `layers/gone-<name>-<k>`, under the
+    /// partition's lock and after the record let them go: renames only, so the folder is free at once, and
+    /// [`Pool::remove_gone`] deletes their files later. [`make`] never takes a `gone-` name; a restart's
+    /// [`sweep_layers`] removes every layer folder the record does not name, so a crash leaves nothing behind.
+    fn finish_layer_dirs(&self, b: &saman::Blocking, dir: &Path) {
         let layers = dir.join(LAYERS);
         for sub in super::subdirs(b, &layers) {
-            self.remove_layer(b, &Layer::at(sub));
+            let Some(name) = sub.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
+                continue;
+            };
+            if name.starts_with(GONE) {
+                continue;
+            }
+            let to = (0u32..)
+                .map(|k| layers.join(format!("{GONE}{name}-{k}")))
+                .find(|p| !eitri::fs::present(b, p))
+                .unwrap_or_else(|| layers.join(format!("{GONE}{name}")));
+            if let Err(e) = eitri::fs::rename(b, &sub, &to) {
+                annall::eline!(
+                    "the output pool: layer {}: not set aside: {e}",
+                    sub.display()
+                );
+                self.remove_layer(b, &Layer::at(sub));
+            }
         }
     }
 
     /// The end of the layers of folder ID once none of them is open, under the partition's lock GATE: the newest good
-    /// layer is merged into the folder and the other layers are removed, or, when none is good, the layers are removed and
-    /// the lower stays as it was. A merged folder is owed its walk (a tool's read-only files came with the layer). None: the
-    /// folder is not shared, or a layer is open.
+    /// layer is merged into the folder and the other layers are finished, or, when none is good, the layers are finished
+    /// and the lower stays as it was. A merged folder is owed its walk (a tool's read-only files came with the layer).
+    /// None: the folder is not shared, or a layer is open.
     ///
     /// GATE is held for the record steps only, never across the files (the control plane never waits on a disk act:
     /// an offer's check or a borrow in the partition would wait for the whole merge). The record keeps the folder: while
-    /// it says `Changing(Merge)` no borrower takes it and no layer opens on it, so the renames and the removal of its
-    /// layers need no lock; the end (`MergeEnd` and the owed walk, as one unit for a borrower) takes the lock again.
+    /// it says `Changing(Merge)` no borrower takes it and no layer opens on it, so the renames need no lock; the end
+    /// (`MergeEnd`, the owed walk, and the layer folders renamed to `gone-*`, as one unit for a borrower) takes the lock
+    /// again. Nothing is unlinked here: the merge sets the replaced lower entries aside in the layer's `old`, and
+    /// [`Pool::remove_gone`] deletes the finished layers after the folder is free (desktop, 2026-12-21: the unlinks of
+    /// GBs held every job of the share for 75 to 211 s).
     pub(super) fn finish_layers(
         &self,
         b: &saman::Blocking,
@@ -321,12 +365,10 @@ impl Pool {
                 annall::eline!("the output pool: {id}: the layers are not dropped: {e}");
                 return None;
             }
-            // the record forgot them under the lock; their files go after it, each by its name (a layer that opens
-            // meanwhile takes a name that is not in use, so it is never one of these)
+            // the record forgot them under the lock; their folders are renamed under it too (no layer opens meanwhile),
+            // and their files go after the folder is free
+            self.finish_layer_dirs(b, &dir);
             drop(gate);
-            for l in &rec.layers {
-                self.remove_layer(b, &Layer::named(&dir, &l.id));
-            }
             return Some(Finish::Dropped);
         };
         let lid = newest.id.clone();
@@ -339,23 +381,22 @@ impl Pool {
             return None;
         }
         drop(gate);
-        let upper = dir.join(LAYERS).join(&lid).join("upper");
+        let layer_dir = dir.join(LAYERS).join(&lid);
         #[cfg(test)]
         if let Some(probe) = &self.on_unlocked
             && let Err(e) = probe(b, &dir)
         {
             annall::eline!("the output pool: {id}: a test's probe: {e}");
         }
-        let entries = match merge_into(b, &dir.join("data"), &upper) {
+        let mut old = SetAside::in_folder(layer_dir.join("old"));
+        let entries = match merge_into(b, &dir.join("data"), &layer_dir.join("upper"), &mut old) {
             Ok(entries) => entries,
             Err(e) => {
                 annall::eline!("the output pool: {id}: the merge failed: {e}");
                 return Some(Finish::Failed);
             }
         };
-        // every layer is closed and none opens while the folder merges: all go (a crash here leaves `Changing(Merge)`,
-        // which the restart trashes whole, as before)
-        self.remove_layers_of(b, &dir);
+        // a crash before the end leaves `Changing(Merge)`, which the restart trashes whole, as before
         let Some(_gate) = partition_lock(b, &dir) else {
             return Some(Finish::Failed);
         };
@@ -368,6 +409,8 @@ impl Pool {
         if let Err(e) = reg.folder_event(b, id, None, |_| Event::SettleBegin) {
             annall::eline!("the output pool: {id}: the walk is not owed: {e}");
         }
+        // every layer is closed and none opens while the lock is held: all are finished, by renames
+        self.finish_layer_dirs(b, &dir);
         annall::eline!("the output pool: {id}: layer {lid} merged ({entries} entries)");
         Some(Finish::Merged)
     }
@@ -413,9 +456,38 @@ impl Pool {
         done
     }
 
-    /// The finished layers (`layers/gone-*` of each pool folder) removed: the merge renamed them there. Returns how many.
-    pub fn remove_gone(&mut self, _b: &saman::Blocking) -> usize {
-        0
+    /// The finished layers (`layers/gone-*` of each pool folder) removed: the end of a merge or of a drop renamed them
+    /// there. It runs after the merges and the walks (the folders are free by then) and at the idle I/O class, so the
+    /// jobs' reads and writes go first (`draugr::ioclass`; no effect under the block scheduler `none`). No lock: nothing
+    /// else names a `gone-` folder. Returns how many it removed.
+    pub fn remove_gone(&mut self, b: &saman::Blocking) -> usize {
+        let _idle = match draugr::ioclass::IoIdle::enter() {
+            Ok(g) => Some(g),
+            Err(e) => {
+                annall::eline!("the output pool: the idle I/O class: {e}");
+                None
+            }
+        };
+        let Ok(reg) = Register::open(b, &self.root) else {
+            return 0;
+        };
+        let mut removed = 0;
+        for (id, _) in reg.states() {
+            if !id.starts_with(super::ID_PREFIX) {
+                continue;
+            }
+            for sub in super::subdirs(b, &self.dir_of(&id).join(LAYERS)) {
+                if sub
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(GONE))
+                {
+                    remove_gone_dir(b, &self.root, &sub);
+                    removed += 1;
+                }
+            }
+        }
+        removed
     }
 }
 
@@ -567,6 +639,27 @@ fn remove_layer_dir(b: &saman::Blocking, root: &Path, dir: &Path) {
     let Ok(rel) = dir.strip_prefix(root) else {
         return;
     };
+    if let Err(e) = super::remove_beneath(b, root, rel)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        annall::eline!("the output pool: layer {}: {e}", dir.display());
+    }
+}
+
+/// The finished layer folder DIR under the runner folder ROOT removed. A folder a tool left read-only inside (an entry
+/// the merge set aside) refuses the first removal: its files are made writable by their owner, and it is removed again.
+fn remove_gone_dir(b: &saman::Blocking, root: &Path, dir: &Path) {
+    let Ok(rel) = dir.strip_prefix(root) else {
+        return;
+    };
+    let first = super::remove_beneath(b, root, rel);
+    let Err(e) = first else {
+        return;
+    };
+    if e.kind() == io::ErrorKind::NotFound {
+        return;
+    }
+    make_writable(b, dir);
     if let Err(e) = super::remove_beneath(b, root, rel)
         && e.kind() != io::ErrorKind::NotFound
     {
