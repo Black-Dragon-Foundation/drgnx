@@ -167,7 +167,151 @@ fn a_restarted_serve_lists_a_job_the_user_froze_as_frozen_in_its_hello() {
         }
         assert!(saman::lock(&calls2).unpaused.is_empty());
         s.handle(b, Frame::Thaw { r: jr() });
-        assert!(!eitri::fs::present(b, dir.join(crate::linux::jobexec::FROZEN_BY_USER)));
+        assert_eq!(crate::linux::jobexec::Control::read(b, &dir).by_user, None);
+    })
+    .unwrap();
+}
+
+/// [D] (prevention C: act, check, then record) A user's pause that the platform refuses records nothing: no pause in the
+/// attempt's control record, no mark of the user, no `froze`; the next `freeze` asks the platform again.
+#[test]
+fn a_user_pause_the_platform_refuses_records_nothing_and_the_next_freeze_asks_again() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _pressure) = started_j1(b, d.path());
+        let dir = attempts::dir(&d.path().join("root"), "j1", 1);
+        out.take();
+        saman::lock(&calls).pause_fails = true;
+        s.handle(
+            b,
+            Frame::Freeze {
+                r: jr(),
+                by: "you".into(),
+            },
+        );
+        assert!(
+            !out.take().iter().any(|f| matches!(f, Frame::Froze { .. })),
+            "a refused pause tells the hub nothing"
+        );
+        assert_eq!(
+            crate::linux::jobexec::Control::read(b, &dir).by_user,
+            None,
+            "no record says what the platform did not do"
+        );
+        saman::lock(&calls).pause_fails = false;
+        s.handle(
+            b,
+            Frame::Freeze {
+                r: jr(),
+                by: "you".into(),
+            },
+        );
+        assert_eq!(
+            saman::lock(&calls).paused.len(),
+            2,
+            "the next freeze asks again"
+        );
+        assert_eq!(
+            crate::linux::jobexec::Control::read(b, &dir)
+                .by_user
+                .as_deref(),
+            Some("you"),
+            "the pause that took is in the record"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] (prevention C) A resume that the platform refuses keeps the user's pause in the record, so the next `thaw` asks
+/// the platform again; the resume that took ends the pause in the record.
+#[test]
+fn a_resume_the_platform_refuses_keeps_the_pause_and_the_next_thaw_asks_again() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _pressure) = started_j1(b, d.path());
+        let dir = attempts::dir(&d.path().join("root"), "j1", 1);
+        s.handle(
+            b,
+            Frame::Freeze {
+                r: jr(),
+                by: "you".into(),
+            },
+        );
+        out.take();
+        saman::lock(&calls).unpause_fails = true;
+        s.handle(b, Frame::Thaw { r: jr() });
+        assert_eq!(saman::lock(&calls).unpaused.len(), 1);
+        assert_eq!(
+            crate::linux::jobexec::Control::read(b, &dir)
+                .by_user
+                .as_deref(),
+            Some("you"),
+            "a refused resume leaves the job paused by the user"
+        );
+        saman::lock(&calls).unpause_fails = false;
+        s.handle(b, Frame::Thaw { r: jr() });
+        assert_eq!(
+            saman::lock(&calls).unpaused.len(),
+            2,
+            "the next thaw asks again"
+        );
+        assert_eq!(crate::linux::jobexec::Control::read(b, &dir).by_user, None);
+    })
+    .unwrap();
+}
+
+/// [D] (one store) A user's pause stands across a restart of `serve` from the control record alone: the new `serve` lists
+/// it frozen by the user in its hello and does not let it go.
+#[test]
+fn a_user_pause_stands_across_a_restart_from_its_record_alone() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let pressure = Arc::new(Mutex::new(Some(Level::Normal)));
+        let (mut s, out, _calls, up) =
+            serve_with(b, d.path(), MachineRole::Shared, pressure.clone());
+        s.handle(b, Frame::Hello { version: PROTO_VERSION, hub_id: "hubA".into() });
+        s.ready(b);
+        out.take();
+        offer(b, &mut s);
+        s.handle(
+            b,
+            Frame::Start {
+                r: jr(),
+                image: Some("img".into()),
+                env: vec![],
+                net_hosts: vec![],
+                net: vec![],
+                pins: vec![],
+                parser: String::new(),
+            },
+        );
+        let dir = attempts::dir(&d.path().join("root"), "j1", 1);
+        eitri::fs::remove_file(b, dir.join(RESULT)).unwrap();
+        s.end(b);
+        // the record says the user paused it (and the freeze mark that a pause leaves); no other file says it
+        crate::linux::jobexec::disturbed(b, &dir, "paused").unwrap();
+        let rec = crate::linux::jobexec::Control {
+            by_user: Some("you".into()),
+            ..Default::default()
+        };
+        rec.write(b, &dir).unwrap();
+        let (mut s, out, calls2, _) =
+            serve_up(b, d.path(), MachineRole::Shared, pressure, None, None, up);
+        assert!(saman::lock(&calls2).unpaused.is_empty(), "the start lets no user's pause go");
+        s.handle(b, Frame::Hello { version: PROTO_VERSION, hub_id: "hubA".into() });
+        let listed: Vec<_> = out
+            .take()
+            .iter()
+            .filter_map(|f| match f {
+                Frame::HelloOk { attempts, .. } => Some(attempts.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert!(
+            matches!(listed.as_slice(), [a] if a.frozen.as_ref().is_some_and(|z| z.by.as_deref() == Some("you"))),
+            "{listed:?}"
+        );
     })
     .unwrap();
 }

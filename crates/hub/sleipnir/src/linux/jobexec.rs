@@ -199,7 +199,7 @@ pub fn kill_reason(b: &saman::Blocking, dir: &Path, reason: &str) -> io::Result<
 pub const CONTROL: &str = "control";
 
 /// The controller's record of one attempt ([`CONTROL`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Control {
     /// How many times the controller froze it: the cooldown after the next thaw doubles with each.
@@ -225,6 +225,10 @@ pub struct Control {
     /// No new freeze of it before this time (the wall clock, ms; 0: none): its cooldown after a thaw or a refused
     /// freeze, kept here so a restart of `serve` keeps it.
     pub cool_until_ms: u64,
+    /// The user's `jobs pause` holds it, and who paused it: only the hub's `thaw` lets it go. This record is the pause's
+    /// one store (a restart reads it here), written only after the pause took.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_user: Option<String>,
 }
 
 impl Control {
@@ -259,16 +263,6 @@ pub fn wall_ms() -> u64 {
     stund::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-/// The mark the runner leaves in the attempt's folder when the user's `jobs pause` froze it (its content: who paused it). A
-/// `serve` that starts again reads it: the attempt is still frozen, and the hub is told again (`froze` with `by`), so a
-/// restarted hub never takes it for a running one.
-pub const FROZEN_BY_USER: &str = "frozen-by-user";
-
-/// Marks the attempt in DIR frozen by BY ([`FROZEN_BY_USER`]).
-pub fn frozen_by_user(b: &saman::Blocking, dir: &Path, by: &str) -> io::Result<()> {
-    write_atomic(b, dir, FROZEN_BY_USER, by.as_bytes())
 }
 
 /// The mark the scheduler leaves in the attempt's folder before it pauses or evicts the job.
