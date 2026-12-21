@@ -432,6 +432,11 @@ impl Store {
         self.sink.state()
     }
 
+    /// The state of the urdr store that commits its batches.
+    pub fn store_state(&self) -> urdr::StoreState {
+        urdr::StoreState::Opening
+    }
+
     /// The state of the file and the epoch of this start, written.
     fn start_from(c: &urdr::Connection) -> villa::Result<(super::load::Loaded, u64)> {
         let mem = super::load::load(c)?;

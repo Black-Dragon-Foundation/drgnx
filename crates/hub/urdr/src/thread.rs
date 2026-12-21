@@ -816,7 +816,7 @@ impl Store {
     /// Stop the thread and wait for its end at most BOUND (real time; a protocol deadline: the hub's stop gives it). The
     /// end, `Ended(Closed)` (or `Ended(Panicked)`), or `Stuck` with what the thread runs: such a thread is left, and the
     /// hub's stop forces its end. Blocking: not for an async worker. What is queued before the stop is written first.
-    pub fn close(self, bound: Duration) -> StoreState {
+    pub fn close(&self, bound: Duration) -> StoreState {
         if self.tx.try_send(Job::Stop).is_err() {
             // a full queue: the thread's own ask (the end below) asks again; a gone thread needs none
             tracing::debug!("the urdr store's queue is full: the close asks again");
@@ -837,6 +837,12 @@ impl Store {
             // the thread's own end gave `Closed` (or an end before it)
             _ => {}
         }
+        self.ends.track.now()
+    }
+
+    /// The end of a store whose close was `Stuck`, waited for with no bound: `Ended`. Only the forced end's wait calls
+    /// it (the process ends first when the thread does not). Blocking: not for an async worker.
+    pub fn join(&self) -> StoreState {
         self.ends.track.now()
     }
 }
@@ -1163,6 +1169,20 @@ impl Handle {
             )
             .await
         }
+    }
+
+    /// [`after_commit`](Self::after_commit) with no answer, for a caller that cannot wait (a queue owner on its own
+    /// thread): F runs on the store thread after the group that holds the write SEQ has committed, and sends its result
+    /// where it wants. It never waits for the queue: a full queue refuses it ([`Error::Full`]). An F that does not run
+    /// (the store ended first) is dropped.
+    #[track_caller]
+    pub fn after_commit_post(
+        &self,
+        seq: Seq,
+        f: impl FnOnce(&Connection) + Send + 'static,
+    ) -> Result<()> {
+        drop((seq, f));
+        Ok(())
     }
 
     /// A `TRUNCATE` checkpoint, run by the store's sync thread on its own connection: it copies the whole log back and

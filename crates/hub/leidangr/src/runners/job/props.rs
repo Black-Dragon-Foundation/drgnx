@@ -713,6 +713,11 @@ impl Run {
             "a held writer past the bound is stuck: {state:?}"
         );
         assert!(
+            matches!(self.store.store_state(), urdr::StoreState::Stuck { .. }),
+            "the urdr store is stuck: {:?}",
+            self.store.store_state()
+        );
+        assert!(
             self.store.reopen(b).is_err(),
             "never two writers: the reopen"
         );
@@ -727,6 +732,11 @@ impl Run {
             super::WriterState::Ended {
                 reason: super::WriterEnd::Crashed
             }
+        );
+        assert_eq!(
+            self.store.store_state(),
+            urdr::StoreState::Ended(urdr::state::End::Panicked),
+            "the crash ends the urdr store's thread before its commit"
         );
         self.store.reopen(b).unwrap();
         assert_eq!(

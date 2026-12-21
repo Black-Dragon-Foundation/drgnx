@@ -862,6 +862,69 @@ mod tests {
         .unwrap();
     }
 
+    // [D] pure (store batch 6c): the store's channel is bounded. While the store thread is held, the owner holds new
+    // starts (`StoreBehind`) long before the channel is full; a seal that meets a full channel never blocks the owner and
+    // never ends the store: its batch waits in the owner's open batch and goes with the next seal. After the hold every
+    // batch is committed, in order.
+    #[test]
+    fn a_full_store_channel_is_store_behind_not_a_blocked_owner() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = Store::open_writer(b, &dir.path().join("jobs.db")).unwrap();
+            let hold = s.pause_writer(b);
+            let mut first_hold = None;
+            for i in 0..300u32 {
+                s.write_rows(super::super::store::row_op(move |tx| {
+                    urdr::set_meta(tx, "n", &i.to_string()).map_err(super::super::store::db)
+                }))
+                .unwrap();
+                s.seal();
+                if first_hold.is_none() && s.behind().holds_starts() {
+                    first_hold = Some(i);
+                }
+                assert_eq!(s.failure(), None, "a full channel ends nothing ({i})");
+            }
+            assert!(
+                first_hold.is_some_and(|i| i < 200),
+                "starts are held before the channel is full: {first_hold:?}"
+            );
+            hold.release();
+            s.flush(b);
+            assert_eq!(s.acked(), s.seq(), "every batch is acknowledged");
+            let last = s.later(|c| {
+                c.query_row("select value from meta where key = 'n'", [], |r| {
+                    r.get::<_, String>(0)
+                })
+                .ok()
+            });
+            s.flush(b);
+            let mut last = last;
+            assert_eq!(
+                last.try_recv().ok().flatten().as_deref(),
+                Some("299"),
+                "the last batch is the last on the file"
+            );
+            assert!(!s.behind().holds_starts(), "the ack ends the hold");
+        })
+        .unwrap();
+    }
+
+    // [D] pure (store batch 6c): the job store commits on its urdr store's thread; no thread of its own writes jobs.db
+    #[test]
+    fn the_job_store_commits_on_the_urdr_store_thread() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = Store::open_writer(b, &dir.path().join("jobs.db")).unwrap();
+            let mut name = s.later(|_| std::thread::current().name().map(str::to_string));
+            s.flush(b);
+            assert_eq!(
+                name.try_recv().ok().flatten().as_deref(),
+                Some("urdr:jobs.db")
+            );
+        })
+        .unwrap();
+    }
+
     // [D] pure (M12, test 16): a close with a held writer ends at its bound on the hub's clock, not after real time: a
     // thread moves the test's clock while the close waits.
     #[test]
