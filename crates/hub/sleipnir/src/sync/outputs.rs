@@ -286,6 +286,8 @@ mod evidence_tests;
 mod folders;
 #[cfg(test)]
 mod folders_tests;
+#[cfg(test)]
+mod keys_tests;
 mod layer;
 #[cfg(test)]
 mod layer_tests;
@@ -316,6 +318,7 @@ mod writers_tests;
 
 pub use folders::*;
 pub use layer::{End, Layer, Pooled, Why, live_layers, sweep_layers, trash_whole};
+pub use offer::keys_of;
 pub use scratch::{LeaseKind, trash_unfinished};
 
 /// A folder `select` chose and holds.

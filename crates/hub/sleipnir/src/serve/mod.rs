@@ -1829,6 +1829,7 @@ impl<W: Write + 'static> Serve<W> {
         let owner = cleanup::Owner {
             hub_id: &self.cfg.hub_id,
             prefix: &self.cfg.prefix,
+            held: &[],
         };
         let pass = self.platform.cleanup_pass(b, &self.cfg.root, &owner);
         match self.events.clone() {

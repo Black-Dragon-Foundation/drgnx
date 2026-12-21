@@ -259,6 +259,43 @@ mod tests {
         .unwrap();
     }
 
+    // [D] pure (real git; gate c47-all2 of 2026-12-21: attempts of two trees of one repository received their bundles at
+    // once). A partial file that a live receiver holds is another attempt's bundle, not a stale one: a receiver of
+    // another bundle leaves it, and both bundles reach the mirror.
+    #[test]
+    fn a_partial_that_a_receiver_holds_stays_when_another_bundle_starts() {
+        saman::entry(|b2| {
+            let t = tempfile::tempdir().unwrap();
+            let one = t.path().join("one");
+            let two = t.path().join("two");
+            eitri::fs::create_dir_all(b2, &one).unwrap();
+            eitri::fs::create_dir_all(b2, &two).unwrap();
+            let (a, commit_a) = bundle(b2, &one, CHUNK);
+            let (c, commit_c) = bundle(b2, &two, CHUNK + 7);
+            let root = t.path().join("runner");
+
+            let mut ra = Receiver::open(b2, &root, "r", want(&a)).unwrap();
+            ra.append(&a[..10]).unwrap();
+            let mut rc = Receiver::open(b2, &root, "r", want(&c)).unwrap();
+            assert_eq!(
+                eitri::fs::read_dir(b2, root.join("bundles"))
+                    .unwrap()
+                    .count(),
+                2,
+                "the held partial of the first bundle stays"
+            );
+            rc.append(&c).unwrap();
+            rc.finish(b2).unwrap();
+            ra.append(&a[10..]).unwrap();
+            ra.finish(b2).unwrap();
+
+            let m = Mirror::ensure(b2, &root, "r").unwrap();
+            assert!(m.has_commit(b2, &commit_a).unwrap());
+            assert!(m.has_commit(b2, &commit_c).unwrap());
+        })
+        .unwrap();
+    }
+
     // [D] pure (real git)
     #[test]
     fn a_corrupt_bundle_never_reaches_the_mirror() {

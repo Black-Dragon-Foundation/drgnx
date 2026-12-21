@@ -901,6 +901,164 @@ fn a_busy_pool_at_the_start_is_a_private_outputs_fact_in_the_result() {
     .unwrap();
 }
 
+/// [D] (the desktop, 2026-12-21: private `target` folders of closed jobs held 75 GiB for a day, until `keep`) When the hub
+/// collects an attempt (`done`), the private folders of its declared outputs go; its log and its records stay for their
+/// keep time.
+#[test]
+fn a_collected_attempt_loses_its_private_output_folders_and_keeps_its_records() {
+    saman::entry(|b| {
+        use crate::sync::outputs::{Pool, key_of};
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _calls, up) = serve(b, d.path());
+        let root = d.path().join("root");
+        let mut reg = crate::sync::register::Register::open(b, &root).unwrap();
+        let mut one = reg.policy_or_builtin(1000 * GB, forseti::MachineRole::Dedicated);
+        one.max_folders = 1;
+        reg.set_policy(b, &one).unwrap();
+        drop(reg);
+        let spec = spec_with_target();
+        let decl = spec.derived.outputs[0].clone();
+        hello(b, &mut s);
+        out.take();
+        s.handle(
+            b,
+            Frame::Job {
+                r: jr(),
+                spec: Box::new(spec.clone()),
+                priority: forseti::Priority::P3,
+                expected: None,
+                input_key: String::new(),
+                head: None,
+                est: Default::default(),
+            },
+        );
+        assert!(matches!(out.take().first(), Some(Frame::Admit { .. })));
+        // another job holds the one folder: this attempt builds in a folder of its own
+        let mut pool = Pool::open(b, &root, 1).unwrap();
+        let held = pool
+            .borrow_all(
+                b,
+                &[(key_of(&spec, &decl, &[]), decl.clone())],
+                d.path(),
+                ("w2", &spec.name, ""),
+                &[],
+            )
+            .unwrap();
+        s.handle(
+            b,
+            Frame::Start {
+                r: jr(),
+                image: Some("img".into()),
+                env: vec![],
+                net_hosts: vec![],
+                net: vec![],
+                pins: vec![],
+                parser: String::new(),
+            },
+        );
+        let dir = attempts::dir(&root, "j1", 1);
+        let own = dir.join("outputs").join("target");
+        eitri::fs::create_dir_all(b, own.join("debug")).unwrap();
+        eitri::replace_file(b, std::path::Path::new(&own.join("debug/big")), b"built").unwrap();
+        let lend = ended_lend(b, &mut s, &out, &up, &dir);
+        assert_eq!(lend["outcome"], "private", "{lend}");
+        assert!(
+            eitri::fs::present(b, &own),
+            "kept until the hub collects it"
+        );
+        s.handle(b, Frame::Done { r: jr() });
+        assert!(
+            !eitri::fs::present(b, &own),
+            "the private output folder goes at the collect"
+        );
+        assert!(eitri::fs::present(b, dir.join(RESULT)), "the result stays");
+        assert!(
+            eitri::fs::present(b, dir.join(attempts::LOG)),
+            "the log stays"
+        );
+        drop(held);
+    })
+    .unwrap();
+}
+
+/// [D] (the desktop, 2026-12-21: six private cold `target` folders, 75 GiB, each from a start that met its share's folder
+/// waiting for a merge) An attempt whose pool folder waits for its merge or its walk at the start builds nothing of its
+/// own: its launch waits for the settle's end, then borrows the pool folder (the manager's call, 2026-12-21).
+#[test]
+fn a_start_that_meets_a_folder_waiting_for_its_settle_waits_then_borrows_it() {
+    saman::entry(|b| {
+        use crate::sync::outputs::{Pool, key_of};
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _calls, up) = serve(b, d.path());
+        let root = d.path().join("root");
+        let mut reg = crate::sync::register::Register::open(b, &root).unwrap();
+        let mut one = reg.policy_or_builtin(1000 * GB, forseti::MachineRole::Dedicated);
+        one.max_folders = 1;
+        reg.set_policy(b, &one).unwrap();
+        drop(reg);
+        let spec = spec_with_target();
+        let decl = spec.derived.outputs[0].clone();
+        hello(b, &mut s);
+        out.take();
+        s.handle(
+            b,
+            Frame::Job {
+                r: jr(),
+                spec: Box::new(spec.clone()),
+                priority: forseti::Priority::P3,
+                expected: None,
+                input_key: String::new(),
+                head: None,
+                est: Default::default(),
+            },
+        );
+        assert!(matches!(out.take().first(), Some(Frame::Admit { .. })));
+        // after the admission another job of the stage ends in the one folder: it owes its walk (the settle)
+        let mut pool = Pool::open(b, &root, 1).unwrap();
+        let other = pool
+            .borrow_all(
+                b,
+                &[(key_of(&spec, &decl, &[]), decl.clone())],
+                d.path(),
+                ("w2", &spec.name, ""),
+                &[],
+            )
+            .unwrap()
+            .remove(0);
+        pool.release(b, other, "w2", &[]).unwrap();
+        drop(pool);
+        s.handle(
+            b,
+            Frame::Start {
+                r: jr(),
+                image: Some("img".into()),
+                env: vec![],
+                net_hosts: vec![],
+                net: vec![],
+                pins: vec![],
+                parser: String::new(),
+            },
+        );
+        let dir = attempts::dir(&root, "j1", 1);
+        assert!(
+            !out.take()
+                .iter()
+                .any(|f| matches!(f, Frame::Finished { .. })),
+            "the attempt waits, it does not end"
+        );
+        assert!(
+            !eitri::fs::present(b, dir.join("outputs")),
+            "nothing is built in the job's own folder"
+        );
+        // the settle walks the folder and ends: the waiting launch borrows it
+        assert!(s.settle_folders(b) == Next::Go);
+        let lend = ended_lend(b, &mut s, &out, &up, &dir);
+        assert_eq!(lend["outcome"], "lent", "{lend}");
+        assert_eq!(lend["folders"][0]["folder"], "o1", "{lend}");
+    })
+    .unwrap();
+}
+
 /// [D] (the proof run of 2026-12-13: the guard took the warm gate folder under the quota) The guard's plan names the rule
 /// that chose each pool folder (`Why::Folder`), and the newest folder of each stage is a queued pin of the plan.
 #[test]

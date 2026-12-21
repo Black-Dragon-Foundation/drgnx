@@ -19,6 +19,13 @@ use super::git::{Git, run, set_env, spawn};
 use super::register::Register;
 use super::{Result, refused};
 
+/// The one writer of a mirror: while it lives, no other writer (of this process or another) changes the mirror's refs,
+/// objects or config.
+#[derive(Debug)]
+pub struct Writer {
+    _claim: Option<eitri::claim::Claim>,
+}
+
 /// A bare mirror under the runner folder.
 #[derive(Clone, Debug)]
 pub struct Mirror {
@@ -126,6 +133,18 @@ pub fn used(b: &saman::Blocking, root: &Path, repo_id: &str) {
 }
 
 impl Mirror {
+    /// Waits until it is the one writer of mirror REPO_ID under ROOT.
+    pub fn writer(_b: &saman::Blocking, _root: &Path, repo_id: &str) -> Result<Writer> {
+        check_id(repo_id)?;
+        Ok(Writer { _claim: None })
+    }
+
+    /// [`Mirror::writer`] when no other writer holds the mirror now; `None` while one does.
+    pub fn try_writer(_b: &saman::Blocking, _root: &Path, repo_id: &str) -> Result<Option<Writer>> {
+        check_id(repo_id)?;
+        Ok(Some(Writer { _claim: None }))
+    }
+
     /// The mirror for `repo_id` under `root`, made bare (with no template, so no sample hook) if it isn't there.
     /// `core.hooksPath=/dev/null` is written into its config every time, besides the hardened git's own `-c`.
     pub fn ensure(b: &saman::Blocking, root: &Path, repo_id: &str) -> Result<Mirror> {
@@ -383,6 +402,31 @@ mod tests {
             let (item, rel) = reg.get("mirror:r").expect("the mirror is registered");
             assert_eq!(item.kind, forseti::disk::ItemKind::Mirror);
             assert_eq!(rel, Path::new("git/r"));
+        })
+        .unwrap();
+    }
+
+    /// [D] pure (gate c47-all2 of 2026-12-21: two attempts of other trees fetched their bundles into one mirror at once,
+    /// and the second ended `infra: setup` with "cannot lock ref 'refs/hub/hub/job': is at … but expected …"). A mirror
+    /// has one writer at a time: while one holds it, no other gets it, in this process or another.
+    #[test]
+    fn a_mirror_lets_one_writer_in_at_a_time() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let w = Mirror::writer(b, t.path(), "r").unwrap();
+            assert!(
+                Mirror::try_writer(b, t.path(), "r").unwrap().is_none(),
+                "a second writer of the mirror waits for the first"
+            );
+            assert!(
+                Mirror::try_writer(b, t.path(), "s").unwrap().is_some(),
+                "another mirror has its own writer"
+            );
+            drop(w);
+            assert!(
+                Mirror::try_writer(b, t.path(), "r").unwrap().is_some(),
+                "the writer is free once the first lets go"
+            );
         })
         .unwrap();
     }

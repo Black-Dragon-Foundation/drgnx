@@ -109,6 +109,9 @@ pub fn pass(b: &saman::Blocking, host: &dyn Host, owner: &Owner) {
 pub struct Owner<'a> {
     pub hub_id: &'a str,
     pub prefix: &'a str,
+    /// The run ids ([`crate::proto::JobRef::run_id`]) of the attempts the serve's live map holds: the owner of whether
+    /// an attempt is alive. Nothing of theirs is stopped or removed, whatever the pass reads.
+    pub held: &'a [String],
 }
 
 /// An [`Owner`] that owns its words, for a pass on a thread of its own.
@@ -116,6 +119,7 @@ pub struct Owner<'a> {
 pub struct OwnerBuf {
     pub hub_id: String,
     pub prefix: String,
+    pub held: Vec<String>,
 }
 
 impl OwnerBuf {
@@ -123,6 +127,7 @@ impl OwnerBuf {
         OwnerBuf {
             hub_id: o.hub_id.into(),
             prefix: o.prefix.into(),
+            held: o.held.to_vec(),
         }
     }
 
@@ -130,6 +135,7 @@ impl OwnerBuf {
         Owner {
             hub_id: &self.hub_id,
             prefix: &self.prefix,
+            held: &self.held,
         }
     }
 }
@@ -568,10 +574,7 @@ mod tests {
             slices: None,
             ..Seen::default()
         };
-        let owner = Owner {
-            hub_id: "hubA",
-            prefix: "run",
-        };
+        let owner = A;
         assert_eq!(
             plan(&owner, &seen),
             vec![
@@ -583,7 +586,7 @@ mod tests {
         // hub B, same prefix and root: only B's
         let b = Owner {
             hub_id: "hubB",
-            prefix: "run",
+            ..A
         };
         assert_eq!(
             plan(&b, &seen),
@@ -594,10 +597,7 @@ mod tests {
             ]
         );
         // another prefix of the same hub sees none of these containers or units
-        let other = Owner {
-            hub_id: "hubA",
-            prefix: "flt",
-        };
+        let other = Owner { prefix: "flt", ..A };
         assert_eq!(plan(&other, &seen), vec![]);
     }
 
@@ -612,11 +612,7 @@ mod tests {
             ],
             ..Seen::default()
         };
-        let owner = Owner {
-            hub_id: "hubA",
-            prefix: "run",
-        };
-        assert_eq!(plan(&owner, &seen), vec![]);
+        assert_eq!(plan(&A, &seen), vec![]);
     }
 
     // [D] pure (spec §12): an uncollected job folder is a queued job's pin until `keep-uncollected` (3 days); then only
@@ -717,7 +713,102 @@ mod tests {
     const A: Owner = Owner {
         hub_id: "hubA",
         prefix: "run",
+        held: &[],
     };
+
+    /// The run id of attempt N of JOB.
+    fn rid(job: &str, n: u32) -> String {
+        JobRef {
+            job: job.into(),
+            attempt: n,
+            nonce: Nonce([1; 16]),
+        }
+        .run_id()
+    }
+
+    /// F as attempt N of its job.
+    fn nth(mut f: Found, n: u32) -> Found {
+        f.meta.r.attempt = n;
+        f.meta.unit = f.meta.unit.map(|_| format!("run-{}-{n}", f.meta.r.job));
+        f
+    }
+
+    fn work_slice(id: &str) -> Remove {
+        Remove::Slice(format!("drgnx-runner-work-{id}.slice"))
+    }
+
+    /// [D] (gate c47-all2 of 2026-12-21: attempt 1's end ran a cleanup whose reads were seconds apart; it listed the units
+    /// before attempt 2's unit started and the job folders before attempt 2's folder was made, then the slices after
+    /// attempt 2's slice was up, and stopped that slice with attempt 2 running in it) Each attempt has its own slice and
+    /// container, and the cleanup stops only what it saw ended: never the slice or container of an attempt whose folder
+    /// it did not see.
+    #[test]
+    fn a_snapshot_out_of_order_never_stops_an_attempt_it_did_not_see() {
+        let seen = Seen {
+            containers: serde_json::json!([ctr(&format!("run-{}", rid("x1", 2)), Some("hubA"))]),
+            folders: vec![nth(
+                folder("hubA", "x1", AttemptState::Finished, true, 1),
+                1,
+            )],
+            slices: Some(HashSet::from([rid("x1", 1), rid("x1", 2)])),
+            ..Seen::default()
+        };
+        let p = plan(&A, &seen);
+        assert!(
+            !p.contains(&work_slice(&rid("x1", 2))),
+            "attempt 2's slice stays: {p:?}"
+        );
+        assert!(
+            !p.contains(&Remove::Container(format!("run-{}", rid("x1", 2)))),
+            "attempt 2's container stays: {p:?}"
+        );
+        assert!(
+            p.contains(&work_slice(&rid("x1", 1))),
+            "the slice of attempt 1, seen ended, goes: {p:?}"
+        );
+    }
+
+    /// [D] The serve's live map owns whether an attempt is alive: what it holds keeps its slice, its container and its
+    /// cgroups, whatever the folders read say.
+    #[test]
+    fn what_the_live_map_holds_is_never_stopped() {
+        let held = [rid("x1", 1)];
+        let owner = Owner { held: &held, ..A };
+        let seen = Seen {
+            containers: serde_json::json!([ctr(&format!("run-{}", rid("x1", 1)), Some("hubA"))]),
+            folders: vec![nth(
+                folder("hubA", "x1", AttemptState::Finished, true, 1),
+                1,
+            )],
+            slices: Some(HashSet::from([rid("x1", 1)])),
+            ..Seen::default()
+        };
+        assert_eq!(plan(&owner, &seen), vec![]);
+        assert!(
+            !plan(&A, &seen).is_empty(),
+            "not held, the same reads stop it"
+        );
+    }
+
+    /// [D] An attempt's run id is its job and its number with `_` between them: one systemd slice name (a `-` there
+    /// would make it a child of a job slice) and one container name.
+    #[test]
+    fn a_run_id_names_one_attempt_as_a_flat_slice() {
+        assert_eq!(rid("a3f", 2), "a3f_2");
+        assert_eq!(
+            crate::linux::slices::job_slice("drgnx-runner", &rid("a3f", 2))
+                .ok()
+                .as_deref(),
+            Some("drgnx-runner-work-a3f_2.slice")
+        );
+        assert_eq!(
+            crate::linux::slices::timing_job_slice("drgnx-runner", &rid("a3f", 2))
+                .ok()
+                .as_deref(),
+            Some("drgnx-runner-timing-a3f_2.slice")
+        );
+        assert_eq!(slice_job("drgnx-runner-work-a3f_2.slice"), Some("a3f_2"));
+    }
 
     /// [D] A labelled container of ours whose job's slice is gone is an orphan (its unit died, or it started outside
     /// any job) and goes, even while its folder still says running; with its slice up it stays; when the slices

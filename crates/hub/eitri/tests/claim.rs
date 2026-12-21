@@ -88,3 +88,28 @@ fn a_claim_taken_alone_is_the_one_decision_of_who_makes() {
     })
     .unwrap();
 }
+
+/// [D] (a mirror's one writer, gate c47-all2 of 2026-12-21) A held path is held alone: no claim of any kind is taken
+/// while it lasts; a holder that comes second waits until the first lets go, then holds it.
+#[test]
+fn a_held_path_is_held_alone_and_the_next_holder_waits() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("writer");
+        let first = claim::hold(b, &path).unwrap();
+        assert!(matches!(
+            claim::take(b, &path),
+            Err(claim::ClaimError::Busy)
+        ));
+        assert_eq!(claim::probe(b, &path).unwrap(), Probe::Live);
+        let p = path.clone();
+        let second = saman::spawn_thread("second-holder", move |b| {
+            claim::hold(b, &p).map(|_| ()).map_err(|e| e.to_string())
+        })
+        .unwrap();
+        drop(first);
+        assert_eq!(second.join().unwrap(), Ok(()));
+        assert_eq!(claim::probe(b, &path).unwrap(), Probe::Dead);
+    })
+    .unwrap();
+}

@@ -6,6 +6,19 @@ use rustix::fs::FlockOperation;
 
 use super::{Pool, PoolSlot, Register, comes_soon, copy_free, scratch, try_lock};
 
+/// The pool key of each of SPEC's declared outputs, with its declaration: the one source of the keys that the admission
+/// asks ([`Pool::busy`]) and that the launch borrows, so the two never name different folders (the manager's call,
+/// 2026-12-21: the admission asked with no lock files and the launch with the checkout's, so a busy folder of the real key
+/// went unseen and the start built a private cold folder). The lock files' blob ids come with the job
+/// (`derived.lock_blobs`, from the tree the hub froze).
+pub fn keys_of(spec: &forseti::JobSpec) -> Vec<(PoolSlot, forseti::OutputDecl)> {
+    spec.derived
+        .outputs
+        .iter()
+        .map(|d| (super::key_of(spec, d, &[]), d.clone()))
+        .collect()
+}
+
 impl Pool {
     /// Whether a job of STAGE (none: no stage) and SHARE borrowing in K's partition would wait, as [`super::pick::decide`]
     /// says at the borrow: every folder it could take is held and it may not make a new one, or its share has no free

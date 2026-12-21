@@ -86,6 +86,12 @@ pub fn take_alone(b: &Blocking, path: &Path) -> Result<Claim, ClaimError> {
     lock(b, path, true)
 }
 
+/// An exclusive lock on PATH that waits until every other holder (shared or alone) lets go: the one writer of what
+/// PATH names. A file is made with mode `0600` when it is missing.
+pub fn hold(b: &Blocking, path: &Path) -> Result<Claim, ClaimError> {
+    lock(b, path, false)
+}
+
 /// Blocks until no process holds PATH (an exclusive lock, which the kernel gives when every holder, shared or alone, has
 /// ended or died), then lets it go at once. The thread that calls it is the waiter: the kernel is the event source.
 pub fn wait_free(b: &Blocking, path: &Path) -> Result<(), ClaimError> {

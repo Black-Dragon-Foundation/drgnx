@@ -132,6 +132,41 @@ fn jobs_why_lists_the_sizing_of_its_key() {
     .unwrap();
 }
 
+/// [D] pure (the one estimator, the manager's call 2026-12-21: the `jobs why` need line read a second estimate that the
+/// grant never read, so it named 2304 MiB for a key whose grant reserved 4000): the need line of `jobs why` names the
+/// reserve that the grant of an offer to that machine holds, from the same `KeyEstimate`.
+#[test]
+fn the_need_line_and_the_grant_read_the_same_estimate() {
+    saman::entry(|b| {
+        saman::entry(|_| {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            q.submit_on_owner(job("x1", Priority::P3, 512), 100);
+            let spec = q.spec_on_owner("x1").unwrap();
+            let ran = json!({"verdict": "Pass", "wall_s": 60.0, "cpu_s": 60.0, "mem_peak_mib": 4000, "jobs": 4});
+            let s2 = spec.clone();
+            q.hand(move |_, q, st| q.record_run(st, &s2, LOCAL, &ran, 150));
+            let s3 = spec.clone();
+            let est = q.core(move |st| st.estimate_on(&s3, None, LOCAL, 0));
+            let est_mib = est.mem_p95_mib.unwrap_or(spec.mem_mib.min);
+            let (grant, _) = forseti::grant::grant_for(&spec, est_mib, 8192, 8);
+            assert_eq!(grant.reserve_mib, 4000);
+            let lines = q.wait_lines_on_owner("x1", 200);
+            let need = lines
+                .iter()
+                .find(|l| l.starts_with("need: "))
+                .unwrap_or_else(|| panic!("no need line: {lines:?}"));
+            assert!(
+                need.starts_with(&format!("need: {} MiB", grant.reserve_mib)),
+                "the need line names the grant's reserve {}: {need}",
+                grant.reserve_mib
+            );
+        })
+        .unwrap();
+    })
+    .unwrap();
+}
+
 /// [D] pure (job-sizing design §5.5): the sizing basis of a job carries the evictions the job had (what the store counted),
 /// where `evict-max` of them make the next attempt a probe: it was a constant 0, so no job ever reached it
 #[test]
