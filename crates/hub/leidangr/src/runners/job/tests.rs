@@ -371,6 +371,52 @@ fn the_frozen_inputs_of_an_ended_job_go_with_its_end() {
     .unwrap();
 }
 
+// [D] pure (the installed hub, 2026-12-21: `job_units` held 1.3 GB, one tree listing of 0.6 MB for each of 2277 jobs,
+// and only a live job's is ever read): a unit job's file listing is kept while it lives and goes in the transaction that
+// ends it, as its frozen inputs do
+#[test]
+fn the_file_listing_of_an_ended_unit_job_goes_with_its_end() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        let files: Vec<forseti::passkey::TreeFile> = (0..1_000u32)
+            .map(|n| forseti::passkey::TreeFile::new(format!("u/f{n}"), 0o100644, format!("b{n}")))
+            .collect();
+        let rows = |s: &Store| -> i64 {
+            s.read_sync(|c| {
+                c.query_row("select count(*) from job_units", [], |r| r.get(0))
+                    .unwrap()
+            })
+        };
+        for n in 0..5u64 {
+            let id = format!("xu{n}");
+            let mut j = job(&id, &[]);
+            j.place.pack = Some(crate::runners::check::PackJob {
+                units: Some(crate::runners::unitcache::UnitCache {
+                    files: Some(std::sync::Arc::new(files.clone())),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            s.submit(j, &ctx(100)).unwrap();
+            assert!(s.unit_files(&id).is_some(), "a live job's listing is kept");
+            running_on(&mut s, &id, "r1", 101);
+        }
+        assert_eq!(rows(&s), 5);
+        for n in 0..5u64 {
+            let id = format!("xu{n}");
+            s.apply(&id, Event::verdict(Verdict::Pass), &ctx(150))
+                .unwrap();
+            assert!(
+                s.unit_files(&id).is_none(),
+                "{id}: its listing went with its end"
+            );
+        }
+        assert_eq!(rows(&s), 0, "the table holds no listing of an ended job");
+    })
+    .unwrap();
+}
+
 // [D] pure (the switch's proof run, 2026-12-06): a job id is content-keyed, so a job the user submits again is the same
 // id. Its attempt number never goes back: a runner keeps the folder of every attempt it ran, and an offer of attempt 1
 // again was refused there ("already holds that job's attempt from another placement") twice a second.

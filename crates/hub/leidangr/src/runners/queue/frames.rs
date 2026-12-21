@@ -1806,6 +1806,7 @@ impl Queue {
                 record: run.record.clone(),
                 whole: run.whole.clone(),
                 fixed: run.fixed.clone(),
+                keys: run.keys.clone(),
             };
             if let Err(e) = st.store.put_plan(&r.job, &plan) {
                 tracing::warn!(
@@ -1879,7 +1880,7 @@ impl Queue {
         if foreign || machine.is_some_and(|m| !is_mine(m)) {
             return unrecorded(jb::recorded::NotRecorded::ForeignMachine);
         }
-        let (Some(listed), Some(files)) = (st.store.plan_of(job), st.store.unit_files(job)) else {
+        let Some(listed) = st.store.plan_of(job) else {
             return unrecorded(jb::recorded::NotRecorded::NoPlan);
         };
         let ok_exits = pack
@@ -1887,7 +1888,8 @@ impl Queue {
             .as_ref()
             .map(|u| u.ok_exits.clone())
             .unwrap_or_default();
-        // a traced stage has one key for every unit (its fixed part), and its pass record is the manifest, not a declared pass
+        // a traced stage has one key for every unit (its fixed part), and its pass record is the manifest, not a declared
+        // pass; any other has the keys its listing made (on the job store's thread): the owner walks no tree here
         let lookup = listed.fixed.clone();
         let keys = if traced {
             let k = lookup.clone().unwrap_or_default();
@@ -1897,7 +1899,7 @@ impl Queue {
                 .map(|u| (u.name.clone(), k.clone()))
                 .collect()
         } else {
-            pack.stage_id.unit_keys(&listed.units, &files)
+            listed.keys
         };
         let run = super::unitcache::Run {
             keys,
@@ -1934,6 +1936,9 @@ impl Queue {
             .map(|s| s.tree)
             .unwrap_or_default();
         let pending = if traced {
+            let Some(files) = st.store.unit_files(job) else {
+                return unrecorded(jb::recorded::NotRecorded::NoPlan);
+            };
             let Some(raw) = raw else {
                 return unrecorded(jb::recorded::NotRecorded::NoRecording);
             };
@@ -1955,7 +1960,7 @@ impl Queue {
                 raw,
                 facts,
                 id: pack.stage_id.clone(),
-                files: files.clone(),
+                files,
                 passed: passed_tests,
                 lookup,
                 keep: st.manifests_per_key(),

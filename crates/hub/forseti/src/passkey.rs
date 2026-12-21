@@ -7,7 +7,7 @@
 //! entry, the stage's global files (outside every unit's directory), the unit's own files and those of its dependency
 //! closure. Nothing here names a language or a tool.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use sha2::{Digest, Sha256};
 
@@ -231,41 +231,63 @@ fn parts<'a>(
         }
         return out;
     }
-    let owned = |p: &str, u: &UnitDef| p.starts_with(&format!("{}/", u.dir));
     let in_global_dir = |p: &str| {
-        extras
-            .global_dirs
-            .iter()
-            .any(|d| p == d || p.starts_with(&format!("{d}/")))
-    };
-    let global: Vec<&TreeFile> = read
-        .iter()
-        .copied()
-        .filter(|t| {
-            let p = t.path.as_str();
-            is_extra(p) || (wanted(p) && (in_global_dir(p) || !units.iter().any(|u| owned(p, u))))
+        extras.global_dirs.iter().any(|d| {
+            p == d
+                || p.strip_prefix(d.as_str())
+                    .is_some_and(|r| r.starts_with('/'))
         })
-        .collect();
+    };
+    // each file is read once: a unit owns the files below its folder, so a file's owners are the units whose folder
+    // is one of the file's parent folders (one lookup each, never a walk of the tree for each unit and member; the
+    // owner thread of the installed hub spent 58 s on the walk, 2026-12-21)
+    let mut at_dir: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, u) in units.iter().enumerate() {
+        at_dir.entry(u.dir.as_str()).or_default().push(i);
+    }
+    let mut owned: Vec<Vec<&TreeFile>> = vec![Vec::new(); units.len()];
+    let mut global: Vec<&TreeFile> = Vec::new();
+    let mut all: Vec<&TreeFile> = Vec::new();
+    for t in read.iter().copied() {
+        let p = t.path.as_str();
+        let (want, in_global) = (wanted(p), in_global_dir(p));
+        let mut has_owner = false;
+        for (cut, _) in p.match_indices('/') {
+            if let Some(us) = at_dir.get(&p[..cut]) {
+                has_owner = true;
+                if want && !in_global {
+                    for &i in us {
+                        owned[i].push(t);
+                    }
+                }
+            }
+        }
+        if is_extra(p) || (want && (in_global || !has_owner)) {
+            global.push(t);
+        }
+        if want {
+            all.push(t);
+        }
+    }
+    // a member is the first unit of its name
+    let mut index: HashMap<&str, usize> = HashMap::new();
+    for (i, u) in units.iter().enumerate() {
+        index.entry(u.name.as_str()).or_insert(i);
+    }
     let mut out = BTreeMap::new();
     for u in units {
         let mut list = vec![Part::Files(global.clone())];
         if extras.whole_tree.contains(&u.name) {
             list.push(Part::Name("whole-tree".to_string()));
-            let all = read.iter().copied().filter(|t| wanted(&t.path)).collect();
-            list.push(Part::Files(all));
+            list.push(Part::Files(all.clone()));
         } else {
             let members = closure(units, extras, &u.name);
             for m in &members {
                 list.push(Part::Name(m.clone()));
-                let Some(mu) = units.iter().find(|x| &x.name == m) else {
+                let Some(&mu) = index.get(m.as_str()) else {
                     continue;
                 };
-                let mine = read
-                    .iter()
-                    .copied()
-                    .filter(|t| wanted(&t.path) && owned(&t.path, mu) && !in_global_dir(&t.path))
-                    .collect();
-                list.push(Part::Files(mine));
+                list.push(Part::Files(owned[mu].clone()));
             }
         }
         list.push(Part::Name(u.name.clone()));
@@ -647,6 +669,143 @@ mod tests {
             &Extras::default(),
         );
         assert!(base.keys().all(|u| other[u] != base[u]));
+    }
+
+    /// A key's feed as names and sorted path lists, to compare two ways of making it.
+    fn normal(parts: BTreeMap<String, Vec<Part<'_>>>) -> BTreeMap<String, Vec<Vec<String>>> {
+        parts
+            .into_iter()
+            .map(|(u, list)| {
+                let list = list
+                    .into_iter()
+                    .map(|p| match p {
+                        Part::Name(n) => vec![format!("name:{n}")],
+                        Part::Files(f) => {
+                            let mut v: Vec<String> =
+                                f.iter().map(|t| format!("{}={}", t.path, t.blob)).collect();
+                            v.sort();
+                            v
+                        }
+                    })
+                    .collect();
+                (u, list)
+            })
+            .collect()
+    }
+
+    /// The walk `parts` made before 2026-12-21, for each unit and member over the whole tree: the reference.
+    fn plain_walk<'a>(
+        stage: &StageKey,
+        units: &[UnitDef],
+        files: &'a [TreeFile],
+        extras: &Extras,
+    ) -> BTreeMap<String, Vec<Part<'a>>> {
+        let read: Vec<&TreeFile> = files
+            .iter()
+            .filter(|t| !stage.key_ignore.iter().any(|g| glob_match(g, &t.path)))
+            .filter(|t| t.path != PACK_FILE)
+            .collect();
+        let wanted = |p: &str| stage.inputs.is_empty() || inputs_match(stage.inputs, p);
+        let is_extra = |p: &str| extras.files.iter().any(|e| e == p);
+        let owned = |p: &str, u: &UnitDef| p.starts_with(&format!("{}/", u.dir));
+        let in_global_dir = |p: &str| {
+            extras
+                .global_dirs
+                .iter()
+                .any(|d| p == d || p.starts_with(&format!("{d}/")))
+        };
+        let global: Vec<&TreeFile> = read
+            .iter()
+            .copied()
+            .filter(|t| {
+                let p = t.path.as_str();
+                is_extra(p)
+                    || (wanted(p) && (in_global_dir(p) || !units.iter().any(|u| owned(p, u))))
+            })
+            .collect();
+        let mut out = BTreeMap::new();
+        for u in units {
+            let mut list = vec![Part::Files(global.clone())];
+            if extras.whole_tree.contains(&u.name) {
+                list.push(Part::Name("whole-tree".to_string()));
+                let all = read.iter().copied().filter(|t| wanted(&t.path)).collect();
+                list.push(Part::Files(all));
+            } else {
+                for m in &closure(units, extras, &u.name) {
+                    list.push(Part::Name(m.clone()));
+                    let Some(mu) = units.iter().find(|x| &x.name == m) else {
+                        continue;
+                    };
+                    let mine = read
+                        .iter()
+                        .copied()
+                        .filter(|t| {
+                            wanted(&t.path) && owned(&t.path, mu) && !in_global_dir(&t.path)
+                        })
+                        .collect();
+                    list.push(Part::Files(mine));
+                }
+            }
+            list.push(Part::Name(u.name.clone()));
+            out.insert(u.name.clone(), list);
+        }
+        out
+    }
+
+    // [D] pure (the installed hub, 2026-12-21: the walk for each unit and member held the queue's owner for 58 s):
+    // the one-pass grouping feeds every key exactly what the walk fed it, on a tree with nested unit folders, two units
+    // in one folder, a global folder inside a unit, an extra file, a whole-tree unit, an extra edge, a missing member,
+    // ignored files and stage inputs
+    #[test]
+    fn the_one_pass_grouping_feeds_each_key_what_the_walk_fed_it() {
+        let dirs = |name: &str, dir: &str, deps: &[&str]| UnitDef {
+            name: name.into(),
+            dir: dir.into(),
+            deps: deps.iter().map(|d| d.to_string()).collect(),
+        };
+        let units = vec![
+            dirs("a", "crates/a", &[]),
+            dirs("b", "crates/b", &["a", "gone"]),
+            dirs("inner", "crates/b/inner", &["b"]),
+            dirs("twin", "crates/a", &[]),
+            dirs("w", "tools/w", &[]),
+            dirs("c", "crates/c", &[]),
+            dirs("a", "crates/elsewhere", &[]),
+        ];
+        let mut files = tree();
+        for p in [
+            "crates/b/inner/src/lib.rs",
+            "crates/b/inner/fixtures/x.json",
+            "crates/a/fixtures/y.json",
+            "crates/aa/src/lib.rs",
+            "crates/elsewhere/src/lib.rs",
+            "tools/w/main.sh",
+            "crates/c/extra.txt",
+            "crates/c/target/out.o",
+            "crates",
+            ".drgnx/jobs.toml",
+        ] {
+            files.push(file(p, &format!("{p}-1")));
+        }
+        let extras = Extras {
+            deps: vec![("c".into(), "w".into())],
+            whole_tree: strs(&["w"]),
+            global_dirs: strs(&["crates/b/inner/fixtures", "crates/a/fixtures"]),
+            files: strs(&["crates/c/extra.txt"]),
+            key_paths: vec![],
+        };
+        for (inputs, ignore) in [
+            (vec![], vec![]),
+            (strs(&["crates/**", "Cargo.lock"]), strs(&["**/target/**"])),
+            (strs(&["crates/b/**"]), strs(&["*.md"])),
+        ] {
+            let st = stage(&inputs, &ignore);
+            assert_eq!(
+                normal(parts(&st, &units, &files, &extras)),
+                normal(plain_walk(&st, &units, &files, &extras)),
+                "inputs {inputs:?}, ignore {ignore:?}"
+            );
+        }
     }
 
     // [D] pure: a global file the stage's inputs do not name changes nothing

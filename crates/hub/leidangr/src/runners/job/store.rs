@@ -1397,12 +1397,15 @@ impl Store {
                 *r
             };
             ops.push(put_op(&j, Some(&was), ctx.now, Due::Set(due), rev)?);
-            // a job past its end needs its frozen inputs no more (megabytes of manifests): they go in the transaction
-            // that ends it, and a job entering again writes them anew
+            // a job past its end needs its frozen inputs and its tree's file listing no more (megabytes of manifests, and
+            // 0.6 MB of listing for each job of a unit-keyed stage): they go in the transaction that ends it, and a job
+            // entering again writes them anew. Its unit list and keys (`job_listing`) stay: `jobs green` reads them
             if j.phase.ended().is_some() && was.ended().is_none() {
                 let jid = j.id.clone();
                 ops.push(row_op(move |tx| {
                     tx.execute("delete from job_input where job = ?1", [&jid])
+                        .map_err(db)?;
+                    tx.execute("delete from job_units where job = ?1", [&jid])
                         .map_err(db)?;
                     Ok(())
                 }));

@@ -32,6 +32,11 @@ pub struct Listed {
     /// no lookup was made (the runner's key facts were not known). The end records only at the same facts.
     #[serde(default)]
     pub fixed: Option<String>,
+    /// The key of each unit at the job's tree, made once at the listing (on the job store's thread): the job's end
+    /// records its passes at these keys and makes none again on the owner (a build of 170 units held the owner for 58 s
+    /// remaking them, 2026-12-21).
+    #[serde(default)]
+    pub keys: BTreeMap<String, String>,
 }
 
 /// One unit of a job's result: its key at the tree, whether it passed, and how many tests it ran.
@@ -258,6 +263,7 @@ impl Store {
                 record: vec![],
                 whole: None,
                 fixed: None,
+                keys: BTreeMap::new(),
             },
         )
     }
