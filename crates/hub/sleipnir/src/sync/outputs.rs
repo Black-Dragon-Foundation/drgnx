@@ -2882,13 +2882,16 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let mut p = pool(b2, root.path(), 2);
             let k = key(Role::Author, None);
-            assert!(!p.busy(b2, &k, ""), "nothing made yet: a new folder may be");
+            assert!(
+                !p.busy(b2, &k, "", ""),
+                "nothing made yet: a new folder may be"
+            );
             let a = lease(b2, &mut p, &k, "w1");
-            assert!(!p.busy(b2, &k, ""), "one of two held");
+            assert!(!p.busy(b2, &k, "", ""), "one of two held");
             let b = lease(b2, &mut p, &k, "w2");
-            assert!(p.busy(b2, &k, ""), "both held, none may be added");
+            assert!(p.busy(b2, &k, "", ""), "both held, none may be added");
             drop(a);
-            assert!(!p.busy(b2, &k, ""), "one is free again");
+            assert!(!p.busy(b2, &k, "", ""), "one is free again");
             drop(b);
         })
         .unwrap();
