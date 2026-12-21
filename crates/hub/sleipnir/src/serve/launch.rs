@@ -88,7 +88,7 @@ fn note_phase(b: &saman::Blocking, dir: &std::path::Path, n: &str, lap: &stund::
 /// What a `start` made of an attempt: parked for the hub's units plan (with the `units` frame), waiting for a pool
 /// folder's settle, or launched.
 enum Started {
-    Parked(Box<Prepared>, Frame, Option<OutputSpec>),
+    Parked(Box<Prepared>, Box<Frame>, Option<OutputSpec>),
     Waits(Box<Checked>),
     Launched(Launched),
 }
@@ -286,7 +286,7 @@ impl Ctx {
                 Ok(text) => Frame::units_listed(r, text, None),
                 Err(e) => Frame::units_listed(r, String::new(), Some(e.to_string())),
             };
-            return Started::Parked(Box::new(prep), frame, output);
+            return Started::Parked(Box::new(prep), Box::new(frame), output);
         }
         Started::Launched(self.launch(b, prep, None))
     }
@@ -788,8 +788,9 @@ impl<W: Write + 'static> Serve<W> {
             if let Some(phase) = self.parked.remove(&key) {
                 let r = phase.prep().meta.r.clone();
                 annall::eline!(
-                    "sleipnir serve: {}: no units plan from the hub: running it whole",
-                    r.job
+                    "sleipnir serve: {}: no units plan from the hub ({}): running it whole",
+                    r.job,
+                    phase.reason()
                 );
                 if self.phase_step(&r, phase, Event::Deadline, Plan::none()) == Next::Stop {
                     return Next::Stop;
