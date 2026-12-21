@@ -191,6 +191,7 @@ pub struct Facts {
     pub key_facts: std::collections::BTreeMap<String, String>,
     /// Whether the host can make a per-unit view (a mount namespace for each test process): a probe of `drgnx-view`.
     /// False: an output-keyed stage uses the tree key only on this runner.
+    #[serde(skip)]
     pub view: bool,
     /// The sha256 of the `drgnx-view` program of the runner's bundle: it is in the scheme of every output key, so a
     /// different wrapper misses every old record. Empty: the runner has none.
@@ -637,7 +638,7 @@ pub enum Frame {
     UnitsAsk {
         r: JobRef,
         argv: Vec<String>,
-        #[serde(default)]
+        #[serde(skip)]
         output: Option<OutputSpec>,
     },
     /// runner → hub: what the units command printed (TEXT), or why it could not run (ERR): the hub then runs the job
@@ -649,11 +650,11 @@ pub enum Frame {
         text: String,
         #[serde(default)]
         err: Option<String>,
-        #[serde(default)]
+        #[serde(skip)]
         phase: UnitsPhase,
-        #[serde(default)]
+        #[serde(skip)]
         programs: Vec<ProgramDigest>,
-        #[serde(default)]
+        #[serde(skip)]
         no_key: Vec<(String, forseti::unitkey::Unkeyed)>,
     },
     /// hub → runner: the command to run in place of the job's own (the units without a pass record at their keys), or
@@ -667,9 +668,9 @@ pub enum Frame {
         argv: Option<Vec<String>>,
         #[serde(default)]
         skip: bool,
-        #[serde(default)]
+        #[serde(skip)]
         then: Option<Then>,
-        #[serde(default)]
+        #[serde(skip)]
         views: Vec<forseti::unitkey::UnitView>,
     },
     /// runner → hub: its unit runs.
