@@ -202,9 +202,12 @@ The job has no network, so its images come as artifacts, never a pull or a build
 | `ci-fleet-image` | the job's own image (`test/container/Containerfile.fleet`): the Rust image and podman, crun, netavark, skopeo |
 
 `fleet-stage.sh BASE_DIR ROOTFS [ROW...]` points the job's podman at the job's `/tmp` (the root file system is
-read-only), loads the base archive, builds the rows' binaries, runs the job's own rows (`nested`: sleipnir's
+read-only; the fleet network's name server listens on port 1053, as the job may not bind port 53), loads the base
+archive, builds the rows' binaries (each row runs the test binary that cargo's JSON message names, never a path
+guessed under `target/`), runs the job's own rows (`nested`: sleipnir's
 `nested_job`), then brings the fleet up offline and runs the runner and harness rows (`host:BIN::FILTER`,
-`BIN::FILTER`), and always takes it down. With no row named it runs its default list (the job's rows, the fake runner's
+`BIN::FILTER`; the runner's root file system is copied to the job's `/tmp` first, because an overlay over the
+artifact's folder passes the kernel's stacking depth), and always takes it down. With no row named it runs its default list (the job's rows, the fake runner's
 own checks, the jump-host row of `fleet_link` and the five projects of `fleet_fixtures`). `fleet.sh up` takes the
 offline mode from three options:
 

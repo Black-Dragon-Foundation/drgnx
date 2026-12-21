@@ -39,7 +39,10 @@ cd "$top"
 n=/tmp/nested
 mkdir -p "$n/storage" "$n/run" "$n/networks" "$n/tmp"
 printf '[storage]\ndriver = "overlay"\ngraphroot = "%s/storage"\nrunroot = "%s/run"\n' "$n" "$n" > "$n/storage.conf"
-printf '[engine]\ncgroup_manager = "cgroupfs"\nevents_logger = "file"\nevents_logfile_path = "%s/events.log"\ntmp_dir = "%s/tmp"\n[network]\nnetwork_config_dir = "%s/networks"\n' \
+# the fleet network's name server (aardvark-dns) listens on a port above 1024: the job may not bind port 53 (its
+# network namespace is not its own user namespace's; r-fleet1, 2026-12-21: "failed to bind udp listener on
+# 10.89.0.1:53: Permission denied")
+printf '[engine]\ncgroup_manager = "cgroupfs"\nevents_logger = "file"\nevents_logfile_path = "%s/events.log"\ntmp_dir = "%s/tmp"\n[network]\nnetwork_config_dir = "%s/networks"\ndns_bind_port = 1053\n' \
   "$n" "$n" "$n" > "$n/containers.conf"
 export CONTAINERS_STORAGE_CONF=$n/storage.conf CONTAINERS_CONF=$n/containers.conf
 podman load -q -i "$base/base.tar"
@@ -56,8 +59,15 @@ target=$CARGO_TARGET_DIR
 case $target in /*) ;; *) target=$top/$target ;; esac
 # the harness runs the binaries from here: it gets the folder when the tree's mount does not hold it
 case $target/ in "$top"/*) ;; *) export DRGNX_FLEET_HUB_OPTS="-v $target:$target" ;; esac
+# the test binary of each row, as cargo names it (its JSON message's `executable`): the folder that holds it depends on
+# cargo's build-dir layout, so no path is guessed (r-fleet1, 2026-12-21: no binary was in target/debug/deps)
+exes=$n/executables.jsonl
+: > "$exes"
 built() {
-  ls -t "$target/debug/deps/$1"-[0-9a-f]* 2>/dev/null | grep -v '\.d$' | head -1
+  grep -F "\"name\":\"$1\"" "$exes" | grep -o '"executable":"[^"]*"' | tail -1 | cut -d'"' -f4
+}
+no_run() {
+  cargo test --locked -j "$jobs" --no-run --message-format=json-render-diagnostics "$@" >> "$exes"
 }
 need_nested=0 need_fleet=0 hosts="" fleets=""
 for r in "$@"; do
@@ -68,13 +78,13 @@ for r in "$@"; do
   esac
 done
 if [ $need_nested = 1 ]; then
-  cargo test --locked -j "$jobs" -p sleipnir --features linux --test nested_job --no-run
+  no_run -p sleipnir --features linux --test nested_job
 fi
 for b in $(printf '%s\n' $hosts | sort -u); do
-  cargo test --locked -j "$jobs" -p sleipnir --no-default-features --features linux,runner,test-hooks --test "$b" --no-run
+  no_run -p sleipnir --no-default-features --features linux,runner,test-hooks --test "$b"
 done
 for b in $(printf '%s\n' $fleets | sort -u); do
-  cargo test --locked -j "$jobs" -p ratatoskr --features fleet,test-hooks --test "$b" --no-run
+  no_run -p ratatoskr --features fleet,test-hooks --test "$b"
 done
 if [ $need_fleet = 1 ]; then
   cargo build --locked -j "$jobs" -p sleipnir --features test-hooks --bin sleipnir --bin drgnx-key
@@ -84,9 +94,15 @@ fi
 rc=0
 fails=""
 fail() { rc=1; fails="$fails $1"; echo "== $1 FAILED"; }
+# a row whose binary cargo did not name fails with that reason, never as an empty command
+run_built() {
+  local exe; exe=$(built "$1"); shift
+  [ -n "$exe" ] || { echo "fleet-stage: cargo named no test binary for this row" >&2; return 1; }
+  "$exe" "$@"
+}
 if [ $need_nested = 1 ]; then
   echo "== nested"
-  "$(built nested_job)" --test-threads=1 nested:: || fail nested
+  run_built nested_job --test-threads=1 nested:: || fail nested
 fi
 if [ $need_fleet = 1 ]; then
   export DRGNX_FLEET_DIR=/tmp/fleet DRGNX_FLEET_RUN=stage DRGNX_FLEET_PREFIX=stage-fleet
@@ -97,7 +113,11 @@ if [ $need_fleet = 1 ]; then
   esac
   trap '$F down >/dev/null 2>&1 || true' EXIT
   echo "== fleet up"
-  if ! $F up --runners 2 --base-tar "$base/base.tar" --runner-rootfs "$rootfs" --hub-rootfs /; then
+  # the runner's root file system, copied to the job's disk: an overlay over the artifact folder itself is refused
+  # (r-fleet1, 2026-12-21: "mount overlay ... lowerdir=/art/fleet-runner-image ... invalid argument"; the artifact's
+  # folder is a view of the runner's own, so one more overlay passes the kernel's stacking depth)
+  mkdir -p /tmp/fleet-rootfs && cp -a --reflink=auto "$rootfs/." /tmp/fleet-rootfs/
+  if ! $F up --runners 2 --base-tar "$base/base.tar" --runner-rootfs /tmp/fleet-rootfs --hub-rootfs /; then
     fail "fleet-up"
   else
     for r in "$@"; do
@@ -106,11 +126,15 @@ if [ $need_fleet = 1 ]; then
         host:*)
           b=${r#host:}; filt=""; case $b in *::*) filt=${b#*::}; b=${b%%::*} ;; esac
           echo "== $r"
-          $F host "$(built "$b")" ${filt:+"$filt"} || fail "$r" ;;
+          exe=$(built "$b")
+          if [ -z "$exe" ]; then echo "fleet-stage: cargo named no test binary $b" >&2; fail "$r"; continue; fi
+          $F host "$exe" ${filt:+"$filt"} || fail "$r" ;;
         *)
           b=${r%%::*}; filt=""; case $r in *::*) filt=${r#*::} ;; esac
           echo "== $r"
-          DRGNX_FLEET_TEST_BIN=$(built "$b") $F test --test-threads=1 ${filt:+"$filt"} || fail "$r" ;;
+          exe=$(built "$b")
+          if [ -z "$exe" ]; then echo "fleet-stage: cargo named no test binary $b" >&2; fail "$r"; continue; fi
+          DRGNX_FLEET_TEST_BIN=$exe $F test --test-threads=1 ${filt:+"$filt"} || fail "$r" ;;
       esac
     done
   fi
