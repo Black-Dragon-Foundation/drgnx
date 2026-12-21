@@ -349,9 +349,6 @@ pub struct Derived {
     /// parallelism follows the controller's token total while it runs. The pack declares it.
     #[serde(default)]
     pub jobserver: bool,
-    /// The memory one unit of the job's work takes, MiB ([`crate::grant::need`]); none: the default.
-    #[serde(default)]
-    pub unit_mib: Option<u64>,
     /// The jobs of its check that wait for this one, transitively (a build before nextest and conformance): the
     /// jobserver's order of spare tokens ([`crate::alloc`]) puts the job on the critical path first.
     #[serde(default)]
@@ -367,6 +364,11 @@ pub struct Derived {
     /// with none gets no build folder and mounts none.
     #[serde(default)]
     pub outputs: Vec<crate::outputs::OutputDecl>,
+    /// `(path, git blob id)` of the lock files that `outputs` reuse by ([`crate::Reuse::Lock`]), from the tree the hub
+    /// froze ([`crate::outputs::lock_blobs`]): the runner's admission and its launch key a pool folder by these, so the two
+    /// never ask for different folders (the manager's call, 2026-12-21).
+    #[serde(default)]
+    pub lock_blobs: Vec<(String, String)>,
     /// The preset's report, relative to the stage's folder (`junit.xml`, `target/nextest/ci/junit.xml`): the runner's
     /// parser reads it where the stage wrote it, and a report the stage did not write is its red.
     #[serde(default)]

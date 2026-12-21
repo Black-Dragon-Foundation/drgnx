@@ -78,7 +78,7 @@ fn a_freeze_frame_freezes_the_attempt_for_the_user_until_the_hubs_thaw() {
                 by: "you".into(),
             },
         );
-        assert_eq!(saman::lock(&calls).paused, vec!["j1".to_string()]);
+        assert_eq!(saman::lock(&calls).paused, vec!["j1_1".to_string()]);
         let told: Vec<Frame> = out
             .take()
             .into_iter()
@@ -96,7 +96,7 @@ fn a_freeze_frame_freezes_the_attempt_for_the_user_until_the_hubs_thaw() {
         }
         assert!(saman::lock(&calls).unpaused.is_empty());
         s.handle(b, Frame::Thaw { r: jr() });
-        assert_eq!(saman::lock(&calls).unpaused, vec!["j1".to_string()]);
+        assert_eq!(saman::lock(&calls).unpaused, vec!["j1_1".to_string()]);
     })
     .unwrap();
 }

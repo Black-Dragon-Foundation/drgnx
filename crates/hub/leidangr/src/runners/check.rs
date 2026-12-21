@@ -748,8 +748,6 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
     } else {
         stage_id.join_key(cx.facts.tree_key)
     };
-    // the stage's own `unit-mib`, else its preset's (a rustc of the `cargo` preset peaks near 2.5 GiB)
-    let preset_unit_mib = preset.as_ref().and_then(|p| p.unit_mib);
     let mut derived = Derived {
         outputs: preset
             .as_ref()
@@ -767,10 +765,6 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         tools,
         tmp_disk: e.tmp_disk,
         git_ro: str_of(&canon, "git").as_deref() == Some("ro"),
-        unit_mib: match canon.get("unit-mib") {
-            Some(Canon::Int(n)) => u64::try_from(*n).ok(),
-            _ => preset_unit_mib,
-        },
         jobserver: preset.as_ref().is_some_and(|p| p.jobserver),
         stall_s: seconds(&canon, "stall"),
         silent_s: seconds(&canon, "silent"),
@@ -781,6 +775,9 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
             .map(|d| d.split_once(':').map_or(d, |(n, _)| n).to_string()),
         ..Derived::default()
     };
+    // the blob ids of the lock files its outputs reuse by: the runner's admission and its launch key the pool folder from
+    // the same ids ([`forseti::outputs::lock_blobs`])
+    derived.lock_blobs = forseti::outputs::lock_blobs(&derived.outputs, cx.facts.listing);
     // a traced stage: the recorder's settings, and the digest of the listing that its runner checks its slot against
     derived.trace = trace;
     if derived.trace.is_some() {

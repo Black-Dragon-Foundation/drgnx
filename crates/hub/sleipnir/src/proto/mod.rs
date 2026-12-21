@@ -15,6 +15,7 @@ pub use codec::{CodecError, FrameReader, FrameWriter, MAX_CHUNK, MAX_LINE};
 pub use frame::{
     AttemptInfo, AttemptState, Facts, Frame, FrozenInfo, Held, JobRef, Key, KeyValue,
     ManifestEntry, Missing, Nonce, OutputSpec, ProgramDigest, Sha256, SlowCall, Then, UnitsPhase,
+    run_id_parts,
 };
 pub use testprogress::{RunningTest, TestProgress};
 
@@ -48,10 +49,14 @@ pub use testprogress::{RunningTest, TestProgress};
 /// 17: the `disk-policy` frame's kind rules carry `idle_s`, the age at which the runner's report reads an item as
 /// evictable (a policy with none reads it as never aging).
 /// 18: `pong`'s slow call carries `queued_ms`, the call's time in its class's queue apart from its run time (`age_ms`).
-/// 19: unit keys. `units-ask` has `output` (the stage's output-key commands), `units` has `phase`, `programs` and
+/// 19: the `job` frame's spec carries `derived.lock_blobs`, the blob ids of the lock files its outputs reuse by (from the
+/// tree the hub froze), so the runner's admission and its launch key a pool folder from the same ids; it has no
+/// `derived.unit_mib` (no estimate read it since the one estimator); the `machine` frame's sizing has no `cold_runs`,
+/// `keep_warm`, `keep_for_s` or `heavy_units` (the one estimator reads its rows).
+/// 20: unit keys. `units-ask` has `output` (the stage's output-key commands), `units` has `phase`, `programs` and
 /// `no_key` (the second answer, after the build, with the digest of each program), `units-plan` has `then` (build
 /// first) and `views` (the resolved view of each unit that runs), and the probe's facts have `view` and `view_digest`.
-pub const PROTO_VERSION: u32 = 19;
+pub const PROTO_VERSION: u32 = 20;
 
 #[cfg(test)]
 mod shape;

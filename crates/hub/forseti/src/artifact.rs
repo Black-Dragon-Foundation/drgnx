@@ -23,7 +23,6 @@ pub const SCHEMA: &str = "artifact/4";
 pub const SCHEDULING_ONLY: &[&str] = &[
     "mem",
     "cores",
-    "unit-mib",
     "disk-gib",
     "timebox",
     "wall-min",
@@ -65,7 +64,6 @@ pub const FIELDS: &[&str] = &[
     "list",
     "mem",
     "cores",
-    "unit-mib",
     "timebox",
     "stall",
     "silent",
@@ -595,13 +593,15 @@ mod tests {
 
     #[test]
     fn scheduling_only_fields_keep_the_key() {
-        // [D] pure: each of the 24 changed (or added) at the top and inside a cache: the same key (the two that the output
-        // pool's scratch lease and the artifact's order added: `outputs-mode` and `after`)
+        // [D] pure: each of the 23 changed (or added) at the top and inside a cache: the same key (the two that the output
+        // pool's scratch lease and the artifact's order added: `outputs-mode` and `after`; `unit-mib` went with the one
+        // estimator, which reads the stage's measured rows)
         for f in ["outputs-mode", "after"] {
             assert!(SCHEDULING_ONLY.contains(&f), "{f} is not scheduling-only");
             assert!(FIELDS.contains(&f), "{f} is not in FIELDS");
         }
-        assert_eq!(SCHEDULING_ONLY.len(), 24);
+        assert!(!FIELDS.contains(&"unit-mib"), "unit-mib is no field");
+        assert_eq!(SCHEDULING_ONLY.len(), 23);
         let entry = |extra: Option<(&str, Canon)>| {
             let mut kv = vec![("steps".to_string(), Canon::List(vec![s("make")]))];
             let mut cache = vec![("env".to_string(), s("A=1"))];

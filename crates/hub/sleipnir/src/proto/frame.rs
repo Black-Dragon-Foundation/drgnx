@@ -96,6 +96,20 @@ pub struct JobRef {
     pub nonce: Nonce,
 }
 
+impl JobRef {
+    /// The attempt's run id, `<job>_<attempt>`: the one name of its slice and its container, apart from every other
+    /// attempt of its job.
+    pub fn run_id(&self) -> String {
+        format!("{}_{}", self.job, self.attempt)
+    }
+}
+
+/// The job and the attempt of run id ID ([`JobRef::run_id`]); none for a name that is not one.
+pub fn run_id_parts(id: &str) -> Option<(&str, u32)> {
+    let (job, n) = id.rsplit_once('_')?;
+    Some((job, n.parse().ok()?))
+}
+
 /// An attempt as the runner finds it in its folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

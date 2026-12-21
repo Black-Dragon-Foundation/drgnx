@@ -1162,3 +1162,89 @@ fn a_view_whose_stack_does_not_mount_keeps_its_layer_until_the_settle() {
     })
     .unwrap();
 }
+
+// [D] (desktop, 2026-12-21: a stopped attempt's layer stayed open, the good layer beside it never merged, and every build
+// of the share waited `merge-waiting` until a restart) A layer whose job ended with no release (a stop, a cancel, a launch
+// that failed, an end given up: its lease dropped) closes as not good at the next settle, and the good layer that waited
+// for it merges.
+#[test]
+fn a_dropped_leases_layer_closes_at_the_settle_and_the_waiting_merge_runs() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = layered(b, root.path());
+        let (stopped, ty) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        let (good, _) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        put(b, &stopped.layer.clone().unwrap().upper, "half", "x");
+        put(b, &good.layer.clone().unwrap().upper, "two", "2");
+        let (id, f) = (good.id.clone(), folder_of(&p, &good));
+        p.release_layer(b, good, &ty, (true, None)).unwrap();
+        // the stopped job's lease goes with no release
+        drop(stopped);
+        assert_eq!(
+            p.settle_layers(b).len(),
+            1,
+            "the gone job's layer closes and the good one merges"
+        );
+        assert_eq!(text(b, &f.join("data/two")), "2", "the good layer merged");
+        assert!(
+            !eitri::fs::present(b, f.join("data/half")),
+            "the gone job's layer did not"
+        );
+        p.settle_writable(b);
+        assert_eq!(phase_of(b, root.path(), &id), Phase::Free);
+    })
+    .unwrap();
+}
+
+// [D] (the same, for an attempt a restarted `serve` took back: it has no lease, and its `job-exec` holds the layer's lock) A
+// layer stays open while any process holds its lock, and closes at the settle after the last holder let it go.
+#[test]
+fn a_layer_held_by_its_job_stays_open_and_closes_at_the_settle_after_the_job_ends() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = layered(b, root.path());
+        let (taken_back, _) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        let id = taken_back.id.clone();
+        let job = tempfile::tempdir().unwrap();
+        super::write_hold(b, job.path(), std::slice::from_ref(&taken_back)).unwrap();
+        let job_exec = super::hold_for_job(b, job.path()).unwrap();
+        // the `serve` that lent it restarted: the lease is gone, the job runs on
+        drop(taken_back);
+        assert!(p.settle_layers(b).is_empty());
+        assert_eq!(
+            layers_of(b, root.path(), &id),
+            [("l1".to_string(), true)],
+            "the running job's layer stays open"
+        );
+        drop(job_exec);
+        assert!(p.settle_layers(b).is_empty(), "nothing good to merge");
+        assert_eq!(
+            phase_of(b, root.path(), &id),
+            Phase::Free,
+            "the job ended: its layer closed and was dropped"
+        );
+    })
+    .unwrap();
+}
+
+// [D] (the type rule of the layer's owner) A layer's lock is held before its layer is on record: a settle that runs while a
+// job opens a layer never reads it as gone, so the layer of a job that has just started stays open.
+#[test]
+fn a_layer_just_opened_is_held_before_it_is_on_record() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = layered(b, root.path());
+        let (l, _) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        let id = l.id.clone();
+        let rec = Register::open(b, root.path()).unwrap().folder(&id).unwrap();
+        assert_eq!(
+            layer::live_layers(b, root.path(), &id, &rec),
+            ["l1".to_string()],
+            "the lease holds the lock of the layer on record"
+        );
+        assert!(p.settle_layers(b).is_empty());
+        assert_eq!(layers_of(b, root.path(), &id), [("l1".to_string(), true)]);
+        drop(l);
+    })
+    .unwrap();
+}

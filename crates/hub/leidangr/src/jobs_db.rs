@@ -92,6 +92,12 @@ update runner_health set fitness = json_object('health', json(fitness), 'strikes
 const STEP_12: &str =
     "delete from job_units where job in (select id from job where phase = 'ended');";
 
+/// 12 to 13 (2026-12-21, the one estimator): `rq_history.predicted` and `rq_history.warm_figure_mib` go. The estimate
+/// reads a row's warm mode from what the run measured (`warm`), and no reader was left for the offer's guess or its
+/// figure. Every other value of a row stays.
+const STEP_13: &str = "alter table rq_history drop column predicted; \
+alter table rq_history drop column warm_figure_mib;";
+
 /// The rewrite of [`step_8`]: the JSON columns that can hold a verdict, a requeue, a frozen reason or a wait reason.
 pub(crate) mod renamed {
     use serde_json::{Value, json};
@@ -213,8 +219,7 @@ create table rq_history(key text not null, machine text not null, warm integer n
  wall real not null, cpu real not null, peak_mib integer, verdict text not null, at real not null, \
  io_mib integer not null default 0, censored_mem integer not null default 0, cap_mib integer, \
  reserve_mib integer, cores integer, jobs integer not null default 0, reuse text not null default 'same-epoch', \
- predicted text, warm_figure_mib integer not null default 0, censored_cpu integer not null default 0, \
- units text not null default '[]'); \
+ censored_cpu integer not null default 0, units text not null default '[]'); \
 create index rq_history_key on rq_history(key, machine, at); \
 create table rq_rows(job text not null, attempt integer not null, row text not null, \
  verdict text not null, machine text not null, primary key(job, attempt, row)); \
@@ -333,6 +338,11 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
         urdr::schema::Step {
             to: 12,
             up: urdr::schema::Up::Sql(STEP_12),
+            foreign_keys_off: false,
+        },
+        urdr::schema::Step {
+            to: 13,
+            up: urdr::schema::Up::Sql(STEP_13),
             foreign_keys_off: false,
         },
     ],

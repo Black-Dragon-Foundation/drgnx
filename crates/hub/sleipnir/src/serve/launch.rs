@@ -21,11 +21,34 @@ fn note_phase(b: &saman::Blocking, dir: &std::path::Path, n: &str, lap: &stund::
     }
 }
 
-/// What a `start` made of an attempt: parked for the hub's units plan (with the `units` frame), or launched.
+/// What a `start` made of an attempt: parked for the hub's units plan (with the `units` frame), waiting for a pool
+/// folder's settle, or launched.
 enum Started {
     Parked(Box<Prepared>, Frame),
+    Waits(Box<Checked>),
     Launched(Launched),
 }
+
+/// An attempt whose checkout is made, before its output folders: what a start that waits for a pool folder's settle
+/// keeps until the settle's end ([`Serve::settled_starts`]).
+pub(super) struct Checked {
+    dir: std::path::PathBuf,
+    meta: Meta,
+    src: villa::Result<std::path::PathBuf>,
+    tree: Vec<(String, String)>,
+    ask: StartAsk,
+    git_ro: Option<slot::GitRo>,
+    jobserver: Option<std::path::PathBuf>,
+    slot_held: Option<slot::Held>,
+    units: Option<Vec<String>>,
+    /// The `outputs-borrow` phase, from the first try.
+    borrow: stund::Lap,
+}
+
+/// How long a start waits for a pool folder's merge or walk before it ends `infra: setup`, seconds. A deadline: the
+/// settle's end is the event that wakes the start, and this bound is only for a settle that never comes (a merge that
+/// hangs on a disk); the longest merge seen took 211 s (desktop, 2026-12-21).
+pub(super) const MERGE_WAIT_S: u64 = 900;
 
 /// What a launch did.
 enum Launched {
@@ -117,13 +140,49 @@ impl Ctx {
         {
             annall::eline!("sleipnir serve: the timing island: {e}");
         }
-        // the output folders: mountpoints in the source, and the pool's folders for the pooled outputs
-        let lap = stund::Lap::start();
-        let lent = src
-            .as_ref()
-            .ok()
-            .and_then(|s| self.lend(b, &dir, &meta, s, tree));
-        note_phase(b, &dir, name::OUTPUTS_BORROW, &lap);
+        self.borrow_and_launch(
+            b,
+            Checked {
+                dir,
+                meta,
+                src,
+                tree,
+                ask,
+                git_ro,
+                jobserver,
+                slot_held,
+                units,
+                borrow: stund::Lap::start(),
+            },
+        )
+    }
+
+    /// The rest of a start once its checkout is made (C): the output folders (mountpoints in the source, and the pool's
+    /// folders for the pooled outputs), then the units listing (the attempt parks for the hub's plan) or the launch. A
+    /// pool folder that waits for its merge or its walk gives no folder now: the attempt waits for the settle's end
+    /// ([`Started::Waits`]) and never builds in a folder of its own for it. The `outputs-borrow` phase runs from the first
+    /// try to the borrow.
+    fn borrow_and_launch(&self, b: &saman::Blocking, c: Checked) -> Started {
+        let lent = match c.src.as_ref() {
+            Ok(s) => match self.lend(b, &c.dir, &c.meta, s, c.tree.clone()) {
+                Ok(lent) => lent,
+                Err(super::work::MergeWaits) => return Started::Waits(Box::new(c)),
+            },
+            Err(_) => None,
+        };
+        let Checked {
+            dir,
+            meta,
+            src,
+            ask,
+            git_ro,
+            jobserver,
+            slot_held,
+            units,
+            borrow,
+            ..
+        } = c;
+        note_phase(b, &dir, name::OUTPUTS_BORROW, &borrow);
         let pooled: Vec<crate::sync::outputs::Pooled> = lent
             .iter()
             .flat_map(|p| p.leases.iter().map(crate::sync::outputs::Lease::pooled))
@@ -326,21 +385,111 @@ impl<W: Write + 'static> Serve<W> {
             "start",
             Some(key.clone()),
             move |b| ctx.start(b, job),
-            move |s, _b, done| match done {
-                Ok(Started::Parked(mut prep, frame)) => {
-                    // what the attempt holds is in its record already, so a cancel or an end while it waits lets go
-                    if let Some(l) = s.live.get_mut(&key) {
-                        l.slot_held = prep.slot_held.take();
-                        l.pool = prep.lent.take();
-                        l.meta.slot = prep.meta.slot.clone();
-                    }
-                    s.parked.insert(key, (*prep, now_s()));
-                    s.send(&frame)
-                }
-                Ok(Started::Launched(l)) => s.launched(&r, l),
-                Err(e) => s.refused_start(&r, &e),
-            },
+            move |s, _b, done| s.start_ended(&r, done),
         )
+    }
+
+    /// What attempt R's start call DONE made of it: parked for the units plan, waiting for a pool folder's settle, or
+    /// launched.
+    fn start_ended(&mut self, r: &JobRef, done: villa::Result<Started>) -> Next {
+        let key: AttemptKey = (r.job.clone(), r.attempt);
+        match done {
+            Ok(Started::Parked(mut prep, frame)) => {
+                // what the attempt holds is in its record already, so a cancel or an end while it waits lets go
+                if let Some(l) = self.live.get_mut(&key) {
+                    l.slot_held = prep.slot_held.take();
+                    l.pool = prep.lent.take();
+                    l.meta.slot = prep.meta.slot.clone();
+                }
+                self.parked.insert(key, (*prep, now_s()));
+                self.send(&frame)
+            }
+            Ok(Started::Waits(mut c)) => {
+                // its slot is the attempt's while it waits, so a cancel lets it go; the settle it waits for is owed now
+                // (the loop starts it at its next turn, so a settle that ended before this answer is never missed), and
+                // its end, with a folder that settled, starts it again
+                match self.live.get_mut(&key) {
+                    Some(l) => {
+                        l.slot_held = c.slot_held.take();
+                        l.meta.slot = c.meta.slot.clone();
+                    }
+                    None => return Next::Go,
+                }
+                self.waiting_starts.insert(key, (c, now_s()));
+                self.settle_due = true;
+                Next::Go
+            }
+            Ok(Started::Launched(l)) => self.launched(r, l),
+            Err(e) => self.refused_start(r, &e),
+        }
+    }
+
+    /// A settle ended and a folder came free: every start that waits for one tries its borrow again on the attempt class
+    /// (one that still meets a settling folder waits again).
+    pub(super) fn settled_starts(&mut self) -> Next {
+        let keys: Vec<AttemptKey> = self
+            .waiting_starts
+            .keys()
+            .filter(|k| !self.busy(k))
+            .cloned()
+            .collect();
+        for key in keys {
+            let Some((c, _)) = self.waiting_starts.remove(&key) else {
+                continue;
+            };
+            let r = c.meta.r.clone();
+            let ctx = self.ctx();
+            let next = self.call(
+                &calls::ATTEMPT,
+                "start",
+                Some(key),
+                move |b| ctx.borrow_and_launch(b, *c),
+                move |s, _b, done| s.start_ended(&r, done),
+            );
+            if next == Next::Stop {
+                return Next::Stop;
+            }
+        }
+        Next::Go
+    }
+
+    /// The starts that waited [`MERGE_WAIT_S`] for a pool folder's settle end `infra: setup`: a settle that never ends
+    /// (a merge that hangs) does not hold an attempt for ever, and the attempt still builds nothing in a folder of its own.
+    pub(super) fn starts_given_up(&mut self) -> Next {
+        let now = now_s();
+        let late: Vec<AttemptKey> = self
+            .waiting_starts
+            .iter()
+            .filter(|(k, (_, since))| now.saturating_sub(*since) >= MERGE_WAIT_S && !self.busy(k))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in late {
+            let Some((c, _)) = self.waiting_starts.remove(&key) else {
+                continue;
+            };
+            let r = c.meta.r.clone();
+            let ctx = self.ctx();
+            let next = self.call(
+                &calls::ATTEMPT,
+                "start",
+                Some(key),
+                move |b| {
+                    let why = format!(
+                        "its pool folder's merge or walk did not end in {MERGE_WAIT_S} s: the start gave up"
+                    );
+                    ctx.setup_failed(b, &c.dir, &c.meta, &why, forseti::classify::infra::SETUP);
+                    Launched::Failed
+                },
+                move |s, _b, done| match done {
+                    Ok(l) => s.launched(&r, l),
+                    Err(e) => s.refused_start(&r, &e),
+                },
+            );
+            if next == Next::Stop {
+                return Next::Stop;
+            }
+        }
+        Next::Go
     }
 
     /// The hub's plan for a parked attempt (`units-plan`): its command in place of the job's own, or nothing to run

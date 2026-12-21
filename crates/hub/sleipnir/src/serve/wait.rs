@@ -71,6 +71,12 @@ impl<W: std::io::Write + 'static> Serve<W> {
             let s = (since + UNITS_WAIT_S + 1).saturating_sub(now);
             wait = wait.min(Duration::from_secs(s).max(TICK));
         }
+        // a start that waits for a pool folder's settle wakes at the settle's end (an event); this deadline is only for a
+        // settle that never ends
+        for (_, since) in self.waiting_starts.values() {
+            let s = (since + super::launch::MERGE_WAIT_S).saturating_sub(now);
+            wait = wait.min(Duration::from_secs(s).max(TICK));
+        }
         // Each beat below is a DEBT row of `platform_tests/idle.rs` (its owner plan, and a test that it still beats).
         // timer: no-event-yet: a failed end is tried again after `testfeed::EVERY`; no event says that the failure passed
         if !self.retest.is_empty() {
