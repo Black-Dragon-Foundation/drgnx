@@ -375,3 +375,56 @@ fn at_start_the_claims_of_a_gone_agent_end() {
     })
     .unwrap();
 }
+
+/// The provider says it cleared tool results out of a hub session's context: the ledger of what the hub sent it is emptied
+/// for that reason, and another session's ledger stays.
+#[test]
+fn an_applied_clear_resets_the_sessions_seen_ledger() {
+    use hefill::seen::{SeenEvent, SeenState, transition};
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let w = world().await;
+            let open = |key: &'static str| {
+                let db = w.db.clone();
+                async move {
+                    db.write(move |c| {
+                        transition(
+                            c,
+                            key,
+                            SeenEvent::Sent {
+                                entries: Vec::new(),
+                                keep: 10,
+                            },
+                        )
+                    })
+                    .await
+                    .unwrap();
+                }
+            };
+            open("session:s1").await;
+            open("session:s2").await;
+            tool_results_cleared(&w.f.mcp, "s1").await;
+            let state = |key: &'static str| {
+                let db = w.db.clone();
+                async move {
+                    db.write(move |c| hefill::seen::state_of(c, key))
+                        .await
+                        .unwrap()
+                }
+            };
+            assert!(matches!(
+                state("session:s1").await,
+                Some(SeenState::Reset {
+                    why: ResetWhy::ToolResultsCleared,
+                    ..
+                })
+            ));
+            assert!(
+                matches!(state("session:s2").await, Some(SeenState::Open { .. })),
+                "another session's ledger stays"
+            );
+            w.f.end_now().await;
+        })
+    })
+    .unwrap();
+}

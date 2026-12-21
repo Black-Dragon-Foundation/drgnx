@@ -616,6 +616,7 @@ impl Front {
         if let Err(e) = self.gate.apply(&self.settings.current().loaded.providers) {
             tracing::warn!("the settings' provider table does not apply: {}", e.message);
         }
+        self.gate.apply_clearing(self.settings.clear_rule());
         if let Ok(q) = crate::exec::queue(self) {
             q.sizing_changed();
         }

@@ -195,6 +195,9 @@ pub struct Gate {
     coord: CoordDb,
     regs: Arc<Regs>,
     providers: Arc<RwLock<BTreeMap<String, Provider>>>,
+    /// The gateway's rule for old tool results (the settings' `agents.clear-*`, [`Gate::apply_clearing`]), shared with the
+    /// engine.
+    clearing: Arc<RwLock<Option<bifrost::rewrite::ClearPolicy>>>,
     /// The providers whose entry says `trusted`: document text may go to them off this machine.
     trusted: RwLock<BTreeSet<String>>,
     keys: Arc<RwLock<Keys>>,
@@ -250,6 +253,7 @@ impl Gate {
             coord,
             regs: Arc::new(Regs::default()),
             providers: Arc::new(RwLock::new(BTreeMap::new())),
+            clearing: Arc::new(RwLock::new(None)),
             trusted: RwLock::new(BTreeSet::new()),
             keys: Arc::new(RwLock::new(Keys::new())),
             held: Mutex::new(BTreeSet::new()),
@@ -389,6 +393,7 @@ impl Gate {
             Arc::new(WorkLedger(self.coord.clone(), self.budgets.get().cloned())),
             tx,
             upstream,
+            self.clearing.clone(),
         );
         if let Some(recorder) = crate::recording::tap() {
             gw.set_tap(recorder);
@@ -1056,6 +1061,27 @@ impl Gate {
             .map_err(|e| internal(e.to_string()))?
     }
 
+    /// The settings' rule for old tool results (`agents.clear-trigger`, `-keep`, `-at-least`) is the gateway's from now
+    /// on ([`crate::front::Front::apply_settings`], on the settings' change). The tools that keep their results are the
+    /// ones the tool table marks `keep`, named as a hub-run agent sees them (`mcp__drgnx__TOOL`). A trigger of 0 turns the
+    /// clearing off.
+    pub fn apply_clearing(&self, (trigger, keep, at_least): (u32, u32, u32)) {
+        let keep_tools = verk::table::TOOL_TABLE
+            .iter()
+            .filter(|r| r.result() == verk::table::ResultMark::Keep)
+            .map(|r| format!("mcp__drgnx__{}", r.tool))
+            .chain(std::iter::once("mcp__drgnx__tx".to_owned()))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        *write(&self.clearing) = (trigger > 0).then_some(bifrost::rewrite::ClearPolicy {
+            trigger_tokens: trigger,
+            keep_uses: keep,
+            clear_at_least: at_least,
+            keep_tools,
+        });
+    }
+
     /// TABLE made the provider table (the settings', [`crate::front::Front::apply_settings`]): its warnings, or the
     /// first provider that does not convert (nothing changed).  The clear-text warnings are logged once per provider
     /// per start.
@@ -1547,6 +1573,9 @@ pub async fn run_events(mut events: mpsc::UnboundedReceiver<GatewayEvent>, front
             }
             GatewayEvent::NeedKeys { providers } => {
                 front.broadcast("gateway/need-keys", json!({"providers": providers}));
+            }
+            GatewayEvent::ToolResultsCleared { session } => {
+                crate::workbench::tool_results_cleared(&front.mcp, &session).await;
             }
         }
     }

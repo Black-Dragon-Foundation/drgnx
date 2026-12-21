@@ -350,6 +350,7 @@ impl Gw {
             book.clone(),
             tx,
             upstream,
+            Arc::default(),
         );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -1919,6 +1920,7 @@ fn a_request_is_in_flight_until_its_event_is_sent() {
                 ledger.clone(),
                 tx,
                 upstream,
+                Arc::default(),
             );
             let in_flight = gw.in_flight();
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

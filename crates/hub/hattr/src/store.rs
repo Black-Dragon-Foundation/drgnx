@@ -914,6 +914,23 @@ impl Settings {
         self.values_for(None).agents_outside_manager
     }
 
+    /// The gateway's rule for the old tool results of a hub-run agent (`agents.clear-*`), read from the settings in memory
+    /// at each call: the trigger in tokens, the newest uses kept, the least a clear must free.
+    pub fn clear_rule(&self) -> (u32, u32, u32) {
+        let v = self.values_for(None);
+        (
+            v.agents_clear_trigger,
+            v.agents_clear_keep,
+            v.agents_clear_at_least,
+        )
+    }
+
+    /// Whether the hook enforces its refusal of a read or a search over code that `code` answers
+    /// (`agents.hook-fallback` is `enforce`), read from the settings in memory at each call.
+    pub fn hook_fallback_enforced(&self) -> bool {
+        self.values_for(None).agents_hook_fallback == "enforce"
+    }
+
     /// The calls after which an agent's seen range is sent in full again (`workbench.seen-max-calls`), read from the
     /// settings in memory at each call.
     pub fn workbench_seen_max_calls(&self) -> u64 {

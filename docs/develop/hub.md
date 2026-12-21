@@ -4153,6 +4153,15 @@ table's `responses`, `true` for the OpenRouter preset); a chain with none answer
 chain speaks the Responses API". Its usage is read from the `response.completed` event (or the JSON body's `usage`);
 its `input_tokens_details.cached_tokens` count as cache reads, once. `status.gateway` counts requests, errors, fallbacks and the bytes each way.
 
+Old tool results (settings `agents.clear-trigger`, `-keep`, `-at-least`; `Gate::apply_clearing`, on each change of the
+settings): a Messages request of an agent gets, for an Anthropic provider, the context edit `clear_tool_uses_20250919`
+(`rewrite::clearing`; `exclude_tools` are the tools the tool table marks `keep`, as `mcp__drgnx__TOOL`) and the beta header
+`context-management-2025-06-27`; for another provider the gateway masks the results of the tool uses older than the newest
+`clear-keep` (`rewrite::mask`) once the body is about `clear-trigger` tokens big. An answer whose
+`context_management.applied_edits` is not empty (`usage::Scanner`) gives the event `GatewayEvent::ToolResultsCleared`, and
+`workbench::tool_results_cleared` empties that session's seen ledger (`ResetWhy::ToolResultsCleared`): the next read sends
+full text. The clearing is the gateway's single holder (`Gate.clearing`, shared with the engine); the settings are the truth.
+
 Spend: each request's usage (the answer's `cost` when given, else the provider's `price`, USD per million tokens) is a
 `spend` row in `work.db` (`norn::write::spend`), recorded before its `request` event. The budget is checked before
 forwarding: a job whose spend reached its budget gets 429 `budget_exceeded` and a `budget` event, and the request

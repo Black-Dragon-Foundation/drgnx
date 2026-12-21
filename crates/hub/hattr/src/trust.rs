@@ -87,6 +87,26 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         D,
         "decides whether an outside agent starts hub-run workers",
     ),
+    (
+        "agents.clear-trigger",
+        D,
+        "decides what the gateway cuts from an agent's context",
+    ),
+    (
+        "agents.clear-keep",
+        D,
+        "decides what the gateway cuts from an agent's context",
+    ),
+    (
+        "agents.clear-at-least",
+        D,
+        "decides what the gateway cuts from an agent's context",
+    ),
+    (
+        "agents.hook-fallback",
+        D,
+        "decides whether the hook refuses a read of code that `code` answers",
+    ),
     ("agents.ended-days", A, "how long ended sessions are kept"),
     (
         "agents.checkpoint-cap",

@@ -178,6 +178,26 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "Whether an outside agent bound as a manager starts and steers hub-run workers with the manager tools; off: those tools refuse it.",
     ),
     setting(
+        "agents.clear-trigger",
+        S,
+        "The input size, in tokens, from which the gateway clears old tool results of a hub-run agent.",
+    ),
+    setting(
+        "agents.clear-keep",
+        S,
+        "How many of the newest tool uses of a hub-run agent keep their results when old ones are cleared.",
+    ),
+    setting(
+        "agents.clear-at-least",
+        S,
+        "The least number of tokens an Anthropic clear of old tool results must free to be worth it.",
+    ),
+    setting(
+        "agents.hook-fallback",
+        S,
+        "What the hook does with a read or a search over code that `code` answers: enforce (refuse) or relaxed (allow, and log).",
+    ),
+    setting(
         "agents.ended-days",
         S,
         "Days an ended session's row is kept.",
@@ -676,6 +696,12 @@ pub struct RuntimeValues {
     pub agents_relaunch_limit: u32,
     /// `agents.outside-manager`: whether a bound outside manager starts hub-run workers (on by default).
     pub agents_outside_manager: bool,
+    /// `agents.clear-trigger`, `agents.clear-keep`, `agents.clear-at-least`: the gateway's rule for old tool results.
+    pub agents_clear_trigger: u32,
+    pub agents_clear_keep: u32,
+    pub agents_clear_at_least: u32,
+    /// `agents.hook-fallback`: `enforce` or `relaxed`.
+    pub agents_hook_fallback: String,
     pub agents_ended_days: u32,
     pub agents_checkpoint_cap: u64,
     pub agents_job_memory: String,

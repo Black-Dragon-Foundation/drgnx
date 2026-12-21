@@ -258,6 +258,22 @@ pub(crate) async fn bridge_attached(s: &Sessions, key: &str) {
     watch(s, db, key).await;
 }
 
+/// The provider cleared old tool results out of the context of the hub session SESSION: what the hub sent it before may be
+/// gone from its context, so its seen ledger is emptied (`seen::transition` is the one writer; the code tool keys a hub
+/// session's ledger `session:SID`).
+pub(crate) async fn tool_results_cleared(s: &Sessions, session: &str) {
+    let Some(db) = s.runtime_db() else { return };
+    let key = format!("session:{session}");
+    if let Err(e) = db
+        .write(move |c| {
+            hefill::seen::transition(c, &key, SeenEvent::Reset(ResetWhy::ToolResultsCleared))
+        })
+        .await
+    {
+        tracing::warn!("the seen ledger of a session did not reset after a clear: {e}");
+    }
+}
+
 /// The bridge of the agent KEY ended; the agent process may run on.
 pub(crate) async fn bridge_ended(s: &Sessions, key: &str) {
     let Some(db) = s.runtime_db() else { return };
