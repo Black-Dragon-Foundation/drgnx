@@ -18,7 +18,10 @@ pub enum Alive {
 
 impl Alive {
     /// What it says of J, read on B.
-    pub(super) fn found(&self, b: &saman::Blocking) -> Box<dyn Fn(&jb::Job) -> jb::Found + '_> {
+    pub(super) fn found<'a>(
+        &'a self,
+        b: &'a saman::Blocking,
+    ) -> Box<dyn Fn(&jb::Job) -> jb::Found + 'a> {
         match self {
             Alive::Kernel => {
                 let kernel = jb::adopt::kernel(b);
