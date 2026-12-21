@@ -315,7 +315,8 @@ mod tests {
             a.windows(2).any(|w| w == ["-e", "DRGNX_JOB_DEADLINE"]),
             "{a:?}"
         );
-        assert!(a.windows(2).any(|w| w == ["--memory-swap", "4G"]));
+        // a job with no keys may swap (M2 of the 2026-12-21 utilization audit, approved by the user)
+        assert!(a.windows(2).any(|w| w == ["--memory-swap", "-1"]), "{a:?}");
         assert!(a.contains(&"--oom-score-adj=1000".to_string()));
         let cgroup: Vec<&String> = a
             .iter()
@@ -352,15 +353,15 @@ mod tests {
     fn caps_from_settings() {
         let mut v = crate::settings::RuntimeValues {
             agents_job_memory: "512M".into(),
-            agents_job_cpus: 3,
             agents_container_images: caps().images,
             ..Default::default()
         };
         let c = crate::settings::containers::caps(&v);
-        assert_eq!((c.memory.as_str(), c.cpus, c.pids), ("512M", Some(3), PIDS));
+        // no CPU cap (M7 of the 2026-12-21 utilization audit): the job shares the CPU by its weight
+        assert_eq!((c.memory.as_str(), c.cpus, c.pids), ("512M", None, PIDS));
         let a = strs(argv(&req(&["ls"]), &c, "0a1b2c3d", None).unwrap());
         assert!(a.windows(2).any(|w| w == ["--memory", "512M"]));
-        assert!(a.windows(2).any(|w| w == ["--cpus", "3"]));
+        assert!(!a.iter().any(|w| w == "--cpus"), "{a:?}");
         // a limit podman would misread is refused
         v.agents_job_memory = "4G --privileged".into();
         let c = crate::settings::containers::caps(&v);

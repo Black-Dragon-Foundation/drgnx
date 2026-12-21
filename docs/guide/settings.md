@@ -69,7 +69,7 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `agents.browser-deny-hosts` | no | the hosts an agent's browser may not reach |
 | `agents.browser-max-message` | yes | a size limit on what the browser returns |
 | `agents.browser-idle`, `agents.browser-once-window` | yes | pacing of the browser |
-| `agents.session-memory`, `agents.browser-memory-high`, `agents.job-memory`, `agents.job-cpus` | no | a resource limit of the machine |
+| `agents.session-memory`, `agents.browser-memory-high`, `agents.job-memory` | no | a resource limit of the machine |
 | `agents.plugins` | no | what an agent runs: the plugins in its hooks |
 | `agents.hook-rules` | no | what an agent runs: hook rules |
 | `agents.hook-rules-off` | no | switches off your hook rules |

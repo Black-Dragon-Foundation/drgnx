@@ -37,6 +37,9 @@ pub struct UnitReq {
     pub argv: Vec<String>,
     /// A unit this one lives no longer than (`BindsTo=` and `After=`).
     pub binds_to: Option<String>,
+    /// The job holds keys: its unit never swaps (`MemorySwapMax=0`), so its secrets never reach swap. Any other job may
+    /// swap (approved by the user 2026-12-21).
+    pub keyed: bool,
 }
 
 /// A unit or env name systemd reads as one word.
@@ -79,9 +82,6 @@ pub fn run_args(r: &UnitReq) -> villa::Result<Vec<String>> {
         &format!("OOMScoreAdjust={JOB_EXEC_OOM_SCORE}"),
         "--property",
         "OOMPolicy=kill",
-        // a job never swaps: a keyed job's secrets never reach swap (job-exec checks it before the first key)
-        "--property",
-        "MemorySwapMax=0",
         "--property",
         &format!("RuntimeMaxSec={}", r.runtime_max_s.max(1)),
         "--property",
@@ -92,6 +92,10 @@ pub fn run_args(r: &UnitReq) -> villa::Result<Vec<String>> {
     .iter()
     .map(|s| s.to_string())
     .collect();
+    // a keyed job never swaps: its secrets never reach swap (job-exec checks it before the first key)
+    if r.keyed {
+        a.extend(["--property".into(), "MemorySwapMax=0".into()]);
+    }
     if let Some(b) = &r.binds_to {
         if !plain(b) {
             return Err(villa::Error::invalid(format!(
@@ -234,13 +238,23 @@ mod tests {
                 "/r/jobs/a3f.1".into(),
             ],
             binds_to: None,
+            keyed: true,
         }
     }
 
-    /// [D] The unit's properties: its slice, job-exec's OOM score, the kill policy, no swap, the time limit and the
-    /// log; the command after `--`.
+    /// [D] The unit's properties: its slice, job-exec's OOM score, the kill policy, no swap for a keyed job, the time
+    /// limit and the log; the command after `--`. A job with no keys may swap (approved by the user 2026-12-21).
     #[test]
     fn a_unit_has_the_jobs_properties() {
+        let free = run_args(&UnitReq {
+            keyed: false,
+            ..req()
+        })
+        .unwrap();
+        assert!(
+            !free.iter().any(|s| s.starts_with("MemorySwapMax")),
+            "{free:?}"
+        );
         let a = run_args(&req()).unwrap();
         for want in [
             "--unit=drgnx-run-a3f-1.service",

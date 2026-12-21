@@ -217,7 +217,6 @@ pub mod deny {
         "agents.hook-rules-off",
         "agents.hook-search",
         "agents.hook-stop-decisions",
-        "agents.job-cpus",
         "agents.job-memory",
         "agents.local-builds",
         "agents.matrix",

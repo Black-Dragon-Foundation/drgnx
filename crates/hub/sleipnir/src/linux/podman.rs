@@ -1,8 +1,8 @@
 //! The one builder of a `podman run` line, shared by the hub's local container jobs and the runners.
 //!
 //! A request carries an image *name* and a command; everything else is fixed here or comes from the caps: no
-//! capabilities, no new privileges, a read-only root with a tmpfs `/tmp`, no network unless one was granted, swap equal
-//! to memory, the container first in line for the OOM killer and killed whole. The command goes after the image, where
+//! capabilities, no new privileges, a read-only root with a tmpfs `/tmp`, no network unless one was granted, no swap
+//! for a keyed job (any other may swap), the container first in line for the OOM killer and killed whole. The command goes after the image, where
 //! podman stops reading options. The image is the allow-list's reference pinned by digest; the caller pulls it, the job
 //! never does (`--pull=never`).
 //!
@@ -96,9 +96,9 @@ pub struct ContainerImage {
 pub struct Caps {
     /// The only images a job may name.
     pub images: Vec<ContainerImage>,
-    /// `--memory`, like `4G`; `--memory-swap` is the same, so a job never swaps.
+    /// `--memory`, like `4G`; a keyed job's `--memory-swap` is the same (it never swaps), any other job's is unlimited.
     pub memory: String,
-    /// `--cpus`, only where a setting asks for a CPU cap (`agents-job-cpus`, a timing island's cores). None: no CPU
+    /// `--cpus`, only where a CPU cap is asked for (the bench, a timing island's cores). None: no CPU
     /// quota: a runner's job shares the CPU by `cpu.weight` and its jobserver tokens (the allocator design, 5.3.4).
     #[serde(default)]
     pub cpus: Option<u32>,
@@ -779,7 +779,7 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
     let source = mount_source(&req.worktree)?;
     if !ok_memory(&caps.memory) || caps.cpus == Some(0) || caps.pids == 0 {
         return Err(refuse(
-            "agents-job-memory, agents-job-cpus: a limit that fits podman",
+            "agents-job-memory and the CPU and pids limits: a limit that fits podman",
         ));
     }
     // a keyed job reads its keys through its sidecar, networked or not
@@ -837,8 +837,14 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
     a.push(caps.pids.to_string().into());
     a.push("--memory".into());
     a.push(caps.memory.clone().into());
+    // a keyed job never swaps: its keys never reach swap; any other job may swap, so a freeze and `memory.reclaim` free
+    // its anonymous memory too (the allocator design 5.3.5; approved by the user 2026-12-21)
     a.push("--memory-swap".into());
-    a.push(caps.memory.clone().into());
+    if keyed {
+        a.push(caps.memory.clone().into());
+    } else {
+        a.push("-1".into());
+    }
     if let Some(cpus) = caps.cpus {
         a.push("--cpus".into());
         a.push(cpus.to_string().into());

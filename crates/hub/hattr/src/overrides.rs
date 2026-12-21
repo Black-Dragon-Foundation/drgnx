@@ -159,7 +159,6 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
         "agents.ended-days" => values.agents_ended_days = de(v)?,
         "agents.checkpoint-cap" => values.agents_checkpoint_cap = de(v)?,
         "agents.job-memory" => values.agents_job_memory = de(v)?,
-        "agents.job-cpus" => values.agents_job_cpus = de(v)?,
         "agents.net-hosts" => {
             let Alist(pairs) = de::<Alist<Vec<String>>>(v)?;
             values.agents_net_hosts = pairs;
@@ -415,7 +414,6 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         "agents.ended-days" => json!(values.agents_ended_days),
         "agents.checkpoint-cap" => json!(values.agents_checkpoint_cap),
         "agents.job-memory" => json!(values.agents_job_memory),
-        "agents.job-cpus" => json!(values.agents_job_cpus),
         "agents.net-hosts" => object(
             values
                 .agents_net_hosts

@@ -144,7 +144,6 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         "a resource limit of the machine",
     ),
     ("agents.job-memory", D, "a resource limit of the machine"),
-    ("agents.job-cpus", D, "a resource limit of the machine"),
     (
         "agents.plugins",
         D,

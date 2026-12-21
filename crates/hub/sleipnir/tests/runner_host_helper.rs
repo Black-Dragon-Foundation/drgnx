@@ -278,6 +278,8 @@ fn unit_req(name: &str, s: &JobExec, dir: &Path) -> unit::UnitReq {
             dir.display().to_string(),
         ],
         binds_to: None,
+        // as a keyed job's unit: no swap, so a row with keys passes job-exec's swap check
+        keyed: true,
     }
 }
 

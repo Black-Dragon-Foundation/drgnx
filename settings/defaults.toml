@@ -259,7 +259,6 @@ relaunch-limit = 3
 ended-days = 7
 checkpoint-cap = 2147483648
 job-memory = "4G"
-job-cpus = 2
 net-hosts = { packages = ["crates.io:443", "index.crates.io:443", "static.crates.io:443", "registry.npmjs.org:443", "pypi.org:443", "files.pythonhosted.org:443"] }
 container-images = {}
 silent-after = { task = 600, brainstorm = 1800 }

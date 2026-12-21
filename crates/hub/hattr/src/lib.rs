@@ -183,7 +183,6 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "The bytes of checkpoints a session keeps.",
     ),
     setting("agents.job-memory", S, "The memory cap of a container job."),
-    setting("agents.job-cpus", S, "The CPUs of a container job."),
     setting(
         "agents.net-hosts",
         S,
@@ -663,7 +662,6 @@ pub struct RuntimeValues {
     pub agents_ended_days: u32,
     pub agents_checkpoint_cap: u64,
     pub agents_job_memory: String,
-    pub agents_job_cpus: u32,
     pub agents_net_hosts: NetHosts,
     pub agents_container_images: Vec<ContainerImage>,
     pub agents_silent_after: SilentAfter,
