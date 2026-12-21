@@ -310,6 +310,9 @@ async fn reopen(
         root,
         p,
     } = fx;
+    // the project's one end: nothing of it runs on, and its store's thread is joined, so the next open in this process
+    // finds the file's lease free (a killed hub frees it with the process; a drop on the runtime only asks the thread)
+    p.close().await;
     drop(p);
     between(&root);
     // the tests wait for tier 2's work: the speed of the machine's disk must not hold it (`StoreSlow`)

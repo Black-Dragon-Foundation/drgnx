@@ -83,13 +83,18 @@ pub fn spawn_on(
 #[cfg(test)]
 pub(crate) async fn open_test(dir: &Path) -> (urdr::Store, urdr::Handle) {
     let at = dir.to_owned();
-    let (_runtime, handle) = crate::clock::blocking(move |b| crate::runtime_db::open(b, &at))
+    let (runtime, handle) = crate::clock::blocking(move |b| crate::runtime_db::open(b, &at))
         .await
         .unwrap()
         .unwrap();
-    open(dir, &handle, &urdr::disk::Disks::default())
+    let opened = open(dir, &handle, &urdr::disk::Disks::default())
         .await
-        .unwrap()
+        .unwrap();
+    // `runtime.db` was only read for what to move: it ends here, joined, so the next open of it in this process (a
+    // test's restart) finds its lease free. A drop on the runtime only asks its thread to end.
+    drop(handle);
+    end_test(runtime).await;
+    opened
 }
 
 /// A test's end for STORE: its thread stopped and joined, on a blocking thread (never a blocking stop on the runtime), so
