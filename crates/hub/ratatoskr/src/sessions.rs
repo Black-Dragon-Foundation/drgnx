@@ -2187,6 +2187,51 @@ mod tests {
         .unwrap();
     }
 
+    // F6: a session's role is its record's (`asession`), read at each bind: a fresh session whose row says chat is
+    // served as a chat from its first socket, with no mark and before its process is in the agents' table (a write
+    // that lands before the launch's mark is judged by the record)
+    #[test]
+    fn a_session_is_served_by_its_recorded_role_from_its_first_bind() {
+        saman::block_on_current(async move {
+            let h = hub_on().await;
+            einherjar::session::store::record(
+                &h.db,
+                einherjar::session::store::Record {
+                    sid: "s-1".into(),
+                    name: "mock-s1".into(),
+                    profile: "mock".into(),
+                    role: "chat".into(),
+                    cwd: "/w".into(),
+                    task: None,
+                    job: None,
+                    acp: String::new(),
+                    enforced: false,
+                    parent: None,
+                    at: 1.0,
+                },
+            )
+            .await
+            .unwrap();
+            let a = h
+                .front
+                .mcp
+                .open(params(
+                    json!({"agent": "s-1", "sid": "s-1", "cwd": "/w", "owner": me()}),
+                ))
+                .await
+                .unwrap();
+            let role = saman::lock(&h.front.mcp.live)
+                .get(&a.sid)
+                .map(|l| l.caller.borrow().role);
+            assert_eq!(
+                role,
+                Some(norn::matrix::Role::Chat),
+                "the socket serves the role its record says"
+            );
+            h.front.end_now().await;
+        })
+    }
+
     // [D] LINE-P3-P9-INTERPLAY-1: a project chat's mark goes with its session, as the before-tool mark does
     #[test]
     fn a_closed_sessions_marks_go_with_it() {
