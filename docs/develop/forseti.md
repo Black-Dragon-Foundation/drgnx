@@ -260,7 +260,8 @@ a timer or a count of runs.
   no warm row reads the cold rows; a cold run with no cold row is `1.5 × max(all rows)`; rows of an older `mem_basis`
   give `1.5 × max` as a lower bound until a row of the new basis in that mode replaces them. `wall_p50_s`, `wall_p95_s`
   and `cpu_p50` (median of `cpu_s / wall_s`) read the undisturbed passes of the mode; `par_peak` is the peak
-  parallelism. A key shed `evict-max` times is `protected` and `mem_p95_mib = max(p95, need at the last shed)`.
+  parallelism of the passes it did not reach its grant's cores in (a pass that reached them was bound by them, as under
+  the c42 one-core cap; a key with only such passes has no `par_peak`, so it takes the whole core range). A key shed `evict-max` times is `protected` and `mem_p95_mib = max(p95, need at the last shed)`.
   `mem_p95_mib` is none only for a key with no rows. The figures are inputs of the controller, never grants. The
   window estimate below is `estimate::window_of`; Task 10 of the allocator plan removes it.
 - **The window estimate** (`estimate::window_of(&Rows, &SizingSettings)`, pure): `Known` (a cold window and its envelope, the warm

@@ -74,6 +74,8 @@ pub fn of(rows: &[HistRow], mode: RunMode, shed: &ShedHistory, evict_max: u32) -
         .filter(|r| r.wall_s > 0.0)
         .map(|r| r.cpu_s / r.wall_s)
         .collect();
+    // a pass whose parallelism reached its grant's cores was bound by them (the c42 one-core cap): it says nothing of
+    // the key's own parallelism, and a key with only such passes has none (the whole core range)
     let par = passes
         .iter()
         .map(|r| {
@@ -83,6 +85,9 @@ pub fn of(rows: &[HistRow], mode: RunMode, shed: &ShedHistory, evict_max: u32) -
                 0
             })
         })
+        .zip(passes.iter())
+        .filter(|(p, r)| r.grant.cores == 0 || *p < r.grant.cores)
+        .map(|(p, _)| p)
         .max();
     KeyEstimate {
         mem_p95_mib: mem,
