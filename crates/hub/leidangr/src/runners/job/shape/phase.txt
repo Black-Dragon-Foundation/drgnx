@@ -51,6 +51,7 @@ Ended.how.Denied.InputUnreachable.why.CantStart.why.NotAllowed[].project
 Ended.how.Denied.InputUnreachable.why.CantStart.why.NotAllowed[].text
 Ended.how.Denied.InputUnreachable.why.CantStart.why.NotAllowed[].value
 Ended.how.Denied.InputUnreachable.why.CantStart.why.OutputBusy.output
+Ended.how.Denied.InputUnreachable.why.CantStart.why.OutputsUnreadable.output
 Ended.how.Denied.InputUnreachable.why.CantStart.why.Over.mode
 Ended.how.Denied.InputUnreachable.why.CantStart.why.Over.target
 Ended.how.Denied.InputUnreachable.why.CantStart.why.Over.value
@@ -92,6 +93,7 @@ Ended.how.Denied.NotAllowed[].project
 Ended.how.Denied.NotAllowed[].text
 Ended.how.Denied.NotAllowed[].value
 Ended.how.Denied.OutputBusy.output
+Ended.how.Denied.OutputsUnreadable.output
 Ended.how.Denied.Over.mode
 Ended.how.Denied.Over.target
 Ended.how.Denied.Over.value
@@ -155,6 +157,7 @@ Ended.how.NoMachine[].reason.InputUnreachable.why.CantStart.why.NotAllowed[].pro
 Ended.how.NoMachine[].reason.InputUnreachable.why.CantStart.why.NotAllowed[].text
 Ended.how.NoMachine[].reason.InputUnreachable.why.CantStart.why.NotAllowed[].value
 Ended.how.NoMachine[].reason.InputUnreachable.why.CantStart.why.OutputBusy.output
+Ended.how.NoMachine[].reason.InputUnreachable.why.CantStart.why.OutputsUnreadable.output
 Ended.how.NoMachine[].reason.InputUnreachable.why.CantStart.why.Over.mode
 Ended.how.NoMachine[].reason.InputUnreachable.why.CantStart.why.Over.target
 Ended.how.NoMachine[].reason.InputUnreachable.why.CantStart.why.Over.value
@@ -196,6 +199,7 @@ Ended.how.NoMachine[].reason.NotAllowed[].project
 Ended.how.NoMachine[].reason.NotAllowed[].text
 Ended.how.NoMachine[].reason.NotAllowed[].value
 Ended.how.NoMachine[].reason.OutputBusy.output
+Ended.how.NoMachine[].reason.OutputsUnreadable.output
 Ended.how.NoMachine[].reason.Over.mode
 Ended.how.NoMachine[].reason.Over.target
 Ended.how.NoMachine[].reason.Over.value
@@ -261,6 +265,7 @@ Ended.how.WaitedPast.machines[].reason.InputUnreachable.why.CantStart.why.NotAll
 Ended.how.WaitedPast.machines[].reason.InputUnreachable.why.CantStart.why.NotAllowed[].text
 Ended.how.WaitedPast.machines[].reason.InputUnreachable.why.CantStart.why.NotAllowed[].value
 Ended.how.WaitedPast.machines[].reason.InputUnreachable.why.CantStart.why.OutputBusy.output
+Ended.how.WaitedPast.machines[].reason.InputUnreachable.why.CantStart.why.OutputsUnreadable.output
 Ended.how.WaitedPast.machines[].reason.InputUnreachable.why.CantStart.why.Over.mode
 Ended.how.WaitedPast.machines[].reason.InputUnreachable.why.CantStart.why.Over.target
 Ended.how.WaitedPast.machines[].reason.InputUnreachable.why.CantStart.why.Over.value
@@ -302,6 +307,7 @@ Ended.how.WaitedPast.machines[].reason.NotAllowed[].project
 Ended.how.WaitedPast.machines[].reason.NotAllowed[].text
 Ended.how.WaitedPast.machines[].reason.NotAllowed[].value
 Ended.how.WaitedPast.machines[].reason.OutputBusy.output
+Ended.how.WaitedPast.machines[].reason.OutputsUnreadable.output
 Ended.how.WaitedPast.machines[].reason.Over.mode
 Ended.how.WaitedPast.machines[].reason.Over.target
 Ended.how.WaitedPast.machines[].reason.Over.value
@@ -379,6 +385,7 @@ Ready.why.Card.InputUnreachable.why.CantStart.why.NotAllowed[].project
 Ready.why.Card.InputUnreachable.why.CantStart.why.NotAllowed[].text
 Ready.why.Card.InputUnreachable.why.CantStart.why.NotAllowed[].value
 Ready.why.Card.InputUnreachable.why.CantStart.why.OutputBusy.output
+Ready.why.Card.InputUnreachable.why.CantStart.why.OutputsUnreadable.output
 Ready.why.Card.InputUnreachable.why.CantStart.why.Over.mode
 Ready.why.Card.InputUnreachable.why.CantStart.why.Over.target
 Ready.why.Card.InputUnreachable.why.CantStart.why.Over.value
@@ -420,6 +427,7 @@ Ready.why.Card.NotAllowed[].project
 Ready.why.Card.NotAllowed[].text
 Ready.why.Card.NotAllowed[].value
 Ready.why.Card.OutputBusy.output
+Ready.why.Card.OutputsUnreadable.output
 Ready.why.Card.Over.mode
 Ready.why.Card.Over.target
 Ready.why.Card.Over.value
@@ -479,6 +487,7 @@ Ready.why.Machines[].reason.InputUnreachable.why.CantStart.why.NotAllowed[].proj
 Ready.why.Machines[].reason.InputUnreachable.why.CantStart.why.NotAllowed[].text
 Ready.why.Machines[].reason.InputUnreachable.why.CantStart.why.NotAllowed[].value
 Ready.why.Machines[].reason.InputUnreachable.why.CantStart.why.OutputBusy.output
+Ready.why.Machines[].reason.InputUnreachable.why.CantStart.why.OutputsUnreadable.output
 Ready.why.Machines[].reason.InputUnreachable.why.CantStart.why.Over.mode
 Ready.why.Machines[].reason.InputUnreachable.why.CantStart.why.Over.target
 Ready.why.Machines[].reason.InputUnreachable.why.CantStart.why.Over.value
@@ -520,6 +529,7 @@ Ready.why.Machines[].reason.NotAllowed[].project
 Ready.why.Machines[].reason.NotAllowed[].text
 Ready.why.Machines[].reason.NotAllowed[].value
 Ready.why.Machines[].reason.OutputBusy.output
+Ready.why.Machines[].reason.OutputsUnreadable.output
 Ready.why.Machines[].reason.Over.mode
 Ready.why.Machines[].reason.Over.target
 Ready.why.Machines[].reason.Over.value
