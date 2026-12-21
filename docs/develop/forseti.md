@@ -231,7 +231,7 @@ a timer or a count of runs.
 - **The key estimate** (`estimate::of(rows, RunMode, &ShedHistory, evict_max) -> KeyEstimate`, pure; allocator design
   5.2): the one formula for each figure, read from the newest `WINDOW` (20) rows of the run mode (warm: a folder at the
   same epoch, not censored; else cold). `mem_p95_mib` is the nearest-rank p95 of the `need` peak, so with fewer than 20
-  rows it is the maximum; a censored row (a real OOM) is a lower bound (`max(p95, highest censored)`); a warm run with
+  rows it is the maximum; a censored row (a real OOM) is a lower bound (`max(p95, highest censored)`) only while it is among the newest 20 rows of the key over all modes; a warm run with
   no warm row reads the cold rows; a cold run with no cold row is `1.5 × max(all rows)`; rows of an older `mem_basis`
   give `1.5 × max` as a lower bound until a row of the new basis in that mode replaces them. `wall_p50_s`, `wall_p95_s`
   and `cpu_p50` (median of `cpu_s / wall_s`) read the undisturbed passes of the mode; `par_peak` is the peak
