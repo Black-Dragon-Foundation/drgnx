@@ -86,8 +86,10 @@ pub(crate) enum Input {
 /// What the answering thread does next.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Output {
-    /// The call is counted in flight for this subscription: send [`Input::Emitted`] when its events are out.
-    Counted(SubId),
+    /// The answer to every [`Input::Notified`]: every event of the call goes to stream `to` (none: to no stream), also
+    /// when the task is gone before the events go out; this is never asked again later. `counted`: the call is counted
+    /// in flight in `to`, so send [`Input::Emitted`] when its events are out.
+    Call { to: Option<SubId>, counted: bool },
     /// The install is decided: make the stream and answer with its fd.
     Serve(SubId),
     /// The task is in a subscription: the kernel refuses (`EBUSY`).
@@ -236,13 +238,18 @@ impl Tree {
         }
         // a call is counted once its subscription has the fd: a pending one has only its installer, whose call is the
         // install itself
+        let mut counted = false;
         if let Some(sub) = covering
             && let Some(s) = self.subs.get_mut(&sub)
             && s.state == SubState::Installed
         {
             s.inflight += 1;
-            out.push(Output::Counted(sub));
+            counted = true;
         }
+        out.push(Output::Call {
+            to: covering,
+            counted,
+        });
     }
 
     fn install(&mut self, task: TaskId, notif: u64, out: &mut Vec<Output>) {

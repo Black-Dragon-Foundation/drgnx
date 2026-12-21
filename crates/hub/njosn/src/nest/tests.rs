@@ -162,8 +162,15 @@ fn a_restarted_install_is_decided_afresh() {
         tr.apply(Input::Install { task: p, notif: 1 }),
         [Output::Serve(0)]
     );
-    // the kernel removed notification 1; the call came again as 2: nothing is decided by that
-    assert_eq!(notified(&mut tr, p, 2), []);
+    // the kernel removed notification 1; the call came again as 2: nothing is decided by that (its events go to the
+    // pending stream's queue, uncounted)
+    assert_eq!(
+        notified(&mut tr, p, 2),
+        [Output::Call {
+            to: Some(0),
+            counted: false
+        }]
+    );
     assert_eq!(tr.state(0), Some(SubState::Pending { tid: 10, notif: 1 }));
     // the first answer found its call removed
     let late = tr.apply(Input::AddfdDone {
@@ -194,7 +201,10 @@ fn a_notification_between_an_answer_and_its_result_does_not_undo_the_install() {
     };
     assert_eq!(
         notified(&mut tr, p, 2),
-        [],
+        [Output::Call {
+            to: Some(sub),
+            counted: false
+        }],
         "the task went on; nothing is decided"
     );
     let out = tr.apply(Input::AddfdDone {
@@ -259,8 +269,12 @@ fn an_answered_call_not_yet_emitted_holds_the_end_of_the_stream() {
     born(&mut tr, b, Some(a));
     assert_eq!(tr.route(b), Some(sub));
     // b's open is answered; a's exit_group is handled in the meantime
-    assert_eq!(notified(&mut tr, b, 2), [Output::Counted(sub)]);
-    assert_eq!(notified(&mut tr, a, 3), [Output::Counted(sub)]);
+    let counted = [Output::Call {
+        to: Some(sub),
+        counted: true,
+    }];
+    assert_eq!(notified(&mut tr, b, 2), counted);
+    assert_eq!(notified(&mut tr, a, 3), counted);
     assert!(tr.apply(Input::Gone { task: a }).is_empty());
     assert!(tr.apply(Input::Gone { task: b }).is_empty());
     assert!(
@@ -546,6 +560,8 @@ struct Exec {
     step: usize,
     res: Res,
     counted: Option<SubId>,
+    /// Where the call's events go: the tree's answer to its notification.
+    route: Option<SubId>,
     sub: Option<SubId>,
     /// What covered the task when its call was answered (the kernel's truth).
     cover_at_answer: Option<SubId>,
@@ -598,13 +614,15 @@ impl World {
     fn outputs(&mut self, e: Option<usize>, out: Vec<Output>) {
         for o in out {
             match (o, e) {
-                (Output::Counted(s), Some(e)) => {
-                    assert_eq!(
-                        Some(s),
-                        self.ks[self.execs[e].who].cover,
-                        "a call is counted for the subscription that covers its task"
-                    );
-                    self.execs[e].counted = Some(s);
+                (Output::Call { to, counted }, Some(e)) => {
+                    if counted {
+                        assert_eq!(
+                            to, self.ks[self.execs[e].who].cover,
+                            "a call is counted for the subscription that covers its task"
+                        );
+                        self.execs[e].counted = to;
+                    }
+                    self.execs[e].route = to;
                 }
                 (Output::Serve(s), Some(e)) => {
                     assert!(
@@ -693,11 +711,11 @@ fn step(w: &mut World, tree: &mut Tree, e: usize) -> bool {
             true
         }
         (Kind::Open | Kind::Exit, 2) => {
-            // the event: it goes where the tree routes it, which is where the kernel covers it
+            // the event: it goes where the tree's answer to the notification said (never asked again now, when the
+            // task may be gone), which is where the kernel covered it at the answer
             let at = w.execs[e].cover_at_answer;
             assert_eq!(
-                tree.route(task),
-                at,
+                w.execs[e].route, at,
                 "an event of {task:?} goes to the subscription that covers it"
             );
             if let Some(s) = at {
@@ -856,6 +874,7 @@ fn run(ops: &[(u8, u8, u8)], picks: &[u8]) {
                             step: 0,
                             res: Res::Ok,
                             counted: None,
+                            route: None,
                             sub: None,
                             cover_at_answer: None,
                             removed: false,
@@ -879,6 +898,7 @@ fn run(ops: &[(u8, u8, u8)], picks: &[u8]) {
                         step: 0,
                         res,
                         counted: None,
+                        route: None,
                         sub: None,
                         cover_at_answer: None,
                         removed: false,

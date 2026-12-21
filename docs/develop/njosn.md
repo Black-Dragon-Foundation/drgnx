@@ -120,9 +120,13 @@ How it is built (`nest.rs`, `forward.rs`):
 - **The end.** A stream ends (`End { complete: true }`) when its install is answered and no member is left and no
   answered call of a member is still waiting for its events. A listener that is stopped ends every stream with
   `complete: false`; the kernel's hangup ends them as complete as the tree knows.
-- **A call's events go to the stream that counted it.** An answered call's events go out after the answer, so its task
-  may exit on another answering thread first. Those events go to the stream that counted the call at its notification,
-  not to where the tree routes the task when they go out (a task that is gone is in no stream).
+- **The tree decides where each event goes, when it decides the step.** No event asks the tree for its stream when it
+  goes out. A call's notification gets `Output::Call { to, counted }`: every event of that call goes to stream `to`,
+  and a counted call holds the stream's end until its events are out. An answered call's events go out after the
+  answer, so its task may exit on another answering thread first; they still go to `to` (a task that is gone is in no
+  stream). The task table gives each event that it makes (a `Born`, a `Gone`, a loss of a first sight) with its stream
+  (`tasks::Routed`), read in the same step under the table's lock: a `Gone` gets its task's stream before the tree is
+  told that the task ended, so the end frame comes after the `Gone` of the last member.
 - **One install per task.** A second install of a task that is in a subscription gets `EBUSY`, whichever thread asks
   first. One install runs at a time, from its decision to the result of its answer (the install gate), so a restarted install call (a signal) is decided afresh after the result of the removed one, and a task that the answer woke never sees an install that is half done. An install whose `ADDFD` fails is answered with the
   error (and `Loss(ListenerRefused)`), and only that subscription goes: the listener goes on.

@@ -32,7 +32,7 @@ use crate::nest::{AddFd, Input, Output, SubId};
 use crate::program::{Arch, CallSet, MARKER_VERSION, SockFilter, marker_version, native};
 use crate::read::{self, ReadError};
 use crate::table::{Op, OpenForm, PathArg, Row, SockForm};
-use crate::tasks::Tasks;
+use crate::tasks::{Routed, Tasks};
 
 /// The sink of the events: bounded, so a full queue blocks the answering thread (the task has its answer already).
 pub type Sink = SyncSender<Event>;
@@ -396,18 +396,14 @@ impl Shared {
         }
     }
 
-    /// Give an event to the sink and to the subscriptions of its process. A sink that nobody reads any more turns the
-    /// reading off: only the round trip is left.
-    fn emit(&self, task: Option<TaskId>, e: Event) {
-        self.emit_to(task.and_then(|t| self.tasks.route(t)), task, e);
-    }
-
-    /// [`Shared::emit`] to the stream `routed`.
-    fn emit_to(&self, routed: Option<SubId>, task: Option<TaskId>, e: Event) {
+    /// Give an event to the sink and to stream `routed`: what the tree decided in the step that made or allowed the event
+    /// (a call's [`Output::Call`], a [`Routed`] of the table), never asked again here. A sink that nobody reads any more
+    /// turns the reading off: only the round trip is left.
+    fn emit_to(&self, routed: Option<SubId>, e: Event) {
         if let Event::Loss { .. } = &e {
             self.counts.losses.fetch_add(1, Ordering::Relaxed);
         }
-        tracing::trace!(?task, ?routed, event = ?e, "emit");
+        tracing::trace!(?routed, event = ?e, "emit");
         if let Some(sub) = routed {
             self.pumps.publish(sub, &e);
         }
@@ -419,12 +415,17 @@ impl Shared {
         }
     }
 
-    fn lose(&self, task: Option<TaskId>, reason: LossReason, path: Option<&Path>) {
-        let loss = Loss {
-            reason,
-            path: path.map(|p| p.to_string_lossy().into_owned()),
-        };
-        self.emit(task, Event::Loss { task, loss });
+    /// A loss of no known task (a pid that the listener cannot see): it goes to no stream.
+    fn lose_unknown(&self, reason: LossReason) {
+        let loss = Loss { reason, path: None };
+        self.emit_to(None, Event::Loss { task: None, loss });
+    }
+
+    /// The events that the table made, each to its stream, in order.
+    fn deliver(&self, events: Vec<Routed>) {
+        for r in events {
+            self.emit_to(r.to, r.event);
+        }
     }
 
     /// Carry out what the tree decided: end a stream, let a pump go.
@@ -433,15 +434,8 @@ impl Shared {
             match o {
                 Output::EndStream { sub, complete } => self.pumps.end(sub, complete),
                 Output::Drop(sub) => self.pumps.cancel(sub),
-                Output::Counted(_) | Output::Serve(_) | Output::Busy | Output::Refuse { .. } => {}
+                Output::Call { .. } | Output::Serve(_) | Output::Busy | Output::Refuse { .. } => {}
             }
-        }
-    }
-
-    /// Tell the tree that `task`s are gone, and carry out what it says (its events were emitted before).
-    fn gone(&self, ids: Vec<TaskId>) {
-        for task in ids {
-            self.carry(self.tasks.nest(Input::Gone { task }));
         }
     }
 
@@ -457,20 +451,10 @@ impl Shared {
     /// The last answering thread ends: the tasks still in the table are gone, each subscription's stream ends, and the
     /// sink closes, which ends the receiver's loop.
     fn finish(&self) {
-        let (events, ids) = self.tasks.drain();
-        for e in events {
-            let task = match &e {
-                Event::Gone { task } => Some(*task),
-                _ => None,
-            };
-            self.emit(task, e);
-        }
         // a stop ends every stream incomplete; the kernel's hangup ends what is left as complete as the tree knows
-        if self.stopped.load(Ordering::Relaxed) {
-            self.carry(self.tasks.nest(Input::Stop));
-        }
-        self.gone(ids);
-        self.carry(self.tasks.nest(Input::Hup));
+        let (events, outs) = self.tasks.drain(self.stopped.load(Ordering::Relaxed));
+        self.deliver(events);
+        self.carry(outs);
         // each pump thread tells the tree its end itself
         let joined = self.pumps.finish();
         tracing::trace!(?joined, "pumps joined");
@@ -585,9 +569,10 @@ impl Shared {
         // a foreign ABI: another architecture, or the x32 bit of the number
         if n.data.arch != self.arch.audit() || (self.arch == Arch::X86_64 && nr & 0x4000_0000 != 0)
         {
-            let task = self.known(b, tid);
-            let _call = task.map(|t| self.begin(t, false));
-            self.lose(task, LossReason::ForeignAbi, None);
+            match self.known(b, tid) {
+                Some(task) => self.begin(task, false).lose(LossReason::ForeignAbi),
+                None => self.lose_unknown(LossReason::ForeignAbi),
+            }
             self.cont(n.id);
             return;
         }
@@ -597,7 +582,7 @@ impl Shared {
         };
         if tid == 0 {
             // "may be 0 if the task is in a pid namespace not visible from the listener's"
-            self.lose(None, LossReason::PidInvisible, None);
+            self.lose_unknown(LossReason::PidInvisible);
             self.cont(n.id);
             return;
         }
@@ -607,7 +592,7 @@ impl Shared {
             return;
         }
         let Some(sight) = self.tasks.see(b, tid) else {
-            self.lose(None, LossReason::PidInvisible, None);
+            self.lose_unknown(LossReason::PidInvisible);
             self.cont(n.id);
             return;
         };
@@ -617,34 +602,29 @@ impl Shared {
             self.cont(n.id);
             return;
         }
+        // the sight's events first (a reused tid's old task's `Gone` before an end that it may cause), then the tree's
+        // outputs of the sight
+        self.deliver(sight.events);
         self.carry(sight.outs);
-        // the call is counted in its stream until its events are out; a call that makes a task is noted before the answer
+        // the call is counted in its stream until its events are out; a call that makes a task is noted before the answer.
+        // Every event of the call goes to the stream that this decided, whenever it goes out.
         let call = self.begin(
             task,
             matches!(row.name, "fork" | "vfork" | "clone" | "clone3"),
         );
-        let mut pre = sight.events;
         let mut foreign = sight.foreign;
         if sight.watch_view
             && let Some(l) = self.tasks.check_view(b, task)
         {
-            pre.push(l);
+            call.emit(l);
             foreign = true;
         }
         if let Some(e) = self.tasks.confirm_exec(b, task) {
-            pre.push(e);
+            call.emit(e);
         }
         self.tasks.scan_children(b, task, false);
-        for e in pre {
-            // a `Gone` of a reused tid's old task belongs to the old task's stream
-            let of = match &e {
-                Event::Gone { task } => *task,
-                _ => task,
-            };
-            self.emit(Some(of), e);
-        }
         if row.kind == CallKind::Nesting {
-            self.nest(b, n, task);
+            self.nest(b, n, &call);
             return;
         }
         if foreign {
@@ -671,16 +651,13 @@ impl Shared {
             self.counts.aborted.fetch_add(1, Ordering::Relaxed);
             return;
         }
-        // from here the task runs again: it may exit on another answering thread before these events are out, so they go
-        // to the stream that counted the call
+        // from here the task runs again: it may exit on another answering thread before these events are out; they go to
+        // the stream that the notification decided
         for l in losses {
-            call.emit(
-                task,
-                Event::Loss {
-                    task: Some(task),
-                    loss: l,
-                },
-            );
+            call.emit(Event::Loss {
+                task: Some(task),
+                loss: l,
+            });
         }
         self.counts.kinds[kind_index(row.kind)].fetch_add(1, Ordering::Relaxed);
         self.after(b, row, &call, got, nr);
@@ -692,14 +669,8 @@ impl Shared {
             return None;
         }
         let s = self.tasks.see(b, tid)?;
+        self.deliver(s.events);
         self.carry(s.outs);
-        for e in s.events {
-            let of = match &e {
-                Event::Gone { task } => *task,
-                _ => s.task,
-            };
-            self.emit(Some(of), e);
-        }
         Some(s.task)
     }
 
@@ -751,7 +722,7 @@ impl Shared {
                 resolved: it.resolved.clone(),
                 addr: got.addr.clone(),
             };
-            flight.emit(task, Event::Call(call));
+            flight.emit(Event::Call(call));
         }
         if got.items.is_empty() {
             let seq = got.seq0;
@@ -766,9 +737,9 @@ impl Shared {
                 resolved: Vec::new(),
                 addr: got.addr.clone(),
             };
-            flight.emit(task, Event::Call(call));
+            flight.emit(Event::Call(call));
             if let Some(owner) = got.owner {
-                flight.emit(task, Event::Owner { call: seq, owner });
+                flight.emit(Event::Owner { call: seq, owner });
             }
         }
         match row.name {
@@ -778,15 +749,9 @@ impl Shared {
                 if group {
                     self.tasks.scan_children(b, task, true);
                 }
-                let (events, ids) = self.tasks.exited(task, group);
-                for e in events {
-                    let of = match &e {
-                        Event::Gone { task } => *task,
-                        _ => task,
-                    };
-                    flight.emit(of, e);
-                }
-                self.gone(ids);
+                let (events, outs) = self.tasks.exited(task, group);
+                self.deliver(events);
+                self.carry(outs);
             }
             _ => {}
         }
@@ -1057,7 +1022,8 @@ impl Shared {
     /// `seccomp(SECCOMP_SET_MODE_FILTER, flags with NEW_LISTENER)` by a traced task. A njosn program that the outer can
     /// serve gets a stream (the outer answers the call with `ADDFD` and `SEND`); anything else goes on to the kernel,
     /// which refuses it with `EBUSY`, as with any listener above the task.
-    fn nest(&self, b: &Blocking, n: &libc::seccomp_notif, task: TaskId) {
+    fn nest(&self, b: &Blocking, n: &libc::seccomp_notif, call: &InFlight<'_>) {
+        let task = call.task;
         let a = n.data.args;
         let prog = read_filter(task.tid, a[2]);
         let marked = prog
@@ -1070,7 +1036,7 @@ impl Shared {
         // a program that cannot be served is a loss whether or not a sibling holds a subscription (the order of two
         // threads must not decide it)
         if !(marked && flags_ok && nnp) {
-            self.lose(Some(task), LossReason::ListenerRefused, None);
+            call.lose(LossReason::ListenerRefused);
             self.cont(n.id);
             return;
         }
@@ -1113,7 +1079,7 @@ impl Shared {
         for o in &outs {
             if let Output::Refuse { errno } = o {
                 // the task is not left blocked: it gets the error
-                self.lose(Some(task), LossReason::ListenerRefused, None);
+                call.lose(LossReason::ListenerRefused);
                 self.answer_error(n.id, *errno);
             }
         }
@@ -1146,15 +1112,19 @@ impl Shared {
     /// a task, so the tree notes what covers the caller now, before the answer.
     fn begin(&self, task: TaskId, forks: bool) -> InFlight<'_> {
         let outs = self.tasks.nest(Input::Notified { task, forks });
-        let sub = outs.iter().find_map(|o| match o {
-            Output::Counted(s) => Some(*s),
-            _ => None,
-        });
+        let (to, counted) = outs
+            .iter()
+            .find_map(|o| match o {
+                Output::Call { to, counted } => Some((*to, *counted)),
+                _ => None,
+            })
+            .unwrap_or((None, false));
         self.carry(outs);
         InFlight {
             shared: self,
             task,
-            sub,
+            to,
+            counted,
         }
     }
 
@@ -1179,40 +1149,44 @@ impl Shared {
     }
 }
 
-/// A call that is counted in its stream (see [`Shared::begin`]): when it drops, the tree is told that the call's events
-/// are out, and a stream that waited for it may end.
+/// A notified call (see [`Shared::begin`]): the stream that its events go to, decided at its notification. The task runs
+/// again after the answer and may be gone (another answering thread handled its exit) before the events go out; they
+/// still go to that stream. When a counted call drops, the tree is told that its events are out, and a stream that
+/// waited for it may end.
 struct InFlight<'a> {
     shared: &'a Shared,
     /// The task that made the call.
     task: TaskId,
-    /// The stream that counted the call.
-    sub: Option<SubId>,
+    /// The stream of the call's events ([`Output::Call`]).
+    to: Option<SubId>,
+    /// The call is counted in flight in `to`.
+    counted: bool,
 }
 
 impl InFlight<'_> {
-    /// Give an event about `of` that this call emits to the sink and to its stream ([`call_route`]).
-    fn emit(&self, of: TaskId, e: Event) {
-        let routed = call_route(&self.shared.tasks, self.task, self.sub, of);
-        self.shared.emit_to(routed, Some(of), e);
+    /// Give an event of this call to the sink and to the call's stream.
+    fn emit(&self, e: Event) {
+        self.shared.emit_to(self.to, e);
+    }
+
+    /// A loss of this call's task.
+    fn lose(&self, reason: LossReason) {
+        let loss = Loss { reason, path: None };
+        self.emit(Event::Loss {
+            task: Some(self.task),
+            loss,
+        });
     }
 }
 
 impl Drop for InFlight<'_> {
     fn drop(&mut self) {
-        if let Some(sub) = self.sub {
+        if self.counted
+            && let Some(sub) = self.to
+        {
             self.shared
                 .carry(self.shared.tasks.nest(Input::Emitted { sub }));
         }
-    }
-}
-
-/// The stream of an event about `of` that a call of `task` emits, the call counted in `counted`: the call's own events
-/// go to the stream that counted it, also when the task went meanwhile (another answering thread handled its exit
-/// first); an event of another task goes where the tree routes it now.
-fn call_route(tasks: &Tasks, task: TaskId, counted: Option<SubId>, of: TaskId) -> Option<SubId> {
-    match counted {
-        Some(sub) if of == task => Some(sub),
-        _ => tasks.route(of),
     }
 }
 
@@ -1246,68 +1220,4 @@ fn no_new_privs(b: &Blocking, tid: u32) -> bool {
                 .map(|v| v.trim() == "1")
         })
         .unwrap_or(false)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn t(tid: u32) -> TaskId {
-        TaskId {
-            tid,
-            tgid: tid,
-            start: 1000 + u64::from(tid),
-        }
-    }
-
-    /// [D] pure (red r06, run cd-c2): an answered open whose events go out after its task's exit (another answering
-    /// thread handled the exit first) still goes to the stream that counted the open; the stream does not end before it,
-    /// and the event of a task in no stream goes nowhere
-    #[test]
-    fn a_call_counted_in_a_stream_goes_to_it_after_its_task_is_gone() {
-        let tasks = Tasks::default();
-        let a = t(10);
-        assert!(
-            tasks
-                .nest(Input::Born {
-                    task: a,
-                    parent: None
-                })
-                .is_empty()
-        );
-        tasks.nest(Input::Notified {
-            task: a,
-            forks: false,
-        });
-        let sub = match tasks.nest(Input::Install { task: a, notif: 1 }).as_slice() {
-            [Output::Serve(s)] => *s,
-            other => panic!("the install is not served: {other:?}"),
-        };
-        tasks.nest(Input::AddfdDone {
-            task: a,
-            notif: 1,
-            sub,
-            result: AddFd::Ok,
-        });
-        // the open is counted in the stream; its thread answers it, and the task exits on another thread
-        assert_eq!(
-            tasks.nest(Input::Notified {
-                task: a,
-                forks: false
-            }),
-            vec![Output::Counted(sub)]
-        );
-        let gone = tasks.nest(Input::Gone { task: a });
-        assert!(
-            gone.is_empty(),
-            "the stream ends while a call is in flight: {gone:?}"
-        );
-        assert_eq!(
-            call_route(&tasks, a, Some(sub), a),
-            Some(sub),
-            "the open of a task that went is not in the stream that counted it"
-        );
-        assert_eq!(call_route(&tasks, a, Some(sub), t(11)), None);
-        assert_eq!(call_route(&tasks, a, None, a), None);
-    }
 }

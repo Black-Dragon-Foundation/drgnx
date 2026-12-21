@@ -89,11 +89,18 @@ pub(crate) struct Tasks {
     inner: Arc<Mutex<Inner>>,
 }
 
+/// An event that the table made, with the stream that gets it: decided by the tree under the table's lock, in the step
+/// that made the event, and never asked again when it is sent.
+pub(crate) struct Routed {
+    pub to: Option<SubId>,
+    pub event: Event,
+}
+
 /// What a notification's tid is.
 pub(crate) struct Sighting {
     pub task: TaskId,
     /// Events of a first sight, in order: `Gone` of a reused tid's old task, `Born`, `Loss(ForeignView)`.
-    pub events: Vec<Event>,
+    pub events: Vec<Routed>,
     /// The task's view is foreign: its calls are not read.
     pub foreign: bool,
     pub watch_view: bool,
@@ -234,9 +241,11 @@ impl Tasks {
         let exe = eitri::fs::read_link(b, format!("/proc/{tid}/exe")).ok();
         let mut events = Vec::new();
         let mut g = saman::lock(&self.inner);
-        if let Some(old) = g.by_tid.remove(&tid) {
-            events.push(Event::Gone { task: old.id });
-        }
+        // the old task's end goes to its stream, read before the new task's sight changes the tid's record
+        let old = g.by_tid.remove(&tid).map(|old| Routed {
+            to: g.nest.route(old.id),
+            event: Event::Gone { task: old.id },
+        });
         events.push(Event::Born { task: id, parent });
         match (g.baseline, view) {
             (None, Some(v)) => g.baseline = Some(v),
@@ -269,6 +278,12 @@ impl Tasks {
             g.learned.remove(&id.tgid);
         }
         let outs = g.nest.apply(Input::Born { task: id, parent });
+        // the new task's events go to the stream that it was born into
+        let to = g.nest.route(id);
+        let events = old
+            .into_iter()
+            .chain(events.into_iter().map(|event| Routed { to, event }))
+            .collect();
         g.by_tgid.insert(id.tgid, tid);
         g.by_tid.insert(
             tid,
@@ -489,10 +504,11 @@ impl Tasks {
 
     /// A task ends (`exit`), or a whole group (`exit_group`): `Gone` for each, and the entries leave the table.
     ///
-    /// The second list is every task that ended, for the tree: the events' tasks, and the children that a parent made
-    /// that ended before their first call (a placeholder id with start 0). The caller emits the events first, then
-    /// applies `Gone` for each id, so an event still goes to the stream of its task.
-    pub(crate) fn exited(&self, id: TaskId, group: bool) -> (Vec<Event>, Vec<TaskId>) {
+    /// In one step under the table's lock: each `Gone` gets the stream of its task, then the tree is told that each task
+    /// ended (the events' tasks, and the children that a parent made that ended before their first call, as a
+    /// placeholder id with start 0). The caller sends the events first, then carries out the tree's outputs, so a
+    /// stream's end frame comes after the `Gone` of its last member.
+    pub(crate) fn exited(&self, id: TaskId, group: bool) -> (Vec<Routed>, Vec<Output>) {
         let mut g = saman::lock(&self.inner);
         let tids: Vec<u32> = if group {
             let mut t: Vec<u32> = g
@@ -510,7 +526,10 @@ impl Tasks {
         let mut gone = Vec::new();
         for t in tids {
             if let Some(e) = g.by_tid.remove(&t) {
-                out.push(Event::Gone { task: e.id });
+                out.push(Routed {
+                    to: g.nest.route(e.id),
+                    event: Event::Gone { task: e.id },
+                });
                 gone.push(e.id);
             }
         }
@@ -530,31 +549,42 @@ impl Tasks {
             g.learned.remove(&k);
             gone.push(placeholder(k));
         }
-        (out, gone)
+        let outs = gone
+            .into_iter()
+            .flat_map(|task| g.nest.apply(Input::Gone { task }))
+            .collect();
+        (out, outs)
     }
 
-    /// The tasks that are still in the table when the listener ends: `Gone` for each, by tid; and the same ids, with the
-    /// children that were learned and never seen, for the tree.
-    pub(crate) fn drain(&self) -> (Vec<Event>, Vec<TaskId>) {
+    /// The listener ends (`stopped`: by [`crate::Listener::stop`], before every task is gone). In one step under the
+    /// table's lock: `Gone` for each task still in the table, by tid, with the stream of its task; then the tree is told:
+    /// a stop first (every open stream ends incomplete), then that each task ended (with the children that were learned
+    /// and never seen), then the kernel's hangup. The caller sends the events, then carries out the outputs.
+    pub(crate) fn drain(&self, stopped: bool) -> (Vec<Routed>, Vec<Output>) {
         let mut g = saman::lock(&self.inner);
         let mut ids: Vec<TaskId> = g.by_tid.values().map(|e| e.id).collect();
         ids.sort();
         g.by_tid.clear();
         g.by_tgid.clear();
-        let mut gone = ids.clone();
+        let events = ids
+            .iter()
+            .map(|&task| Routed {
+                to: g.nest.route(task),
+                event: Event::Gone { task },
+            })
+            .collect();
         let mut learned: Vec<u32> = g.learned.keys().copied().collect();
         learned.sort_unstable();
         g.learned.clear();
-        gone.extend(learned.into_iter().map(placeholder));
-        (
-            ids.into_iter().map(|task| Event::Gone { task }).collect(),
-            gone,
-        )
-    }
-
-    /// The subscription whose stream gets `task`'s events.
-    pub(crate) fn route(&self, task: TaskId) -> Option<SubId> {
-        saman::lock(&self.inner).nest.route(task)
+        let mut outs = Vec::new();
+        if stopped {
+            outs.extend(g.nest.apply(Input::Stop));
+        }
+        for task in ids.into_iter().chain(learned.into_iter().map(placeholder)) {
+            outs.extend(g.nest.apply(Input::Gone { task }));
+        }
+        outs.extend(g.nest.apply(Input::Hup));
+        (events, outs)
     }
 
     /// What the pump threads tell the nesting tree (`Hello`, the end of a pump), given to it under the table's lock.
