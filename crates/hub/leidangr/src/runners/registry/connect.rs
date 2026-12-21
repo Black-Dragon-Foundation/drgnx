@@ -14,6 +14,19 @@ impl Drop for UpgradeEnds<'_> {
     }
 }
 
+/// Ends the planned restart of runner NAME's `serve` ([`Queue::restart_planned`]) when its `connect` ends, however it
+/// ends (linked, an error, or the call dropped).
+pub(super) struct RestartEnds<'a> {
+    pub(super) q: &'a Queue,
+    pub(super) name: &'a str,
+}
+
+impl Drop for RestartEnds<'_> {
+    fn drop(&mut self) {
+        self.q.restart_done(self.name);
+    }
+}
+
 impl Registry {
     /// Every record linked, as the hub starts. A runner that can't be reached stays recorded (and `unreachable` in
     /// the list); `runners/check` links it again.

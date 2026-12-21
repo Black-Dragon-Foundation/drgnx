@@ -655,7 +655,14 @@ impl Queue {
             }
             // a Mac on battery that goes quiet is asleep (its lid closed): no strike, its attempts keep their grace
             let asleep = r.r.os == Os::Macos && r.ready.as_ref().is_some_and(|n| n.on_battery);
-            if ran && !asleep {
+            // a loss in the hub's own restart of its `serve` (an upgrade, the update's bundle copy, a changed flag) is
+            // planned: no strike, and no loss of the day
+            if ran && r.restarting {
+                tracing::info!(
+                    "runners: {runner}: the link was lost in a planned restart; no strike"
+                );
+            }
+            if ran && !asleep && !r.restarting {
                 let ctx = StrikeCtx {
                     link_lost_today: r.strikes.lost_link(now),
                     link_stayed_up: false,

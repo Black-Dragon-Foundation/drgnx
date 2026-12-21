@@ -625,6 +625,21 @@ impl Queue {
         self.tell_owner(move |_, q, st| q.upgrade_done_in(st, &name));
     }
 
+    /// The hub restarts runner NAME's `serve` on purpose from now (`Registry::connect`: an upgrade, the update's bundle
+    /// copy, a changed flag): a link lost meanwhile is no strike, until [`Queue::restart_done`].
+    pub async fn restart_planned(&self, name: &str) -> villa::Result<()> {
+        let name = name.to_string();
+        self.ask_owner(move |_, q, st| q.restart_planned_in(st, &name))
+            .await
+    }
+
+    /// The hub's restart of runner NAME's `serve` is over (linked again, or the link failed). Told, as it runs in a
+    /// `Drop`.
+    pub fn restart_done(&self, name: &str) {
+        let name = name.to_string();
+        self.tell_owner(move |_, q, st| q.restart_done_in(st, &name));
+    }
+
     /// The probe of runner NAME's `add` (FACTS, when it read them, and FEATURES), taken as its link's `probe-result` is.
     pub async fn take_probe(
         &self,

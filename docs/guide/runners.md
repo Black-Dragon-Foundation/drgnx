@@ -111,6 +111,10 @@ minutes) runs out. On a runner without linger the jobs end with the link, so the
 to 30 minutes. If any still run after that, the upgrade is refused and names them, and the runner keeps its old bundle
 and takes jobs again. Stopping the command (Ctrl-C) puts the runner back the same way.
 
+A restart of `serve` that the hub makes itself is planned: `runner upgrade`, the new bundle that an update gives,
+`runner check`, `runner set` with a new island or IO limit, and `runner feature`. A link lost during such a restart
+is never a strike against the runner, however often it is lost, and it never benches the runner.
+
 A runner you just added, or one with a new bundle, takes no job until its health check passes: the check runs at
 once, and the list shows `unproven: its health check runs` meanwhile. When the check fails, the list says why
 (`unproven: its health check failed: …`); fix it and run `ratatoskr runner check NAME`, or wait for the next check five

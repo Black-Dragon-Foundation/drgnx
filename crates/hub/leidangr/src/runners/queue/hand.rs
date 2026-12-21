@@ -363,6 +363,16 @@ impl Queue {
         self.hand(move |_, q, st| q.upgrade_done_in(st, &name))
     }
 
+    pub fn restart_planned_on_owner(&self, name: &str) {
+        let name = name.to_string();
+        self.hand(move |_, q, st| q.restart_planned_in(st, &name))
+    }
+
+    pub fn restart_done_on_owner(&self, name: &str) {
+        let name = name.to_string();
+        self.hand(move |_, q, st| q.restart_done_in(st, &name))
+    }
+
     pub fn upgrade_drain_on_owner(
         &self,
         name: &str,

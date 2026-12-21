@@ -234,3 +234,43 @@ fn a_frozen_attempt_stays_frozen_through_a_lost_link_by_the_runners_list() {
     })
     .unwrap();
 }
+
+// [D] pure (the c45 install, 2026-12-21: `runner upgrade desktop` lost the link three times in its restart, and the hub
+// benched the runner): a link lost while the hub restarts the runner's `serve` on purpose (an upgrade, the update's
+// bundle copy, a changed flag) is no strike and no loss of the day, however often; a loss after the restart is over
+// counts again
+#[test]
+fn a_link_lost_in_a_planned_restart_is_no_strike() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            q.submit_on_owner(job("x1", Priority::P3, 64), 100);
+            assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
+            let a = current(&q, "x1");
+            admitted(&q, "r1", &a, 256, 101);
+            started(&q, "r1", &a, 101);
+            // the day's first loss with a job running: no strike yet
+            lost(&q, "r1", 105);
+            q.restart_planned_on_owner("r1");
+            lost(&q, "r1", 110);
+            lost(&q, "r1", 111);
+            lost(&q, "r1", 116);
+            let r1 = q.runner_on_owner("r1").unwrap();
+            assert_eq!(
+                (r1.strikes, r1.state.text().starts_with("benched")),
+                (0, false),
+                "a planned restart is no strike: {r1:?}"
+            );
+            q.restart_done_on_owner("r1");
+            // the day's second loss outside a restart is a strike again
+            lost(&q, "r1", 120);
+            let r1 = q.runner_on_owner("r1").unwrap();
+            assert_eq!(r1.strikes, 1, "a loss after the restart counts: {r1:?}");
+        })
+    })
+    .unwrap();
+}

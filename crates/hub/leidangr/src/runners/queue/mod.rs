@@ -696,6 +696,10 @@ struct Remote {
     enabled: BTreeSet<(Feature, ProjectId)>,
     /// `runner upgrade` drains it first: offered no job meanwhile ([`Queue::upgrade_drain`]).
     upgrade: Option<UpgradeDrain>,
+    /// The hub restarts its `serve` on purpose now (an upgrade, the update's bundle copy, a changed flag: every
+    /// `Registry::connect`): a link lost meanwhile is no strike and no loss of the day. Set and ended only by
+    /// [`Queue::restart_planned`] and [`Queue::restart_done`].
+    restarting: bool,
     /// The jobs it refused after it started one for a reason that no pull can know (an output folder, its slot family, its
     /// threads, its island, its lock, its disk, its admission), each with its reason: none is given to it again until an
     /// attempt finishes there, its link is new, or it says a newer state that fills again ([`Queue::busy_may_end`]).
@@ -1886,6 +1890,20 @@ impl Queue {
         }
     }
 
+    /// The hub restarts runner NAME's `serve` on purpose from now ([`Queue::restart_planned`]).
+    pub(super) fn restart_planned_in(&self, st: &mut Core, name: &str) {
+        if let Some(r) = st.runners.get_mut(name) {
+            r.restarting = true;
+        }
+    }
+
+    /// The hub's restart of runner NAME's `serve` is over ([`Queue::restart_done`]).
+    pub(super) fn restart_done_in(&self, st: &mut Core, name: &str) {
+        if let Some(r) = st.runners.get_mut(name) {
+            r.restarting = false;
+        }
+    }
+
     /// Runner NAME's health check is due at the next tick.
     pub(super) fn check_now_in(&self, st: &mut Core, name: &str) {
         if let Some(r) = st.runners.get_mut(name) {
@@ -2023,6 +2041,7 @@ impl Queue {
                 key_facts: None,
                 enabled: BTreeSet::new(),
                 upgrade: None,
+                restarting: false,
                 version: Default::default(),
                 pull: None,
                 waiting_told: None,

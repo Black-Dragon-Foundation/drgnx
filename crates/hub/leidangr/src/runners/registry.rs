@@ -198,7 +198,7 @@ mod pause;
 mod redial;
 mod reserve;
 mod store;
-use connect::UpgradeEnds;
+use connect::{RestartEnds, UpgradeEnds};
 pub use pause::{LocalSwitches, Paused, local_record_in, seed_local};
 pub use reserve::{Edit, Reserve, ReserveEdit, ReserveWriter, apply_reserve};
 use reserve::{check_reserve, no_room};
@@ -1390,7 +1390,18 @@ impl Registry {
     /// ([`Queue::dial`]: a login the user must do, or a changed host key, puts it in `needs login`). A runner whose
     /// recorded bundle is not the hub's gets the hub's first ([`Registry::upgrade_bundle`]), so `serve` starts from
     /// it; a failed copy is said in its row and it starts from the one it has. The record it was linked with.
+    ///
+    /// The restart is the hub's own: a link lost from its start to its end is no strike ([`Queue::restart_planned`]).
     pub async fn connect(&self, rec: &Record) -> Result<Record, RegError> {
+        self.cfg
+            .queue
+            .restart_planned(&rec.name)
+            .await
+            .map_err(owner)?;
+        let _planned = RestartEnds {
+            q: &self.cfg.queue,
+            name: &rec.name,
+        };
         if let Some(old) = self.cfg.queue.session(&rec.name).await.map_err(owner)? {
             old.close().await;
         }
