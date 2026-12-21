@@ -192,8 +192,58 @@ pub fn newest(
     name: &str,
     not_key: &ArtifactKey,
 ) -> Option<PathBuf> {
-    let _stub = (b, store, project, variant, name, not_key);
-    None
+    let prefix = Store::name(project, variant, "fetch", &ArtifactKey(String::new()));
+    let dir = store.dir();
+    let mut best: Option<(u64, PathBuf)> = None;
+    for e in eitri::fs::read_dir(b, &dir).ok()?.flatten() {
+        let file = e.file_name().to_string_lossy().into_owned();
+        let Some(key) = file.strip_prefix(&prefix) else {
+            continue;
+        };
+        if key == not_key.0 {
+            continue;
+        }
+        // the committed folder of that key (a name that is no key, or a part, is none)
+        let Some(at) = store.path(b, project, variant, "fetch", &ArtifactKey(key.to_string()))
+        else {
+            continue;
+        };
+        // a record that does not read is nobody's earlier folder
+        let Some(rec) = eitri::fs::read_to_string(b, at.join(RECORD))
+            .ok()
+            .and_then(|t| serde_json::from_str::<FetchRecord>(&t).ok())
+        else {
+            continue;
+        };
+        if rec.name == name && best.as_ref().is_none_or(|(m, _)| rec.made > *m) {
+            best = Some((rec.made, at));
+        }
+    }
+    best.map(|(_, at)| at)
+}
+
+/// A copy of the folder FROM at TO (which must not exist) made of hard links: no byte is copied, and a removal of FROM
+/// takes nothing from TO. With no FROM, TO is an empty folder.
+pub fn link_copy(b: &saman::Blocking, from: Option<&Path>, to: &Path) -> villa::Result<()> {
+    let io = |p: &Path, e: std::io::Error| villa::Error::io(format!("{}: {e}", p.display()));
+    eitri::fs::create_dir(b, to).map_err(|e| io(to, e))?;
+    let Some(from) = from else {
+        return Ok(());
+    };
+    for e in eitri::fs::read_dir(b, from).map_err(|e| io(from, e))? {
+        let e = e.map_err(|e| io(from, e))?;
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        let kind = eitri::fs::symlink_metadata(b, &src).map_err(|e| io(&src, e))?;
+        if kind.is_dir() {
+            link_copy(b, Some(&src), &dst)?;
+        } else if kind.is_symlink() {
+            let target = eitri::fs::read_link(b, &src).map_err(|e| io(&src, e))?;
+            eitri::fs::symlink(b, target, &dst).map_err(|e| io(&dst, e))?;
+        } else if kind.is_file() {
+            eitri::fs::hard_link(b, &src, &dst).map_err(|e| io(&dst, e))?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

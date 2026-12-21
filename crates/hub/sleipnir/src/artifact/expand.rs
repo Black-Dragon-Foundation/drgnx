@@ -1,6 +1,7 @@
 //! The placeholders of an argv or an environment, expanded on the runner, where the paths are.
 //!
-//! `{src}` (the source), `{out}` (an artifact build's output folder), `{build}` (the build folder), `{art:NAME}` (an
+//! `{src}` (the source), `{out}` (an artifact build's output folder), `{prev}` (a fetch build's copy of the newest earlier
+//! folder of the same entry), `{build}` (the build folder), `{art:NAME}` (an
 //! artifact the job uses), `{cache:NAME}` (a named cache), `{input.NAME}` (an input), `{jobs}` (the job's parallelism),
 //! `{deadline}` (epoch seconds), `{island}` (the timing island's CPUs), `{gate:NAME}` (an author's read-only view of the
 //! gate's partition of a cache) and `{key:NAME}` (a key, in an environment only).
@@ -125,6 +126,10 @@ fn lookup(name: &str, ctx: &Ctx) -> Result<String, String> {
         "out" => set(
             ctx.out.as_deref().unwrap_or_default(),
             "only an artifact build has an output",
+        ),
+        "prev" => set(
+            ctx.prev.as_deref().unwrap_or_default(),
+            "only a fetch build has an earlier folder",
         ),
         "island" => set(
             ctx.island.as_deref().unwrap_or_default(),

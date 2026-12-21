@@ -127,6 +127,12 @@ pub struct FetchDecl {
     /// (its lock is stale: that is why it runs). Empty: the preset has no such stage.
     pub lock_files: Vec<String>,
     pub resolve_steps: Vec<Vec<String>>,
+    /// The resolving fetch's own `pins`, `config` and `tree` (`resolve-pins`, …): it reads more than the locked one (cargo:
+    /// `cargo vendor` reads the manifests, the config and the target files; the locked fetch only unpacks the lock's
+    /// list, so only the locks are its key). Empty: the same as the locked fetch's.
+    pub resolve_pins: Vec<String>,
+    pub resolve_config: Vec<String>,
+    pub resolve_tree: Vec<String>,
     /// How the lock file is a graph of records: an entry's `closure` is a walk of it ([`crate::closure`]). None: the
     /// preset has no such lock, and no entry may name a `closure`.
     pub closure: Option<crate::closure::ClosureDecl>,
@@ -184,6 +190,9 @@ const FETCH: &[&str] = &[
     "pinned",
     "lock-files",
     "resolve-steps",
+    "resolve-pins",
+    "resolve-config",
+    "resolve-tree",
     "closure",
     "list",
 ];
@@ -499,6 +508,9 @@ fn fetch_decl(cx: &mut Cx, item: &Item) -> Option<FetchDecl> {
             .get("resolve-steps")
             .map(|i| argvs(cx, i, "resolve-steps"))
             .unwrap_or_default(),
+        resolve_pins: list(cx, "resolve-pins"),
+        resolve_config: list(cx, "resolve-config"),
+        resolve_tree: list(cx, "resolve-tree"),
         closure: t.get("closure").and_then(|c| closure_decl(cx, c)),
         list: t.get("list").and_then(|l| list_decl(cx, l)),
     })

@@ -129,6 +129,8 @@ pub(crate) const PLACEHOLDERS: &[&str] = &[
     "island",
     "scope",
     "scope-features",
+    // a fetch's newest earlier folder of the same entry: only in a fetch's `steps`
+    "prev",
 ];
 pub(crate) const NAMED_PLACEHOLDERS: &[&str] = &["art", "cache", "key"];
 const STATS: &[&str] = &["command", "reader"];
@@ -463,7 +465,7 @@ pub(crate) fn env_pairs(cx: &mut Cx, item: &Item, what: &str) -> Vec<(String, St
     for (k, v) in t.iter() {
         match v.as_str() {
             Some(s) => {
-                placeholders(cx, v.span(), s, true);
+                placeholders(cx, v.span(), s, true, false);
                 out.push((k.to_string(), s.to_string()));
             }
             None => cx.err(v.span(), format!("`{what}.{k}` is a string")),
@@ -473,11 +475,17 @@ pub(crate) fn env_pairs(cx: &mut Cx, item: &Item, what: &str) -> Vec<(String, St
 }
 
 /// A `{name}` in S that the pack may not use: unknown names are refused, the ones that ship later say so. `{key:NAME}`
-/// is allowed only where KEYS_OK (an `env` value). `${…}` and text that is no placeholder (`{ }`, `{1,2}`) pass.
-fn placeholders(cx: &mut Cx, span: Option<Range<usize>>, s: &str, keys_ok: bool) {
+/// is allowed only where KEYS_OK (an `env` value), `{prev}` only where PREV_OK (a fetch's `steps`). `${…}` and text that
+/// is no placeholder (`{ }`, `{1,2}`) pass.
+fn placeholders(cx: &mut Cx, span: Option<Range<usize>>, s: &str, keys_ok: bool, prev_ok: bool) {
     for name in placeholder_names(s) {
         let head = name.split([':', '.']).next().unwrap_or("");
         match head {
+            "prev" if prev_ok => {}
+            "prev" => cx.err(
+                span.clone(),
+                "`{prev}` is a fetch's earlier folder: it is allowed only in a fetch artifact's `steps`",
+            ),
             h if PLACEHOLDERS.contains(&h) => {}
             "art" | "cache" if name.contains(':') => {}
             "key" if name.contains(':') && keys_ok => {}
@@ -844,12 +852,13 @@ fn entry(
         );
     }
     // steps and run hold placeholders; so do dir and env
+    let fetch = artifact && kind.as_deref() == Some("fetch");
     for k in ["run", "steps", "dir"] {
         if let Some(v) = t.get(k) {
             let mut all = vec![];
             collect_strings(v, &mut all);
             for s in all {
-                placeholders(cx, v.span(), &s, false);
+                placeholders(cx, v.span(), &s, false, fetch && k == "steps");
             }
         }
     }

@@ -458,6 +458,30 @@ pub(super) fn prepare(
             };
         ctx.out = Some(OUT_INSIDE.into());
         out = Some(part);
+        // a fetch whose steps name `{prev}` starts from the newest earlier folder of its entry: the job's own copy of it
+        // (hard links), so a removal of the original during the job takes nothing from it; none is an empty folder
+        if b.kind == "fetch" && b.steps.iter().flatten().any(|s| s.contains("{prev}")) {
+            if ctx.arts.contains_key(PREV_NAME) {
+                return Err(villa::Error::invalid(format!(
+                    "a fetch that names {{prev}} may not use an artifact named {PREV_NAME}"
+                )));
+            }
+            let fetch = variant(spec, "fetch");
+            let earlier =
+                crate::artifact::fetch::newest(b2, &store, project, fetch, &b.name, &b.key);
+            let host = dir.join("prev");
+            // a prepare made again in the same folder makes its copy again
+            if eitri::fs::present(b2, &host) {
+                eitri::fs::remove_dir_all(b2, &host)
+                    .map_err(|e| villa::Error::io(format!("{}: {e}", host.display())))?;
+            }
+            crate::artifact::fetch::link_copy(b2, earlier.as_deref(), &host)?;
+            uses.push(UseMount::Dir {
+                host,
+                name: PREV_NAME.into(),
+            });
+            ctx.prev = Some(PREV_INSIDE.into());
+        }
     }
     // the argv and the variables; the job's tools are looked up in its image before its command, whatever command it is
     // now (the pack's, or a units plan's)
@@ -1396,7 +1420,10 @@ mod tests {
                 "no earlier folder: empty"
             );
             assert!(
-                r1.argv.iter().any(|a| a == &format!("{PREV_INSIDE}/x")),
+                // the steps run as one script: the path is a word of it
+                r1.argv
+                    .iter()
+                    .any(|a| a.contains(&format!("'{PREV_INSIDE}/x'"))),
                 "{:?}",
                 r1.argv
             );
