@@ -657,6 +657,17 @@ impl Queue {
             .expect("the queue's file thread did not reach the test's turn within 10 s");
     }
 
+    /// Every disk sources pass sent so far is done (its result is in the mailbox, [`Queue::disk_effect`]).
+    #[cfg(test)]
+    pub(super) fn disk_idle(&self, b2: &saman::Blocking) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.disk.run(Box::new(move |_b| {
+            saman::delivered(tx.send(()), "the disk thread's turn");
+        }));
+        saman::recv_timeout(b2, &rx, std::time::Duration::from_secs(10))
+            .expect("the queue's disk thread did not reach the test's turn within 10 s");
+    }
+
     /// How many effects wait for an ack.
     #[cfg(test)]
     pub(super) fn held_effects(&self) -> usize {

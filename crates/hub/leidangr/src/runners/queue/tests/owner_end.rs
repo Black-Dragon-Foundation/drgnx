@@ -62,6 +62,10 @@ fn the_owner_report_names_the_phase_and_its_age() {
         let rt = saman::Executor::new(2).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let (q, _out) = owned(b, &rt, dir.path(), false);
+        // the restore's disk sources pass ends on its own thread and comes back as a batch of its own: taken before the
+        // tick, so the last batch is the tick's (the c46 gate: a late pass made the last batch 0 ms)
+        q.disk_idle(b);
+        q.settle_owner(false);
         let gate = q.tick_gate();
         gate.hold();
         q.tick_soon();
