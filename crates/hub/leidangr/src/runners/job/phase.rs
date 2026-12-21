@@ -60,6 +60,7 @@ impl Refusal {
                     | WaitReason::Threads
                     | WaitReason::Busy
                     | WaitReason::NoPull
+                    | WaitReason::PriorityRoom { .. }
                     | WaitReason::OutputBusy { .. }
                     | WaitReason::MergeWaiting { .. }
                     | WaitReason::StoreBehind { .. }

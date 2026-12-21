@@ -693,6 +693,12 @@ pub enum WaitReason {
     /// The job fits the runner's last state, but the runner has not asked for a job: it takes none while it settles
     /// after a start or answers an offer. The hub never words this wait as a lack of memory.
     NoPull,
+    /// The runner keeps room for a waiting job of priority PRIO (its number, 1 for urgent): it slowed or froze lower jobs
+    /// for it, and holds every other start until the room ends (the priority-room design).
+    PriorityRoom {
+        #[serde(default)]
+        prio: u8,
+    },
     /// The trust table forbids every runner that could take it; the text says why.
     Trust(String),
     /// Fixed to the machine named, which can't take it now: a pin (`on`, or local only), not that machine's own limit.

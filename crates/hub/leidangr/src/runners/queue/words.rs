@@ -108,7 +108,9 @@ pub fn wait_text(r: &WaitReason) -> String {
         ),
         WaitReason::Gap { secs } => format!("the next start is in {secs} s"),
         WaitReason::Threads => "every job slot of the machine is in use".into(),
-        WaitReason::Busy => "its runner is answering other offers".into(),
+        WaitReason::Busy | WaitReason::PriorityRoom { .. } => {
+            "its runner is answering other offers".into()
+        }
         WaitReason::BelowFloor {
             need_mib,
             ceiling_mib,

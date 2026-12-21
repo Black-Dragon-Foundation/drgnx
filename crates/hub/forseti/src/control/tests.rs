@@ -1594,3 +1594,14 @@ fn the_room_ends_when_the_head_fits_and_unslows_its_jobs() {
     assert_eq!(n1.room, None);
     assert!(n1.slowed.is_empty());
 }
+
+/// [D] (the freeze hang of 2026-12-21) The hold of a priority room is its own wait, with the waiting job's priority, not
+/// a busy runner's.
+#[test]
+fn a_priority_rooms_hold_is_its_own_wait_reason() {
+    let r = Reason::PriorityRoom { prio: Priority::P1 };
+    assert_eq!(
+        r.wait_reason(Mode::Away),
+        crate::model::WaitReason::PriorityRoom { prio: 1 }
+    );
+}
