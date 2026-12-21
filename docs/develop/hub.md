@@ -5160,7 +5160,7 @@ a tick when no live job names the key.
 **The queue waits on events** (`runners/queue/wake.rs`; the plan `2026-12-15-runners-repair.md`, batch 5). The owner is the
 only driver: it alone decides when a pass runs, and an idle queue with a proven local runner wakes nothing.
 - *A pass* is the clock half of the old tick (graces, the wall maximum, the outbox, the health checks, the store's due jobs, the
-  hub's disk sources, sent to the file thread) and, when something asked for it or the clock half changed what placement reads, the placement half
+  hub's disk sources, sent to the disk thread) and, when something asked for it or the clock half changed what placement reads, the placement half
   (held inputs, drains, the queue's order, the head's reservation, each job placed). `Core::wake` (`Wake { pass, place }`)
   holds what the batch asked; only the owner thread writes it, and a pass clears it. A new or rebuilt state asks for one
   pass, and the restore message asks for one. There is no pass before the restore.
@@ -6007,9 +6007,10 @@ report, its items, the pins it was sent and the user's pins.
   ids are the pass's active pins, after a restart too) and removed through the source once the policy's time for an
   ended job's folder has passed. `serve`'s guard counts the exec folder's bytes as others' (they are in no item of its
   register) until the split step P1 moves the in-place jobs into `serve`.
-- **Off the owner** (audit M1): the queue lists, plans and removes the hub's own sources on its file thread
-  (`DiskRegister::sources_pass`, `SourcesPass::run`), and the result comes back as a message
-  (`DiskRegister::sources_done`); a slow disk holds no frame, pull or ask
+- **Off the owner** (audit M1): the queue lists, plans and removes the hub's own sources on a thread of their own,
+  `queue-disk` (`Queue::disk_effect`, `DiskRegister::sources_pass`, `SourcesPass::run`), and the result comes back as a
+  message (`DiskRegister::sources_done`); a slow disk holds no frame, pull or ask, and no output of the queue (those go in
+  order on `queue-files`; a pass there held the job layer's starts)
   (`queue::tests::findings::a_slow_disk_pass_holds_no_message_of_the_queue`).
 
 Methods (`runstav::methods::runners`): `runners/disk {name?}` reads (the user and agents); `runners/reclaim {name,

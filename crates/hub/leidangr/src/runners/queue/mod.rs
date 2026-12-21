@@ -1224,6 +1224,8 @@ pub struct Queue {
     routes: Arc<Routes>,
     /// The thread of the queue's file work, in order, after each piece's ack ([`files`]).
     files: files::Files,
+    /// The thread of the hub's disk sources pass ([`Queue::disk_effect`]): a slow disk holds only the next pass.
+    disk: files::Files,
     /// The job store's file: the rebuild after a panic opens it again ([`Queue::rebuild`]).
     store_file: PathBuf,
     /// Where the job store publishes its commits, kept for a store that is opened again ([`Queue::on_job_change`]).
@@ -1457,8 +1459,11 @@ impl Queue {
             returner: Mutex::default(),
             watch: watch::Watch::default(),
             mail,
-            files: files::Files::start().map_err(|e| {
+            files: files::Files::start("queue-files").map_err(|e| {
                 villa::Error::unavailable(format!("the queue's file thread: {}", e.message()))
+            })?,
+            disk: files::Files::start("queue-disk").map_err(|e| {
+                villa::Error::unavailable(format!("the queue's disk thread: {}", e.message()))
             })?,
             out_rx: Mutex::new(Some(out_rx)),
             #[cfg(any(test, feature = "test-support"))]

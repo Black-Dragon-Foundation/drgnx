@@ -269,9 +269,13 @@ fn no_owner_thread_leaks() {
             "the thread of a queue that never restored was joined"
         );
         assert!(
-            saman::live_threads()
-                .iter()
-                .all(|t| t != "runners-queue" && t != "queue-files" && t != "jobs-writer"),
+            saman::live_threads().iter().all(|t| ![
+                "runners-queue",
+                "queue-files",
+                "queue-disk",
+                "jobs-writer"
+            ]
+            .contains(&t.as_str())),
             "no thread of a stopped queue stays: {:?}",
             saman::live_threads()
         );
@@ -378,6 +382,11 @@ fn the_queue_stop_joins_its_file_thread() {
             .filter(|t| *t == "queue-files")
             .count();
         assert!(before >= 1, "the queue's file thread runs");
+        let disks = saman::live_threads()
+            .iter()
+            .filter(|t| *t == "queue-disk")
+            .count();
+        assert!(disks >= 1, "the queue's disk thread runs");
         let done = Arc::new(AtomicUsize::new(0));
         let d = done.clone();
         q.files.run(Box::new(move |_b| {
@@ -396,6 +405,14 @@ fn the_queue_stop_joins_its_file_thread() {
                 .count(),
             before - 1,
             "the stop joined this queue's file thread"
+        );
+        assert_eq!(
+            saman::live_threads()
+                .iter()
+                .filter(|t| *t == "queue-disk")
+                .count(),
+            disks - 1,
+            "the stop joined this queue's disk thread"
         );
     })
     .unwrap();

@@ -1000,6 +1000,9 @@ impl Queue {
         if !self.files.stop(b) {
             tracing::error!("runners: the queue's file thread ended in a panic");
         }
+        if !self.disk.stop(b) {
+            tracing::error!("runners: the queue's disk thread ended in a panic");
+        }
         ended
     }
 

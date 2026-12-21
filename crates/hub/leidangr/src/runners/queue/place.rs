@@ -89,8 +89,9 @@ impl Queue {
         // the hub's own producers (§2.1's sources), every ten minutes (a pass comes at each event, so the first one that
         // is due after the ten minutes runs it), on the hub folder's file system. This machine's disk has one guard, its
         // `serve`'s (its `disk` frames, as on every runner: audit D10); the hub keeps no register of its own. The pass
-        // lists, plans and removes on the queue's file thread, never on the owner (audit M1), and its result comes back
-        // as a message
+        // lists, plans and removes on the queue's disk thread, never on the owner (audit M1) and never on the file thread
+        // (a slow disk there held the queue's output and the job layer's starts: the c46 gate), and its result comes
+        // back as a message
         if now >= st.local_disk_next {
             st.local_disk_next = now + LOCAL_DISK_EVERY_S;
             // what runs is the job store's to say: a live job's folder is an active pin of the pass
@@ -101,7 +102,7 @@ impl Queue {
                 .map(|j| j.id.clone())
                 .collect();
             let (pass, root) = (st.disk.sources_pass(), self.exec_root.clone());
-            Self::file_effect(
+            Self::disk_effect(
                 st,
                 "the hub's disk sources",
                 move |b| pass.run(b, &root, &active, now),

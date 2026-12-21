@@ -856,6 +856,7 @@ fn every_owner_the_hub_starts_ends_with_the_hub() {
         for thread in [
             "runners-queue",
             "queue-files",
+            "queue-disk",
             "jobs-writer",
             "urdr:work.db",
         ] {
