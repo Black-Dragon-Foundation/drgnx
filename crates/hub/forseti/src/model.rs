@@ -682,6 +682,17 @@ pub enum WaitReason {
     /// until it finishes an attempt, answers another offer, says a newer room or reads more free CPU. The refusal took no
     /// admission, so it is no attempt.
     Busy,
+    /// The job's least memory, NEED_MIB, is more than the machine's one ceiling for a job, CEILING_MIB
+    /// ([`crate::ceiling::machine`]): it never fits there, whatever is free (R-G 2 part 2). A refusal, not a wait.
+    BelowFloor {
+        #[serde(default)]
+        need_mib: u64,
+        #[serde(default)]
+        ceiling_mib: u64,
+    },
+    /// The job fits the runner's last state, but the runner has not asked for a job: it takes none while it settles
+    /// after a start or answers an offer. The hub never words this wait as a lack of memory.
+    NoPull,
     /// The trust table forbids every runner that could take it; the text says why.
     Trust(String),
     /// Fixed to the machine named, which can't take it now: a pin (`on`, or local only), not that machine's own limit.

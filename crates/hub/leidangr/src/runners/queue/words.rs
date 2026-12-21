@@ -109,6 +109,15 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::Gap { secs } => format!("the next start is in {secs} s"),
         WaitReason::Threads => "every job slot of the machine is in use".into(),
         WaitReason::Busy => "its runner is answering other offers".into(),
+        WaitReason::BelowFloor {
+            need_mib,
+            ceiling_mib,
+        } => format!(
+            "it needs at least {need_mib} MiB; the machine's ceiling for one job is {ceiling_mib} MiB"
+        ),
+        WaitReason::NoPull => {
+            "it fits, but its runner has not asked for a job yet (it settles after a start or answers an offer)".into()
+        }
         WaitReason::Trust(why) => why.clone(),
         WaitReason::Pinned(to) => {
             format!("fixed to {to}, which can't take it now (a pin, not a limit of the others)")

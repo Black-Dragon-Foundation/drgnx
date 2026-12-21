@@ -72,6 +72,32 @@ fn checks_shown_is_a_setting() {
     assert_eq!(overrides::to_json("jobs.checks-shown", &v), Some(json!(50)));
 }
 
+// [D] pure (c45 item b; L2 of the 2026-12-21 utilization audit): `jobs.sizing` refuses at set time a key that is no
+// sizing setting, in the whole table and in a machine's own, and the error names the key; a table of known keys is kept
+#[test]
+fn an_unknown_sizing_key_is_refused_at_set_time_by_name() {
+    let mut v = defaults().values.clone();
+    for bad in [
+        json!({"owed-shar": 1.3}),
+        json!({"machine": {"desktop": {"evict-mx": 1}}}),
+    ] {
+        let e = overrides::from_json("jobs.sizing", &bad, &mut v).unwrap_err();
+        let text = format!("{e:?}");
+        assert!(
+            text.contains("owed-shar") || text.contains("evict-mx"),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        v.jobs_sizing,
+        defaults().values.jobs_sizing,
+        "nothing was set"
+    );
+    let good = json!({"owed-share": 1.3, "machine": {"desktop": {"evict-max": 1}}});
+    overrides::from_json("jobs.sizing", &good, &mut v).unwrap();
+    assert_eq!(v.jobs_sizing, good);
+}
+
 #[test]
 fn defaults_parse() {
     saman::entry(|b| {

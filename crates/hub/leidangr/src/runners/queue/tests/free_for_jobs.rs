@@ -30,6 +30,32 @@ fn free_for_jobs_is_one_formula() {
     .unwrap();
 }
 
+// [D] pure (c45 item c): a job that fits the runner's last state while no pull stands (the first job used it up) waits
+// for the pull in `jobs why`, never for memory ("needs 512 MiB; 18969 MiB is free")
+#[test]
+fn jobs_why_names_the_missing_pull_not_memory() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            say_state(&q, "r1", 100, false, None, |s| {
+                s.free_mib = 18_969;
+                s.avail_mib = 30_000;
+            });
+            q.submit_on_owner(job("x1", Priority::P3, 64), 100);
+            q.tick(100);
+            q.submit_on_owner(job("x2", Priority::P3, 512), 100);
+            q.tick(100);
+            let waiting = q.row_on_owner("x2").unwrap().waiting.unwrap_or_default();
+            assert!(waiting.contains("has not asked for a job"), "{waiting}");
+            assert!(!waiting.contains("MiB is free"), "{waiting}");
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure (5.6): a runner whose controller holds for memory pressure over the away target says why in the target's
 // words: the signal, its value and the target of the mode
 #[test]

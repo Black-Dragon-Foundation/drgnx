@@ -271,10 +271,20 @@ mod tests {
             for_machine(&Value::Null, "x").unwrap(),
             SizingSettings::default()
         );
-        let e = for_machine(&json!({"owed-shar": 1}), "x").unwrap_err();
-        assert!(e.to_string().contains("owed-shar"), "{e}");
         let e = for_machine(&json!({"oom-rerun": "often"}), "x").unwrap_err();
         assert!(e.to_string().contains("oom-rerun"), "{e}");
+    }
+
+    // [D] pure (c45 item b): a key that is no sizing setting (a table set before `hattr` refused it at set time) is
+    // passed over: the rest of the table holds, in the whole table and in a machine's own
+    #[test]
+    fn an_unknown_key_keeps_the_rest_of_the_table() {
+        let v = json!({
+            "owed-shar": 1, "owed-share": 1.3,
+            "machine": {"x": {"evict-mx": 9, "evict-max": 1}},
+        });
+        let s = for_machine(&v, "x").unwrap();
+        assert_eq!((s.owed_share, s.evict_max), (1.3, 1));
     }
 
     // [D] pure: the retry counts decode per machine (the machine's own key wins), a project may only lower one, and the

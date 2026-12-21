@@ -453,11 +453,11 @@ mod tests {
         let roomy = frame(20_000, 0, 0, 0);
         let g = in_place(&x1, &spec, &e, &roomy, true, 64).expect("room and a pull");
         assert_eq!(g.reserve_mib, 2000);
-        assert!(
-            matches!(
-                in_place(&x1, &spec, &e, &roomy, false, 64),
-                Err(WaitReason::NoRoom { .. })
-            ),
+        // it fits, and no pull stands: the wait names the missing pull, never a lack of memory (c45 item c: `jobs why`
+        // said "needs 512 MiB; 18969 MiB is free")
+        assert_eq!(
+            in_place(&x1, &spec, &e, &roomy, false, 64),
+            Err(WaitReason::NoPull),
             "no pull stands"
         );
         assert!(matches!(
@@ -474,6 +474,16 @@ mod tests {
         assert_eq!(
             capped.mem_cap_mib, 6000,
             "the machine's ceiling caps the grant"
+        );
+        // a job whose least memory is over the ceiling never fits here (R-G 2 part 2)
+        let mut big = spec.clone();
+        big.mem_mib.min = 7000;
+        assert_eq!(
+            in_place(&x1, &big, &e, &frame(20_000, 6000, 0, 0), true, 64),
+            Err(WaitReason::BelowFloor {
+                need_mib: 7000,
+                ceiling_mib: 6000
+            })
         );
     }
 
