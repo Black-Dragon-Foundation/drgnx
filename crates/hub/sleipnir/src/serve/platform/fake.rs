@@ -48,6 +48,8 @@ pub struct Calls {
     pub unpaused: Vec<String>,
     /// Each reclaim asked of a frozen job: the job and the MiB.
     pub reclaimed: Vec<(String, u64)>,
+    /// The MiB each reclaim truly frees: the fake's available memory rises by it (0: a reclaim that moves nothing).
+    pub reclaim_frees_mib: u64,
     /// The cleanup passes started.
     pub cleanups: usize,
     /// The thread each cleanup pass ran on, by name.
@@ -448,9 +450,11 @@ impl Platform for Fake {
         Ok(())
     }
     fn reclaim(&self, _b: &saman::Blocking, id: &str, _file: &str, mib: u64) -> villa::Result<()> {
-        saman::lock(&self.calls)
-            .reclaimed
-            .push((id.to_string(), mib));
+        let mut c = saman::lock(&self.calls);
+        c.reclaimed.push((id.to_string(), mib));
+        if c.reclaim_frees_mib > 0 {
+            *saman::lock(&self.avail_mib) += c.reclaim_frees_mib;
+        }
         Ok(())
     }
     fn weight_unit(&self, _b: &saman::Blocking, _id: &str) -> Option<String> {

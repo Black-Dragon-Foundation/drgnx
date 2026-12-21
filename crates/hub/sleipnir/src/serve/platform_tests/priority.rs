@@ -30,6 +30,9 @@ fn an_urgent_head_on_a_full_machine_freezes_starts_and_thaws() {
         set_avail(&calls, 10_000);
         {
             let mut c = saman::lock(&calls);
+            // the freeze's reclaim truly frees part of `j1`'s memory: the room sees the rise and keeps its freeze
+            // (choice A: a freeze that frees nothing thaws one window later)
+            c.reclaim_frees_mib = 1000;
             c.job_reads.insert(
                 "j1".into(),
                 JobRead {
@@ -66,7 +69,7 @@ fn an_urgent_head_on_a_full_machine_freezes_starts_and_thaws() {
             saman::lock(&calls).killed.is_empty(),
             "priority never kills"
         );
-        // the freeze reclaimed `j1`'s memory: the head fits, and the runner pulls it
+        // the rest of `j1`'s memory left: the head fits, and the runner pulls it
         set_avail(&calls, 20_000);
         let told = window(b, (&mut s, &out), &clock, &calls, |_| {});
         assert!(
