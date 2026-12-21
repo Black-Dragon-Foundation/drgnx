@@ -1716,10 +1716,19 @@ fn internal(message: String) -> Error {
 const OFF_PLANE_BYTES: u64 = 1 << 20;
 
 /// What an answer becomes before its serialization: a line made already (an error, or an answer whose lower bound is
-/// over the limit), or the whole answer with its lower bound.
+/// over the limit), or the parts of the whole answer with its lower bound.
 enum Plan {
     Line(Arc<str>),
-    Whole(Box<Answer>, u64),
+    Whole(Box<Parts>, u64),
+}
+
+/// The parts of an answer's envelope, cut already: [`whole_line`], the one writer of the envelope, makes the
+/// `wire::Answer` of them (on the caller's thread or on a blocking one).
+struct Parts {
+    id: Id,
+    result: Value,
+    ignored: Vec<String>,
+    truncated: Vec<runstav::cap::Truncated>,
 }
 
 /// The answer line for ID of METHOD: the result with the dropped keys, or the error; an answer over
@@ -1753,9 +1762,8 @@ pub(crate) async fn answer_line_off(
         Plan::Line(line) => line,
         Plan::Whole(a, bound) if bound > OFF_PLANE_BYTES => {
             let (m, id) = (method.map(str::to_string), a.id.clone());
-            let made =
-                saman::spawn_blocking("answer-line", move |_| whole_line(conn, m.as_deref(), *a))
-                    .await;
+            // the hub's one way to a blocking thread (its clock: a test's barrier waits for it)
+            let made = crate::clock::blocking(move |_| whole_line(conn, m.as_deref(), *a)).await;
             match made {
                 Ok(line) => line,
                 Err(e) => error_line(
@@ -1787,7 +1795,7 @@ fn plan(
                 Plan::Line(too_large_line(conn, method, id, bound))
             } else {
                 Plan::Whole(
-                    Box::new(Answer {
+                    Box::new(Parts {
                         id,
                         result,
                         ignored,
@@ -1827,13 +1835,26 @@ fn lower_bound(v: &Value) -> u64 {
     total
 }
 
-/// The whole answer A serialized and measured: over [`MAX_HUB_LINE`] it is `too-large` with its exact size.
-fn whole_line(conn: u64, method: Option<&str>, a: Answer) -> Arc<str> {
-    let text = serde_json::to_string(&a).expect("an answer serializes");
+/// The whole answer of P serialized and measured: over [`MAX_HUB_LINE`] it is `too-large` with its exact size. The
+/// one place that writes an answer's envelope (`xtask` `hub_cap_walker`).
+fn whole_line(conn: u64, method: Option<&str>, p: Parts) -> Arc<str> {
+    let Parts {
+        id,
+        result,
+        ignored,
+        truncated,
+    } = p;
+    let text = serde_json::to_string(&Answer {
+        id: id.clone(),
+        result,
+        ignored,
+        truncated,
+    })
+    .expect("an answer serializes");
     #[cfg(test)]
     saman::lock(&tests::WHOLE).push((std::thread::current().id(), text.len()));
     if text.len() > MAX_HUB_LINE {
-        too_large_line(conn, method, a.id, text.len() as u64)
+        too_large_line(conn, method, id, text.len() as u64)
     } else {
         format!("{text}\n").into()
     }
