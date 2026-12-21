@@ -187,6 +187,11 @@ impl std::ops::Sub<Instant> for Instant {
     }
 }
 
+/// HOOK is asked with the call's name before each blocking wait of this crate ([`sleep_blocking`],
+/// [`real::sleep_blocking`]): the control plane's check (`saman::plane`), which stund cannot name (saman depends on
+/// stund). The first hook stays.
+pub fn on_blocking_wait(_hook: fn(&'static str)) {}
+
 /// Wait D with the calling thread blocked, on the installed clock, else for real: for code that has no executor (a
 /// thread of the UI crates' tests, a polling loop). A virtual clock decides when it returns, like [`sleep`].
 pub fn sleep_blocking(d: Duration) {

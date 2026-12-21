@@ -42,6 +42,12 @@ pub fn enter(name: &'static str) -> Plane {
     }
 }
 
+/// FUT, with the mark NAME on the thread only while FUT is polled: an async owner (the registry's turn of a runner)
+/// is on the control plane in each of its steps, and the thread is free again between them.
+pub async fn marked<F: std::future::Future>(_name: &'static str, fut: F) -> F::Output {
+    fut.await
+}
+
 /// The control-plane thread this is; none: no such thread.
 pub fn on() -> Option<&'static str> {
     PLANE.with(Cell::get)
@@ -94,5 +100,27 @@ mod tests {
         assert_eq!(on(), None);
         check("after the guard");
         strict(false);
+    }
+
+    // [D] stund's blocking sleep asks the check too (through its hook: stund cannot depend on saman), so it fails on a
+    // marked thread in strict mode
+    #[test]
+    fn a_blocking_sleep_on_a_marked_thread_fails_in_strict_mode() {
+        strict(true);
+        let guard = enter("owner");
+        let caught = std::panic::catch_unwind(|| stund::sleep_blocking(std::time::Duration::ZERO));
+        drop(guard);
+        strict(false);
+        let why = caught.expect_err("the blocking sleep is checked");
+        let text = why.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert!(text.contains("stund::sleep_blocking"), "{text}");
+    }
+
+    // [D] a marked future is on the plane while it is polled, and the thread is free between its polls
+    #[test]
+    fn a_marked_future_is_on_the_plane_only_while_it_is_polled() {
+        let seen = pollster::block_on(marked("registry", async { on() }));
+        assert_eq!(seen, Some("registry"));
+        assert_eq!(on(), None);
     }
 }
