@@ -333,6 +333,14 @@ struct Picked {
     plain: bool,
 }
 
+/// What [`Pool::choose`] chose under the partition's lock.
+enum Chosen {
+    /// The folder to lend.
+    Folder(Picked),
+    /// A view opened on the record whose stack the caller mounts with the lock free.
+    View(stack::OpenView),
+}
+
 impl Pool {
     pub fn open(b: &saman::Blocking, root: &Path, max: u32) -> villa::Result<Pool> {
         eitri::fs::create_dir_all(b, root.join(POOL)).map_err(|e| io_err("its folder", e))?;
@@ -408,15 +416,46 @@ impl Pool {
         format!("{ID_PREFIX}{}", rel.display())
     }
 
-    /// The folder to borrow in K's partition, held shared; the partition's lock is taken for the choice only.
+    /// The folder to borrow in K's partition, held shared; the partition's lock is taken for the choice only. What the
+    /// file system does is probed before the lock, and a view's stack is mounted after it: no borrow of the partition
+    /// waits for a probe's process or a mount (audit, `select`).
     fn select(
+        &self,
+        b: &saman::Blocking,
+        k: &PoolSlot,
+        worktree: &str,
+        who: (&str, &str, LeaseKind),
+        tree: &[(String, String)],
+    ) -> Result<Picked, BorrowError> {
+        let facts = self.share_facts(b);
+        let view = match self.choose(b, k, worktree, who, tree, (facts, true))? {
+            Chosen::Folder(p) => return Ok(p),
+            Chosen::View(v) => v,
+        };
+        // a stack that does not mount leaves a plain view
+        match self.mount_view(b, &self.partition(k), view) {
+            Ok(p) => Ok(p),
+            Err(e) => {
+                annall::eline!("the output pool: no stacked view ({e:?}): a plain one");
+                match self.choose(b, k, worktree, who, tree, (facts, false))? {
+                    Chosen::Folder(p) => Ok(p),
+                    Chosen::View(_) => Err(villa::Error::internal("a view stacked twice").into()),
+                }
+            }
+        }
+    }
+
+    /// [`Pool::select`]'s choice under the partition's lock, by CAN (what the pool's file system does): the folder, or
+    /// with STACK a view opened over a build whose merge waits, its stack still to mount.
+    fn choose(
         &self,
         b: &saman::Blocking,
         k: &PoolSlot,
         worktree: &str,
         (stage, share, kind): (&str, &str, LeaseKind),
         tree: &[(String, String)],
-    ) -> Result<Picked, BorrowError> {
+        (can, stack): (forseti::share::ShareFacts, bool),
+    ) -> Result<Chosen, BorrowError> {
         let part = self.partition(k);
         eitri::fs::create_dir_all(b, &part).map_err(|e| io_err("a partition", e))?;
         let gate = eitri::open_lock(b, std::path::Path::new(&part.join("lock")), 0o600)
@@ -424,19 +463,20 @@ impl Pool {
         flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e))?;
         let mut used = BTreeSet::new();
         let mut reg = Register::open(b, &self.root)?;
-        // P6 B: a follower's view stacks on the build of its share whose merge waits (its layer over the folder's files);
-        // a stack that does not mount leaves a plain view, below
-        if kind == LeaseKind::Scratch
+        // P6 B: a follower's view stacks on the build of its share whose merge waits (its layer over the folder's files),
+        // opened here and mounted once the lock is free
+        if stack
+            && kind == LeaseKind::Scratch
             && let Some(s) = self.stackable(b, &reg, &part, share)
-            && self.way(b, &s.0) == Method::Overlay
+            && self.way(b, can, &s.0) == Method::Overlay
         {
             let owner = Owner {
                 stage: stage.to_string(),
                 share: share.to_string(),
                 worktree: worktree.to_string(),
             };
-            match self.stacked(b, &mut reg, owner, s) {
-                Ok(p) => return Ok(p),
+            match self.open_view(b, &mut reg, owner, s) {
+                Ok(v) => return Ok(Chosen::View(v)),
                 Err(e) => annall::eline!("the output pool: no stacked view ({e:?}): a plain one"),
             }
         }
@@ -522,7 +562,7 @@ impl Pool {
         let overlay = kind == LeaseKind::Keep
             && free
                 .first()
-                .is_some_and(|f| self.way(b, &f.dir) == Method::Overlay);
+                .is_some_and(|f| self.way(b, can, &f.dir) == Method::Overlay);
         for (i, f) in facts.iter_mut().enumerate() {
             f.takeable = if overlay {
                 true
@@ -549,7 +589,9 @@ impl Pool {
         };
         let seed = match decision {
             Decision::Take(i, pick) if overlay => {
-                return self.layered(b, &mut reg, owner, free, (i, pick));
+                return self
+                    .layered(b, &mut reg, owner, free, (i, pick))
+                    .map(Chosen::Folder);
             }
             Decision::Take(i, pick) => {
                 let mut p = free.swap_remove(i);
@@ -557,7 +599,7 @@ impl Pool {
                 // exclusive to shared on the same file: the job's own lock joins it
                 flock(&p.hold, FlockOperation::LockShared)
                     .map_err(|e| io_err("a folder's lock", e))?;
-                return Ok(p);
+                return Ok(Chosen::Folder(p));
             }
             Decision::Busy => {
                 // P6 B, writers first: no new view stacks on a folder whose merge a writer waits for
@@ -582,13 +624,15 @@ impl Pool {
         // over the seed, a plain copy under the cap, or a cold folder
         let (way, seed) = match seed {
             Some(i) => {
-                let way = self.way(b, &free[i].dir);
+                let way = self.way(b, can, &free[i].dir);
                 (way, (way != Method::Cold).then_some(i))
             }
             None => (Method::Cold, None),
         };
         if let (Method::Overlay, Some(i)) = (way, seed) {
-            return self.layered(b, &mut reg, owner, free, (i, Pick::New));
+            return self
+                .layered(b, &mut reg, owner, free, (i, Pick::New))
+                .map(Chosen::Folder);
         }
         let plain = way == Method::Copy;
         // the seed is read-locked (`seed`, shared) and let go of by `hold`: the copy comes after the choice, and a job that
@@ -628,7 +672,7 @@ impl Pool {
             .map_err(|e| io_err("a folder's lock", e))?;
         flock(&hold, FlockOperation::LockShared).map_err(|e| io_err("a folder's lock", e))?;
         drop(maker);
-        Ok(Picked {
+        Ok(Chosen::Folder(Picked {
             n,
             dir,
             hold,
@@ -637,7 +681,7 @@ impl Pool {
             seed,
             layer: None,
             plain,
-        })
+        }))
     }
 
     /// A folder for output K, which DECL declares, of the job on worktree WORKTREE whose source SRC holds TREE (path

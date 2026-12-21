@@ -26,32 +26,22 @@ pub fn shares_free(b: &saman::Blocking, dir: &Path) -> bool {
     .unwrap_or(false)
 }
 
-/// The way to make a second folder from SEED_DATA (a folder on the pool's file system under DIR): [`forseti::share::choose`]
-/// over what DIR's file system does now. The overlay is asked first (the user's rule: overlay first, clone second, plain
-/// copy last), the clone only where the overlay failed, and the size of the folder is read only where neither works (the
-/// plain copy's cap, COPY_CAP bytes).
+/// The way to make a second folder from SEED_DATA (a folder on the pool's file system): [`forseti::share::choose`] over
+/// FACTS, what the file system does ([`probe`], asked by the caller before any lock: its overlay probe runs a process).
+/// The overlay comes first (the user's rule: overlay first, clone second, plain copy last), then the clone, and the size
+/// of the folder is read only where neither works (the plain copy's cap, COPY_CAP bytes).
 pub fn way(
     b: &saman::Blocking,
-    dir: &Path,
+    facts: ShareFacts,
     seed_data: &Path,
     copy_cap: u64,
 ) -> forseti::share::Method {
-    in_probe_dir(b, dir, |tmp| {
-        decide(
-            || can_overlay(b, tmp),
-            || super::slot::can_clone(b, tmp),
-            || super::register::blocks_bytes(b, seed_data),
-            copy_cap,
-        )
-    })
-    .unwrap_or_else(|| {
-        decide(
-            || false,
-            || false,
-            || super::register::blocks_bytes(b, seed_data),
-            copy_cap,
-        )
-    })
+    decide(
+        || facts.overlay,
+        || facts.reflink,
+        || super::register::blocks_bytes(b, seed_data),
+        copy_cap,
+    )
 }
 
 /// [`way`] over the three questions as closures, asked in the order of the rule and each only when the answer before it

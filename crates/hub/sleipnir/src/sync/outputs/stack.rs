@@ -165,18 +165,18 @@ impl Pool {
             .map(|(_, s)| s)
     }
 
-    /// A view's layer over folder DIR (number N), stacked on its closed layer OVER: the layer's own `lock` is taken shared
-    /// for the lease's life, the view is on the folder's record with `over` (under the partition's lock the caller holds,
-    /// so no merge begins meanwhile), then its stack is mounted. A stack that does not mount closes the view as not good
-    /// (its folder stays for the settle's drop, as the record names it): the caller lends a plain view instead.
-    pub(super) fn stacked(
+    /// A view's layer over folder DIR (number N), stacked on its closed layer OVER, opened: the layer's own `lock` is taken
+    /// shared for the lease's life and the view is on the folder's record with `over`, under the partition's lock the
+    /// caller holds (an open layer keeps every merge off the folder from here on). Its stack is not mounted yet: the
+    /// caller lets the partition's lock go first ([`Pool::mount_view`]).
+    pub(super) fn open_view(
         &self,
         b: &saman::Blocking,
         reg: &mut Register,
         owner: Owner,
         (dir, n, over): (PathBuf, u32, String),
-    ) -> Result<Picked, super::BorrowError> {
-        let mut layer = make(b, &dir)?;
+    ) -> Result<OpenView, super::BorrowError> {
+        let layer = make(b, &dir)?;
         let lock = eitri::open_lock(b, &layer.lock_path(), 0o600)
             .map_err(|e| io_err("a layer's lock", e))?;
         flock(&lock, FlockOperation::LockShared).map_err(|e| io_err("a layer's lock", e))?;
@@ -184,40 +184,79 @@ impl Pool {
         let name = layer.name();
         // the record first: a restart that finds the view open with no job unmounts its stack by the record
         if let Err(e) = reg.folder_event(b, &id, None, |_| Event::LayerOpen {
-            id: name.clone(),
+            id: name,
             owner,
             over: Some(over.clone()),
         }) {
             self.remove_layer(b, &layer);
             return Err(e.into());
         }
-        let at = layer.folder().join(LAYERS).join(&name).join(LOWER);
-        let upper = dir.join(LAYERS).join(&over).join("upper");
-        if let Err(e) = mount(b, &at, &upper, &dir.join("data")) {
-            annall::eline!("the output pool: {id}: no stacked view: {e}");
-            unmount(b, &at);
-            if let Err(e) = reg.folder_event(b, &id, None, |_| Event::LayerClose {
-                id: name,
-                source: None,
-                good: false,
-            }) {
-                annall::eline!("the output pool: {id}: the unmounted view: {e}");
-            }
-            // the layer is on record: its folder stays until the settle drops the folder's layers, so the next layer gets a
-            // name of its own (`make` takes the first free `lK`)
-            return Err(e.into());
-        }
-        layer.lower = Some(at);
         let meta = self.meta_of(b, reg, &dir);
-        Ok(Picked {
-            n,
-            dir,
-            hold: lock,
-            meta,
-            pick: Pick::New,
-            seed: None,
-            layer: Some(layer),
-            plain: false,
+        Ok(OpenView {
+            picked: Picked {
+                n,
+                dir,
+                hold: lock,
+                meta,
+                pick: Pick::New,
+                seed: None,
+                layer: Some(layer),
+                plain: false,
+            },
+            over,
         })
     }
+
+    /// The stack of view V mounted (a process in podman's user and mount namespace), with no lock of the partition held:
+    /// no borrow of the partition waits for it (audit, `select`). A stack that does not mount closes the view as not good,
+    /// under the partition's lock again (its folder stays for the settle's drop, as the record names it): the caller lends
+    /// a plain view instead.
+    pub(super) fn mount_view(
+        &self,
+        b: &saman::Blocking,
+        part: &Path,
+        v: OpenView,
+    ) -> Result<Picked, super::BorrowError> {
+        let OpenView { mut picked, over } = v;
+        let Some(layer) = picked.layer.as_mut() else {
+            return Err(villa::Error::internal("a view with no layer").into());
+        };
+        let (id, name) = (self.id_of(&picked.dir), layer.name());
+        let at = layer.folder().join(LAYERS).join(&name).join(LOWER);
+        let upper = picked.dir.join(LAYERS).join(&over).join("upper");
+        // a test notes whether the partition's lock is free when the mount runs
+        #[cfg(test)]
+        if let Some(probe) = &self.on_unlocked
+            && let Err(e) = probe(b, &picked.dir)
+        {
+            annall::eline!("the output pool: {id}: a test's probe: {e}");
+        }
+        let Err(e) = mount(b, &at, &upper, &picked.dir.join("data")) else {
+            layer.lower = Some(at);
+            return Ok(picked);
+        };
+        annall::eline!("the output pool: {id}: no stacked view: {e}");
+        unmount(b, &at);
+        let gate =
+            eitri::open_lock(b, &part.join("lock"), 0o600).map_err(|e| io_err("its lock", e))?;
+        flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e))?;
+        let mut reg = Register::open(b, &self.root)?;
+        if let Err(e) = reg.folder_event(b, &id, None, |_| Event::LayerClose {
+            id: name,
+            source: None,
+            good: false,
+        }) {
+            annall::eline!("the output pool: {id}: the unmounted view: {e}");
+        }
+        // the layer is on record: its folder stays until the settle drops the folder's layers, so the next layer gets a
+        // name of its own (`make` takes the first free `lK`)
+        Err(e.into())
+    }
+}
+
+/// A view opened on the record whose stack is not mounted yet ([`Pool::open_view`]): the lease to be, and the closed layer
+/// it stacks on.
+pub(super) struct OpenView {
+    picked: Picked,
+    over: String,
 }

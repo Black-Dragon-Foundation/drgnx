@@ -415,16 +415,38 @@ impl Pool {
 }
 
 impl Pool {
-    /// The way to make a second folder from the free folder SEED, by what the pool's file system does.
-    pub(super) fn way(&self, b: &saman::Blocking, seed: &Path) -> Method {
+    /// What the pool's file system does (a real clone and a real overlay mount, [`crate::sync::share::probe`]): asked
+    /// once per choice, before the partition's lock, so no borrow of the partition waits for the probe (audit, `select`).
+    pub(super) fn share_facts(&self, b: &saman::Blocking) -> forseti::share::ShareFacts {
+        // a test notes whether the partition's lock is free when the probe runs
+        #[cfg(test)]
+        {
+            if let Some(probe) = &self.on_unlocked
+                && let Err(e) = probe(b, &self.root)
+            {
+                annall::eline!("the output pool: a test's probe: {e}");
+            }
+            forseti::share::ShareFacts::default()
+        }
+        #[cfg(not(test))]
+        crate::sync::share::probe(b, &self.root)
+    }
+
+    /// The way to make a second folder from the free folder SEED, by FACTS (what the pool's file system does).
+    pub(super) fn way(
+        &self,
+        b: &saman::Blocking,
+        facts: forseti::share::ShareFacts,
+        seed: &Path,
+    ) -> Method {
         // a test that sets no way copies as before: by clone, or by bytes where the test's file system cannot
         #[cfg(test)]
         {
-            let (_b, _seed, _cap) = (b, seed, self.copy_cap);
+            let (_b, _facts, _seed, _cap) = (b, facts, seed, self.copy_cap);
             self.way.unwrap_or(Method::Reflink)
         }
         #[cfg(not(test))]
-        crate::sync::share::way(b, &self.root, &seed.join("data"), self.copy_cap)
+        crate::sync::share::way(b, facts, &seed.join("data"), self.copy_cap)
     }
 
     /// The job's layer over the folder at index I of FREE (a `Free` or a `Shared` folder, no job writes in it in place): the

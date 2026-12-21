@@ -153,3 +153,47 @@ fn a_release_walks_its_layer_with_the_partition_lock_free() {
     })
     .unwrap();
 }
+
+// [D] (the audit: `select` ran the file system's probe, a real overlay mount in a process, and a view's stack mount with
+// the partition's lock held, so every borrow of the partition waited for them) A follower's borrow asks what the file
+// system does before the partition's lock and mounts its view's stack after it.
+#[test]
+fn a_borrow_probes_and_mounts_with_the_partition_lock_free() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let mut p = pool(b, root.path(), 6);
+        p.plain_seed = true;
+        let k = key(Role::Author, None);
+        merge_owed(b, &mut p, &k);
+        let seen = Arc::new(std::sync::Mutex::new(vec![]));
+        let (s, at, kk) = (seen.clone(), root.path().to_path_buf(), k.clone());
+        p.on_unlocked = Some(Arc::new(move |b, _dir| {
+            let free = partition_free(b, &pool(b, &at, 6), &kk);
+            saman::lock(&s).push(free);
+            Ok(())
+        }));
+        let (src, tree) = source(b, &[("a.rs", "2")]);
+        let view = p
+            .borrow_all_as(
+                b,
+                &[(k.clone(), target())],
+                src.path(),
+                ("w", "suite", "objects"),
+                super::LeaseKind::Scratch,
+                &tree,
+            )
+            .unwrap()
+            .remove(0);
+        assert!(
+            view.layer.as_ref().is_some_and(|l| l.lower.is_some()),
+            "the view is stacked"
+        );
+        let seen = saman::lock(&seen).clone();
+        assert!(
+            seen.len() >= 2 && seen.iter().all(|free| *free),
+            "the probe and the mount each ran with the lock free: {seen:?}"
+        );
+        p.release_scratch(b, view).unwrap();
+    })
+    .unwrap();
+}

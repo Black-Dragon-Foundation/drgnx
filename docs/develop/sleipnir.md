@@ -1260,10 +1260,12 @@ attempt ends.
     two (`lowerdir=layers/lK/upper:data`, lower folders only, so read-only) at the view's own `layers/lM/lower`, in podman's
     user and mount namespace (`podman unshare mount`), and the container mounts that as its lower
     (`-v layers/lM/lower:/outputs/NAME:O,upperdir=…`, `Lease::pooled`). The record names the stack: `LayerOpen { over: lK }`,
-    written under the partition's lock before the mount (`Pool::stacked`), so no merge begins and no drop removes `lK` while
-    the view is open (the merge waits for every open layer). A stack that does not mount closes the view as not good (its layer
-    folder stays until the settle drops the folder's layers: every layer on record has its folder), and the follower takes
-    a plain view. The view's release unmounts the stack before its `LayerClose`; a restart unmounts the stacks
+    written under the partition's lock (`Pool::open_view`), so no merge begins and no drop removes `lK` while
+    the view is open (the merge waits for every open layer). The mount comes after the lock is let go (`Pool::mount_view`),
+    and what the file system does (the probe's real clone and real overlay mount, `share::probe`) is asked before the lock:
+    no borrow of the partition waits for a process (audit, `select`). A stack that does not mount closes the view as not
+    good, under the lock again (its layer folder stays until the settle drops the folder's layers: every layer on record
+    has its folder), and the follower takes a plain view. The view's release unmounts the stack before its `LayerClose`; a restart unmounts the stacks
     of the open views it closes, read from the record before it closes them (`stack::unmount_dead_views`). **Writers first:**
     a writer of the folder's stage that must wait for the merge (`MergeWaiting`) records `WriterWaits` on the folder, so no
     new view stacks on it and the merge begins when the open views end; `MergeBegin` and a restart end the wait.
