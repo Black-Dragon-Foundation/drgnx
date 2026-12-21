@@ -39,10 +39,8 @@ cd "$top"
 n=/tmp/nested
 mkdir -p "$n/storage" "$n/run" "$n/networks" "$n/tmp"
 printf '[storage]\ndriver = "overlay"\ngraphroot = "%s/storage"\nrunroot = "%s/run"\n' "$n" "$n" > "$n/storage.conf"
-# the fleet network's name server (aardvark-dns) listens on a port above 1024: the job may not bind port 53 (its
-# network namespace is not its own user namespace's; r-fleet1, 2026-12-21: "failed to bind udp listener on
-# 10.89.0.1:53: Permission denied")
-printf '[engine]\ncgroup_manager = "cgroupfs"\nevents_logger = "file"\nevents_logfile_path = "%s/events.log"\ntmp_dir = "%s/tmp"\n[network]\nnetwork_config_dir = "%s/networks"\ndns_bind_port = 1053\n' \
+# the fleet's network has no name server (fleet.sh, offline mode): the names are in each container's /etc/hosts
+printf '[engine]\ncgroup_manager = "cgroupfs"\nevents_logger = "file"\nevents_logfile_path = "%s/events.log"\ntmp_dir = "%s/tmp"\n[network]\nnetwork_config_dir = "%s/networks"\n' \
   "$n" "$n" "$n" > "$n/containers.conf"
 export CONTAINERS_STORAGE_CONF=$n/storage.conf CONTAINERS_CONF=$n/containers.conf
 podman load -q -i "$base/base.tar"
