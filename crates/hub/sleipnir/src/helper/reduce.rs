@@ -3,10 +3,17 @@
 //!
 //! Rule 0: a read that cannot be seen, placed or attributed is a typed loss, never a silent gap. A unit's losses make that
 //! unit incomplete; the losses of a task that belongs to no unit make the whole stage incomplete.
+//!
+//! Design 15.3: a path that did not resolve is placed by its text (made lexical) when no link that the job made is on its
+//! way. Under a mount whose key holds it (the image, an artifact, the kernel's files, the job's scratch, the build tool's
+//! outputs) it is no loss; under the tree it is a read of its owner, with each folder on the way. A git object read by
+//! its name holds what its name says. A task's unit is the unit of its process tree, found before the first event is
+//! reduced; an owner that is not certain (a task that ran the programs of two units, and its subtree) is the stage's, so
+//! its reads key every unit.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use forseti::recorded::{
     CompileUnit, Loss, LossReason, Outcome, Read, ReadKind, Recorded, TraceTables, UnitReads,
@@ -91,12 +98,56 @@ fn group1(re: &Regex, text: &str) -> Option<String> {
         .map(|m| m.as_str().to_string())
 }
 
+/// PATH made lexical: a `.` goes, a `..` takes off the last name (never above `/`). WALKED: each path that the walk named
+/// on the way, in order (the names that a `..` took off included, the end last unless a `..` ends the path).
+fn lexical(path: &Path) -> (PathBuf, Vec<PathBuf>) {
+    let mut end = PathBuf::from("/");
+    let mut walked = Vec::new();
+    for c in path.components() {
+        match c {
+            Component::Normal(n) => {
+                end.push(n);
+                walked.push(end.clone());
+            }
+            Component::ParentDir => {
+                end.pop();
+            }
+            Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+        }
+    }
+    (end, walked)
+}
+
+/// REL (a path under a git folder, or under its object store) names a git object by its hash: a loose object
+/// (`ab/<38 or 62 hex>`) or a pack, its index or its reverse index (`pack/pack-<40 or 64 hex>.pack|idx|rev`).
+fn git_object_name(rel: &str) -> bool {
+    let hex = |s: &str, lens: &[usize]| {
+        lens.contains(&s.len())
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    let rel = rel.strip_prefix("objects/").unwrap_or(rel);
+    if let Some(name) = rel.strip_prefix("pack/pack-") {
+        return name
+            .split_once('.')
+            .is_some_and(|(h, ext)| hex(h, &[40, 64]) && matches!(ext, "pack" | "idx" | "rev"));
+    }
+    rel.split_once('/')
+        .is_some_and(|(d, f)| hex(d, &[2]) && hex(f, &[38, 62]))
+}
+
 struct Reducer<'a> {
     t: &'a Tables,
     pats: Patterns,
     /// The unit of a program by its file name; none for a name that two entries share.
     exec_names: HashMap<OsString, Option<String>>,
-    tasks: HashMap<TaskId, Owner>,
+    /// The unit of each task, from its process tree over all the events ([`Reducer::plan_owners`]); none for a task of
+    /// the stage or of an owner that is not certain.
+    units_of: HashMap<TaskId, Option<String>>,
+    /// The compile unit that a task works for (the latest program it ran names it; a child starts with its parent's).
+    compiles: HashMap<TaskId, Option<String>>,
+    /// The links that the job made: a path that did not resolve and goes through one has no known place.
+    links: BTreeSet<PathBuf>,
     units: BTreeMap<String, UnitAcc>,
     stage: UnitAcc,
     /// Who made a path, of any kind; and who made it of the units only.
@@ -139,7 +190,9 @@ impl<'a> Reducer<'a> {
             t,
             pats,
             exec_names,
-            tasks: HashMap::new(),
+            units_of: HashMap::new(),
+            compiles: HashMap::new(),
+            links: BTreeSet::new(),
             units: BTreeMap::new(),
             stage,
             made: WriteLog::new(),
@@ -151,7 +204,82 @@ impl<'a> Reducer<'a> {
     }
 
     fn owner(&self, task: &TaskId) -> Owner {
-        self.tasks.get(task).cloned().unwrap_or_default()
+        Owner {
+            unit: self.units_of.get(task).cloned().flatten(),
+            compile: self.compiles.get(task).cloned().flatten(),
+        }
+    }
+
+    /// The unit of a program: by its path, else by its file name (a copy of a unit's program in the run step's extract
+    /// folder has the unit's hash in its name).
+    fn unit_of_exe(&self, exe: &Path) -> Option<String> {
+        self.t
+            .exec_units
+            .get(exe)
+            .or_else(|| {
+                exe.file_name()
+                    .and_then(|n| self.exec_names.get(n))
+                    .and_then(Option::as_ref)
+            })
+            .cloned()
+    }
+
+    /// Design 15.3 (2): the unit of each task, from all the events before the first is reduced, so the order of the
+    /// events in the file does not matter (a thread seen before its process's program). A task's unit is the unit of the
+    /// program that it ran, else its parent's. A task that ran the programs of two units has no certain owner: it and its
+    /// subtree are the stage's, so their reads key every unit (a miss, never a wrong hit).
+    fn plan_owners(&mut self, events: &[Event]) {
+        let mut parent: HashMap<TaskId, TaskId> = HashMap::new();
+        // the unit of the programs that a task ran; none when they name two units
+        let mut own: HashMap<TaskId, Option<String>> = HashMap::new();
+        for e in events {
+            match e {
+                Event::Born {
+                    task,
+                    parent: Some(p),
+                } => {
+                    parent.entry(*task).or_insert(*p);
+                }
+                Event::Exec { task, exe, .. } => {
+                    if let Some(u) = self.unit_of_exe(exe) {
+                        own.entry(*task)
+                            .and_modify(|o| {
+                                if o.as_ref() != Some(&u) {
+                                    *o = None;
+                                }
+                            })
+                            .or_insert(Some(u));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut units_of: HashMap<TaskId, Option<String>> = HashMap::new();
+        let tasks: Vec<TaskId> = parent.keys().chain(own.keys()).copied().collect();
+        for t in tasks {
+            let mut chain = Vec::new();
+            let mut seen = HashSet::new();
+            let mut cur = Some(t);
+            let unit = loop {
+                let Some(c) = cur else { break None };
+                if let Some(u) = units_of.get(&c) {
+                    break u.clone();
+                }
+                chain.push(c);
+                if let Some(u) = own.get(&c) {
+                    break u.clone();
+                }
+                // a loop of parents (a broken file) names no unit
+                if !seen.insert(c) {
+                    break None;
+                }
+                cur = parent.get(&c).copied();
+            };
+            for c in chain {
+                units_of.insert(c, unit.clone());
+            }
+        }
+        self.units_of = units_of;
     }
 
     fn acc(&mut self, unit: &Option<String>) -> &mut UnitAcc {
@@ -172,13 +300,21 @@ impl<'a> Reducer<'a> {
     fn event(&mut self, e: Event) {
         match e {
             Event::Born { task, parent } => {
-                let inherited = parent.map(|p| self.owner(&p)).unwrap_or_default();
-                self.tasks.entry(task).or_insert(inherited);
+                let inherited = parent.and_then(|p| self.owner(&p).compile);
+                self.compiles.entry(task).or_insert(inherited);
             }
             Event::Exec { task, exe, argv } => self.exec(task, &exe, &argv),
             Event::Gone { task } => {
-                self.tasks.remove(&task);
+                self.compiles.remove(&task);
             }
+            Event::Loss {
+                task: Some(task),
+                loss:
+                    Loss {
+                        reason: reason @ (LossReason::UnreadPath | LossReason::PidInvisible),
+                        path: Some(path),
+                    },
+            } => self.unresolved(&task, reason, Path::new(&path), None, false),
             Event::Loss { task, loss } => {
                 let unit = task.and_then(|t| self.owner(&t).unit);
                 self.acc(&unit).losses.insert(loss);
@@ -198,16 +334,9 @@ impl<'a> Reducer<'a> {
     }
 
     fn exec(&mut self, task: TaskId, exe: &Path, argv: &[std::ffi::OsString]) {
-        let mut o = self.owner(&task);
-        let unit = self.t.exec_units.get(exe).or_else(|| {
-            // a copy of a unit's program (the run step's extract folder): its file name has the unit's hash
-            exe.file_name()
-                .and_then(|n| self.exec_names.get(n))
-                .and_then(Option::as_ref)
-        });
-        if let Some(u) = unit {
-            o.unit = Some(u.clone());
-            self.units.entry(u.clone()).or_default();
+        // the task's unit is known already (`plan_owners`); a unit's program still gives the unit its row
+        if let Some(u) = self.unit_of_exe(exe) {
+            self.units.entry(u).or_default();
         }
         let joined = argv
             .iter()
@@ -238,10 +367,9 @@ impl<'a> Reducer<'a> {
             && self.t.compile_units.contains_key(&h)
         {
             self.compile_ran.entry(h.clone()).or_insert(None);
-            o.compile = Some(h);
+            self.compiles.insert(task, Some(h));
         }
-        let unit_now = o.unit.clone();
-        self.tasks.insert(task, o);
+        let unit_now = self.owner(&task).unit;
         // A program that the build step made from another package's code: the unit reads that code through it, and the
         // code is not in the unit's closure, so the unit's key would not hold it (audit L3).
         if let Some(u) = unit_now
@@ -313,15 +441,17 @@ impl<'a> Reducer<'a> {
 
     fn writes(&mut self, c: &Call, name: &str) {
         let Some(last) = c.resolved.last() else {
-            if c.path.is_some() {
-                self.lose(&c.task, LossReason::UnreadPath, c.path.as_deref());
+            if let Some(p) = &c.path {
+                self.unresolved(&c.task, LossReason::UnreadPath, p, c.base.as_deref(), true);
             }
             return;
         };
         let class = self.t.mounts.class_of(&last.path);
+        let new_link = matches!(name, "symlink" | "symlinkat" | "link" | "linkat") && c.flags == 1;
+        if new_link {
+            self.links.insert(last.path.clone());
+        }
         if let Some((MountClass::Tree, _)) = class {
-            let new_link =
-                matches!(name, "symlink" | "symlinkat" | "link" | "linkat") && c.flags == 1;
             let dir_moved =
                 matches!(name, "rename" | "renameat" | "renameat2" | "rmdir") && last.dir;
             if new_link || dir_moved {
@@ -343,8 +473,8 @@ impl<'a> Reducer<'a> {
     /// folder, else `Stat`), never as content.
     fn reads(&mut self, c: &Call, existence: bool) {
         if c.resolved.is_empty() {
-            if c.path.is_some() {
-                self.lose(&c.task, LossReason::UnreadPath, c.path.as_deref());
+            if let Some(p) = &c.path {
+                self.unresolved(&c.task, LossReason::UnreadPath, p, c.base.as_deref(), false);
             }
             return;
         }
@@ -396,7 +526,19 @@ impl<'a> Reducer<'a> {
             }
         }
         match class {
-            MountClass::GitDir => self.lose(task, LossReason::GitDir, Some(path)),
+            MountClass::GitDir => {
+                // an object read by its name holds what its name says (design 15.3): no ref, no listing, no absent object
+                let named = exists
+                    && kind != ReadKind::List
+                    && path
+                        .strip_prefix(&mount)
+                        .ok()
+                        .and_then(Path::to_str)
+                        .is_some_and(git_object_name);
+                if !named {
+                    self.lose(task, LossReason::GitDir, Some(path));
+                }
+            }
             MountClass::Output => {
                 // a read by a task of no unit (cargo, nextest, the stage's script) is the build tool's own: it keys
                 // nothing, whatever an older job left in the folder. A unit's read of an old file is stale unless the
@@ -431,6 +573,59 @@ impl<'a> Reducer<'a> {
     /// PATH, or a folder above it, is named by the build step.
     fn output_named(&self, path: &Path) -> bool {
         path.ancestors().any(|a| self.t.outputs_named.contains(a))
+    }
+
+    /// Design 15.3 (1): PATH (relative to BASE, when it is relative) did not resolve; REASON is the loss that it is when
+    /// it cannot be placed. It is placed by its text, made lexical, unless a link that the job made is on its way (its
+    /// target is not known). A covered mount holds it: the image, an artifact or the kernel's files for every task; the
+    /// job's scratch and outputs as a read does (the write log decides). A tree path is a read of its owner, with each
+    /// folder on the way. A WRITE is placed only where no later read depends on its log: the image, the kernel's files,
+    /// and the outputs of a task of no unit.
+    fn unresolved(
+        &mut self,
+        task: &TaskId,
+        reason: LossReason,
+        path: &Path,
+        base: Option<&Path>,
+        write: bool,
+    ) {
+        let full = match base {
+            _ if path.is_absolute() => path.to_path_buf(),
+            Some(b) if b.is_absolute() => b.join(path),
+            // a relative path with no place
+            _ => return self.lose(task, reason, Some(path)),
+        };
+        let (end, walked) = lexical(&full);
+        if walked.iter().chain([&end]).any(|p| self.links.contains(p)) {
+            return self.lose(task, reason, Some(path));
+        }
+        let Some((class, mount)) = self.t.mounts.class_of(&end) else {
+            return self.lose(task, reason, Some(path));
+        };
+        let unit = self.owner(task).unit;
+        match class {
+            MountClass::Artifact | MountClass::Kernel => {}
+            MountClass::Output if write && unit.is_none() => {}
+            MountClass::Output | MountClass::Scratch if !write => {
+                self.read(task, &end, ReadKind::Content, true);
+            }
+            MountClass::Tree if !write => {
+                for folder in walked
+                    .iter()
+                    .filter(|w| w.starts_with(&mount) && **w != mount && **w != end)
+                {
+                    self.read(task, folder, ReadKind::Stat, true);
+                }
+                self.read(task, &end, ReadKind::Content, true);
+            }
+            // an unresolved path under `.git` is no object read by its name
+            MountClass::GitDir if !write => self.lose(task, LossReason::GitDir, Some(&end)),
+            MountClass::Output
+            | MountClass::Scratch
+            | MountClass::Tree
+            | MountClass::GitDir
+            | MountClass::Probe => self.lose(task, reason, Some(path)),
+        }
     }
 
     fn tree_read(&mut self, owner: &Owner, rel: &str, kind: ReadKind) {
@@ -554,7 +749,9 @@ impl<'a> Reducer<'a> {
 /// The recording of one stage, from its events in order.
 pub fn reduce(events: impl Iterator<Item = Event>, t: &Tables) -> Recorded {
     let mut r = Reducer::new(t);
-    for e in in_number_order(events.collect()) {
+    let events = in_number_order(events.collect());
+    r.plan_owners(&events);
+    for e in events {
         r.event(e);
     }
     r.finish()

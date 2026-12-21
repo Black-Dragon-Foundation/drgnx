@@ -538,6 +538,22 @@ Else the stage runs as before and the recorder says why it recorded nothing (`Ou
   artifacts: cargo's registry is read by every compile, and its content is fixed by `Cargo.lock`, which is a stage
   input. A tree's `TreeIndex` keeps each directory's children, so the check of a `Dir` entry costs that directory, not
   the whole listing.
+- Losses (design 15.3, 2026-12-21):
+  - A path that did not resolve (`UnreadPath`, or `PidInvisible` with a path) is placed by its text, with `.` and `..`
+    taken out, when it is absolute (or relative to a known folder) and no link that the job made is on its way. Under the
+    image, an artifact or `/proc`, `/sys`, `/dev` it is no loss. Under the job's scratch and outputs it is a read there
+    (the write log decides, as for a resolved read). Under the tree it is a read of its owner, and each folder on the way
+    (also one that a `..` took off) is a `Stat` read. A relative path with no folder, a path behind a job-made link and a
+    path under no mount stay losses. A write that did not resolve is placed only where no later read depends on its log
+    (the image, `/proc`, and the outputs of a task of no unit).
+  - A read under `.git` of an object by its name (a loose object, a pack, its `.idx` or `.rev`) that is there is no
+    loss: the name holds the content. A ref, a listing and an absent object are still `GitDir`.
+  - A task's unit is found from all the events before the reducer reads the first one: the unit of the program that the
+    task ran, else its parent's. A task that ran the programs of two units, and its subtree, have no certain owner: their
+    reads are stage-wide, so a change misses every unit (never a wrong hit). A loss of a task that is not known stops the
+    stage.
+  - Only a stage loss of the closed list `LossReason::stage_wide` stops every unit (`leidangr` adds it to each unit's
+    losses). `StaleOutput` and `UnauditedCompile` are not in it; every other reason is.
 
 ## Keys
 

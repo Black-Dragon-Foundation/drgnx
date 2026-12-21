@@ -52,6 +52,31 @@ impl LossReason {
     pub fn never_recordable(self) -> bool {
         matches!(self, LossReason::ForeignView)
     }
+
+    /// Whether this loss, made by a task of no unit, keeps every unit of the stage from its record (design 15.3, the
+    /// closed list of real holes). A stale output and an unaudited compile only ever name one unit's input (the reducer
+    /// gives them to a unit, and the compile verdicts carry the rest), so they stop no other unit. Every other reason is
+    /// a hole that no unit's key can hold. A new reason must take a side here: there is no default arm.
+    pub fn stage_wide(self) -> bool {
+        match self {
+            LossReason::StaleOutput | LossReason::UnauditedCompile => false,
+            LossReason::ForeignAbi
+            | LossReason::ForeignView
+            | LossReason::UnreadPath
+            | LossReason::PidInvisible
+            | LossReason::TreeChanged
+            | LossReason::GitDir
+            | LossReason::Escape
+            | LossReason::CrossUnit
+            | LossReason::Network
+            | LossReason::ListenerRefused
+            | LossReason::Writer
+            | LossReason::Stopped
+            | LossReason::Overflow
+            | LossReason::RecorderGone
+            | LossReason::FactsChanged => true,
+        }
+    }
 }
 
 /// One loss: the reason and, when known, the path.

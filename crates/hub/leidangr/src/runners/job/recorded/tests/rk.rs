@@ -314,6 +314,31 @@ fn a_stage_loss_that_can_be_lifted_gives_no_tree_pass() {
     assert!(ev.tree_passes.is_empty());
 }
 
+// [D] pure (design 15.3): a loss of the stage keeps every unit from its record only when it is of a real-hole kind; a
+// kind that only a unit's task makes is no hole of the other units
+#[test]
+fn only_a_real_hole_of_the_stage_stops_every_unit() {
+    let mut rec = recording("7.3.6", &[]);
+    rec.outcome = Outcome::Incomplete(vec![
+        Loss {
+            reason: LossReason::StaleOutput,
+            path: Some("/outputs/target/x".into()),
+        },
+        Loss {
+            reason: LossReason::UnauditedCompile,
+            path: None,
+        },
+    ]);
+    let ev = of(&rec, &id(), &files(), &passed(), None, 4);
+    assert_eq!(ev.manifests.len(), 2, "a and b keep their records");
+    rec.outcome = Outcome::Incomplete(vec![Loss {
+        reason: LossReason::UnreadPath,
+        path: Some("a/b".into()),
+    }]);
+    let ev = of(&rec, &id(), &files(), &passed(), None, 4);
+    assert!(ev.manifests.is_empty(), "an unresolved path of the stage");
+}
+
 // [D] pure: the recording of the stage says how many units passed and how many of them it has no reads for
 #[test]
 fn the_stage_row_counts_the_passed_units_and_the_unread_ones() {

@@ -792,3 +792,212 @@ fn a_test_program_run_from_the_target_folder_maps_to_its_unit() {
     );
     assert!(r.stage_wide.is_empty(), "{:?}", r.stage_wide);
 }
+
+/// A loss that njosn sent for task T: a path it could not resolve (REASON `UnreadPath` or `PidInvisible`).
+fn unresolved(t: u32, reason: LossReason, path: &str) -> Event {
+    Event::Loss {
+        task: Some(task(t)),
+        loss: Loss {
+            reason,
+            path: Some(path.into()),
+        },
+    }
+}
+
+/// Design 15.3 (1): a path that did not resolve, under a mount whose key holds it (the image, an artifact, `/proc`, the
+/// job's scratch, the build tool's outputs), is no loss: neither of the stage nor of a unit.
+#[test]
+fn covered_paths_that_did_not_resolve_are_no_losses() {
+    let mut ev = two_units();
+    for (reason, path) in [
+        (
+            LossReason::UnreadPath,
+            "/usr/lib/x/../glibc-hwcaps/libm.so.6",
+        ),
+        (LossReason::PidInvisible, "/proc/self/fd/4"),
+        (LossReason::UnreadPath, "/tmp/.tmpA/f"),
+        (LossReason::PidInvisible, "/cache/vendor/Cargo.toml"),
+        (LossReason::UnreadPath, "/outputs/target/debug/build/x"),
+    ] {
+        ev.push(unresolved(1, reason, path));
+    }
+    ev.push(unresolved(10, LossReason::UnreadPath, "/tmp/.tmpB/g"));
+    let r = reduce(ev.into_iter(), &tables());
+    assert_eq!(r.outcome, Outcome::Complete);
+    assert!(r.units["a"].losses.is_empty(), "{:?}", r.units["a"].losses);
+}
+
+/// Design 15.3 (1): a tree path that did not resolve is a read of its owner, with each folder on the way, the one that a
+/// `..` took off included (a link of the tree there is a file of the listing, so a change of it is a miss).
+#[test]
+fn an_unresolved_tree_path_is_a_read_with_its_folders() {
+    let mut ev = two_units();
+    ev.push(unresolved(
+        10,
+        LossReason::UnreadPath,
+        "/work/src/sub/../lib.rs",
+    ));
+    ev.push(unresolved(1, LossReason::PidInvisible, "/work/.gitconfig"));
+    let r = reduce(ev.into_iter(), &tables());
+    assert!(r.units["a"].losses.is_empty(), "{:?}", r.units["a"].losses);
+    assert_eq!(
+        reads(&r.units, "a"),
+        vec![
+            ("src".to_string(), ReadKind::Stat),
+            ("src/lib.rs".to_string(), ReadKind::Content),
+            ("src/sub".to_string(), ReadKind::Stat)
+        ]
+    );
+    assert_eq!(r.outcome, Outcome::Complete);
+    assert!(r.stage_wide.contains(&Read {
+        path: ".gitconfig".into(),
+        kind: ReadKind::Content
+    }));
+}
+
+/// Design 15.3 (1): a path that did not resolve and goes through a link that the job made is a loss: the link's target
+/// is not known.
+#[test]
+fn an_unresolved_path_behind_a_link_the_job_made_stays_a_loss() {
+    let mut ev = two_units();
+    ev.push(call(
+        10,
+        CallKind::Change,
+        "symlinkat",
+        1,
+        vec![step("/tmp/l", false, false)],
+    ));
+    ev.push(unresolved(10, LossReason::UnreadPath, "/tmp/l/f"));
+    let r = reduce(ev.into_iter(), &tables());
+    assert_eq!(reasons(&r.units["a"].losses), vec![LossReason::UnreadPath]);
+}
+
+/// Design 15.3 (1): a relative path that did not resolve has no place: a loss of its owner, and of the whole stage when
+/// its task has no unit.
+#[test]
+fn a_relative_path_that_did_not_resolve_stays_a_loss() {
+    let mut ev = two_units();
+    ev.push(unresolved(10, LossReason::UnreadPath, "a/b"));
+    let r = reduce(ev.clone().into_iter(), &tables());
+    assert_eq!(reasons(&r.units["a"].losses), vec![LossReason::UnreadPath]);
+    ev.push(unresolved(1, LossReason::UnreadPath, "a/b"));
+    let r = reduce(ev.into_iter(), &tables());
+    assert!(
+        matches!(r.outcome, Outcome::Incomplete(_)),
+        "{:?}",
+        r.outcome
+    );
+}
+
+/// Design 15.3 (1): a git object read by its name holds what its name says; the rest of `.git` (a ref, a listing, an
+/// object that is not there) is still a loss.
+#[test]
+fn a_git_object_read_by_its_name_is_covered_and_the_rest_of_git_is_not() {
+    let hex38 = "0123456789abcdef0123456789abcdef012345";
+    let mut ev = two_units();
+    ev.push(read_file(10, &format!("/work/.git/objects/ab/{hex38}")));
+    ev.push(read_file(
+        10,
+        &format!("/work/.git/objects/pack/pack-ab{hex38}.idx"),
+    ));
+    ev.push(read_file(10, "/work/.git/HEAD"));
+    ev.push(call(
+        10,
+        CallKind::Open,
+        "openat",
+        0,
+        vec![step(format!("/work/.git/objects/cd/{hex38}"), false, false)],
+    ));
+    let r = reduce(ev.into_iter(), &tables());
+    let paths: Vec<Option<String>> = r.units["a"].losses.iter().map(|l| l.path.clone()).collect();
+    assert_eq!(
+        reasons(&r.units["a"].losses),
+        vec![LossReason::GitDir, LossReason::GitDir]
+    );
+    assert!(paths.contains(&Some("/work/.git/HEAD".into())), "{paths:?}");
+}
+
+/// A call of a thread TID of the process TGID.
+fn thread_read(tid: u32, tgid: u32, p: &str) -> Event {
+    let mut e = read_file(tid, p);
+    if let Event::Call(c) = &mut e {
+        c.task = TaskId {
+            tid,
+            tgid,
+            start: 1,
+        };
+    }
+    e
+}
+
+/// Design 15.3 (2): a task belongs to the unit of its process tree, whatever the order of the events in the file: a
+/// thread that the file shows before its process's program is known is of that program's unit.
+#[test]
+fn a_thread_seen_before_its_process_exec_belongs_to_the_process_unit() {
+    let ev = vec![
+        born(1, None),
+        exec(1, "/usr/bin/cargo", &["cargo"]),
+        born(10, Some(1)),
+        Event::Born {
+            task: TaskId {
+                tid: 11,
+                tgid: 10,
+                start: 1,
+            },
+            parent: Some(task(10)),
+        },
+        thread_read(11, 10, "/work/t.rs"),
+        exec(10, "/outputs/target/debug/deps/a-111", &["a"]),
+    ];
+    let r = reduce(ev.into_iter(), &tables());
+    assert_eq!(
+        reads(&r.units, "a"),
+        vec![("t.rs".to_string(), ReadKind::Content)]
+    );
+    assert!(r.stage_wide.is_empty(), "{:?}", r.stage_wide);
+}
+
+/// Design 15.3 (2): an owner that is not certain gives a miss, never a hit. A task with no known parent, and the tree of a
+/// process that ran the programs of two units, give their reads to the whole stage (every unit's key holds them, so a
+/// change of one misses every unit); a loss of a task that is not known stops the whole stage.
+#[test]
+fn an_owner_that_is_not_certain_gives_a_miss_never_a_hit() {
+    let mut ev = two_units();
+    ev.push(born(30, None));
+    ev.push(read_file(30, "/work/shared.txt"));
+    ev.push(born(40, Some(1)));
+    ev.push(exec(40, "/outputs/target/debug/deps/a-111", &["a"]));
+    ev.push(exec(40, "/outputs/target/debug/deps/b-222", &["b"]));
+    ev.push(born(41, Some(40)));
+    ev.push(read_file(41, "/work/c.txt"));
+    let r = reduce(ev.clone().into_iter(), &tables());
+    for p in ["shared.txt", "c.txt"] {
+        assert!(
+            r.stage_wide.contains(&Read {
+                path: p.into(),
+                kind: ReadKind::Content
+            }),
+            "{p} in {:?}",
+            r.stage_wide
+        );
+        for u in ["a", "b"] {
+            assert!(
+                !reads(&r.units, u).iter().any(|(q, _)| q == p),
+                "{p} given to {u}"
+            );
+        }
+    }
+    ev.push(Event::Loss {
+        task: None,
+        loss: Loss {
+            reason: LossReason::PidInvisible,
+            path: None,
+        },
+    });
+    let r = reduce(ev.into_iter(), &tables());
+    assert!(
+        matches!(r.outcome, Outcome::Incomplete(_)),
+        "{:?}",
+        r.outcome
+    );
+}

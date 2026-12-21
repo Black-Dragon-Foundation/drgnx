@@ -207,7 +207,12 @@ pub fn of(
     let stage_losses = match &rec.outcome {
         Outcome::Untraced(_) => return out,
         Outcome::Complete => vec![],
-        Outcome::Incomplete(l) => l.clone(),
+        // only a real hole of the stage stops every unit (design 15.3): the closed list is `LossReason::stage_wide`
+        Outcome::Incomplete(l) => l
+            .iter()
+            .filter(|l| l.reason.stage_wide())
+            .cloned()
+            .collect(),
     };
     // one index of the listing for the whole job: no unit and no compile line scans the listing
     let index = TreeIndex::of(files);
