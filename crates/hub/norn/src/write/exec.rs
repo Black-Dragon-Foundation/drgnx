@@ -18,7 +18,7 @@ pub struct ExecNew {
     pub starter: Option<String>,
     pub argv: Vec<String>,
     pub cwd: String,
-    /// `cargo`, `ert`, `domr`, `other` or `container`.
+    /// `cargo`, `ert`, `other` or `container`.
     pub kind: String,
     pub timebox_s: i64,
     /// Seconds since the epoch.

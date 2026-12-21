@@ -1502,6 +1502,22 @@ fn pack_lint_prints_file_and_line() {
     assert!(lines[0].starts_with(".drgnx/jobs.toml:7:"), "{}", lines[0]);
 }
 
+/// [D] pure: `pack schema` takes no argument and prints this binary's pack schema, the text of an install contract
+#[test]
+fn pack_schema_prints_the_readers_schema_as_the_contract_file_takes_it() {
+    assert!(matches!(
+        p(&["pack", "schema"]).unwrap().sub,
+        Sub::PackSchema
+    ));
+    assert!(p(&["pack", "schema", "extra"]).is_err());
+    let printed: vordr::contract::PackSchema = serde_json::from_str(&pack_schema()).unwrap();
+    assert_eq!(printed, vordr::contract::schema());
+    assert!(
+        printed.version >= 1 && !printed.stage.is_empty(),
+        "{printed:?}"
+    );
+}
+
 /// [D] pure
 #[test]
 fn pack_show_marks_overlay_replacements() {

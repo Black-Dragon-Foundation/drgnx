@@ -10,6 +10,7 @@ pub mod clean;
 pub mod editor;
 pub mod gate;
 pub mod host;
+pub mod kits;
 pub mod last;
 pub mod links;
 pub mod manifest;
@@ -275,6 +276,10 @@ pub trait Host {
     /// (the check failed, or it did not end in time).
     fn canary_verdict(&self, b: &saman::Blocking, layout: &Layout, name: &str)
     -> villa::Result<()>;
+    /// The agent kits in the user's files that the new version's `agents setup --check` finds out of date ([`kits`]):
+    /// asked, never written.
+    fn kit_drift(&self, b: &saman::Blocking, layout: &Layout)
+    -> villa::Result<Vec<kits::KitDrift>>;
     /// Can the user be asked (a terminal, and no `--json`)?
     fn terminal(&self) -> bool;
     /// The user's yes or no.
@@ -1095,6 +1100,16 @@ fn finish(
             "  runners not upgraded: {}; each runs its old bundle until: ratatoskr runner upgrade NAME",
             names.join(", ")
         ));
+    }
+    // the agent kits: the new version is asked what it would write, and nothing is written (rule 4)
+    match host.kit_drift(b, layout) {
+        Ok(drifts) => kits::lines(&drifts).iter().for_each(|l| host.say(l)),
+        Err(e) => {
+            warnings += 1;
+            host.say(&format!(
+                "WARNING: the agent kits were not checked ({e}): ratatoskr agents setup --kind K --user --check"
+            ));
+        }
     }
     let state = runstav::paths::state_dir(env);
     let mut say = |l: &str| host.say(&format!("  {l}"));

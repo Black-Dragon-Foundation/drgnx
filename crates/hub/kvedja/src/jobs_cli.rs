@@ -10,7 +10,8 @@
 //!   `--wait` (the default) it writes `summary.txt` (`STAGE rc=N`) and one log per stage into DIR and exits 0, 1 or 75.
 //! - `jobs run [--light] [--machine M] [--mem MIB] [--feature F]… --image NAME -- CMD…`: one container job.
 //! - `jobs pin add|rm ID`, `jobs pin list`; `jobs artifacts [--kind K]`.
-//! - `jobs pack show [--json] [--overlay DIR] [WORKTREE]`, `jobs pack lint FILE`: the project file, read here.
+//! - `jobs pack show [--json] [--overlay DIR] [WORKTREE]`, `jobs pack lint FILE`: the project file, read here;
+//!   `jobs pack schema`: what this binary's pack reader knows, as JSON (a project's install contract).
 //! - `jobs green WORKTREE|COMMIT [--run [--wait]] [--tag T]`: whether every unit of the project's `[gate]` has a pass
 //!   record at that tree (`MISSING stage unit` lines); exit 0 green, 1 something missing, 2 no answer. `--wait`
 //!   follows the missing stages' check to its end and asks again.
@@ -135,6 +136,8 @@ pub enum Sub {
     PackLint {
         file: PathBuf,
     },
+    /// `pack schema`: what this binary's pack reader knows, as JSON (the install contract's file).
+    PackSchema,
     Retire {
         names: Vec<String>,
     },
@@ -540,7 +543,14 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                     file: one("a file", r)?.into(),
                 }
             }
-            _ => return Err(bad("pack is `show [WORKTREE]` or `lint FILE`")),
+            Some((v, r)) if v == "schema" => {
+                allowed(&[])?;
+                if let Some(extra) = r.first() {
+                    return Err(bad(format!("unexpected argument {extra:?}")));
+                }
+                Sub::PackSchema
+            }
+            _ => return Err(bad("pack is `show [WORKTREE]`, `lint FILE` or `schema`")),
         },
         Some("retire") => {
             allowed(&[])?;
@@ -901,7 +911,9 @@ impl JobsCommand {
                 }
                 ("jobs/allow", p)
             }
-            Sub::PackShow { .. } | Sub::PackLint { .. } | Sub::Retire { .. } => return None,
+            Sub::PackShow { .. } | Sub::PackLint { .. } | Sub::PackSchema | Sub::Retire { .. } => {
+                return None;
+            }
         })
     }
 }
@@ -1482,6 +1494,12 @@ pub fn pack_lint(text: &str, file: &str) -> Vec<String> {
         .collect()
 }
 
+/// `jobs pack schema`: this binary's pack schema as pretty JSON, the text a project keeps as its install contract
+/// (`vordr::contract`).
+pub fn pack_schema() -> String {
+    serde_json::to_string_pretty(&vordr::contract::schema()).unwrap_or_default()
+}
+
 /// `git worktree remove` of PATH without `--force`: a worktree with changes (or untracked files) is refused with git's
 /// words.
 pub fn remove_worktree(b: &saman::Blocking, path: &Path) -> villa::Result<()> {
@@ -1905,7 +1923,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
         Ok(c) => c,
         Err(e) => return fail("no working directory", e),
     };
-    // these two read files here and need no hub
+    // these read files here, or nothing, and need no hub
     match &cmd.sub {
         Sub::PackLint { file } => {
             let path = cwd.join(file);
@@ -1918,6 +1936,10 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
                 say(l);
             }
             return i32::from(!lines.is_empty());
+        }
+        Sub::PackSchema => {
+            say(&pack_schema());
+            return 0;
         }
         Sub::PackShow { worktree, overlay } => {
             return pack_show_cmd(b, &cwd, worktree.as_deref(), overlay.as_deref(), cmd.json);

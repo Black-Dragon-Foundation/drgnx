@@ -9,6 +9,7 @@
 //! - [`evidence`]: one fact a gate reads, bound to a task.
 //! - [`jobs`]: a project's job pack (`.drgnx/jobs.toml`): stages, artifacts, toolchains, caches, pipelines and the
 //!   gate, with `file:line` refusals.
+//! - [`contract`]: the install contract: the install stage keeps to the previous release's pack schema.
 //! - [`pack`]: a rule pack (the gates' rules and parameters) and the policy paths a tip can't change alone.
 //! - [`redfirst`], [`gates`]: red first, trailers, the author check, waivers.
 //! - [`notes`]: a merge's structured intent notes and what they must cover.
@@ -21,6 +22,7 @@
 
 pub mod batch;
 pub mod closure;
+pub mod contract;
 mod deps;
 pub use deps::is_resolving_fetch;
 pub mod evidence;

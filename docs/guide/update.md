@@ -82,6 +82,15 @@ The steps, in order:
    rules, in the clean worktree that holds the commit. A pack that the installed hub refuses (keys of another version,
    a newer one or an older one) stops the update at once (exit 2), with the refusals, and nothing is built.
 
+   **The install contract.** A release builds the next release: the `install-bundle` stage, and every stage, artifact,
+   toolchain and cache it reaches, may use only the pack features that the previous release knows. The repository keeps
+   the previous release's schema in `test/jobs/install-contract.json` (the keys of each table, the row parsers, the
+   built-in presets, the placeholders and the newest format, as `ratatoskr jobs pack schema` prints them). A test
+   (`vordr::contract`) reads the pack against that file, so a change that the installed hub could not build is red in
+   the gate, never at install time. A new pack feature reaches the install stage one release after it ships. Before the
+   first tag, "the previous release" is the installed hub: after each install, write the file again with the installed
+   hub's `ratatoskr jobs pack schema > test/jobs/install-contract.json`, and commit it.
+
    **When the installed hub cannot build or judge the commit** (its pack is refused, or its runner system does not
    answer), the refusal says how to go on without it. On a machine that can build, in a clean worktree at the commit,
    run `bash xtask/runner-bundle.sh --install DIR`. Then run `ratatoskr update --from DIR --force --runners later`.
@@ -125,7 +134,13 @@ The steps, in order:
     canary) on the hub's event `runners/health-ended` (no polling) and says its verdict: "canary passed", or a warning with the reason. With `--runners later` the update
     names the runners it left (`runners not upgraded: …`); each gets the bundle at its next link, when it holds no
     attempt, or at `ratatoskr runner upgrade NAME`.
-12. Clean up (below) and report. A warning count shows at the end.
+12. Ask about your agent kits. For each agent CLI whose user files hold drgnx's server (`ratatoskr agents setup
+    --user`), the update runs the new build's `agents setup --kind K --user --check`. A kit that the new build would
+    write differently is told with the changes and the command that writes them (`ratatoskr agents setup --kind K
+    --user`); **the update writes nothing** in your agent files: they are yours, and you may have taken drgnx's server
+    or hooks out on purpose (then the kit is not set up, and nothing is asked). A kit that differs is no warning; a check
+    that does not answer is one.
+13. Clean up (below) and report. A warning count shows at the end.
 
 ## What an update never assumes
 
@@ -145,6 +160,8 @@ An agent CLI starts its MCP servers once and keeps them. After step 6 the hub of
 of your agent are still the old binary. This does not break them: `drgnx` (`ratatoskr mcp-bridge`) passes every line to
 the hub, and the hub runs the tools, so the old process decodes no answer of the new hub. They connect again when the hub is back (a call that comes while the hub
 is away waits, then answers "drgnx hub restarting; retry"). You do not run `/mcp` and you do not restart the agent.
+When the new build writes its kit differently (new skills, other hook entries), step 12 tells you and names the
+command; your files change only when you run it.
 
 ## runtime.db step 9
 

@@ -4374,7 +4374,8 @@ container has no user namespaces for bwrap, so CI runs them in `escape-host`'s s
 tier run on it where the kernel has Landlock ABI 9 and on the full tier elsewhere (no runner has ABI 9 yet).
 
 **Rows and failure classes.** `result.json` keeps every row of the whole log (`End.rows`, read a line at a time by
-`vordr::rows::Reader`, whatever the job's kind: cargo test, ERT and domr lines don't overlap): its name, verdict
+`vordr::rows::Reader`, whatever the job's kind: cargo test and ERT lines don't overlap; a local job has no `domr` kind
+any more, and `exec/start` refuses it): its name, verdict
 (`pass`, `skip`, `fail`) and a failure's class — `assert` (a panic or a `should` in the test), `build` (a compile error,
 an ERT void function or a file that didn't load; it carries the symbols the errors say are missing: rustc's
 `vordr::rows::MISSING` codes, `(void-function S)`), `error`, `timeout` and `infra`. A compile error is the row
