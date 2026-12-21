@@ -1188,7 +1188,8 @@ fn signal_after_the_receive(opts: InstallOptions) -> AfterSignal {
                 unsafe { libc::sigaction(libc::SIGUSR1, &act, std::ptr::null_mut()) },
                 0
             );
-            let path = cstr("/tmp/njosn-killable");
+            // a path that exists: the answer is `continue`, so the kernel then does the open
+            let path = cstr("/proc/self/status");
             let fd = njosn::install(&opts).expect("install");
             fd_tx.send(fd).expect("the fd");
             ptr_tx.send(path.as_ptr() as u64).expect("the path");
