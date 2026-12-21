@@ -33,9 +33,11 @@ fn text(o: &Output) -> String {
     )
 }
 
-/// The field NAME of this process's `/proc/self/status`.
+/// The field NAME of this process's status file, `/proc/PID/status` (eitri never follows a link, and `/proc/self` is
+/// one: the `nested-plain` proof of 2026-12-21 failed on it).
 fn status(b: &saman::Blocking, name: &str) -> String {
-    let s = eitri::read_string(b, Path::new("/proc/self/status"), eitri::SMALL_FILE).unwrap();
+    let at = format!("/proc/{}/status", std::process::id());
+    let s = eitri::read_string(b, Path::new(&at), eitri::SMALL_FILE).unwrap();
     s.lines()
         .find_map(|l| l.strip_prefix(&format!("{name}:")))
         .unwrap_or_else(|| panic!("no {name} in /proc/self/status"))
