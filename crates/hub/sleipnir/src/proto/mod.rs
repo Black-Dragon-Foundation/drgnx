@@ -47,7 +47,8 @@ pub use testprogress::{RunningTest, TestProgress};
 /// that folder's merge or walk ends (an event, no timer).
 /// 17: the `disk-policy` frame's kind rules carry `idle_s`, the age at which the runner's report reads an item as
 /// evictable (a policy with none reads it as never aging).
-pub const PROTO_VERSION: u32 = 17;
+/// 18: `pong`'s slow call carries `queued_ms`, the call's time in its class's queue apart from its run time (`age_ms`).
+pub const PROTO_VERSION: u32 = 18;
 
 #[cfg(test)]
 mod shape;
