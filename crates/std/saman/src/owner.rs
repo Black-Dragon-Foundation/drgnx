@@ -600,6 +600,36 @@ mod tests {
         assert_eq!(owner.join().expect("the owner ran").len(), 1);
     }
 
+    // [D] pure (the c46 gate's 300 s hang) a blocking ask whose answer is lost ends at the real deadline too, also when the
+    // asker's clock is a `stund::Manual` that never moves: the error says it was the real one (a lost answer, not a
+    // protocol's time)
+    #[test]
+    fn a_lost_answer_ends_at_the_real_deadline_under_a_virtual_clock() {
+        let clock = stund::Manual::default();
+        let _on = clock.on_this_thread();
+        let (mb, mut inbox) = Mailbox::<M>::new("t", 4);
+        // the owner keeps every reply until its mailbox ends: none is ever sent
+        let _owner = crate::spawn_thread("t-owner", move |_b| {
+            let mut held = vec![];
+            while let Some(b) = inbox.batch(8) {
+                held.extend(b.msgs);
+            }
+            held.len()
+        })
+        .expect("a thread");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _asker = crate::spawn_thread("t-asker", move |_b| {
+            let got = mb.ask_within(M::Ask, std::time::Duration::from_millis(200));
+            crate::delivered(tx.send(got.map_err(|e| e.to_string())), "the ask's end");
+        })
+        .expect("a thread");
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the ask ended within real seconds");
+        let e = got.expect_err("no answer came");
+        assert!(e.contains("lost answer"), "{e}");
+    }
+
     // a blocking ask that the owner answers at once returns on the reply itself: at most one wake (the reply's), never a
     // look at an interval; counted in wakes, never on a clock. The asker's clock is a `stund::Manual` that never moves,
     // so its deadline never passes: an `Ok` is the reply's end of the wait (a wait for the deadline would hang here)

@@ -26,8 +26,17 @@ pub(super) enum Waited<T> {
     Got(T),
     /// The sender ended with no answer.
     Gone,
-    /// The bound passed first.
-    Late,
+    /// The bound passed first, on the clock that DEADLINE names.
+    Late(Deadline),
+}
+
+/// Which deadline of a bounded wait ended it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Deadline {
+    /// The clock the thread reads (the hub's, or a test's virtual one): the bound as a protocol or the hub sets it.
+    Virtual,
+    /// The system's clock: an answer that never came (a lost answer), also while a virtual clock stands still.
+    Real,
 }
 
 /// What RX gives within BOUND on the hub's clock (stund's: the hub's own, or a test's `stund::Manual`, which this thread
@@ -43,7 +52,7 @@ pub(super) fn recv_until<T>(
             Ok(v) => return Waited::Got(v),
             Err(mpsc::RecvTimeoutError::Disconnected) => return Waited::Gone,
             Err(mpsc::RecvTimeoutError::Timeout) if crate::clock::now() >= until => {
-                return Waited::Late;
+                return Waited::Late(Deadline::Virtual);
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
@@ -58,7 +67,7 @@ pub(super) fn recv_within<T>(
 ) -> Option<T> {
     match recv_until(b, rx, bound) {
         Waited::Got(v) => Some(v),
-        Waited::Gone | Waited::Late => None,
+        Waited::Gone | Waited::Late(_) => None,
     }
 }
 
@@ -380,7 +389,7 @@ impl Writer {
             Waited::Gone
         };
         self.state = match waited {
-            Waited::Late => {
+            Waited::Late(_) => {
                 self.thread = Some(thread);
                 let (call, since) = self.shared.call();
                 WriterState::Stuck { since, call }
@@ -680,6 +689,32 @@ mod tests {
 
     fn placed_event() -> Event {
         placed(super::super::phase::Site::Runner("r1".into()), 1, 100)
+    }
+
+    // [D] pure (the c46 gate's 300 s hang) a bounded wait whose answer is lost ends at the real deadline too, also when the
+    // thread's clock is a `stund::Manual` that never moves, and it says it was the real one
+    #[test]
+    fn a_lost_answer_ends_at_the_real_deadline_under_a_virtual_clock() {
+        saman::entry(|b2| {
+            let clock = stund::Manual::default();
+            let _on = clock.on_this_thread();
+            let (keep, rx) = std::sync::mpsc::channel::<()>();
+            let (tx, done) = std::sync::mpsc::channel();
+            let _waiter = saman::spawn_thread("t-wait", move |b| {
+                let w = super::recv_until(b, &rx, std::time::Duration::from_millis(200));
+                let which = match w {
+                    super::Waited::Late(d) => Some(d),
+                    _ => None,
+                };
+                saman::delivered(tx.send(which), "the wait's end");
+            })
+            .unwrap();
+            let which = saman::recv_timeout(b2, &done, std::time::Duration::from_secs(10))
+                .expect("the wait ended within real seconds");
+            assert_eq!(which, Some(super::Deadline::Real));
+            drop(keep);
+        })
+        .unwrap();
     }
 
     // [D] pure (finding 5): one version per batch. Two commands of one turn report the same version, the store's version
