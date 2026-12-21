@@ -351,6 +351,28 @@ impl Drop for Ends {
     }
 }
 
+/// Held by the store thread's body: when the thread unwinds from a panic, the store's state is `Ended(Panicked)` through
+/// its one transition, and the owner is woken to read it. A quiet end writes nothing here (the thread wrote `Closed`).
+struct PanicEnd {
+    track: Track,
+    wake: Option<crate::writes::OnAcks>,
+}
+
+impl Drop for PanicEnd {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        tracing::error!("the urdr store thread panicked: the store has ended");
+        self.track.transition(Input::Panicked);
+        if let Some(wake) = &self.wake
+            && std::panic::catch_unwind(std::panic::AssertUnwindSafe(wake.as_ref())).is_err()
+        {
+            tracing::warn!("a store's owner wake panicked");
+        }
+    }
+}
+
 impl Drop for Store {
     fn drop(&mut self) {
         // the owner's drop ends the thread: a handle left is served `Error::Closed`, and the last of them joins it
@@ -712,6 +734,10 @@ impl Store {
             None => track.transition(crate::serve::input_of(outcome.as_ref())),
         }
         let (acks_tx, acks) = watch::channel(0);
+        let on_panic = PanicEnd {
+            track: track.clone(),
+            wake: writes.on_acks.clone(),
+        };
         let serve = Serve::new(crate::serve::Parts {
             spec,
             writes,
@@ -739,6 +765,8 @@ impl Store {
             move |b| {
                 // a panic of a request reads as `Dead`, a quiet end as `Idle`
                 let _alive = mine.guard();
+                // a panic of the thread itself is its end, written as it unwinds (never found out later by a close)
+                let _on_panic = on_panic;
                 mark_own_thread();
                 // the pressure, the frames that wait for a checkpoint and the sync thread: this thread is their one writer,
                 // and a restart starts the pressure `Normal` again
@@ -843,6 +871,17 @@ impl Store {
     /// The end of a store whose close was `Stuck`, waited for with no bound: `Ended`. Only the forced end's wait calls
     /// it (the process ends first when the thread does not). Blocking: not for an async worker.
     pub fn join(&self) -> StoreState {
+        // the thread writes its own end as it ends (`Closed`, or `Panicked` as it unwinds): nothing is read in here
+        if saman::lock(&self.ends.thread).end_unbounded() == End::Panicked {
+            self.ends.track.transition(Input::Panicked);
+        }
+        // a thread that ended with neither (it never reached its own end): its own typed end, never read as a panic
+        if !self.ends.track.now().is_end() {
+            tracing::warn!(
+                "the urdr store thread ended after a stuck close with no end of its own"
+            );
+            self.ends.track.transition(Input::JoinedStuck);
+        }
         self.ends.track.now()
     }
 }
@@ -1181,7 +1220,31 @@ impl Handle {
         seq: Seq,
         f: impl FnOnce(&Connection) + Send + 'static,
     ) -> Result<()> {
-        drop((seq, f));
+        let at = std::panic::Location::caller();
+        let permit = self.tx.try_reserve().map_err(|e| match e {
+            mpsc::error::TrySendError::Full(()) => Error::Full,
+            mpsc::error::TrySendError::Closed(()) => Error::Closed,
+        })?;
+        let ask = Ask::<()> {
+            f: Some(Box::new(move |c: &mut Connection, _| {
+                f(c);
+                Ok(())
+            })),
+            out: None,
+            then: None,
+            reply: None,
+            room: None,
+        };
+        permit.send(Job::Run(
+            self.lane,
+            Req {
+                at,
+                kind: Kind::After(seq),
+                ask: Box::new(ask),
+                queued: stund::Pace::sent_at(Instant::now()),
+                report: None,
+            },
+        ));
         Ok(())
     }
 

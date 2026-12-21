@@ -107,7 +107,12 @@ Its caller sets the loop's rules in `urdr::Writes` when it opens the store (`Opt
   is acked, and the store ends (`Ended(Failed)`). `Isolate`: each write runs in its own savepoint, a failed write rolls
   back to it and answers its own error, and the others commit.
 - **Ordered acks.** Each write gets a `Seq` in queue order. `Handle::acks()` is a watch of the highest `Seq` up to which
-  every write has its final answer; it never goes back. A write's body gets its `Seq`.
+  every write has its final answer; it never goes back. A write's body gets its `Seq`. An owner with no runtime (a queue
+  owner on its own thread) sets `Writes.on_acks`: the store thread calls it after each move of the acks, and once when a
+  group ends the store, and the owner then reads the acks and the state.
+- **A read after a write, with no answer** (`Handle::after_commit_post(seq, f)`). `f` runs on the store thread after the
+  group that holds write `seq` has committed, so it sees that write and every one before it, and sends its result where
+  it wants. A full queue refuses it (`Error::Full`); it never waits.
 - **One publish hook** (`Writes.publish`). After `COMMIT` and before the answers, the thread calls it once with the
   group's committed writes (`Done`) and the group's time. A rolled-back write is in no `Done`.
 - **Bounded post.** The queue holds `256` requests. `post` and `enqueue` never wait for room: a full queue refuses them
@@ -135,9 +140,14 @@ Its caller sets the loop's rules in `urdr::Writes` when it opens the store (`Opt
 - **A truncate checkpoint** (`checkpoint_truncate`) runs on the sync thread; the report says whether the log is empty.
 
 The store's state is one enum, `StoreState` (`urdr/src/state.rs`): `Opening`, `NotReady(Missing | Replaced |
-Refused)`, `Ready`, `Stuck`, `Ended(Closed | Failed | Panicked)`. Its one writer is `Track::transition`, which the store
-thread calls; `Store::close` and `Store::shutdown` call it only for `Stuck` and `Panicked`. An end stays an end. A
-restart opens the file again: the state is not stored, and every write that was answered as written is in the file.
+Refused)`, `Ready`, `Stuck`, `Ended(Closed | Failed | Panicked | StuckClose)`. Its one writer is `Track::transition`,
+which the store thread calls; `Store::close`, `Store::join` and `Store::shutdown` call it only for `Stuck`, `Panicked`
+and `StuckClose`. A panic of the store thread writes `Ended(Panicked)` as the thread unwinds, and wakes the owner
+(`on_acks`), so the state is right at once and no later close has to find it out. `Store::close` and `Store::join` take
+`&self`: a close that ends `Stuck` is joined later through the same store (`join`, after the hub's forced end), and the
+join gives the thread's own end. A thread that ended with no end of its own is `Ended(StuckClose)`, never read as a
+panic. An end stays an end. A restart opens the file again: the state is not stored, and every write that was answered
+as written is in the file.
 
 ## Schemas
 
