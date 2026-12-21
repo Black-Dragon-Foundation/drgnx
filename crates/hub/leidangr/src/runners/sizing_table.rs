@@ -226,6 +226,8 @@ mod tests {
             "free-share",
             "settle",
             "danger-settle",
+            "probes",
+            "heavy-share",
         ] {
             let whole = for_machine(&json!({ key: 1 }), "laptop");
             assert!(

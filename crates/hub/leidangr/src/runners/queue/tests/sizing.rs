@@ -1,7 +1,8 @@
 use super::*;
 
 /// [D] pure (allocator design 5.3.7): the ceiling of an `oom` re-run is the job's own `mem.max`, and no more than the ceiling
-/// the runner said in its `hello-ok`; free memory never moves it. With no figure it is `mem.max`.
+/// the runner said in its `hello-ok` or in its last `ceiling` frame; free memory never moves it. With no figure it is
+/// `mem.max`.
 #[test]
 fn the_oom_ceiling_follows_what_the_machine_gives() {
     fn said(q: &Queue, runner: &str) -> Option<u64> {
@@ -42,6 +43,14 @@ fn the_oom_ceiling_follows_what_the_machine_gives() {
             assert_eq!(
                 forseti::ceiling::hard(forseti::ceiling::AUTO, figure),
                 26_112
+            );
+            // a new `machine` frame changed the ceiling there: the runner's `ceiling` frame is the new figure at once,
+            // with no new link
+            frame(&q, "r1", Frame::Ceiling { mib: 20_480 }, 103);
+            assert_eq!(
+                said(&q, "r1"),
+                Some(20_480),
+                "the runner's word on a change"
             );
         });
     })
@@ -87,6 +96,15 @@ fn jobs_why_lists_the_sizing_of_its_key() {
         "{lines:?}"
     );
     assert!(lines.iter().any(|l| l.starts_with("need: ")), "{lines:?}");
+    // a key with no rows starts under the settle rule (allocator design 5.2), never as a probe with a reserved cap
+    assert!(
+        lines.contains(&forseti::why::NO_ROWS_LINE.to_string()),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.starts_with("probe")),
+        "the probe slot is gone: {lines:?}"
+    );
     assert!(
         lines.contains(&"warm mode: not earned (0 of 5 hits in a row)".to_string()),
         "{lines:?}"
@@ -96,6 +114,10 @@ fn jobs_why_lists_the_sizing_of_its_key() {
         json!({"verdict": "Pass", "wall_s": 60.0, "cpu_s": 60.0, "mem_peak_mib": 4000, "jobs": 4});
     q.hand(move |_, q, st| q.record_run(st, &spec, LOCAL, &ran, 150));
     let lines = q.wait_lines_on_owner("x1", 200);
+    assert!(
+        !lines.contains(&forseti::why::NO_ROWS_LINE.to_string()),
+        "a key with a run has rows: {lines:?}"
+    );
     assert!(
         lines.iter().any(|l| l.starts_with(
             "estimate: known from this machine: envelope 4000 MiB over the last 1 cold runs"

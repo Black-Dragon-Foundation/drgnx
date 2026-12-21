@@ -81,6 +81,14 @@ pub fn need_line(e: &Estimate, jobs_n: u32, unit_mib: u64) -> String {
     }
 }
 
+/// The line of a key with no rows at all (allocator design 5.2, 5.3.3).
+pub const NO_ROWS_LINE: &str = "no rows: away or dedicated, it waits for the settle of the last start of a key with no rows (one per window); present, its estimate is half the machine's ceiling";
+
+/// [`NO_ROWS_LINE`] for a key with no rows at all; None for any other estimate.
+pub fn no_rows_line(_e: &Estimate) -> Option<&'static str> {
+    None
+}
+
 /// The probe slot: a heavy job whose key has no cold run reserves its whole cap and runs with at most PROBES such jobs
 /// on a machine. None for a job that is no probe.
 pub fn probe_line(e: &Estimate, heavy: bool, probes: u32) -> Option<String> {
@@ -235,6 +243,26 @@ mod tests {
             format!("need: {one} MiB at 1 job, {four} MiB at 4 jobs")
         );
         assert_eq!(need_line(&e, 1, 2048), format!("need: {one} MiB at 1 job"));
+    }
+
+    // [D] pure (allocator design 5.2): only a key with no rows at all gets the settle line; a key with rows, warm or
+    // disturbed ones too, has an estimate of its own
+    #[test]
+    fn the_no_rows_line_is_for_a_key_with_no_rows_only() {
+        let none = Estimate::Unknown {
+            why: UnknownWhy::NoRows,
+        };
+        assert_eq!(no_rows_line(&none), Some(NO_ROWS_LINE));
+        let disturbed = Estimate::Unknown {
+            why: UnknownWhy::OnlyDisturbed,
+        };
+        assert_eq!(no_rows_line(&disturbed), None);
+        let warm = Estimate::Partial {
+            why: PartialWhy::NoColdRow,
+            warm_mib: 300,
+        };
+        assert_eq!(no_rows_line(&warm), None);
+        assert_eq!(no_rows_line(&known(Source::Here)), None);
     }
 
     // [D] pure (design §10): the probe slot is named for a heavy job with no cold run only

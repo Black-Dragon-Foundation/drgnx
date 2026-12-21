@@ -1763,13 +1763,9 @@ mod tests {
                 params: json!({"battery_ok": true, "heavy_for_min": 0}),
             })
         );
-        assert_eq!(
-            p(&["switch", "--max-job-mib", "12288"]),
-            Ok(RunnerCommand::Call {
-                method: "runners/switch",
-                params: json!({"max_job_mib": 12288}),
-            })
-        );
+        // the per-job ceiling is the `jobs.sizing.machine.NAME.max-job-mib` key only (allocator design 5.8.7)
+        let e = p(&["switch", "--max-job-mib", "12288"]);
+        assert!(e.is_err(), "{e:?}");
         assert_eq!(
             p(&["switch", "--jobs", "off"]),
             Ok(RunnerCommand::Call {
