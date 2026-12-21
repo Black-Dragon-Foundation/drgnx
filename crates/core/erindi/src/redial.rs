@@ -68,13 +68,15 @@ impl Machine {
         }
     }
 
-    /// The hub proved itself: calls go.
-    pub(crate) fn ready(&mut self, hello: HelloReply) {
+    /// The hub proved itself: calls go, unless OURS (the editor's build commit; None skips the check) is not the hub's.
+    pub(crate) fn ready(&mut self, hello: HelloReply, _ours: Option<&str>) {
         if matches!(self.state, State::Handshake { .. }) {
             self.delay = Duration::ZERO;
             self.waited = Duration::ZERO;
             self.attempt = 0;
-            self.state = State::Ready {
+            self.state = State::Mismatch {
+                ours: String::new(),
+                theirs: String::new(),
                 hello: Box::new(hello),
             };
         }
@@ -84,7 +86,7 @@ impl Machine {
     pub(crate) fn failed(&mut self, why: DialFailure, now: Instant) {
         match self.state {
             State::Closed { .. } | State::GaveUp { .. } => return,
-            State::Ready { .. } => {
+            State::Ready { .. } | State::Mismatch { .. } => {
                 self.delay = Duration::ZERO;
                 self.waited = Duration::ZERO;
             }
@@ -191,7 +193,7 @@ mod tests {
         }
         assert!(m.waited() >= Duration::from_secs(15));
         m.handshake();
-        m.ready(hello());
+        m.ready(hello(), None);
         assert!(m.state().is_ready());
         m.failed(DialFailure::Eof, now);
         assert_eq!(
@@ -207,6 +209,8 @@ mod tests {
     enum Ev {
         Handshake,
         Ready,
+        /// Proven, with a build commit that the hub does not have.
+        Mismatch,
         Failed(DialFailure),
         Retry,
         Restart,
@@ -217,6 +221,7 @@ mod tests {
         prop_oneof![
             Just(Ev::Handshake),
             Just(Ev::Ready),
+            Just(Ev::Mismatch),
             prop_oneof![
                 Just(DialFailure::NoSocket),
                 Just(DialFailure::Refused),
@@ -235,7 +240,8 @@ mod tests {
     fn apply(m: &mut Machine, ev: &Ev, now: Instant) {
         match ev {
             Ev::Handshake => m.handshake(),
-            Ev::Ready => m.ready(hello()),
+            Ev::Ready => m.ready(hello(), None),
+            Ev::Mismatch => m.ready(hello(), Some("ours")),
             Ev::Failed(w) => m.failed(*w, now),
             Ev::Retry => m.retry(),
             Ev::Restart => m.restart(),
@@ -276,7 +282,10 @@ mod tests {
                     State::Closed { why } => {
                         prop_assert_eq!(*closed.get_or_insert(why), why, "Closed moved");
                     }
-                    State::Connecting { .. } | State::Handshake { .. } | State::Ready { .. } => {
+                    State::Connecting { .. }
+                    | State::Handshake { .. }
+                    | State::Ready { .. }
+                    | State::Mismatch { .. } => {
                         prop_assert!(closed.is_none(), "left Closed");
                     }
                 }

@@ -145,6 +145,27 @@ fn a_settings_bus_change_reloads_at_once(b) {
     (stub, app, rt)
 }
 
+fn a_burst_of_settings_changes_reads_the_settings_once(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    assert_eq!(rt.block_on(stub.next())["method"], "bus/subscribe");
+    // the first delivery of a new subscriber is a resync to the head; then 50 changes in one write: the link applies them
+    // together, and the reader wakes once
+    let mut burst = vec![json!({"event": "bus/resync", "data": {
+        "store": "settings", "reason": "instance_changed",
+        "head": {"store": "settings", "instance_id": "i1", "version": 0}}})];
+    burst.extend((1..=50).map(change));
+    stub.push_all(&burst);
+    rt.block_on(settings_told(b, &mut app));
+    skuld::window(std::time::Duration::from_millis(300), "the reader has no second wake to make");
+    let (_, more) = app.poll_hub_told(b).unwrap();
+    assert!(!more.contains(&Msg::Settings), "a burst is one read of the settings: {more:?}");
+    assert_eq!(app.fonts().generation(), 1, "one burst, one new generation");
+    (stub, app, rt)
+}
+
 fn a_zoom_change_goes_through_settings_set(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
