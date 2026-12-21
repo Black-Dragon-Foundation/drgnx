@@ -10,73 +10,18 @@
 //!   machine they happen to run on ([`by_count`]).
 //!
 //! The laptop is a light machine: a heavy job is never placed here unless the laptop-only mode is on
-//! ([`LocalRunner::light_only_at`]); its disk guard is a runner's ([`LocalRunner::disk_pass`]: the same register, `plan`
-//! and `apply`, in process, over the hub's job folder).
+//! ([`LocalRunner::light_only_at`]). Its disk has one guard, its own `serve`'s, as on every runner (audit D10): the hub
+//! keeps no register over its job folder. An in-place job's folder goes with its job's end (the job layer's), and the
+//! guard counts the folder's bytes as others' until the split step P1 moves these jobs into `serve`.
 
 use forseti::control::StateFrame;
-use forseti::disk::{DiskReport, DiskRules, Evicted, Pins};
 use forseti::estimate::KeyEstimate;
-use forseti::{Grant, JobSpec, MachineRole, WaitReason};
-use sleipnir::sync::guard;
-use sleipnir::sync::register::Register;
+use forseti::{Grant, JobSpec, WaitReason};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// The slots of a hub that admits by count.
 pub const FIXED_SLOTS: u32 = 4;
-/// How long one disk pass here may size items: it runs under the queue's lock.
-const MEASURE_BUDGET: std::time::Duration = std::time::Duration::from_millis(200);
-
-/// One disk pass over REG at NOW: the plan for DF's reading and PINS, carried out with the pins' active items as what
-/// is in use (re-checked before each removal), DF re-read for the floor and IO for the pacing. What it did.
-pub fn pass_on(
-    b: &saman::Blocking,
-    reg: &mut Register,
-    df: &mut dyn FnMut() -> villa::Result<guard::Df>,
-    pins: &Pins,
-    now: u64,
-    io: &mut dyn FnMut() -> f64,
-) -> Vec<Evicted> {
-    let Ok(first) = df() else {
-        return vec![];
-    };
-    // the hub's machine is a shared one: its register's policy, else the built-in one for this disk
-    let policy = reg.policy_or_builtin(first.total, MachineRole::Shared);
-    let pass = forseti::disk::plan::Pass {
-        df: first,
-        trash_pending: 0,
-        idle: false,
-        now,
-    };
-    let plan_pins = forseti::disk::plan::PlanPins {
-        active: pins.active.clone(),
-        queued: pins.pinned.difference(&pins.user).cloned().collect(),
-        user: pins.user.clone(),
-        ..Default::default()
-    };
-    let plan = guard::plan_pass(reg, &policy, &pass, &plan_pins);
-    let mut log = |e: &guard::Evicted| match &e.refused {
-        None => tracing::info!(
-            "runners: the disk guard removed {} ({})",
-            e.id,
-            e.why.text()
-        ),
-        Some(why) => tracing::info!("runners: the disk guard kept {}: {why}", e.id),
-    };
-    guard::carry_out(
-        b,
-        reg,
-        &plan,
-        &|id| pins.active.contains(id),
-        &mut guard::Means {
-            b,
-            df,
-            io_full10: io,
-            policy: &policy,
-            log: &mut log,
-        },
-    )
-}
 
 /// How this machine admits the jobs that act in place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,11 +102,9 @@ pub fn by_count(spec: &JobSpec, running: usize, slots: u32) -> Result<Grant, Wai
 /// The hub's own machine.
 pub struct LocalRunner {
     admission: Admission,
-    /// The disk guard's IO pacing and the slot count read it.
+    /// The slot count reads it.
     #[cfg(target_os = "linux")]
     probe: Option<sleipnir::linux::probe::Probe>,
-    /// The jobs' folder: its file system is the disk the guard keeps.
-    root: PathBuf,
     /// The reader of the `jobs.sizing` table, read at every use (never kept): this machine's reserve for the user is the
     /// keys of the machine `local`.
     sizing_read: std::sync::Mutex<Option<super::queue::SizingRead>>,
@@ -245,7 +188,7 @@ impl LocalRunner {
         self.heavy_until.load(Ordering::Relaxed) > now
     }
 
-    /// This machine, admitting in-place jobs by ADMISSION; its jobs' disk is FOLDER's filesystem.
+    /// This machine, admitting in-place jobs by ADMISSION; its probe reads for FOLDER (the hub's job folder).
     pub fn new(b: &saman::Blocking, admission: Admission, folder: &Path) -> LocalRunner {
         #[cfg(target_os = "linux")]
         let probe = match admission {
@@ -253,9 +196,7 @@ impl LocalRunner {
                 match sleipnir::linux::probe::Probe::system(b, "local", "drgnx-hub", folder) {
                     Ok(p) => Some(p),
                     Err(e) => {
-                        tracing::warn!(
-                            "runners: this machine's probe (the disk guard's pacing): {e}"
-                        );
+                        tracing::warn!("runners: this machine's probe (its slot count): {e}");
                         None
                     }
                 }
@@ -268,63 +209,12 @@ impl LocalRunner {
             admission,
             #[cfg(target_os = "linux")]
             probe,
-            root: folder.to_path_buf(),
             sizing_read: std::sync::Mutex::new(None),
             battery_ok: AtomicBool::new(false),
             jobs_on: AtomicBool::new(true),
             heavy_until: AtomicU64::new(0),
             battery_runs: Default::default(),
         }
-    }
-
-    /// The disk guard here at NOW with PINS: the register over the jobs' folder reconciled and sized, a pass, and the
-    /// report the hub's disk register takes, with what the pass did. Only a machine admitted live keeps its disk this
-    /// way; none when the folder's register or file system can't be read.
-    pub fn disk_pass(
-        &self,
-        b: &saman::Blocking,
-        pins: &Pins,
-        now: u64,
-    ) -> Option<(DiskReport, Vec<Evicted>)> {
-        if self.admission != Admission::Live {
-            return None;
-        }
-        let mut reg = Register::open(b, &self.root).ok()?;
-        reg.reconcile(b);
-        reg.measure(b, MEASURE_BUDGET);
-        let root = self.root.clone();
-        let mut read =
-            || guard::df(b, &root).map_err(|e| villa::Error::io(format!("statvfs: {e}")));
-        let mut io = || self.io_full10(b);
-        let done = pass_on(b, &mut reg, &mut read, pins, now, &mut io);
-        let df = read().ok()?;
-        let items = reg.items();
-        let report = DiskReport {
-            free: df.avail,
-            total: df.total,
-            ours: forseti::disk::freed::ours(&items),
-            quota: None,
-            btrfs_unallocated: None,
-            classes: forseti::disk::classes(&items, now, pins, &DiskRules::standard()),
-            items,
-            fs: sleipnir::sync::fs::machine_readings(b, std::slice::from_ref(&self.root)),
-            ephemeral: false,
-            hosted: false,
-            ..Default::default()
-        };
-        Some((report, done))
-    }
-
-    /// IO `full avg10` here now, for the guard's pacing; 0 when it can't be read.
-    fn io_full10(&self, b: &saman::Blocking) -> f64 {
-        #[cfg(target_os = "linux")]
-        if let Some(p) = &self.probe
-            && let Ok(io) = p.pressure(b, "io")
-        {
-            return io.full.map_or(0.0, |f| f.avg10);
-        }
-        let _only_when_used_elsewhere = &b;
-        0.0
     }
 
     pub fn admission(&self) -> Admission {
@@ -389,6 +279,7 @@ pub fn job_slice_dir(b: &saman::Blocking, id: &str) -> PathBuf {
 mod tests {
     use super::*;
     use crate::runners::queue::blank_spec;
+    use forseti::MachineRole;
     use forseti::ceiling::Mode;
     use forseti::control::{FreeTerms, Reason, State};
     use proptest::prelude::*;
@@ -612,69 +503,6 @@ mod tests {
             r.set_heavy_until(Some(1600));
             assert!(!r.light_only_at(1000) && r.heavy_mode_at(1000));
             assert!(r.light_only_at(1600), "it ends by itself");
-        })
-        .unwrap();
-    }
-
-    /// [D] deletion safety: the laptop's pass below `clean_below` removes an idle build dir past its age and never one in
-    /// use, a young one, a folder the register doesn't hold, or anything outside the root.
-    #[test]
-    fn the_local_disk_pass_never_removes_what_is_in_use() {
-        saman::entry(|b| {
-            use forseti::disk::{DiskItem, ItemKind};
-            let t = tempfile::tempdir().unwrap();
-            let root = t.path().join("root");
-            let outside = t.path().join("outside");
-            eitri::fs::create_dir_all(b, &outside).unwrap();
-            eitri::fs::write(b, outside.join("keep"), b"x").unwrap();
-            let now = 10 * 86_400;
-            let mut reg = Register::open(b, &root).unwrap();
-            for (rel, used) in [("idle", 0), ("busy", 0), ("young", now - 60)] {
-                let dir = root.join("slots-target").join(rel);
-                eitri::fs::create_dir_all(b, &dir).unwrap();
-                eitri::fs::write(b, dir.join("f"), b"bytes").unwrap();
-                let item = DiskItem {
-                    id: format!("build:{rel}"),
-                    kind: ItemKind::BuildDir,
-                    owner: "p".into(),
-                    machine: String::new(),
-                    // large enough that one removal leaves drgnx above its reserve (5 % of the disk: step 3 keeps it)
-                    bytes: 100 * guard::GB,
-                    last_used: used,
-                    created: used,
-                    name: None,
-                    budget_bytes: None,
-                    shared: 0,
-                    family: None,
-                    sizing: Default::default(),
-                    trust: forseti::JobTrust::Private,
-                };
-                reg.add(b, item, &Path::new("slots-target").join(rel))
-                    .unwrap();
-            }
-            eitri::fs::create_dir_all(b, root.join("stray")).unwrap();
-            let mut pins = Pins::default();
-            pins.active.insert("build:busy".into());
-            // below `clean_below` (80 GB of 1 TB) and above the stop floor (20 GB) throughout: every item past its
-            // `min-age` and not in use is planned and removed
-            let mut df = || {
-                Ok(guard::Df {
-                    total: 1000 * guard::GB,
-                    avail: 50 * guard::GB,
-                })
-            };
-            let done = pass_on(b, &mut reg, &mut df, &pins, now, &mut || 0.0);
-            let removed: Vec<&str> = done
-                .iter()
-                .filter(|e| e.refused.is_none())
-                .map(|e| e.id.as_str())
-                .collect();
-            assert_eq!(removed, vec!["build:idle"]);
-            assert!(!eitri::fs::present(b, root.join("slots-target/idle")));
-            assert!(eitri::fs::present(b, root.join("slots-target/busy/f")));
-            assert!(eitri::fs::present(b, root.join("slots-target/young/f")));
-            assert!(eitri::fs::present(b, root.join("stray")));
-            assert!(eitri::fs::present(b, outside.join("keep")));
         })
         .unwrap();
     }

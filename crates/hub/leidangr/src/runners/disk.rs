@@ -668,29 +668,14 @@ impl DiskRegister {
         total: u64,
         quota_gb: Option<u64>,
     ) -> forseti::disk::policy::DiskPolicy {
-        let mut policy = match &self.policy {
-            Some(f) => f(HUB_MACHINE, total, forseti::MachineRole::Shared),
-            None => {
-                forseti::disk::policy::resolve(
-                    total,
-                    forseti::MachineRole::Shared,
-                    &forseti::disk::policy::hub_defaults(),
-                    Default::default(),
-                )
-                .0
-            }
-        };
-        if let Some(q) = quota_gb {
-            policy.quota = Some(q.saturating_mul(guard::GB));
-            policy.seal();
-        }
-        policy
+        hub_policy_of(self.policy.as_ref(), total, quota_gb)
     }
 
     /// The hub's own sources at NOW under POLICY (the hub machine's, [`DiskRegister::hub_policy`]), with DF the hub's
     /// disk and ACTIVE the ids of what runs (a job folder of a live job): their items planned (below the floor, over the
     /// quota, past their age), each asked `live` again before it goes and removed only through its source. Every
-    /// outcome is recorded as an eviction on [`HUB_MACHINE`]; the items, as the machine's items.
+    /// outcome is recorded as an eviction on [`HUB_MACHINE`]; the items, as the machine's items. The queue runs the
+    /// same pass in two halves, off its owner ([`SourcesPass`], audit M1).
     pub fn run_sources(
         &mut self,
         b: &saman::Blocking,
@@ -699,6 +684,95 @@ impl DiskRegister {
         active: &BTreeSet<String>,
         now: u64,
     ) -> Vec<Evicted> {
+        let ran = self.sources_pass().run_with(b, df, policy, active, now);
+        let done = ran.done.clone();
+        self.sources_done(ran);
+        done
+    }
+
+    /// The hub's own sources as a pass that runs on another thread (the queue's file thread): the sources and the
+    /// policy reader, no state of the register.
+    pub fn sources_pass(&self) -> SourcesPass {
+        SourcesPass {
+            sources: self.sources.clone(),
+            policy: self.policy.clone(),
+        }
+    }
+
+    /// What a [`SourcesPass`] did, into the register: the hub machine's items and disk as its report, and each eviction.
+    pub fn sources_done(&mut self, ran: SourcesRan) {
+        self.report_hub(&ran.owned, ran.df, ran.now);
+        if !ran.done.is_empty() {
+            self.evicted(HUB_MACHINE, None, &ran.done);
+        }
+    }
+}
+
+/// The policy of the hub's own machine for a disk of TOTAL bytes: POLICY (the hub's source of policies, the settings)
+/// when there is one, else the built-in values of the hub; QUOTA_GB lowers `total` either way.
+fn hub_policy_of(
+    policy: Option<&PolicyFn>,
+    total: u64,
+    quota_gb: Option<u64>,
+) -> forseti::disk::policy::DiskPolicy {
+    let mut policy = match policy {
+        Some(f) => f(HUB_MACHINE, total, forseti::MachineRole::Shared),
+        None => {
+            forseti::disk::policy::resolve(
+                total,
+                forseti::MachineRole::Shared,
+                &forseti::disk::policy::hub_defaults(),
+                Default::default(),
+            )
+            .0
+        }
+    };
+    if let Some(q) = quota_gb {
+        policy.quota = Some(q.saturating_mul(guard::GB));
+        policy.seal();
+    }
+    policy
+}
+
+/// The hub's own sources' pass, for another thread (audit M1: the queue's owner does no file work): it lists, plans and
+/// removes; [`DiskRegister::sources_done`] takes what it did.
+pub struct SourcesPass {
+    sources: Vec<Arc<dyn DiskSource>>,
+    policy: Option<PolicyFn>,
+}
+
+/// What a [`SourcesPass`] did: the disk it read, every item of every source (with its source's index) and each eviction.
+pub struct SourcesRan {
+    pub df: Df,
+    pub owned: Vec<(DiskItem, usize)>,
+    pub done: Vec<Evicted>,
+    pub now: u64,
+}
+
+impl SourcesPass {
+    /// The pass at NOW over the file system of ROOT (the hub's folder), with ACTIVE the ids of what runs. None: the file
+    /// system could not be read.
+    pub fn run(
+        &self,
+        b: &saman::Blocking,
+        root: &std::path::Path,
+        active: &BTreeSet<String>,
+        now: u64,
+    ) -> Option<SourcesRan> {
+        let df = guard::df(b, root).ok()?;
+        let policy = hub_policy_of(self.policy.as_ref(), df.total, None);
+        Some(self.run_with(b, df, &policy, active, now))
+    }
+
+    /// The pass at NOW with DF the hub's disk and POLICY the hub machine's.
+    fn run_with(
+        &self,
+        b: &saman::Blocking,
+        df: Df,
+        policy: &forseti::disk::policy::DiskPolicy,
+        active: &BTreeSet<String>,
+        now: u64,
+    ) -> SourcesRan {
         let mut owned: Vec<(DiskItem, usize)> = Vec::new();
         let mut pins = forseti::disk::plan::PlanPins {
             active: active.clone(),
@@ -711,8 +785,8 @@ impl DiskRegister {
             }
             pins.active.extend(s.active(b));
         }
-        // every item of every source is the hub machine's: listed and sized, whoever removes it
-        self.report_hub(&owned, df, now);
+        // every item of every source is the hub machine's: listed and sized, whoever removes it (the register takes
+        // them in `sources_done`)
         // the engine's plan over the items that go through their source (the others only report)
         let entries: Vec<forseti::disk::value::Entry> = owned
             .iter()
@@ -757,12 +831,16 @@ impl DiskRegister {
                 freed: None,
             });
         }
-        if !done.is_empty() {
-            self.evicted(HUB_MACHINE, None, &done);
+        SourcesRan {
+            df,
+            owned,
+            done,
+            now,
         }
-        done
     }
+}
 
+impl DiskRegister {
     /// The hub's own items ITEMS and its disk DF as the hub machine's report at NOW (round 0: the hub is the one
     /// writer of it, a report is never dropped as late).
     fn report_hub(&mut self, items: &[(DiskItem, usize)], df: Df, now: u64) {

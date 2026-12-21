@@ -5147,7 +5147,7 @@ a tick when no live job names the key.
 **The queue waits on events** (`runners/queue/wake.rs`; the plan `2026-12-15-runners-repair.md`, batch 5). The owner is the
 only driver: it alone decides when a pass runs, and an idle queue with a proven local runner wakes nothing.
 - *A pass* is the clock half of the old tick (graces, the wall maximum, the outbox, the health checks, the store's due jobs, the
-  local disk pass) and, when something asked for it or the clock half changed what placement reads, the placement half
+  hub's disk sources, sent to the file thread) and, when something asked for it or the clock half changed what placement reads, the placement half
   (held inputs, drains, the queue's order, the head's reservation, each job placed). `Core::wake` (`Wake { pass, place }`)
   holds what the batch asked; only the owner thread writes it, and a pass clears it. A new or rebuilt state asks for one
   pass, and the restore message asks for one. There is no pass before the restore.
@@ -5159,7 +5159,7 @@ only driver: it alone decides when a pass runs, and an idle queue with a proven 
 - *Time:* `Queue::deadlines_in` gives each time the state waits for, typed (`Deadline`: a grace, a wall maximum, an ask's wait,
   a stored job's time, a health check, a check's wait, a canary gap, a runner's gap, a drain, the day's retention), and
   the owner publishes the least of them at the end of each batch on a `watch` (`Clock { due, sampling }`). The task
-  `exec:queue-clock` sleeps to that one deadline and sends `Msg::Due`; with none it sets no timer. The local disk pass (10 min)
+  `exec:queue-clock` sleeps to that one deadline and sends `Msg::Due`; with none it sets no timer. The pass of the hub's disk sources (10 min)
   has no deadline of its own: it runs in the first pass after it is due.
 - *Memory of the jobs here:* no event tells it (`memory.current` does not notify), so while a job runs here the task
   `exec:queue-sample` sends `Msg::Sample` every 2 s: the machine's state and the use count. It is the one interval left,
@@ -5982,9 +5982,16 @@ report, its items, the pins it was sent and the user's pins.
   own disk (the exec folder's file system) over them as machine `hub`: each item is asked `live` first and removed only
   through the source's `remove`, never by path.
 - **The laptop** (`local`). `local_limits`: the `shared` role's limits with light jobs only (`light_only`: a heavy job
-  waits with `Mode`) and 2 GiB kept for its user. Every ten minutes `LocalRunner::disk_pass` runs the
-  runner's guard in process over the exec folder (the same `Register`, `plan` and `apply`) and its report goes into
-  the register as machine `local`. Only a machine admitted live does either.
+  waits with `Mode`) and 2 GiB kept for its user. This machine's disk has one guard: its own `serve`'s, which reports
+  as machine `local` with its `disk` frames, as every runner does (audit D10). The hub keeps no register over the exec
+  folder: a job folder there is an item of the `exec` source above, kept while its job is live (the job store's live
+  ids are the pass's active pins, after a restart too) and removed through the source once the policy's time for an
+  ended job's folder has passed. `serve`'s guard counts the exec folder's bytes as others' (they are in no item of its
+  register) until the split step P1 moves the in-place jobs into `serve`.
+- **Off the owner** (audit M1): the queue lists, plans and removes the hub's own sources on its file thread
+  (`DiskRegister::sources_pass`, `SourcesPass::run`), and the result comes back as a message
+  (`DiskRegister::sources_done`); a slow disk holds no frame, pull or ask
+  (`queue::tests::findings::a_slow_disk_pass_holds_no_message_of_the_queue`).
 
 Methods (`runstav::methods::runners`): `runners/disk {name?}` reads (the user and agents); `runners/reclaim {name,
 dry_run}` and `runners/pin {name, id, on}` are the user's alone. A pin on an `unknown` item or a source's item is

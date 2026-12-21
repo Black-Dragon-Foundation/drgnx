@@ -86,35 +86,32 @@ impl Queue {
             Ok(fx) => self.carry(b, st, fx, None, now, &mut t.outcomes),
             Err(e) => tracing::warn!("runners: the job store's clock: {}", e.message()),
         }
-        // and the local disk, every ten minutes (a pass comes at each event, so the first one that is due after the ten
-        // minutes runs it): the runner's guard in process, its report into the register
+        // the hub's own producers (§2.1's sources), every ten minutes (a pass comes at each event, so the first one that
+        // is due after the ten minutes runs it), on the hub folder's file system. This machine's disk has one guard, its
+        // `serve`'s (its `disk` frames, as on every runner: audit D10); the hub keeps no register of its own. The pass
+        // lists, plans and removes on the queue's file thread, never on the owner (audit M1), and its result comes back
+        // as a message
         if now >= st.local_disk_next {
             st.local_disk_next = now + LOCAL_DISK_EVERY_S;
-            let pins = Self::disk_pins(st, LOCAL);
-            if let Some((report, done)) = self.local.disk_pass(b, &pins, now) {
-                st.disk.report(LOCAL, &report, now);
-                self.tell_disk_notices(st);
-                if !done.is_empty() {
-                    let each: Vec<(String, Option<String>, String)> = done
-                        .iter()
-                        .map(|d| (d.id.clone(), d.refused.clone(), d.why.text()))
-                        .collect();
-                    self.evicted_copies(b, st, LOCAL, &each, now);
-                    st.disk.evicted(LOCAL, None, &done);
-                }
-            }
-            // the hub's own producers (§2.1's sources), on the hub folder's file system
-            if let Ok(df) = sleipnir::sync::guard::df(b, &self.exec_root) {
-                // what runs is the job store's to say: a live job's folder is an active pin of the pass
-                let active: std::collections::BTreeSet<String> = st
-                    .store
-                    .live_arcs()
-                    .into_iter()
-                    .map(|j| j.id.clone())
-                    .collect();
-                let policy = st.disk.hub_policy(df.total, None);
-                st.disk.run_sources(b, df, &policy, &active, now);
-            }
+            // what runs is the job store's to say: a live job's folder is an active pin of the pass
+            let active: std::collections::BTreeSet<String> = st
+                .store
+                .live_arcs()
+                .into_iter()
+                .map(|j| j.id.clone())
+                .collect();
+            let (pass, root) = (st.disk.sources_pass(), self.exec_root.clone());
+            Self::file_effect(
+                st,
+                "the hub's disk sources",
+                move |b| pass.run(b, &root, &active, now),
+                Some(Box::new(|_, _, st: &mut Core, ran| {
+                    if let Some(ran) = ran {
+                        st.disk.sources_done(ran);
+                    }
+                    vec![]
+                })),
+            );
         }
         // the clock work above may have changed what placement reads (a grace that ended, a deadline, a health check
         // that made a canary): then it places in this pass, else only what a message asked for does

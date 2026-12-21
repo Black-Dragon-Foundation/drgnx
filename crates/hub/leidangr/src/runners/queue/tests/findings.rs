@@ -239,3 +239,66 @@ fn a_bench_holds_across_a_hub_restart() {
     })
     .unwrap();
 }
+
+/// A disk source of the hub's whose listing stands still until the test lets it go, or ends (its sender dropped): a
+/// slow disk.
+struct StuckSource {
+    began: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    go: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl StuckSource {
+    /// How long the test waits for the pass to begin.
+    const WAIT: Duration = Duration::from_secs(5);
+}
+
+impl crate::runners::disk::DiskSource for StuckSource {
+    fn name(&self) -> &'static str {
+        "stuck"
+    }
+
+    fn items(&self, b: &saman::Blocking, _now: u64) -> villa::Result<Vec<forseti::disk::DiskItem>> {
+        if let Some(tx) = saman::lock(&self.began).take() {
+            annall::done(tx.send(()).map_err(|_| "gone"), "test");
+        }
+        // the test's word, or its end: a pass on the owner would hold the owner here, and the test's next ask fails at
+        // its bound (`ASK_ACK_BOUND`), which drops the sender
+        annall::done(saman::recv(b, &saman::lock(&self.go)), "test");
+        Ok(vec![])
+    }
+
+    fn live(&self, _b: &saman::Blocking, _id: &str) -> bool {
+        false
+    }
+
+    fn remove(&self, _b: &saman::Blocking, _id: &str) -> villa::Result<u64> {
+        Ok(0)
+    }
+}
+
+// [D] pure (audit M1: the hub's disk pass ran on the queue's owner, so a slow disk held every frame, pull and ask): the
+// hub's disk sources run on the queue's file thread; while a slow one stands still, the owner answers at once
+#[test]
+fn a_slow_disk_pass_holds_no_message_of_the_queue() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (began_tx, began) = std::sync::mpsc::channel();
+            let (go, go_rx) = std::sync::mpsc::channel();
+            let stuck = Arc::new(StuckSource {
+                began: Mutex::new(Some(began_tx)),
+                go: Mutex::new(go_rx),
+            });
+            q.core(move |st| st.disk.add_source(stuck));
+            // the pass is due at the first tick
+            q.tick(1000);
+            saman::recv_timeout(b, &began, StuckSource::WAIT).expect("the pass began");
+            // the owner answers while the pass stands still
+            add(&q, "r1", 600);
+            assert_eq!(q.core(|st| st.runners.len()), 1);
+            annall::done(go.send(()).map_err(|_| "gone"), "test");
+        })
+    })
+    .unwrap();
+}
