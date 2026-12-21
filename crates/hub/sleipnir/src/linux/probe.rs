@@ -1263,6 +1263,9 @@ pub fn judge(o: &Observed) -> Result<Facts, Vec<Missing>> {
         net: f.net.clone(),
         share: f.share,
         key_facts: o.key_facts.clone(),
+        // the view probe comes with `drgnx-view` (batch 4)
+        view: false,
+        view_digest: String::new(),
     })
 }
 
