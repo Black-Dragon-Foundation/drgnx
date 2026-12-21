@@ -516,6 +516,10 @@ of the bridge's own kind wins over it, and no bridge has the kind `any` (`Identi
   (`Sessions::outside_watch`), whose state is a `watch` channel of its `Caller`; `Sessions::debug_seen` gives a seat
   whose folder begins to debug the debugger, and its client is told `tools/list_changed`. A tool is never taken back
   mid-connection.
+  A success of a served tool carries a mark in `result._meta["drgnx/result"]`: `disposable` (`code`, `change`, `tools`:
+  the same call gives the answer again) or `keep` (`work`, `memory`, `hub`, `tx`: the answer is the state of the work). The
+  mark is a constant of the tool (`verk::table::result_mark`, `ToolRow::result`, put on by `facade::marked`), no state.
+  The gateway (`bifrost`) and a client read it to choose which old results to clear.
 - **The folder is checked** (`outside::folder_check`): the bridge process (the connection's peer pid) must work in
   the folder its hello named, both as truenames (symlinks resolved). The hub reads that process's working directory
   (`peer::cwd_of`: `/proc/PID/cwd` on Linux and Android, `proc_pidinfo(PROC_PIDVNODEPATHINFO)` on macOS). A mismatch

@@ -39,6 +39,42 @@ impl Writes {
     }
 }
 
+/// What a client may do with an old result of a tool when its context is full: a read of the code is cheap to ask again
+/// (`Disposable`), an answer of a record tool is the state of the work (`Keep`). It is a constant of the tool, no state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResultMark {
+    /// The client may clear or mask the result: the same call gives it again.
+    Disposable,
+    /// The result stays in the context.
+    Keep,
+}
+
+impl ResultMark {
+    /// The mark's word in a result's `_meta` ([`RESULT_META`]).
+    pub fn word(self) -> &'static str {
+        match self {
+            ResultMark::Disposable => "disposable",
+            ResultMark::Keep => "keep",
+        }
+    }
+}
+
+/// The key of a result's `_meta` that holds the mark's word.
+pub const RESULT_META: &str = "drgnx/result";
+
+/// The tools whose results are [`ResultMark::Disposable`]; every other served tool is [`ResultMark::Keep`] (`tx` keeps its
+/// result when it comes).
+const DISPOSABLE_TOOLS: [&str; 3] = ["code", "change", "tools"];
+
+/// The mark of the served tool TOOL: the one owner of the rule, so every op of a tool agrees.
+pub fn result_mark(tool: &str) -> ResultMark {
+    if DISPOSABLE_TOOLS.contains(&tool) {
+        ResultMark::Disposable
+    } else {
+        ResultMark::Keep
+    }
+}
+
 /// One op of a served tool, or one hub-only tool.
 #[derive(Clone, Copy, Debug)]
 pub struct ToolRow {
@@ -57,6 +93,11 @@ pub struct ToolRow {
 }
 
 impl ToolRow {
+    /// The mark of the row's results (the tool's: [`result_mark`]).
+    pub fn result(&self) -> ResultMark {
+        result_mark(self.tool)
+    }
+
     /// How an agent names the row: `work op=plan_write`; a hub-only tool: its own name.
     pub fn served_as(&self) -> String {
         if self.op.is_empty() {
