@@ -1745,7 +1745,7 @@ impl FaceId {
         FaceId::KitTooltip,
     ];
 
-    /// The face's Emacs name.
+    /// The face's name in the host.
     pub const fn name(self) -> &'static str {
         match self {
             FaceId::Default => "default",

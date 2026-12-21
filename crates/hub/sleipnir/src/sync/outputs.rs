@@ -275,6 +275,10 @@ pub struct Pool {
     /// A test's look at a step that holds no partition lock (a merge's copy, a release's walk), with its folder.
     #[cfg(test)]
     on_unlocked: Option<CopyProbe>,
+    /// A test's look at a merge's sync, with the pool folder: it runs right before the sync, and its `Err` is the sync's
+    /// failure.
+    #[cfg(test)]
+    on_sync: Option<CopyProbe>,
 }
 
 /// A test's seam in [`Pool`]: called with the new folder before its clone starts.
@@ -359,6 +363,8 @@ impl Pool {
             on_copy: None,
             #[cfg(test)]
             on_unlocked: None,
+            #[cfg(test)]
+            on_sync: None,
         })
     }
 

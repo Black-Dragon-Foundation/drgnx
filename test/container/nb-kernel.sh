@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ipykernel at /opt/nb-kernel: the one install step of the notebook kernel, run at image build by the adapter image
-# (debug-adapters-image.sh, Containerfile.debug, runtime.yml's debug-live job) and the GUI test image (Containerfile.gui,
-# and so the Nidhogg line's GUI images, which are built on it). Nothing downloads after the build: the rows and the
+# (debug-adapters-image.sh, Containerfile.debug, runtime.yml's debug-live job) and the GUI test image (Containerfile.gui).
+# Nothing downloads after the build: the rows and the
 # notebook scenes read the venv's python as DRGNX_NB_KERNEL_PYTHON (each image's ENV names it).
 # The set is ipykernel-requirements.txt next to this script, hash-pinned (every file checked, the set is complete:
 # --no-deps) and compiled for Python 3.15 (Fedora 45's python3): the venv is made from python3.15 itself, and the build

@@ -39,7 +39,7 @@ funding.json                  -
 test crates/core/rodd/src/lib.rs         | -        | -                | ALL   | false
 test Cargo.lock                     | -        | -                | ALL   | false
 test .github/workflows/ci.yml               | -        | -                | ALL   | false
-test test/container/nidhogg.sh              | -        | -                | ALL   | false
+test test/container/zig.sh                  | -        | -                | ALL   | false
 test some/new/place.txt                     | -        | -                | ALL   | false
 test SECURITY.md                            | -        | -                | -     | false
 test SECURITY.md,LICENSES/GPL-3.0.txt       | -        | -                | -     | false

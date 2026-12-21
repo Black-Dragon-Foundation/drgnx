@@ -17,6 +17,9 @@ top=$(cd "$here/../.." && pwd)
 RUN=${DRGNX_FLEET_RUN:-$(basename "$top" | tr -c 'a-zA-Z0-9' '-' | cut -c1-20 | sed 's/-*$//')}
 STATE=${DRGNX_FLEET_DIR:-$top/.claude/tmp/fleet}/$RUN
 NET=fleet-$RUN
+# the offline fleet's subnet (its first three parts): the hub is .2, runner N is .(10+N); the job's own network namespace
+# holds only this one, so a fixed one does not collide
+OFFLINE_NET=10.91.0
 # the mock cloud's podman API socket: a socket path has at most 108 bytes, more than $STATE leaves
 PODMAN_SOCK=${XDG_RUNTIME_DIR:-/tmp}/$PREFIX-$RUN-podman.sock
 # tagged by the hash of its Containerfile and what it copies (test/container/image-tag.sh): built once per content
@@ -78,8 +81,18 @@ up() {
     storage=1
     printf '[storage]\ndriver="overlay"\ngraphroot="/fleet/storage"\n' > "$STATE/storage-native.conf"
   fi
-  # offline, the network has no uplink to give: an internal one (no forwarding, no NAT; names still resolve)
-  [ -z "$rootfs" ] || netopt=(--internal)
+  # offline, the network has no uplink to give: an internal one (no forwarding, no NAT), and no name server. The job's
+  # root has no /etc/resolv.conf and is read-only, and the name server (aardvark-dns) does not start without one
+  # (r-fleet2, 2026-12-21): each container gets a fixed address and every fleet name in its /etc/hosts (`--add-host`)
+  local hosts=() hub_ip=() run_ip
+  if [ -n "$rootfs" ]; then
+    [ -z "$cloud" ] || die "up: the offline fleet has no name server, and --cloud needs one"
+    netopt=(--internal --disable-dns --subnet "$OFFLINE_NET.0/24")
+    hosts=(--add-host "hub:$OFFLINE_NET.2")
+    hub_ip=(--ip "$OFFLINE_NET.2")
+    local k
+    for k in $(seq 1 "$n"); do hosts+=(--add-host "r$k:$OFFLINE_NET.$((10 + k))"); done
+  fi
   podman network exists "$NET" || podman network create ${netopt[@]+"${netopt[@]}"} "$NET" >/dev/null
   {
     printf 'MaxSessions %s\n' "${max_sessions:-10}"
@@ -96,7 +109,9 @@ up() {
       mkdir -p "$STATE/r$i-storage"; chown 1000:1000 "$STATE/r$i-storage"
       vols=(-v "$STATE/r$i-storage:/fleet/storage" -v "$STATE/storage-native.conf:/fleet/storage.conf:ro")
     fi
+    run_ip=(); [ -z "$rootfs" ] || run_ip=(--ip "$OFFLINE_NET.$((10 + i))")
     podman run -d --name "$(name r$i)" --hostname "r$i" --network "$NET" --network-alias "r$i" \
+      ${run_ip[@]+"${run_ip[@]}"} ${hosts[@]+"${hosts[@]}"} \
       --memory 3g --memory-swap 3g --systemd=always ${devs[@]+"${devs[@]}"} \
       --security-opt label=disable --security-opt unmask=ALL --cap-add SYS_ADMIN ${DRGNX_FLEET_RUNNER_OPTS:-} \
       -v "$STATE/ca.pub.share:/fleet/ca.pub:ro" -v "$STATE/authorized_keys:/fleet/authorized_keys:ro" \
@@ -121,6 +136,7 @@ up() {
   local hub_image=("$HUB_IMAGE")
   [ -z "$hub_rootfs" ] || hub_image=(--rootfs "$hub_rootfs:O")
   podman run -d --name "$(name hub)" --hostname hub --network "$NET" --memory 2g --memory-swap 2g --init \
+    ${hub_ip[@]+"${hub_ip[@]}"} ${hosts[@]+"${hosts[@]}"} \
     --security-opt label=disable -v "$ORG:$ORG" -v "$STATE:$STATE" -w "$top" -e HOME="$STATE/home" \
     ${DRGNX_FLEET_HUB_OPTS:-} "${hub_image[@]}" sleep infinity >/dev/null
   mkdir -p "$STATE/home/.ssh"; chmod 700 "$STATE/home/.ssh"

@@ -848,7 +848,7 @@ pub(crate) fn dup_cloexec(fd: RawFd, lowest: RawFd) -> io::Result<OwnedFd> {
 
 /// In the forked child: every descriptor from 3 up is marked close-on-exec, then each moved source is `dup2`'d to
 /// its target (`dup2` clears close-on-exec on the copy). So the child keeps exactly 0–2 and its targets, also
-/// against descriptors the hub inherited without close-on-exec (from systemd, launchd or Emacs). No allocation.
+/// against descriptors the hub inherited without close-on-exec (from systemd, launchd or the host). No allocation.
 ///
 /// Before any `dup2`, no target may hold another file than it did when the fillers were set (`Moved::expect`): a
 /// number another thread of the parent closed after that can be the one std opened for reporting a failed exec, and

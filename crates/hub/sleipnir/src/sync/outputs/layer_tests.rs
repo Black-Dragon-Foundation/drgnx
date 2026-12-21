@@ -9,6 +9,7 @@ use crate::sync::register::Register;
 use forseti::disk::folder::{Event as Ev, Phase};
 use forseti::share::Method;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 /// A pool whose build folder (stage `compile`, share `objects`) and lint folder are released at tree X, then set to start
 /// every new folder as a layer over an idle one.
@@ -515,7 +516,9 @@ fn the_merge_follows_whiteouts_and_opaque_directories_of_a_real_overlay() {
         let t = d.path();
         crate::sync::share::open_work(b, &t.join("work/work"));
         let mut old = layer::SetAside::in_folder(t.join("old"));
-        let moved = layer::merge_into(b, &t.join("lower"), &t.join("upper"), &mut old).unwrap();
+        let mut calls = layer::MergeCalls::default();
+        let moved =
+            layer::merge_into(b, &t.join("lower"), &t.join("upper"), &mut old, &mut calls).unwrap();
         assert!(moved >= 4, "{moved}");
         let lower = t.join("lower");
         assert!(!eitri::fs::present(b, lower.join("gone")), "a whiteout deletes");
@@ -525,6 +528,83 @@ fn the_merge_follows_whiteouts_and_opaque_directories_of_a_real_overlay() {
         assert_eq!(text(b, &lower.join("keep/c")), "c\n");
         assert_eq!(text(b, &lower.join("kept")), "k");
         assert_eq!(text(b, &lower.join("fresh")), "f\n");
+    })
+    .unwrap();
+}
+
+// [D] (desktop, 2026-12-21: 116 entries merged in 4.5 s once and in 46.5 s once, all of it in the renames part) A merge
+// counts each file system call it makes by kind, so its log line says which call waited: a file that replaces one (the
+// old one set aside, then the new one renamed in), a new folder (renamed whole), and a folder merged into (an xattr read,
+// its mode and its time set after its own entries).
+#[test]
+fn a_merge_counts_its_calls_by_kind() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let t = d.path();
+        put(b, &t.join("lower"), "a", "old");
+        eitri::fs::create_dir_all(b, t.join("lower/e")).unwrap();
+        put(b, &t.join("upper"), "a", "new");
+        put(b, &t.join("upper"), "d/f", "f");
+        put(b, &t.join("upper"), "e/x", "x");
+        let mut old = layer::SetAside::in_folder(t.join("old"));
+        let mut calls = layer::MergeCalls::default();
+        let syncs = eitri::dir_syncs();
+        let moved =
+            layer::merge_into(b, &t.join("lower"), &t.join("upper"), &mut old, &mut calls).unwrap();
+        assert_eq!(moved, 3);
+        assert_eq!(
+            eitri::dir_syncs() - syncs,
+            0,
+            "no rename of the merge syncs its folders: the merge syncs the file system once, after them"
+        );
+        let n = |t: layer::Tally| t.n;
+        assert_eq!(
+            (
+                n(calls.readdir),
+                n(calls.stat),
+                n(calls.xattr),
+                n(calls.chmod),
+                n(calls.rename),
+                n(calls.set_times)
+            ),
+            (2, 11, 1, 1, 4, 1),
+            "{calls:?}"
+        );
+    })
+    .unwrap();
+}
+
+// [D] (desktop, 2026-12-21: the renames are unsynced, so their durability is the one sync after them) The merge's end is
+// never recorded before its sync returns: at the sync the folder is still `Changing(Merge)` (a crash there is trashed
+// whole at the restart), and a sync that fails ends the merge as failed, with no merge end on record.
+#[test]
+fn a_merge_records_its_end_only_after_its_sync_returns() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = layered(b, root.path());
+        let (l, ty) = at(b, &mut p, &[("a.rs", "2")]);
+        put(b, &l.layer.clone().unwrap().upper, "built", "y");
+        let (id, f) = (l.id.clone(), folder_of(&p, &l));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (rroot, rid, rseen) = (root.path().to_path_buf(), id.clone(), seen.clone());
+        p.on_sync = Some(Arc::new(move |b, _dir| {
+            saman::lock(&rseen).push(phase_of(b, &rroot, &rid));
+            Err(villa::Error::internal("the test's sync fails"))
+        }));
+        p.release_layer(b, l, &ty, (true, None)).unwrap();
+        assert!(
+            p.settle_layers(b).is_empty(),
+            "a failed sync is a failed merge"
+        );
+        assert_eq!(
+            *saman::lock(&seen),
+            vec![Phase::Changing(forseti::disk::folder::Op::Merge)],
+            "at the sync, the merge has not ended on record"
+        );
+        assert!(
+            !eitri::fs::present(b, &f),
+            "the folder whose merge did not end is trashed"
+        );
     })
     .unwrap();
 }

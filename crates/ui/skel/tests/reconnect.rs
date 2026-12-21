@@ -587,7 +587,7 @@ mod reconnect_cases {
     }
 
     /// A popup closed at the reconnect is the host's until it destroys the popup in turn (the glue's `DELETE` of a
-    /// tip waits for Emacs to read it): no new window takes its id, though the new connection hands out the low ids
+    /// tip waits for the host to read it): no new window takes its id, though the new connection hands out the low ids
     /// again.  Windows made before the popups and gone before the restart put the popups' ids above what the new
     /// connection starts with.  Bare surfaces then take the new connection's ids one at a time up to just below a
     /// closed popup's, so the next window's surface is the one with that protocol id; the test sees that it is.

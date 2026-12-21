@@ -1,5 +1,5 @@
 //! Font discovery: fontconfig's ordered fallback list for a family, a weight, a slant and a language, and the coverage of
-//! every installed font. The list is Pango's and Emacs's: `FcFontSort` (trimmed to fonts that add coverage), and each
+//! every installed font. The list is Pango's and the host's: `FcFontSort` (trimmed to fonts that add coverage), and each
 //! cluster of text takes the first font in it that has a glyph for it.
 
 use fontconfig_sys as fc;

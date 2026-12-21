@@ -510,8 +510,7 @@ fn a_second_update_exits_3_with_the_first_pid() {
         let fake = Fake::new(d.path());
         eitri::fs::create_dir_all(b2, &fake.layout.root).unwrap();
         // the first update holds the lock
-        let _first =
-            ratatoskr::lock::acquire(b2, &fake.layout.lock(), &ratatoskr::lock::System).unwrap();
+        let _first = ratatoskr::lock::acquire(b2, &fake.layout.lock()).unwrap();
         let b = build(b2, d.path(), "c1");
         match fake.update(b2, &fake.from(&b)) {
             UpdateEnd::Refused { at, code, why } => {

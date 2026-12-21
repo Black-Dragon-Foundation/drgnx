@@ -47,6 +47,8 @@ crate's own dev-dependencies (a test back-edge); the dev-dependencies of its dep
   package it reaches, the lock lists the package's version and the dependency names its `Cargo.toml` names. The runner's
   `deps-cargo` fetch vendors from these locks with `--locked`, so a stale one fails a job; the rule reads the files as
   text (no cargo, no network), and cargo makes the lock current.
+- No Emacs Lisp data (`[standards/no-emacs-era-data]`, a full run only): no tracked `.eld` or `.elc` file, and no `.el`
+  file except the grammar fixtures of Hrafn's Emacs Lisp chunker (`crates/hub/hrafn/tests/fixtures/`). Data is TOML.
 - A code file has at most 3,000 lines (`[standards/file-size]`, enforced like the other rules in a clean crate): split
   it along its state types.
 - No Lisp data file is in the tree (`[standards/no-lisp-data]`, the full run only): a file whose name ends in `.eld` or

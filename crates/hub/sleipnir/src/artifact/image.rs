@@ -687,11 +687,11 @@ mod tests {
         vec![
             (
                 "test/container/Containerfile.rust",
-                "# base: dev base/dev.txt\nFROM base\nCOPY --chmod=0755 rust-packages.sh \\\n  nidhogg.sh /usr/local/bin/\nCOPY --from=builder /x /y\nADD https://example.org/a.tgz /opt/\nCOPY base/ /etc/base/\nRUN true\n",
+                "# base: dev base/dev.txt\nFROM base\nCOPY --chmod=0755 rust-packages.sh \\\n  tools.sh /usr/local/bin/\nCOPY --from=builder /x /y\nADD https://example.org/a.tgz /opt/\nCOPY base/ /etc/base/\nRUN true\n",
             ),
             ("test/container/base/dev.txt", "base image one\n"),
             ("test/container/rust-packages.sh", "echo packages\n"),
-            ("test/container/nidhogg.sh", "echo nidhogg\n"),
+            ("test/container/tools.sh", "echo tools\n"),
             ("test/container/base/a.cfg", "a\n"),
             ("test/container/base/z/b.cfg", "b\n"),
         ]
@@ -742,7 +742,7 @@ mod tests {
             assert_eq!(hub, script_tag(b, &files));
             // and after edits to each kind of input: a copied file, a file in a copied folder, the base
             for (path, to) in [
-                ("test/container/nidhogg.sh", "echo changed\n"),
+                ("test/container/tools.sh", "echo changed\n"),
                 ("test/container/base/z/b.cfg", "B\n"),
                 ("test/container/base/dev.txt", "base image two\n"),
             ] {
@@ -763,12 +763,12 @@ mod tests {
     fn a_source_the_tree_lacks_is_an_error_never_a_partial_tag() {
         saman::entry(|b| {
             let mut files = fixture();
-            files.retain(|(p, _)| *p != "test/container/nidhogg.sh");
+            files.retain(|(p, _)| *p != "test/container/tools.sh");
             let e = image_tag(b, &tree(&files), "test/container/Containerfile.rust")
                 .unwrap_err()
                 .message()
                 .to_string();
-            assert!(e.contains("nidhogg.sh"), "{e}");
+            assert!(e.contains("tools.sh"), "{e}");
         })
         .unwrap();
     }
@@ -873,12 +873,12 @@ mod tests {
                     "test/container/base/a.cfg",
                     "test/container/base/dev.txt",
                     "test/container/base/z/b.cfg",
-                    "test/container/nidhogg.sh",
                     "test/container/rust-packages.sh",
+                    "test/container/tools.sh",
                 ]
             );
             // a source the tree lacks is an error, as for the tag
-            files.retain(|(p, _)| *p != "test/container/nidhogg.sh");
+            files.retain(|(p, _)| *p != "test/container/tools.sh");
             assert!(keyed_files(b, &tree(&files), CONTAINERFILE).is_err());
         })
         .unwrap();
@@ -902,8 +902,8 @@ mod tests {
             assert_eq!(want.len(), 6);
             assert_eq!(staged.files_under("."), want);
             assert_eq!(
-                eitri::fs::read_to_string(b, dest.join("test/container/nidhogg.sh")).unwrap(),
-                "echo nidhogg\n"
+                eitri::fs::read_to_string(b, dest.join("test/container/tools.sh")).unwrap(),
+                "echo tools\n"
             );
         })
         .unwrap();
@@ -976,7 +976,7 @@ mod tests {
             );
             assert!(eitri::fs::present(
                 b,
-                staged.join("test/container/nidhogg.sh")
+                staged.join("test/container/tools.sh")
             ));
             assert!(!eitri::fs::present(b, staged.join("README.md")));
         })

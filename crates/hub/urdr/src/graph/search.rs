@@ -177,7 +177,7 @@ pub mod vec {
     /// (`entity_vec.vec`) and their scale (`entity_vec.scale`).
     ///
     /// `drgnx-search-quantize`, exactly: bit `i % 8` of byte `i / 8` is set when `v[i] > 0`; `scale` is
-    /// `max|v| / 127` (0 for the zero vector); `int8[i]` is `round(v[i] / scale)` (halves to even, as Emacs's
+    /// `max|v| / 127` (0 for the zero vector); `int8[i]` is `round(v[i] / scale)` (halves to even, as the host's
     /// `round`), in -127..=127. The input is meant to be normalised.
     pub fn quantize(v: &[f32]) -> (Vec<u8>, Vec<i8>, f64) {
         let mut bits = vec![0u8; v.len().div_ceil(8)];

@@ -214,7 +214,11 @@ impl Queue {
         now: u64,
     ) -> Vec<Outcome> {
         self.sync_clock(now);
-        self.hand(move |b, q, st| q.restart_in(b, st, &|id| alive.contains(id), now))
+        self.hand(move |b, q, st| {
+            let alive = Alive::Ids(alive);
+            let found = alive.found(b);
+            q.restart_in(b, st, &*found, now)
+        })
     }
 
     pub fn restore_kept_on_owner(&self, k: Kept) {

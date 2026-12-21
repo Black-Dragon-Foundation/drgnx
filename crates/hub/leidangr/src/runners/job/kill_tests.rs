@@ -69,7 +69,7 @@ fn a_restart_that_finds_a_stopping_job_alive_asks_for_its_kill() {
         let dir = tempfile::tempdir().unwrap();
         drop(stopping_here(b, dir.path()));
         let mut back = reload(b, dir.path());
-        let fx = back.restart(&|_| true, &ctx(200)).unwrap();
+        let fx = back.restart(&|_| ALIVE, &ctx(200)).unwrap();
         assert!(fx.contains(&("xl".into(), Effect::Kill)), "{fx:?}");
         assert!(
             matches!(

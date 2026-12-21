@@ -21,8 +21,18 @@ const LIMIT: Duration = Duration::from_secs(300);
 const BASE: &str = "registry.fedoraproject.org/fedora:45";
 const MIB: u64 = 1024 * 1024;
 
+/// The variables that point the job's podman at its storage and its settings under `/tmp` (`fleet-stage.sh` sets them):
+/// a tool's environment passes only a fixed list, so these go by name (r-fleet2, 2026-12-21: without them podman wrote
+/// to `/var/lib/containers`, on the read-only root).
+const PODMAN_VARS: [&str; 2] = ["CONTAINERS_STORAGE_CONF", "CONTAINERS_CONF"];
+
 fn run(b: &saman::Blocking, program: &str, args: &[&str]) -> Output {
-    sleipnir::tool::limited(b, Path::new(program), args, &[], LIMIT).expect("spawn")
+    let values: Vec<(&str, String)> = PODMAN_VARS
+        .iter()
+        .filter_map(|k| Some((*k, stig::var_os(k)?.into_string().ok()?)))
+        .collect();
+    let env: Vec<(&str, &str)> = values.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    sleipnir::tool::limited(b, Path::new(program), args, &env, LIMIT).expect("spawn")
 }
 
 fn text(o: &Output) -> String {

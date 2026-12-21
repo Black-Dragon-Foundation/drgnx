@@ -1,6 +1,6 @@
 //! The commit pacer's run-loop timer (`crate::ring::Pacer`).  While a window holds a commit, the timer looks every
 //! [`PERIOD`] seconds for a freed slot (or the hold's bound) and asks the host for the held publish; it is disarmed as
-//! soon as no window holds one, so an idle Emacs runs no timer.  It runs in the common modes, so live resize and menu
+//! soon as no window holds one, so an idle host runs no timer.  It runs in the common modes, so live resize and menu
 //! tracking see it too.  It reports through `runloop::deliver`, as the window delegates do: the main thread's run
 //! loop runs only while the backend is lent, and a fire outside a lend waits for the next.
 

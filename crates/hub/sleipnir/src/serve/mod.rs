@@ -560,9 +560,6 @@ pub struct Serve<W: Write + 'static> {
     /// The offers that wait for the one being admitted, oldest first: each is weighed against what runs here when its turn
     /// comes ([`Serve::offers_go`]), so a burst never counts one old copy of the running jobs.
     offers_wait: std::collections::VecDeque<admission::OfferAsk>,
-    /// The jobs the user's `jobs pause` froze (the hub's `freeze`): only the hub's `thaw` lets such a job go. The
-    /// controller's own freezes are in each attempt's record ([`jobexec::Control`]).
-    paused: Vec<String>,
     last_ready: Instant,
     /// The log said that `ready` runs on a timer (no pressure trigger): once per runner ([`Serve::ready_wake`]).
     fallback_said: bool,
@@ -739,7 +736,6 @@ impl<W: Write + 'static> Serve<W> {
             runner_weights: None,
             pool_jobs: BTreeMap::new(),
             offers_wait: std::collections::VecDeque::new(),
-            paused: Vec::new(),
             last_ready: now,
             fallback_said: false,
             end_tries: BTreeMap::new(),
@@ -822,13 +818,9 @@ impl<W: Write + 'static> Serve<W> {
             if f.state == AttemptState::Running || owes_commit {
                 let key = (f.meta.r.job.clone(), f.meta.r.attempt);
                 // a hold stands across this restart with its deadline: it is in the record the scan settled
-                // an attempt the user's `jobs pause` froze is frozen still: only the hub's `thaw` lets it go on. The hub
-                // learns it from the hello's list ([`attempts::Found::frozen`], the folder's marks), never from a frame again
-                if f.frozen.as_ref().is_some_and(|z| z.by.is_some())
-                    && !self.paused.contains(&f.meta.r.job)
-                {
-                    self.paused.push(f.meta.r.job.clone());
-                }
+                // an attempt the user's `jobs pause` froze is frozen still (its record's `by_user`): only the hub's `thaw`
+                // lets it go on. The hub learns it from the hello's list ([`attempts::Found::frozen`], the record), never
+                // from a frame again
                 // what the controller did to it (slowed, frozen) stands across the restart: the record says it, and the
                 // controller's start rebuilds its state from the facts that carry it
                 let control = act::HeldControl::restored(f.control);
@@ -1026,16 +1018,19 @@ impl<W: Write + 'static> Serve<W> {
             // `jobs resume` of a job the user paused (a thaw for an attempt that is not the live one, or not paused by the
             // user, changes nothing: the controller's freezes are its own)
             Frame::Thaw { r } => {
-                if self.live.values().any(|l| l.meta.r == r) && self.paused.contains(&r.job) {
-                    self.paused.retain(|j| *j != r.job);
-                    self.unpause(b2, &r);
+                if self
+                    .live
+                    .values()
+                    .any(|l| l.meta.r == r && l.control.by_user.is_some())
+                {
+                    self.user_resume(&r);
                 }
                 Next::Go
             }
             // `jobs pause` of a running job: the hub's freeze, held until the hub's `thaw`
             Frame::Freeze { r, by } => {
                 if self.live.values().any(|l| l.meta.r == r) {
-                    self.pause(&r.job, by);
+                    self.user_pause(&r, by);
                 }
                 Next::Go
             }
@@ -1248,118 +1243,6 @@ impl<W: Write + 'static> Serve<W> {
         // start rule alone, never a second gate on tokens (5.3.3, 5.7)
         self.pool_tick(&m);
         self.offers_go()
-    }
-
-    /// Lets attempt R go on after a pause (the platform thaws its own container, its run id).
-    fn unpause(&mut self, b: &saman::Blocking, r: &JobRef) {
-        match self.platform.unpause(b, &r.run_id()) {
-            Ok(()) => {
-                self.unfreeze_mark(b, &r.job);
-                self.mark(&r.job, "resumed", "")
-            }
-            Err(e) => annall::eline!("sleipnir serve: {e}"),
-        }
-    }
-
-    /// At the start: a job an earlier `serve` left paused (its attempt's `disturbed` mark says so) goes on, unless the
-    /// controller's record says it froze it (this controller takes the freeze up) or the user paused it (only the hub's
-    /// `thaw` lets it go).
-    fn resume_left(&mut self, b: &saman::Blocking) {
-        let refs: Vec<JobRef> = self
-            .live
-            .values()
-            .filter(|l| {
-                eitri::read_string(
-                    b,
-                    std::path::Path::new(&l.dir.join(jobexec::DISTURBED)),
-                    eitri::SMALL_FILE,
-                )
-                .is_ok_and(|s| s.trim() == "paused")
-                    && jobexec::Control::read(b, &l.dir).frozen_since_ms.is_none()
-            })
-            .map(|l| l.meta.r.clone())
-            .filter(|r| !self.by_user(b, &r.job))
-            .collect();
-        for r in refs {
-            self.unpause(b, &r);
-        }
-    }
-
-    /// Whether the user's `jobs pause` froze job ID's live attempt ([`jobexec::FROZEN_BY_USER`]).
-    fn by_user(&self, b: &saman::Blocking, id: &str) -> bool {
-        self.live
-            .values()
-            .find(|l| l.meta.r.job == id)
-            .is_some_and(|l| eitri::fs::present(b, l.dir.join(jobexec::FROZEN_BY_USER)))
-    }
-
-    /// A job the user let go on (`jobs resume`) is no longer paused: its mark ([`jobexec::FROZEN_BY_USER`]) goes.
-    fn unfreeze_mark(&self, b: &saman::Blocking, id: &str) {
-        if let Some(l) = self.live.values().find(|l| l.meta.r.job == id) {
-            let mark = l.dir.join(jobexec::FROZEN_BY_USER);
-            if eitri::fs::present(b, &mark) {
-                note("frozen mark", eitri::fs::remove_file(b, &mark));
-            }
-        }
-    }
-
-    /// The user's `jobs pause` (the hub's `freeze` frame) of job ID: marks its attempt disturbed and paused by BY, then
-    /// freezes it (on the control class; it counts as paused from now, and not when the freeze fails). The hub is told
-    /// with `froze` and BY once the freeze took; only the hub's `thaw` lets it go.
-    fn pause(&mut self, id: &str, by: String) {
-        let Some(l) = self.live.values().find(|l| l.meta.r.job == id) else {
-            return;
-        };
-        if self.paused.iter().any(|p| p == id) {
-            return;
-        }
-        let (dir, platform, job) = (l.dir.clone(), self.platform.clone(), l.meta.r.run_id());
-        let (r, box_left_s) = (
-            l.meta.r.clone(),
-            l.meta
-                .spec
-                .timeout_s
-                .saturating_sub(now_s().saturating_sub(l.meta.started().unwrap_or_else(now_s)))
-                .max(1),
-        );
-        let by_mark = by.clone();
-        self.paused.push(id.to_string());
-        let id = id.to_string();
-        self.call(
-            &calls::CONTROL,
-            "pause",
-            None,
-            move |b| {
-                note("paused mark", jobexec::disturbed(b, &dir, "paused"));
-                note(
-                    "frozen by the user",
-                    jobexec::frozen_by_user(b, &dir, &by_mark),
-                );
-                platform.pause(b, &job)
-            },
-            move |s, _b, done| {
-                match done.and_then(|p| p) {
-                    Ok(()) => {
-                        s.mark(&id, "paused", &by);
-                        return s.send(&Frame::Froze {
-                            r,
-                            need_mib: 0,
-                            signal: None,
-                            pct: 0,
-                            since_ms: 0,
-                            box_left_s,
-                            by: Some(by),
-                            for_prio: None,
-                        });
-                    }
-                    Err(e) => {
-                        annall::eline!("sleipnir serve: {e}");
-                        s.paused.retain(|p| *p != id);
-                    }
-                }
-                Next::Go
-            },
-        );
     }
 
     /// Writes REASON in DIR, then kills attempt R's command (on the control class, holding attempt KEY when one is
