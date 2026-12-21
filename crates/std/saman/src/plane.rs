@@ -1,6 +1,8 @@
 //! The control plane's threads (prevention B, docs/develop/standards/concurrency.md "The control plane"): a thread that
 //! answers the runners and the user (the hub's queue owner, `serve`'s loop) marks itself with [`enter`], and the owner
-//! crates' blocking primitives ask [`check`] before they wait (eitri's tree walk and removal, draugr's process waits). A
+//! crates' blocking primitives ask [`check`] before they wait (eitri's tree walk and removal, draugr's process waits,
+//! stund's blocking sleep through the hook [`enter`] installs). An async owner (the registry's turn of a runner) is marked
+//! in each poll ([`marked`]): the async dial in it waits off the thread and passes, a blocking call in it does not. A
 //! wait on a marked thread is a fault: the work goes to a blocking class (`Blocking::off`, `serve`'s calls), which runs
 //! on a thread of its own, unmarked.
 //!
@@ -35,8 +37,10 @@ impl Drop for Plane {
     }
 }
 
-/// Marks this thread as the control-plane thread NAME.
+/// Marks this thread as the control-plane thread NAME. The first mark gives stund the check for its blocking sleep
+/// (stund can not name saman: saman depends on stund).
 pub fn enter(name: &'static str) -> Plane {
+    stund::on_blocking_wait(check);
     Plane {
         before: PLANE.with(|p| p.replace(Some(name))),
     }
@@ -44,8 +48,13 @@ pub fn enter(name: &'static str) -> Plane {
 
 /// FUT, with the mark NAME on the thread only while FUT is polled: an async owner (the registry's turn of a runner)
 /// is on the control plane in each of its steps, and the thread is free again between them.
-pub async fn marked<F: std::future::Future>(_name: &'static str, fut: F) -> F::Output {
-    fut.await
+pub async fn marked<F: std::future::Future>(name: &'static str, fut: F) -> F::Output {
+    let mut fut = std::pin::pin!(fut);
+    std::future::poll_fn(move |cx| {
+        let _plane = enter(name);
+        fut.as_mut().poll(cx)
+    })
+    .await
 }
 
 /// The control-plane thread this is; none: no such thread.

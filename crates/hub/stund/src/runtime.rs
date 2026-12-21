@@ -190,11 +190,25 @@ impl std::ops::Sub<Instant> for Instant {
 /// HOOK is asked with the call's name before each blocking wait of this crate ([`sleep_blocking`],
 /// [`real::sleep_blocking`]): the control plane's check (`saman::plane`), which stund cannot name (saman depends on
 /// stund). The first hook stays.
-pub fn on_blocking_wait(_hook: fn(&'static str)) {}
+pub fn on_blocking_wait(hook: fn(&'static str)) {
+    // the first stays: a second install (each mark of a thread asks) is no change
+    let _first = BLOCKING_HOOK.set(hook).is_ok();
+}
+
+/// The hook of [`on_blocking_wait`].
+static BLOCKING_HOOK: std::sync::OnceLock<fn(&'static str)> = std::sync::OnceLock::new();
+
+/// The hook asked with WHAT, if one is installed.
+fn blocking_wait(what: &'static str) {
+    if let Some(hook) = BLOCKING_HOOK.get() {
+        hook(what);
+    }
+}
 
 /// Wait D with the calling thread blocked, on the installed clock, else for real: for code that has no executor (a
 /// thread of the UI crates' tests, a polling loop). A virtual clock decides when it returns, like [`sleep`].
 pub fn sleep_blocking(d: Duration) {
+    blocking_wait("stund::sleep_blocking");
     match current() {
         None => std::thread::sleep(d),
         Some(p) => {
@@ -345,6 +359,7 @@ pub mod real {
 
     /// Wait D with the calling thread blocked, for real.
     pub fn sleep_blocking(d: Duration) {
+        super::blocking_wait("stund::real::sleep_blocking");
         std::thread::sleep(d);
     }
 
