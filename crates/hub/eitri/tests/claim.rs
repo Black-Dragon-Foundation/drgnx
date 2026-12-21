@@ -89,6 +89,26 @@ fn a_claim_taken_alone_is_the_one_decision_of_who_makes() {
     .unwrap();
 }
 
+/// [D] A claim kept on exec has no close-on-exec flag: the program the process execs holds the lock.
+#[test]
+fn a_claim_kept_on_exec_survives_the_exec() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("writer");
+        let held = claim::hold(b, &path).unwrap();
+        assert!(
+            held.closes_on_exec().unwrap(),
+            "a lock goes at an exec unless it is kept"
+        );
+        held.keep_on_exec().unwrap();
+        assert!(
+            !held.closes_on_exec().unwrap(),
+            "the held lock's file stays open through an exec"
+        );
+    })
+    .unwrap();
+}
+
 /// [D] (a mirror's one writer, gate c47-all2 of 2026-12-21) A held path is held alone: no claim of any kind is taken
 /// while it lasts; a holder that comes second waits until the first lets go, then holds it.
 #[test]

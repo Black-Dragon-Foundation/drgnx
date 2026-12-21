@@ -1235,7 +1235,9 @@ fn hub_and_runner_names_never_collide() {
 fn the_name_is_the_prefix_and_a_plain_id() {
     assert_eq!(name_of(LOCAL_PREFIX, "x1a2").unwrap(), "drgnx-job-x1a2");
     assert_eq!(name_of("bld-run-", "x1").unwrap(), "bld-run-x1");
-    for bad in ["", "a b", "a/b", "-rm", "a,b"] {
+    // a runner's attempt: its run id
+    assert_eq!(name_of("bld-run-", "x1_2").unwrap(), "bld-run-x1_2");
+    for bad in ["", "a b", "a/b", "-rm", "a,b", "a_", "a_b", "_1"] {
         assert!(name_of(LOCAL_PREFIX, bad).is_err(), "{bad:?}");
     }
     assert!(name_of("-x", "a").is_err());

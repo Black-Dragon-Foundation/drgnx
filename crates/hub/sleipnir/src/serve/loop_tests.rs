@@ -383,7 +383,7 @@ fn a_frame_for_a_busy_attempt_waits_its_turn() {
             matches!(f, Frame::Started { .. }).then_some(())
         });
         heard(b, &said, "kill");
-        assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
+        assert_eq!(saman::lock(&calls).killed, vec!["j1_1".to_string()]);
         hub.close(b);
     })
     .unwrap();

@@ -155,7 +155,7 @@ impl Ctx {
     fn pump_one(&self, b: &saman::Blocking, mut p: PumpIn) -> PumpOut {
         let (dir, meta) = (&p.dir, &p.meta);
         let cgroup = (meta.started().is_some() && !p.unit_watched)
-            .then(|| self.platform.job_cgroup(b, &meta.r.job))
+            .then(|| self.platform.job_cgroup(b, &meta.r.run_id()))
             .flatten();
         let mut look_failed = p.look_failed;
         if p.check_unit && meta.started().is_some() && !eitri::fs::present(b, dir.join(RESULT)) {

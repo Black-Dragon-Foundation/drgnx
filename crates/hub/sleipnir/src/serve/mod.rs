@@ -1023,7 +1023,7 @@ impl<W: Write + 'static> Serve<W> {
             Frame::Thaw { r } => {
                 if self.live.values().any(|l| l.meta.r == r) && self.paused.contains(&r.job) {
                     self.paused.retain(|j| *j != r.job);
-                    self.unpause(b2, &r.job);
+                    self.unpause(b2, &r);
                 }
                 Next::Go
             }
@@ -1245,12 +1245,12 @@ impl<W: Write + 'static> Serve<W> {
         self.offers_go()
     }
 
-    /// Lets job ID go on after a pause.
-    fn unpause(&mut self, b: &saman::Blocking, id: &str) {
-        match self.platform.unpause(b, id) {
+    /// Lets attempt R go on after a pause (the platform thaws its own container, its run id).
+    fn unpause(&mut self, b: &saman::Blocking, r: &JobRef) {
+        match self.platform.unpause(b, &r.run_id()) {
             Ok(()) => {
-                self.unfreeze_mark(b, id);
-                self.mark(id, "resumed", "")
+                self.unfreeze_mark(b, &r.job);
+                self.mark(&r.job, "resumed", "")
             }
             Err(e) => annall::eline!("sleipnir serve: {e}"),
         }
@@ -1260,7 +1260,7 @@ impl<W: Write + 'static> Serve<W> {
     /// controller's record says it froze it (this controller takes the freeze up) or the user paused it (only the hub's
     /// `thaw` lets it go).
     fn resume_left(&mut self, b: &saman::Blocking) {
-        let ids: Vec<String> = self
+        let refs: Vec<JobRef> = self
             .live
             .values()
             .filter(|l| {
@@ -1272,11 +1272,11 @@ impl<W: Write + 'static> Serve<W> {
                 .is_ok_and(|s| s.trim() == "paused")
                     && jobexec::Control::read(b, &l.dir).frozen_since_ms.is_none()
             })
-            .map(|l| l.meta.r.job.clone())
-            .filter(|id| !self.by_user(b, id))
+            .map(|l| l.meta.r.clone())
+            .filter(|r| !self.by_user(b, &r.job))
             .collect();
-        for id in ids {
-            self.unpause(b, &id);
+        for r in refs {
+            self.unpause(b, &r);
         }
     }
 
@@ -1308,7 +1308,7 @@ impl<W: Write + 'static> Serve<W> {
         if self.paused.iter().any(|p| p == id) {
             return;
         }
-        let (dir, platform, job) = (l.dir.clone(), self.platform.clone(), id.to_string());
+        let (dir, platform, job) = (l.dir.clone(), self.platform.clone(), l.meta.r.run_id());
         let (r, box_left_s) = (
             l.meta.r.clone(),
             l.meta
@@ -1357,20 +1357,20 @@ impl<W: Write + 'static> Serve<W> {
         );
     }
 
-    /// Writes REASON in DIR, then kills job ID's command (on the control class, holding attempt KEY when one is
+    /// Writes REASON in DIR, then kills attempt R's command (on the control class, holding attempt KEY when one is
     /// named; FIRST, when one is given, writes in DIR before: the controller's record of a shed): job-exec sees it end
-    /// and writes the verdict the reason names.
+    /// and writes the verdict the reason names. The platform kills the attempt's own container (its run id).
     fn kill(
         &mut self,
         key: Option<calls::AttemptKey>,
         first: Option<BeforeKill>,
         dir: &Path,
-        id: &str,
+        r: &JobRef,
         reason: &str,
     ) {
         let ctx = self.ctx();
-        let (dir, job, why) = (dir.to_path_buf(), id.to_string(), reason.to_string());
-        let (id, reason) = (id.to_string(), reason.to_string());
+        let (dir, job, why) = (dir.to_path_buf(), r.run_id(), reason.to_string());
+        let (id, reason) = (r.job.clone(), reason.to_string());
         self.call(
             &calls::CONTROL,
             "kill",
@@ -1611,8 +1611,8 @@ impl<W: Write + 'static> Serve<W> {
         let Some(l) = self.live.get(key) else {
             return;
         };
-        let (dir, job) = (l.dir.clone(), l.meta.r.job.clone());
-        self.kill(Some(key.clone()), None, &dir, &job, "cancelled");
+        let (dir, r) = (l.dir.clone(), l.meta.r.clone());
+        self.kill(Some(key.clone()), None, &dir, &r, "cancelled");
     }
 
     /// The attaches that got no answer, asked again now (one tick's try each; a refusal puts it back).
@@ -1826,10 +1826,17 @@ impl<W: Write + 'static> Serve<W> {
             self.clean_again = true;
             return;
         }
+        // the live map owns whether an attempt is alive: what it holds (its record still counts) is never stopped
+        let held: Vec<String> = self
+            .live
+            .values()
+            .filter(|l| l.meta.record.counts())
+            .map(|l| l.meta.r.run_id())
+            .collect();
         let owner = cleanup::Owner {
             hub_id: &self.cfg.hub_id,
             prefix: &self.cfg.prefix,
-            held: &[],
+            held: &held,
         };
         let pass = self.platform.cleanup_pass(b, &self.cfg.root, &owner);
         match self.events.clone() {

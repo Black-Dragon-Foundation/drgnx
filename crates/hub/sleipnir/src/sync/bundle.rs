@@ -39,6 +39,19 @@ fn names_file(b: &saman::Blocking, path: &Path, file: &fs::File) -> io::Result<b
     Ok(named.dev() == held.dev() && named.ino() == held.ino())
 }
 
+/// Removes the stale partial file at PATH: only under its own lock, taken alone, so one that a receiver holds stays (a
+/// lock that can't be taken is held). A receiver that opens the name meanwhile locks it after the removal and finds
+/// that the name holds another file ([`names_file`]).
+fn remove_stale(b: &saman::Blocking, path: &Path) -> io::Result<()> {
+    let Ok(_alone) = eitri::claim::take_alone(b, path) else {
+        return Ok(());
+    };
+    match eitri::fs::remove_file(b, path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// One bundle being received. It holds an exclusive lock on its partial file, so a receiver for a dropped link's
 /// leftover process and one for the reconnect never write at once.
 pub struct Receiver {
@@ -52,7 +65,8 @@ pub struct Receiver {
 
 impl Receiver {
     /// The receiver for bundle `want` of repository `repo`, resuming its partial file. A partial of another bundle
-    /// of the same repository is stale (the hub sends one at a time) and is removed.
+    /// of the same repository is removed when no receiver holds it (a stale one); one that a receiver holds is another
+    /// attempt's bundle (attempts of other trees sync at once) and stays.
     pub fn open(b: &saman::Blocking, root: &Path, repo: &str, want: BundleRef) -> Result<Receiver> {
         check_id(repo)?;
         let dir = root.join("bundles");
@@ -69,10 +83,7 @@ impl Receiver {
                 && f.ends_with(".part")
                 && f.len() == prefix.len() + 64 + 5
             {
-                match eitri::fs::remove_file(b, e.path()) {
-                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
-                    _ => {}
-                }
+                remove_stale(b, &e.path())?;
             }
         }
         let path = dir.join(&name);
@@ -140,7 +151,10 @@ impl Receiver {
         let r = if h.finalize()[..] != self.want.sha256[..] {
             Err(refused(name, "the bundle's bytes don't hash to its sha256"))
         } else {
-            Mirror::ensure(b, &self.root, &self.repo).and_then(|m| m.fetch_bundle(b, &self.path))
+            Mirror::writer(b, &self.root, &self.repo).and_then(|w| {
+                Mirror::ensure_with(b, &w, &self.root, &self.repo)
+                    .and_then(|m| m.fetch_bundle(b, &w, &self.path))
+            })
         };
         match eitri::fs::remove_file(b, &self.path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),

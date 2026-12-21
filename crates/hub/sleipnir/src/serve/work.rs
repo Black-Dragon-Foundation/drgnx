@@ -46,7 +46,8 @@ pub(super) fn running_of(metas: &[Meta], current: impl Fn(&str) -> Option<u64>) 
                 priority: m.priority,
                 started,
                 reserve_mib,
-                current_mib: current(&m.r.job).unwrap_or(0),
+                // the platform reads the attempt's own slice (its run id)
+                current_mib: current(&m.r.run_id()).unwrap_or(0),
                 cores: m.grant.cores,
                 // a job with no history: ten minutes at its grant's cores, no memory figure (`known` is false)
                 expected: m.expected.unwrap_or(forseti::Expected {
@@ -178,10 +179,10 @@ impl Ctx {
             running,
             slots: slot::present(b, &self.cfg.root),
             pressure: self.platform.pressure(),
-            read: self.platform.pressure_read(
-                b,
-                &started.iter().map(|m| m.r.job.clone()).collect::<Vec<_>>(),
-            ),
+            // read by the attempts' run ids (their slices); the read's jobs are keyed by them
+            read: self
+                .platform
+                .pressure_read(b, &started.iter().map(|m| m.r.run_id()).collect::<Vec<_>>()),
             disk,
         }
     }
@@ -199,8 +200,8 @@ impl Ctx {
             .collect()
     }
 
-    /// Writes REASON in DIR, then kills job ID's command: job-exec sees it end and writes the verdict the reason
-    /// names.
+    /// Writes REASON in DIR, then kills the command of the attempt with run id ID: job-exec sees it end and writes the
+    /// verdict the reason names.
     pub(super) fn kill(&self, b: &saman::Blocking, dir: &Path, id: &str, reason: &str) {
         if let Err(e) = jobexec::kill_reason(b, dir, reason) {
             annall::eline!("sleipnir serve: the kill reason of {id}: {e}");

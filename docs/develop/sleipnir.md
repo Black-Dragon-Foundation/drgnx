@@ -219,7 +219,8 @@ the runner slice's `cpu.weight` and its jobserver tokens (the allocator design, 
 `{jobs}` (the installed c42 gave every job `--cpus 1`),
 `--memory-swap` equal to `--memory`, `--oom-score-adj=1000`, `--cgroup-conf=memory.oom.group=1`, `--network=none`, a
 digest-pinned image from the allow-list, and the command after the image, where podman reads no options. Every job container
-carries its owner's labels (`drgnx.owner=<tag>` on a hub, `drgnx.runner=<hub id>` on a runner, and `drgnx.job=<id>`), so
+carries its owner's labels (`drgnx.owner=<tag>` on a hub, `drgnx.runner=<hub id>` on a runner, and `drgnx.job=<id>`:
+on a runner the attempt's run id `<job>_<n>`, which also names its container and its sidecar), so
 a sweep finds exactly its own; `RunnerArgs.job_labels` turns them off. A granted network (`Caps.proxy`, a `JobNet`
 naming the job's sidecar) replaces `--network=none` with `--network=container:<sidecar>`: the job shares the relay
 sidecar's loopback-only network namespace, and gets the proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`,
@@ -300,14 +301,15 @@ job only on a `mine` runner that has them enabled for the job's project (`queue:
 ```text
 <root>.slice                 MemoryHigh / MemoryMax (the cap); shared: CPUWeight=20 IOWeight=20
   <root>-work.slice          AllowedCPUs
-    <root>-work-<id>.slice   one job: accounting, stop, kill
+    <root>-work-<id>.slice   one attempt (ID: its run id `<job>_<n>`): accounting, stop, kill
       <unit>.service         job-exec (OOM score 900), with the podman client and conmon
       libpod-<ctr>.scope     its containers (OOM score 1000, memory.oom.group=1)
 ```
 
 `ensure_tree(root, profile)` starts the tree (`drgnx-runner` on runners; jobq uses its own root);
 `set(unit, props)` changes properties with `set-property --runtime` only, so nothing outlives a reboot;
-`job_slice(root, id)` names a job's slice; `stop(slice)` stops a job with everything in it.
+`job_slice(root, id)` names an attempt's slice (ID: its run id, `JobRef::run_id`; a `-` would make a child slice, so
+the run id joins the job and the attempt with `_`); `stop(slice)` stops an attempt with everything in it.
 
 `set_cpus(manager, slice, cpus, by_systemd)` pins a slice's CPUs; every running and new container under it follows at
 once. Where the probe found that systemd doesn't write cpusets, it also writes the delegated files directly: `+cpuset`
@@ -944,10 +946,21 @@ All are `[D]`: temp repositories and real git, no clock, no waits.
 ### Mirrors (`sync::mirror`)
 
 `Mirror::ensure(root, repo_id)` is the runner's bare mirror of one repository, `<root>/git/<id>/`. It is made with no
-template (so it has no sample hooks) and its config gets `core.hooksPath=/dev/null` every time, besides the hardened
-git's own `-c`. A repository id is letters, digits, `.`, `_` and `-`, at most 64, and never starts with `.` or `-`.
-Jobs never see a mirror; slots borrow its objects through `objects/info/alternates`. Refs land under `refs/origin/`
-(the origin's branches and tags) and `refs/hub/` (what the hub sent).
+template (so it has no sample hooks) and its config gets `core.hooksPath=/dev/null` when it is made and whenever the
+value differs, besides the hardened git's own `-c`. A repository id is letters, digits, `.`, `_` and `-`, at most 64,
+and never starts with `.` or `-`. Jobs never see a mirror; slots borrow its objects through `objects/info/alternates`.
+Refs land under `refs/origin/` (the origin's branches and tags) and `refs/hub/` (what the hub sent).
+
+**One writer.** A mirror has one writer at a time: `Mirror::writer(root, id)` waits for the exclusive `flock` on the maker's
+lock of the register item `mirror:<id>` (`locks/mirror%3A<id>`, `guard::lock_rel`; `eitri::claim::hold`), and
+`try_writer` takes it only when it is free. Every write of the mirror takes the `Writer` as its argument: the init and
+the config of `ensure_with` (`ensure` reads, and takes the writer only when it must write), `fetch_bundle`,
+`fetch_origin`, and
+`git-receive`, which takes it before its exec, so `git receive-pack` holds it to its end. Attempts of other trees sync
+at once (the `serve-sync` class has two workers), and every bundle carries the one ref `refs/hub/job`: without the
+writer, two fetches raced on `refs/hub/<hub>/job` and the second ended `infra: setup` ("cannot lock ref", gate
+c47-all2 of 2026-12-21). The disk engine sees a mirror that a writer holds as live (`guard::claim_live` probes
+`locks/<item>`).
 
 A mirror gets its objects three ways (design 6.2):
 
@@ -977,7 +990,8 @@ A mirror gets its objects three ways (design 6.2):
 When the mirror lacks more than 8 MiB, the hub sends one git bundle in 1 MiB chunks. `bundle::Receiver::open(root,
 repo, BundleRef { sha256, size })` appends them to `<root>/bundles/<repo>.<sha256>.part`, under an exclusive lock, so a
 leftover process from a dropped link and the reconnect's receiver never write at once. The file survives a drop, and
-`offset()` (its size) is where the hub resumes. A partial of another bundle of the same repository is stale and goes.
+`offset()` (its size) is where the hub resumes. A partial of another bundle of the same repository goes when no
+receiver holds its lock (a stale one); one that a receiver holds is another attempt's bundle and stays.
 `append` refuses bytes past the declared size. `finish()` checks the size and the sha256, then fetches the bundle's
 refs into `refs/hub/` with every object checked. A bundle that fails either check never reaches the mirror, and its
 file is removed.
@@ -2022,7 +2036,7 @@ the slot's update lock: the mirror's commit, then the overlay from the blob stor
 inputs ends the attempt `infra: setup`) and runs the job on the slot, or on `slot::private_copy` in
 `tree/` when it writes the tree; it records the slot's id in `attempt.json`. Then it writes `job.json` (the shared
 podman argv, `RunnerArgs::runner(prefix, hub id, slice)`, in the job's
-slice `drgnx-runner-work-<id>.slice`, which gets `MemoryMax` at its cap and no `MemoryHigh` (`infinity`),
+slice `drgnx-runner-work-<run id>.slice` (the attempt's own), which gets `MemoryMax` at its cap and no `MemoryHigh` (`infinity`),
 `slices::job_props`: a job is never throttled below its cap, where a job with anon memory only and no swap would stay for
 good (proof run 10j2); at its cap it ends by the kernel's OOM kill (`oom`, a larger requeue); job-exec reverts them at the job's end; no build tool's
 variable is set: a job's parallelism is `{jobs}` = `forseti::admit::jobs_for(cores, cap, unit_mib)` in its command, and
@@ -2135,22 +2149,32 @@ record's phase counts (`forseti::attempt::Attempt::counts`: admitted, started, h
 unit; the pass reads the records as they are written (`attempts::scan` settles nothing: only the `serve` that holds the
 attempts does, at its hello). What it removes:
 
+Every name of an attempt carries its run id `<job>_<n>` (`JobRef::run_id`): its slice, its container, its sidecar
+and its `drgnx.job` label. Two attempts of one job never share one, so a pass that ends attempt 1 can't touch attempt 2
+(gate c47-all2, 2026-12-21: one slice per job let attempt 1's cleanup stop attempt 2's slice while it ran). The reads
+of one pass are seconds apart, so the plan keeps two rules: it stops only what it read as ended, never an attempt
+whose folder it did not read; and it never stops what the serve's live map holds (`Owner::held`, the run ids of the
+attempts whose record counts), whatever the reads say. `SystemHost` reads the containers before the slices.
+
 - containers of its prefix labelled `drgnx.runner=<hub id>` whose `drgnx.job` attempt doesn't run, the job's
-  container (`<prefix>-<id>`) before its relay sidecar (`<prefix>-px-<id>`): `linux::sweep::leftovers`, the sweep the
-  hub shares, over `podman ps -a --format json` (a running job's sidecar stays). An attempt counts as running only
-  while its job slice `drgnx-runner-work-<id>.slice` is up (`cleanup::slices`, from `systemctl --user list-units`;
-  when that can't be asked, the folders alone decide): a labelled container whose slice is gone is an orphan and goes.
-  A container without the label is never touched (the user's own `nidhogg-build-*`);
+  container (`<prefix>-<run id>`) before its relay sidecar (`<prefix>-px-<run id>`): `linux::sweep::leftovers`, the
+  sweep the hub shares, over `podman ps -a --format json` (a running job's sidecar stays). An attempt keeps its
+  containers while it is held; while its folder of this hub is read alive and its slice `drgnx-runner-work-<run
+  id>.slice` is up (`cleanup::slices`, from `systemctl --user list-units`; when that can't be asked, the folders alone
+  decide); and, with no folder of this hub read, while its slice is up or the slices couldn't be listed. A labelled
+  container whose slice is gone is an orphan and goes. A container without the label is never touched (the user's own
+  `nidhogg-build-*`);
 - this hub's ended units (named in its own attempt records) still loaded;
-- the job slice `drgnx-runner-work-<id>.slice` (and the timing slice `drgnx-runner-timing-<id>.slice`) of a job of this
-  hub whose attempts all ended (finished or lost): systemd keeps an empty slice up until it is stopped (`systemctl
-  --user stop`). A job that any hub's attempt still runs keeps its slice, and so does a slice that no folder names;
-- a failed `libpod-conmon-<id>.scope` (it keeps its slice loaded) whose `Slice` is a job slice of ours, whose job no
-  attempt holds, and whose container `podman container exists` says is gone (`systemctl --user reset-failed`);
-- the cgroup folders under the slice of such a job, deepest first, after the slice is down (the pass reads again once a
-  slice was stopped): podman makes them and systemd does not remove them. Each goes by `rmdir`, so the kernel refuses
-  one that holds a process. A job with no folder and no slice loses its empty cgroups too. Nothing here is decided while
-  the slice list could not be read.
+- the slice `drgnx-runner-work-<run id>.slice` (and the timing slice `drgnx-runner-timing-<run id>.slice`) of an
+  attempt of this hub that the pass read as ended (finished or lost): systemd keeps an empty slice up until it is
+  stopped (`systemctl --user stop`). A held attempt, one any hub's record shows alive and one whose unit
+  `<prefix>-<job>-<n>` is active keep their slice, and so does a slice whose folder the pass did not read;
+- a failed `libpod-conmon-<id>.scope` (it keeps its slice loaded) whose `Slice` is a slice of ours, whose attempt
+  nothing holds, and whose container `podman container exists` says is gone (`systemctl --user reset-failed`);
+- the cgroup folders under the slice of such an attempt, deepest first, after the slice is down (the pass reads again
+  once a slice was stopped): podman makes them and systemd does not remove them. Each goes by `rmdir`, so the kernel
+  refuses one that holds a process. An attempt with no folder and no slice loses its empty cgroups too. Nothing here is
+  decided while the slice list could not be read.
 
 Job folders and old bundles are disk items: the disk guard (above) removes them through the register, by its policy.
 

@@ -196,7 +196,10 @@ impl<W: Write + 'static> Serve<W> {
     /// Slows JOB (MIB: its `MemoryHigh`) or, with none, lifts its slow: the pool's order on its slice, in one call, then
     /// the record. A slice not found or an order not written: the controller hears that it was not done.
     fn slow_job(&mut self, job: &JobId, mib: Option<u64>) {
-        let (platform, id) = (self.platform.clone(), job.0.clone());
+        let Some((r, _)) = self.acted_on(job) else {
+            return;
+        };
+        let (platform, id) = (self.platform.clone(), r.run_id());
         let act: Work = Box::new(move |b| {
             let slice = platform.weight_unit(b, &id).ok_or_else(|| {
                 villa::Error::not_found(format!("the slice of job {id} is not found"))
@@ -233,7 +236,7 @@ impl<W: Write + 'static> Serve<W> {
     /// `killed`, so a restarted `serve` does not act on it again while it ends), then the kill with the reason
     /// `evicted`; job-exec's verdict is `shed`, and the hub requeues it.
     fn shed(&mut self, job: &JobId, why: FreezeWhy) {
-        let Some((_, dir)) = self.acted_on(job) else {
+        let Some((r, dir)) = self.acted_on(job) else {
             return;
         };
         annall::eline!(
@@ -241,7 +244,6 @@ impl<W: Write + 'static> Serve<W> {
             job.0,
             why.words()
         );
-        let id = job.0.clone();
         self.acted(
             "shed",
             job,
@@ -251,7 +253,7 @@ impl<W: Write + 'static> Serve<W> {
                 c.killed = true;
             },
             move |s, _| {
-                s.kill(None, None, &dir, &id, jobexec::EVICTED);
+                s.kill(None, None, &dir, &r, jobexec::EVICTED);
                 Next::Go
             },
         );
@@ -285,7 +287,7 @@ impl<W: Write + 'static> Serve<W> {
                 why.words()
             ),
         }
-        let (platform, id) = (self.platform.clone(), job.0.clone());
+        let (platform, id) = (self.platform.clone(), r.run_id());
         // the mark first: a `serve` killed between the freeze and its record lets the job go at its start
         let act: Work = Box::new(move |b| {
             note_err("the freeze mark", jobexec::disturbed(b, &dir, "paused"));
@@ -308,7 +310,7 @@ impl<W: Write + 'static> Serve<W> {
             move |s, done| match done {
                 Ok(()) => {
                     s.mark(&r.job, "paused", "the controller's freeze");
-                    s.pool_reclaim(&r.job, reclaim_mib);
+                    s.pool_reclaim(&r.run_id(), reclaim_mib);
                     s.send(&Frame::Froze {
                         r,
                         need_mib,
@@ -346,7 +348,7 @@ impl<W: Write + 'static> Serve<W> {
             .control_of(job)
             .and_then(|c| c.frozen_since_ms)
             .map_or(0, |since| now.saturating_sub(since));
-        let (platform, id) = (self.platform.clone(), job.0.clone());
+        let (platform, id) = (self.platform.clone(), r.run_id());
         let act: Work = Box::new(move |b| platform.unpause(b, &id));
         let job = job.clone();
         self.acted(

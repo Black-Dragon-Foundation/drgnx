@@ -702,7 +702,7 @@ fn an_attempt_runs_through_the_platform() {
         );
         // a cancel while it runs is the platform's kill, after the reason is written
         s.handle(b, Frame::Cancel { r: jr() });
-        assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
+        assert_eq!(saman::lock(&calls).killed, vec!["j1_1".to_string()]);
         // the unit is down: the poll that checks units (tick's, every READY_EVERY) pumps the log, then finished; the
         // ended attempt's cleanup goes through the platform
         saman::lock(&up).clear();
@@ -1203,7 +1203,7 @@ fn a_cancel_for_a_listed_attempt_kills_its_unit() {
             "it is listed running"
         );
         assert!(s2.handle(b, Frame::Cancel { r: jr() }) == Next::Go);
-        assert_eq!(saman::lock(&calls2).killed, vec!["j1".to_string()]);
+        assert_eq!(saman::lock(&calls2).killed, vec!["j1_1".to_string()]);
     })
     .unwrap();
 }

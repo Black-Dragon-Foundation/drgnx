@@ -14,7 +14,7 @@ mod testprogress;
 pub use codec::{CodecError, FrameReader, FrameWriter, MAX_CHUNK, MAX_LINE};
 pub use frame::{
     AttemptInfo, AttemptState, Facts, Frame, FrozenInfo, Held, JobRef, Key, KeyValue,
-    ManifestEntry, Missing, Nonce, Sha256, SlowCall,
+    ManifestEntry, Missing, Nonce, Sha256, SlowCall, run_id_parts,
 };
 pub use testprogress::{RunningTest, TestProgress};
 
