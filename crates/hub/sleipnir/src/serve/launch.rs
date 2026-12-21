@@ -8,7 +8,7 @@ use super::platform::LaunchReq;
 use super::work::Ctx;
 use super::{Next, Pins, PoolLent, Prepared, Serve, SyncIn, UNITS_WAIT_S, now_s, slot};
 use crate::linux::phases;
-use crate::proto::{Frame, JobRef, UnitsPhase};
+use crate::proto::{Frame, JobRef};
 use forseti::Verdict;
 use forseti::phase_row::name;
 use std::io::Write;
@@ -174,22 +174,8 @@ impl Ctx {
             };
             let r = prep.meta.r.clone();
             let frame = match listed {
-                Ok(text) => Frame::Units {
-                    r,
-                    text,
-                    err: None,
-                    phase: UnitsPhase::Listed,
-                    programs: vec![],
-                    no_key: vec![],
-                },
-                Err(e) => Frame::Units {
-                    r,
-                    text: String::new(),
-                    err: Some(e.to_string()),
-                    phase: UnitsPhase::Listed,
-                    programs: vec![],
-                    no_key: vec![],
-                },
+                Ok(text) => Frame::units_listed(r, text, None),
+                Err(e) => Frame::units_listed(r, String::new(), Some(e.to_string())),
             };
             return Started::Parked(Box::new(prep), frame);
         }

@@ -610,7 +610,15 @@ pub async fn resume(f: &Front, c: &Caller, p: ByName) -> Result<Runner, Error> {
 }
 
 #[cfg(all(unix, not(target_os = "android")))]
-pub async fn feature(f: &Front, _: &Caller, p: FeatureParams) -> Result<Runner, Error> {
+pub async fn feature(f: &Front, _: &Caller, mut p: FeatureParams) -> Result<Runner, Error> {
+    // a job carries its project's id, and the placer and the runner match the opt-in against it: the name the user knows
+    // is turned into the id here, as `jobs/allow` does, and a text no project has is refused
+    let projects = crate::exec::projects(f).await?;
+    let id = projects
+        .find(p.project.as_str())
+        .await
+        .map_err(|e| invalid_at(e, "project"))?;
+    p.project = runstav::types::Bounded(id.0);
     let r = reg!(f).feature(p).await.map_err(on::map)?;
     changed(f).await;
     Ok(r)

@@ -198,6 +198,8 @@ fn open<'a>(b: &saman::Blocking, f: &'a Front, local: LocalRecord) -> Result<&'a
             // the in-process runner's `serve` is installed from the hub's built bundles
             bundles: Some(crate::runners::methods::bundles(b)),
             log_watch: Some(Arc::new(log_watch::watch)),
+            // the job store's urdr store joins the hub's disks, so a disk's pressure is one state for every store on it
+            disks: f.search.disks(),
             ..Hooks::new(b)
         };
         if let Some((serde_json::Value::String(m), _)) =

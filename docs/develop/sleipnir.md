@@ -1230,21 +1230,30 @@ attempt ends.
     list) and the source record. When no layer is open: the **newest good closed layer** (by close order) is merged
     (`MergeBegin`, renames only: a whiteout deletes the lower entry, an opaque directory replaces it, a directory that is not
     in the folder moves whole, a directory that is merges into it, a file or link replaces; `MergeEnd` with the job's source
-    record as one unit), the other layers are removed with no copy, and the folder owes its walk (`Settling`: the files keep the
-    modes the job's tool gave them). With none good, `LayersDropped`: the layers are removed and the lower stays as it was. A
-    failed merge trashes the folder. **The merge is never in a job's release time** (P6 step A, 2026-12-20,
+    record as one unit), the other layers are finished with no copy, and the folder owes its walk (`Settling`: the files keep
+    the modes the job's tool gave them). With none good, `LayersDropped`: the layers are finished and the lower stays as it
+    was. A failed merge trashes the folder. **The merge unlinks nothing** (desktop, 2026-12-21: the unlinks of GBs of replaced
+    test binaries and of the other layers held the folder in `Changing(Merge)` for 75 to 211 s while every job of its share
+    waited): a lower entry that the layer replaces or deletes is renamed into the merged layer's `old/`, and at the end, under
+    the partition's lock, every layer folder is renamed to `layers/gone-<name>-<k>`. Their files are deleted after the
+    folders are free, by the call `gone` on the guard's class (`Pool::remove_gone`, at the idle I/O class of
+    `draugr::ioclass`, which has no effect under the block scheduler `none`), started at the settle's end after
+    `outputs-free`. A crash leaves `gone-*` folders that no record names; the restart's `sweep_layers` removes them.
+    **The merge is never in a job's release time** (P6 step A, 2026-12-20,
     `docs/specs/drgnx/2026-12-20-p6-early-layer-design.md` in the org folder): the release only closes the layer, and the
-    job's result goes to the hub at once. `Pool::settle_layers` runs every merge that waits, after the result, on the guard
-    class (`Serve::settle_folders`, before `settle_writable`; the hello calls it too, for what a restart left), and the serve's
-    log names each merge's time (`outputs-merge`). A settle asked while one runs is owed (`settle_due`) and starts when that
-    one ends (an event, no timer). The attempt's `lend` names how its own layer ended at the release (`layer_end`: `closed`,
-    or `discarded` with `layer_why` `not-finished` or `no-evidence`).
+    job's result goes to the hub at once. `Pool::settle_layers` runs every merge that waits, after the result, on the class
+    `serve-settle` of its own (`Serve::settle_folders`, before `settle_writable`; the hello calls it too, for what a restart
+    left), never behind the guard's removals, and the serve's log names each merge's time (`outputs-merge`). A settle asked
+    while one runs is owed (`settle_due`) and starts when that one ends (an event, no timer); a settle its class refuses is
+    owed again and starts at the next call's end (`settle_refused`), never lost. A `pong`'s slow call says its time in its
+    class's queue (`queued_ms`) apart from its time on its thread (`age_ms`), and the hub's WARN says both. The attempt's
+    `lend` names how its own layer ended at the release (`layer_end`: `closed`, or `discarded` with `layer_why`
+    `not-finished` or `no-evidence`).
   - *Locks hold record steps only* (desktop, 2026-12-21: a 62 s merge held the partition's lock, an offer's check waited on
     it, and the runner pulled nothing for minutes). The partition's lock is held for record steps, never across files:
-    `finish_layers` takes it for `MergeBegin` (or `LayersDropped`) and lets it go; the renames and the removal of the layers
-    run with no lock, because the record (`Changing(Merge)`) keeps every borrower and every new layer off the folder; it takes
-    the lock again for `MergeEnd` and the owed walk, as one unit. A dropped folder's layers are removed after the lock, each by
-    its recorded name (a layer that opens meanwhile takes a name not in use). A release walks its own upper for the evidence
+    `finish_layers` takes it for `MergeBegin` (or `LayersDropped`) and lets it go; the renames run with no lock, because the
+    record (`Changing(Merge)`) keeps every borrower and every new layer off the folder; it takes the lock again for
+    `MergeEnd`, the owed walk and the renames to `gone-*`, as one unit. A release walks its own upper for the evidence
     before it takes the lock. An offer's check (`Pool::busy`) takes no partition lock at all: it reads the register, and the
     borrow decides again under the lock. Tests: `sync::outputs::lock_hold_tests`.
   - *Merge waiting.* A folder with a good layer closed takes **no new layer** (`Folder::merge_waiting`), so overlapping jobs

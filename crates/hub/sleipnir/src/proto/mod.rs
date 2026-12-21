@@ -47,6 +47,7 @@ pub use testprogress::{RunningTest, TestProgress};
 /// that folder's merge or walk ends (an event, no timer).
 /// 17: the `disk-policy` frame's kind rules carry `idle_s`, the age at which the runner's report reads an item as
 /// evictable (a policy with none reads it as never aging).
+/// 18: `pong`'s slow call carries `queued_ms`, the call's time in its class's queue apart from its run time (`age_ms`).
 /// 19: unit keys. `units-ask` has `output` (the stage's output-key commands), `units` has `phase`, `programs` and
 /// `no_key` (the second answer, after the build, with the digest of each program), `units-plan` has `then` (build
 /// first) and `views` (the resolved view of each unit that runs), and the probe's facts have `view` and `view_digest`.
@@ -838,6 +839,7 @@ mod tests {
                     label: "launch".into(),
                     attempt: Some("j1.2".into()),
                     age_ms: 75_000,
+                    queued_ms: 3_000,
                     call: 12,
                 }),
                 watch: Some("inotify_init1: Too many open files".into()),

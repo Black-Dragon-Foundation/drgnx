@@ -234,7 +234,10 @@ async task has none:
 **The control plane** (`saman::plane`, prevention B, 2026-12-21). A thread that answers the runners and the user (the
 hub's queue owner `runners-queue`, `serve`'s loop `serve-loop`) marks itself with `saman::plane::enter(NAME)` for the
 time it answers. The owner crates' primitives that wait ask `saman::plane::check(WHAT)` first: `draugr::run` and its
-kin, `eitri::fs::remove_dir_all`, `eitri::tree_blocks`. On a marked thread the check panics under raun's sandbox
+kin, `eitri::fs::remove_dir_all`, `eitri::tree_blocks`, and `stund::sleep_blocking` through a hook that the first
+`enter` installs (`stund::on_blocking_wait`: stund can not depend on saman). An async owner, the registry's turn of a
+runner (`runners-registry`), is marked in each of its polls (`saman::plane::marked`): its ssh dial is async and waits
+off the thread, so it passes; a blocking call in a turn does not. On a marked thread the check panics under raun's sandbox
 (`saman::plane::strict`) and says one warning per call site elsewhere. The work goes to a blocking class or a file
 thread (`Blocking::off`, the queue's `file_effect`, `serve`'s calls), which runs unmarked. The static half is the rule
 `no-blocking-on-plane` over `standards.toml [control_plane]`: a file in `entries` calls none of `apis` but in a closure

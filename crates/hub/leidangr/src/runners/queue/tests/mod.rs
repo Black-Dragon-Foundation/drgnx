@@ -105,6 +105,7 @@ fn test_queue_unrestored(
             exec_root: dir.to_path_buf(),
             local: one_slot_runner(b, dir),
             store: dir.join("jobs.db"),
+            disks: urdr::disk::Disks::default(),
         },
     );
     if busy {
@@ -130,6 +131,7 @@ fn live_queue(
             exec_root: dir.to_path_buf(),
             local,
             store: dir.join("jobs.db"),
+            disks: urdr::disk::Disks::default(),
         },
     );
     let restored =
@@ -1773,14 +1775,7 @@ async fn listed_plan_on(
     let r = current(q, id);
     admitted(q, runner, &r, 64, 100);
     started(q, runner, &r, 100);
-    let f = Frame::Units {
-        r: r.clone(),
-        text: text.into(),
-        err: err.map(String::from),
-        phase: sleipnir::proto::UnitsPhase::Listed,
-        programs: vec![],
-        no_key: vec![],
-    };
+    let f = Frame::units_listed(r.clone(), text.into(), err.map(String::from));
     frame(q, runner, f, 101);
     let plans = plans_heard(b, q, runner, heard, mark).await;
     assert_eq!(plans.len(), 1, "{plans:?}");

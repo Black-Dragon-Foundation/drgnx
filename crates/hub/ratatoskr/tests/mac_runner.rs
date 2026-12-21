@@ -151,6 +151,7 @@ impl Hub {
                 exec_root: dir.join("exec"),
                 local: LocalRunner::new(b, Admission::Fixed(1), dir),
                 store: dir.join("runtime.db"),
+                disks: urdr::disk::Disks::default(),
             },
         );
         let owners = saman::tree::Tree::strict("mac-runner-test", saman::tree::Mode::InOrder);

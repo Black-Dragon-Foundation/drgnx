@@ -1769,6 +1769,14 @@ fn a_nested_containers_job_is_root_of_its_own_namespace_with_the_owned_set() {
     for arg in nested::NESTED_ARGS.iter().chain(SANDBOX_ARGS.iter()) {
         assert_eq!(a.iter().filter(|s| s == arg).count(), 1, "{arg}: {a:?}");
     }
+    // the job's own podman unpacks an image's layers in a child that chroots into the layer folder (b14-fleet4:
+    // "chroot ".": operation not permitted"); the user's grant of 2026-12-21
+    assert!(
+        a.iter().any(|s| s
+            .strip_prefix("--cap-add=")
+            .is_some_and(|caps| caps.split(',').any(|c| c == "SYS_CHROOT"))),
+        "{a:?}"
+    );
     for arg in [
         "--cap-drop=all",
         "--security-opt=no-new-privileges",
@@ -1794,5 +1802,6 @@ fn a_nested_containers_job_is_root_of_its_own_namespace_with_the_owned_set() {
         let a = with_feature(f, &[f]).unwrap();
         assert!(a.iter().any(|s| s == "--userns=keep-id"), "{f:?}: {a:?}");
         assert!(!a.iter().any(|s| s == nested::NESTED_USER), "{f:?}: {a:?}");
+        assert!(!a.iter().any(|s| s.contains("SYS_CHROOT")), "{f:?}: {a:?}");
     }
 }

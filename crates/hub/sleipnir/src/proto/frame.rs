@@ -336,7 +336,8 @@ impl<'de> Deserialize<'de> for KeyValue {
 
 /// A blocking call of `serve` that runs now (serve frame loop design, item 5), as a `pong` names its oldest: what it
 /// is (LABEL: `contract`, `launch`, `disk-report`...), the attempt it is for (`<job>.<attempt>`; none: the runner's
-/// own), how long it has run (AGE_MS), and its number in this `serve` (CALL: the hub warns once per call).
+/// own), how long it has run on its class's thread (AGE_MS; 0: not started yet), how long it waited in its class's queue
+/// before that (QUEUED_MS; so far, when not started), and its number in this `serve` (CALL: the hub warns once per call).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlowCall {
     pub label: String,
@@ -344,6 +345,8 @@ pub struct SlowCall {
     pub attempt: Option<String>,
     #[serde(default)]
     pub age_ms: u64,
+    #[serde(default)]
+    pub queued_ms: u64,
     #[serde(default)]
     pub call: u64,
 }
@@ -1030,6 +1033,18 @@ pub enum Frame {
 }
 
 impl Frame {
+    /// The `units` answer of a listing: TEXT, or ERR when the command could not run.
+    pub fn units_listed(r: JobRef, text: String, err: Option<String>) -> Frame {
+        Frame::Units {
+            r,
+            text,
+            err,
+            phase: UnitsPhase::Listed,
+            programs: vec![],
+            no_key: vec![],
+        }
+    }
+
     /// The frame as a log line may show it, without its bytes; `None` for a `key` frame, which is never logged.
     pub fn loggable(&self) -> Option<String> {
         match self {

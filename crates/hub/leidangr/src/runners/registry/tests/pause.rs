@@ -180,3 +180,22 @@ fn a_pause_answers_while_another_runners_dial_stands_still() {
     })
     .unwrap();
 }
+
+// [D] the rig (prevention B): a runner's turn is on the control plane in each of its steps, so a blocking call in it (not
+// the async dial, which waits off the thread) is the plane's fault; the thread is free again after the turn
+#[test]
+fn a_registry_turn_is_on_the_control_plane() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b).await;
+            let seen = r
+                .reg
+                .turn("r1", |_| async { Ok(saman::plane::on()) })
+                .await
+                .unwrap();
+            assert_eq!(seen, Some("runners-registry"));
+            assert_eq!(saman::plane::on(), None);
+        })
+    })
+    .unwrap();
+}
