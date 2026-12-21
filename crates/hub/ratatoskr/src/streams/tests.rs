@@ -666,7 +666,14 @@ fn journal_intake_after_hub_crash_adds_each_event_once() {
             }
             let first = svc.intake_once().await.unwrap();
             assert_eq!(first.added, 100, "{first:?}");
+            // the hub ends with no stop: its store's thread ends after the drop, and the file's lease goes with it (as with
+            // a process that ended). The next hub opens only once the lease is free: a second writer is refused
             drop(svc);
+            let file = d.path().join("streams").join("streams.db");
+            crate::clock::blocking(move |b| urdr::wait_lease_free(b, &file))
+                .await
+                .unwrap()
+                .unwrap();
             for _ in 0..50 {
                 e.type_text(b, "b");
             }
