@@ -419,7 +419,8 @@ traced (the recorder's cost would be in their numbers) and in no pipeline; `meas
 An artifact asks for runner features with `features`, as a stage does. The `hub-grammars` artifact asks for `sandbox`: its
 script loads each grammar in the parse worker's sandbox, which a runner's container allows only with that feature. A runner
 without the feature refuses the build with a typed reason that names the command to grant it
-(`ratatoskr runner feature NAME sandbox on --project PROJECT`).
+(`ratatoskr runner feature NAME sandbox on --project PROJECT`). One feature is for a stage only: `nested-containers` (a job
+that runs its own containers, [Runners](runners.md)); the pack reader refuses it on an artifact.
 
 ## Fetch artifacts and networked stages
 

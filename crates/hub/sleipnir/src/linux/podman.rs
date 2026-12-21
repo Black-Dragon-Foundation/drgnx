@@ -730,7 +730,12 @@ fn feature_args(req: &ContainerReq, ra: &RunnerArgs) -> Result<Vec<OsString>, Re
                 a.extend(SANDBOX_ARGS.iter().map(OsString::from));
                 continue;
             }
-            Feature::NestedContainers => continue,
+            // the user swap (`--user=0:0` for keep-id) is in the fixed head ([`argv`]); the rest is here
+            Feature::NestedContainers => {
+                a.extend(SANDBOX_ARGS.iter().map(OsString::from));
+                a.extend(nested::NESTED_ARGS.iter().map(OsString::from));
+                continue;
+            }
             Feature::Udmabuf => "--device=/dev/udmabuf".into(),
             Feature::Kvm => "--device=/dev/kvm".into(),
             Feature::Ptrace => "--cap-add=SYS_PTRACE".into(),
@@ -818,7 +823,13 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
         "--name",
         &name_of(&ra.name_prefix, &req.job)?,
         "--pull=never",
-        "--userns=keep-id",
+        // a nested-containers job is id 0 of podman's default rootless map, so id 0 is the runner's user (keep-id maps
+        // it to a subuid); the feature's grant is checked in `feature_args`, which refuses the job without it
+        if req.features.contains(&Feature::NestedContainers) {
+            nested::NESTED_USER
+        } else {
+            "--userns=keep-id"
+        },
         "--cap-drop=all",
         "--security-opt=no-new-privileges",
         "--read-only",

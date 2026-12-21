@@ -14,12 +14,13 @@ pub fn allowed_for(
     rows: &[(String, Feature)],
     kvm_projects: &[String],
     build_net_off: bool,
-    _nested: bool,
+    nested: bool,
 ) -> Vec<Feature> {
     let mut out: Vec<Feature> = vec![];
     for (p, f) in rows {
         let ok = match (p.as_str(), f) {
             (_, Feature::BuildNet) if build_net_off => false,
+            (p, Feature::NestedContainers) => nested && p == project,
             ("*", _) => true,
             (p, Feature::Kvm) => p == project && kvm_projects.iter().any(|k| k == project),
             (p, _) => p == project,

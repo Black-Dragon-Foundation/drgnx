@@ -291,8 +291,8 @@ project's identity is its root commits: a copy whose first commit differs (other
 history, even under the same name. `ratatoskr jobs project remove ID` forgets one. Only you register or remove
 projects; an agent's connection is refused.
 
-Feature opt-ins (`sandbox`, `udmabuf`, `render`, `kvm`, `build-net`, `ptrace`; `ptrace` and the others are only for a
-`mine` runner) and allow-lists (`ratatoskr jobs allow PROJECT image|tool|host|net|build-net VALUE`: what a project's jobs may pull
+Feature opt-ins (`sandbox`, `udmabuf`, `render`, `kvm`, `build-net`, `ptrace`, `nested-containers`; `ptrace`,
+`nested-containers` and the others are only for a `mine` runner) and allow-lists (`ratatoskr jobs allow PROJECT image|tool|host|net|build-net VALUE`: what a project's jobs may pull
 or run; an image digest not on the list makes its job wait and say the command that allows it) name a project by its
 id. Budgets, caches and fairness do too. This machine is the runner `local`, a program of its own (`sleipnir serve`) that the hub keeps: if it stops, the hub starts it again, and after 4 stops inside 60 seconds it stays down until the hub restarts, with a notice (see [When the hub stops answering](hub-stops-answering.md)). 
 
@@ -310,6 +310,23 @@ line, with `PATH` set to `DIR/mnt`; `--status` says what is there, `--remove` ta
 `fs-matrix` feature is placed only on such a machine. An ext4 mount must have no `lost+found` folder: the runner mounts
 the matrix with podman's `z` relabel, which cannot open that root-owned folder (the setup removes it; `--status` says
 whether it is there).
+
+**Containers inside a job: `nested-containers`.** A stage that names it (`features = ["nested-containers"]`) runs its own
+podman containers, for example a fleet of fake runners. Its job is id 0 of its own user namespace, which is your user on
+the machine: `--user=0:0` in place of `--userns=keep-id`, the capabilities CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID,
+SETFCAP, SYS_ADMIN, NET_ADMIN and KILL inside that namespace only, and the `sandbox` arguments. `no-new-privileges`, the
+default seccomp profile and "no network" stay. Everything it starts is in its own cgroup, so its memory and CPU caps
+cover it. It is off by default:
+- the machine offers it only when its podman is rootless, it has cgroup v2, unprivileged user namespaces (and no AppArmor
+  rule against them), 65536 ids for your user in `/etc/subuid` and `/etc/subgid`, and a kernel of 5.13 or later. The
+  runner list shows `nested-containers`, or `nested-containers-no:WORD` with the reason (`off`, `root`, `cgroup-v1`,
+  `userns`, `apparmor`, `subuid`, `kernel`). drgnx never changes a setting of the machine to get it;
+- a machine's owner turns it off with `nested-containers = "off"` under `[features]` of its `runner.conf`;
+- you allow it for one project on one `mine` runner: `ratatoskr runner feature NAME nested-containers on --project P`.
+  A shared or my-cloud runner refuses it.
+
+The risk: root in a user namespace reaches kernel code (mounts, network devices) that a plain job does not, and a bug
+there can let a job become root on the machine. Allow it only for a project you trust. An artifact never gets it.
 
 Each runner also offers the bundle it runs from (`<folder>/bin/<version>/`, the release you installed) as the
 `installed-bundle` feature: a stage that asks for it gets that folder read-only at `/installed-bundle`, with

@@ -24,7 +24,8 @@ fn a_runner_with_every_fact_offers_nested_containers() {
 // [D] pure: each missing fact is its own word, and the first in the order wins
 #[test]
 fn each_missing_fact_names_its_word() {
-    let cases: [(&str, fn(&mut NestedFacts)); 8] = [
+    type Set = fn(&mut NestedFacts);
+    let cases: [(&str, Set); 8] = [
         ("off", |f| f.owner_off = true),
         ("root", |f| f.euid = 0),
         ("cgroup-v1", |f| f.cgroup2 = false),

@@ -751,6 +751,18 @@ fn entry(
             format!("the artifact `{name}` needs a `kind` (command, image or fetch)"),
         );
     }
+    // a job of its own containers is a stage's (the nested-containers design): an artifact is built for every stage
+    // that uses it, so it never gets the namespace's capabilities
+    if artifact
+        && t.get("features")
+            .and_then(|i| i.as_array())
+            .is_some_and(|a| a.iter().any(|v| v.as_str() == Some("nested-containers")))
+    {
+        cx.err(
+            line_of("features", t),
+            "`nested-containers` is for a stage's job, never an artifact's build",
+        );
+    }
     let parser = t.get("parser").and_then(str_of).map(String::from);
     if let Some(p) = &parser {
         let base = p.split(':').next().unwrap_or("");

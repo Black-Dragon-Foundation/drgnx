@@ -39,6 +39,11 @@ pub struct LinuxPlatform {
     kvm_projects: Vec<String>,
     /// Its own `runner.conf` keeps image builds off the network (`[features] build-net = "off"`).
     build_net_off: bool,
+    /// Its own `runner.conf` turns `nested-containers` off (`[features] nested-containers = "off"`).
+    nested_off: bool,
+    /// The login's name (`id -un`), for its `/etc/subuid` and `/etc/subgid` lines; empty when `id` failed (its id's
+    /// lines still count).
+    user: String,
     /// The file-system matrix its own `runner.conf` names (`[features] fs-matrix = "PATH"`).
     fs_matrix: Option<PathBuf>,
     /// The owner's disk cap its own `runner.conf` sets, GB (`[disk] quota_gb`).
@@ -85,6 +90,8 @@ impl LinuxPlatform {
                 .collect(),
             kvm_projects: podman::kvm_projects(&conf),
             build_net_off: super::build_net_off(&conf),
+            nested_off: podman::nested::owner_off(&conf),
+            user: probe::own_name(b),
             fs_matrix: podman::fs_matrix(&conf),
             disk_quota_gb: super::disk_quota_gb(&conf),
             quota_unreadable: match super::disk_quota_reading(&conf) {
@@ -102,8 +109,30 @@ impl LinuxPlatform {
     }
 
     /// Whether this runner offers `nested-containers` now ([`podman::nested::refusal`] on facts read fresh).
-    fn nested_offered(&self, _b: &saman::Blocking) -> bool {
-        false
+    fn nested_offered(&self, b: &saman::Blocking) -> bool {
+        podman::nested::refusal(&self.nested_facts(b)).is_none()
+    }
+
+    /// What `nested-containers` needs of this machine, read now (a file that does not read counts as the fact missing).
+    fn nested_facts(&self, b: &saman::Blocking) -> podman::nested::NestedFacts {
+        let read =
+            |p: &str| eitri::read_string(b, Path::new(p), eitri::SMALL_FILE).unwrap_or_default();
+        let uid = rustix::process::geteuid().as_raw();
+        let ids = |file: &str| podman::nested::sub_ids(&read(file), &self.user, uid);
+        podman::nested::NestedFacts {
+            euid: uid,
+            cgroup2: eitri::fs::present(b, Path::new("/sys/fs/cgroup/cgroup.controllers")),
+            max_user_namespaces: read("/proc/sys/user/max_user_namespaces")
+                .trim()
+                .parse()
+                .unwrap_or(0),
+            apparmor_restricts: read("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+                .trim()
+                == "1",
+            sub_ids: ids("/etc/subuid").min(ids("/etc/subgid")),
+            kernel: podman::nested::kernel(read("/proc/sys/kernel/osrelease").trim()),
+            owner_off: self.nested_off,
+        }
     }
 
     /// The bundle folder this runner's `serve` runs from ([`crate::serve::installed_bundle`]); none outside a bundle.
@@ -123,6 +152,8 @@ impl LinuxPlatform {
             exe: PathBuf::from("/nonexistent/sleipnir"),
             kvm_projects: vec![],
             build_net_off: false,
+            nested_off: false,
+            user: String::new(),
             fs_matrix: None,
             disk_quota_gb: None,
             quota_unreadable: None,
@@ -377,6 +408,9 @@ impl Platform for LinuxPlatform {
         if self.build_net_off {
             features.push("build-net-off".into());
         }
+        // `nested-containers`, or `nested-containers-no:WORD` saying why not (the runner list shows it); the hub
+        // advertises it only on a `mine` runner where the user enabled it for the project
+        features.push(podman::nested::fact(&self.nested_facts(b)));
         // an administrator's login is taken as any other; the runner list shows what that exposes
         if probe::is_admin(&probe::own_groups(b)) {
             features.push("account:admin".into());

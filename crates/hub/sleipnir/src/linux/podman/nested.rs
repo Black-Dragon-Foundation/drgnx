@@ -48,28 +48,73 @@ pub struct NestedFacts {
 
 /// Why a runner with FACTS does not offer the feature: one word, or none when it offers it. The first failing check
 /// wins, in this order: off, root, cgroup-v1, userns, apparmor, subuid, kernel.
-pub fn refusal(_facts: &NestedFacts) -> Option<&'static str> {
-    None
+pub fn refusal(facts: &NestedFacts) -> Option<&'static str> {
+    let checks = [
+        (facts.owner_off, "off"),
+        (facts.euid == 0, "root"),
+        (!facts.cgroup2, "cgroup-v1"),
+        (facts.max_user_namespaces == 0, "userns"),
+        (facts.apparmor_restricts, "apparmor"),
+        (facts.sub_ids < MIN_IDS, "subuid"),
+        (facts.kernel.is_none_or(|k| k < MIN_KERNEL), "kernel"),
+    ];
+    checks
+        .iter()
+        .find(|(fails, _)| *fails)
+        .map(|(_, word)| *word)
 }
 
 /// The probe's fact for FACTS: [`FACT`], or [`FACT_NO`] and the word.
-pub fn fact(_facts: &NestedFacts) -> String {
-    String::new()
+pub fn fact(facts: &NestedFacts) -> String {
+    match refusal(facts) {
+        None => FACT.to_string(),
+        Some(word) => format!("{FACT_NO}{word}"),
+    }
 }
 
-/// The owner's `nested-containers = "off"` under `[features]` of the runner.conf TEXT.
-pub fn owner_off(_text: &str) -> bool {
-    false
+/// The owner's `nested-containers = "off"` under `[features]` of the runner.conf TEXT (a TOML subset: the last such line
+/// wins; anything else is ignored).
+pub fn owner_off(text: &str) -> bool {
+    let mut inside = false;
+    let mut off = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            inside = line == "[features]";
+        } else if inside
+            && let Some(v) = line
+                .strip_prefix(FACT)
+                .map(str::trim_start)
+                .and_then(|r| r.strip_prefix('='))
+        {
+            off = v.trim().trim_matches('"') == "off";
+        }
+    }
+    off
 }
 
-/// The ids that the `/etc/subuid`-shaped TEXT gives the user NAME or the id UID (`name:start:count` lines; the sum).
-pub fn sub_ids(_text: &str, _name: &str, _uid: u32) -> u64 {
-    0
+/// The ids that the `/etc/subuid`-shaped TEXT gives the user NAME or the id UID (`name:start:count` lines; the sum). A
+/// line that does not read counts nothing.
+pub fn sub_ids(text: &str, name: &str, uid: u32) -> u64 {
+    let uid = uid.to_string();
+    text.lines()
+        .filter_map(|l| {
+            let mut f = l.trim().split(':');
+            let (who, start, count) = (f.next()?, f.next()?, f.next()?);
+            if f.next().is_some() || (who != name && who != uid) {
+                return None;
+            }
+            start.parse::<u64>().ok()?;
+            count.parse::<u64>().ok()
+        })
+        .sum()
 }
 
 /// The major and minor of the kernel release RELEASE (`7.3.6-300.fc45.x86_64` is 7.3).
-pub fn kernel(_release: &str) -> Option<(u32, u32)> {
-    None
+pub fn kernel(release: &str) -> Option<(u32, u32)> {
+    let mut parts = release.split(['.', '-']);
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    Some((major, minor))
 }
 
 #[cfg(test)]

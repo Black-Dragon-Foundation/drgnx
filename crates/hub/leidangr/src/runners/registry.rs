@@ -458,12 +458,17 @@ fn set_feature(
 ) -> Result<(), RegError> {
     let Some(feature) = Feature::parse(feature) else {
         return Err(refused(format!(
-            "{feature:?} is not a runner feature: sandbox, udmabuf, render, kvm, build-net or ptrace"
+            "{feature:?} is not a runner feature: sandbox, udmabuf, render, kvm, build-net, ptrace or nested-containers"
         )));
     };
     if feature == Feature::Ptrace && on && trust != Trust::Mine {
         return Err(refused(
             "ptrace lets a job trace the processes of its container: it is allowed only on a `mine` runner, never on a shared or my-cloud one",
+        ));
+    }
+    if feature == Feature::NestedContainers && on && trust != Trust::Mine {
+        return Err(refused(
+            "nested-containers makes a job root of its own user namespace, with the capabilities to run containers there: it is allowed only on a `mine` runner, never on a shared or my-cloud one",
         ));
     }
     if project.is_empty()
