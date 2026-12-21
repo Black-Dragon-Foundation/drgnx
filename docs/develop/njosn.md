@@ -177,6 +177,14 @@ sockets that its own podman line mounts, and the nonce in the shim's hello is ch
 
 `probe::kernel()` tests the features with real calls on its own process (`pidfd_getfd`, `SECCOMP_GET_NOTIF_SIZES`) and
 reads the kernel release for the ones that have no test; `Features::access` means that the notification sizes answer.
+
+**A recorder's flags come from the probe.** `InstallOptions::recorder(calls, &features)` is the one place where a
+recorder's filter flags are chosen; the shim and `gleipnir::trace` both use it. Where the kernel has
+`SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV` (5.19 or later) it is on: from the receive to the answer the task sleeps
+killable, so a signal waits for the answer and a received call is never restarted (a fatal signal still ends the
+task). On an older kernel a signal after the receive gives up the call; it comes again as a new notification, and the
+old one fails `NOTIF_ID_VALID` and counts as `aborted`. The flag also means that a supervisor that stops answering holds
+its tasks against every signal but `SIGKILL`. `tests/red.rs` r25 and r25b show both paths on a real kernel.
 `Listener::tasks_alive` tells, by `POLLHUP` on the listener fd, whether a traced task is left.
 
 ## Tests

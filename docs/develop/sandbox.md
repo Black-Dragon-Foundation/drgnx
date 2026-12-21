@@ -46,7 +46,9 @@ the deny-list to it as it would untraced.
   (`HANDOFF_DEADLINE`). No supervisor, no answer or an EOF runs the command untraced; the hand-off never refuses a
   command. The one exception: a filter installed whose fd then did not reach the supervisor would fail every later
   open (`ENOSYS`), so the wrapper exits 125 and the inner helper fails its setup. The supervisor reads the traced
-  side's pid with `SO_PEERCRED`, in its own pid namespace.
+  side's pid with `SO_PEERCRED`, in its own pid namespace. The filter's flags are a recorder's
+  (`njosn::InstallOptions::recorder`): on a kernel of 5.19 or later an open that the supervisor received waits for its
+  answer through every signal but `SIGKILL` ([njosn.md](njosn.md), "A recorder's flags come from the probe").
 - **Two scopes** (`Spec::trace`):
   - **`per_step`** (Claude Code, whose `CLAUDE_CODE_SHELL_PREFIX` wraps each Bash call): the wrapper
     `gleipnir-trace CMD` offers CMD, then `exec bash -c CMD` whatever the answer. Inside bwrap it is

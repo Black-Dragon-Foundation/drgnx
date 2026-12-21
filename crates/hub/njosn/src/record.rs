@@ -159,11 +159,7 @@ fn run_shim(
             return become_cmd(cmd);
         }
     };
-    let opts = InstallOptions {
-        calls: CallSet::Reads,
-        wait_killable: features.wait_killable,
-        restart_before_recv: features.restart_before_recv,
-    };
+    let opts = InstallOptions::recorder(CallSet::Reads, features);
     let installed = crate::install(&opts);
     let hello = Hello {
         nonce,

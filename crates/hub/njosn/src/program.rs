@@ -73,11 +73,14 @@ pub struct InstallOptions {
 }
 
 impl InstallOptions {
-    /// A recorder's listener on a kernel with `features`.
+    /// A recorder's listener on a kernel with `features` (the one place where a recorder's flags are chosen). The killable
+    /// wait is on where the kernel has it (5.19): a received call is then kept through a signal, so no restart can
+    /// follow the receive (a fatal signal still ends the task). On an older kernel the signal gives up the received call
+    /// and it comes again as a new notification; the old one fails `NOTIF_ID_VALID` and counts as `aborted`.
     pub fn recorder(calls: CallSet, features: &crate::probe::Features) -> Self {
         Self {
             calls,
-            wait_killable: !features.wait_killable,
+            wait_killable: features.wait_killable,
             restart_before_recv: features.restart_before_recv,
         }
     }

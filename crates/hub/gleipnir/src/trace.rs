@@ -361,11 +361,10 @@ mod linux {
     use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, RawFd};
 
     pub(super) fn install() -> io::Result<OwnedFd> {
-        njosn::install(&njosn::InstallOptions {
-            calls: njosn::CallSet::Opens,
-            wait_killable: false,
-            restart_before_recv: false,
-        })
+        njosn::install(&njosn::InstallOptions::recorder(
+            njosn::CallSet::Opens,
+            &njosn::probe::kernel(),
+        ))
     }
 
     /// The `Call` of an open call's number, `None` for any other call.

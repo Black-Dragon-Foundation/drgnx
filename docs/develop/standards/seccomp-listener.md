@@ -13,7 +13,7 @@ that went stale when a tid came back, and an i386 or x32 call that went by unsee
 **Doing it right.**
 
 ```rust
-let fd = njosn::install(&njosn::InstallOptions { calls: njosn::CallSet::Reads, wait_killable: true, restart_before_recv: false })?;
+let fd = njosn::install(&njosn::InstallOptions::recorder(njosn::CallSet::Reads, &njosn::probe::kernel()))?;
 let listener = njosn::Listener::start(fd, njosn::Options::default(), sink)?;
 ```
 
