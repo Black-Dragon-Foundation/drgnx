@@ -73,6 +73,9 @@ pub(super) const GROUP: usize = 64;
 /// answer goes where the closure sends it.
 pub type Post = Box<dyn FnOnce(&urdr::Connection) + Send>;
 
+/// A batch's row ops and its reads, held until the store's write body takes them (or a full queue gives them back).
+type BatchBody = (Vec<RowOp>, Vec<Post>);
+
 /// One owner turn's rows.
 #[derive(Default)]
 pub struct Batch {
@@ -373,8 +376,7 @@ impl Writer {
             ops,
             posts,
         } = b;
-        let parts: Arc<Mutex<Option<(Vec<RowOp>, Vec<Post>)>>> =
-            Arc::new(Mutex::new(Some((ops, posts))));
+        let parts: Arc<Mutex<Option<BatchBody>>> = Arc::new(Mutex::new(Some((ops, posts))));
         let body = parts.clone();
         let shared = self.shared.clone();
         let staged = version.map(|v| (v, ids.clone()));
