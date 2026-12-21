@@ -18,6 +18,7 @@ use crate::cachekey::Feed;
 use crate::model::Role;
 use crate::passkey::{self, Extras, StageKey, TreeFile, UnitDef};
 use crate::recorded::Fact;
+use crate::unitkey::OutputCfg;
 
 /// What a stage's unit keys read besides its identity: the files its `inputs` and `key-ignore` pick, and the extras the
 /// project file adds.
@@ -57,6 +58,10 @@ pub struct StageId {
     /// old manifest.
     #[serde(default)]
     pub recorder_tables: String,
+    /// An output-keyed stage (unit keys): the facts it names and the specs of its views. `Some` makes the stage's
+    /// records output keys; its fixed part has no recorder fields. A stage is never traced and output-keyed.
+    #[serde(default)]
+    pub output: Option<OutputCfg>,
 }
 
 impl StageId {
@@ -234,6 +239,7 @@ mod tests {
             key: KeyCfg::default(),
             recorded: None,
             recorder_tables: String::new(),
+            output: None,
         }
     }
 
@@ -462,4 +468,5 @@ mod tests {
     }
 
     mod rk;
+    mod uk;
 }
