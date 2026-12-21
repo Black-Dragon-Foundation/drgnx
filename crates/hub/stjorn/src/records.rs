@@ -1006,9 +1006,14 @@ async fn read_file(db: &CoordDb, path: &Path) -> Result<u64, Error> {
 }
 
 impl Mirrors {
-    /// Every imported file the graph knows, read now.
+    /// Every imported file the graph knows, read now. Background work: before each file it waits while work.db's disk is
+    /// saturated (`urdr::pressure::calm`), so an import never adds to a disk that is behind.
     pub async fn sync_all(&self, db: &CoordDb) -> Result<(), Error> {
+        let mut pressure = db.graph_writer().map(|w| w.pressure_watch());
         for path in record_files(db).await? {
+            if let Some(watch) = pressure.as_mut() {
+                urdr::pressure::calm(watch).await;
+            }
             self.sync(db, &path).await?;
         }
         Ok(())

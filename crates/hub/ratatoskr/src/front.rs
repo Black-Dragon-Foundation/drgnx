@@ -35,7 +35,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use urdr::graph::OpenOutcome;
 
 mod hosts;
 
@@ -170,6 +169,9 @@ impl Front {
         let bus = straumr::Bus::new(straumr::Limits::default());
         // strict: a live owner of this tree at its end fails the test (a test that needs one past its end ends it)
         let tree = saman::tree::Tree::strict("test-front", saman::tree::Mode::InOrder);
+        // a writer the test's store started ends, joined, with the tree (last: it started first), so the file's lease
+        // is free for the next front
+        coord_db.register(&tree);
         Front::with_graph(cap, socket, work_db, coord_db, None, bus, tree)
     }
 
@@ -841,14 +843,17 @@ impl Front {
                 bytes: g.bytes,
                 ms: g.ms,
             });
-            let open = ws.last_open;
-            st.writer = match &open {
-                Some(OpenOutcome::Ready { .. }) => WriterState::Ready,
+            // the store's state is the one record of whether the file is open, and why not
+            let state = w.state();
+            st.writer = match &state {
+                urdr::StoreState::Ready => WriterState::Ready,
                 _ => WriterState::NotReady,
             };
-            match open {
-                Some(OpenOutcome::Failed(why)) => st.failed = Some(why),
-                Some(OpenOutcome::NotReady(why)) => st.not_ready = Some(why),
+            match state {
+                urdr::StoreState::Ended(urdr::state::End::Failed(why)) => st.failed = Some(why),
+                urdr::StoreState::NotReady(urdr::state::NotReady::Refused(why)) => {
+                    st.not_ready = Some(why)
+                }
                 _ => {}
             }
             st.wal_bytes = wal_bytes;
@@ -1920,11 +1925,11 @@ mod tests {
         .unwrap();
     }
 
-    /// Waits until the front's store writer has answered its opening rule (it runs on the writer's thread).
+    /// Waits until the front's store has left `Opening` (its open, or its opening rule, has answered).
     fn opened(f: &Front) {
         let w = f.writer.db.graph_writer().unwrap();
-        skuld::wait_until("the writer's opening rule has answered", 30, || {
-            w.status().last_open.map(|_| ())
+        skuld::wait_until("the store has left Opening", 30, || {
+            (w.state() != urdr::StoreState::Opening).then_some(())
         });
     }
 
@@ -2045,7 +2050,8 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(how, Exit::Restart);
-            // a plain shutdown is still a plain stop
+            // a plain shutdown is still a plain stop (the next front opens once this one has ended, as a restart does)
+            f.end_now().await;
             let g = front_on(dir.path()).await;
             g.line(&mut s, &out, r#"{"id":2,"method":"shutdown"}"#)
                 .await;
@@ -2055,7 +2061,6 @@ mod tests {
                     .unwrap(),
                 Exit::Stopped
             );
-            f.end_now().await;
             g.end_now().await;
         })
     }

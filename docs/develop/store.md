@@ -32,31 +32,42 @@ triggers and no foreign keys; the primitives write versions, FTS rows and stats 
 
 ## The writer (Task 1)
 
-`urdr::graph::writer` (design: storage §7). One thread, `urdr-writer`, owns the only write connection to `work.db`;
-nothing else in the process writes it, and no request runs SQLite on its caller's thread.
+`urdr::graph::writer` (design: storage §7; store batch 6, step 6b). `work.db` is a `urdr::Store`: its store thread
+(beat `urdr-store`, the commit loop of every store, see [the store standard](standards/store.md#the-store-thread)) owns
+the only write connection; nothing else in the process writes it, and no request runs SQLite on its caller's thread.
+The graph writer is that store's caller: it gives the store its opening rule, its group limit and its publish hook,
+and runs each request as a body of one group.
 
-- **The connection.** The writer makes a missing file with mode 0600, then opens it with WAL, `synchronous=FULL`
-  (`WriterOpts::synchronous_full`), a 5 s busy timeout and `secure_delete=ON`, so deleted cells are zeroed rather
-  than left in free pages.
+- **The connection.** The store takes the file's lease (`work.db.writer`), makes a missing file with mode 0600, then
+  opens it with WAL, `synchronous=NORMAL`, a 5 s busy timeout and `secure_delete=ON`, so deleted cells are zeroed
+  rather than left in free pages. Its sync thread copies the log back; `work.db` is a member of the hub's `Disks`
+  (`WriterOpts::disks`), and `pressure_watch()` is its disk's level.
 - **A post is a write nobody waits for.** `WriterHandle::post` (`CoordDb::post`, the front's `Writer::post`) queues a
-  request on the same bounded channel (256) as `write` and returns at once, whatever the disk does: for the hub's own
+  request on the same bounded queue (256) as `write` and returns at once, whatever the disk does: for the hub's own
   records whose caller has a budget of its own (a plugin's `proxy-denied` event), so a commit on a loaded disk is never
   spent from that budget. It never waits for room: a full queue refuses it (`PostError::Full`, `CoordError::Busy`) and
   counts it (`dropped_posts`), and a store that is not open refuses it. Nobody is told that it committed; the caller's
   own later `write` is ordered after it.
 - **Opening is the caller's.** The generic writer knows no schema: the caller's `OpenRule` (norn's
-  `schema::open_rule`) runs on the writer thread with the connection before the first request, and answers
-  `Ready { schema }`, `NotReady(text)` or `Failed(reason)`.
-  - `NotReady` is tried again at each `WriterHandle::tick()` (the hub's schema tick).
-  - `Failed` is never tried again in this process; writes answer its reason until the hub restarts.
-  - A tick also re-opens when the file at the path is another file (its `(dev, inode)` changed).
-  - `status()` shows the rule's last answer (`last_open`), whether the store is open, its schema, and counts of
-    batches, writes and replays, with the last `COMMIT`'s time in milliseconds. `texts` counts the writes that put
+  `schema::open_rule`) runs on the store thread with the connection before the first request (`urdr::Writes.open`),
+  and answers `Ready { schema }`, `NotReady(text)` or `Failed(reason)`.
+  - `NotReady` is the state `NotReady(Refused)`: the rule runs again at the next group, and the writes of a group it
+    still refuses answer `NotReady` with its text. `WriterHandle::open_again()` sends an empty group, so a caller that
+    saw a schema change (the hub's watch of the schema folder, norn's `gate`) opens it without a write. There is no
+    tick.
+  - `Failed` is the state `Ended(Failed)`: it is never tried again in this process; writes answer its reason until
+    the hub restarts.
+  - A group also re-opens when the file at the path is another file (its `(dev, inode)` changed): that group's
+    writes answer `Retryable`, and the next group writes to the new file.
+  - Whether the store is open, and why not, is the store's state (`state()`: the rule's "not ready" text is in
+    `NotReady(Refused)`, a failed open in `Ended(Failed)`); it is the one record, and norn's gate and the hub's status
+    read it. `status()` shows the last opened file's schema and counts of batches, writes and replays, with the
+    last `COMMIT`'s time in milliseconds. `texts` counts the writes that put
     an entity's text (`search::fts_put`: a new entity, a changed title or body, a restored version, an import).
-- **Group commit.** Requests arrive over a channel bounded at 256 (a write waits for room). The thread takes the
-  first one and whatever arrives within `max_wait` (10 ms), up to `max_batch` (256), into one
-  `BEGIN IMMEDIATE … COMMIT`, so `synchronous=FULL` costs one fsync per batch.
-  - Each request runs in its own savepoint, after its `tx` row. A closure that returns an error, or panics, rolls
+- **Group commit.** Requests arrive over a queue bounded at 256 (a write waits for room). The store thread takes the
+  first one and the writes already queued behind it, up to `max_batch` (the setting `store.work-db-group-limit`,
+  default 256), into one `BEGIN IMMEDIATE … COMMIT`. It never waits for company: a lone write commits at once.
+  - The store's `on_fail` is `Isolate`: each request runs in its own savepoint, after its `tx` row. A closure that returns an error, or panics, rolls
     back to its savepoint and gets its error (a panic is `Sql("the write panicked: …")`); the others go on.
   - **No answer leaves the thread before `COMMIT` returns.** If `COMMIT` fails, every request that would have been
     written answers `Retryable` with SQLite's text, and the transaction is rolled back; a request that had failed on
@@ -75,19 +86,23 @@ nothing else in the process writes it, and no request runs SQLite on its caller'
   - The same key twice in one batch writes once: the second finds the first's row in the same transaction.
   - Without a key, `tx.req` and `tx.answer` stay null: a key nobody can repeat would protect nothing.
   - The unique index `tx_req (actor, req)` is the second guard.
-- **Maintenance** (`checkpoint()`) runs on the writer thread between batches, outside any transaction:
+- **The publish hook.** After `COMMIT`, before the answers, the store calls the writer's publish hook with the
+  group's committed writes (`urdr::Done`, by `Seq`). The writer keeps a note of each write by its `Seq` (its tx, its
+  outcome, whether it put text) and publishes the notes of the committed writes on the bus; a write that was rolled
+  back is in no `Done` and is never published.
+- **Maintenance** (`checkpoint()`) is the store's truncate checkpoint, on its sync thread:
   `wal_checkpoint(TRUNCATE)`. The report says whether the WAL was truncated and, if not, that readers kept it. The
   serving writer never runs `VACUUM`: it rewrites the whole file and holds every queued write. Deleted text does not
   need it (`secure_delete=ON` zeroes a cell when it is deleted). A start gives free space back instead: when the file
   holds at least `VACUUM_FREE_MIN` free bytes (256 MiB) and they are a fifth of the file or more, the writer runs
-  `VACUUM` once before it takes its first request (the beat reads `slow` meanwhile). The give-back is a step of the
+  `VACUUM` once, in the first open, before it takes its first request (the beat reads `slow` meanwhile). The give-back is a step of the
   open: `Writer::spawn` returns only after it, so nobody holds a handle, and no reader opens a connection, while the
   `VACUUM` has the file's exclusive lock (it would hold a reader for the whole run). `spawn` therefore blocks its caller
   for the open and the give-back: call it on a blocking thread, never on a runtime worker (the hub's `open_store` does;
   `norn`'s `CoordDb::spawn` takes the blocking token). The step is logged with its free bytes and its time, and
   `WriterStatus::gave_back` (`hub/status` `store.gave_back`: `bytes`, `ms`) shows it, so a slow start says why.
-- **Tests** reach the thread through `Writer::spawn_with_hooks` (`test-hooks`): a clock, and hooks right before and
-  right after `COMMIT`. `writer::crash::kill_between_commit_and_answer` re-runs the test binary as a child that is
+- **Tests** reach the thread through `Writer::spawn_with_hooks` (`test-hooks`): a clock, and hooks right before
+  `COMMIT` (`urdr::Writes.before_commit`) and right after it (in the publish hook). `writer::crash::kill_between_commit_and_answer` re-runs the test binary as a child that is
   `SIGKILL`ed between `COMMIT` and its answer; the parent's repeat of the same key gets the first answer and writes
   nothing.
 

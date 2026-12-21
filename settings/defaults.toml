@@ -356,6 +356,12 @@ sizing = {}
 [records]
 adopt = true
 
+[store]
+# at most this many writes in one commit of a hub store: the first write and the writes queued behind it (1 to 4096)
+group-limit = 64
+# at most this many writes in one commit of work.db (1 to 4096)
+work-db-group-limit = 256
+
 [work]
 only-user-closes = false
 loop-records-need-manager = false

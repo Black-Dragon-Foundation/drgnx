@@ -387,8 +387,22 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // the graph writer: work.db made at schema 7, or a schema-6 file migrated, before anything is served
     // the hub's one change bus: work.db's writer publishes on it from its first commit, the front serves it
     let bus = straumr::Bus::new(straumr::Limits::default());
+    // work.db's group limit is a setting of the store's open (`store.work-db-group-limit`): the settings files read once
+    // now, before the hub's settings open (a later change takes effect at the next start)
+    let group = {
+        let dir = paths::config_dir(&env);
+        crate::clock::blocking(move |b| {
+            crate::settings::Settings::load(b, &dir, &crate::settings::Kv::default())
+                .values
+                .store_work_db_group_limit
+        })
+        .await
+        .map_or(urdr::graph::writer::GROUP, |n| {
+            usize::try_from(n).unwrap_or(urdr::graph::writer::GROUP)
+        })
+    };
     let (graph_writer, graph, coord_db, home) =
-        match open_store(&env, bus.clone(), &work_lane).await {
+        match open_store(&env, bus.clone(), &work_lane, &disks, group).await {
             Ok(x) => x,
             Err(e) => {
                 tracing::error!("cannot start: no work.db writer: {e}");
@@ -1420,6 +1434,8 @@ async fn open_store(
     env: &Env,
     bus: straumr::Bus,
     lane: &Arc<urdr::Reopen>,
+    disks: &urdr::disk::Disks,
+    group: usize,
 ) -> Result<
     (
         urdr::graph::Writer,
@@ -1458,9 +1474,14 @@ async fn open_store(
     let opts = urdr::graph::WriterOpts {
         guard: Arc::new(guard),
         bus: Some(bus),
-        ..urdr::graph::WriterOpts::default()
+        max_batch: group,
+        // work.db's store joins the hub's disks: its disk's pressure is one state with the hub's other stores
+        disks: Some(disks.clone()),
+        // a group of work.db that stands still stops the hub's work: the watchdog says `degraded`, it holds no ping
+        health: saman::beat::Health::Service,
     };
-    // the open rule reads the store's file: made on a blocking thread
+    // the open (the lease, the rule, the start's give-back) reads and writes the store's file: on a blocking thread, and
+    // whole when `spawn` returns
     let at = path.clone();
     let (writer, handle) = crate::clock::blocking(move |b| {
         urdr::graph::Writer::spawn(b, &at, opts, norn::schema::open_rule(b, &at))
@@ -1468,16 +1489,11 @@ async fn open_store(
     .await
     .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())?;
-    // a batch of work.db that stands still stops the hub's work: the watchdog says `degraded`, it holds no ping
-    writer.beat().set_health(saman::beat::Health::Service);
-    // the writer runs the rule before it serves anything: a tick's answer comes after it
-    handle.tick().await;
-    match handle.status().last_open {
-        Some(urdr::graph::OpenOutcome::Ready { schema }) => {
-            tracing::info!(schema, "work.db is open")
+    match handle.state() {
+        urdr::StoreState::Ready => {
+            tracing::info!(schema = handle.status().schema, "work.db is open")
         }
-        Some(other) => tracing::warn!("work.db is not open for writing: {other:?}"),
-        None => {}
+        other => tracing::warn!("work.db is not open for writing: {other:?}"),
     }
     // the list reads the personal-notes entries: on a blocking thread
     let at_home = home.clone();
@@ -1538,9 +1554,13 @@ async fn watch_schema(front: Arc<Front>, shots: crate::clock::Shots) {
     // the first look is the start's, and tells the readers
     let mut graph_changed = true;
     loop {
-        // the graph writer first: it runs its opening rule again while not ready, and on a replaced file
-        if let Some(w) = front.writer.db.graph_writer() {
-            w.tick().await;
+        // the graph writer first: a store that is not open runs its opening rule again (a replaced file is opened again by
+        // the store itself, at the start of its next group)
+        if let Some(w) = front.writer.db.graph_writer()
+            && w.state() != urdr::StoreState::Ready
+            && !w.open_again().await
+        {
+            tracing::debug!("work.db is not open for writing after a change of its folder");
         }
         match front.work_db.schema().await {
             Ok(n) => front.set_schema(n),
@@ -1625,10 +1645,10 @@ const EMBED_NOTICE: &str = "embed-chain";
 /// (MP-17), a process of the hub's own, starts when the chain asks it for vectors, once its download was consented.
 fn embed_idle(front: &Arc<Front>, shots: &crate::clock::Shots) {
     let Some(g) = front.tools.graph() else { return };
-    let st = g.writer.status();
-    if !matches!(st.last_open, Some(urdr::graph::OpenOutcome::Ready { .. })) {
+    if g.writer.state() != urdr::StoreState::Ready {
         return;
     }
+    let st = g.writer.status();
     let shared = front.search.embed.clone();
     // a step still running (a round, a probe) keeps the next one away
     let Some(held) = crate::embed::Stepping::begin(&shared) else {
@@ -1753,10 +1773,7 @@ fn nightly_backup(
     done: &Arc<tokio::sync::Notify>,
 ) -> Option<u64> {
     let g = front.tools.graph()?;
-    let ready = matches!(
-        g.writer.status().last_open,
-        Some(urdr::graph::OpenOutcome::Ready { .. })
-    );
+    let ready = g.writer.state() == urdr::StoreState::Ready;
     let now = crate::clock::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());

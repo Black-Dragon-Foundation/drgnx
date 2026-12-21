@@ -10,17 +10,17 @@
 //!   around it ([`quantize_around`]: the stored rows' and the query's). The int8 values and the scale are the vector's
 //!   own, so the rerank is unchanged. A vector that comes in the stored form of another source (a pack, a server) has
 //!   its sign bits taken again from its int8 values.
-//! - **One writer.** [`VectorCache::open_writer`] takes an exclusive lock on `<db>.writer` (it holds the writer's PID);
-//!   a second writer is refused with [`StoreError::Busy`]. Readers ([`VectorCache::open`], and the stores' `vc`) never
-//!   block: WAL.
+//! - **One writer.** [`VectorCache::open_writer`] opens a writable `urdr::Store`, which takes the file's one lease,
+//!   `<db>.writer` (it holds the writer's PID; urdr owns it): a writer in another process is refused with
+//!   [`StoreError::Busy`], and one of this process is waited for until its end. Readers ([`VectorCache::open`], and the
+//!   stores' `vc`) never block: WAL.
 //! - **Collection.** A key is kept while a live holder holds it; of the rest, the most recently used are kept up to a
 //!   cap in bytes ([`default_cap`]: twice the held keys' bytes, at least [`MIN_CAP`]). `last_used` is a logical clock,
 //!   moved by a write and by a holder's taking or dropping the key.
 
 use crate::store::{KeyKind, StoreError};
 use rusqlite::{Connection, OptionalExtension, params};
-use std::fs::File;
-use std::io::{self, Read, Seek, Write};
+use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -227,9 +227,6 @@ pub struct VectorCache {
     handle: Handle,
     path: PathBuf,
     fp_hex: String,
-    /// The writer's lock (`<db>.writer`): released by [`VectorCache::close`] once the cache's thread is gone, else with
-    /// the last holder of the cache.
-    lock: Mutex<Option<File>>,
 }
 
 impl VectorCache {
@@ -274,12 +271,12 @@ impl VectorCache {
             handle,
             path,
             fp_hex: fp_hex.to_string(),
-            lock: Mutex::new(None),
         })
     }
 
-    /// The writer of FP_HEX's cache in DIR, created (0600, WAL) when there is none. Refused while another holds
-    /// `<db>.writer` ([`StoreError::Busy`]), and for a file of another fingerprint.
+    /// The writer of FP_HEX's cache in DIR, created (0600, WAL) when there is none. Refused while a writer in another
+    /// process holds the file's lease ([`StoreError::Busy`]; one of this process is waited for), and for a file of
+    /// another fingerprint.
     pub fn open_writer(
         b: &saman::Blocking,
         dir: &Path,
@@ -302,7 +299,6 @@ impl VectorCache {
             .mode(0o700)
             .create(dir)?;
         let path = Self::file_of(dir, fp_hex);
-        let lock = writer_lock(b, &path)?;
         if eitri::fs::present(b, &path) {
             check_fingerprint(&path, fp_hex)?;
         }
@@ -311,7 +307,15 @@ impl VectorCache {
             mode: Mode::ReadWrite { file_mode: 0o600 },
             schema: Some(&CACHE_SCHEMA),
         };
-        let (store, handle) = Store::spawn_on(b, spec(), disks, saman::beat::Health::Shown)?;
+        // the store takes the file's one lease (urdr's): a writer in another process refuses it, naming its PID
+        let (store, handle) = Store::spawn_on(b, spec(), disks, saman::beat::Health::Shown)
+            .map_err(|e| match e {
+                urdr::Error::Leased { holder, .. } => StoreError::Busy {
+                    holder,
+                    file: path.clone(),
+                },
+                other => other.into(),
+            })?;
         // a new file's identity is the store thread's first request (the caller needs no runtime): the file has one
         // writer from its first statement
         let (fp, record) = (fp_hex.to_string(), record_json.to_string());
@@ -331,7 +335,6 @@ impl VectorCache {
             handle,
             path,
             fp_hex: fp_hex.to_string(),
-            lock: Mutex::new(Some(lock)),
         })
     }
 
@@ -776,53 +779,19 @@ impl VectorCache {
         {
             tracing::warn!("a vector cache's end: {e}");
         }
-        drop(saman::lock(&self.lock).take());
     }
 
     /// Whether [`VectorCache::close`] ended the cache's thread.
     pub fn is_closed(&self) -> bool {
         saman::lock(&self.store).is_none()
     }
-}
 
-/// The lock of PATH's one writer, `<path>.writer`, taken (it then holds this process's PID); a second writer is
-/// refused, saying whose PID holds it.
-fn writer_lock(b: &saman::Blocking, path: &Path) -> Result<File, StoreError> {
-    let mut name = path.as_os_str().to_owned();
-    name.push(".writer");
-    let mut f = eitri::open_lock(b, &PathBuf::from(name), 0o600)
-        .map_err(|e| StoreError::Io(std::io::Error::other(e)))?;
-    match f.try_lock() {
-        Ok(()) => {
-            f.set_len(0)?;
-            f.rewind()?;
-            write!(f, "{}", std::process::id())?;
-            Ok(f)
-        }
-        Err(std::fs::TryLockError::WouldBlock) => {
-            let mut pid = String::new();
-            // the holder's PID only names who it is; an unreadable lock file names nobody
-            f.read_to_string(&mut pid).unwrap_or_default();
-            Err(StoreError::Busy {
-                holder: pid.trim().to_string(),
-                file: path.to_path_buf(),
-            })
-        }
-        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
-    }
-}
-
-impl VectorCache {
-    /// Ends when no writer holds FILE's cache any more (`<file>.writer`): the holder's exit, or its close of the cache,
-    /// is the event, so a refused writer ([`StoreError::Busy`]) waits for it and tries again, with no clock. Blocking:
-    /// run it on a thread of its own, never on a worker. The lock is not kept: the caller opens the writer itself.
+    /// Ends when no writer holds FILE's lease any more (urdr's `<file>.writer`): the holder's exit, or its close of the
+    /// cache, is the event, so a refused writer ([`StoreError::Busy`]) waits for it and tries again, with no clock.
+    /// Blocking: run it on a thread of its own, never on a worker. The lease is not kept: the caller opens the writer
+    /// itself.
     pub fn writer_released(b: &saman::Blocking, file: &Path) -> Result<(), StoreError> {
-        let mut name = file.as_os_str().to_owned();
-        name.push(".writer");
-        let f = eitri::open_lock(b, &PathBuf::from(name), 0o600)
-            .map_err(|e| StoreError::Io(std::io::Error::other(e)))?;
-        f.lock()?;
-        Ok(())
+        Ok(urdr::wait_lease_free(b, file)?)
     }
 }
 

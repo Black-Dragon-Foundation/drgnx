@@ -536,9 +536,7 @@ fn the_index_answers_what_the_disk_holds_after_any_run_of_steps() {
                         "merge and fold"
                     }
                     _ => {
-                        let path = r.store.path().to_path_buf();
-                        let fresh = crate::open_store_on(&path).await.unwrap();
-                        drop(std::mem::replace(&mut r.store, fresh));
+                        crate::restart_store(&mut r.store).await;
                         "restart"
                     }
                 };

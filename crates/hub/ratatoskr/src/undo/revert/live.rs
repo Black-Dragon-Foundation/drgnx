@@ -273,12 +273,13 @@ impl Live {
         a
     }
 
-    /// The hub dies at the park: its agent is gone with it (the row stays), and a second hub on the same stores
-    /// finishes the revert at its start.
+    /// The hub dies at the park: its agent is gone with it (the row stays), its stores end (their leases go, as with a
+    /// dead process), and a second hub on the same stores finishes the revert at its start.
     async fn crash_and_restart(&self) -> Front {
         if let Ok(s) = self.fx.front.core.agents.find_process(&self.sid) {
             s.close_now().await;
         }
+        self.fx.front.end_now().await;
         self.second().await
     }
 
@@ -582,14 +583,14 @@ fn restart_finishing_twice_changes_nothing() {
             l.forks().await,
         );
         assert_eq!(l.fx.read("a.txt").await, FIVE);
+        // the second start: the hub before it has ended
+        f2.end_now().await;
         let f3 = l.second().await;
         finish_pending(&f3).await;
-        finish_pending(&f2).await;
         assert_eq!(head(l.wt()).await, head_was);
         assert_eq!(row_acp(&l.fx, &l.sid).await, acp);
         assert_eq!(l.forks().await, forks);
         assert_eq!(l.reverts(&f3).await, 1);
-        f2.end_now().await;
         f3.end_now().await;
         l.fx.front.end_now().await;
     })

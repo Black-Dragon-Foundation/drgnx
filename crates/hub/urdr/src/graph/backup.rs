@@ -462,7 +462,7 @@ mod tests {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
                 let path = dir.path().join("work.db");
-                let (w, h) = Writer::spawn(b, &path, opts(256, 1), rule()).unwrap();
+                let (w, h) = Writer::spawn(b, &path, opts(256), rule()).unwrap();
                 h.write(TxMeta::new("u", Class::User, "t"), |tx| {
                     tx.sql().execute(
                         "insert into t (v, tx) values (0, ?1)",
@@ -524,8 +524,7 @@ mod tests {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
                 let path = dir.path().join("work.db");
-                let (w, h) = Writer::spawn(b2, &path, opts(256, 1), rule()).unwrap();
-                h.tick().await;
+                let (w, h) = Writer::spawn(b2, &path, opts(256), rule()).unwrap();
                 let pool = ReadPool::open(&path, 1);
                 let dest = dir.path().join("backup").join("work-20261024.db");
                 let (started, seen) = std::sync::mpsc::channel();
@@ -577,8 +576,7 @@ mod tests {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
                 let path = dir.path().join("work.db");
-                let (w, h) = Writer::spawn(b, &path, opts(256, 1), rule()).unwrap();
-                h.tick().await;
+                let (w, h) = Writer::spawn(b, &path, opts(256), rule()).unwrap();
                 let pool = ReadPool::open(&path, 1);
                 let backups = dir.path().join("backup");
                 let old = backups.join("work-20261022.db");
@@ -622,8 +620,7 @@ mod tests {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
                 let path = dir.path().join("work.db");
-                let (w, h) = Writer::spawn(b, &path, opts(256, 1), rule()).unwrap();
-                h.tick().await;
+                let (w, h) = Writer::spawn(b, &path, opts(256), rule()).unwrap();
                 let pool = ReadPool::open(&path, 1);
                 let dest = dir.path().join("backup").join("work-20261023.db");
                 assert!(vacuum_into(&pool, dest.clone()).await.ok);

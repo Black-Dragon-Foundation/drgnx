@@ -504,10 +504,12 @@ mod tests {
                 }
             };
             {
-                let (_store, kept) = open(hub, &runtime.1, &urdr::disk::Disks::default())
+                let (store, kept) = open(hub, &runtime.1, &urdr::disk::Disks::default())
                     .await
                     .unwrap();
                 check(kept).await;
+                // ended, joined: the next open finds the file's lease free
+                end_test(store).await;
             }
             // a row that comes to `kv` after the move is not taken: the store holds rows
             kv_set(&runtime.1, "search.install.z", row).await;

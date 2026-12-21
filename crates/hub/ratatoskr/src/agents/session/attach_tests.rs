@@ -49,9 +49,13 @@ impl Fx {
             dir,
             front,
             runtime,
-            _store,
+            _store: store,
         } = self;
-        drop((front, runtime, _store));
+        drop((front, runtime));
+        // runtime.db's store ends, joined: its lease is free for the next hub's open
+        crate::clock::blocking(move |_b| store.shutdown())
+            .await
+            .unwrap();
         let fx = crate::clock::blocking(move |b| Fx::at(b, dir))
             .await
             .unwrap();

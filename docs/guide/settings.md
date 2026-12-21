@@ -97,6 +97,7 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `jobs.sizing` | yes | a team's choice to make the sizing rules safer (a less safe value is ignored); a retry count it sets may only be lower, and the reserve keys (`reserve-mib`, `reserve-threads`) are a machine's own: a project never sets them. The keys are in `docs/guide/jobs.md` |
 | `recordings.root` | no | a folder outside the project |
 | `records.adopt` | yes | a team's choice about its own record files |
+| `store.group-limit`, `store.work-db-group-limit` | no | how the machine's hub stores and work.db commit |
 | `work.only-user-closes` | no | decides who may close your tasks |
 | `work.loop-records-need-manager` | no | decides who may write the loop's records |
 | `work.integration-branches` | yes | a team's choice of the branches its merges land in |

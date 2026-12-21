@@ -697,7 +697,10 @@ fn worktree_maps_to_the_main_store() {
                 &f.root,
                 &["worktree", "add", "-q", "-b", "topic", wt.to_str().unwrap()],
             );
-            let door = norn::project::Door::in_dir(b, f.state.path());
+            // the project's door is the one writer of the state's work.db: the lookups below ask through it too
+            let mut s = project_spec(b, &f, vec![], Path::new("/nonexistent"));
+            s.root = wt.clone();
+            let door = s.door.clone();
             let (main_root, main_id) = project_id(&door, &f.root).await.unwrap();
             let (wt_root, wt_id) = project_id(&door, &wt).await.unwrap();
             assert_eq!(wt_id, main_id);
@@ -712,8 +715,6 @@ fn worktree_maps_to_the_main_store() {
                 main_id.starts_with('p') && main_id[1..].bytes().all(|b| b.is_ascii_hexdigit())
             );
 
-            let mut s = project_spec(b, &f, vec![], Path::new("/nonexistent"));
-            s.root = wt.clone();
             let p = Project::open(s).await.unwrap();
             assert_eq!(p.id(), main_id);
             assert!(
@@ -747,11 +748,10 @@ fn worktree_without_its_main_checkout_is_its_own_root() {
                     }
                 }
             }
-            let (root, _) = project_id(&norn::project::Door::in_dir(b, f.state.path()), &wt)
-                .await
-                .unwrap();
-            assert_eq!(root, eitri::fs::canonicalize_async(&wt).await.unwrap());
+            // the project's door is the one writer of the state's work.db: the lookup asks through it
             let mut s = project_spec(b, &f, vec![], Path::new("/nonexistent"));
+            let (root, _) = project_id(&s.door, &wt).await.unwrap();
+            assert_eq!(root, eitri::fs::canonicalize_async(&wt).await.unwrap());
             s.root = root;
             let p = Project::open(s).await.unwrap();
             p.refresh_now().await.unwrap();

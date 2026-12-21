@@ -1589,7 +1589,8 @@ pub(crate) mod tests {
             let plain = base.path().join("plain");
             eitri::fs::create_dir_async(&plain).await.unwrap();
             let (a_id, plain_id) = {
-                let door = Door::new(spawn(work.clone()).await);
+                let db = spawn(work.clone()).await;
+                let door = Door::new(db.clone());
                 let a = door.identify(&dir).await.unwrap();
                 assert_eq!(a.state, State::Bound);
                 assert!(a.id.starts_with('p') && a.id.len() == 13, "{}", a.id);
@@ -1611,6 +1612,10 @@ pub(crate) mod tests {
                     door.register_name(&p.id, "alpha").await.is_err(),
                     "a name is one project's"
                 );
+                // the restart: the first store ends, joined, so its lease is free for the next one
+                saman::spawn_blocking("test-coord-end", move |b| db.end(b))
+                    .await
+                    .unwrap();
                 (a.id, p.id)
             };
             let door = Door::new(spawn(work.clone()).await);

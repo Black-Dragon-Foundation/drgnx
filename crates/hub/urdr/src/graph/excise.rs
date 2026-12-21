@@ -567,7 +567,7 @@ mod tests {
 
     fn spawn(b: &saman::Blocking, dir: &tempfile::TempDir) -> (Writer, WriterHandle, PathBuf) {
         let path = dir.path().join("work.db");
-        let (w, h) = Writer::spawn(b, &path, opts(16, 1), rule()).unwrap();
+        let (w, h) = Writer::spawn(b, &path, opts(16), rule()).unwrap();
         (w, h, path)
     }
 

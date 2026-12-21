@@ -1,0 +1,653 @@
+//! The one commit loop of a writable store (store batch 6, step 6a): groups, what a failed write does, the acks, the
+//! lease and the re-open of a replaced file.
+
+use crate::disk::Disks;
+use crate::writes::{Done, OnFail, Publish, Writes};
+use crate::{Error, Handle, Mode, Schema, Store, StoreSpec, StoreState};
+use saman::beat::Health;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+static GROUPS: Schema = Schema::once("g.db", || "create table t(x integer);".into());
+
+fn spec(path: &Path) -> StoreSpec {
+    StoreSpec {
+        path: path.to_path_buf(),
+        mode: Mode::ReadWrite { file_mode: 0o600 },
+        schema: Some(&GROUPS),
+    }
+}
+
+fn open(b: &saman::Blocking, path: &Path, writes: Writes) -> crate::Result<(Store, Handle)> {
+    Store::spawn_writes(b, spec(path), &Disks::default(), Health::Shown, writes)
+}
+
+/// The owner thread held by a read until the answer of the returned sender: what is sent meanwhile waits in the queue.
+async fn hold(h: &Handle) -> std::sync::mpsc::Sender<()> {
+    let (held, holding) = std::sync::mpsc::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let h2 = h.clone();
+    saman::spawn("urdr-test-hold", async move {
+        h2.on_owner()
+            .read(move |_| {
+                saman::delivered(held.send(()), "test: the hold started");
+                // the store's own thread: no runtime owns it, so it takes a token of its own
+                saman::entry(|b| saman::recv(b, &released))
+                    .unwrap()
+                    .expect("the test releases the hold");
+                Ok(())
+            })
+            .await
+    })
+    // a dropped task is aborted: the hold runs until the test's release, with no one awaiting it
+    .detach("test: the hold ends at its release");
+    saman::spawn_blocking("urdr-test", move |b| saman::recv(b, &holding).unwrap())
+        .await
+        .unwrap();
+    release
+}
+
+/// Until H has N requests queued.
+async fn queued(h: &Handle, n: usize) {
+    let h = h.clone();
+    saman::spawn_blocking("urdr-test", move |_b| {
+        skuld::wait_until("the writes are queued", 30, || {
+            (h.queued() >= n).then_some(())
+        })
+    })
+    .await
+    .unwrap();
+}
+
+fn insert(i: i64) -> impl FnOnce(&crate::Connection) -> crate::Result<()> + Send + 'static {
+    move |c| {
+        c.execute("insert into t values (?1)", [i])?;
+        Ok(())
+    }
+}
+
+async fn rows(h: &Handle) -> Vec<i64> {
+    h.read(|c| {
+        let mut s = c.prepare("select x from t order by x")?;
+        let v = s
+            .query_map([], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<i64>, _>>()?;
+        Ok(v)
+    })
+    .await
+    .unwrap()
+}
+
+async fn end(store: Store) {
+    saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
+        .await
+        .unwrap();
+}
+
+// a group is what was queued when the thread took its first write, up to the limit: never what came within a time, so
+// a lone write commits at once in a group of its own
+#[test]
+fn a_group_is_what_was_queued_not_what_came_in_a_time() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let sizes: Arc<Mutex<Vec<usize>>> = Arc::default();
+        let seen = sizes.clone();
+        let publish: Publish =
+            Arc::new(move |_, done: &[Done], _| saman::lock(&seen).push(done.len()));
+        let writes = Writes {
+            group: 3,
+            publish: Some(publish),
+            ..Writes::default()
+        };
+        let (store, h) = open(b, &dir.path().join("g.db"), writes).unwrap();
+        saman::block_on_current(async {
+            let release = hold(&h).await;
+            let mut asked = Vec::new();
+            for i in 0..5 {
+                let h = h.clone();
+                asked.push(saman::spawn("urdr-test-write", async move {
+                    h.write(insert(i)).await
+                }));
+            }
+            queued(&h, 5).await;
+            release.send(()).unwrap();
+            for a in asked {
+                a.await.unwrap().unwrap();
+            }
+            assert_eq!(
+                *saman::lock(&sizes),
+                vec![3, 2],
+                "two groups: the limit, then the rest"
+            );
+            h.write(insert(9)).await.unwrap();
+            assert_eq!(
+                *saman::lock(&sizes),
+                vec![3, 2, 1],
+                "a lone write waits for no company"
+            );
+            assert_eq!(rows(&h).await, vec![0, 1, 2, 3, 4, 9]);
+            end(store).await;
+        })
+    })
+    .unwrap();
+}
+
+// `EndStore`: a write that fails aborts its whole group, acks none of it and ends the store; a later write is refused
+#[test]
+fn end_store_acks_none_of_a_failed_group() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let writes = Writes {
+            on_fail: OnFail::EndStore,
+            ..Writes::default()
+        };
+        let (store, h) = open(b, &dir.path().join("g.db"), writes).unwrap();
+        saman::block_on_current(async {
+            let release = hold(&h).await;
+            let one = h.enqueue(insert(1)).unwrap();
+            let two = h.enqueue(|_| Err(Error::Aborted)).unwrap();
+            let three = h.enqueue(insert(3)).unwrap();
+            assert_eq!(
+                (one, two, three),
+                (1, 2, 3),
+                "the numbers are the queue's order"
+            );
+            release.send(()).unwrap();
+            let h2 = h.clone();
+            saman::spawn_blocking("urdr-test", move |_b| {
+                skuld::wait_until("the store ends", 30, || h2.state().is_end().then_some(()))
+            })
+            .await
+            .unwrap();
+            assert!(
+                matches!(h.state(), StoreState::Ended(crate::state::End::Failed(_))),
+                "{:?}",
+                h.state()
+            );
+            assert_eq!(
+                *h.acks().borrow(),
+                0,
+                "no write of the failed group is acked"
+            );
+            assert!(
+                rows(&h).await.is_empty(),
+                "nothing of the group was written"
+            );
+            let later = h.write(insert(4)).await;
+            assert!(matches!(later, Err(Error::Ended(_))), "{later:?}");
+            end(store).await;
+        })
+    })
+    .unwrap();
+}
+
+// `Isolate`: a write that fails rolls back only itself; the acks reach the last write of the group
+#[test]
+fn isolate_answers_each_write_its_own_outcome_and_acks_the_group() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, h) = open(b, &dir.path().join("g.db"), Writes::default()).unwrap();
+        saman::block_on_current(async {
+            let release = hold(&h).await;
+            let ok = {
+                let h = h.clone();
+                saman::spawn("urdr-test-write", async move { h.write(insert(1)).await })
+            };
+            queued(&h, 1).await;
+            let bad = {
+                let h = h.clone();
+                saman::spawn("urdr-test-write", async move {
+                    h.write(|c| {
+                        c.execute("insert into t values (2)", [])?;
+                        Err::<(), _>(Error::Aborted)
+                    })
+                    .await
+                })
+            };
+            queued(&h, 2).await;
+            release.send(()).unwrap();
+            assert!(ok.await.unwrap().is_ok());
+            assert!(matches!(bad.await.unwrap(), Err(Error::Aborted)));
+            assert_eq!(rows(&h).await, vec![1]);
+            assert_eq!(*h.acks().borrow(), 2, "both writes have their final answer");
+            assert_eq!(h.state(), StoreState::Ready);
+            end(store).await;
+        })
+    })
+    .unwrap();
+}
+
+// the lease: a writer of the file in another process (here: a lock that no lease of this process holds) refuses a
+// store and an owned connection; a second store of this process is refused too while the first lives, and opens once
+// the first's joined end (`shutdown`) has returned
+#[test]
+fn a_second_writer_of_a_file_gets_conflict() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("g.db");
+        let lock = crate::lease::lock_path(&path).unwrap();
+        let elsewhere = eitri::open_lock(b, &lock, 0o600).unwrap();
+        elsewhere.try_lock().unwrap();
+        let refused = open(b, &path, Writes::default());
+        assert!(
+            matches!(refused, Err(Error::Leased { .. })),
+            "{:?}",
+            refused.err()
+        );
+        let owned = crate::open_owned(b, spec(&path), &Disks::default());
+        assert!(
+            matches!(owned, Err(Error::Leased { .. })),
+            "{:?}",
+            owned.err()
+        );
+        drop(elsewhere);
+        let (first, _h) = open(b, &path, Writes::default()).unwrap();
+        // on a thread of its own: an open that waited instead would hold the test, and the bound fails it
+        let (tx, rx) = std::sync::mpsc::channel();
+        let second = {
+            let path = path.clone();
+            saman::spawn_thread("urdr-test-second", move |b| {
+                let got = open(b, &path, Writes::default()).map(|(s, _)| s);
+                let refused = matches!(got, Err(Error::Leased { .. }));
+                if let Ok(s) = got {
+                    s.shutdown();
+                }
+                saman::delivered(tx.send(refused), "test: the second open");
+            })
+            .unwrap()
+        };
+        let refused = skuld::wait_until("the second open answers", 10, || rx.try_recv().ok());
+        assert!(
+            refused,
+            "a second store of this process is refused while the first lives"
+        );
+        saman::join(b, second).unwrap();
+        first.shutdown();
+        open(b, &path, Writes::default()).unwrap().0.shutdown();
+    })
+    .unwrap();
+}
+
+// each store thread names its file: a thread that is left (a store dropped without its end) says which store it was
+#[test]
+fn the_store_thread_names_its_file() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, h) = open(b, &dir.path().join("g.db"), Writes::default()).unwrap();
+        let name = saman::block_on_current(async {
+            h.on_owner()
+                .read(|_| Ok(std::thread::current().name().map(str::to_string)))
+                .await
+        })
+        .unwrap();
+        assert_eq!(name.as_deref(), Some("urdr:g.db"));
+        store.shutdown();
+    })
+    .unwrap();
+}
+
+// another file at the path (the old one moved aside with its log): the group that sees it is refused, the store opens
+// the new file, and the next write goes there
+#[test]
+fn a_replaced_file_reopens_at_the_next_group() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("g.db");
+        let (store, h) = open(b, &path, Writes::default()).unwrap();
+        saman::block_on_current(async {
+            h.write(insert(1)).await.unwrap();
+            for suffix in ["", "-wal", "-shm"] {
+                let from = dir.path().join(format!("g.db{suffix}"));
+                if eitri::fs::present_async(&from).await {
+                    eitri::rename_file_async(&from, &dir.path().join(format!("old.db{suffix}")))
+                        .await
+                        .unwrap();
+                }
+            }
+            let refused = h.write(insert(2)).await;
+            assert!(matches!(refused, Err(Error::Replaced)), "{refused:?}");
+            h.write(insert(3)).await.unwrap();
+            assert_eq!(
+                rows(&h).await,
+                vec![3],
+                "the new file at the path is written and read"
+            );
+            assert_eq!(h.state(), StoreState::Ready);
+            end(store).await;
+        })
+    })
+    .unwrap();
+}
+
+// the property test's smallest failing case, kept: a read after commit, then the file and its log moved away (outside
+// the hub, as a user does); the next group is refused, the store makes the file again, and the read lane reads the new
+// file (its old connections close without touching the new file's `-wal` and `-shm`)
+#[test]
+fn a_read_after_commit_then_a_moved_file_is_made_again_and_read() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("g.db");
+        let (store, h) = open(b, &path, Writes::default()).unwrap();
+        saman::block_on_current(async {
+            h.write(insert(1)).await.unwrap();
+            let seq = *h.acks().borrow();
+            let n = h
+                .after_commit(seq, |c| {
+                    Ok(c.query_row("select count(*) from t", [], |r| r.get::<_, i64>(0))?)
+                })
+                .await
+                .unwrap();
+            assert_eq!(n, 1);
+            for suffix in ["", "-wal", "-shm"] {
+                let from = dir.path().join(format!("g.db{suffix}"));
+                if eitri::fs::present_async(&from).await {
+                    eitri::rename_file_async(&from, &dir.path().join(format!("old.db{suffix}")))
+                        .await
+                        .unwrap();
+                }
+            }
+            let refused = h.write(insert(2)).await;
+            assert!(matches!(refused, Err(Error::Replaced)), "{refused:?}");
+            h.write(insert(3)).await.unwrap();
+            assert_eq!(
+                rows(&h).await,
+                vec![3],
+                "the file made again is written and read"
+            );
+            assert_eq!(h.state(), StoreState::Ready);
+            end(store).await;
+        })
+    })
+    .unwrap();
+}
+
+// a file put at the path from outside with its own log (frames not yet copied into the file): the old file's connections
+// close without touching the new file's `-wal` and `-shm` (SQLite finds them by the name), so the store opens the new
+// file with every row its log holds
+#[test]
+fn a_new_file_keeps_its_log_when_the_old_connections_close() {
+    use rusqlite::config::DbConfig;
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("g.db");
+        let next = dir.path().join("next.db");
+        let (store, h) = open(b, &path, Writes::default()).unwrap();
+        // the new file: row 7 in the file, row 8 only in its log
+        let (made, h2) = open(b, &next, Writes::default()).unwrap();
+        saman::block_on_current(async {
+            h2.write(insert(7)).await.unwrap();
+            end(made).await;
+        });
+        let w = crate::open_fixture(&next).unwrap();
+        w.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+        w.execute("insert into t values (8)", []).unwrap();
+        w.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+            .unwrap();
+        drop(w);
+        assert!(
+            eitri::fs::present(b, dir.path().join("next.db-wal")),
+            "the new file's log"
+        );
+        saman::block_on_current(async {
+            h.write(insert(1)).await.unwrap();
+            assert_eq!(rows(&h).await, vec![1], "the read lane has its connections");
+            for suffix in ["", "-wal", "-shm"] {
+                let from = dir.path().join(format!("g.db{suffix}"));
+                if eitri::fs::present_async(&from).await {
+                    eitri::rename_file_async(&from, &dir.path().join(format!("old.db{suffix}")))
+                        .await
+                        .unwrap();
+                }
+            }
+            for suffix in ["", "-wal", "-shm"] {
+                let from = dir.path().join(format!("next.db{suffix}"));
+                if eitri::fs::present_async(&from).await {
+                    eitri::rename_file_async(&from, &dir.path().join(format!("g.db{suffix}")))
+                        .await
+                        .unwrap();
+                }
+            }
+            let refused = h.write(insert(9)).await;
+            assert!(matches!(refused, Err(Error::Replaced)), "{refused:?}");
+            h.write(insert(9)).await.unwrap();
+            assert_eq!(
+                rows(&h).await,
+                vec![7, 8, 9],
+                "the new file's log is read, not deleted"
+            );
+            end(store).await;
+        });
+    })
+    .unwrap();
+}
+
+// a TRUNCATE checkpoint runs on the sync thread and cuts the log to nothing
+#[test]
+fn a_truncate_checkpoint_cuts_the_log_to_nothing() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("g.db");
+        let (store, h) = open(b, &path, Writes::default()).unwrap();
+        saman::block_on_current(async {
+            h.write(insert(1)).await.unwrap();
+            assert!(
+                h.checkpoint_truncate().await.unwrap(),
+                "no reader holds the log"
+            );
+            let wal = eitri::fs::metadata_async(&dir.path().join("g.db-wal"))
+                .await
+                .map(|m| m.len())
+                .unwrap_or(0);
+            assert_eq!(wal, 0, "the log is cut to nothing");
+            end(store).await;
+        })
+    })
+    .unwrap();
+}
+
+// a post never waits: a full queue refuses it and counts it
+#[test]
+fn a_post_into_a_full_queue_is_refused_and_counted() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, h) = open(b, &dir.path().join("g.db"), Writes::default()).unwrap();
+        saman::block_on_current(async {
+            let release = hold(&h).await;
+            let mut refused = 0u64;
+            for i in 0..400 {
+                if matches!(h.post(insert(i)), Err(Error::Full)) {
+                    refused += 1;
+                }
+            }
+            assert!(refused > 0, "the queue's bound refuses some posts");
+            assert_eq!(h.dropped_posts(), refused);
+            release.send(()).unwrap();
+            let n = 400 - usize::try_from(refused).unwrap();
+            // the posts that were queued are written in the groups before this write's
+            h.write(insert(1000)).await.unwrap();
+            assert_eq!(rows(&h).await.len(), n + 1);
+            end(store).await;
+        })
+    })
+    .unwrap();
+}
+
+// a store with an opening rule whose folder is not there yet starts `NotReady(Missing)`: its writes are refused (nothing
+// is written), and the first group after the folder is made takes the lease, opens the file and writes
+#[test]
+fn a_store_with_an_opening_rule_waits_for_its_folder() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("later");
+        let path = folder.join("g.db");
+        let rule: crate::writes::OpenRule = Arc::new(|_b, c, _path| {
+            match c.execute_batch("create table if not exists t(x integer);") {
+                Ok(()) => crate::writes::OpenOutcome::Ready { schema: 1 },
+                Err(e) => crate::writes::OpenOutcome::Failed(e.to_string()),
+            }
+        });
+        let writes = Writes {
+            open: Some(rule),
+            ..Writes::default()
+        };
+        let (store, h) = Store::spawn_writes(
+            b,
+            StoreSpec {
+                path: path.clone(),
+                mode: Mode::ReadWrite { file_mode: 0o600 },
+                schema: None,
+            },
+            &Disks::default(),
+            Health::Shown,
+            writes,
+        )
+        .expect("a store whose folder is not there starts");
+        assert!(
+            matches!(
+                h.state(),
+                StoreState::NotReady(crate::state::NotReady::Missing(_))
+            ),
+            "{:?}",
+            h.state()
+        );
+        saman::block_on_current(async {
+            // the refusal says why the file cannot be opened (the state's reason)
+            match h.write(insert(1)).await {
+                Err(Error::NotReady(text)) => assert!(text.contains("cannot open"), "{text}"),
+                other => panic!("a missing folder refuses the write: {other:?}"),
+            }
+            eitri::fs::create_dir_all(b, &folder).unwrap();
+            h.write(insert(2)).await.unwrap();
+            assert_eq!(h.state(), StoreState::Ready);
+            assert_eq!(rows(&h).await, [2]);
+            assert!(
+                eitri::fs::present(b, crate::lease::lock_path(&path).unwrap()),
+                "the open took the lease"
+            );
+            end(store).await;
+        });
+    })
+    .unwrap();
+}
+
+/// One step of the property test.
+#[derive(Clone, Debug)]
+enum Op {
+    Write(i64),
+    Fail,
+    Post(i64),
+    After,
+    Replace,
+    Reopen,
+}
+
+fn any_op() -> impl proptest::strategy::Strategy<Value = Op> {
+    use proptest::prelude::*;
+    prop_oneof![
+        4 => (0i64..1000).prop_map(Op::Write),
+        2 => Just(Op::Fail),
+        2 => (0i64..1000).prop_map(Op::Post),
+        2 => Just(Op::After),
+        1 => Just(Op::Replace),
+        1 => Just(Op::Reopen),
+    ]
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(24))]
+    // random writes, failing writes, posts, reads after commit, replaced files and re-opens: the acks never go back,
+    // every write answered as written is in the file and no refused one is, a read after commit sees its write, a re-open
+    // takes the lease again and finds the same rows, and the close ends the store
+    #[test]
+    fn the_store_keeps_its_rules_over_random_writes(ops in proptest::collection::vec(any_op(), 1..24)) {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("g.db");
+            let (mut store, mut h) = open(b, &path, Writes::default()).unwrap();
+            let mut want: Vec<i64> = Vec::new();
+            let mut last_acks = 0;
+            // the file was moved aside and no group has seen it yet: the next group is refused
+            let mut replaced = false;
+            for op in ops {
+                match op {
+                    Op::Write(i) => {
+                        let out = saman::block_on_current(h.write(insert(i)));
+                        match out {
+                            Ok(()) => want.push(i),
+                            // the group that saw a replaced file
+                            Err(Error::Replaced) if replaced => {}
+                            Err(e) => panic!("a write failed: {e}"),
+                        }
+                        replaced = false;
+                    }
+                    Op::Fail => {
+                        let out = saman::block_on_current(h.write(|c| {
+                            c.execute("insert into t values (-1)", [])?;
+                            Err::<(), _>(Error::Aborted)
+                        }));
+                        assert!(out.is_err());
+                        replaced = false;
+                    }
+                    Op::Post(i) => {
+                        h.post(insert(i)).unwrap();
+                        // a write behind it answers after the post's group: the post is written by then, unless the
+                        // post's group saw a replaced file
+                        match (saman::block_on_current(h.write(|_| Ok(()))), replaced) {
+                            (Ok(()), false) => want.push(i),
+                            (Ok(()) | Err(Error::Replaced), true) => {}
+                            (Err(e), _) => panic!("a write failed: {e}"),
+                        }
+                        replaced = false;
+                    }
+                    Op::After => {
+                        let seq = *h.acks().borrow();
+                        let n = saman::block_on_current(h.after_commit(seq, |c| {
+                            Ok(c.query_row("select count(*) from t", [], |r| r.get::<_, i64>(0))?)
+                        }))
+                        .unwrap();
+                        if !replaced {
+                            assert_eq!(usize::try_from(n).unwrap(), want.len(), "the read after commit sees its writes");
+                        }
+                    }
+                    Op::Replace => {
+                        saman::block_on_current(async {
+                            for suffix in ["", "-wal", "-shm"] {
+                                let from = dir.path().join(format!("g.db{suffix}"));
+                                if eitri::fs::present_async(&from).await {
+                                    eitri::rename_file_async(&from, &dir.path().join(format!("old.db{suffix}")))
+                                        .await
+                                        .unwrap();
+                                }
+                            }
+                        });
+                        want.clear();
+                        replaced = true;
+                    }
+                    Op::Reopen => {
+                        store.shutdown();
+                        let (s, h2) = open(b, &path, Writes::default()).unwrap();
+                        store = s;
+                        h = h2;
+                        last_acks = 0;
+                        replaced = false;
+                    }
+                }
+                let acks = *h.acks().borrow();
+                assert!(acks >= last_acks, "the acks never go back");
+                last_acks = acks;
+            }
+            // a write after the last op, so a replaced file is seen and opened again
+            match saman::block_on_current(h.write(|_| Ok(()))) {
+                Ok(()) => {}
+                Err(Error::Replaced) if replaced => {}
+                Err(e) => panic!("a write failed: {e}"),
+            }
+            let mut got = saman::block_on_current(rows(&h));
+            got.sort_unstable();
+            want.sort_unstable();
+            assert_eq!(got, want, "the file holds exactly the writes answered as written");
+            assert_eq!(store.close(std::time::Duration::from_secs(30)), StoreState::Ended(crate::state::End::Closed));
+        })
+        .unwrap();
+    }
+}

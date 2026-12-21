@@ -289,7 +289,9 @@ fn held_copies_survive_a_restart() {
             race.allow(&[]).await;
             let p = serde_json::from_value(json!({"reload": true})).unwrap();
             privacy(&race.w, &race.coord, Some(&dirs), p).await.unwrap();
-            // a new process: only the store remembers
+            // a new process: only the store remembers (the old writer ends first, joined: its lease is free)
+            let old = race.w.db.clone();
+            crate::clock::blocking(move |b| old.end(b)).await.unwrap();
             let again = spawn_db(race.dir.path().join("work.db")).await;
             assert_eq!(copies::held(&again).await.unwrap(), vec![backup]);
         })

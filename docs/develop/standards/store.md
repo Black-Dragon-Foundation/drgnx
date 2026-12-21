@@ -64,9 +64,10 @@ file. The test code of the owner crate is not scanned.
 A store opened with `Store::spawn` has a sync thread of its own (`urdr/src/sync.rs`): the owner thread sets
 `wal_autocheckpoint=0` and never checkpoints, so no request waits for the disk's flush. The thread runs a `PASSIVE`
 checkpoint when the log holds `WAL_SOFT` frames and reports the frames it held and copied back; that report is the
-pressure measure (`urdr::pressure`, `Event::Checkpointed`). Two stores of the map still run their own writer thread with
-SQLite's autocheckpoint (work.db's graph writer, jobs.db's job store, and spor's streams.db): they move onto `urdr::Store`
-in the batches 5 and 6 of the store plan, and only the checkpoint SQL (`urdr::sync::checkpoint`) is shared until then.
+pressure measure (`urdr::pressure`, `Event::Checkpointed`). work.db's graph writer is a `urdr::Store` (batch 6, step
+6b). jobs.db's job store and spor's streams.db still run their own writer thread with SQLite's autocheckpoint: they move
+onto `urdr::Store` in batch 6 (steps 6c and 6d), and only the checkpoint SQL (`urdr::sync::checkpoint`) is shared until
+then.
 
 What a commit waits for is the schema's `commit` (`Commit::Fast`: `synchronous=NORMAL`; `Commit::Durable`: `FULL`, for a
 store whose commit has an outward effect: jobs.db, search.db, streams.db). No call site sets `synchronous`. A derived file
@@ -80,16 +81,63 @@ code line that asked) in `status.held_readers` and in the stack dump (`debug sta
 **One pressure for each disk** (`urdr::disk`). Each store judges its own work and tells its disk its level; producers of
 background work wait on the disk's state (`urdr::pressure::calm`), never on one store's. The hub makes one `Disks` at its
 start and opens every `urdr::Store` on it (`Store::spawn_on`): the Hrafn code stores, vector caches and histories, the
-past-sessions index, `runtime.db`, `decisions.db`, `search.db` and the read connection of `work.db`. A store opened with
+past-sessions index, `runtime.db`, `decisions.db`, `search.db` and `work.db` (its writer and its read connection). A store opened with
 `Store::spawn` (a tool, a test) gets a private `Disks` and is alone on its disks; that costs one thread (`urdr-disks`), which
 starts with the store's first disk and ends with it. A device id is a mount's: two btrfs subvolumes of one physical disk have two
-ids, so they are two disks. The graph writer (`work.db`, records import) and the runners' job store (`jobs.db`) have their own
-writer threads and are not members yet; batch 6 (one writer design) makes them members. The past-sessions scan waits for a
-calm disk before each scan. Jobs telemetry is a relay with no store and has no gate.
+ids, so they are two disks. The runners' job store (`jobs.db`) has its own writer thread and is not a member yet; batch 6
+(step 6c) makes it one. The past-sessions scan waits for a calm disk before each scan, and a records import before each
+file. Jobs telemetry is a relay with no store and has no gate.
 
 What the rules do not cover yet, and the batches that close it: who owns the connection after the open
 (`Store::spawn` is the target for every writer), the writers that are not members of a disk, and the backup paths other than
 the two below. A store opened with `Store::spawn` has the thread, the lanes and the pressure gauge of `urdr::Store`.
+
+## The store thread
+
+A writable `urdr::Store` has one store thread (`urdr/src/serve.rs`, batch 6, step 6a): the one commit loop of the store.
+Its caller sets the loop's rules in `urdr::Writes` when it opens the store (`Opts.writes`).
+
+- **Group commit, with no timer.** The thread takes the first write, then the writes that are already queued behind it
+  in the same lane, up to the group limit (`Writes.group`), and runs them in one `BEGIN IMMEDIATE … COMMIT`. It never
+  waits for more writes to come: a lone write commits at once. The default limit is 64 (`urdr::writes::GROUP_DEFAULT`).
+  The settings are `store.work-db-group-limit` (256, work.db's writer reads it at hub start) and `store.group-limit`
+  (64, for the stores that move onto the store thread in steps 6c and 6d; no store reads it yet), each 1 to 4096,
+  user files only.
+- **A failure is data** (`Writes.on_fail`). `EndStore`: a failed write rolls the whole group back, no write of the group
+  is acked, and the store ends (`Ended(Failed)`). `Isolate`: each write runs in its own savepoint, a failed write rolls
+  back to it and answers its own error, and the others commit.
+- **Ordered acks.** Each write gets a `Seq` in queue order. `Handle::acks()` is a watch of the highest `Seq` up to which
+  every write has its final answer; it never goes back. A write's body gets its `Seq`.
+- **One publish hook** (`Writes.publish`). After `COMMIT` and before the answers, the thread calls it once with the
+  group's committed writes (`Done`) and the group's time. A rolled-back write is in no `Done`.
+- **Bounded post.** The queue holds `256` requests. `post` and `enqueue` never wait for room: a full queue refuses them
+  (`Error::Full`) and counts them (`dropped_posts`).
+- **One writer of a file.** A writable open takes the file's lease, `<file>.writer` (an `flock`; the file holds the
+  writer's PID, written by the holder and emptied before its release), and holds it until the connection closes. It is
+  the file's only writer lock (Hrafn's vector caches use it through their stores). A writer in any process, this one
+  included, refuses the open (`Error::Leased`, with that PID). A store that is to open again in the same process (a
+  hub restart in one process) is ended first: every end of a store is joined and lets the lease go, so a restart is
+  "end, then open". A drop is an end too when it is the last of the store and its handles: it joins the thread there,
+  so the lease is free when the drop returns; only on a runtime's thread or on one of the store's own threads (where
+  it must not block, or would wait for itself) does it report once and ask, and then the lease goes when the thread
+  ends. `urdr::wait_lease_free` waits for a holder of another process (the kernel's lock wakes the wait,
+  with no timer). The lock file stays on disk. The store's thread is named `urdr:<file name>`.
+- **The owner's opening rule** (`Writes.open`). Without one the store opens through `urdr::schema`. With one, the rule
+  runs on the store thread with the connection and answers `Ready`, `NotReady(text)` (the rule runs again at the next
+  group; writes answer `Error::NotReady`) or `Failed` (the store ends). A store with a rule whose file cannot be made
+  yet (its folder is not there) starts `NotReady(Missing(why))`: its writes answer `Error::NotReady` with
+  `<path>: cannot open: <why>`, and each group (or `open_again`) tries the lease and the open again (a failed try
+  keeps the state with its newest reason).
+- **A replaced file.** Once for each group the thread compares the file at the path with the one it holds. If the file
+  changed, every connection of the old file closes (a file renamed under open connections is undefined for SQLite;
+  their last close leaves the new file's `-wal` and `-shm` alone, as SQLite skips it for a moved file), the thread
+  opens the new file, and only then the group answers `Error::Replaced`.
+- **A truncate checkpoint** (`checkpoint_truncate`) runs on the sync thread; the report says whether the log is empty.
+
+The store's state is one enum, `StoreState` (`urdr/src/state.rs`): `Opening`, `NotReady(Missing | Replaced |
+Refused)`, `Ready`, `Stuck`, `Ended(Closed | Failed | Panicked)`. Its one writer is `Track::transition`, which the store
+thread calls; `Store::close` and `Store::shutdown` call it only for `Stuck` and `Panicked`. An end stays an end. A
+restart opens the file again: the state is not stored, and every write that was answered as written is in the file.
 
 ## Schemas
 

@@ -86,6 +86,38 @@ impl Keeper {
         true
     }
 
+    /// A `TRUNCATE` checkpoint is asked of the sync thread, which answers REPLY when it has run (a store with no sync
+    /// thread, a read-only one, answers that it cannot).
+    pub(crate) fn truncate(&mut self, reply: tokio::sync::oneshot::Sender<crate::Result<bool>>) {
+        match &self.syncer {
+            Some(s) => s.truncate(reply),
+            None => {
+                saman::delivered(reply.send(Err(crate::Error::ReadOnly)), "urdr truncate");
+            }
+        }
+    }
+
+    /// Another file stands at the path and is open now: its pages are PAGE bytes, nothing of it waits for a checkpoint,
+    /// and SYNCER is its sync thread (the old one ends).
+    pub(crate) fn reopened(&mut self, b: &saman::Blocking, page: u64, syncer: Option<Syncer>) {
+        if let Some(s) = self.syncer.take() {
+            s.end(b);
+        }
+        self.syncer = syncer;
+        self.page = page;
+        self.frames = Frames::default();
+        self.due = false;
+        self.log.store(0, Ordering::Relaxed);
+    }
+
+    /// The sync thread ends and its connection closes, before the store opens another file at its path
+    /// ([`Keeper::reopened`] gives the next one).
+    pub(crate) fn let_go(&mut self, b: &saman::Blocking) {
+        if let Some(s) = self.syncer.take() {
+            s.end(b);
+        }
+    }
+
     /// The sync thread ends, and its connection closes.
     pub(crate) fn end(self, b: &saman::Blocking) {
         if let Some(s) = self.syncer {

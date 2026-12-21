@@ -2422,6 +2422,7 @@ mod tests {
                 // the stop
                 h.front.mcp.unbind_all().await;
                 assert!(!eitri::fs::present_async(&Path::new(&a.socket)).await);
+                h.front.end_now().await;
                 // the next start
                 let (d2, s2) = (h.dir.path().to_path_buf(), h.socket.clone());
                 let next = crate::clock::blocking(move |b| front(b, &d2, &s2))
@@ -2458,7 +2459,6 @@ mod tests {
                     .unwrap();
                 let v: Value = serde_json::from_str(&line).unwrap();
                 assert_eq!(v, json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
-                h.front.end_now().await;
                 next.end_now().await;
             })
         })

@@ -196,7 +196,6 @@ async fn fx(b: &saman::Blocking) -> Fx {
     put_file(b, &plan, "# P\n");
     let db = crate::store::tests::coord_at(dir.path().join("work.db")).await;
     let writer = db.graph_writer().unwrap().clone();
-    writer.tick().await;
     Fx {
         plan: plan.to_string_lossy().into_owned(),
         home,

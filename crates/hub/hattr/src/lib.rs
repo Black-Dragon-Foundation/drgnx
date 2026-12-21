@@ -345,6 +345,16 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "Whether a folder's record files are adopted (off after `records/forget-root`; a team may set it in the repository).",
     ),
     setting(
+        "store.group-limit",
+        S,
+        "At most this many writes in one commit of a hub store (1 to 4096): the first write and the writes queued behind it.",
+    ),
+    setting(
+        "store.work-db-group-limit",
+        S,
+        "At most this many writes in one commit of work.db (1 to 4096).",
+    ),
+    setting(
         "work.only-user-closes",
         S,
         "Whether only the user closes tasks: an agent's `done` is proposed to the user (per project in the project-local file).",
@@ -725,6 +735,10 @@ pub struct RuntimeValues {
     pub recordings_root: Option<String>,
     /// Whether a folder's record files are adopted (`records/forget-root` turns it off for a project).
     pub records_adopt: bool,
+    /// `store.group-limit`: at most this many writes in one commit of a hub store (1 to 4096).
+    pub store_group_limit: u64,
+    /// `store.work-db-group-limit`: at most this many writes in one commit of work.db (1 to 4096).
+    pub store_work_db_group_limit: u64,
     /// Whether only the user closes tasks (an agent's `done` is proposed to the user).
     pub work_only_user_closes: bool,
     /// Whether only the manager writes the loop's records (`dispatch` and `ruling_add`); off by default.

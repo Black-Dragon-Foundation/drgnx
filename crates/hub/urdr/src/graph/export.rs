@@ -873,7 +873,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
         let path = root.join("work.db");
-        let (w, h) = Writer::spawn(b, &path, opts(256, 1), rule()).unwrap();
+        let (w, h) = Writer::spawn(b, &path, opts(256), rule()).unwrap();
         let pool = ReadPool::open(&path, 2);
         Db {
             _dir: dir,
