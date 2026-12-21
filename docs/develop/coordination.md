@@ -498,7 +498,10 @@ of the bridge's own kind wins over it, and no bridge has the kind `any` (`Identi
   its `asession` row (`chat`, `worker` or `manager`; a chat in a project and a plain chat alike are `chat`): the start
   writes the row before the launch opens the socket, each bind reads the role from it (`Sessions::recorded_who`), and
   each tool call's role check (`verk::Hub::session_role`) reads it again, so a call before the launch is done, or while
-  a restored session resumes, is judged by the record; `agents/role` changes the row, and the socket keeps no copy. The
+  a restored session resumes, is judged by the record; `agents/role` changes the row, and the socket keeps no copy.
+  In the agents' table the one view of the row is the session's cell (`SessionCell::record`, written from the row a
+  launch reads); `Session::role` and `Agents::who` read it, and `record_role`, the one writer of a role change, writes
+  the row and then that view in the same call, so a role change is seen at once, with no rotation to carry it. The
   unit test
   `a_session_list_is_the_outside_full_list_plus_the_hub_only_tools` keeps it equal to `tools_for_tier(Full)` plus
   `HUB_ONLY_TOOLS` and the role's own tools, so a new tool is placed on purpose. The full tier adds the debugger's six

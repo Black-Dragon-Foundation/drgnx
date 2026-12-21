@@ -356,6 +356,39 @@ fn the_queue_is_kept_in_the_sessions_row() {
     })
 }
 
+/// F6b: a session's role is its row's: a role change is a change of the row, and the hub's view of the session (its
+/// matrix columns, the live session's role) reads the new role at once, with no rotation to carry a copy.
+#[test]
+fn a_role_change_is_read_from_the_row_at_once() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let fx = Fx::open().await;
+        let p: runstav::methods::agents::StartParams =
+            serde_json::from_value(json!({"profile": "mock-claude", "cwd": fx.work()})).unwrap();
+        let agents = &fx.front.core.agents;
+        let sid = agents
+            .start(&fx.front, p, &crate::runner::user())
+            .await
+            .expect("a session")
+            .id;
+        assert_eq!(
+            agents.who(&sid).and_then(|w| w.role),
+            Some(norn::matrix::Role::Chat)
+        );
+        crate::agents::session::record_role(agents, &sid, "manager").await;
+        assert_eq!(
+            agents.who(&sid).and_then(|w| w.role),
+            Some(norn::matrix::Role::Manager),
+            "the matrix columns read the row's role"
+        );
+        assert_eq!(
+            agents.find_process(&sid).unwrap().role(),
+            norn::matrix::Role::Manager,
+            "the live session reads the row's role"
+        );
+        fx.front.end_now().await;
+    })
+}
+
 /// `status` names the busy sessions (`ratatoskr update` waits on them and names them when it gives up).
 #[test]
 fn the_status_names_the_busy_sessions() {

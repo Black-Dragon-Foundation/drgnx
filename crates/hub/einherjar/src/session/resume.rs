@@ -208,18 +208,27 @@ pub async fn close_for_swap(old: &Arc<Session>, swap: life::SwapKind) {
     old.detach_for_swap(swap).await;
 }
 
-/// Session SID's recorded role is now ROLE (the user made it a manager).
+/// Session SID's recorded role is now ROLE (the user made it a manager): the one writer of a role change. The row first;
+/// once it has the role, the cell's view of the row in the same call, so every reader of the session's role (its
+/// matrix columns, its socket, its tools' checks) reads the new role at once, with no rotation to carry it (F6b). A row
+/// that is not written leaves the view as it was.
 pub async fn record_role(hub: &super::super::Hub, sid: &str, role: &str) {
-    if let Some(db) = hub.db()
-        && let Err(e) = store::set_role(db, sid, role).await
-    {
+    let Some(db) = hub.db() else {
+        return;
+    };
+    if let Err(e) = store::set_role(db, sid, role).await {
         tracing::warn!(sid, "cannot record a session's role: {e}");
+        return;
+    }
+    if let Ok(cell) = hub.find_cell(sid) {
+        cell.recorded_role(role);
     }
 }
 
 impl Session {
+    /// Its role, as its row says now (its cell's view of the row; F6b): never a copy of its own.
     pub fn role(&self) -> Role {
-        self.role
+        self.cell().role()
     }
     pub fn parent(&self) -> Option<&str> {
         self.parent.as_deref()
@@ -261,7 +270,7 @@ impl Session {
 
     /// Where the user's messages to this session come from, as an ask records it.
     pub(super) fn ask_channel(&self) -> &'static str {
-        match (self.role, &self.document) {
+        match (self.role(), &self.document) {
             (Role::Manager, _) => "manager",
             (_, Some(_)) => "brainstorm",
             _ => "chat",

@@ -110,6 +110,6 @@ impl Session {
     async fn session_end(self: &Arc<Self>, reason: &life::EndReason) {
         // the editors' last snapshot of it says why it ended
         self.emit();
-        self.cell.end_bound(reason, self.role).await;
+        self.cell.end_bound(reason, self.role()).await;
     }
 }

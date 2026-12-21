@@ -238,9 +238,31 @@ impl SessionCell {
         }
     }
 
-    /// What `asession` records of the session is REC (read back at the hub's start).
+    /// What `asession` records of the session is REC (read back at the hub's start, or written by its start): the hub's
+    /// one view of the row, which the row's writers change in the same call as the row (F6b).
     pub(super) fn record(&self, rec: Row) {
         *lock(&self.rec) = Some(rec);
+    }
+
+    /// The row's role is ROLE now: [`super::record_role`], the writer of the role, calls it once the row has it.
+    pub(super) fn recorded_role(&self, role: &str) {
+        if let Some(rec) = lock(&self.rec).as_mut() {
+            rec.3 = role.to_owned();
+        }
+    }
+
+    /// Who the session is, as its row says: its role, its profile and that profile's provider (none: no row read yet).
+    pub fn who(&self) -> Option<Who> {
+        let profile = lock(&self.rec).as_ref()?.2.clone();
+        let provider = self
+            .front()
+            .and_then(|f| f.settings().find_profile(&profile))
+            .and_then(|p| p.ai);
+        Some(Who {
+            role: Some(self.role()),
+            agent: Some(profile),
+            provider,
+        })
     }
 
     /// The hub, while it lives.
@@ -554,7 +576,7 @@ impl SessionCell {
     }
 
     /// Its role, as `asession` records it.
-    fn role(&self) -> Role {
+    pub fn role(&self) -> Role {
         lock(&self.rec)
             .as_ref()
             .and_then(|r| serde_json::from_value(json!(r.3)).ok())

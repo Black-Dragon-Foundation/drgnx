@@ -446,7 +446,7 @@ pub async fn explain(f: &dyn Host, _: &Caller, p: ExplainParams) -> Result<Expla
     let snap = s.snapshot();
     let (up, failed) = f.mcp().served(p.id.as_str());
     let inputs = Inputs {
-        role: serde_json::to_value(s.role)
+        role: serde_json::to_value(s.role())
             .ok()
             .and_then(|v| v.as_str().map(str::to_owned))
             .unwrap_or_default(),

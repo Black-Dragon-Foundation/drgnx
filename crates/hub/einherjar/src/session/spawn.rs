@@ -887,19 +887,6 @@ pub async fn open_with(
     let workspace = norn::project::folder::workspace_of(front.tools().db(), &ident.cwd).await;
     let (s, done) = assemble(ident, workspace, cell, &profile, l, front, hub.step_bus());
     let first = s.landed(1, None, false).unwrap_or_default();
-    // what `asession` records of it, for the cell's snapshot while no process serves it (a close on a job)
-    s.cell().record((
-        s.id.clone(),
-        s.name.clone(),
-        s.profile.clone(),
-        format!("{:?}", s.role).to_lowercase(),
-        s.cwd.to_string_lossy().into_owned(),
-        s.task.clone(),
-        s.job.clone(),
-        s.acp.0.to_string(),
-        s.parent.clone(),
-        s.started,
-    ));
     hub.insert(s.clone());
     crate::stall::spawn("session:run", s.clone().run(rx, done));
     s.perform(first);
@@ -1605,12 +1592,25 @@ pub(super) fn assemble(
     let hooked = l.hooked;
     let mcp_servers = l.mcp_servers;
     let style = l.style;
+    // what `asession` records of it (the row this launch was read from, or the one its start wrote): the cell's view of
+    // the row, which the session's role and its snapshot while no process serves it read (F6b)
+    cell.record((
+        i.id.clone(),
+        i.name.clone(),
+        profile.name.clone(),
+        format!("{:?}", i.role).to_lowercase(),
+        i.cwd.to_string_lossy().into_owned(),
+        i.task.clone(),
+        i.job.clone(),
+        l.acp.0.to_string(),
+        i.parent.clone(),
+        i.started,
+    ));
     let s = Arc::new(Session {
         id: i.id,
         started: i.started,
         name: i.name,
         profile: profile.name.clone(),
-        role: i.role,
         cwd: i.cwd,
         task: i.task,
         job: i.job,

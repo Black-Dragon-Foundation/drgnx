@@ -413,7 +413,6 @@ pub struct Session {
     pub started: f64,
     name: String,
     profile: String,
-    role: Role,
     cwd: PathBuf,
     task: Option<String>,
     job: Option<String>,
@@ -615,7 +614,7 @@ async fn insert_row(db: &urdr::Handle, s: &Session) {
             sid: s.id.clone(),
             name: s.name.clone(),
             profile: s.profile.clone(),
-            role: format!("{:?}", s.role).to_lowercase(),
+            role: format!("{:?}", s.role()).to_lowercase(),
             cwd: s.cwd.to_string_lossy().into_owned(),
             task: s.task.clone(),
             job: s.job.clone(),
@@ -653,7 +652,7 @@ async fn record_entities(front: &dyn Host, caller: &Caller, s: &Session) {
     // the session's `start` event, for `events/since`
     let (job, started_name) = (s.job.clone(), name.clone());
     let data = json!({
-        "profile": s.profile, "role": format!("{:?}", s.role).to_lowercase(), "cwd": s.cwd,
+        "profile": s.profile, "role": format!("{:?}", s.role()).to_lowercase(), "cwd": s.cwd,
         "job": s.job, "about": s.about, "brainstorm": s.document.is_some(),
     });
     let new = |id: String, kind: &str, title: String, data: Value| Record {
@@ -725,7 +724,7 @@ impl Session {
     }
 
     pub fn scope(&self) -> runstav::methods::timeline::BudgetScope {
-        scope_of(self.role, &self.id)
+        scope_of(self.role(), &self.id)
     }
 
     /// AMOUNTS spent by this session, in their units.
@@ -760,7 +759,7 @@ impl Session {
     /// Who this session is, for the matrix's columns.
     pub fn who(&self) -> Who {
         Who {
-            role: Some(self.role),
+            role: Some(self.role()),
             agent: Some(self.profile.clone()),
             provider: self.provider.clone(),
         }
@@ -1150,7 +1149,7 @@ impl Session {
             enforced_why: self.enforced_why.clone(),
             browser_why: self.browser_why.clone(),
             plugins_changed: self.plugins_changed.load(Ordering::SeqCst),
-            role: Some(self.role),
+            role: Some(self.role()),
             provider: self.provider.clone(),
             parent: self.parent.clone(),
             about: self.about.clone(),
@@ -1196,7 +1195,7 @@ impl Session {
         Fence {
             cwd: self.cwd.clone(),
             document: self.document.clone(),
-            read_only: self.role == Role::Chat
+            read_only: self.role() == Role::Chat
                 && self.cwd != launch::scratch_path(&runstav::paths::Env::process(), &self.id),
             held: Fence::held(self),
         }
@@ -1514,7 +1513,7 @@ impl Session {
             Some(WheelHold::Taking) => return Err(refuse(wheel::NOT_YET)),
             None => return Err(refuse(wheel::NOT_HELD)),
         };
-        let snapshot = if wheel::saves_on_give(self.role) {
+        let snapshot = if wheel::saves_on_give(self.role()) {
             let cwd = self.cwd.to_string_lossy().into_owned();
             let unsaved = self
                 .editors
@@ -1612,7 +1611,7 @@ impl Session {
         crate::supervisor::Obs {
             sid: self.id.clone(),
             task: self.task.clone(),
-            role: self.role,
+            role: self.role(),
             cwd: self.cwd.clone(),
             status: self.status_of(&row, &core),
             last_update: st.last_update,
@@ -1733,7 +1732,7 @@ impl Session {
             session: self.id.clone(),
             project,
             root: Some(self.cwd.clone()),
-            role: serde_json::to_value(self.role)
+            role: serde_json::to_value(self.role())
                 .ok()
                 .and_then(|v| v.as_str().map(str::to_owned)),
             profile: Some(self.profile.clone()),
@@ -2284,7 +2283,7 @@ pub async fn rekey(front: &dyn Host, old: &Session, new: &str) {
     // job under it
     front
         .budgets()
-        .rekey(&scope_of(old.role, &old.id), &scope_of(old.role, new));
+        .rekey(&scope_of(old.role(), &old.id), &scope_of(old.role(), new));
     if let Some(task) = old.task.clone() {
         let (tid, new) = (task, new.to_owned());
         let r = front
@@ -2352,7 +2351,7 @@ pub async fn move_session(
     if find_profile(front, profile).is_none() {
         return Err(invalid("profile", format!("no agent profile {profile:?}")));
     }
-    if old.role == Role::Manager {
+    if old.role() == Role::Manager {
         return Err(refuse("a manager is not moved; it is rotated"));
     }
     // stop after the current tool, then wait for the turn to end (a turn that will not is cancelled)
@@ -2374,7 +2373,7 @@ pub async fn move_session(
         "cwd": old.cwd,
         "task": old.task,
         "job": old.job,
-        "role": old.role,
+        "role": old.role(),
     }))
     .map_err(|e| invalid("profile", e.to_string()))?;
     let user = Caller {
