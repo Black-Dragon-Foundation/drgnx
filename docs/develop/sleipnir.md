@@ -1688,7 +1688,14 @@ at `/run/drgnx/view` and the table at `/run/drgnx/view.d`, and sets the preset's
   marks every descriptor above 2 close-on-exec; sets the capability sets back; writes the line
   `drgnx view: unit U sees only: PATHS (…)` to stderr; and `exec`s the program through the descriptor that it hashed
   (`execveat` with `AT_EMPTY_PATH`, so the program cannot change between the check and the exec). A failed step ends with
-  `drgnx view: cannot make the view of UNIT: STEP: ERRNO` and code 1.
+  `drgnx view: cannot make the view of UNIT: STEP: ERRNO` and code 1 (the line is for people).
+- **The failure record**: the same failure is also a record for the runner. The runner mounts the attempt's folder
+  `view-failures` writable at `/run/drgnx/view.f` (`DRGNX_VIEW_FAILURES` names another, for a test); the wrapper makes
+  one file there for each unit, named by the sha256 of the unit's name, with one JSON line `{unit, step, error}` (the
+  first failure of a unit stays, so the folder holds at most one small file for each unit). At the attempt's end
+  `Pump::finished` reads the folder (at most 1000 files of 4 KiB; a file that is no record is left out) and puts them
+  in the result as `view_failures`; the hub keeps no pass of those units (`unitcache::view_failures`) and says so in
+  the stage's warning. No log text is parsed.
 - **The mounts** use the kernel's detached mounts: `open_tree` clones a folder, `mount_setattr` sets read-only on the
   clone only (the locked flags of the container's mounts stay as they are), `move_mount` puts it in its place. No folder
   for staging is needed. An entry that is not in the tree shows nothing; an entry inside another entry is shown with it.

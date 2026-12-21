@@ -333,10 +333,14 @@ pub struct RunnerArgs {
 pub struct ViewMounts {
     pub helper: PathBuf,
     pub table: PathBuf,
+    /// The attempt's folder of view failures, mounted writable (the wrapper's records are the only thing in it).
+    pub failures: PathBuf,
 }
 
-/// Where `drgnx-view` and its table appear.
-pub use crate::viewtable::{HELPER as VIEW_HELPER, TABLE_DIR as VIEW_TABLE};
+/// Where `drgnx-view`, its table and its folder of failures appear.
+pub use crate::viewtable::{
+    FAILURES_DIR as VIEW_FAILURES, HELPER as VIEW_HELPER, TABLE_DIR as VIEW_TABLE,
+};
 
 /// The variable that holds a job's deadline, in epoch seconds.
 pub const DEADLINE_ENV: &str = "DRGNX_JOB_DEADLINE";
@@ -1147,6 +1151,8 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
         a.push(format!("{}:{VIEW_HELPER}:ro,Z", mount_source(&v.helper)?).into());
         a.push("-v".into());
         a.push(format!("{}:{VIEW_TABLE}:ro,Z", mount_source(&v.table)?).into());
+        a.push("-v".into());
+        a.push(format!("{}:{VIEW_FAILURES}:rw,Z", mount_source(&v.failures)?).into());
     }
     a.push("-w".into());
     a.push(if req.subdir.as_os_str().is_empty() {

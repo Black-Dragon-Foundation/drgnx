@@ -606,6 +606,7 @@ impl Platform for LinuxPlatform {
             ra.view = Some(podman::ViewMounts {
                 helper: own_copy("drgnx-view")?,
                 table: v.table.clone(),
+                failures: v.failures.clone(),
             });
         }
         // `tmp = "disk"`: /tmp is a folder of the attempt's own, registered with it and gone with it

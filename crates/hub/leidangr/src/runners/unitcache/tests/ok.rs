@@ -180,8 +180,12 @@ fn a_runner_without_views_gets_level_one_only() {
 // [D] pure: a `drgnx view:` failure line names the unit, with its step and error
 #[test]
 fn a_view_failure_line_gives_view_failed() {
-    let log = "ok line\ndrgnx view: cannot make the view of hub-core: mount: EPERM\nmore\n";
-    let got = view_failures(log);
+    let result = serde_json::json!({
+        "rows": [],
+        "view_failures": [{"unit": "hub-core", "step": "mount", "error": "EPERM"}],
+    });
+    let got = view_failures(&result);
+    assert!(view_failures(&serde_json::json!({"rows": []})).is_empty());
     assert_eq!(
         got.get("hub-core"),
         Some(&Unkeyed::ViewFailed("mount: EPERM".into()))

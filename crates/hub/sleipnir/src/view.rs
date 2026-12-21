@@ -317,7 +317,21 @@ pub fn enter(
 
 /// Leaves the record of a view that could not be made in DIR (one file for each unit: the first failure of the unit
 /// stays). A record that cannot be written is said on stderr and the wrapper goes on to refuse as it did.
-pub fn record_failure(_sys: &dyn Sys, _dir: &Path, _f: &crate::viewtable::ViewFailure) {}
+pub fn record_failure(sys: &dyn Sys, dir: &Path, f: &crate::viewtable::ViewFailure) {
+    let Ok(mut bytes) = serde_json::to_vec(f) else {
+        return;
+    };
+    bytes.push(b'\n');
+    match sys.create_new(&dir.join(failure_name(&f.unit)), &bytes) {
+        Ok(()) => {}
+        // the unit has its record already: the first one stays
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => sys.note(&format!(
+            "drgnx view: cannot write the record of {}: {e}",
+            f.unit
+        )),
+    }
+}
 
 /// `drgnx-view EXE ARGS…`: the whole of the wrapper. It returns only with the reason that the program did not start.
 pub fn run(sys: &dyn Sys, table: &Path, exe: &Path, args: &[OsString]) -> Refusal {

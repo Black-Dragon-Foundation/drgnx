@@ -200,6 +200,9 @@ pub struct LaunchReq {
 pub struct ViewMount {
     /// The folder that appears as `/run/drgnx/view.d`.
     pub table: PathBuf,
+    /// The folder that appears, writable, as `/run/drgnx/view.f`: the wrapper leaves a record there for a view it could not
+    /// make ([`crate::viewtable::ViewFailure`]).
+    pub failures: PathBuf,
 }
 
 /// What a build phase made of its run ([`Platform::run_phase`]).

@@ -739,15 +739,20 @@ pub fn answer_built(
     }
 }
 
-/// The units whose view could not be made, from the runner's log: a `drgnx view: cannot make the view of UNIT: STEP: ERR`
-/// line gives `ViewFailed("STEP: ERR")` for UNIT. (The other lines of the wrapper name no unit.)
-pub fn view_failures(log: &str) -> BTreeMap<String, Unkeyed> {
-    const HEAD: &str = "drgnx view: cannot make the view of ";
-    log.lines()
-        .filter_map(|l| {
-            let rest = l.trim().strip_prefix(HEAD)?;
-            let (unit, why) = rest.split_once(": ")?;
-            Some((unit.to_string(), Unkeyed::ViewFailed(why.to_string())))
+/// The units whose view could not be made, from the `view_failures` of an attempt's RESULT (the runner read the records
+/// that its wrapper left, one for each unit): `ViewFailed("STEP: ERROR")` for each unit.
+pub fn view_failures(result: &serde_json::Value) -> BTreeMap<String, Unkeyed> {
+    let Some(list) = result["view_failures"].as_array() else {
+        return BTreeMap::new();
+    };
+    list.iter()
+        .filter_map(|f| {
+            let unit = f["unit"].as_str()?;
+            let (step, error) = (f["step"].as_str()?, f["error"].as_str()?);
+            Some((
+                unit.to_string(),
+                Unkeyed::ViewFailed(format!("{step}: {error}")),
+            ))
         })
         .collect()
 }

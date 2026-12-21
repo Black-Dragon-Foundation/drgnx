@@ -395,7 +395,11 @@ impl Ctx {
         if let Some(var) = &v.output.view_hook_env {
             req.env.push((var.clone(), crate::viewtable::HELPER.into()));
         }
-        req.view = Some(ViewMount { table });
+        // the wrapper's records of the views it could not make: a folder of the attempt's own, writable in the container
+        let failures = req.dir.join(crate::viewtable::FAILURES_FOLDER);
+        eitri::fs::create_dir_all(b, &failures)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", failures.display())))?;
+        req.view = Some(ViewMount { table, failures });
         Ok(())
     }
 }

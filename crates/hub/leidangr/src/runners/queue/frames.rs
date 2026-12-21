@@ -1984,19 +1984,23 @@ impl Queue {
         };
         let rows = super::unitcache::rows_of(result);
         let passed = verdict == forseti::Verdict::Pass;
-        let ran = super::unitcache::recordable(&run, &rows, passed, &ok_exits);
+        let mut ran = super::unitcache::recordable(&run, &rows, passed, &ok_exits);
+        // a unit whose view the runner's wrapper could not make ran with no view: it records nothing, of either key
+        let failed = super::unitcache::view_failures(result);
+        ran.retain(|(u, _, _)| !failed.contains_key(u));
         // an output-keyed stage that passed and keyed no unit says why, once: its units ran whole and recorded nothing
         let no_output_key = passed
             && pack.stage_id.output.is_some()
             && ran.is_empty()
             && tree_only.is_empty()
-            && tree_keys.is_empty()
+            && (tree_keys.is_empty() || !failed.is_empty())
             && !run.units.is_empty();
         if no_output_key {
             let why: Vec<String> = listed
                 .no_key
                 .iter()
                 .map(|(u, w)| format!("{u}: {w:?}"))
+                .chain(failed.iter().map(|(u, w)| format!("{u}: {w:?}")))
                 .collect();
             tracing::warn!(
                 "runners: job {job}: the output keys of `{}` made no record ({})",

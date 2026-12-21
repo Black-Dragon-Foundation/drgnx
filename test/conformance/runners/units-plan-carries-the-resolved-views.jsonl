@@ -1,0 +1,25 @@
+{"scenario": "runners/units-plan-carries-the-resolved-views", "requires": ["v1", "test-hooks"], "doc": "[B] After the build, the runner's second `units` (phase `built`, the programs with their sha256) is answered by a `units-plan` with the command to run and the resolved view of each unit that runs: its folder in `tree` and its own test program in `exes`. The runner here is played by the scenario."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo/.drgnx && cd $ROOT/repo && git init -q && printf 'fn main() {}\\n' > a.rs"], "expect_code": 0}
+{"do": "write_file", "path": "$ROOT/repo/.drgnx/jobs.toml", "text": "jobs = 1\nproject = \"fx\"\n\n[toolchains.rust]\nimage = \"registry.example/rust:1@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n\n[[stage]]\nname = \"t\"\ntoolchain = \"rust\"\npreset = \"cargo\"\nkeys = \"output\"\nbuild = [\"true\"]\nunits = { command = [\"true\"], reader = \"lines\", dialect = \"args:--package={name}\" }\nsplit = \"units\"\nrun = [\"true\", \"{rows}\"]\nparser = \"exit\"\n"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/repo && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -q -m first"], "expect_code": 0}
+{"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "role": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
+{"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "runner_accept", "runner": "r1", "within_ms": 15000}
+{"do": "expect", "conn": "r1", "json": {"t": "hello", "version": "$capture:proto", "hub_id": "hub"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": "$proto", "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
+{"do": "send", "conn": "r1", "json": {"t": "probe-result", "facts": {"arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "view": true, "view_digest": "abababababababababababababababababababababababababababababababab"}, "missing": [], "features": [], "mem_available_mib": 4096}}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/project-add", "params": {"path": "$ROOT/repo", "name": "fx"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:pid", "name": "fx"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "jobs/check", "params": {"worktree": "$ROOT/repo", "stages": ["t"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"check": "$capture:check", "stages": [{"stage": "t", "job": "$capture:job"}]}}, "within_ms": 60000}
+{"do": "expect", "conn": "r1", "json": {"t": "job", "r": {"job": "$job", "attempt": "$capture:attempt", "nonce": "$capture:nonce"}}, "within_ms": 30000}
+{"do": "send", "conn": "r1", "json": {"t": "admit", "r": {"job": "$job", "attempt": "$attempt", "nonce": "$nonce"}, "grant": {"cores": 1, "mem_cap_mib": 1024, "reserve_mib": 512}}}
+{"do": "expect", "conn": "r1", "json": {"t": "sync-have", "r": {"job": "$job"}}, "within_ms": 30000}
+{"do": "send", "conn": "r1", "json": {"t": "sync-need", "r": {"job": "$job", "attempt": "$attempt", "nonce": "$nonce"}, "blobs": [], "commit": false, "refs": []}}
+{"do": "expect", "conn": "r1", "json": {"t": "units-ask", "r": {"job": "$job"}, "argv": ["true"], "output": {"build": ["true"]}}, "within_ms": 30000}
+{"do": "send", "conn": "r1", "json": {"t": "units", "r": {"job": "$job", "attempt": "$attempt", "nonce": "$nonce"}, "text": "u1 crates/u1\n", "phase": "listed"}}
+{"do": "expect", "conn": "r1", "json": {"t": "units-plan", "r": {"job": "$job"}, "then": "build"}, "within_ms": 30000}
+{"do": "send", "conn": "r1", "json": {"t": "units", "r": {"job": "$job", "attempt": "$attempt", "nonce": "$nonce"}, "text": "", "phase": "built", "programs": [{"unit": "u1", "kind": "test", "path": "debug/deps/u1-1", "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"}], "no_key": []}}
+{"do": "expect", "conn": "r1", "json": {"t": "units-plan", "r": {"job": "$job"}, "skip": false, "views": [{"unit": "u1", "tree": {"$contains": ["crates/u1"]}, "git": false}]}, "within_ms": 30000}
