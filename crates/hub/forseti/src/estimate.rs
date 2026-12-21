@@ -74,8 +74,9 @@ pub fn of(rows: &[HistRow], mode: RunMode, shed: &ShedHistory, evict_max: u32) -
         .filter(|r| r.wall_s > 0.0)
         .map(|r| r.cpu_s / r.wall_s)
         .collect();
-    // a pass whose parallelism reached its grant's cores was bound by them (the c42 one-core cap): it says nothing of
-    // the key's own parallelism, and a key with only such passes has none (the whole core range)
+    // a pass whose parallelism reached its grant's cores was bound by them (the c42 one-core cap), and one that ran as
+    // many compilers as its pool held tokens was bound by the tokens (H4 of the 2026-12-21 audit): it says nothing of
+    // the key's own parallelism, and a key with only such passes has none (the whole token total)
     let par = passes
         .iter()
         .map(|r| {
@@ -87,6 +88,7 @@ pub fn of(rows: &[HistRow], mode: RunMode, shed: &ShedHistory, evict_max: u32) -
         })
         .zip(passes.iter())
         .filter(|(p, r)| r.grant.cores == 0 || *p < r.grant.cores)
+        .filter(|(p, r)| r.sz.tokens == 0 || *p < r.sz.tokens)
         .map(|(p, _)| p)
         .max();
     KeyEstimate {

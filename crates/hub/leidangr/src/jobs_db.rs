@@ -70,6 +70,15 @@ fn step_8(_b: &saman::Blocking, tx: &urdr::Transaction<'_>) -> urdr::Result<()> 
 /// record starts at its defaults, and the user sets again what they had set.
 const STEP_9: &str = "drop table local_switch; drop table local_feature;";
 
+/// 9 to 10 (H4 of the 2026-12-21 utilization audit): `rq_history.tokens_max`, the most jobserver tokens the run's pool
+/// held (`forseti::RowSizing::tokens`): a pass that ran as many compilers as it had tokens was bound by them, and says
+/// nothing of the key's own parallelism. Every row that exists has 0: none was recorded.
+const STEP_10: &str = TOKENS_COLUMN;
+
+/// The `tokens_max` column: a fresh file has it from its start, an older one from [`STEP_10`].
+const TOKENS_COLUMN: &str =
+    "alter table rq_history add column tokens_max integer not null default 0;";
+
 /// The rewrite of [`step_8`]: the JSON columns that can hold a verdict, a requeue, a frozen reason or a wait reason.
 pub(crate) mod renamed {
     use serde_json::{Value, json};
@@ -243,7 +252,7 @@ create table runner_allow(project text not null, class text not null, body text 
 /// The whole of jobs.db: the tables above, then the general outbox, version counters and kept commands.
 fn create() -> String {
     format!(
-        "{TABLES}\n{}\n{}\n{}\n{MEM_BASIS_COLUMN}\n{PEAK_PAR_COLUMN}\n{JOB_BLOB}\n{RECORDED}",
+        "{TABLES}\n{}\n{}\n{}\n{MEM_BASIS_COLUMN}\n{PEAK_PAR_COLUMN}\n{TOKENS_COLUMN}\n{JOB_BLOB}\n{RECORDED}",
         urdr::outbox::SCHEMA,
         urdr::version::SCHEMA,
         urdr::req::SCHEMA
@@ -296,6 +305,11 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
         urdr::schema::Step {
             to: 9,
             up: urdr::schema::Up::Sql(STEP_9),
+            foreign_keys_off: false,
+        },
+        urdr::schema::Step {
+            to: 10,
+            up: urdr::schema::Up::Sql(STEP_10),
             foreign_keys_off: false,
         },
     ],
@@ -394,7 +408,7 @@ mod tests {
                     r.get(0)
                 })
                 .unwrap();
-            assert_eq!(n, "9", "at the newest number");
+            assert_eq!(n, "10", "at the newest number");
             let body: String = c
                 .query_row("select body from job where id = 'j1'", [], |r| r.get(0))
                 .unwrap();
@@ -419,8 +433,8 @@ mod tests {
         })
     }
 
-    /// [D] (runner faults, item 4: what the user set on a runner is the registry record's only) A jobs.db at 8 opens at 9
-    /// without this machine's switch and feature tables; the other rows stay.
+    /// [D] (runner faults, item 4: what the user set on a runner is the registry record's only) A jobs.db at 8 opens at
+    /// the newest number without this machine's switch and feature tables; the other rows stay.
     #[test]
     fn a_jobs_db_at_8_opens_at_9_without_this_machines_tables() {
         urdr::schema::testing::with_token(|b| {
@@ -451,7 +465,7 @@ mod tests {
                     r.get(0)
                 })
                 .unwrap();
-            assert_eq!(n, "9");
+            assert_eq!(n, "10", "at the newest number");
             let tables: i64 = c
                 .query_row(
                     "select count(*) from sqlite_schema where type = 'table' \

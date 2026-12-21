@@ -579,7 +579,11 @@ impl Queue {
         }
         let est = st.estimate_on(spec, q.place.sizing.as_ref(), LOCAL, q.evictions);
         let pulling = r.is_some_and(|r| r.pull.is_some());
-        crate::runners::local::in_place(&job.id, spec, &est, &rd.state, pulling, max_job)
+        // the machine's cores from its last probe (none yet: the job's own range stands)
+        let cores = r
+            .and_then(|r| r.probe_facts.as_ref())
+            .map_or(u32::MAX, |p| p.cores);
+        crate::runners::local::in_place(&job.id, spec, &est, &rd.state, pulling, max_job, cores)
     }
 
     /// The machines that might take JOB (QJOB in the store): this machine (a keyed job's keys reach it through the

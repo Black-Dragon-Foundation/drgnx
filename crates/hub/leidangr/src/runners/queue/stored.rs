@@ -28,6 +28,8 @@ pub(super) struct StoredRun {
     pub(super) mem_basis: i64,
     /// The most compilers the run ran at one look (`forseti::RowSizing::peak_par`); 0: none was measured.
     pub(super) peak_par: i64,
+    /// The most jobserver tokens the run's pool held (`forseti::RowSizing::tokens`); 0: none was recorded.
+    pub(super) tokens_max: i64,
 }
 
 impl StoredRun {
@@ -64,6 +66,7 @@ impl StoredRun {
                 censored_cpu: self.censored_cpu,
                 units: serde_json::from_str(&self.units).unwrap_or_default(),
                 peak_par: self.peak_par.max(0) as u32,
+                tokens: self.tokens_max.max(0) as u32,
             },
         })
     }

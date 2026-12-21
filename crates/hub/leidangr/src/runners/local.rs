@@ -98,7 +98,7 @@ impl Default for Admission {
 /// said FRAME last, and PULLING says whether its pull stands. Its controller must be in `fill`, or drain for JOB itself
 /// ([`forseti::control::State::holds`]: a job is never held by its own reservation); the room is the one formula
 /// ([`forseti::control::admit_room`]) on FRAME, so this admission and the frame never disagree; and the job answers the
-/// pull, as a runner's job does. The grant: the cores of its learned parallelism, a cap of the job's own maximum under
+/// pull, as a runner's job does. The grant: its core range up to the MACHINE_CORES, a cap of the job's own maximum under
 /// MAX_JOB_MIB (the user's per-job ceiling) and the machine's ceiling, and the memory its estimate counts.
 pub fn in_place(
     job: &forseti::JobId,
@@ -107,6 +107,7 @@ pub fn in_place(
     frame: &StateFrame,
     pulling: bool,
     max_job_mib: Option<u64>,
+    machine_cores: u32,
 ) -> Result<Grant, WaitReason> {
     if let Some(reason) = forseti::control::holds_for(frame, job, est) {
         return Err(reason.wait_reason(frame.mode));
@@ -127,7 +128,7 @@ pub fn in_place(
         hard
     };
     let est_mib = est.mem_p95_mib.unwrap_or(min);
-    Ok(forseti::grant::grant_for(spec, est_mib, guard).0)
+    Ok(forseti::grant::grant_for(spec, est_mib, guard, machine_cores).0)
 }
 
 /// Whether in-place job SPEC may start by count: RUNNING of at most SLOTS run here. The grant: the job's least cores and
@@ -466,23 +467,23 @@ mod tests {
         let e = est(Some(2000));
         let x1 = forseti::JobId("x1".into());
         let roomy = frame(20_000, 0, 0, 0);
-        let g = in_place(&x1, &spec, &e, &roomy, true, None).expect("room and a pull");
+        let g = in_place(&x1, &spec, &e, &roomy, true, None, 64).expect("room and a pull");
         assert_eq!(g.reserve_mib, 2000);
         assert!(
             matches!(
-                in_place(&x1, &spec, &e, &roomy, false, None),
+                in_place(&x1, &spec, &e, &roomy, false, None, 64),
                 Err(WaitReason::NoRoom { .. })
             ),
             "no pull stands"
         );
         assert!(matches!(
-            in_place(&x1, &spec, &e, &frame(2500, 0, 0, 0), true, None),
+            in_place(&x1, &spec, &e, &frame(2500, 0, 0, 0), true, None, 64),
             Err(WaitReason::NoRoom { .. })
         ));
         let mut held = roomy.clone();
         held.state = State::Hold(Reason::Settle);
         assert_eq!(
-            in_place(&x1, &spec, &e, &held, true, None),
+            in_place(&x1, &spec, &e, &held, true, None, 64),
             Err(Reason::Settle.wait_reason(held.mode))
         );
         let capped = in_place(
@@ -492,6 +493,7 @@ mod tests {
             &frame(20_000, 6000, 0, 0),
             true,
             Some(16_384),
+            64,
         )
         .unwrap();
         assert_eq!(
@@ -523,13 +525,13 @@ mod tests {
             wall_p95_s: Some(30.0),
             ..est(Some(2000))
         };
-        assert!(in_place(&x1, &spec, &short, &fr, true, None).is_ok());
+        assert!(in_place(&x1, &spec, &short, &fr, true, None, 64).is_ok());
         let long = KeyEstimate {
             wall_p95_s: Some(600.0),
             ..est(Some(2000))
         };
         assert!(matches!(
-            in_place(&x1, &spec, &long, &fr, true, None),
+            in_place(&x1, &spec, &long, &fr, true, None, 64),
             Err(WaitReason::HeadProtection(_))
         ));
     }
@@ -549,20 +551,20 @@ mod tests {
         let mut draining = frame(20_000, 0, 0, 0);
         draining.state = State::Hold(Reason::Drain { head: x1.clone() });
         assert!(
-            in_place(&x1, &spec, &e, &draining, true, None).is_ok(),
+            in_place(&x1, &spec, &e, &draining, true, None, 64).is_ok(),
             "the head starts in the room kept for it"
         );
         let mut full = frame(1000, 0, 0, 0);
         full.state = draining.state.clone();
         assert!(
             matches!(
-                in_place(&x1, &spec, &e, &full, true, None),
+                in_place(&x1, &spec, &e, &full, true, None, 64),
                 Err(WaitReason::NoRoom { .. })
             ),
             "with no room yet the head waits for room, not for itself"
         );
         assert_eq!(
-            in_place(&x2, &spec, &e, &draining, true, None),
+            in_place(&x2, &spec, &e, &draining, true, None, 64),
             Err(WaitReason::HeadProtection(x1)),
             "another job waits for the head"
         );
@@ -586,7 +588,7 @@ mod tests {
             let f = frame(free, ceiling, need, owed);
             let e = est(p95);
             prop_assert_eq!(
-                in_place(&forseti::JobId("x1".into()), &spec, &e, &f, true, None).is_ok(),
+                in_place(&forseti::JobId("x1".into()), &spec, &e, &f, true, None, 64).is_ok(),
                 forseti::control::admit_room(&e, min, &f).is_ok()
             );
         }

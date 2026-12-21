@@ -98,6 +98,10 @@ pub struct RowSizing {
     /// useful parallelism ([`crate::estimate`]): CPU time over wall time under-reads it when the machine was loaded.
     #[serde(default)]
     pub peak_par: u32,
+    /// The most jobserver tokens the run's pool held (the largest of its result's `parallel.tokens`); 0: none was
+    /// recorded. A pass whose `peak_par` reached it was bound by the tokens and gives no `par_peak` ([`crate::estimate`]).
+    #[serde(default)]
+    pub tokens: u32,
 }
 
 impl Default for RowSizing {
@@ -113,6 +117,7 @@ impl Default for RowSizing {
             censored_cpu: false,
             units: vec![],
             peak_par: 0,
+            tokens: 0,
         }
     }
 }
