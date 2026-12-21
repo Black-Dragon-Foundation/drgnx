@@ -1,13 +1,13 @@
 //! The pool: the jobserver and the one writer of every cgroup property.
 //!
-//! - **The jobserver**, one fifo per job (`<root>/jobserver/<job>/pool`), sized together from the one budget (the runners-repair
-//!   ledger, "F2 design: the allocation objective").
+//! - **The jobserver**, one fifo per job (`<root>/jobserver/<job>/pool`), sized together from the controller's token total
+//!   (the allocator design, 5.3.4). Memory is the controller's start rule alone: no memory term sizes the tokens.
 //!   - **One owner, one writer.** What `serve` keeps of a job that takes part is one [`Entry`] in `Serve::pool_jobs`, made
 //!     at its admission and dropped at its end (with its folder). The loop is its only writer; the fifo and its count file
 //!     are written on the control class, one size at a time.
 //!   - **Tokens, not caps.** On every look, after the controller's step, [`forseti::alloc::share`] says how many
-//!     processes each job may run out of the controller's token total (the allocator design, 5.3.4: AIMD on the work
-//!     slice's CPU pressure, capped by the mode): work-conserving, bounded by the job's measured parallelism, ordered by
+//!     processes each job may run out of the controller's token total (the allocator design, 5.3.4: the free cores):
+//!     work-conserving, bounded by the job's measured parallelism, ordered by
 //!     priority, dependents and gain; a frozen job holds no token. A job's
 //!     memory cap is a fixed guard ([`job_limits`]) that no sizing raises or lowers.
 //!   - **Per job, so the count is known.** One shared fifo cannot say who holds a token and cannot steer one to the job
@@ -38,14 +38,10 @@ pub type Props = Vec<(&'static str, String)>;
 /// One change of a cgroup property.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Order {
-    /// The work slice's `MemoryMax`: the machine's ceiling, MiB.
+    /// The work slice's `MemoryMax`: the machine's ceiling, MiB; and its `MemoryLow` 0.
     WorkMax { mib: u64 },
-    /// The runner slice's CPU and IO weights.
+    /// The runner slice's CPU and IO weights, and its `MemoryLow` 0.
     RunnerWeights { cpu: u32, io: u32 },
-    /// A job slice's CPU weight.
-    JobWeight { slice: String, cpu: u32 },
-    /// A job slice's IO weight.
-    JobIo { slice: String, io: u32 },
     /// The controller's slow of a job (the allocator design, 5.3.5): its slice's `MemoryHigh` at MIB (its use then) and
     /// its CPU weight at 1; none lifts both (`MemoryHigh` off, the weight back to the start).
     JobSlow { slice: String, mib: Option<u64> },
@@ -53,20 +49,22 @@ pub(crate) enum Order {
 
 impl Order {
     /// The cgroup and the properties of this order.
+    /// The runner's two slices get `MemoryLow` 0 with their first write, so a drop-in that an older runner or a hand
+    /// left (`MemoryLow=infinity`) protects nothing (the allocator design 5.4: no `memory.low`; L3 of the 2026-12-21
+    /// utilization audit).
     pub(crate) fn order(&self) -> (Unit, Props) {
         match self {
-            Order::WorkMax { mib } => (Unit::Work, vec![("MemoryMax", format!("{mib}M"))]),
+            Order::WorkMax { mib } => (
+                Unit::Work,
+                vec![("MemoryMax", format!("{mib}M")), ("MemoryLow", "0".into())],
+            ),
             Order::RunnerWeights { cpu, io } => (
                 Unit::Root,
-                vec![("CPUWeight", cpu.to_string()), ("IOWeight", io.to_string())],
-            ),
-            Order::JobWeight { slice, cpu } => (
-                Unit::Named(slice.clone()),
-                vec![("CPUWeight", cpu.to_string())],
-            ),
-            Order::JobIo { slice, io } => (
-                Unit::Named(slice.clone()),
-                vec![("IOWeight", io.to_string())],
+                vec![
+                    ("CPUWeight", cpu.to_string()),
+                    ("IOWeight", io.to_string()),
+                    ("MemoryLow", "0".into()),
+                ],
             ),
             Order::JobSlow { slice, mib } => (
                 Unit::Named(slice.clone()),
@@ -110,8 +108,6 @@ pub(super) struct Fifo {
 
 /// One job of the pool.
 pub(super) struct Entry {
-    /// The measured unit peaks the job was admitted with, MiB, biggest first.
-    pub(super) units: Vec<u64>,
     /// The key's measured parallelism: the most tokens the job can use (none: the machine's cores).
     pub(super) parallel: Option<f64>,
     /// Its fifo, made with its first start.
@@ -121,10 +117,9 @@ pub(super) struct Entry {
 }
 
 impl Entry {
-    /// A job admitted with UNITS and PARALLEL.
-    pub(super) fn admitted(units: Vec<u64>, parallel: Option<f64>) -> Entry {
+    /// A job admitted with PARALLEL.
+    pub(super) fn admitted(parallel: Option<f64>) -> Entry {
         Entry {
-            units,
             parallel,
             fifo: None,
             tokens: 1,
@@ -253,7 +248,7 @@ impl<W: Write + 'static> Serve<W> {
         let e = self
             .pool_jobs
             .entry(job.to_string())
-            .or_insert_with(|| Entry::admitted(vec![], None));
+            .or_insert_with(|| Entry::admitted(None));
         e.fifo = Some(Fifo {
             path: path.clone(),
             pool: Arc::new(Mutex::new(Some(pool))),
@@ -263,12 +258,11 @@ impl<W: Write + 'static> Serve<W> {
         path
     }
 
-    /// Sizes the pools to the budget now: the CPU and memory the machine can still give the jobs of the pool plus what
-    /// they hold, less the cores a refused P1-P2 offer needs, shared by [`forseti::alloc::share`]. A fall is tokens at once
+    /// Sizes the pools to the controller's token total, shared by [`forseti::alloc::share`]. A fall is tokens at once
     /// (taken back as the jobs return them); a rise is tokens at once (no cap is raised for it: a job's memory is its fixed
     /// guard). The fifos' tokens and count files are written on the control class, one size at a time (the next `ready` sizes
     /// again).
-    pub(super) fn pool_tick(&mut self, m: &forseti::MachineState, budget: &forseti::Budget) {
+    pub(super) fn pool_tick(&mut self, m: &forseti::MachineState) {
         if self.running("jobserver") {
             return;
         }
@@ -306,45 +300,33 @@ impl<W: Write + 'static> Serve<W> {
         if mine.is_empty() {
             return;
         }
-        // the cores a refused P1-P2 offer needs are kept for the sizing that uses them: a read that finds no pool, or a
-        // sizing under way, leaves them for the next one (the concurrency audit, C13 b)
-        let waiting_p12_cores = std::mem::take(&mut self.p12_cores);
-        let mut pool_mib = 0;
         let mut jobs = vec![];
         for id in &mine {
             let run = m.running.iter().find(|r| &r.id.0 == id);
-            if let Some(r) = run {
-                pool_mib += r.reserve_mib.saturating_sub(r.current_mib);
-            }
             let (Some(e), Some(l)) = (
                 self.pool_jobs.get(id),
                 self.live.values().find(|l| &l.meta.r.job == id),
             ) else {
                 continue;
             };
-            let unit_mib = self.unit_of(l, e);
             jobs.push(forseti::alloc::PoolJob {
                 id: id.clone(),
                 priority: l.meta.priority,
                 dependents: l.meta.spec.derived.dependents,
-                remaining_s: run.filter(|r| r.expected.known()).map_or(600.0, |r| {
-                    (r.expected.minutes * 60.0 - m.now.saturating_sub(r.started) as f64).max(1.0)
-                }),
+                // the one estimate (the allocator design 5.2): the key's wall p50 in this mode, as the controller's
+                // "near its end" reads it (L2 of the 2026-12-21 old-code audit)
+                remaining_s: match (l.meta.est.wall_p50_s, run) {
+                    (Some(w), Some(r)) => (w - m.now.saturating_sub(r.started) as f64).max(1.0),
+                    _ => 600.0,
+                },
                 parallel: e.parallel,
-                unit_mib,
                 frozen: l.control.frozen_since_ms.is_some(),
             });
         }
-        let room = forseti::alloc::Room {
-            // the controller's token total (5.3.4: AIMD on the work slice's CPU pressure, capped by the mode): the one
-            // figure of how many processes the jobs may run together; before its first look, the usable cores
-            cores: self.link.tokens().unwrap_or(self.limits.cores_usable),
-            // (a job that waits for room no longer takes memory back here: the controller holds starts and sheds by its
-            // own rules)
-            mem_mib: forseti::alloc::room_mib(budget.mem_mib, pool_mib),
-            waiting_p12_cores,
-        };
-        let shares = forseti::alloc::share(&jobs, &room);
+        // the controller's token total (5.3.4: the free cores): the one figure of how many processes the jobs may run
+        // together; before its first look, the machine's cores. No memory term: memory is the start rule's alone
+        let cores = self.link.tokens().unwrap_or(self.limits.cores_usable);
+        let shares = forseti::alloc::share(&jobs, cores);
         // a job's memory is its guard's (a fixed cap, never raised or lowered here): the tokens are the share's
         let now: Vec<(String, u32)> = jobs
             .iter()
@@ -353,17 +335,6 @@ impl<W: Write + 'static> Serve<W> {
             .collect();
         // the same look counts each job's compilers: the parallelism its result records (`parallel`)
         self.pool_set(now, mine);
-    }
-
-    /// The memory one more token of a job costs: its unit figure, or the fixed one ([`forseti::grant::UNIT_MIB`]).
-    fn unit_of(&self, l: &Live, e: &Entry) -> u64 {
-        let default = l
-            .meta
-            .spec
-            .derived
-            .unit_mib
-            .unwrap_or(forseti::grant::UNIT_MIB);
-        e.units.first().map_or(default, |u| (*u).max(default))
     }
 
     /// The pools of ITEMS (job, processes it may run) sized on the control class; LOOK jobs are counted at the same look

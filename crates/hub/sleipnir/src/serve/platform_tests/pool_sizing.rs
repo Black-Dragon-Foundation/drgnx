@@ -4,9 +4,8 @@
 
 use super::*;
 
-/// [D] (C13 a) A job that takes part is admitted with the unit peaks of its history, then waits for its inputs and its
-/// start. The `ready` that runs meanwhile sizes the pool: the peaks are still counted, because the job's end is the event
-/// that removes them. (A read that dropped them made the pool too big for the biggest units of the next job.)
+/// [D] (C13 a) A job that takes part is admitted, then waits for its inputs and its start. The `ready` that runs meanwhile
+/// sizes the pool: its entry stays, because the job's end is the event that removes it.
 #[test]
 fn the_peaks_of_an_admitted_job_stay_until_it_ends() {
     saman::entry(|b| {
@@ -40,32 +39,27 @@ fn the_peaks_of_an_admitted_job_stay_until_it_ends() {
                 .any(|f| matches!(f, Frame::Admit { r, .. } if r.job == "j2")),
             "j2 is admitted"
         );
-        s.pool_jobs.insert(
-            "j2".into(),
-            super::super::pool::Entry::admitted(vec![4096], None),
-        );
+        s.pool_jobs
+            .insert("j2".into(), super::super::pool::Entry::admitted(None));
         assert!(s.ready(b) == Next::Go);
         assert!(
             s.pool_jobs.contains_key("j2"),
-            "a read before its start dropped the peaks of an admitted job"
+            "a read before its start dropped an admitted job"
         );
     })
     .unwrap();
 }
 
-/// [D] (C13 b) The cores that a refused P1-P2 offer needs are kept by the next sizing that runs. A read that finds the pool
-/// not open, or a sizing under way, does not use them up.
+/// [D] (L3 of the 2026-12-21 utilization audit; the allocator design 5.4: no `memory.low`) the runner's two slices get
+/// `MemoryLow` 0 with their first write, so a drop-in that set `MemoryLow=infinity` protects nothing.
 #[test]
-fn the_cores_a_waiting_offer_needs_are_kept_until_a_sizing_uses_them() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let (mut s, out, _, _) = serve(b, d.path());
-        hello(b, &mut s);
-        out.take();
-        // no job has made the pool: a read has nothing to size
-        s.p12_cores = 4;
-        assert!(s.ready(b) == Next::Go);
-        assert_eq!(s.p12_cores, 4, "a read with no pool took the cores");
-    })
-    .unwrap();
+fn the_runner_slices_get_no_memory_low() {
+    use super::super::pool::Order;
+    for o in [
+        Order::WorkMax { mib: 1000 },
+        Order::RunnerWeights { cpu: 100, io: 100 },
+    ] {
+        let (_, props) = o.order();
+        assert!(props.contains(&("MemoryLow", "0".to_string())), "{props:?}");
+    }
 }

@@ -87,7 +87,13 @@ fn the_pool_names_the_properties() {
     saman::entry(|b| {
         let pool = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/serve/pool.rs");
         let text = eitri::read_string(b, &pool, eitri::SMALL_FILE).unwrap();
-        for p in ["MemoryMax", "MemoryHigh", "CPUWeight", "IOWeight"] {
+        for p in [
+            "MemoryMax",
+            "MemoryHigh",
+            "MemoryLow",
+            "CPUWeight",
+            "IOWeight",
+        ] {
             assert!(text.contains(&format!("\"{p}\"")), "{p}");
         }
     })
