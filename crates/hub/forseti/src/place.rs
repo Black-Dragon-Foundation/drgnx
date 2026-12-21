@@ -900,7 +900,7 @@ mod tests {
             verdict: crate::model::Verdict::Pass,
             disturbed: false,
             at: 1,
-            warm: true,
+            in_place: true,
             disk_gib: None,
             io_mib: 0,
             sz: Default::default(),

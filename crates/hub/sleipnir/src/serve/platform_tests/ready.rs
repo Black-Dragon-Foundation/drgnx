@@ -188,6 +188,41 @@ fn a_refused_settle_is_owed_and_runs_when_a_call_ends() {
     .unwrap();
 }
 
+/// [D] (desktop, 2026-12-22: "the private output folders: the `serve-guard` blocking class is full", and the folder
+/// stayed) The removal of an attempt's private output folders that the guard's class refuses is owed, never lost: the
+/// next settle's end gives it to the class again, and the folder goes.
+#[test]
+fn a_refused_private_folder_removal_is_owed_and_runs_at_the_next_settle() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(Duration::from_secs(3600));
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        let attempt = d.path().join("attempt");
+        let target = attempt.join(platform::OUTPUTS_DIR).join("target");
+        eitri::fs::create_dir_all(b, &target).unwrap();
+        let refused = villa::Error::refused("the `serve-guard` blocking class is full");
+        assert!(
+            s.private_dropped(attempt.clone(), vec!["target".into()], Err(refused)) == Next::Go
+        );
+        assert_eq!(
+            s.private_owed.get(&attempt),
+            Some(&vec!["target".to_string()]),
+            "a refused removal is owed"
+        );
+        assert!(eitri::fs::present(b, &target), "nothing removed yet");
+        assert!(s.settled(b, Ok(super::super::merges::Look::default())) == Next::Go);
+        assert!(
+            s.private_owed.is_empty(),
+            "the settle's end gave it to the class again"
+        );
+        assert!(!eitri::fs::present(b, &target), "the private folder went");
+    })
+    .unwrap();
+}
+
 /// [D] (desktop, 2026-12-21) The `pong`'s slow call says how long the call waited in its class's queue and how long it has
 /// run on its thread, apart: a settle behind the disk guard's pass shows as queue time, not as a slow settle.
 #[test]

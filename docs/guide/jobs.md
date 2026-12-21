@@ -111,7 +111,11 @@ snapshot, whatever you edit meanwhile.
 `ratatoskr jobs` (and `--once`) show each job's priority, and the worktree and the tag of its check, after its text
 (`[gate, runners2, tag ad-gate]`), and each waiting job's place under it, in the order the scheduler reads: priority
 first, then the shortest expected job (`3rd of 7 (priority gate, then shortest first); the head is x1h, it needs 8000
-MiB`; fairness between projects moves a job a little at placement). Under a machine it shows its notes: the btrfs
+MiB`; fairness between projects moves a job a little at placement). The expected time of a job is the one on the
+machine it waits for (the machine whose refusal holds it), and the head's need is what that machine said it lacks; the
+list and the scheduler use one order. `ratatoskr jobs why J` of a job that waits for a merge of an output folder says
+what the runner's settle scheduler decided for that folder, and why (`the merge of F on R: wait (IO full 61.0 % reached
+its target: one merge less at once)`). Under a machine it shows its notes: the btrfs
 allocation with an alarm line when under 4 GiB is unallocated (a heavy job then waits; `runner disk` shows the balance
 command). A job that waits for disk space says "the disk is below its
 floor"; while a disk pass runs, it adds the step of the pass and how much it frees (`step 2, freeing 12.5 GB`).

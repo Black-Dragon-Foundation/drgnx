@@ -123,8 +123,9 @@ pub struct HistRow {
     /// Paused, evicted or squeezed while it ran: its time says little.
     pub disturbed: bool,
     pub at: u64,
-    /// It found its slot and images in place (a warm start).
-    pub warm: bool,
+    /// Its start found its slot and images in place (the column `in_place` of `rq_history`). Not the warm mode of its
+    /// outputs, which is `sz.reuse`.
+    pub in_place: bool,
     /// What it left on the disk, GB: its build dir plus its outputs, measured at its end (none: not measured).
     #[serde(default)]
     pub disk_gib: Option<u64>,
@@ -384,7 +385,7 @@ pub const CPU_LIMIT_FLOOR_S: u64 = 120;
 /// Whether R is a row the CPU limit reads ([`cpu_limit_s`]; the prune keeps the newest [`CPU_COLD_KEPT`] of them): an
 /// undisturbed cold pass.
 pub(crate) fn cpu_row(r: &HistRow) -> bool {
-    r.verdict == Verdict::Pass && !r.disturbed && (!r.warm || r.sz.reuse != Reuse::SameEpoch)
+    r.verdict == Verdict::Pass && !r.disturbed && (!r.in_place || r.sz.reuse != Reuse::SameEpoch)
 }
 
 /// The CPU limit of a job, in CPU seconds, from the history of its key: the larger of 3 times the p95 and 2
@@ -467,7 +468,7 @@ mod tests {
             verdict: Verdict::Pass,
             disturbed,
             at,
-            warm: true,
+            in_place: true,
             disk_gib: None,
             io_mib: 0,
             sz: RowSizing::default(),
@@ -532,7 +533,7 @@ mod tests {
         assert_eq!(cpu_limit_s(&spiked, &any), Some(2000), "2 x the largest");
         // a warm run, a disturbed one and a red say nothing of a cold pass's CPU
         let mut mixed = ten.clone();
-        mixed[0].warm = true;
+        mixed[0].in_place = true;
         mixed[0].sz.reuse = Reuse::SameEpoch;
         mixed[1].disturbed = true;
         mixed[2].verdict = Verdict::Red;

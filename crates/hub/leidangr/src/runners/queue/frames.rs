@@ -570,6 +570,8 @@ impl Queue {
             r.waiting_told = None;
             r.head_told = None;
             r.demand_told = None;
+            // the settle view was that link's: `jobs why` never says a decision of a dead link
+            r.settle.clear();
         }
     }
 
@@ -1218,6 +1220,13 @@ impl Queue {
             // a settle of its output pool ended there: the jobs it refused for an output folder may start now
             Frame::OutputsFree { .. } => {
                 Self::outputs_may_end(st, runner);
+                return;
+            }
+            // the runner's settle view, whole: `jobs why` reads it
+            Frame::Settle { folders } => {
+                if let Some(r) = st.runners.get_mut(runner) {
+                    r.settle = folders;
+                }
                 return;
             }
             // this machine's disk is the hub's own pass's (`tick_jobs`): the one writer of the register's `local`
@@ -2622,8 +2631,8 @@ impl Queue {
                             let mut ran = result.clone();
                             if let Some(o) = ran.as_object_mut() {
                                 o.insert(
-                                    "warm".into(),
-                                    was_on.as_ref().is_some_and(|w| w.warm).into(),
+                                    "in_place".into(),
+                                    was_on.as_ref().is_some_and(|w| w.in_place).into(),
                                 );
                             }
                             self.record_run(st, &spec, r, &ran, now);

@@ -587,6 +587,9 @@ pub struct Serve<W: Write + 'static> {
     settle_due: bool,
     /// The owed settle's class refused it (full): it waits for a call's end, an event, and is never lost.
     settle_refused: bool,
+    /// The private output folders whose removal the guard's class refused (full), by attempt folder: owed, never lost.
+    /// Its one writer is the removal's end ([`Serve::private_dropped`]); a settle's end gives them to the class again.
+    private_owed: BTreeMap<PathBuf, Vec<String>>,
     /// The settle scheduler's executor: its budget and the merge calls in flight (their one owner).
     merges: merges::Merges,
     /// An offer was refused for the work disk's health (read-only, btrfs with no space to allocate) and no offer was admitted
@@ -675,6 +678,8 @@ impl<W: Write + 'static> Serve<W> {
     /// The end of the serve (a call that hangs stays on its thread).
     pub fn end(mut self, b: &saman::Blocking) {
         self.net_stop(b);
+        // the reboot rule: an orderly stop leaves every closed layer known durable
+        self.merges_stop_sync(b);
     }
 
     /// `serve` on this machine's platform.
@@ -720,6 +725,8 @@ impl<W: Write + 'static> Serve<W> {
             .unwrap_or_default();
         let now = Instant::now();
         let root = cfg.root.clone();
+        // the machine's boot id: the restart pass compares it with the register's last (the reboot rule)
+        let boot = platform.boot_id(b);
         let mut s = Serve {
             _root_lock: root_lock,
             cfg: cfg.into(),
@@ -752,6 +759,7 @@ impl<W: Write + 'static> Serve<W> {
             ready_due: false,
             settle_due: false,
             settle_refused: false,
+            private_owed: BTreeMap::new(),
             merges: merges::Merges::new(),
             health_owed: false,
             dirty: BTreeSet::new(),
@@ -768,7 +776,7 @@ impl<W: Write + 'static> Serve<W> {
             sent_preempting: false,
             sent_idle: None,
             island_held: None,
-            disk: disk::DiskState::load(b, &root, now),
+            disk: disk::DiskState::load(b, &root, &boot, now),
             telemetry: None,
             telemetry_pushed: None,
             net_watch: None,
@@ -1131,6 +1139,10 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Stop;
         }
         if self.inventory() == Next::Stop {
+            return Next::Stop;
+        }
+        // a new link hears the settle scheduler's whole view: the hub's copy is this frame's, never an older link's
+        if self.merges_view_sent() == Next::Stop {
             return Next::Stop;
         }
         // a walk a stopped runner left owed (a folder settling) runs now
@@ -1663,6 +1675,7 @@ impl<W: Write + 'static> Serve<W> {
         if outputs.is_empty() {
             return Next::Go;
         }
+        let (owed_dir, owed) = (dir.clone(), outputs.clone());
         self.call(
             &calls::GUARD,
             "private outputs",
@@ -1688,13 +1701,39 @@ impl<W: Write + 'static> Serve<W> {
                     }
                 }
             },
-            |_, _, done| {
-                if let Err(e) = done {
-                    annall::eline!("sleipnir serve: the private output folders: {e}");
-                }
-                Next::Go
-            },
+            move |s, _, done| s.private_dropped(owed_dir, owed, done),
         )
+    }
+
+    /// The end DONE of the removal of DIR's private OUTPUTS. A removal the guard's class refused (it is full) is owed:
+    /// it goes into the owed set (its one writer is this end and the settle's end, [`Serve::private_owed_go`]), and the
+    /// next settle's end gives it to the class again. Nothing is lost and no timer waits.
+    fn private_dropped(
+        &mut self,
+        dir: PathBuf,
+        outputs: Vec<String>,
+        done: villa::Result<()>,
+    ) -> Next {
+        if let Err(e) = done {
+            annall::eline!(
+                "sleipnir serve: the private output folders of {} are owed to the next settle: {e}",
+                dir.display()
+            );
+            self.private_owed.insert(dir, outputs);
+        }
+        Next::Go
+    }
+
+    /// The owed removals of private output folders given to the guard's class again (a settle ended): each leaves the
+    /// owed set as its call goes, and comes back to it only if the class refuses it again.
+    fn private_owed_go(&mut self) -> Next {
+        let owed = std::mem::take(&mut self.private_owed);
+        for (dir, outputs) in owed {
+            if self.drop_private_outputs(dir, outputs) == Next::Stop {
+                return Next::Stop;
+            }
+        }
+        Next::Go
     }
 
     /// A key for a started attempt of ours goes to its job helper, now or once the helper listens; it is never

@@ -532,11 +532,12 @@ impl Ctx {
                     .into_iter()
                     .map(|(id, secs)| (name::OUTPUTS_WRITABLE, id, secs))
                     .collect();
-                let (folders, stack_probe) = pool.settle_facts(b, running);
+                let (folders, stack_probe, undurable) = pool.settle_facts(b, running);
                 super::merges::Look {
                     walks,
                     folders,
                     stack_probe,
+                    undurable,
                 }
             })
     }
@@ -551,6 +552,12 @@ impl Ctx {
     ) -> Option<(outputs::Finish, forseti::settle::Tally)> {
         let mut pool = self.pool(b)?;
         pool.merge_folder(b, id, &|| stop.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// One sync of the runner folder's file system, then each pool folder's record takes it (the reboot rule,
+    /// [`outputs::durable::sync_durable`]): how many records it marked, and the sync's seconds.
+    pub(super) fn sync_durable(&self, b: &saman::Blocking) -> villa::Result<(usize, f64)> {
+        outputs::durable::sync_durable(b, &self.cfg.root)
     }
 
     /// The files of the output pool's finished layers removed ([`outputs::Pool::remove_gone`]); how many layers.

@@ -290,6 +290,7 @@ pub struct Pool {
 #[cfg(test)]
 type CopyProbe = std::sync::Arc<dyn Fn(&saman::Blocking, &Path) -> villa::Result<()> + Send + Sync>;
 
+pub mod durable;
 #[cfg(test)]
 mod evidence_tests;
 mod folders;
@@ -808,6 +809,7 @@ impl Pool {
                     reg.folder_event(b2, &at.id, None, |_| Event::Restart {
                         hold_live: false,
                         live_layers: vec![],
+                        rebooted: false,
                     })?;
                 }
                 // lent: the content is unknown until the job ends well, so a crash leaves a folder the next borrow touches whole

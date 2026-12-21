@@ -24,6 +24,8 @@ pub(super) struct Look {
     pub walks: Vec<(&'static str, String, f64)>,
     pub folders: Vec<fs::FolderFact>,
     pub stack_probe: u32,
+    /// The pool folders no job holds that keep what no sync covered (the reboot rule).
+    pub undurable: u32,
 }
 
 /// One merge call in flight.
@@ -48,6 +50,11 @@ pub(super) struct Merges {
     /// The last step left a merge for a quiet disk, or a merge no job waits for runs: the controller's look is an event
     /// for the scheduler when the quiet band's answer moves from this one (true: a merge for a quiet disk runs).
     quiet_owed: Option<bool>,
+    /// The scheduler's last view (`fs::view`): bounded by the folders that are open or demanded, sent whole on each
+    /// change and at each hello (`settle` frame).
+    view: Vec<fs::Why>,
+    /// A sync call of the reboot rule runs (one at a time).
+    syncing: bool,
 }
 
 impl Merges {
@@ -59,6 +66,8 @@ impl Merges {
             demand: vec![],
             owed: vec![Event::Restart],
             quiet_owed: None,
+            view: vec![],
+            syncing: false,
         }
     }
 
@@ -136,6 +145,7 @@ impl<W: std::io::Write + 'static> Serve<W> {
             demand: joined(self.merges.demand.clone(), local),
             io_pct: self.io_pct(),
             stack_probe: look.stack_probe,
+            undurable: look.undurable,
         };
         let sizing = &self.sizing.merge;
         let mut events = std::mem::take(&mut self.merges.owed);
@@ -162,6 +172,14 @@ impl<W: std::io::Write + 'static> Serve<W> {
             .iter()
             .map(|f| (f.id.clone(), f.rates.clone()))
             .collect();
+        // the hub hears the view when it changed, whole (its copy is replaced, never patched)
+        let view = fs::view(&self.merges.view, &decisions, &facts, &self.merges.state);
+        if view != self.merges.view {
+            self.merges.view = view;
+            if self.merges_view_sent() == Next::Stop {
+                return Next::Stop;
+            }
+        }
         for d in decisions {
             let (action, reason) = d.into_parts();
             annall::eline!(
@@ -183,14 +201,62 @@ impl<W: std::io::Write + 'static> Serve<W> {
                 }
                 // the drain is a fact of the record (the borrow reads the chain's depth); the budget is the state's
                 Action::Drain { .. } | Action::Limit { .. } => Next::Go,
+                Action::Sync => self.sync_start(),
             };
             if next == Next::Stop {
                 return Next::Stop;
             }
         }
         let housekeeping = self.merges.running.values().any(|r| !r.demanded);
-        self.merges.quiet_owed = (mergeable || housekeeping).then_some(housekeeping);
+        // a sync of the reboot rule waits for a quiet disk too
+        let owed_sync = facts.undurable > 0 && !self.merges.syncing;
+        self.merges.quiet_owed = (mergeable || housekeeping || owed_sync).then_some(housekeeping);
         Next::Go
+    }
+
+    /// The settle scheduler's whole view to the hub (`settle` frame).
+    pub(super) fn merges_view_sent(&mut self) -> Next {
+        self.send(&Frame::Settle {
+            folders: self.merges.view.clone(),
+        })
+    }
+
+    /// The reboot rule's sync as one call on the merge class (one at a time): the pool folders' closed layers and files
+    /// become known durable ([`crate::sync::outputs::durable::sync_durable`]).
+    fn sync_start(&mut self) -> Next {
+        if self.merges.syncing {
+            return Next::Go;
+        }
+        self.merges.syncing = true;
+        let ctx = self.ctx();
+        self.call(
+            &calls::MERGE,
+            "sync",
+            None,
+            move |b| ctx.sync_durable(b),
+            |s, _b, done| {
+                s.merges.syncing = false;
+                // the class's refusal and the sync's own error end the same way: the next quiet look asks again
+                match done {
+                    Ok(Ok((n, secs))) => annall::eline!(
+                        "sleipnir serve: settle: one sync made {n} folder record(s) known durable in {secs:.3} s"
+                    ),
+                    Ok(Err(e)) | Err(e) => annall::eline!("sleipnir serve: settle: the sync: {e}"),
+                }
+                Next::Go
+            },
+        )
+    }
+
+    /// The orderly stop's one sync (the reboot rule): every closed layer and every folder's files are known durable
+    /// after it, so a reboot after a stop keeps the pool whole. It runs on the stopping thread, after the last answer.
+    pub(super) fn merges_stop_sync(&self, b: &saman::Blocking) {
+        match self.ctx().sync_durable(b) {
+            Ok((n, secs)) => annall::eline!(
+                "sleipnir serve: the stop's sync made {n} folder record(s) known durable in {secs:.3} s"
+            ),
+            Err(e) => annall::eline!("sleipnir serve: the stop's sync: {e}"),
+        }
     }
 
     /// FOLDER's merge as one call on the merge class; DEMANDED: a job waits for it; PRIOR: its rates before.

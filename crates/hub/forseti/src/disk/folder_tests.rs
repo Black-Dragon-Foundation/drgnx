@@ -30,6 +30,29 @@ fn restart(hold_live: bool) -> Event {
     Event::Restart {
         hold_live,
         live_layers: vec![],
+        rebooted: false,
+    }
+}
+
+/// The restart of a machine that started again (its boot id changed); no `job-exec` lives.
+fn reboot() -> Event {
+    Event::Restart {
+        hold_live: false,
+        live_layers: vec![],
+        rebooted: true,
+    }
+}
+
+/// The end of a sync that the host began after it read F: the layers closed in F and its change count.
+fn synced(f: &Folder) -> Event {
+    Event::Synced {
+        changes: f.changes,
+        layers: f
+            .layers
+            .iter()
+            .filter(|l| matches!(l.state, LayerState::Closed { .. }))
+            .map(|l| l.id.clone())
+            .collect(),
     }
 }
 
@@ -277,12 +300,18 @@ fn event() -> impl Strategy<Value = Event> {
         Just(Event::SettleEnd),
         Just(Event::Plan),
         Just(Event::SourceLost),
-        (any::<bool>(), proptest::collection::vec(layer_id(), 0..3)).prop_map(
-            |(hold_live, live_layers)| Event::Restart {
+        (
+            any::<bool>(),
+            proptest::collection::vec(layer_id(), 0..3),
+            any::<bool>()
+        )
+            .prop_map(|(hold_live, live_layers, rebooted)| Event::Restart {
                 hold_live,
-                live_layers
-            }
-        ),
+                live_layers,
+                rebooted,
+            }),
+        (0u64..4, proptest::collection::vec(layer_id(), 0..3))
+            .prop_map(|(changes, layers)| Event::Synced { changes, layers }),
     ]
 }
 
@@ -549,6 +578,7 @@ fn restart_ends_the_layers_no_job_holds() {
     let live = Event::Restart {
         hold_live: false,
         live_layers: vec!["l2".into()],
+        rebooted: false,
     };
     let r = step(&f, live.clone());
     assert!(is_open(&r, "l2") && !is_open(&r, "l1"));
@@ -716,4 +746,87 @@ proptest! {
             prop_assert_eq!(drain(f.clone()).phase, Phase::Free);
         }
     }
+}
+
+/// [D] (the reboot rule, 2026-12-22: "known durable") After a reboot, a folder whose own files and closed layers a sync
+/// covered stays as it was; one with any layer no sync covered goes (its content is unknown, its layers drop), because a
+/// file written before the reboot may be empty or short. A restart of the runner alone changes nothing of it.
+#[test]
+fn a_reboot_keeps_a_folder_only_when_a_sync_covered_all_of_it() {
+    let f = step(&built("s1"), open("l1"));
+    let f = step(&f, close("l1", true));
+    let covered = step(&f, synced(&f));
+    assert!(covered.durable.data, "the folder's files are covered");
+    assert_eq!(covered.durable.layers, ["l1"]);
+    let kept = step(&covered, reboot());
+    assert_eq!(
+        kept.content,
+        Content::Built {
+            source: "s1".into()
+        }
+    );
+    assert_eq!(
+        layer_ids(&kept),
+        ["l1"],
+        "a covered layer waits for its merge"
+    );
+
+    // a second layer closes after the sync: no sync covers it
+    let g = step(&step(&covered, view("l2", "l1")), close("l2", true));
+    let gone = step(&g, reboot());
+    assert_eq!(
+        gone.content,
+        Content::Unknown { why: Why::Reboot },
+        "an uncovered layer: the folder goes"
+    );
+    assert!(gone.layers.is_empty());
+    assert_eq!(gone.phase, Phase::Free);
+    assert_eq!(
+        step(&g, restart(false)).layers.len(),
+        2,
+        "no reboot: as it was"
+    );
+}
+
+/// [D] (the reboot rule) A sync in a quiet band marks only what the host read before it began: a layer that closed later,
+/// or a change of the folder's own files since (a release, a merge), is not covered.
+#[test]
+fn a_quiet_sync_marks_only_what_closed_before_it() {
+    let f = step(&built("s1"), open("l1"));
+    let f = step(&step(&f, close("l1", true)), view("l2", "l1"));
+    let look = synced(&f);
+    let f = step(&f, close("l2", true));
+    let after = step(&f, look);
+    assert_eq!(after.durable.layers, ["l1"], "l2 closed after the look");
+    assert!(after.durable.data);
+
+    // a release after the look: the folder's files changed, so the old look does not cover them
+    let h = built("s1");
+    let look = synced(&h);
+    let h = step(&step(&h, lend()), release(Some("s2")));
+    assert!(!step(&h, look).durable.data, "a change since the look");
+    // a change clears what was covered
+    let c = step(&built("s1"), synced(&built("s1")));
+    assert!(c.durable.data);
+    assert!(!step(&step(&c, lend()), release(Some("s2"))).durable.data);
+}
+
+/// [D] (the reboot rule) The orderly stop's one sync covers every closed layer and the folder's files in the same
+/// transition: a reboot after it keeps the folder whole.
+#[test]
+fn an_orderly_stop_marks_every_closed_layer() {
+    let f = step(&built("s1"), open("l1"));
+    let f = step(&step(&f, close("l1", true)), view("l2", "l1"));
+    let f = step(&f, close("l2", true));
+    let stopped = step(&f, synced(&f));
+    assert_eq!(stopped.durable.layers, ["l1", "l2"]);
+    assert!(stopped.durable.data);
+    let kept = step(&stopped, reboot());
+    assert_eq!(layer_ids(&kept), ["l1", "l2"]);
+    assert_eq!(
+        kept.content,
+        Content::Built {
+            source: "s1".into()
+        }
+    );
 }

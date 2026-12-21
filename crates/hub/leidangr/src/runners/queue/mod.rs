@@ -687,6 +687,9 @@ struct Remote {
     /// The demand for its pool folders the runner was last told (`demand`, read from `busy_held`): sent again only when it
     /// changes. None: nothing told on this link (the runner's demand is empty).
     demand_told: Option<Vec<forseti::settle::Demand>>,
+    /// The runner's settle scheduler's view (`settle` frame), whole: each frame replaces it, and the link's loss drops it,
+    /// so `jobs why` never says a decision of a link that is gone.
+    settle: Vec<forseti::settle::Why>,
     /// The input keys its attempts synced, newest last (at most [`SYNCED_KEPT`]): their bytes are there.
     synced: Vec<String>,
     /// The features its last probe offered (`probe-result`): what it has as a candidate (none before its first probe).
@@ -786,8 +789,8 @@ struct OnMachine {
     expected_s: f64,
     need_mib: u64,
     cores: u32,
-    /// Its start was warm (its slot and image there): its history row says so.
-    warm: bool,
+    /// Its start found its slot and image in place: its history row says so (`in_place`).
+    in_place: bool,
 }
 
 /// A health check under way: its canary's attempt, and what it found.
@@ -924,7 +927,7 @@ fn hist_row(spec: &JobSpec, machine: &str, result: &Value, now: u64) -> Option<H
     };
     let wall_s = result["wall_s"].as_f64()?;
     let cpu_s = result["cpu_s"].as_f64().unwrap_or(0.0);
-    let warm = result["warm"].as_bool() == Some(true);
+    let in_place = result["in_place"].as_bool() == Some(true);
     // the biggest of each unit's processes, biggest first, the 20 biggest
     let mut units: std::collections::BTreeMap<String, u64> = Default::default();
     for p in result["peaks"].as_array().into_iter().flatten() {
@@ -949,8 +952,8 @@ fn hist_row(spec: &JobSpec, machine: &str, result: &Value, now: u64) -> Option<H
         verdict: verdict.clone(),
         disturbed: false,
         at: now,
-        // set by the queue for a runner's start it knew to be warm (its slot and image there)
-        warm,
+        // set by the queue for a runner's start it knew to find its slot and image there
+        in_place,
         // the runner measures the job's folder at its end (build dir and outputs)
         disk_gib: result["disk_gib"].as_u64(),
         io_mib: result["io_mib"].as_u64().unwrap_or(0),
@@ -964,7 +967,7 @@ fn hist_row(spec: &JobSpec, machine: &str, result: &Value, now: u64) -> Option<H
             // a start that found its slot and images in place reused a folder; the epoch is the slot's key. A job that
             // borrows no kept output folder reused nothing, so its run is cold (held-inputs findings, P3: one run makes
             // its key known, and it is sized by its use, not as a probe)
-            reuse: if warm
+            reuse: if in_place
                 && !spec.derived.outputs.is_empty()
                 && spec.derived.outputs_mode != forseti::OutputsMode::Scratch
             {
@@ -1051,7 +1054,7 @@ pub async fn kept(queue: &Queue, sessions: Option<&urdr::Handle>) -> Kept {
     });
     let history = ask_rows(queue, |c| {
             let mut st = c.prepare(
-                "select key, machine, warm, wall, cpu, peak_mib, verdict, at, io_mib, censored_mem, cap_mib, \
+                "select key, machine, in_place, wall, cpu, peak_mib, verdict, at, io_mib, censored_mem, cap_mib, \
                  reserve_mib, cores, jobs, reuse, censored_cpu, units, mem_basis, \
                  peak_par, tokens_max from rq_history order by at, rowid",
             )?;
@@ -1060,7 +1063,7 @@ pub async fn kept(queue: &Queue, sessions: Option<&urdr::Handle>) -> Kept {
                     Ok(StoredRun {
                         key: r.get(0)?,
                         machine: r.get(1)?,
-                        warm: r.get(2)?,
+                        in_place: r.get(2)?,
                         wall: r.get(3)?,
                         cpu: r.get(4)?,
                         peak: r.get(5)?,
@@ -2031,6 +2034,7 @@ impl Queue {
                 waiting_told: None,
                 head_told: None,
                 demand_told: None,
+                settle: vec![],
                 busy_held: BTreeMap::new(),
                 never_held: BTreeMap::new(),
                 hello_link: 0,
@@ -2523,12 +2527,12 @@ impl Queue {
             st,
             Box::new(move |c| {
                 c.execute(
-                "insert into rq_history(key, machine, warm, wall, cpu, peak_mib, verdict, at, io_mib) \
+                "insert into rq_history(key, machine, in_place, wall, cpu, peak_mib, verdict, at, io_mib) \
                  values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 (
                     &key,
                     &machine,
-                    r.warm,
+                    r.in_place,
                     r.wall_s,
                     r.cpu_s,
                     r.mem_peak_mib as i64,

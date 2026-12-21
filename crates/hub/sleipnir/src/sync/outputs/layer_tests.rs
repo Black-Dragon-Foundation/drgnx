@@ -612,6 +612,70 @@ fn a_merge_records_its_end_only_after_its_sync_returns() {
     .unwrap();
 }
 
+// [D] (desktop, 2026-12-22: a merge's `syncfs` took 0.04 to 90 s, as other jobs' dirty pages decided) A merge names
+// each directory its renames changed (both ends of each rename, and the set-aside folder), each once: the barrier
+// commits only these, never the whole file system.
+#[test]
+fn a_merge_names_the_directories_its_renames_changed() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let t = d.path();
+        put(b, &t.join("lower"), "a", "old");
+        eitri::fs::create_dir_all(b, t.join("lower/e")).unwrap();
+        put(b, &t.join("upper"), "a", "new");
+        put(b, &t.join("upper"), "d/f", "f");
+        put(b, &t.join("upper"), "e/x", "x");
+        let mut old = layer::SetAside::in_folder(b, t.join("old"));
+        let mut calls = layer::MergeCalls::default();
+        let moved = layer::merge_into(
+            b,
+            &t.join("lower"),
+            &t.join("upper"),
+            &mut old,
+            &mut calls,
+            &|| false,
+        )
+        .unwrap();
+        let mut dirs = moved.dirs.clone();
+        dirs.sort();
+        let mut want = vec![
+            t.join("lower"),
+            t.join("lower/e"),
+            t.join("old"),
+            t.join("upper"),
+            t.join("upper/e"),
+        ];
+        want.sort();
+        assert_eq!(dirs, want, "{:?}", moved.dirs);
+    })
+    .unwrap();
+}
+
+// [D] (the reboot rule's barrier) The merge's record follows a commit of the directories it changed, not a sync of the
+// whole file system.
+#[test]
+fn a_merge_commits_its_directories_and_never_syncs_the_file_system() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = layered(b, root.path());
+        let (l, ty) = at(b, &mut p, &[("a.rs", "2")]);
+        put(b, &l.layer.clone().unwrap().upper, "built", "y");
+        p.release_layer(b, l, &ty, (true, None)).unwrap();
+        let (fs_before, commits_before) = (eitri::fs_syncs(), eitri::metadata_commits());
+        p.settle_layers(b);
+        assert_eq!(
+            eitri::fs_syncs() - fs_before,
+            0,
+            "no sync of the whole file system"
+        );
+        assert!(
+            eitri::metadata_commits() > commits_before,
+            "the merge commits the directories it changed"
+        );
+    })
+    .unwrap();
+}
+
 /// The open layer of folder ID with the closed layer it stacks on.
 fn stacked_on(b: &saman::Blocking, root: &Path, id: &str) -> Vec<Option<String>> {
     Register::open(b, root)

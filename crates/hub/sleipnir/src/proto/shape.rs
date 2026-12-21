@@ -926,6 +926,7 @@ const SHAPES: &[(u32, &[(&str, u64)])] = &[
             ("job", 0x9f4bda99a3743dad),
             ("no-job", 0xbe2aeb6b32fd779d),
             ("demand", 0x0aec7ebbf908f71e),
+            ("settle", 0x302bf0d2ac6ab0da),
             ("job-waiting", 0xe049186cccd52757),
             ("admit", 0x3d709a2e27f5baed),
             ("refuse", 0x715686ed618377f8),

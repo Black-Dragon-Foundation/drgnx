@@ -72,6 +72,8 @@ pub struct Facts {
     pub io_pct: Option<f64>,
     /// The deepest stack the pool's file system mounts (the probe's `ShareFacts::stack_max`; 0: no stacking).
     pub stack_probe: u32,
+    /// How many pool folders that no job holds keep what no sync covered (`Folder::known_durable` is false).
+    pub undurable: u32,
 }
 
 /// One kind of file system call of a merge: how many ran and their seconds in all.
@@ -289,6 +291,8 @@ pub enum Reason {
     CallRose { kind: String },
     /// The budget's first value.
     Start,
+    /// The disk is quiet, no merge runs, and N folders hold what no sync covered.
+    Undurable { folders: u32 },
 }
 
 impl styri::Reason for Reason {
@@ -305,6 +309,7 @@ impl styri::Reason for Reason {
             Reason::Pressure { .. } => "pressure",
             Reason::CallRose { .. } => "call-rose",
             Reason::Start => "start",
+            Reason::Undurable { .. } => "undurable",
         }
     }
 
@@ -348,6 +353,9 @@ impl styri::Reason for Reason {
                 format!("the {kind} calls took longer than their rate: one merge less at once")
             }
             Reason::Start => "one merge at a time at the start".into(),
+            Reason::Undurable { folders } => format!(
+                "the disk is quiet and no merge runs: one sync makes {folders} folder(s) known durable"
+            ),
         }
     }
 }
@@ -365,10 +373,71 @@ pub enum Action {
     Drain { folder: String },
     /// The budget is N merges at once.
     Limit { n: u32 },
+    /// One sync of the pool's file system: the folders' closed layers and files become known durable (the reboot rule,
+    /// docs/develop/sleipnir.md "Known durable"). Never on a merge's path.
+    Sync,
 }
 
 /// One action with its reason.
 pub type Decision = styri::Decision<Action, Reason>;
+
+/// What the scheduler last decided for one folder, as the runner tells the hub (`settle` frame) and `jobs why` says it:
+/// the action's code (`merge`, `yield`, `drop`, `drain`, `wait`), the reason's code and its words with their numbers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Why {
+    pub folder: String,
+    pub action: String,
+    pub reason: String,
+    pub words: String,
+}
+
+/// The scheduler's view after a step: the last decision for each folder that has layers or jobs that wait for it, and
+/// for no other (bounded by the folders, never by the history). A folder the step decided takes that decision; a running
+/// merge keeps the decision that started it (from PREV); any other says that it waits, with the budget's reason. Sorted
+/// by folder.
+pub fn view(prev: &[Why], decisions: &[Decision], facts: &Facts, state: &State) -> Vec<Why> {
+    use styri::Reason as _;
+    let said = |folder: &str, action: &str, reason: &Reason| Why {
+        folder: folder.to_string(),
+        action: action.to_string(),
+        reason: reason.code().to_string(),
+        words: reason.words(),
+    };
+    let mut ids: Vec<&str> = facts
+        .folders
+        .iter()
+        .filter(|x| x.kind != Kind::Idle)
+        .map(|x| x.id.as_str())
+        .chain(facts.demand.iter().map(|d| d.folder.as_str()))
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids.into_iter()
+        .map(|id| {
+            let decided = decisions.iter().rev().find_map(|d| {
+                let (code, folder) = match d.action() {
+                    Action::Merge { folder, .. } => ("merge", folder),
+                    Action::Yield { folder } => ("yield", folder),
+                    Action::Drop { folder } => ("drop", folder),
+                    Action::Drain { folder } => ("drain", folder),
+                    Action::Limit { .. } | Action::Sync => return None,
+                };
+                (folder == id).then(|| said(id, code, d.reason()))
+            });
+            let running = facts
+                .folders
+                .iter()
+                .any(|x| x.id == id && matches!(x.kind, Kind::Running { .. }));
+            decided
+                .or_else(|| {
+                    running
+                        .then(|| prev.iter().find(|w| w.folder == id).cloned())
+                        .flatten()
+                })
+                .unwrap_or_else(|| said(id, "wait", &state.reason))
+        })
+        .collect()
+}
 
 /// The scheduler's own state: the budget only.
 #[derive(Clone, Debug, PartialEq)]
@@ -553,6 +622,20 @@ pub fn step(st: &State, f: &Facts, e: &Event, t: &Targets, s: &Settings) -> (Sta
                     demanded: false,
                 },
                 Reason::Quiet { cost_s: cost(x) },
+            ));
+        }
+        // rule 6: what no sync covered becomes known durable while the disk is quiet and no merge runs or starts (a
+        // merge changes the folders again; a sync never stands on its path)
+        let merging = running > 0
+            || out
+                .iter()
+                .any(|d| matches!(d.action(), Action::Merge { .. }));
+        if f.undurable > 0 && !merging {
+            out.push(Decision::new(
+                Action::Sync,
+                Reason::Undurable {
+                    folders: f.undurable,
+                },
             ));
         }
     } else if let Some(io_pct) = f.io_pct {

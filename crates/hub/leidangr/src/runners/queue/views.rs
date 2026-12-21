@@ -824,6 +824,32 @@ impl Queue {
                 Some(l) => format!("{text} ({})", l.joined_line()),
                 None => text,
             };
+            // a merge it waits for there: that runner's settle scheduler says what it decided for the folder and why (its
+            // last `settle` frame; none after the link's loss)
+            let merges: Vec<String> = st
+                .runners
+                .iter()
+                .filter_map(|(name, r)| match r.busy_held.get(j) {
+                    Some(WaitReason::MergeWaiting { folders, .. }) => Some((name, r, folders)),
+                    _ => None,
+                })
+                .flat_map(|(name, r, folders)| {
+                    r.settle
+                        .iter()
+                        .filter(|w| folders.contains(&w.folder))
+                        .map(move |w| {
+                            format!(
+                                "the merge of {} on {name}: {} ({})",
+                                w.folder, w.action, w.words
+                            )
+                        })
+                })
+                .collect();
+            let text = if merges.is_empty() {
+                text
+            } else {
+                format!("{text}; {}", merges.join("; "))
+            };
             // the waits it had before and has now (its phase history)
             let waits = Self::wait_history(hist, j, crate::clock::wall_secs() as u64);
             let text = if waits.is_empty() {
@@ -967,15 +993,14 @@ impl Queue {
             .map(Self::forseti_job)
             .collect();
         let now = crate::clock::wall_secs() as u64;
-        let expected: HashMap<JobId, Expected> = queued
-            .iter()
-            .map(|j| (j.id.clone(), st.expected_on(&j.spec, LOCAL)))
-            .collect();
+        // the tick's own order input: each job's expected time on the machine it waits for
+        let expected = Self::order_expected(st, &queued);
         let order = forseti::queue_order(&queued, &eff, &|id| expected[id], now);
         let by_id: HashMap<&JobId, &Job> = queued.iter().map(|j| (&j.id, j)).collect();
+        // the head's need is its own room figure (the need of its room refusal), never its declared minimum
         let head = order
             .first()
-            .map(|id| (id.0.clone(), by_id[id].spec.mem_mib.min));
+            .map(|id| (id.0.clone(), Self::head_need(st, &id.0)));
         let total = order.len() as u32;
         order
             .iter()
@@ -984,7 +1009,7 @@ impl Queue {
                 job: id.0.clone(),
                 place: i as u32 + 1,
                 total,
-                head_need_mib: head.as_ref().map(|(_, mib)| *mib),
+                head_need_mib: head.as_ref().and_then(|(_, mib)| *mib),
                 priority: forseti::ordered_priority(by_id[id], &eff, now).number(),
                 head: head.as_ref().map(|(h, _)| h.clone()),
             })

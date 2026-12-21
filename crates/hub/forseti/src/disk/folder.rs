@@ -57,6 +57,9 @@ pub enum Why {
     SourceLost,
     /// No record of it (a folder from before the record, or one made by a copy of nothing).
     Unrecorded,
+    /// The machine started again (its boot id changed) while files of the folder were not known durable: a file written
+    /// before the reboot may be empty or short.
+    Reboot,
 }
 
 impl Why {
@@ -70,6 +73,7 @@ impl Why {
             Why::Interrupted(Op::Merge) => "a merge of a layer did not end",
             Why::SourceLost => "the record of its source is lost",
             Why::Unrecorded => "no record of what it holds",
+            Why::Reboot => "the machine started again before its files were known durable",
         }
     }
 }
@@ -177,6 +181,25 @@ pub struct Folder {
     /// What the folder's merges cost by kind of call (the settle scheduler's cost order), written at each `MergeEnd`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rates: Option<MergeRates>,
+    /// What of the folder is known durable: written to the disk by a sync that the record saw (docs/develop/sleipnir.md,
+    /// "Known durable"). After a reboot a folder that holds anything not covered goes.
+    #[serde(default)]
+    pub durable: Durable,
+    /// The count of the changes of the folder's own files (a release, a merge, a prune): a sync covers them only when
+    /// no change came between its look and its record.
+    #[serde(default)]
+    pub changes: u64,
+}
+
+/// What of a folder a sync covered.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Durable {
+    /// The folder's own files (its data, under the layers).
+    #[serde(default)]
+    pub data: bool,
+    /// The closed layers whose files are on the disk.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<String>,
 }
 
 impl Folder {
@@ -191,6 +214,8 @@ impl Folder {
             writer_waits: false,
             merge: None,
             rates: None,
+            durable: Durable::default(),
+            changes: 0,
         }
     }
 
@@ -277,6 +302,20 @@ impl Folder {
             .any(|l| matches!(l.state, LayerState::Open { .. }))
     }
 
+    /// Everything the folder holds is known durable: its own files (when a change wrote any) and each closed good layer were
+    /// on the disk at a sync the record saw. An open layer is a job's of this boot, whose end no reboot keeps.
+    pub fn known_durable(&self) -> bool {
+        // no change since the folder was made, or content that claims nothing: nothing of its own to lose
+        let data = self.changes == 0
+            || self.durable.data
+            || matches!(self.content, Content::Unknown { .. });
+        let layers = self.layers.iter().all(|l| match &l.state {
+            LayerState::Closed { good: true, .. } => self.durable.layers.contains(&l.id),
+            _ => true,
+        });
+        data && layers
+    }
+
     /// A pass may plan the folder for removal: no job and no change holds it.
     pub fn plannable(&self) -> bool {
         self.phase == Phase::Free
@@ -356,6 +395,14 @@ pub enum Event {
         hold_live: bool,
         /// The layers (names) whose `seed` lock a `job-exec` still holds.
         live_layers: Vec<String>,
+        /// The machine's boot id is not the one the register last saw: the machine started again.
+        rebooted: bool,
+    },
+    /// A sync of the file system ended, which the host began after it read the folder at CHANGES (its change count) with
+    /// the closed LAYERS: those layers are durable, and the folder's own files too when no change came since.
+    Synced {
+        changes: u64,
+        layers: Vec<String>,
     },
 }
 
@@ -368,6 +415,18 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
             event_word(e)
         ))
     };
+    // the reboot rule (docs/develop/sleipnir.md, "Known durable"): after a reboot a folder that holds anything no sync
+    // covered goes, whatever its phase (no job of the old boot lives)
+    if matches!(e, Event::Restart { rebooted: true, .. }) && !f.known_durable() {
+        return Ok(Folder {
+            content: Content::Unknown { why: Why::Reboot },
+            owner: f.owner.clone(),
+            trim: f.trim.clone(),
+            rates: f.rates.clone(),
+            changes: f.changes + 1,
+            ..Folder::new()
+        });
+    }
     let mut n = f.clone();
     let unknown = |why| Content::Unknown { why };
     match (f.phase, e) {
@@ -572,8 +631,42 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
         // a walk that did not end is owed still: it changes modes only, so the content is as it was
         (Phase::Settling, Event::Restart { .. }) => {}
         (Phase::Free, Event::Restart { .. }) => {}
+        // a sync the host began after it read the folder: the layers closed then are durable, and the folder's own
+        // files when no change came since
+        (_, Event::Synced { changes, layers }) => {
+            for id in layers {
+                let closed = f
+                    .layers
+                    .iter()
+                    .any(|l| l.id == *id && matches!(l.state, LayerState::Closed { .. }));
+                if closed && !n.durable.layers.contains(id) {
+                    n.durable.layers.push(id.clone());
+                }
+            }
+            if *changes == f.changes {
+                n.durable.data = true;
+            }
+        }
         _ => return Err(refuse()),
     }
+    // a change of the folder's own files: no sync before it covers them
+    if matches!(
+        e,
+        Event::Lend { .. }
+            | Event::Release { .. }
+            | Event::Unfinished { .. }
+            | Event::MergeStep { .. }
+            | Event::MergeEnd { .. }
+            | Event::MergeFailed
+            | Event::PruneEnd
+            | Event::PruneFailed
+    ) {
+        n.changes += 1;
+        n.durable.data = false;
+    }
+    // a layer that left the record leaves what is durable too
+    let kept: Vec<String> = n.layers.iter().map(|l| l.id.clone()).collect();
+    n.durable.layers.retain(|id| kept.contains(id));
     Ok(n)
 }
 
@@ -609,5 +702,6 @@ fn event_word(e: &Event) -> &'static str {
         Event::Plan => "plan",
         Event::SourceLost => "source-lost",
         Event::Restart { .. } => "restart",
+        Event::Synced { .. } => "synced",
     }
 }

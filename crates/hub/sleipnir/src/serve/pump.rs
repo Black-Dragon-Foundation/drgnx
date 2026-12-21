@@ -944,6 +944,10 @@ impl<W: Write + 'static> Serve<W> {
                 return Next::Stop;
             }
         }
+        // the private folders whose removal the guard's class refused are given to it again
+        if self.private_owed_go() == Next::Stop {
+            return Next::Stop;
+        }
         self.remove_gone()
     }
 

@@ -476,6 +476,13 @@ pub enum Frame {
         #[serde(default)]
         folders: Vec<forseti::settle::Demand>,
     },
+    /// runner → hub, on change and after each `hello-ok`: the settle scheduler's view (standard rule 5), the last
+    /// decision for each pool folder that has layers or jobs that wait for it, whole. The hub replaces its copy with
+    /// each frame and drops it with the link; `jobs why` says it for a job that waits for one of those folders.
+    Settle {
+        #[serde(default)]
+        folders: Vec<forseti::settle::Why>,
+    },
     /// runner → hub: the attempt is in (its folder and record are made), with the grant its job holds.
     Admit { r: JobRef, grant: Grant },
     /// runner → hub: the attempt could not start here, and why: a check that no pull can know (its output folders, its

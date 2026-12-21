@@ -54,7 +54,9 @@ pub use testprogress::{RunningTest, TestProgress};
 /// `keep_warm`, `keep_for_s` or `heavy_units` (the one estimator reads its rows).
 /// 21 (20 is the version of another branch): the frame `demand` (hub → runner: per pool folder, the jobs that wait for
 /// its merge, their highest priority and most dependents; the settle scheduler's rule 1), the `machine` frame's sizing
-/// carries `merge` (the settle's targets and settings), and `merge-waiting` names its `folders`.
+/// carries `merge` (the settle's targets and settings), and `merge-waiting` names its `folders`. The frame `settle`
+/// (runner → hub: the settle scheduler's view, whole, on change and after each `hello-ok`) joined 21 in place, in the
+/// same install.
 pub const PROTO_VERSION: u32 = 21;
 
 #[cfg(test)]
@@ -394,6 +396,14 @@ mod tests {
                 })),
             },
             Frame::NoJob { head: None },
+            Frame::Settle {
+                folders: vec![forseti::settle::Why {
+                    folder: "output:p/private/author/t/target/o1".into(),
+                    action: "merge".into(),
+                    reason: "demand".into(),
+                    words: "1 job(s) wait for it".into(),
+                }],
+            },
             Frame::Demand {
                 folders: vec![forseti::settle::Demand {
                     folder: "output:p/private/author/t/target/o1".into(),

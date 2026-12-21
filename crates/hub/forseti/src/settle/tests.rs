@@ -28,6 +28,7 @@ fn quiet(folders: Vec<FolderFact>, demand: Vec<Demand>) -> Facts {
         demand,
         io_pct: Some(1.0),
         stack_probe: 8,
+        undurable: 0,
     }
 }
 
@@ -388,7 +389,7 @@ mod property {
                 .filter(|(_, d)| **d)
                 .map(|(f, _)| demand(&f.id, Priority::P3, 0, 1))
                 .collect();
-            let f = Facts { folders: folders.clone(), demand: wanted, io_pct: io, stack_probe: 8 };
+            let f = Facts { folders: folders.clone(), demand: wanted, io_pct: io, stack_probe: 8, undurable: 0 };
             let mut st = State::start();
             for e in &events {
                 let (next, out) = step(&st, &f, e, &t, &s);
@@ -415,4 +416,89 @@ mod property {
             }
         }
     }
+}
+
+// [A] (standard rule 5, the trace; manager 2026-12-22: bounded by the folders, never by the history) The view holds one
+// line per folder that has layers or jobs that wait for it: the step's decision, or for a running merge the decision
+// that started it, or else that it waits with the budget's reason. An idle folder no job waits for has no line.
+#[test]
+fn the_view_holds_the_last_decision_of_each_open_or_demanded_folder() {
+    let facts = quiet(
+        vec![
+            folder("a", Kind::Waiting),
+            folder("b", Kind::Running { demanded: true }),
+            folder("c", Kind::Waiting),
+            folder("idle", Kind::Idle),
+        ],
+        vec![
+            demand("a", Priority::P1, 2, 1),
+            demand("c", Priority::P3, 0, 1),
+        ],
+    );
+    let started = Why {
+        folder: "b".into(),
+        action: "merge".into(),
+        reason: "demand".into(),
+        words: "1 job(s) wait for it".into(),
+    };
+    let gone = Why {
+        folder: "old".into(),
+        action: "merge".into(),
+        reason: "quiet".into(),
+        words: "w".into(),
+    };
+    let decisions = vec![decided(
+        Action::Merge {
+            folder: "a".into(),
+            demanded: true,
+        },
+        Reason::Demand {
+            priority: Priority::P1,
+            dependents: 2,
+            waiting: 1,
+        },
+    )];
+    let v = view(&[started.clone(), gone], &decisions, &facts, &limit(1));
+    let folders: Vec<&str> = v.iter().map(|w| w.folder.as_str()).collect();
+    assert_eq!(folders, ["a", "b", "c"], "{v:?}");
+    assert_eq!(
+        (v[0].action.as_str(), v[0].reason.as_str()),
+        ("merge", "demand")
+    );
+    assert_eq!(
+        v[1], started,
+        "a running merge keeps the decision that started it"
+    );
+    assert_eq!(
+        (v[2].action.as_str(), v[2].reason.as_str()),
+        ("wait", "start")
+    );
+    assert!(!v[2].words.is_empty());
+}
+
+// [A] (rule 6, the reboot rule) What no sync covered is synced while the disk is quiet and no merge runs or starts: never
+// on a merge's path, never on a busy disk, and with its typed reason.
+#[test]
+fn a_quiet_disk_with_no_merge_syncs_what_no_sync_covered() {
+    let (t, s) = (Targets::default(), Settings::default());
+    let sync = decided(Action::Sync, Reason::Undurable { folders: 2 });
+    let mut f = quiet(vec![folder("i", Kind::Idle)], vec![]);
+    f.undurable = 2;
+    let (_, actions) = step(&limit(1), &f, &Event::Look, &t, &s);
+    assert!(actions.contains(&sync), "quiet, no merge: {actions:?}");
+    f.io_pct = Some(20.0);
+    let (_, actions) = step(&limit(1), &f, &Event::Look, &t, &s);
+    assert!(!actions.contains(&sync), "a busy disk: {actions:?}");
+    let mut f = quiet(vec![folder("h", Kind::Waiting)], vec![]);
+    f.undurable = 2;
+    let (_, actions) = step(&limit(1), &f, &Event::Look, &t, &s);
+    assert!(!actions.contains(&sync), "a merge starts: {actions:?}");
+    let mut f = quiet(vec![folder("r", Kind::Running { demanded: true })], vec![]);
+    f.undurable = 2;
+    let (_, actions) = step(&limit(1), &f, &Event::Look, &t, &s);
+    assert!(!actions.contains(&sync), "a merge runs: {actions:?}");
+    f.undurable = 0;
+    f.folders = vec![folder("i", Kind::Idle)];
+    let (_, actions) = step(&limit(1), &f, &Event::Look, &t, &s);
+    assert!(actions.is_empty(), "nothing to sync: {actions:?}");
 }

@@ -252,3 +252,69 @@ fn a_busy_refusal_ends_with_a_new_link() {
         .unwrap();
     }
 }
+
+// [D] pure (standard rule 5; manager 2026-12-22: no stale mirror) `jobs why` of a job that waits for a merge says the
+// runner's settle decision for the folder it waits for, from the runner's last `settle` frame; a frame replaces the
+// copy whole, and the link's loss drops it, so no decision of a gone link is said
+#[test]
+fn jobs_why_says_the_settle_decision_of_the_folder_a_job_waits_for() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            let folder = "output:p/private/author/t/target/o1".to_string();
+            busy_refused(
+                &q,
+                &forseti::WaitReason::MergeWaiting {
+                    output: "target".into(),
+                    folders: vec![folder.clone()],
+                },
+            );
+            let why = |words: &str| forseti::settle::Why {
+                folder: folder.clone(),
+                action: "wait".into(),
+                reason: "pressure".into(),
+                words: words.into(),
+            };
+            frame(
+                &q,
+                "r1",
+                Frame::Settle {
+                    folders: vec![why("first words")],
+                },
+                106,
+            );
+            frame(
+                &q,
+                "r1",
+                Frame::Settle {
+                    folders: vec![why("IO full 61.0 % reached its target")],
+                },
+                106,
+            );
+            let text = |steps: Vec<runstav::methods::runners::WhyStep>| {
+                steps
+                    .into_iter()
+                    .map(|s| s.text)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            let said = text(q.why("x1").await.unwrap());
+            assert!(said.contains("IO full 61.0 % reached its target"), "{said}");
+            assert!(
+                !said.contains("first words"),
+                "the frame replaces the copy whole: {said}"
+            );
+            lost(&q, "r1", 107);
+            let said = text(q.why("x1").await.unwrap());
+            assert!(
+                !said.contains("IO full"),
+                "the link's loss drops the copy: {said}"
+            );
+        })
+    })
+    .unwrap();
+}

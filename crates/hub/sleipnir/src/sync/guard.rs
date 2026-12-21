@@ -860,6 +860,25 @@ fn sweep_blobs(b: &saman::Blocking, root: &Path) {
 /// `Kept` again, `Trashed` renames what is still outside its trash folder and empties it, `Held` is released (the
 /// holder was this runner's, which stopped). Returns how many items it acted on.
 pub fn restart(b: &saman::Blocking, reg: &mut Register) -> usize {
+    let boot = reg.boot().to_string();
+    restart_on_boot(b, reg, &boot)
+}
+
+/// [`restart`] on the machine whose boot id is BOOT now. A boot id other than the one the register saw last (none:
+/// the first start) is a reboot: each folder's record takes it (the reboot rule: a folder that holds anything no sync
+/// covered goes, docs/develop/sleipnir.md "Known durable"), free folders too. The register keeps BOOT after the pass.
+pub fn restart_on_boot(b: &saman::Blocking, reg: &mut Register, boot: &str) -> usize {
+    let rebooted = !reg.boot().is_empty() && reg.boot() != boot;
+    let acted = restart_pass(b, reg, rebooted);
+    if reg.boot() != boot
+        && let Err(e) = reg.set_boot(b, boot)
+    {
+        tracing::warn!(error = %e, "the disk guard: the boot id was not kept");
+    }
+    acted
+}
+
+fn restart_pass(b: &saman::Blocking, reg: &mut Register, rebooted: bool) -> usize {
     let mut acted = 0;
     let now = epoch_s();
     // a pool folder's record first (output-folder review 6.6): a lent folder that no `job-exec` holds crashed, a change
@@ -871,7 +890,8 @@ pub fn restart(b: &saman::Blocking, reg: &mut Register) -> usize {
         let Some(folder) = reg.folder(&id) else {
             continue;
         };
-        if folder.phase == Phase::Free {
+        // after a reboot a free folder takes the restart too: what it holds may not be on the disk
+        if folder.phase == Phase::Free && !(rebooted && !folder.known_durable()) {
             continue;
         }
         let hold_live = claim_live(b, reg, &id);
@@ -882,6 +902,7 @@ pub fn restart(b: &saman::Blocking, reg: &mut Register) -> usize {
         if let Err(e) = reg.folder_event(b, &id, None, |_| FolderEvent::Restart {
             hold_live,
             live_layers,
+            rebooted,
         }) {
             tracing::warn!(id, error = %e, "the disk guard: a folder's record could not be restarted");
             continue;

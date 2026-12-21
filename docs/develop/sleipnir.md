@@ -437,7 +437,10 @@ reclaim, and `memory.low` is set on no slice. What is left of live resizing:
 - **CPU weight.** `weights(running, waiting_p12)`: while P1–P2 jobs wait for CPU, the running P4–P5 job slices get
   `CPUWeight=20`; once they no longer wait, 100 again.
 - **Slow.** The controller's slow of a job is one pool order (`Order::JobSlow`): the slice's `MemoryHigh` at its use and
-  `CPUWeight=1`; the unslow lifts both. The priority weights leave a slowed job alone.
+  `CPUWeight=1`; the unslow lifts both. The priority weights leave a slowed job alone. A job whose memory reads 0 MiB
+  (its slice not read yet) is never a slow candidate (`MemoryHigh=0` would stop it at once), and the order refuses
+  `mib 0` with a typed error (tests: `a_job_whose_memory_reads_zero_is_never_slowed`,
+  `a_slow_at_zero_mib_is_refused_with_a_typed_reason`).
 - **The runner slice's weights** (`<root>.slice`, the allocator design 5.3.6) are the mode's `runner_weight`: 1 while a
   person is at a shared machine, 100 away and on a dedicated one. The pool writes them (`Serve::pool_runner_weight`,
   `Order::RunnerWeights`) at the first look of a `serve` and at each change of mode (the controller's `RunnerWeights`
@@ -1257,8 +1260,16 @@ attempt ends.
     `docs/specs/drgnx/2026-12-20-p6-early-layer-design.md` in the org folder). **The renames of a merge do not sync**: on
     btrfs each directory sync waits for the tree log and a device flush, and a synced rename syncs both its folders
     (desktop, 2026-12-21: a merge of 1,059 entries spent 238 s in about four syncs per entry, under IO pressure of 52 %).
-    After the renames, one `eitri::sync_fs` (`syncfs`) makes them all durable, and only after it returns is `MergeEnd`
-    recorded, under the partition's lock. A crash before that leaves `Changing(Merge)`, which the restart trashes whole;
+    After the renames, one **commit of the directories they changed** makes them durable, and only after it returns is
+    `MergeEnd` recorded, under the partition's lock. The merge collects each directory a rename changed (both sides of
+    the rename, each once: `Moved::dirs`), and `eitri::commit_metadata(dirs)` commits them in the way of the file system
+    (`fstatfs`, `eitri::commit_way`): on btrfs one transaction commit (`BTRFS_IOC_START_SYNC` and `WAIT_SYNC`, which
+    covers every rename of the transaction); on ext4 and xfs one `fsync` of the directory changed last (the journal
+    commits the renames before it in order); on any other file system an `fsync` of each directory in order. It is never
+    a `syncfs` of the whole file system, so it does not wait for the data other jobs wrote (2026-12-22: a merge's
+    `syncfs` waited for every build's dirty pages). Its log line names the directories, the way and the seconds.
+    Tests: `a_merge_names_the_directories_its_renames_changed`,
+    `a_merge_commits_its_directories_and_never_syncs_the_file_system`, `the_commit_way_follows_the_file_system`. A crash before that leaves `Changing(Merge)`, which the restart trashes whole;
     a sync that fails is a failed merge. The log line of each merge (`layer lK merged`) gives the seconds of its parts
     (renames, lock, end), the count and seconds of each kind of call (`readdir`, `stat`, `xattr`, `chmod`, `rename`,
     `set_times`, `sync`: `MergeCalls`), and the machine's IO pressure (`/proc/pressure/io`, `some` and `full` avg10) at
@@ -1362,7 +1373,18 @@ attempt ends.
       as `jobs.sizing.control` does; a project may not change them (`SizingSettings::only_safer`).
     - **Actions** (`settle::Action`, each a `styri::Decision` with its `Reason`, whose code and words the runner's log
       gives for each decision): `Merge { folder, demanded }`, `Yield { folder }`, `Drop { folder }`,
-      `Drain { folder }`, `Limit { n }`.
+      `Drain { folder }`, `Limit { n }`, `Sync` (rule 6).
+    - **The view** (`settle::view`, the frame `settle`): after each step the executor keeps, per folder, the last
+      decision and its reason (`settle::Why { folder, action, reason, words }`): a folder the step decided takes that
+      decision, a running merge keeps the decision that started it, and any other folder that has layers or demand says
+      `wait` with the budget's reason. Only folders that are open or demanded are in it, so it is bounded by the
+      folders, never by the history. `serve` sends it whole when it changes and after each `hello-ok`; the hub replaces
+      its copy (`Runner::settle`) with each frame and drops it when the link goes, so `jobs why` never says a decision
+      of a dead link. `jobs why` of a job held for `MergeWaiting` adds, per folder it waits for, that runner's
+      decision and its words ("the merge of F on R: wait (IO full 61.0 % reached its target: one merge less at once)").
+      Tests: `the_view_holds_the_last_decision_of_each_open_or_demanded_folder`,
+      `the_settle_view_goes_whole_at_each_hello_and_on_change`,
+      `jobs_why_says_the_settle_decision_of_the_folder_a_job_waits_for`.
     - **Executor** (`serve::merges`): the look is one call on the class `serve-settle` (the owed walks, then
       `Pool::settle_facts`); its end runs the step on the owner; a merge (or a drop) is one call per folder on the
       class `serve-merge` (`Ctx::merge_one`, `Pool::merge_folder`), a yield sets that call's stop flag, and its end
@@ -1414,6 +1436,11 @@ attempt ends.
        entries (`merge_into` checks it), it syncs what it moved, and the folder stays `Changing(Merge)` with no call: a
        **paused merge**. A paused merge keeps every borrower off its folder, so a demand for it resumes it first,
        ahead of other demand of the same priority (it is half done). Else the next quiet look resumes it.
+    6. **Durable while quiet** (the reboot rule, below). When the disk is quiet, no merge runs or starts in the step, and
+       folders that no job holds keep what no sync covered (`Facts::undurable`), `step` gives `Sync` with the reason
+       `undurable`. The executor runs one `syncfs` of the runner folder's file system on the class `serve-merge` (one at
+       a time, `durable::sync_durable`), then each folder's record takes `Synced`. A sync is never on a merge's path.
+       Test: `a_quiet_disk_with_no_merge_syncs_what_no_sync_covered`.
 
     **A merge of a chain, resumable.** `MergeBegin { id }` names the newest good closed layer; the merge moves its
     chain into the folder from the bottom (`l1` first), and records each layer done (`MergeStep { id }`, under the
@@ -1440,6 +1467,30 @@ attempt ends.
     layers left in its chain); the layer folders of the chain's steps done are gone from the record. The layer folders
     the record does not name are removed (`sweep_layers`). The scheduler's budget starts at 1 (`Event::Restart`). A
     restart twice is a restart once.
+  - *Known durable* (the reboot rule; the user approved it 2026-12-22). A merge commits its renames, but a job's files
+    in a layer, and a folder's own files after a release, are in the page cache until the kernel writes them. After a
+    power loss or a reboot a file the record names can be empty or short, and cargo would take it as valid. So a
+    folder's record says what of it is **known durable**: written to the disk by a sync that the record saw
+    (`Folder::durable`, one field, written only by `transition`).
+    - `durable.data`: the folder's own files. `Folder::changes` counts each change of them (a lend, a release, an
+      unfinished end, each merge step and end, a prune); each change clears `durable.data`.
+    - `durable.layers`: the closed layers whose files are on the disk. A layer that leaves the record leaves it too.
+    - `Synced { changes, layers }` is the end of a sync that the host began after it read the record: it marks the
+      layers that were closed at that read and are still on record, and `durable.data` only when no change came
+      between the read and the end (`changes` is still the same). What closed or changed during the sync is not covered.
+    - A folder is known durable (`Folder::known_durable`) when its own files are covered (or it had no change, or its
+      content is `Unknown` and claims nothing) and every closed good layer is covered. An open layer is a job's of this
+      boot: no reboot keeps its job.
+    - Two syncs make folders durable, never one on a merge's path: the settle scheduler's quiet-band `Sync` (rule 6),
+      and the orderly stop (`Serve::end`), which runs one `syncfs` and marks every closed layer and every folder.
+    - **After a reboot** (the register's boot id, `Register::boot`, differs from the machine's at the restart pass,
+      `guard::restart_on_boot`), each folder that is not known durable, a free one too, goes: its content becomes
+      `Unknown { why: Reboot }`, its layers leave the record (their folders go with `sweep_layers`) and it is `Free`.
+      A folder that is known durable stays as it was. A restart of the runner alone, with the same boot id, changes
+      nothing of it.
+
+    Tests: `a_reboot_keeps_a_folder_only_when_a_sync_covered_all_of_it`, `a_quiet_sync_marks_only_what_closed_before_it`,
+    `an_orderly_stop_marks_every_closed_layer`.
   - A scratch view over a folder is a layer on record that always closes as not good: it blocks a merge while it reads the
     folder and is removed at its end (`release_scratch`).
   - Where the merged view differs from what the job saw: a job that wrote through a hard link into the lower file in
@@ -1731,6 +1782,7 @@ does not parse.
 | `ceiling` | runner → hub | `mib`: the machine's ceiling changed after the `hello-ok` (a new `machine` frame); the hub takes it as the runner's ceiling |
 | `outputs-free` | runner → hub | `folders`: a settle of the output pool ended (merges and walks) and that many folders are lendable; the hub gives back the jobs it refused for an output folder (`output-busy`, `merge-waiting`) |
 | `demand` | hub → runner | `folders`: per pool folder that a held job's `merge-waiting` names, `{folder, priority, dependents, waiting}` (the highest effective priority of the jobs that wait for its merge, the most dependents of one of them, how many wait); the settle scheduler's demand, on change (protocol 21; an empty one only after one that was not) |
+| `settle` | runner → hub | `folders`: the settle scheduler's view, whole: per pool folder that is open or demanded, `{folder, action, reason, words}` (its last decision, `wait` with the budget's reason when none); sent on change and after each `hello-ok`; the hub replaces its copy with each frame and drops it with the link (protocol 21) |
 | `disk` | runner → hub | `forseti::disk::DiskReport`: free and total bytes, what drgnx keeps, the owner's quota, btrfs's unallocated bytes, the use per kind, the items changed since the last report and the ids gone; after `hello-ok` (all items) and after every guard pass |
 | `pins` | hub → runner | `forseti::disk::Pins`: what is in use (active) and what queued jobs and the user keep (pinned); sent at every change (hello, a report, a commit, a job that enters the queue or ends); the runner keeps the last in `pins.json` and plans with it while no hub speaks to it |
 | `evict` / `evicted` | hub → runner / back | the user's `runner reclaim` order (the hub sends none after a report): its number, the item ids, why; each outcome (`Evicted`), with the order's number, or none for the runner's own pass |
@@ -2052,8 +2104,14 @@ removal whose trash folder holds another removal's `<i>` moves its path to `<i>-
 When the hub collects an attempt (`done`), the private folders of its declared outputs (`outputs/NAME` of its job folder)
 are removed on the guard's class (`Serve::drop_private_outputs`); its log, result and records stay for their `keep`
 (desktop, 2026-12-21: such folders of collected jobs held 75 GiB for a day). Test:
-`a_collected_attempt_loses_its_private_output_folders_and_keeps_its_records`.
-An admitted attempt joins the register as a job folder; a checkout as its slot and build dir. `finish` adds
+`a_collected_attempt_loses_its_private_output_folders_and_keeps_its_records`. A removal that fails (the class refused
+the call, or the folder was busy) is **owed**: one set in `serve` (`Serve::private_owed`, its one writer the drop's end)
+keeps the attempt's folder and outputs, and the next settle's end gives the whole set again
+(`Serve::private_owed_go`), so no folder of a collected attempt stays for ever. Test:
+`a_refused_private_folder_removal_is_owed_and_runs_at_the_next_settle`.
+An admitted attempt joins the register as a job folder; a checkout as its slot and build dir. The admission writes the
+phase row `admit` into the attempt's phases (from the top of the offer's call to its written `meta`), so a job's time
+from its offer to its start shows the runner's part (test: `an_admission_notes_its_phase`). `finish` adds
 `disk_gib` (the folder and its build dir, measured) to the result. Admission counts the running jobs' declared need
 they have not used yet (`Offer.disk_unused_gib`).
 
