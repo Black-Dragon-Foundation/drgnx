@@ -149,6 +149,31 @@ fn a_deadline_or_a_second_build_runs_whole() {
     );
 }
 
+/// [D] A stop ends the build and the hashing with a kill of their container first (state-outlives-owner: a build that
+/// runs on for a cancelled attempt is a command with no owner); a waiting attempt has no command to kill.
+#[test]
+fn a_stop_kills_the_command_of_a_running_phase() {
+    for running in [
+        Phase::Building {
+            prep: (),
+            output: spec(),
+        },
+        Phase::Hashing {
+            prep: (),
+            output: spec(),
+        },
+    ] {
+        let (next, acts) = running.transition(Event::Stop);
+        assert!(next.is_none());
+        assert_eq!(acts, vec![Act::KillRun, Act::Cancelled { prep: () }]);
+    }
+    for waiting in [listed(None), built()] {
+        let (next, acts) = waiting.transition(Event::Stop);
+        assert!(next.is_none());
+        assert_eq!(acts, vec![Act::Cancelled { prep: () }]);
+    }
+}
+
 /// [D] An event that does not belong to the state changes nothing: a plan while it builds, a build's end while it waits.
 #[test]
 fn a_foreign_event_changes_nothing() {
@@ -216,9 +241,13 @@ proptest! {
             state = next;
         }
         if let Some(p) = state {
+            let runs = matches!(p, Phase::Building { .. } | Phase::Hashing { .. });
             let (stop, acts) = p.transition(Event::Stop);
             prop_assert!(stop.is_none());
-            prop_assert_eq!(acts, vec![Act::Cancelled { prep: () }]);
+            // a phase that runs a command in the attempt's container ends it with its owner
+            let mut want = if runs { vec![Act::KillRun] } else { vec![] };
+            want.push(Act::Cancelled { prep: () });
+            prop_assert_eq!(acts, want);
         }
     }
 

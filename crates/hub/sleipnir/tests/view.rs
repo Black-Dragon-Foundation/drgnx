@@ -562,6 +562,67 @@ fn bwrap_runs_inside_the_view() {
     .unwrap();
 }
 
+/// The variable that makes this test binary act as the test program under the wrapper (the row below runs itself).
+const G5_CHILD: &str = "DRGNX_VIEW_G5_CHILD";
+
+/// [D] (design G5) The recorder's seccomp listener installs inside the view: a process that the wrapper started makes
+/// the njosn filter (`NEW_LISTENER` after `no_new_privs`) and gets its listener fd, as the shim does for a traced job.
+/// This binary is the test program: run by the row, it is the wrapper's child, and its own pass is the proof.
+#[test]
+fn a_seccomp_listener_installs_inside_the_view() {
+    if stig::var_os(G5_CHILD).is_some() {
+        let o = njosn::InstallOptions {
+            calls: njosn::CallSet::Reads,
+            wait_killable: false,
+            restart_before_recv: false,
+        };
+        let fd = njosn::install(&o);
+        assert!(fd.is_ok(), "no listener inside the view: {fd:?}");
+        return;
+    }
+    saman::entry(|b| {
+        let fx = fixture(b);
+        // the program is this test binary: the table names it by the path and the digest the wrapper checks
+        let me = eitri::fs::canonicalize(b, std::env::current_exe().unwrap()).unwrap();
+        let program = eitri::read_file(b, &me, 1 << 31).unwrap();
+        eitri::replace_file_mode(b, &fx.exe(), &program, 0o755).unwrap();
+        let ent = ExeEntry {
+            sha256: hex(&program),
+            view: forseti::unitkey::UnitView {
+                unit: "u".into(),
+                tree: vec!["crates/u".into()],
+                git: false,
+                outputs: vec![],
+                exes: vec![("target/debug/t1".into(), hex(&program))],
+            },
+        };
+        write_table(b, &fx, &classes(&fx), &ent);
+        let mut spec = support::spec(
+            VIEW,
+            &[
+                fx.exe().to_str().unwrap(),
+                "--exact",
+                "a_seccomp_listener_installs_inside_the_view",
+                "--test-threads=1",
+            ],
+            &[
+                ("DRGNX_VIEW_TABLE", fx.table().as_os_str()),
+                (G5_CHILD, std::ffi::OsStr::new("1")),
+            ],
+        );
+        spec.cwd = Some(fx.work().join("crates/u"));
+        let out = support::run(b, spec);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            out.stderr_text()
+        );
+    })
+    .unwrap();
+}
+
 /// The cost of the wrapper (the design's 6.7): the time from the start of `drgnx-view` to the end of a program that
 /// does nothing, over many enters, and the rate of the program's sha256. A row fails over a generous bound only; the
 /// numbers are in its message when it does, and the manager's run reads them from a failing bound of 0.

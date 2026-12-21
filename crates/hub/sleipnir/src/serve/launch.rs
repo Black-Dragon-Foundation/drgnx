@@ -652,6 +652,8 @@ impl<W: Write + 'static> Serve<W> {
             }
             Act::Pass { prep } => self.end_unrun(r, *prep, Verdict::Pass, "units-skip"),
             Act::Red { prep } => self.end_unrun(r, *prep, Verdict::Red, "build-red"),
+            // the cancel kills the container (`Serve::cancel`)
+            Act::KillRun => Next::Go,
             // the cancel writes the result; what the wait held goes with the prepared launch
             Act::Cancelled { prep } => {
                 drop(prep);

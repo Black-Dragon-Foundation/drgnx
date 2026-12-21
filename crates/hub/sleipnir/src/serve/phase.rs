@@ -72,6 +72,8 @@ pub(super) enum Act<P> {
     Pass { prep: P },
     /// End red (the build failed; its log is the attempt's).
     Red { prep: P },
+    /// Kill the command that the build or the hashing runs in the attempt's container (the owner's one end step).
+    KillRun,
     /// End as cancelled.
     Cancelled { prep: P },
 }
