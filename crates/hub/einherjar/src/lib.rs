@@ -229,9 +229,10 @@ impl Hub {
         self.find_process(id).ok()?.take_gateway()
     }
 
-    /// Who the session SID is, for the matrix's columns (none for a session the hub does not hold).
+    /// Who the session SID is, for the matrix's columns, as its row says now (none for a session the hub does not hold).
     pub fn who(&self, sid: &str) -> Option<norn::matrix::Who> {
-        self.find_process(sid).ok().map(|s| s.who())
+        // its cell's view of its row: known while no process serves it too (a restored session that resumes)
+        self.find_cell(sid).ok().and_then(|c| c.who())
     }
 
     /// The worktree session SID works in (none for a session the hub does not hold).

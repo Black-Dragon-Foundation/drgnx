@@ -192,7 +192,7 @@ impl Session {
     /// door, its own tools see the checkout read-only.
     pub fn project_chat(&self) -> bool {
         is_project_chat(
-            self.role,
+            self.role(),
             self.document.is_some(),
             self.cwd == launch::scratch_path(&runstav::paths::Env::process(), &self.id),
         )
@@ -210,7 +210,7 @@ impl Session {
     /// The session's matrix cells now.
     pub(super) async fn cells_now(&self) -> Result<norn::matrix::Effective, String> {
         let who = Who {
-            role: Some(self.role),
+            role: Some(self.role()),
             agent: Some(self.profile.clone()),
             provider: self.provider.clone(),
         };
