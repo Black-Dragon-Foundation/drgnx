@@ -52,6 +52,7 @@ vitni = { path = "../vitni", version = "0.1.0" }
 spurn = { path = "../../std/spurn", version = "0.1.0" }  # the terminal's yes or no
 villa.workspace = true
 serde_json.workspace = true
+skyggna = { path = "../skyggna", version = "0.1.0" }  # `launch::jsonc`, the one JSONC reader: Zed's settings file
 rustix.workspace = true
 tracing.workspace = true
 

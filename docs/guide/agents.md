@@ -27,8 +27,12 @@ ratatoskr agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--
 - Only drgnx's own entries are touched: the `drgnx-*` MCP servers, the hook whose command runs `ratatoskr agents hook`,
   the `drgnx-*` skills and the block between `<!-- drgnx:begin … -->` and `<!-- drgnx:end -->`. Your own servers,
   hooks, skills and text stay as they are. A file that held only drgnx's entries is removed.
-- If a file does not read (JSON with comments, say), setup stops before it writes anything and names the file. Add
-  the entries by hand, or remove the comments.
+- A settings file with comments or trailing commas (JSONC, as Zed's `settings.json` often is) reads, and `--check`
+  says what differs. Setup never rewrites such a file, because a rewrite would lose your comments: it writes nothing at
+  all, names the file and the entries, and you add them by hand (the plan line says so). After that, the plan has
+  nothing to do for that file.
+- If a file does not read at all, setup stops before it writes anything and names the file. Fix it, or add the entries
+  by hand.
 
 What each CLI gets:
 
