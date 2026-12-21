@@ -10,6 +10,7 @@ mod disk_policy;
 mod events;
 mod events_props;
 mod findings;
+mod finished_cost;
 mod free_for_jobs;
 mod frozen_move;
 mod health_relink;

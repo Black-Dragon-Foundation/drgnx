@@ -52,6 +52,15 @@ impl Kinds {
         e.longest = e.longest.max(took);
     }
 
+    /// What the messages of KIND have taken since the owner began.
+    pub fn spent(&self, kind: &str) -> Spent {
+        saman::lock(&self.state)
+            .by
+            .get(kind)
+            .copied()
+            .unwrap_or_default()
+    }
+
     /// How many messages the owner has ended since it began: it grows when the owner makes progress.
     pub fn ended(&self) -> u64 {
         saman::lock(&self.state).by.values().map(|e| e.count).sum()
