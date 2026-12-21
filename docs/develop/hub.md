@@ -953,7 +953,11 @@ hub crate defines a line limit of its own. A client's line to the hub is at most
 - An answer over `MAX_HUB_LINE` is never sent cut. It is the error `too-large` on the request's id:
   `{"id", "error": {"code": "too-large", "message", "data": {"method", "bytes", "limit", "narrow": [..]}}}`. `narrow`
   names the params of the method that ask for less (`limit`, `top`, `cursor`, `n`, `max_bytes`, ... read from the method's
-  own params); the message says so.
+  own params); the message says so. `bytes` is the answer's size; where the hub refused the answer before it wrote it,
+  it is at least that many bytes. The hub first adds up the answer's strings and keys (one step per node, never per
+  byte): when that lower bound is over the limit, the answer is refused with no serialization, and `bytes` is the bound.
+  An answer whose bound is over 1 MiB is serialized and measured on a blocking thread, never on the connection's
+  worker (`front::answer_line_off`); a smaller one as it is.
 - An event over `MAX_HUB_LINE` is sent as the event `too-large` with `{event, bytes, limit}`, so a subscriber reads again
   what the event announced (the bus: from the version it has). It is no longer dropped with a log line only.
 - A client that meets a line over the limit (a hub of another version) reads it to its end and turns it into the same
