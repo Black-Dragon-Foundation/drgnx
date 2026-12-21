@@ -318,7 +318,8 @@ whether it is there).
 **Containers inside a job: `nested-containers`.** A stage that names it (`features = ["nested-containers"]`) runs its own
 podman containers, for example a fleet of fake runners. Its job is id 0 of its own user namespace, which is your user on
 the machine: `--user=0:0` in place of `--userns=keep-id`, the capabilities CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID,
-SETFCAP, SYS_ADMIN, NET_ADMIN and KILL inside that namespace only, and the `sandbox` arguments. `no-new-privileges`, the
+SETFCAP, SYS_ADMIN, NET_ADMIN, KILL and SYS_CHROOT (its podman unpacks image layers in a chroot) inside that namespace
+only, and the `sandbox` arguments. `no-new-privileges`, the
 default seccomp profile and "no network" stay. Everything it starts is in its own cgroup, so its memory and CPU caps
 cover it. It is off by default:
 - the machine offers it only when its podman is rootless, it has cgroup v2, unprivileged user namespaces (and no AppArmor
