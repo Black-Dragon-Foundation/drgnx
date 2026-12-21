@@ -1096,7 +1096,7 @@ An artifact is a build output a later job uses; the runner builds it itself and 
   key and in the slot family, and no host path is mounted for a tool.
 - **Placeholders** (`artifact::expand`), expanded on the runner where the paths are: `{src}`, `{out}`, `{build}` (an
   artifact build's build folder), `{out:NAME}` (a declared output's path inside), `{art:NAME}` (`/art/NAME`, read-only), `{cache:NAME}`, `{gate:NAME}`, `{input.NAME}`, `{jobs}`, `{deadline}`,
-  `{island}` and `{key:NAME}`. An unknown or unset one is refused by name and nothing expands to an empty string; `{{`
+  `{island}`, `{prev}` (a fetch build's copy of its newest earlier folder) and `{key:NAME}`. An unknown or unset one is refused by name and nothing expands to an empty string; `{{`
   and `}}` are literal braces. The refusal is the pack's (its error's detail is `infra::PACK`): the attempt ends
   `infra: pack` (`forseti::classify::cant_start`), which is never a strike against the runner. `vordr`'s pack lint
   refuses `{build}` and a bare `{out}` in a stage before any job is made: a stage writes to its preset's outputs. A key is only the whole value of an environment entry and goes through
@@ -2296,6 +2296,12 @@ runner resumes there: at most 60 % plus 1 MiB is sent again, and the commit arri
   A `files`-preset job that calls `files::fetch` is the W2 presets' work.
 - `fetch.json`'s `hosts_opened` are the hosts the job's proxy connected to: the helper appends each `Reached` host to
   the attempt's `net-reached` file, and `artifacts::done` reads it.
+- `fetch.json` also holds the entry's `name` and `made` (epoch s), both from `fetch::finish`, the one writer.
+  `fetch::newest` reads the store's committed `<project>@<variant>@fetch@*` folders at each call (no cache) and gives
+  the newest of the same name whose key is not the one being built. For a fetch whose steps name `{prev}`,
+  `artifacts::prepare` makes a hard-link copy of it at `<job>/prev` (`fetch::link_copy`; an empty folder when there is
+  none) and mounts it read-only at `/art/_prev`: the disk guard may remove the original during the job, and the copy
+  goes with the job's folder. A fetch that also uses an artifact named `_prev` is refused.
 - `UseMount::At` mounts a store tree read-only at `/work/AT`. `UseMount::Cow` mounts it with a podman overlay
   (`:O,upperdir,workdir`).
 - `Frame::Start.net` carries the project's `net` allow entries (normal form, serde default). `net::check_launch_hosts`

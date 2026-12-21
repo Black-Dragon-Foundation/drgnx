@@ -125,6 +125,10 @@ fn runner_refusal(
         ctx.out = Some("/out".into());
         ctx.build = "/outputs/build".into();
     }
+    // a fetch build has its earlier folder (`{prev}`), as `prepare` gives it
+    if d.build.as_ref().is_some_and(|b| b.kind == "fetch") {
+        ctx.prev = Some(art_inside("_prev"));
+    }
     for o in &d.outputs {
         let inside = overlay::output_inside(std::path::Path::new(""), o);
         ctx.outputs.insert(o.name.clone(), inside);

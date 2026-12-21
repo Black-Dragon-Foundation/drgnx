@@ -129,6 +129,8 @@ pub(crate) const PLACEHOLDERS: &[&str] = &[
     "island",
     "scope",
     "scope-features",
+    // a fetch's newest earlier folder of the same entry: only in a fetch's `steps`
+    "prev",
 ];
 pub(crate) const NAMED_PLACEHOLDERS: &[&str] = &["art", "cache", "key"];
 const STATS: &[&str] = &["command", "reader"];
@@ -463,7 +465,7 @@ pub(crate) fn env_pairs(cx: &mut Cx, item: &Item, what: &str) -> Vec<(String, St
     for (k, v) in t.iter() {
         match v.as_str() {
             Some(s) => {
-                placeholders(cx, v.span(), s, true);
+                placeholders(cx, v.span(), s, true, false);
                 out.push((k.to_string(), s.to_string()));
             }
             None => cx.err(v.span(), format!("`{what}.{k}` is a string")),
@@ -473,11 +475,17 @@ pub(crate) fn env_pairs(cx: &mut Cx, item: &Item, what: &str) -> Vec<(String, St
 }
 
 /// A `{name}` in S that the pack may not use: unknown names are refused, the ones that ship later say so. `{key:NAME}`
-/// is allowed only where KEYS_OK (an `env` value). `${…}` and text that is no placeholder (`{ }`, `{1,2}`) pass.
-fn placeholders(cx: &mut Cx, span: Option<Range<usize>>, s: &str, keys_ok: bool) {
+/// is allowed only where KEYS_OK (an `env` value), `{prev}` only where PREV_OK (a fetch's `steps`). `${…}` and text that
+/// is no placeholder (`{ }`, `{1,2}`) pass.
+fn placeholders(cx: &mut Cx, span: Option<Range<usize>>, s: &str, keys_ok: bool, prev_ok: bool) {
     for name in placeholder_names(s) {
         let head = name.split([':', '.']).next().unwrap_or("");
         match head {
+            "prev" if prev_ok => {}
+            "prev" => cx.err(
+                span.clone(),
+                "`{prev}` is a fetch's earlier folder: it is allowed only in a fetch artifact's `steps`",
+            ),
             h if PLACEHOLDERS.contains(&h) => {}
             "art" | "cache" if name.contains(':') => {}
             "key" if name.contains(':') && keys_ok => {}
@@ -856,12 +864,13 @@ fn entry(
         );
     }
     // steps and run hold placeholders; so do dir and env
+    let fetch = artifact && kind.as_deref() == Some("fetch");
     for k in ["run", "steps", "dir"] {
         if let Some(v) = t.get(k) {
             let mut all = vec![];
             collect_strings(v, &mut all);
             for s in all {
-                placeholders(cx, v.span(), &s, false);
+                placeholders(cx, v.span(), &s, false, fetch && k == "steps");
             }
         }
     }
@@ -2495,6 +2504,42 @@ max-age = { everything = "24h" }
     }
 
     /// [D] pure: `key-toolchain` is `true` or `false`, and only a fetch artifact has it: a command artifact and a stage
+    /// [D] pure (incremental deps-cargo, B14 design note): `{prev}`, the runner's copy of the newest earlier folder of the
+    /// same fetch, is named only in a fetch artifact's steps; a stage, a command artifact, a fetch's `env` that names it
+    /// is refused at its line
+    #[test]
+    fn prev_is_named_only_in_a_fetchs_steps() {
+        let fetch = |steps: &str, extra: &str| {
+            hello_c()
+                + &format!(
+                    "\n[[artifact]]\nname = \"pull\"\nkind = \"fetch\"\ntoolchain = \"gcc\"\nhosts = [\"crates.io:443\"]\n{extra}\nsteps = [{steps}]\n"
+                )
+        };
+        let ok = refused(&fetch("[\"sh\", \"-c\", \"cp -R {prev}/a {out}/a\"]", ""));
+        assert!(ok.is_empty(), "{ok:?}");
+        for (what, text) in [
+            (
+                "a fetch's env",
+                fetch("[\"get\"]", "env = { P = \"{prev}\" }"),
+            ),
+            (
+                "a stage",
+                hello_c() + "\n[[stage]]\nname = \"p\"\nrun = [\"ls\", \"{prev}\"]\n",
+            ),
+            (
+                "a command artifact",
+                hello_c().replace("kind = \"command\"", "kind = \"command\"\ndir = \"{prev}\""),
+            ),
+        ] {
+            let e = refused(&text);
+            assert!(
+                e.iter()
+                    .any(|e| e.msg.contains("`{prev}`") && e.msg.contains("fetch")),
+                "{what}: {e:?}"
+            );
+        }
+    }
+
     /// refuse it with its line
     #[test]
     fn key_toolchain_is_for_a_fetch_artifact_only() {
@@ -2814,18 +2859,21 @@ max-age = { everything = "24h" }
             field(env, "CARGO_HOME"),
             Some(&Canon::Str("{art:deps-cargo-resolve}".into()))
         );
-        // both fetches see the manifests and the locks: a change of either is a new artifact
-        for name in ["deps-cargo", "deps-cargo-resolve"] {
-            let pins = &p.entry(name).unwrap().pins;
-            assert!(
-                pins.contains(&"**/Cargo.toml".to_string()),
-                "{name}: {pins:?}"
-            );
-            assert!(
-                pins.contains(&"**/Cargo.lock".to_string()),
-                "{name}: {pins:?}"
-            );
+        // the locked fetch is the list of the lock files, unpacked: only the locks change its crates, so only they are
+        // its key (a manifest edit with the same lock is the same artifact; the manager, 2026-12-21). It needs no config
+        // and no tree. The resolving fetch runs `cargo vendor` over the manifests: they, the config and the target files
+        // are its inputs too.
+        let locked = p.entry("deps-cargo").unwrap();
+        assert_eq!(locked.pins, ["**/Cargo.lock"], "deps-cargo");
+        let raw = |e: &Entry, k: &str| strs_of(field(&e.raw, k));
+        assert_eq!(raw(locked, "config"), Vec::<String>::new(), "deps-cargo");
+        assert_eq!(raw(locked, "tree"), Vec::<String>::new(), "deps-cargo");
+        let res = p.entry("deps-cargo-resolve").unwrap();
+        for want in ["**/Cargo.lock", "**/Cargo.toml"] {
+            assert!(res.pins.contains(&want.to_string()), "{:?}", res.pins);
         }
+        assert!(raw(res, "config").contains(&".cargo/config.toml".to_string()));
+        assert!(raw(res, "tree").contains(&"**/src/lib.rs".to_string()));
     }
 
     fn name_cmd(stage: &str) -> &'static str {

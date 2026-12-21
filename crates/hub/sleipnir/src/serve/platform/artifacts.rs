@@ -26,6 +26,10 @@ use crate::linux::podman::{
 use super::OUTPUTS_DIR;
 /// Where an artifact build sees its build folder (`{build}`).
 const BUILD_INSIDE: &str = "/outputs/build";
+/// A fetch's copy of its newest earlier folder (`{prev}`): the mount's name (a fetch that also uses an artifact of
+/// this name is refused) and where the job sees it.
+const PREV_NAME: &str = "_prev";
+const PREV_INSIDE: &str = "/art/_prev";
 
 /// An artifact build's build folder on the host: one folder of the attempt's outputs.
 fn build_dir(dir: &Path) -> PathBuf {
@@ -454,6 +458,30 @@ pub(super) fn prepare(
             };
         ctx.out = Some(OUT_INSIDE.into());
         out = Some(part);
+        // a fetch whose steps name `{prev}` starts from the newest earlier folder of its entry: the job's own copy of it
+        // (hard links), so a removal of the original during the job takes nothing from it; none is an empty folder
+        if b.kind == "fetch" && b.steps.iter().flatten().any(|s| s.contains("{prev}")) {
+            if ctx.arts.contains_key(PREV_NAME) {
+                return Err(villa::Error::invalid(format!(
+                    "a fetch that names {{prev}} may not use an artifact named {PREV_NAME}"
+                )));
+            }
+            let fetch = variant(spec, "fetch");
+            let earlier =
+                crate::artifact::fetch::newest(b2, &store, project, fetch, &b.name, &b.key);
+            let host = dir.join("prev");
+            // a prepare made again in the same folder makes its copy again
+            if eitri::fs::present(b2, &host) {
+                eitri::fs::remove_dir_all(b2, &host)
+                    .map_err(|e| villa::Error::io(format!("{}: {e}", host.display())))?;
+            }
+            crate::artifact::fetch::link_copy(b2, earlier.as_deref(), &host)?;
+            uses.push(UseMount::Dir {
+                host,
+                name: PREV_NAME.into(),
+            });
+            ctx.prev = Some(PREV_INSIDE.into());
+        }
     }
     // the argv and the variables; the job's tools are looked up in its image before its command, whatever command it is
     // now (the pack's, or a units plan's)
@@ -862,7 +890,11 @@ pub(super) fn done_with(
             let reached = eitri::fs::read_to_string(b2, dir.join(crate::net::REACHED_FILE))
                 .map(|t| crate::net::reached_hosts(&t))
                 .unwrap_or_default();
-            crate::artifact::fetch::finish(b2, part, passed, &b.key.0, &reached, &mut reg, now)?;
+            let of = crate::artifact::fetch::FetchOf {
+                key: &b.key.0,
+                name: &b.name,
+            };
+            crate::artifact::fetch::finish(b2, part, passed, of, &reached, &mut reg, now)?;
         }
         "image" => {
             // the image this job built (its iidfile) is named on the job folder's item before anything else happens, so
@@ -1336,6 +1368,78 @@ mod tests {
             prepare(b, &root, &dir2, &src, &bad, &at2, &ra).unwrap();
             done(b, &root, &dir2, &bad, false).unwrap();
             assert!(committed(b, &store, p, bad.role, "fetch", &bkey).is_none());
+        })
+        .unwrap();
+    }
+
+    /// [D] tmpfs root (incremental deps-cargo). A fetch whose steps name `{prev}` gets the newest earlier folder of the
+    /// same entry as a copy of the job's own (so the disk guard's removal of the original takes nothing from it), mounted
+    /// read-only, and `{prev}` names it; with no earlier folder it is an empty folder. A fetch that does not name it gets
+    /// no such mount.
+    #[test]
+    fn a_fetch_that_names_prev_gets_a_copy_of_the_newest_earlier_folder() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (root, _, src) = folders(b, t.path());
+            let ra = RunnerArgs::local("0000aaaa");
+            let steps = vec![vec![
+                "cp".to_string(),
+                "-R".into(),
+                "{prev}/x".into(),
+                "{out}/x".into(),
+            ]];
+            let with_prev = |c: char| {
+                let mut s = fetch_spec(c);
+                s.derived.build.as_mut().unwrap().steps = steps.clone();
+                s
+            };
+            // the job's mount of its earlier folder, and the argv
+            let run = |spec: &JobSpec, job: &str| {
+                let dir = t.path().join(job);
+                eitri::fs::create_dir_all(b, &dir).unwrap();
+                let at = Attempt {
+                    id: job,
+                    pooled: &[],
+                    jobs: 1,
+                };
+                let Plan::Run(r) = prepare(b, &root, &dir, &src, spec, &at, &ra).unwrap() else {
+                    panic!("a container job")
+                };
+                let prev = r.uses.iter().find_map(|u| match u {
+                    UseMount::Dir { host, name } if name == PREV_NAME => Some(host.clone()),
+                    _ => None,
+                });
+                (dir, r, prev)
+            };
+            let first = with_prev('a');
+            let (dir1, r1, prev1) = run(&first, "j1");
+            let prev1 = prev1.expect("a fetch that names {prev} gets the mount");
+            assert!(prev1.starts_with(&dir1), "the job's own copy: {prev1:?}");
+            assert!(
+                eitri::fs::read_dir(b, &prev1).unwrap().next().is_none(),
+                "no earlier folder: empty"
+            );
+            assert!(
+                // the steps run as one script: the path is a word of it
+                r1.argv
+                    .iter()
+                    .any(|a| a.contains(&format!("'{PREV_INSIDE}/x'"))),
+                "{:?}",
+                r1.argv
+            );
+            eitri::fs::write(b, r1.out.unwrap().join("x"), "one").unwrap();
+            done(b, &root, &dir1, &first, true).unwrap();
+            // the second fetch of the entry: a copy of the first's folder
+            let (dir2, _, prev2) = run(&with_prev('b'), "j2");
+            let prev2 = prev2.expect("the mount");
+            assert!(prev2.starts_with(&dir2), "{prev2:?}");
+            assert_eq!(
+                eitri::fs::read_to_string(b, prev2.join("x")).unwrap(),
+                "one"
+            );
+            // a fetch that does not name it
+            let (_, _, none) = run(&fetch_spec('c'), "j3");
+            assert_eq!(none, None);
         })
         .unwrap();
     }

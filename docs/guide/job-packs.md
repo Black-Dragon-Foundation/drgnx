@@ -469,8 +469,21 @@ tree = [...] }` to replace those lists, or `deps = false` to turn it off) gets, 
 names (`Cargo.lock`, `**/Cargo.lock`) uses the artifact `deps-PRESET-resolve`, not `deps-PRESET`. For cargo, the plain
 fetch runs `cargo vendor --locked` and fails on a lock that is stale; the resolving fetch runs the same `cargo vendor`
 with no `--locked`, on its own copy of the tree, for the root workspace and each workspace below it, so the stage that
-makes the lock can start. Its key holds the manifests (`**/Cargo.toml`) as well as the locks, so a changed manifest
-makes a new fetch. Every other stage keeps `deps-PRESET` with `--locked`.
+makes the lock can start. Every other stage keeps `deps-PRESET` with `--locked`.
+
+**The key of each fetch is what changes its packages.** `deps-cargo` only unpacks the crates that the lock files list,
+so its `pins` are the lock files only (`**/Cargo.lock`), with no `config` and no `tree`: a manifest edit with the same
+lock is the same artifact. The resolving fetch reads the manifests, the config and the target files (`cargo vendor`
+does), so a preset gives it its own lists: `resolve-pins`, `resolve-config` and `resolve-tree` (cargo: the locks and
+`**/Cargo.toml`, `.cargo/config.toml` and the toolchain files, and `src/lib.rs`, `src/main.rs`, `build.rs`,
+`src/bin/*.rs`). A preset that gives none uses the locked fetch's lists for both.
+
+**`{prev}`: the earlier folder.** A fetch's `steps` (and only those) may name `{prev}`: the runner's read-only copy of
+the newest earlier folder of the same entry that it holds (same project, same name, another key), or an empty folder
+when there is none. The copy is the job's own (hard links), so a removal of the original during the job takes nothing
+from it. `cargo` uses it: a crate whose vendored folder in `{prev}` has the same `.cargo-checksum.json` (the crate
+file's own SHA-256) is copied, not unpacked, and the step prints `vendor: K kept, U unpacked`. The folder it makes is
+the same, file by file, as a fetch with no earlier folder.
 
 ### A closure of packages: `closure` and `key = false`
 
@@ -523,7 +536,7 @@ never comes from a file of the branch.)
 
 | Preset | Shape | Pins | Hosts |
 |---|---|---|---|
-| `cargo` | `vendor` (the crates of every `Cargo.lock` downloaded from the list and unpacked offline, a `cow` CARGO_HOME; the resolving fetch runs `cargo vendor`) | `**/Cargo.lock`, `**/Cargo.toml` | `index.crates.io`, `static.crates.io` |
+| `cargo` | `vendor` (the crates of every `Cargo.lock` downloaded from the list and unpacked offline, a `cow` CARGO_HOME; the resolving fetch runs `cargo vendor`) | `**/Cargo.lock` (the resolving fetch: also `**/Cargo.toml`) | `index.crates.io`, `static.crates.io` |
 | `go` | `vendor` (`go mod vendor`, `-mod=vendor`) | `**/go.mod`, `**/go.sum` | `proxy.golang.org`, `sum.golang.org` |
 | `python` | `vendor` (wheels with `pip download --require-hashes`, `PIP_FIND_LINKS`) | `requirements*.txt` | `pypi.org`, `files.pythonhosted.org` |
 | `npm`, `pnpm`, `yarn` | `cache` of the package manager (`npm ci`, `pnpm fetch`, `yarn install`) | `package.json` files and the lock file | `registry.npmjs.org` (`yarn`: and `registry.yarnpkg.com`) |

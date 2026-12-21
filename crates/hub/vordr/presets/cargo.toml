@@ -94,24 +94,33 @@ unit = "suite"
 # path where the stage sees the folder) replaces the crates.io source with the vendored one.
 [fetch]
 shape = "vendor"
-pins = ["**/Cargo.lock", "**/Cargo.toml"]
-config = [".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain"]
-# cargo reads which targets a package has from its files: they must exist, and need no content
-tree = ["**/src/lib.rs", "**/src/main.rs", "**/build.rs", "**/src/bin/*.rs"]
+# The locked fetch only unpacks the crates that the lock files list: only a lock changes what it holds, so only the locks
+# are its key. A manifest, a config or a target file changes nothing in it (the resolving fetch reads those: below).
+pins = ["**/Cargo.lock"]
+config = []
+tree = []
 hosts = ["index.crates.io:443", "static.crates.io:443"]
 # The runner downloads the crates of the lock files itself (`[fetch.list]` below, the store of crates first), into
 # `crates/NAME-VERSION.crate`; these steps run after it, with no network: each crate is unpacked into the vendored folder
 # (`vendor/NAME-VERSION/`, with the `.cargo-checksum.json` that cargo reads: no file sums, the package's own sum), and
-# `vendor-config.toml` is the source replacement that `prepare` points at the folder. Last, every vendored file and folder
-# gets one fixed time (the epoch): a copy made again then has the times of the last one, so a build script that watches
-# a folder (`rerun-if-changed`) does not see the unpack as a change and run again.
-steps = [["sh", "-c", 'set -eu; cd "$0"; mkdir -p vendor; for c in crates/*.crate; do [ -e "$c" ] || continue; n=$(basename "$c" .crate); tar -xzf "$c" -C vendor; printf "\173\"files\":\173\175,\"package\":\"%s\"\175" "$(sha256sum "$c" | cut -d" " -f1)" > "vendor/$n/.cargo-checksum.json"; done; printf "[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.vendored-sources]\ndirectory = \"vendor\"\n" > vendor-config.toml; find vendor -print0 | xargs -0 touch -h -d @0', "{out}"]]
+# `vendor-config.toml` is the source replacement that `prepare` points at the folder. A crate whose vendored folder in the
+# earlier fetch (`{prev}`, the runner's copy of the newest earlier folder of this entry; empty when there is none) has the
+# same `.cargo-checksum.json` is copied from there, not unpacked: the sum is the crate file's own, so the same sum is the
+# same files. The step says how many it kept and unpacked. Last, every vendored file and folder gets one fixed time (the
+# epoch): a copy made again then has the times of the last one, so a build script that watches a folder
+# (`rerun-if-changed`) does not see the unpack as a change and run again.
+steps = [["sh", "-c", 'set -eu; cd "$0"; mkdir -p vendor; k=0; u=0; for c in crates/*.crate; do [ -e "$c" ] || continue; n=$(basename "$c" .crate); j=$(printf "\173\"files\":\173\175,\"package\":\"%s\"\175" "$(sha256sum "$c" | cut -d" " -f1)"); p="$1/vendor/$n"; if [ -f "$p/.cargo-checksum.json" ] && [ "$(cat "$p/.cargo-checksum.json")" = "$j" ]; then cp -R "$p" vendor/; k=$((k+1)); else tar -xzf "$c" -C vendor; printf "%s" "$j" > "vendor/$n/.cargo-checksum.json"; u=$((u+1)); fi; done; echo "vendor: $k kept, $u unpacked"; printf "[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.vendored-sources]\ndirectory = \"vendor\"\n" > vendor-config.toml; find vendor -print0 | xargs -0 touch -h -d @0', "{out}", "{prev}"]]
 # A stage that writes a `Cargo.lock` (`writes`) runs because its lock is stale: it gets `deps-cargo-resolve`, the same
 # vendoring without `--locked`, which resolves on the fetch's own copy of the tree what the manifests need (cargo keeps
 # the locked versions and takes a new one only for a new member or dependency, as `cargo update --workspace` does). Every
 # other stage keeps the locked fetch, where a stale lock stays red.
 lock-files = ["Cargo.lock"]
 resolve-steps = [["sh", "-c", 'syncs=""; for l in $(find . -mindepth 2 -name Cargo.lock -not -path "./target/*"); do syncs="$syncs --sync $(dirname "$l")/Cargo.toml"; done; CARGO_HOME="$0/.home" cargo vendor --versioned-dirs $syncs "$0/vendor" > "$0/vendor-config.toml" && rm -r "$0/.home"', "{out}"]]
+# `cargo vendor` reads the manifests, the config and the targets of each package (cargo reads which targets a package has
+# from its files: they must exist, and need no content): they are the resolving fetch's inputs, and its key.
+resolve-pins = ["**/Cargo.lock", "**/Cargo.toml"]
+resolve-config = [".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain"]
+resolve-tree = ["**/src/lib.rs", "**/src/main.rs", "**/build.rs", "**/src/bin/*.rs"]
 use = { mode = "cow" }
 use-env = { CARGO_HOME = "{art}", CARGO_NET_OFFLINE = "true" }
 prepare = [["sh", "-c", 'sed "s|^directory = .*|directory = \"$0/vendor\"|" "$0/vendor-config.toml" > "$0/config.toml"', "{art}"]]

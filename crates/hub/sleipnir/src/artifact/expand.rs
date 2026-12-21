@@ -1,6 +1,7 @@
 //! The placeholders of an argv or an environment, expanded on the runner, where the paths are.
 //!
-//! `{src}` (the source), `{out}` (an artifact build's output folder), `{build}` (the build folder), `{art:NAME}` (an
+//! `{src}` (the source), `{out}` (an artifact build's output folder), `{prev}` (a fetch build's copy of the newest earlier
+//! folder of the same entry), `{build}` (the build folder), `{art:NAME}` (an
 //! artifact the job uses), `{cache:NAME}` (a named cache), `{input.NAME}` (an input), `{jobs}` (the job's parallelism),
 //! `{deadline}` (epoch seconds), `{island}` (the timing island's CPUs), `{gate:NAME}` (an author's read-only view of the
 //! gate's partition of a cache) and `{key:NAME}` (a key, in an environment only).
@@ -21,6 +22,8 @@ pub struct Ctx {
     pub src: String,
     /// The artifact build's output folder; none outside a build.
     pub out: Option<String>,
+    /// A fetch build's copy of the newest earlier folder of the same fetch (`{prev}`); none outside a fetch.
+    pub prev: Option<String>,
     pub build: String,
     /// The stage's declared outputs, each at its fixed path inside (`{out:NAME}`).
     pub outputs: BTreeMap<String, String>,
@@ -123,6 +126,10 @@ fn lookup(name: &str, ctx: &Ctx) -> Result<String, String> {
         "out" => set(
             ctx.out.as_deref().unwrap_or_default(),
             "only an artifact build has an output",
+        ),
+        "prev" => set(
+            ctx.prev.as_deref().unwrap_or_default(),
+            "only a fetch build has an earlier folder",
         ),
         "island" => set(
             ctx.island.as_deref().unwrap_or_default(),
@@ -336,6 +343,7 @@ mod tests {
         Ctx {
             src: "/work".into(),
             out: Some("/out".into()),
+            prev: None,
             build: "/outputs/build".into(),
             outputs: [("tree".to_string(), "/outputs/tree".to_string())].into(),
             arts: [("hub-bin".to_string(), "/art/hub-bin".to_string())].into(),
@@ -493,6 +501,28 @@ mod tests {
                 "--out=/out",
             ])
         );
+    }
+
+    /// `{prev}` is the runner's read-only copy of the newest earlier folder of the same fetch (an empty folder when
+    /// there is none): only a fetch build has it; anywhere else it is the pack's refusal.
+    #[test]
+    fn prev_is_the_earlier_fetchs_folder_and_only_a_fetchs() {
+        let fetch = Ctx {
+            prev: Some("/prev".into()),
+            ..ctx()
+        };
+        assert_eq!(
+            expand(
+                &v(&["cp", "-R", "{prev}/vendor/a", "{out}/vendor/a"]),
+                &fetch
+            )
+            .unwrap(),
+            v(&["cp", "-R", "/prev/vendor/a", "/out/vendor/a"])
+        );
+        let e = expand(&v(&["ls", "{prev}"]), &ctx()).unwrap_err();
+        assert_eq!(e.detail(), Some(forseti::classify::infra::PACK), "{e:?}");
+        assert!(e.to_string().contains("{prev}"), "{e}");
+        assert!(e.to_string().contains("fetch"), "{e}");
     }
 
     #[test]

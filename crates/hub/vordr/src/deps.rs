@@ -158,9 +158,29 @@ fn artifact(w: &Wanted) -> Entry {
     } else {
         &d.steps
     };
-    let pins = w.over.pins.clone().unwrap_or_else(|| d.pins.clone());
-    let config = w.over.config.clone().unwrap_or_else(|| d.config.clone());
-    let tree = w.over.tree.clone().unwrap_or_else(|| d.tree.clone());
+    // the resolving fetch reads its own lists where the preset gives them (`resolve-pins`, …), else the locked one's
+    let base = |own: &Vec<String>, locked: &Vec<String>| {
+        if w.resolve && !own.is_empty() {
+            own.clone()
+        } else {
+            locked.clone()
+        }
+    };
+    let pins = w
+        .over
+        .pins
+        .clone()
+        .unwrap_or_else(|| base(&d.resolve_pins, &d.pins));
+    let config = w
+        .over
+        .config
+        .clone()
+        .unwrap_or_else(|| base(&d.resolve_config, &d.config));
+    let tree = w
+        .over
+        .tree
+        .clone()
+        .unwrap_or_else(|| base(&d.resolve_tree, &d.tree));
     let none = d.pinned.as_deref() == Some("none");
     let refresh = none.then(|| "7d".to_string());
     let mut raw = vec![
