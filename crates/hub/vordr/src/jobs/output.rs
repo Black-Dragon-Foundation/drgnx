@@ -75,7 +75,7 @@ impl JobPack {
                 .and_then(|n| crate::preset::builtin(n).map(|p| p.unit_keys.is_some()));
             if e.preset.is_none() || table == Some(false) {
                 bad(format!(
-                    "`{}` has `keys = \"output\"`: its preset needs a `[unit-keys]` table (the `cargo` preset has one)",
+                    "`{}` has `keys = \"output\"`: its preset needs a `[unit-keys]` table",
                     e.name
                 ));
             }

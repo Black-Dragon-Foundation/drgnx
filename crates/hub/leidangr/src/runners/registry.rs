@@ -2521,7 +2521,7 @@ mod tests {
                     .expect("the check was refused during the copy");
                 assert_eq!(
                     row.state.text(),
-                    "copying the bundle (1 of 4, 0 MB of 4 MB)"
+                    "copying the bundle (1 of 5, 0 MB of 4 MB)"
                 );
                 // the first file is in: the second is on its way, and the list says the same
                 gate.add_permits(1);
@@ -2532,7 +2532,7 @@ mod tests {
                     .expect("the check was refused during the copy");
                 assert_eq!(
                     row.state.text(),
-                    "copying the bundle (2 of 4, 2 MB of 4 MB)"
+                    "copying the bundle (2 of 5, 2 MB of 4 MB)"
                 );
                 assert_eq!(
                     state(&r.reg).await,

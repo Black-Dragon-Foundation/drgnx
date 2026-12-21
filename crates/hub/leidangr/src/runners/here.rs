@@ -348,7 +348,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let from = dir.path().join("bundles").join(arch);
             eitri::fs::create_dir_all(b, &from).unwrap();
-            for name in ["sleipnir", "drgnx-key", "drgnx-njosn"] {
+            for name in ["sleipnir", "drgnx-key", "drgnx-njosn", "drgnx-view"] {
                 eitri::replace_file(b, &from.join(name), b"x").unwrap();
             }
             let spec = Spec {

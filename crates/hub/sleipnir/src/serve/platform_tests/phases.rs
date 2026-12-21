@@ -9,7 +9,7 @@ use crate::viewtable::{ExeEntry, MOUNTS_FILE, MountClasses, entry_name};
 use forseti::unitkey::{ProgramKind, UnitView, Unkeyed};
 
 const SHA: &str = "ab";
-const EXE: &str = "/work/target/debug/deps/a-1";
+const EXE: &str = "/work/out/debug/deps/a-1";
 
 fn sha() -> String {
     SHA.repeat(32)
@@ -27,7 +27,7 @@ fn output() -> OutputSpec {
 fn classes() -> MountClasses {
     MountClasses {
         tree: "/work".into(),
-        out_root: "/work/target".into(),
+        out_root: "/work/out".into(),
         git: vec![],
         hidden: vec![],
         scratch: vec!["/tmp".into()],
@@ -211,7 +211,7 @@ fn the_table_holds_exactly_the_plans_views() {
         assert_eq!(entry.view, view_a(), "the plan's view, unchanged");
         let mounts: MountClasses =
             serde_json::from_slice(&eitri::fs::read(b, table.join(MOUNTS_FILE)).unwrap()).unwrap();
-        assert_eq!(mounts.out_root, "/work/target");
+        assert_eq!(mounts.out_root, "/work/out");
         assert_eq!(eitri::fs::read_dir(b, &table).unwrap().count(), 2);
     })
     .unwrap();
