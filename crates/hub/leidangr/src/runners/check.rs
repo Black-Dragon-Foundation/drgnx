@@ -821,6 +821,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         .and_then(|g| g.into_iter().find(|(s, _)| *s == w.stage));
     let gate_age = gate_entry.as_ref().and_then(|(_, a)| *a);
     let in_gate = gate_entry.is_some();
+    let output_spec = super::jobpack::output_spec(&canon, preset.as_ref(), &stage_id.arch);
     let job = PackJob {
         stage: w.stage.clone(),
         check: cx.req.check.to_string(),
@@ -864,6 +865,8 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
                 // a gate stage with `key-paths` is asked for its whole-tree record: a run that finds it missing runs
                 // every unit, so `jobs green --run` makes what green asks for
                 u.whole_if_missing = in_gate;
+                // an output-keyed stage tells its runner what to build, list and hook
+                u.output = output_spec;
                 u
             })
         },

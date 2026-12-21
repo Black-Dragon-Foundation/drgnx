@@ -378,6 +378,37 @@ pub fn keyed_uses(
         .collect())
 }
 
+/// What the runner is told of the stage's output keys (`units-ask`): the stage's `build` argv, the preset's `executables`
+/// command, the variable of the view hook for the architecture ARCH, and the arguments of a test listing. None for a stage
+/// whose keys are declared or whose preset has no `[unit-keys]` ([`output_cfg`] refuses that one).
+pub fn output_spec(
+    canon: &Canon,
+    preset: Option<&vordr::preset::Preset>,
+    arch: &str,
+) -> Option<sleipnir::proto::OutputSpec> {
+    if !matches!(canon.get("keys"), Some(Canon::Str(k)) if k == "output") {
+        return None;
+    }
+    let keys = preset.and_then(|p| p.unit_keys.as_ref())?;
+    let build = match canon.get("build") {
+        Some(Canon::List(l)) => l
+            .iter()
+            .filter_map(|x| match x {
+                Canon::Str(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => vec![],
+    };
+    let vordr::preset::ViewHook::Env(by_arch) = &keys.view_hook;
+    Some(sleipnir::proto::OutputSpec {
+        build,
+        executables: keys.executables.clone(),
+        view_hook_env: by_arch.get(arch).cloned(),
+        view_skip_args: keys.view_skip_args.clone(),
+    })
+}
+
 /// The output cfg of the stage whose resolved entry is CANON (`keys = "output"`) with PRESET: the facts it names, its stage
 /// files (the preset's, and each word of its `build` and `run`: a word that names no tree file matches nothing), and
 /// the view keys `view-extra`, `view-extra-all` and `view-git`. None for a stage whose keys are declared.

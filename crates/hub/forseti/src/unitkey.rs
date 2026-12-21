@@ -18,6 +18,21 @@ use crate::recorded::Fact;
 /// The version of the key rules: raised by hand in each change of them, so that every old record misses once.
 pub const UNIT_KEYS_SCHEME: &str = "unit-keys-v1";
 
+/// The word under which a runner's view program digest rides in its key facts (the hub's one copy of a runner's facts):
+/// present only when the runner can make views.
+pub const VIEW_DIGEST_FACT: &str = "unit-view-digest";
+
+/// The scheme of the runner whose key facts are FACTS: its view program's digest, or the empty one for a runner with no
+/// views (its tree keys are its own).
+pub fn scheme_of(facts: &BTreeMap<String, String>) -> String {
+    scheme(facts.get(VIEW_DIGEST_FACT).map_or("", String::as_str))
+}
+
+/// Whether a runner with key facts FACTS can make views.
+pub fn can_view(facts: &BTreeMap<String, String>) -> bool {
+    facts.contains_key(VIEW_DIGEST_FACT)
+}
+
 /// The scheme of a runner whose view program has the digest VIEW_PROGRAM_DIGEST: a different wrapper misses every old
 /// record.
 pub fn scheme(view_program_digest: &str) -> String {

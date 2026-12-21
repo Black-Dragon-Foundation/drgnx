@@ -37,6 +37,19 @@ pub struct Listed {
     /// remaking them, 2026-12-21).
     #[serde(default)]
     pub keys: BTreeMap<String, String>,
+    /// An output-keyed stage: the tree key (level 1) of every unit. A unit that passes also records a row at it, and a
+    /// unit in `tree_only` records only that.
+    #[serde(default)]
+    pub tree_keys: BTreeMap<String, String>,
+    /// An output-keyed stage: the units that had a pass at their output key and did not run.
+    #[serde(default)]
+    pub tree_only: Vec<String>,
+    /// An output-keyed stage: the parts of each unit's output key, for `jobs why`.
+    #[serde(default)]
+    pub parts: BTreeMap<String, forseti::unitkey::KeyParts>,
+    /// An output-keyed stage: why a unit has no output key (it writes no row of any kind).
+    #[serde(default)]
+    pub no_key: Vec<(String, forseti::unitkey::Unkeyed)>,
 }
 
 /// One unit of a job's result: its key at the tree, whether it passed, and how many tests it ran.
@@ -261,9 +274,7 @@ impl Store {
             &Listed {
                 units: units.to_vec(),
                 record: vec![],
-                whole: None,
-                fixed: None,
-                keys: BTreeMap::new(),
+                ..Listed::default()
             },
         )
     }
@@ -629,6 +640,37 @@ fn manifest_hits(
     )
 }
 
+/// The output-keyed stage ID's units at TREE, each with the newest pass at its tree key under any of the key facts FACTS
+/// (a runner's: its view program is in the scheme). None: no job listed the units at this tree.
+fn output_hits(
+    c: &urdr::Connection,
+    id: &StageId,
+    tree: &str,
+    facts: &[BTreeMap<String, String>],
+) -> Option<BTreeMap<String, Option<(String, u64)>>> {
+    let stage = id.digest();
+    let units = unit_list_in(c, &stage, tree)?;
+    let parts: Vec<(String, String)> = facts
+        .iter()
+        .filter_map(|f| Some((forseti::unitkey::scheme_of(f), id.fixed_part(f)?)))
+        .collect();
+    Some(
+        units
+            .into_iter()
+            .map(|u| {
+                let hit = parts
+                    .iter()
+                    .filter_map(|(scheme, fixed)| {
+                        let key = forseti::unitkey::tree_key(scheme, fixed, tree, &u.name);
+                        pass_in(c, &stage, &u.name, &key)
+                    })
+                    .max_by_key(|(_, at)| *at);
+                (u.name, hit)
+            })
+            .collect(),
+    )
+}
+
 /// The units of stage ID at TREE that have no pass at their key within MAX_AGE seconds of NOW, on C.
 pub(super) fn green_in(
     c: &urdr::Connection,
@@ -645,6 +687,17 @@ pub(super) fn green_in(
         return Some(
             hits.into_iter()
                 .filter(|(_, hit)| hit.is_none())
+                .map(|(unit, _)| unit)
+                .collect(),
+        );
+    }
+    if id.output.is_some() {
+        // an output-keyed stage: a unit is green when a pass is at its tree key under the scheme and fixed part of any of
+        // the runners' facts (the tree key is the level 1 key; the output key is what a level 2 skip answers by)
+        let hits = output_hits(c, id, tree, facts)?;
+        return Some(
+            hits.into_iter()
+                .filter(|(_, hit)| hit.is_none_or(|at| !passkey::fresh_enough(at.1, now, max_age)))
                 .map(|(unit, _)| unit)
                 .collect(),
         );
@@ -680,6 +733,16 @@ pub(super) fn reuse_in(
         }
         return latest;
     }
+    if id.output.is_some() {
+        let mut latest: Option<(String, u64)> = None;
+        for (_, hit) in output_hits(c, id, tree, facts)? {
+            let p = hit?;
+            if latest.as_ref().is_none_or(|l| p.1 > l.1) {
+                latest = Some(p);
+            }
+        }
+        return latest;
+    }
     let keys = keys_at(c, id, tree, files, false)?;
     let stage = id.digest();
     let mut latest: Option<(String, u64)> = None;
@@ -702,6 +765,7 @@ mod tests {
     use proptest::prelude::*;
 
     mod forget;
+    mod ok;
     mod rk;
 
     fn unit(name: &str, dir: &str) -> UnitDef {

@@ -1,0 +1,82 @@
+//! Output-keyed stages: `jobs green` finds a unit by the tree key of the runner's key facts, and a pass at any other key
+//! (an output key, another runner's scheme) is not the green of the tree.
+
+use super::*;
+use forseti::unitkey::{OutputCfg, scheme, tree_key};
+
+fn output_stage() -> StageId {
+    StageId {
+        output: Some(Box::new(OutputCfg::default())),
+        ..stage(Role::Gate)
+    }
+}
+
+/// The key facts of a runner that makes views, with the view program's digest VIEW.
+fn facts(view: &str) -> BTreeMap<String, String> {
+    BTreeMap::from([(
+        forseti::unitkey::VIEW_DIGEST_FACT.to_string(),
+        view.to_string(),
+    )])
+}
+
+/// Job J of ID at tree `t1` lists the units and ends with the passes at KEYS (unit, key).
+fn ended_with(s: &mut Store, j: &str, id: &StageId, keys: &[(&str, String)]) {
+    let mut job = job(j, &[]);
+    job.stage = Some(StageRef {
+        digest: id.digest(),
+        tree: "t1".into(),
+    });
+    s.submit(job, &ctx(200)).unwrap();
+    s.apply(j, placed(Site::Local, 1, 200), &ctx(200)).unwrap();
+    s.put_listing(j, &units()).unwrap();
+    let ev = Evidence {
+        units: keys
+            .iter()
+            .map(|(u, k)| UnitResult {
+                unit: (*u).into(),
+                key: k.clone(),
+                passed: true,
+                tests: 1,
+            })
+            .collect(),
+        ..Evidence::default()
+    };
+    s.apply_ended(j, Verdict::Pass, &ev, None, &ctx(200))
+        .unwrap();
+}
+
+// [D] pure (a file): a unit is green at the tree key of a runner's facts; an output key alone is not the tree's green
+#[test]
+fn green_finds_output_stages_by_the_tree_key() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(b, dir.path());
+        let id = output_stage();
+        let f = files("a1", "b1");
+        let (one, other) = (facts("vd1"), facts("vd2"));
+        let fixed = id.fixed_part(&one).unwrap();
+        let at = |view: &str, u: &str| tree_key(&scheme(view), &fixed, "t1", u);
+        ended_with(
+            &mut s,
+            "xj0",
+            &id,
+            &[("a", at("vd1", "a")), ("b", "an-output-key".to_string())],
+        );
+        // facts of the runner that recorded: a is green, b has only an output row
+        assert_eq!(
+            s.green_at(&id, "t1", &f, 300, None, std::slice::from_ref(&one)),
+            Some(vec!["b".to_string()])
+        );
+        // a runner with another view program shares no tree key
+        assert_eq!(
+            s.green_at(&id, "t1", &f, 300, None, std::slice::from_ref(&other)),
+            Some(vec!["a".to_string(), "b".to_string()])
+        );
+        // no runner facts: nothing is green
+        assert_eq!(
+            s.green_at(&id, "t1", &f, 300, None, &[]),
+            Some(vec!["a".to_string(), "b".to_string()])
+        );
+    })
+    .unwrap();
+}

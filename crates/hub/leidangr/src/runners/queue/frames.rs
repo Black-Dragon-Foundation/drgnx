@@ -907,7 +907,17 @@ impl Queue {
                     // the key facts are replaced whole; none: no facts, or none read (no lookup is made on a guess)
                     r.key_facts = facts
                         .as_ref()
-                        .map(|f| f.key_facts.clone())
+                        .map(|f| {
+                            let mut k = f.key_facts.clone();
+                            // the runner's view program: it is in the scheme of every output key (none: no views here)
+                            if f.view && !f.view_digest.is_empty() {
+                                k.insert(
+                                    forseti::unitkey::VIEW_DIGEST_FACT.to_string(),
+                                    f.view_digest.clone(),
+                                );
+                            }
+                            k
+                        })
                         .filter(|k| !k.is_empty());
                     // an answer without facts (the contract failed) says nothing of the network: the last facts stay
                     if let Some(f) = &facts {
@@ -1140,8 +1150,22 @@ impl Queue {
                     r,
                 }
             }
-            Frame::Units { r, text, err, .. } => {
-                self.units_listed(st, runner, &r, &text, err.as_deref(), now);
+            Frame::Units {
+                r,
+                text,
+                err,
+                phase,
+                programs,
+                no_key,
+            } => {
+                let said = UnitsSaid {
+                    text: &text,
+                    err: err.as_deref(),
+                    phase,
+                    programs: &programs,
+                    no_key: &no_key,
+                };
+                self.units_listed(st, runner, &r, &said, now);
                 return;
             }
             Frame::Preempting { .. } => {
@@ -1721,12 +1745,12 @@ impl Queue {
                 .and_then(|j| j.place.pack.as_ref())
                 .and_then(|p| p.units.as_ref())
                 .filter(|u| !u.filtered)
-                .map(|u| u.list.clone());
-            if let Some(argv) = list {
+                .map(|u| (u.list.clone(), u.output.clone()));
+            if let Some((argv, output)) = list {
                 rr.session.send(Frame::UnitsAsk {
                     r: r.clone(),
                     argv,
-                    output: None,
+                    output,
                 });
             }
             rr.session.send(Self::start_frame(st, runner, r));
@@ -1741,18 +1765,29 @@ impl Queue {
         st: &mut Core,
         runner: &str,
         r: &JobRef,
-        text: &str,
-        err: Option<&str>,
+        said: &UnitsSaid<'_>,
         now: u64,
     ) {
+        let (text, err) = (said.text, said.err);
         if st.attempts.frame_ok(runner, r) != Some(false) {
             return;
         }
-        let off = super::unitcache::Answer {
-            argv: None,
-            skip: false,
-            run: None,
+        let built = said.phase == sleipnir::proto::UnitsPhase::Built;
+        // level 2 of an output-keyed stage: what level 1 kept (its units, the ones to run, the tree keys)
+        let held = if built {
+            let Some(l) = st.store.plan_of(&r.job) else {
+                return self.units_planned(st, runner, r, super::unitcache::Answer::default());
+            };
+            Some(super::unitcache::Run {
+                units: l.units,
+                record: l.record,
+                tree_keys: l.tree_keys,
+                ..Default::default()
+            })
+        } else {
+            None
         };
+        let off = super::unitcache::Answer::default();
         let job = &r.job;
         let Some(j) = st.job(job) else {
             return self.units_planned(st, runner, r, off);
@@ -1761,7 +1796,8 @@ impl Queue {
             return self.units_planned(st, runner, r, off);
         };
         let id = j.place.pack.map(|p| p.stage_id).unwrap_or_default();
-        if let Some(e) = err {
+        // a failed listing gives no keys; a failed build answer is `programs unknown` for every unit (level 2 says so)
+        if let (Some(e), false) = (err, built) {
             tracing::warn!("runners: {job}: the units could not be listed ({e}): no passes for it");
             return self.units_planned(st, runner, r, off);
         }
@@ -1774,6 +1810,11 @@ impl Queue {
         let facts = st.runners.get(runner).and_then(|x| x.key_facts.clone());
         let keep = st.manifests_per_key();
         let (runner, r) = (runner.to_string(), r.clone());
+        let (programs, no_key, err) = (
+            said.programs.to_vec(),
+            said.no_key.to_vec(),
+            err.map(str::to_string),
+        );
         st.store.on_writer(move |c| {
             let digest = id.digest();
             let files = uc.files.clone();
@@ -1790,8 +1831,23 @@ impl Queue {
                     jb::passes::pass_in(c, &digest, u, k).map(|(_, at)| at)
                 }
             };
-            let ans =
-                super::unitcache::answer_at(&uc, &id, &text, fresh, now, &have, facts.as_ref());
+            let ask = super::unitcache::Ask {
+                fresh,
+                now,
+                have: &have,
+                facts: facts.as_ref(),
+            };
+            let ans = match &held {
+                Some(held) => {
+                    let b = super::unitcache::Built {
+                        programs: &programs,
+                        no_key: &no_key,
+                        err: err.as_deref(),
+                    };
+                    super::unitcache::answer_built(&uc, &id, held, &b, &ask)
+                }
+                None => super::unitcache::answer_listed(&uc, &id, &text, &ask),
+            };
             mail.tell(Msg::Setup(Box::new(
                 move |_b: &saman::Blocking, q: &Queue, st: &mut Core| {
                     q.units_planned(st, &runner, &r, ans)
@@ -1816,6 +1872,10 @@ impl Queue {
                 whole: run.whole.clone(),
                 fixed: run.fixed.clone(),
                 keys: run.keys.clone(),
+                tree_keys: run.tree_keys.clone(),
+                tree_only: run.tree_only.clone(),
+                parts: run.parts.clone(),
+                no_key: run.no_key.clone(),
             };
             if let Err(e) = st.store.put_plan(&r.job, &plan) {
                 tracing::warn!(
@@ -1830,8 +1890,8 @@ impl Queue {
                 r: r.clone(),
                 argv: ans.argv,
                 skip: ans.skip,
-                then: None,
-                views: vec![],
+                then: ans.then_build.then_some(sleipnir::proto::Then::Build),
+                views: ans.views,
             });
         }
     }
@@ -1902,6 +1962,7 @@ impl Queue {
         // a traced stage has one key for every unit (its fixed part), and its pass record is the manifest, not a declared
         // pass; any other has the keys its listing made (on the job store's thread): the owner walks no tree here
         let lookup = listed.fixed.clone();
+        let (tree_keys, tree_only) = (listed.tree_keys.clone(), listed.tree_only.clone());
         let keys = if traced {
             let k = lookup.clone().unwrap_or_default();
             listed
@@ -1919,6 +1980,7 @@ impl Queue {
             cached: vec![],
             whole: listed.whole,
             fixed: lookup.clone(),
+            ..Default::default()
         };
         let rows = super::unitcache::rows_of(result);
         let passed = verdict == forseti::Verdict::Pass;
@@ -1928,14 +1990,39 @@ impl Queue {
         let units: Vec<jb::UnitResult> = if traced {
             vec![]
         } else {
-            ran.into_iter()
-                .map(|(unit, key, tests)| jb::UnitResult {
+            let mut out: Vec<jb::UnitResult> = vec![];
+            for (unit, key, tests) in ran {
+                // an output-keyed unit that passed also records its tree key (level 1: the next run skips the build)
+                if let Some(tk) = tree_keys.get(&unit).filter(|tk| **tk != key) {
+                    out.push(jb::UnitResult {
+                        unit: unit.clone(),
+                        key: tk.clone(),
+                        passed: true,
+                        tests,
+                    });
+                }
+                out.push(jb::UnitResult {
                     unit,
                     key,
                     passed: true,
                     tests,
-                })
-                .collect()
+                });
+            }
+            // a unit with a pass at its output key did not run: only its tree row is new, and only a job that passed
+            // says its tree is green
+            if passed {
+                for unit in &tree_only {
+                    if let Some(tk) = tree_keys.get(unit) {
+                        out.push(jb::UnitResult {
+                            unit: unit.clone(),
+                            key: tk.clone(),
+                            passed: true,
+                            tests: 0,
+                        });
+                    }
+                }
+            }
+            out
         };
         // the recording the runner put in its result (recorded keys): its manifests and what each unit read or lost
         // it is made into evidence on the job store's thread, in the transaction that ends the job: the owner thread
@@ -2783,6 +2870,16 @@ impl Queue {
             }
         }
     }
+}
+
+/// What a runner's `units` frame says: the listing TEXT or ERR (phase `listed`), or the programs of the build (phase
+/// `built`) with the units that have no key.
+struct UnitsSaid<'a> {
+    text: &'a str,
+    err: Option<&'a str>,
+    phase: sleipnir::proto::UnitsPhase,
+    programs: &'a [sleipnir::proto::ProgramDigest],
+    no_key: &'a [(String, forseti::unitkey::Unkeyed)],
 }
 
 /// What a runner's `sync_need` frame says it lacks: these BLOBS of the overlay, the COMMIT or not; its mirror holds
