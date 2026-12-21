@@ -910,10 +910,6 @@ pub struct Limits {
     /// expected IO against it ([`crate::io::fits`]). None: unknown, nothing is counted and `jobs why` says so.
     #[serde(default)]
     pub io_device_mbps: Option<f64>,
-    /// The most memory one job may be given on this machine, MiB (the runner's setting `max_job_mib`): a grant from
-    /// history above it is clamped ([`crate::admit::size`]), a request above it is refused. None: no ceiling.
-    #[serde(default)]
-    pub max_job_mib: Option<u64>,
     /// The laptop-only mode's end (`runner profile local --heavy-until TIME`, unix seconds): until then a light-only
     /// machine takes heavy jobs too, still keeping its floor; after it the rule is back by itself.
     #[serde(default)]
@@ -949,7 +945,6 @@ impl Limits {
                 fixed_slots: None,
                 start_gap_s: crate::admit::START_GAP_S,
                 io_device_mbps: None,
-                max_job_mib: None,
                 heavy_until: None,
             },
             MachineRole::Shared => Limits {
@@ -967,7 +962,6 @@ impl Limits {
                 fixed_slots: None,
                 start_gap_s: crate::admit::START_GAP_S,
                 io_device_mbps: None,
-                max_job_mib: None,
                 heavy_until: None,
             },
         }
@@ -1003,20 +997,6 @@ impl Limits {
     /// Whether the light-only rule holds at NOW: it does not while a `heavy_until` is in the future.
     pub fn light_only_at(&self, now: u64) -> bool {
         self.light_only && self.heavy_until.is_none_or(|t| now >= t)
-    }
-
-    /// These limits with the per-job memory ceiling set to MIB (`runner add --max-job-mib`; the desktop's is 12288);
-    /// none keeps no ceiling. Refused at 0.
-    pub fn with_max_job_mib(self, mib: Option<u64>) -> villa::Result<Limits> {
-        match mib {
-            Some(0) => Err(villa::Error::invalid(
-                "the per-job memory ceiling is at least 1 MiB",
-            )),
-            m => Ok(Limits {
-                max_job_mib: m,
-                ..self
-            }),
-        }
     }
 
     /// These limits with the reserve for the user set to MIB and THREADS (the `jobs.sizing` keys `reserve-mib` and
@@ -1085,7 +1065,6 @@ impl Limits {
             fixed_slots: Some(n),
             start_gap_s: crate::admit::START_GAP_S,
             io_device_mbps: None,
-            max_job_mib: None,
             heavy_until: None,
         }
     }

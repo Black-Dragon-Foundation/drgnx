@@ -99,14 +99,14 @@ impl Default for Admission {
 /// ([`forseti::control::State::holds`]: a job is never held by its own reservation); the room is the one formula
 /// ([`forseti::control::admit_room`]) on FRAME, so this admission and the frame never disagree; and the job answers the
 /// pull, as a runner's job does. The grant: the cores of its learned parallelism, a cap of the job's own maximum under
-/// MAX_JOB_MIB (the user's per-job ceiling) and the machine's ceiling, and the memory its estimate counts.
+/// the machine's ceiling (which `serve` computes with the machine's `max-job-mib` key), and the memory its estimate
+/// counts.
 pub fn in_place(
     job: &forseti::JobId,
     spec: &JobSpec,
     est: &KeyEstimate,
     frame: &StateFrame,
     pulling: bool,
-    max_job_mib: Option<u64>,
 ) -> Result<Grant, WaitReason> {
     if let Some(reason) = forseti::control::holds_for(frame, job, est) {
         return Err(reason.wait_reason(frame.mode));
@@ -120,28 +120,21 @@ pub fn in_place(
             free_mib: frame.free_for_jobs_mib,
         });
     }
-    let hard = forseti::ceiling::hard(spec.mem_mib.max, max_job_mib);
-    let guard = if frame.ceiling_mib > 0 {
-        hard.min(frame.ceiling_mib)
-    } else {
-        hard
-    };
+    let guard = forseti::ceiling::hard(
+        spec.mem_mib.max,
+        (frame.ceiling_mib > 0).then_some(frame.ceiling_mib),
+    );
     let est_mib = est.mem_p95_mib.unwrap_or(min);
     Ok(forseti::grant::grant_for(spec, est_mib, guard).0)
 }
 
 /// Whether in-place job SPEC may start by count: RUNNING of at most SLOTS run here. The grant: the job's least cores and
-/// its memory range under MAX_JOB_MIB.
-pub fn by_count(
-    spec: &JobSpec,
-    running: usize,
-    slots: u32,
-    max_job_mib: Option<u64>,
-) -> Result<Grant, WaitReason> {
+/// its memory range.
+pub fn by_count(spec: &JobSpec, running: usize, slots: u32) -> Result<Grant, WaitReason> {
     if running >= slots as usize {
         return Err(WaitReason::Threads);
     }
-    let cap = forseti::ceiling::hard(spec.mem_mib.max, max_job_mib);
+    let cap = forseti::ceiling::hard(spec.mem_mib.max, None);
     Ok(Grant {
         cores: spec.cores.min,
         mem_cap_mib: cap,
@@ -161,14 +154,13 @@ pub struct LocalRunner {
     /// keys of the machine `local`.
     sizing_read: std::sync::Mutex<Option<super::queue::SizingRead>>,
     /// The user's live switches here, read at every placement so a change reaches the jobs already waiting:
-    /// `battery_ok`, the laptop-only mode's end (0: none) and the per-job memory ceiling (0: none). `jobs_on` is false
-    /// while the user paused this machine (`runner pause local`, `runner switch --jobs off`). All four are a copy of this
+    /// `battery_ok` and the laptop-only mode's end (0: none). `jobs_on` is false while the user paused this machine
+    /// (`runner pause local`, `runner switch --jobs off`). All three are a copy of this
     /// machine's registry record (the one store): `registry::seed_local` gives them before the queue opens, and the
     /// registry's writes reach them through the queue's turn. This machine's `serve` hears them as `rules` frames.
     battery_ok: AtomicBool,
     jobs_on: AtomicBool,
     heavy_until: AtomicU64,
-    max_job_mib: AtomicU64,
     /// The jobs that started here on battery because `battery_ok` allowed it.
     battery_runs: std::sync::Mutex<std::collections::BTreeSet<String>>,
 }
@@ -227,19 +219,12 @@ impl LocalRunner {
             .store(until.unwrap_or(0), Ordering::Relaxed);
     }
 
-    /// The per-job memory ceiling, MiB; none for no ceiling.
-    pub fn set_max_job_mib(&self, mib: Option<u64>) {
-        self.max_job_mib.store(mib.unwrap_or(0), Ordering::Relaxed);
-    }
-
-    /// The switches as set: `battery_ok`, the laptop-only mode's end and the per-job ceiling.
-    pub fn switches(&self) -> (bool, Option<u64>, Option<u64>) {
+    /// The switches as set: `battery_ok` and the laptop-only mode's end.
+    pub fn switches(&self) -> (bool, Option<u64>) {
         let until = self.heavy_until.load(Ordering::Relaxed);
-        let ceiling = self.max_job_mib.load(Ordering::Relaxed);
         (
             self.battery_ok.load(Ordering::Relaxed),
             (until > 0).then_some(until),
-            (ceiling > 0).then_some(ceiling),
         )
     }
 
@@ -276,7 +261,6 @@ impl LocalRunner {
             battery_ok: AtomicBool::new(false),
             jobs_on: AtomicBool::new(true),
             heavy_until: AtomicU64::new(0),
-            max_job_mib: AtomicU64::new(0),
             battery_runs: Default::default(),
         }
     }
@@ -409,7 +393,7 @@ mod tests {
         .unwrap();
     }
 
-    // [D] pure: by count, a job waits for a free slot, and its grant holds the per-job ceiling
+    // [D] pure: by count, a job waits for a free slot, and its grant is its own memory range
     #[test]
     fn the_count_admits_up_to_its_slots_under_the_ceiling() {
         let mut spec = blank_spec("x1");
@@ -417,11 +401,11 @@ mod tests {
             min: 4096,
             max: 8192,
         };
-        assert!(by_count(&spec, 1, 2, None).is_ok());
-        assert_eq!(by_count(&spec, 2, 2, None), Err(WaitReason::Threads));
-        assert_eq!(by_count(&spec, 0, 0, None), Err(WaitReason::Threads));
-        let g = by_count(&spec, 0, 2, Some(2048)).unwrap();
-        assert_eq!((g.mem_cap_mib, g.reserve_mib), (2048, 2048));
+        assert!(by_count(&spec, 1, 2).is_ok());
+        assert_eq!(by_count(&spec, 2, 2), Err(WaitReason::Threads));
+        assert_eq!(by_count(&spec, 0, 0), Err(WaitReason::Threads));
+        let g = by_count(&spec, 0, 2).unwrap();
+        assert_eq!((g.mem_cap_mib, g.reserve_mib), (8192, 4096));
     }
 
     /// A state frame in `fill` with FREE MiB free for jobs, a ceiling of CEILING (0: none), NEED of running jobs and
@@ -466,34 +450,26 @@ mod tests {
         let e = est(Some(2000));
         let x1 = forseti::JobId("x1".into());
         let roomy = frame(20_000, 0, 0, 0);
-        let g = in_place(&x1, &spec, &e, &roomy, true, None).expect("room and a pull");
+        let g = in_place(&x1, &spec, &e, &roomy, true).expect("room and a pull");
         assert_eq!(g.reserve_mib, 2000);
         assert!(
             matches!(
-                in_place(&x1, &spec, &e, &roomy, false, None),
+                in_place(&x1, &spec, &e, &roomy, false),
                 Err(WaitReason::NoRoom { .. })
             ),
             "no pull stands"
         );
         assert!(matches!(
-            in_place(&x1, &spec, &e, &frame(2500, 0, 0, 0), true, None),
+            in_place(&x1, &spec, &e, &frame(2500, 0, 0, 0), true),
             Err(WaitReason::NoRoom { .. })
         ));
         let mut held = roomy.clone();
         held.state = State::Hold(Reason::Settle);
         assert_eq!(
-            in_place(&x1, &spec, &e, &held, true, None),
+            in_place(&x1, &spec, &e, &held, true),
             Err(Reason::Settle.wait_reason(held.mode))
         );
-        let capped = in_place(
-            &x1,
-            &spec,
-            &e,
-            &frame(20_000, 6000, 0, 0),
-            true,
-            Some(16_384),
-        )
-        .unwrap();
+        let capped = in_place(&x1, &spec, &e, &frame(20_000, 6000, 0, 0), true).unwrap();
         assert_eq!(
             capped.mem_cap_mib, 6000,
             "the machine's ceiling caps the grant"
@@ -523,13 +499,13 @@ mod tests {
             wall_p95_s: Some(30.0),
             ..est(Some(2000))
         };
-        assert!(in_place(&x1, &spec, &short, &fr, true, None).is_ok());
+        assert!(in_place(&x1, &spec, &short, &fr, true).is_ok());
         let long = KeyEstimate {
             wall_p95_s: Some(600.0),
             ..est(Some(2000))
         };
         assert!(matches!(
-            in_place(&x1, &spec, &long, &fr, true, None),
+            in_place(&x1, &spec, &long, &fr, true),
             Err(WaitReason::HeadProtection(_))
         ));
     }
@@ -549,20 +525,20 @@ mod tests {
         let mut draining = frame(20_000, 0, 0, 0);
         draining.state = State::Hold(Reason::Drain { head: x1.clone() });
         assert!(
-            in_place(&x1, &spec, &e, &draining, true, None).is_ok(),
+            in_place(&x1, &spec, &e, &draining, true).is_ok(),
             "the head starts in the room kept for it"
         );
         let mut full = frame(1000, 0, 0, 0);
         full.state = draining.state.clone();
         assert!(
             matches!(
-                in_place(&x1, &spec, &e, &full, true, None),
+                in_place(&x1, &spec, &e, &full, true),
                 Err(WaitReason::NoRoom { .. })
             ),
             "with no room yet the head waits for room, not for itself"
         );
         assert_eq!(
-            in_place(&x2, &spec, &e, &draining, true, None),
+            in_place(&x2, &spec, &e, &draining, true),
             Err(WaitReason::HeadProtection(x1)),
             "another job waits for the head"
         );
@@ -586,7 +562,7 @@ mod tests {
             let f = frame(free, ceiling, need, owed);
             let e = est(p95);
             prop_assert_eq!(
-                in_place(&forseti::JobId("x1".into()), &spec, &e, &f, true, None).is_ok(),
+                in_place(&forseti::JobId("x1".into()), &spec, &e, &f, true).is_ok(),
                 forseti::control::admit_room(&e, min, &f).is_ok()
             );
         }
@@ -614,8 +590,6 @@ mod tests {
             r.set_heavy_until(Some(1600));
             assert!(!r.light_only_at(1000) && r.heavy_mode_at(1000));
             assert!(r.light_only_at(1600), "it ends by itself");
-            r.set_max_job_mib(Some(1024));
-            assert_eq!(r.switches().2, Some(1024));
         })
         .unwrap();
     }

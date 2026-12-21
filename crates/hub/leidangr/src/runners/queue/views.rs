@@ -636,8 +636,8 @@ impl Queue {
         );
     }
 
-    /// This machine's switches ([`LocalRunner`]): the ones given in P are set (`heavy_for_min` 0 and `max_job_mib` 0
-    /// clear theirs), then all of them are returned as they stand at NOW. Nothing given only reads. The registry's record
+    /// This machine's switches ([`LocalRunner`]): the ones given in P are set (`heavy_for_min` 0 clears its own), then
+    /// all of them are returned as they stand at NOW. Nothing given only reads. The registry's record
     /// of this machine is the one store of them (`Registry::switch` writes it first); the runner's atomics are its copy,
     /// which admission reads.
     pub(super) fn switches_in(
@@ -653,18 +653,11 @@ impl Queue {
             self.local
                 .set_heavy_until((m > 0).then(|| now + u64::from(m) * 60));
         }
-        if let Some(m) = p.max_job_mib {
-            self.local.set_max_job_mib((m > 0).then_some(m));
-        }
         if let Some(on) = p.jobs {
             self.local.set_jobs_on(on);
         }
-        let (battery_ok, until, ceiling) = self.local.switches();
-        if p.battery_ok.is_some()
-            || p.heavy_for_min.is_some()
-            || p.max_job_mib.is_some()
-            || p.jobs.is_some()
-        {
+        let (battery_ok, until) = self.local.switches();
+        if p.battery_ok.is_some() || p.heavy_for_min.is_some() || p.jobs.is_some() {
             self.send_rules(st);
             // the switches are the local runner's atomics, which no fingerprint of the state sees
             st.ask_place();
@@ -683,7 +676,6 @@ impl Queue {
             battery_ok,
             jobs: self.local.jobs_on(),
             heavy_until: until.filter(|u| *u > now),
-            max_job_mib: ceiling,
             control,
         }
     }
@@ -692,13 +684,12 @@ impl Queue {
     /// in-place path's does). A change of the switches is a change of that runner's state: what it refused for a
     /// reason that did not end by itself is offered to it again ([`Queue::never_may_end`]).
     pub(super) fn send_rules(&self, st: &mut Core) {
-        let (battery_ok, heavy_until, max_job_mib) = self.local.switches();
+        let (battery_ok, heavy_until) = self.local.switches();
         Self::never_may_end(st, LOCAL);
         if let Some(r) = st.runners.get(LOCAL) {
             r.session.send(Frame::Rules {
                 battery_ok,
                 heavy_until,
-                max_job_mib,
             });
         }
     }

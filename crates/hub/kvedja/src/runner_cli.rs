@@ -15,7 +15,7 @@
 //!                 [--dedicated-reserve-mib N] [--dedicated-reserve-threads N] [--island CPUS] [--io-pct N]
 //!                 (a role or reserve change is applied at once, with no restart; the reserves are the machine's
 //!                 `jobs.sizing` keys: these flags write them, for either role)
-//! runner switch [--battery-ok on|off] [--heavy-for SPAN] [--max-job-mib N] [--jobs on|off]
+//! runner switch [--battery-ok on|off] [--heavy-for SPAN] [--jobs on|off]
 //!                                           (this machine's switches; `--jobs off`: no job runs here, every one goes to a runner)
 //! runner feature NAME sandbox|udmabuf|render|build-net|kvm|ptrace on|off --project P   (a container feature for one project's jobs there)
 //! runner remove NAME [--yes]
@@ -181,12 +181,6 @@ fn switch_call(opt: &dyn Fn(&str) -> Option<String>, local: bool) -> villa::Resu
         }
         params.insert("heavy_for_min".into(), json!(minutes));
     }
-    if let Some(v) = opt("max-job-mib") {
-        let n = v.parse::<u64>().map_err(|_| {
-            villa::Error::invalid(format!("--max-job-mib is a number of MiB, not {v:?}"))
-        })?;
-        params.insert("max_job_mib".into(), json!(n));
-    }
     if let Some(v) = opt("jobs") {
         let on = one_of("--jobs", v, &["on", "off"])? == "on";
         params.insert("jobs".into(), json!(on));
@@ -312,7 +306,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         "why" => &["at"],
         "uses" => &[],
         "graph" => &["around", "depth", "at"],
-        "switch" => &["battery-ok", "heavy-for", "max-job-mib", "jobs"],
+        "switch" => &["battery-ok", "heavy-for", "jobs"],
         "feature" => &["project"],
         "remove" => &["yes"],
         "audit" => &["key", "job", "limit", "cursor"],
@@ -509,13 +503,13 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             })
         }
         // this machine's own switches: `profile local --heavy-until 2h` (the laptop-only mode, for a while) and
-        // `--battery-ok on|off`, or `switch` with the same options, `--max-job-mib` and `--jobs on|off` (this machine
-        // takes jobs at all)
+        // `--battery-ok on|off`, or `switch` with the same options and `--jobs on|off` (this machine takes jobs at all);
+        // the per-job ceiling is the machine's `jobs.sizing` key `max-job-mib`, no switch
         "profile" if words == ["local"] => switch_call(&opt, true),
         "switch" => {
             want(
                 0,
-                "switch [--battery-ok on|off] [--heavy-for SPAN] [--max-job-mib N] [--jobs on|off]",
+                "switch [--battery-ok on|off] [--heavy-for SPAN] [--jobs on|off]",
             )?;
             switch_call(&opt, false)
         }

@@ -470,15 +470,14 @@ pub enum Frame {
     },
 
     /// hub → runner, after `hello-ok` and at every change: the hub's live switches for a light runner (the hub's own
-    /// machine): BATTERY_OK lets jobs start on battery, HEAVY_UNTIL (unix seconds) ends the laptop-only mode, and
-    /// MAX_JOB_MIB is the per-job memory ceiling (none: no ceiling). Any other runner ignores it.
+    /// machine): BATTERY_OK lets jobs start on battery, and HEAVY_UNTIL (unix seconds) ends the laptop-only mode. The
+    /// per-job ceiling is no switch: `serve` reads the machine's `max-job-mib` key from the `machine` frame. Any other
+    /// runner ignores it.
     Rules {
         #[serde(default)]
         battery_ok: bool,
         #[serde(default)]
         heavy_until: Option<u64>,
-        #[serde(default)]
-        max_job_mib: Option<u64>,
     },
 
     /// hub → runner, before `hello` and at every change of the runner's role or of its machine keys of `jobs.sizing`:

@@ -122,7 +122,7 @@ long it has been idle: `output pool/…: 2048 MiB, idle 3d`). A job that runs in
 session's, a sealed or keyed one, a server) starts only when this machine's runner `local` has room for it by its
 controller's last state, the same room that runner gives its own jobs; while it waits, `jobs why J` names what the
 controller says (its state, or the memory the job needs and the memory free for jobs). The laptop's own rules hold
-(light jobs only, no jobs on battery, the per-job ceiling). `jobs why J` says when a job started on battery because
+(light jobs only, no jobs on battery). `jobs why J` says when a job started on battery because
 `battery_ok` allowed it.
 
 Your servers (a job you start with no time box, as the editor's language servers are) run on this machine at once and
@@ -170,9 +170,11 @@ it opened or whose stages ended.
 ratatoskr runner switch                                   # show them
 ratatoskr runner switch --battery-ok on|off               # jobs may start on battery (flagged in their records); off pauses (the default)
 ratatoskr runner profile local --heavy-until 2h           # laptop-only mode: heavy jobs may run here for 2 h (a day at most); 0 ends it now
-ratatoskr runner switch --max-job-mib 12288               # the most memory one job is given here; 0 removes the ceiling
 ratatoskr runner switch --jobs on|off                     # off: this machine takes no job at all; on is the default
 ```
+
+The most memory one job is given here is no switch: it is the machine's key `jobs.sizing.machine.local.max-job-mib`
+("More machine keys", below), the same key as on every runner.
 
 Your own connection changes them. An agent's session is judged by the permissions matrix row `runner.switch`, which is never for every agent by default (the `agents.matrix` setting can allow it for a role); `runner bench` and `runner unbench` use the row `runner.bench` in the same way, and the hub logs a WARN line that names who did it. The laptop keeps its 2 GiB for you in
 laptop-only mode, and every try reads the current switches, so a change reaches jobs already waiting.

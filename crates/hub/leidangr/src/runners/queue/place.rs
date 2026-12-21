@@ -561,10 +561,9 @@ impl Queue {
         effs: &HashMap<JobId, Priority>,
     ) -> Result<Grant, WaitReason> {
         let spec = &job.spec;
-        let (_, _, max_job) = self.local.switches();
         if let Admission::Fixed(n) = self.local.admission() {
             let running = st.local_running(effs).len();
-            return crate::runners::local::by_count(spec, running, n, max_job);
+            return crate::runners::local::by_count(spec, running, n);
         }
         let r = st.runners.get(LOCAL);
         let Some(rd) = r.and_then(|r| r.ready.as_ref()) else {
@@ -579,7 +578,7 @@ impl Queue {
         }
         let est = st.estimate_on(spec, q.place.sizing.as_ref(), LOCAL, q.evictions);
         let pulling = r.is_some_and(|r| r.pull.is_some());
-        crate::runners::local::in_place(&job.id, spec, &est, &rd.state, pulling, max_job)
+        crate::runners::local::in_place(&job.id, spec, &est, &rd.state, pulling)
     }
 
     /// The machines that might take JOB (QJOB in the store): this machine (a keyed job's keys reach it through the
@@ -848,7 +847,7 @@ impl Queue {
         let Some(r) = st.runners.get(LOCAL) else {
             return true;
         };
-        let (battery_ok, _, _) = self.local.switches();
+        let (battery_ok, _) = self.local.switches();
         matches!(r.state, RunnerState::Ready)
             && (battery_ok || !r.ready.as_ref().is_some_and(|n| n.on_battery))
     }

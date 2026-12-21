@@ -723,12 +723,10 @@ mod tests {
             Frame::Rules {
                 battery_ok: true,
                 heavy_until: Some(1_700_000_000),
-                max_job_mib: Some(12_288),
             },
             Frame::Rules {
                 battery_ok: false,
                 heavy_until: None,
-                max_job_mib: None,
             },
             Frame::Machine {
                 role: forseti::MachineRole::Shared,

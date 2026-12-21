@@ -28,9 +28,6 @@ pub struct LocalSwitches {
     /// The end of the laptop-only mode, unix seconds.
     #[serde(default)]
     pub heavy_until: Option<u64>,
-    /// The per-job memory ceiling, MiB.
-    #[serde(default)]
-    pub max_job_mib: Option<u64>,
 }
 
 /// LOCAL given this machine's record REC (none: the defaults), before its queue opens: a paused machine starts no job
@@ -42,7 +39,6 @@ pub fn seed_local(rec: Option<&Record>, local: &LocalRunner) {
     local.set_jobs_on(!paused);
     local.set_battery_ok(s.battery_ok);
     local.set_heavy_until(s.heavy_until);
-    local.set_max_job_mib(s.max_job_mib);
 }
 
 /// This machine's record in STORE (none: the user set nothing on it yet): what [`seed_local`] reads at a hub's start.
@@ -150,10 +146,7 @@ impl Registry {
     ) -> Result<Switches, RegError> {
         let by = by.to_string();
         self.turn(move |me| async move {
-            let sets = p.battery_ok.is_some()
-                || p.heavy_for_min.is_some()
-                || p.max_job_mib.is_some()
-                || p.jobs.is_some();
+            let sets = p.battery_ok.is_some() || p.heavy_for_min.is_some() || p.jobs.is_some();
             if sets {
                 let mut rec = me.local_stored().await?;
                 if let Some(b) = p.battery_ok {
@@ -161,9 +154,6 @@ impl Registry {
                 }
                 if let Some(m) = p.heavy_for_min {
                     rec.local.heavy_until = (m > 0).then(|| now + u64::from(m) * 60);
-                }
-                if let Some(m) = p.max_job_mib {
-                    rec.local.max_job_mib = (m > 0).then_some(m);
                 }
                 match p.jobs {
                     Some(true) => rec.paused = None,

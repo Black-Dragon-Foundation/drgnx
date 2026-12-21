@@ -277,7 +277,7 @@ impl Queue {
             return cant(WaitReason::LightOnly);
         }
         let rd = st.runners.get(m).and_then(|r| r.ready.as_ref())?;
-        let (battery_ok, _, _) = self.local.switches();
+        let (battery_ok, _) = self.local.switches();
         if m == LOCAL && rd.on_battery && !battery_ok {
             return cant(WaitReason::OnBattery);
         }
