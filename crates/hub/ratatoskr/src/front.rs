@@ -1737,6 +1737,8 @@ pub(crate) fn answer_line(
         }),
     }
     .expect("an answer serializes");
+    #[cfg(test)]
+    saman::lock(&tests::WHOLE).push((std::thread::current().id(), text.len()));
     let text = if text.len() > MAX_HUB_LINE {
         tracing::warn!(
             conn,
@@ -1758,6 +1760,17 @@ pub(crate) fn answer_line(
         text
     };
     format!("{text}\n").into()
+}
+
+/// [`answer_line`] for a caller on the control plane (a connection's task): stub.
+pub(crate) async fn answer_line_off(
+    conn: u64,
+    method: Option<&str>,
+    id: Id,
+    result: Result<Value, Error>,
+    ignored: Vec<String>,
+) -> Arc<str> {
+    answer_line(conn, method, id, result, ignored)
 }
 
 #[cfg(test)]
@@ -2498,5 +2511,64 @@ mod tests {
             vec![],
         );
         assert!(!whole.contains("truncated"), "{whole}");
+    }
+
+    /// Each whole answer [`answer_line`] serialized: the thread it ran on and the text's length (the tests below read
+    /// their own).
+    pub(super) static WHOLE: std::sync::Mutex<Vec<(std::thread::ThreadId, usize)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// The lengths of the whole answers serialized on thread ON.
+    fn whole_on(on: std::thread::ThreadId) -> Vec<usize> {
+        saman::lock(&WHOLE)
+            .iter()
+            .filter(|(t, _)| *t == on)
+            .map(|(_, n)| *n)
+            .collect()
+    }
+
+    /// [D] pure (the c46 gate: "a hub stalled: late 303 ms; saman-worker in conn", an answer of 17 MB serialized on
+    /// the connection's worker and then measured) An answer whose strings alone are over the limit is `too-large` with
+    /// no serialization of it: `bytes` is that lower bound ("at least")
+    #[test]
+    fn an_answer_whose_strings_are_over_the_limit_is_refused_unserialized() {
+        let big = Value::String("x".repeat(MAX_HUB_LINE + 11));
+        let line = answer_line(1, Some("exec/log"), Id::Num(3), Ok(big), vec![]);
+        let v: Value = serde_json::from_str(&line).expect("one JSON object");
+        assert_eq!(v["error"]["code"], "too-large", "{line}");
+        assert!(
+            v["error"]["data"]["bytes"].as_u64().unwrap() >= (MAX_HUB_LINE + 11) as u64,
+            "{line}"
+        );
+        let me = std::thread::current().id();
+        assert!(
+            whole_on(me).iter().all(|n| *n <= MAX_HUB_LINE),
+            "the over-limit answer was serialized: {:?}",
+            whole_on(me)
+        );
+    }
+
+    /// [D] pure (the c46 gate) A large answer under the limit (over about 1 MiB of strings) is serialized on a blocking
+    /// thread, never on the connection's worker; it goes whole
+    #[test]
+    fn a_large_answer_is_serialized_off_the_connections_worker() {
+        saman::entry(|_b| {
+            let rt = saman::Executor::new(2).unwrap();
+            let n = (2 << 20) + 7;
+            let (line, me) = rt.drive(async move {
+                let me = std::thread::current().id();
+                let big = Value::String("y".repeat(n));
+                let line = answer_line_off(1, Some("exec/log"), Id::Num(4), Ok(big), vec![]).await;
+                (line, me)
+            });
+            let v: Value = serde_json::from_str(&line).expect("one JSON object");
+            assert_eq!(v["result"].as_str().map(str::len), Some(n));
+            assert!(
+                whole_on(me).iter().all(|len| *len < n),
+                "serialized on the caller's thread: {:?}",
+                whole_on(me)
+            );
+        })
+        .unwrap();
     }
 }
