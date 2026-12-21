@@ -526,7 +526,7 @@ pub struct RecordingStatus {
     pub dir: String,
 }
 
-/// Whether `settings.el` read (`ok`, also when there is none) or not (`failed`: the agents' settings use the shipped
+/// Whether `settings.toml` read (`ok`, also when there is none) or not (`failed`: the agents' settings use the shipped
 /// defaults, the others their last good values).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]

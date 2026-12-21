@@ -26,7 +26,7 @@ pub struct OptionChange {
     /// as a change with no value (`redacted`).
     #[serde(default)]
     pub value: Option<Text>,
-    /// The file it is in (`settings.el`, a workspace file).
+    /// The file it is in (`settings.toml`, a workspace file).
     pub file: Bounded<String, 4096>,
     /// Its line there (none for a removed setting).
     #[serde(default, skip_serializing_if = "Option::is_none")]
