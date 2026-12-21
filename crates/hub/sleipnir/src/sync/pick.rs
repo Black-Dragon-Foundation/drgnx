@@ -10,6 +10,9 @@
 //!   that writes needs a folder no copy reads either ([`Folder::takeable`]; every folder in the list is one no job holds).
 //! - A new folder copies the closest folder of its share (a job of no stage: of its worktree), else it starts empty. A
 //!   folder of another share holds output that the job never reads (the proof run: `clippy` copied 22.5 GB of a build).
+//! - A job of a stage whose share has no free folder, while a folder of the share merges, waits for its merge or owes its
+//!   walk, waits for that folder (`MergeWaiting`): it starts no empty folder and takes no unclaimed one. It starts empty
+//!   only when its share has no folder at all.
 
 use super::outputs::Pick;
 
@@ -73,7 +76,7 @@ pub(crate) fn scratch_seed(folders: &[Folder]) -> Option<usize> {
 /// The choice for a job of a stage (STAGED) or of no stage, over FOLDERS (the folders no job holds); ROOM: a new folder may
 /// be made; SOON: a folder of the job's share is not in FOLDERS because its merge or its walk runs or waits, and it is
 /// lendable when that ends.
-pub(crate) fn decide(staged: bool, room: bool, _soon: bool, folders: &[Folder]) -> Decision {
+pub(crate) fn decide(staged: bool, room: bool, soon: bool, folders: &[Folder]) -> Decision {
     if !staged {
         // a job with no stage: the folder of its worktree, else the least recently used, else a new one
         let taken = folders
@@ -97,13 +100,19 @@ pub(crate) fn decide(staged: bool, room: bool, _soon: bool, folders: &[Folder]) 
     if let Some(o) = own {
         return Decision::Take(o, Pick::Stage);
     }
+    // the share has no free folder, and one of its folders is lendable when its merge or its walk ends: the job waits for
+    // it. An empty folder or an unclaimed one would build everything again (desktop, 2026-12-21: 700 crates and some 15 GB
+    // of writes for each such job).
+    if soon && fresher.is_none() {
+        return Decision::Busy;
+    }
     if let Some(u) = oldest(folders, |f| f.takeable && f.unclaimed) {
         return Decision::Take(u, Pick::Free);
     }
     if !room {
         return Decision::Busy;
     }
-    Decision::Copy(closest(folders, |f| f.same_share))
+    Decision::Copy(fresher)
 }
 
 #[cfg(test)]

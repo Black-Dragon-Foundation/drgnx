@@ -195,6 +195,14 @@ fn copy_free(b: &saman::Blocking, dir: &Path) -> villa::Result<bool> {
     Ok(lock_unread(b, dir)?.is_some())
 }
 
+/// Whether folder F is not lendable now and is when its merge or its walk ends: it merges (`Changing(Merge)`), owes its
+/// walk (`Settling`), or has a good layer closed that waits for its merge (`merge-waiting`). A job of its share waits for
+/// it and builds nothing cold; the settle's end says `outputs-free` to the hub (an event, no timer).
+fn comes_soon(f: &forseti::disk::folder::Folder) -> bool {
+    use forseti::disk::folder::{Op, Phase};
+    f.phase == Phase::Changing(Op::Merge) || f.phase == Phase::Settling || f.merge_waiting()
+}
+
 /// The folders under DIR, by name.
 fn subdirs(b: &saman::Blocking, dir: &Path) -> Vec<PathBuf> {
     let Ok(rd) = eitri::fs::read_dir(b, dir) else {
@@ -433,6 +441,8 @@ impl Pool {
         let mut facts: Vec<Folder> = vec![];
         // the folders the stage holds in this partition, free or held by a job
         let mut own = 0u32;
+        // a folder of the job's share is not lendable now and is when its merge or its walk ends ([`comes_soon`])
+        let mut soon = false;
         used.extend(subdirs(b, &part).iter().filter_map(|d| number(d)));
         for dir in scratch::lendable(b, &part) {
             let Some(n) = number(&dir) else { continue };
@@ -440,6 +450,9 @@ impl Pool {
             // bits of its files) waits for it, so no job meets a read-only folder; a folder with a good layer closed takes no
             // new layer until it is merged (`merge-waiting`)
             let rec = reg.folder(&self.id_of(&dir));
+            if let Some(f) = rec.as_ref().filter(|f| comes_soon(f)) {
+                soon |= !share.is_empty() && f.owner.share == share;
+            }
             if rec.as_ref().is_some_and(|f| {
                 f.phase == forseti::disk::folder::Phase::Changing(forseti::disk::folder::Op::Merge)
                     || f.phase == forseti::disk::folder::Phase::Settling
@@ -524,7 +537,7 @@ impl Pool {
         };
         let decision = match kind {
             LeaseKind::Scratch => Decision::Copy(pick::scratch_seed(&facts)),
-            LeaseKind::Keep => pick::decide(staged, room, false, &facts),
+            LeaseKind::Keep => pick::decide(staged, room, soon, &facts),
         };
         let seed = match decision {
             Decision::Take(i, pick) if overlay => {
@@ -548,7 +561,8 @@ impl Pool {
                     }
                 }
                 let output = k.output.clone();
-                return Err(BorrowError::Busy(if waiting {
+                // a wait for a folder of the share that comes soon names its merge, as the wait for the stage's own
+                return Err(BorrowError::Busy(if waiting || soon {
                     WaitReason::MergeWaiting { output }
                 } else {
                     WaitReason::OutputBusy { output }
@@ -618,10 +632,12 @@ impl Pool {
         })
     }
 
-    /// Whether a job of STAGE (none: no stage) borrowing in K's partition would wait: every folder it could take is held
-    /// and it may not make a new one. A stage may take a free folder of its own or one no stage claimed, and make a new
-    /// folder while it holds fewer than `max`; a job with no stage counts the whole partition.
-    pub fn busy(&self, b: &saman::Blocking, k: &PoolSlot, stage: &str, _share: &str) -> bool {
+    /// Whether a job of STAGE (none: no stage) and SHARE borrowing in K's partition would wait, as [`pick::decide`] says
+    /// at the borrow: every folder it could take is held and it may not make a new one, or its share has no free folder
+    /// while one of the share's folders comes soon ([`comes_soon`]). A stage may take a free folder of its own or one no
+    /// stage claimed, and make a new folder while it holds fewer than `max`; a job with no stage counts the whole
+    /// partition.
+    pub fn busy(&self, b: &saman::Blocking, k: &PoolSlot, stage: &str, share: &str) -> bool {
         let part = self.partition(k);
         let Ok(gate) = eitri::open_lock(b, std::path::Path::new(&part.join("lock")), 0o600) else {
             return false;
@@ -632,46 +648,58 @@ impl Pool {
         let Ok(reg) = Register::open(b, &self.root) else {
             return false;
         };
+        let staged = !stage.is_empty();
         let (mut n, mut own) = (0u32, 0u32);
+        // a free folder no stage claimed, a free folder of the share (a seed), a folder of the share that comes soon
+        let (mut unclaimed, mut seed, mut soon) = (false, false, false);
         for dir in scratch::lendable(b, &part) {
             n += 1;
-            let claimed_by = Pool::stage_of(&reg, &self.id_of(&dir));
-            let mine = !stage.is_empty() && claimed_by == stage;
+            let id = self.id_of(&dir);
+            let rec = reg.folder(&id);
+            let claimed_by = Pool::stage_of(&reg, &id);
+            let mine = staged && claimed_by == stage;
+            let of_share = staged && rec.as_ref().is_some_and(|f| f.owner.share == share);
             if mine {
                 own += 1;
             }
-            // a folder owed its walk is lent when the walk ends, and one with a good layer closed takes a layer when it is
-            // merged: it is busy until then
-            if reg.folder(&self.id_of(&dir)).is_some_and(|f| {
-                f.phase == forseti::disk::folder::Phase::Settling || f.merge_waiting()
-            }) {
+            // a folder that merges or owes its walk is lent when that ends, and one with a good layer closed takes a layer
+            // when it is merged: it is busy until then
+            if rec.as_ref().is_some_and(comes_soon) {
+                soon |= of_share;
                 continue;
             }
-            let free = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
+            // layers read a shared folder and no job writes in it in place: its `hold` is nobody's
+            let shared = rec.is_some_and(|f| f.phase == forseti::disk::folder::Phase::Shared);
+            let held_not = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
                 .ok()
                 .is_some_and(|h| {
                     try_lock(b, &h, FlockOperation::NonBlockingLockExclusive).unwrap_or(true)
-                        && copy_free(b, &dir).unwrap_or(true)
                 });
-            if free && (stage.is_empty() || mine || claimed_by.is_empty()) {
-                return false;
+            seed |= of_share && (shared || held_not);
+            if held_not && copy_free(b, &dir).unwrap_or(true) {
+                if !staged || mine {
+                    return false;
+                }
+                unclaimed |= claimed_by.is_empty();
             }
         }
-        if stage.is_empty() {
-            n >= self.max
-        } else {
-            own >= self.max
+        if soon && !seed {
+            return true;
         }
+        let room = if staged { own < self.max } else { n < self.max };
+        !(room || unclaimed)
     }
 
-    /// Whether a folder of K's partition has a good layer closed and waits for its merge: a job that is busy waits for it.
-    pub fn merge_waits(&self, b: &saman::Blocking, k: &PoolSlot) -> bool {
+    /// Whether a job of SHARE that waits at K's partition waits for a merge or a walk: a folder there has a good layer
+    /// closed and waits for its merge, or a folder of SHARE comes soon ([`comes_soon`]).
+    pub fn merge_waits(&self, b: &saman::Blocking, k: &PoolSlot, share: &str) -> bool {
         let Ok(reg) = Register::open(b, &self.root) else {
             return false;
         };
         scratch::lendable(b, &self.partition(k)).iter().any(|d| {
-            reg.folder(&self.id_of(d))
-                .is_some_and(|f| f.merge_waiting())
+            reg.folder(&self.id_of(d)).is_some_and(|f| {
+                f.merge_waiting() || (!share.is_empty() && f.owner.share == share && comes_soon(&f))
+            })
         })
     }
 

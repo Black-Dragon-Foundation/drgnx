@@ -884,7 +884,8 @@ impl<W: Write + 'static> Serve<W> {
     /// The merges of the layers the releases closed and the walks the released pool folders owe (the write bits of their
     /// files): one call on the guard class, never in a job's release time (P6 step A: the result goes first). A settle asked
     /// while one runs is owed (`settle_due`): the one in flight took its list before, and its end starts the owed one. A
-    /// settle that ended makes folders lendable, so the offers are read again (an event, no timer).
+    /// settle that ended makes folders lendable: it says `outputs-free` to the hub, which gives back the jobs refused for an
+    /// output folder, and the offers are read again (an event, no timer).
     pub(super) fn settle_folders(&mut self, _b: &saman::Blocking) -> Next {
         if self.running("settle") {
             self.settle_due = true;
@@ -903,10 +904,15 @@ impl<W: Write + 'static> Serve<W> {
                     annall::eline!("sleipnir serve: {phase}: {id} took {secs:.1} s");
                 }
                 if walks.is_empty() {
-                    Next::Go
-                } else {
-                    s.ready(b)
+                    return Next::Go;
                 }
+                // the hub gives back the jobs refused for an output folder: a job that waits for its share's folder
+                // starts now, with no timer and no other job's end
+                let folders = u32::try_from(walks.len()).unwrap_or(u32::MAX);
+                if s.send(&Frame::OutputsFree { folders }) == Next::Stop {
+                    return Next::Stop;
+                }
+                s.ready(b)
             },
         )
     }

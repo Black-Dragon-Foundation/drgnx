@@ -559,7 +559,7 @@ impl Ctx {
             .map(|d| (d, outputs::key_of(spec, d, &[])))
             .find(|(_, key)| pool.busy(b, key, &spec.name, share))?;
         let output = d.name.clone();
-        Some(if pool.merge_waits(b, &key) {
+        Some(if pool.merge_waits(b, &key, share) {
             forseti::WaitReason::MergeWaiting { output }
         } else {
             forseti::WaitReason::OutputBusy { output }

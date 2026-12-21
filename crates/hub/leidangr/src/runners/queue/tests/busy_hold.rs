@@ -169,8 +169,9 @@ fn a_job_that_waits_for_a_merge_stops_and_is_not_offered_again() {
             );
             frame(&q, "r1", Frame::OutputsFree { folders: 1 }, 107);
             ready(&q, "r1", 8000, &[], &[], 108);
+            q.tick(108);
             assert_eq!(
-                placed(&q, 108),
+                q.row_on_owner("x1").and_then(|r| r.machine),
                 None,
                 "a stopped job is offered to no runner"
             );

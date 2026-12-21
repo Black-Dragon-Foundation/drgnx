@@ -565,6 +565,20 @@ impl Queue {
         }
     }
 
+    /// Runner NAME's settle of its output pool ended (`outputs-free`): the jobs it refused for an output folder
+    /// ([`WaitReason::OutputBusy`], [`WaitReason::MergeWaiting`]) are given to it again; the other busy refusals stay.
+    /// A job's `finished` comes before the settle of the folder it released, so that end alone can not free them.
+    fn outputs_may_end(st: &mut Core, name: &str) {
+        if let Some(r) = st.runners.get_mut(name) {
+            r.busy_held.retain(|_, why| {
+                !matches!(
+                    why,
+                    WaitReason::OutputBusy { .. } | WaitReason::MergeWaiting { .. }
+                )
+            });
+        }
+    }
+
     /// Runner NAME answered another job (it admitted one, or refused one): the jobs it refused because its admission had
     /// no place for the job ([`WaitReason::Busy`]) are given to it again; the other busy refusals stay.
     fn busy_answered(st: &mut Core, name: &str) {
@@ -1219,7 +1233,9 @@ impl Queue {
                 }
                 return;
             }
+            // a settle of its output pool ended there: the jobs it refused for an output folder may start now
             Frame::OutputsFree { .. } => {
+                Self::outputs_may_end(st, runner);
                 return;
             }
             // this machine's disk is the hub's own pass's (`tick_jobs`): the one writer of the register's `local`
