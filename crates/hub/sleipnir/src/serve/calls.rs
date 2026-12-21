@@ -243,7 +243,7 @@ impl<W: Write + 'static> Serve<W> {
     /// A call LABEL in flight that never ends by itself, for a test that driven by hand needs one running (a call that
     /// runs on the owner thread has ended before the next line); [`Serve::end_held_calls`] ends them.
     #[cfg(test)]
-    pub(super) fn hold_call(&mut self, label: &'static str) {
+    pub(super) fn hold_call(&mut self, label: &'static str) -> u64 {
         let id = self.calls.next;
         self.calls.next += 1;
         self.calls.flight.insert(
@@ -255,7 +255,12 @@ impl<W: Write + 'static> Serve<W> {
                 then: Box::new(|_, _, _| Next::Go),
             },
         );
+        id
     }
+
+    /// Held call ID starts now on its class's thread (until now it waited in the class's queue).
+    #[cfg(test)]
+    pub(super) fn start_held(&mut self, _id: u64) {}
 
     /// The calls [`Serve::hold_call`] made end, with nothing applied.
     #[cfg(test)]
@@ -310,6 +315,7 @@ impl<W: Write + 'static> Serve<W> {
                 _ => format!("{job}.{a}"),
             }),
             age_ms: u64::try_from(f.since.since(Instant::now()).as_millis()).unwrap_or(u64::MAX),
+            queued_ms: 0,
             call: *id,
         })
     }

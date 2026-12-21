@@ -757,6 +757,7 @@ mod tests {
                     label: "launch".into(),
                     attempt: Some("j1.2".into()),
                     age_ms: 75_000,
+                    queued_ms: 3_000,
                     call: 12,
                 }),
                 watch: Some("inotify_init1: Too many open files".into()),

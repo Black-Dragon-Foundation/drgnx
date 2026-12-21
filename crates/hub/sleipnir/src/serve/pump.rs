@@ -898,23 +898,30 @@ impl<W: Write + 'static> Serve<W> {
             "settle",
             None,
             move |b| ctx.settle_folders(b),
-            |s, b, done| {
-                let walks = done.unwrap_or_default();
-                for (phase, id, secs) in &walks {
-                    annall::eline!("sleipnir serve: {phase}: {id} took {secs:.1} s");
-                }
-                if walks.is_empty() {
-                    return Next::Go;
-                }
-                // the hub gives back the jobs refused for an output folder: a job that waits for its share's folder
-                // starts now, with no timer and no other job's end
-                let folders = u32::try_from(walks.len()).unwrap_or(u32::MAX);
-                if s.send(&Frame::OutputsFree { folders }) == Next::Stop {
-                    return Next::Stop;
-                }
-                s.ready(b)
-            },
+            |s, b, done| s.settled(b, done),
         )
+    }
+
+    /// A settle's end DONE (its merges and walks, or its class's refusal).
+    pub(super) fn settled(
+        &mut self,
+        b: &saman::Blocking,
+        done: villa::Result<Vec<(&'static str, String, f64)>>,
+    ) -> Next {
+        let walks = done.unwrap_or_default();
+        for (phase, id, secs) in &walks {
+            annall::eline!("sleipnir serve: {phase}: {id} took {secs:.1} s");
+        }
+        if walks.is_empty() {
+            return Next::Go;
+        }
+        // the hub gives back the jobs refused for an output folder: a job that waits for its share's folder
+        // starts now, with no timer and no other job's end
+        let folders = u32::try_from(walks.len()).unwrap_or(u32::MAX);
+        if self.send(&Frame::OutputsFree { folders }) == Next::Stop {
+            return Next::Stop;
+        }
+        self.ready(b)
     }
 
     /// Attempt KEY's end F: the hub hears what it gives back, its rows and `finished`. The rows go as the writer takes

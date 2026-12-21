@@ -271,6 +271,36 @@ mod tests {
         Verdict::Infra(why.into())
     }
 
+    // [D] pure (desktop, 2026-12-21: "serve's `settle` runs for 6x s" was a settle that waited behind the disk guard in
+    // its class's queue): the WARN says the run time and the queue time apart, a call not started yet says that it waits,
+    // and the bound counts both
+    #[test]
+    fn a_slow_call_names_its_queue_time_apart_from_its_run_time() {
+        let call = |age_ms, queued_ms, call| sleipnir::proto::SlowCall {
+            label: "settle".into(),
+            attempt: None,
+            age_ms,
+            queued_ms,
+            call,
+        };
+        let ran = call(2_000, 70_000, 1);
+        assert!(
+            past_bound(Some(&ran)).is_some(),
+            "72 s in all is past the bound"
+        );
+        let text = slow_warning("desktop", &ran, &mut None).unwrap();
+        assert!(
+            text.contains("runs for 2 s") && text.contains("70 s in its class's queue"),
+            "{text}"
+        );
+        let queued = call(0, 65_000, 2);
+        let text = slow_warning("desktop", &queued, &mut None).unwrap();
+        assert!(
+            text.contains("waits 65 s in its class's queue") && !text.contains("runs for"),
+            "{text}"
+        );
+    }
+
     // [D] pure: §6.9's strikes, and what never is one
     #[test]
     fn strike_table_is_the_designs() {
