@@ -42,5 +42,7 @@ mod shape;
 pub mod sync;
 #[cfg(any(feature = "linux", feature = "sync"))]
 pub mod tool;
+#[cfg(all(feature = "linux", target_os = "linux"))]
+pub mod view;
 #[cfg(all(feature = "runner", any(target_os = "linux", target_os = "macos")))]
 pub mod watchdog;
