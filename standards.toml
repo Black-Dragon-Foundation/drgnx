@@ -41,6 +41,7 @@ mal = { clean = true, state = true }
 mal-gen = { clean = true, state = true }
 sattr = { clean = true, state = true }
 kvardi = { clean = true, state = true }
+styri = { clean = true, state = true }
 mot = { clean = true, state = true }
 hrafn = { clean = true, state = true, lean = true }
 bifrost = { clean = true, state = true, lean = true }
@@ -395,6 +396,11 @@ id = "scale-zoom"
 owner = "kvardi"
 scan = ["no-raw-scale-mul"]
 conformance = "crates/std/kvardi/tests/conformance.rs"
+
+[[standard]]
+id = "control-loops"
+owner = "styri"
+conformance = "crates/std/styri/tests/conformance.rs"
 
 [[standard]]
 id = "ui-kit"
