@@ -16,7 +16,7 @@ A plugin is a Rust crate that builds to a WebAssembly component with plain cargo
 3. `cargo build --target wasm32-wasip2 --release`.
 4. Make a folder named after the plugin, with `plugin.json` and the built `.wasm` copied to `plugin.wasm`
    (`target/wasm32-wasip2/release/my_plugin.wasm`).
-5. `drgnx plugins install FOLDER`, then approve it on the Plugins page and put it on `drgnx-agents-plugins`
+5. `drgnx plugins install FOLDER`, then approve it on the Plugins page and put it on `agents.plugins`
    ([guide](../guide/plugins.md#installing-and-approving)).
 
 Rust is the supported language. Any language whose toolchain makes a component of the `drgnx:agent-tools/plugin` world
@@ -176,7 +176,7 @@ beside `plugin.json` in a folder named after the plugin, and install the folder.
 `norn::hooks` decides a step from the user's rules and the plugins' hooks. It is pure: it runs no plugin and touches
 no store. The hub's points (before a tool call, after an edit, before a commit, at review) call it.
 
-- `parse_rules(&Value)` checks `drgnx-agents-hook-rules` (the rule format: [guide](../guide/plugins.md#your-rules)):
+- `parse_rules(&Value)` checks `agents.hook-rules` (the rule format: [guide](../guide/plugins.md#your-rules)):
   unknown keys refused, every error with its JSON path (`[2].id`), ids unique, `command` compiled by the `regex`
   crate (linear time) under a 1 MiB size limit, never `fancy-regex`. `glob_match` is the segment-aware glob of rules
   and hook filters (`*` and `?` in one segment, a `**` segment across segments), iterative with one backtrack point
@@ -340,9 +340,9 @@ It runs nothing; it hands the host the plugins it would run.
 - **Cards:** one card of kind `plugin` for each plugin that is `unapproved` or `changed`, with
   `data: {plugin, hash, why: "unapproved" | "changed", choices: ["review"]}`. A card is raised when the state is entered
   and withdrawn when the plugin is approved, disabled or removed, or replaced by a new one when the hash moved on.
-- **`Plugins::enabled_for(project)`** gives the approved plugins that run, in the order of `drgnx-agents-plugins`:
+- **`Plugins::enabled_for(project)`** gives the approved plugins that run, in the order of `agents.plugins`:
   the project's own list when its set (from `config/settings`) has one, else the global list. **`rules_for(project)`**
-  gives the global `drgnx-agents-hook-rules` minus the project's `drgnx-agents-hook-rules-off` ids, then the project's
+  gives the global `agents.hook-rules` minus the project's `agents.hook-rules-off` ids, then the project's
   own rules, a repeat of a global rule counted once (the editor sends the merged list). The three settings are
   `:scope project :workspace never :agents never`; the editor sends a project's values from the user's private
   workspace file only. A rule list is checked by `norn::hooks::parse_rules` when a set is taken (keys may be written
@@ -351,8 +351,8 @@ It runs nothing; it hands the host the plugins it would run.
   `plugin_kv` (the manifest's `kv_bytes` is the quota of keys and values together; a write over it changes nothing),
   and `judge_http`, which turns `host:port` into the addresses to connect to or says why not. A request needs a
   session's or a job's context; the manifest must name the host; except in the `open` network cell the `plugin` tier
-  of `drgnx-agents-net-hosts` must list it too; the name goes through the web policy's checks, and only a public
-  address passes (a name pinned in `drgnx-sandbox-proxy-pinned-addresses` may also reach a LAN, ULA or CGNAT address;
+  of `agents.net-hosts` must list it too; the name goes through the web policy's checks, and only a public
+  address passes (a name pinned in `sandbox.proxy-pinned-addresses` may also reach a LAN, ULA or CGNAT address;
   loopback, the host's own, link-local and the policy's nevers never).
 - **`plugins::hub_io::HubIo`** is `brokkr::HostIo` over those decisions. `plugins::host_io(front, ctx, manifests)`
   makes one per session or job (`IoCtx` and the network cell it launched with; none refuses every request), over the
