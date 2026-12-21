@@ -873,8 +873,8 @@ mod tests {
                     "test/container/base/a.cfg",
                     "test/container/base/dev.txt",
                     "test/container/base/z/b.cfg",
-                    "test/container/tools.sh",
                     "test/container/rust-packages.sh",
+                    "test/container/tools.sh",
                 ]
             );
             // a source the tree lacks is an error, as for the tag

@@ -332,6 +332,8 @@ pub fn open_lock(abs: &Path, mode: u32) -> Result<std::fs::File, FsError> {
                 path: abs.to_path_buf(),
             });
         }
+        // A directory refuses a read-write open at once (before the `fstat` below): it is the same answer.
+        Err(Errno::ISDIR) => return Err(FsError::NotRegular),
         Err(e) => return Err(e.into()),
     };
     let st = rustix::fs::fstat(&fd)?;
