@@ -3,6 +3,7 @@
 # on one podman network. Run it through the heavy slot (see README.md); it starts only containers named
 # $DRGNX_FLEET_PREFIX-<run>-*.
 #   fleet.sh up --runners N [--max-sessions K] [--no-linger | --no-linger-on I] [--sshd-opt OPT]... [--cloud MOCKBIN]
+#               [--base-tar FILE --runner-rootfs DIR --hub-rootfs DIR]   (offline: nothing pulled or built)
 #   fleet.sh exec I -- CMD...        as `runner` in runner I (1-based)
 #   fleet.sh check I                 runner I's podman has the controllers the caps need (`up` checks every runner)
 #   fleet.sh test FILTER             the test binary $DRGNX_FLEET_TEST_BIN in the harness, with --ignored FILTER
@@ -29,11 +30,16 @@ die() { echo "fleet.sh: $*" >&2; exit 2; }
 mine() { podman ps -a --filter "name=^$PREFIX-$RUN-" --format '{{.Names}}'; }
 
 up() {
-  local n=1 max_sessions="" linger=1 no_linger_on="" opts=() cloud=""
+  local n=1 max_sessions="" linger=1 no_linger_on="" opts=() cloud="" base_tar="" rootfs="" hub_rootfs=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --runners) n=$2; shift 2 ;;
       --cloud) cloud=$2; shift 2 ;;
+      # offline mode (the `fleet` stage, README.md "The fleet in a runner job"): the images come from these, never a
+      # pull or a build
+      --base-tar) base_tar=$2; shift 2 ;;
+      --runner-rootfs) rootfs=$2; shift 2 ;;
+      --hub-rootfs) hub_rootfs=$2; shift 2 ;;
       --max-sessions) max_sessions=$2; shift 2 ;;
       --no-linger) linger=0; shift ;;
       --no-linger-on) no_linger_on=$2; shift 2 ;;
@@ -47,12 +53,34 @@ up() {
   [ -f "$STATE/hub" ] || { ssh-keygen -q -t ed25519 -N '' -f "$STATE/hub" -C fleet-hub
     ssh-keygen -q -s "$STATE/ca" -I fleet-hub -n runner -V +1d "$STATE/hub.pub"; }
   cp "$STATE/ca.pub" "$STATE/ca.pub.share"; cp "$STATE/hub.pub" "$STATE/authorized_keys"
-  # the pinned base image, from the host's store, loaded into each runner at first boot
-  podman image exists "$BASE" || podman pull -q "$BASE" >/dev/null
-  echo "base image digest: $(podman image inspect "$BASE" --format '{{.Digest}}')"
-  rm -f "$STATE/base.tar"; podman save -q -o "$STATE/base.tar" "$BASE"
-  podman image exists "$IMAGE" || podman build -q -t "$IMAGE" -f "$here/fake-runner/Containerfile" "$here/fake-runner" >/dev/null
-  podman network exists "$NET" || podman network create "$NET" >/dev/null
+  # the pinned base image, loaded into each runner at first boot: the archive given, or from the host's store
+  local base_src=$STATE/base.tar run_image=("$IMAGE") devs=() storage=0 d netopt=()
+  if [ -n "$base_tar" ]; then
+    [ -f "$base_tar" ] || die "up: no base archive $base_tar (the fleet-base artifact)"
+    base_src=$base_tar
+  else
+    podman image exists "$BASE" || podman pull -q "$BASE" >/dev/null
+    echo "base image digest: $(podman image inspect "$BASE" --format '{{.Digest}}')"
+    rm -f "$STATE/base.tar"; podman save -q -o "$STATE/base.tar" "$BASE"
+  fi
+  # the runner's image: its root file system given (an overlay over it, so the folder stays read-only), or built here
+  if [ -n "$rootfs" ]; then
+    [ -x "$rootfs/sbin/init" ] || die "up: no /sbin/init in $rootfs (the fleet-runner-image artifact)"
+    run_image=(--stop-signal SIGRTMIN+3 --rootfs "$rootfs:O" /sbin/init)
+  else
+    podman image exists "$IMAGE" || podman build -q -t "$IMAGE" -f "$here/fake-runner/Containerfile" "$here/fake-runner" >/dev/null
+  fi
+  # the devices a runner's podman uses, only where they exist: a runner job has neither. Offline without /dev/fuse the
+  # runner keeps its podman storage on a volume of this run's folder (/fleet/storage) with the kernel's overlay (an
+  # overlay's upper folder can't be on the runner's own overlay root); its /fleet/storage.conf says so
+  for d in /dev/fuse /dev/net/tun; do [ ! -e "$d" ] || devs+=(--device "$d"); done
+  if [ ! -e /dev/fuse ] && [ -n "$rootfs" ]; then
+    storage=1
+    printf '[storage]\ndriver="overlay"\ngraphroot="/fleet/storage"\n' > "$STATE/storage-native.conf"
+  fi
+  # offline, the network has no uplink to give: an internal one (no forwarding, no NAT; names still resolve)
+  [ -z "$rootfs" ] || netopt=(--internal)
+  podman network exists "$NET" || podman network create ${netopt[@]+"${netopt[@]}"} "$NET" >/dev/null
   {
     printf 'MaxSessions %s\n' "${max_sessions:-10}"
     for o in ${opts[@]+"${opts[@]}"}; do printf '%s\n' "$o"; done
@@ -62,12 +90,18 @@ up() {
   local i ids=""
   if [ "$n" -ge 1 ]; then ids=$(seq 1 "$n"); fi
   for i in $ids; do
+    local vols=()
+    if [ "$storage" = 1 ]; then
+      # `runner` (1000 there and in the job's namespace, where this script is root) owns its storage folder
+      mkdir -p "$STATE/r$i-storage"; chown 1000:1000 "$STATE/r$i-storage"
+      vols=(-v "$STATE/r$i-storage:/fleet/storage" -v "$STATE/storage-native.conf:/fleet/storage.conf:ro")
+    fi
     podman run -d --name "$(name r$i)" --hostname "r$i" --network "$NET" --network-alias "r$i" \
-      --memory 3g --memory-swap 3g --systemd=always --device /dev/fuse --device /dev/net/tun \
+      --memory 3g --memory-swap 3g --systemd=always ${devs[@]+"${devs[@]}"} \
       --security-opt label=disable --security-opt unmask=ALL --cap-add SYS_ADMIN ${DRGNX_FLEET_RUNNER_OPTS:-} \
       -v "$STATE/ca.pub.share:/fleet/ca.pub:ro" -v "$STATE/authorized_keys:/fleet/authorized_keys:ro" \
-      -v "$STATE/base.tar:/fleet/base.tar:ro" -v "$STATE/share:/fleet/share:ro" -v "$STATE/50-fleet.conf:/etc/ssh/sshd_config.d/50-fleet.conf:ro" \
-      "$IMAGE" >/dev/null
+      -v "$base_src:/fleet/base.tar:ro" -v "$STATE/share:/fleet/share:ro" -v "$STATE/50-fleet.conf:/etc/ssh/sshd_config.d/50-fleet.conf:ro" \
+      ${vols[@]+"${vols[@]}"} "${run_image[@]}" >/dev/null
   done
   for i in $ids; do
     # wait on the announced states, not a sleep: the system has booted (the base image is loaded then), and the
@@ -81,10 +115,14 @@ up() {
       podman exec "$(name r$i)" rm -f /var/lib/systemd/linger/runner
     fi
   done
-  # the harness: the org folder mounted as ctr.sh does, a temporary HOME with the ssh config and known_hosts
+  # the harness: the org folder mounted as ctr.sh does, a temporary HOME with the ssh config and known_hosts; its image
+  # the root file system given (offline: the job's own root, which has the ssh client) or $HUB_IMAGE.
+  # DRGNX_FLEET_HUB_OPTS: more options (the stage mounts its target folder when it is outside the tree)
+  local hub_image=("$HUB_IMAGE")
+  [ -z "$hub_rootfs" ] || hub_image=(--rootfs "$hub_rootfs:O")
   podman run -d --name "$(name hub)" --hostname hub --network "$NET" --memory 2g --memory-swap 2g --init \
     --security-opt label=disable -v "$ORG:$ORG" -v "$STATE:$STATE" -w "$top" -e HOME="$STATE/home" \
-    "$HUB_IMAGE" sleep infinity >/dev/null
+    ${DRGNX_FLEET_HUB_OPTS:-} "${hub_image[@]}" sleep infinity >/dev/null
   mkdir -p "$STATE/home/.ssh"; chmod 700 "$STATE/home/.ssh"
   cp "$STATE/hub" "$STATE/home/.ssh/id_ed25519"; cp "$STATE/hub-cert.pub" "$STATE/home/.ssh/id_ed25519-cert.pub"
   : > "$STATE/home/.ssh/known_hosts"

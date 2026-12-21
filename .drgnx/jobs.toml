@@ -12,6 +12,11 @@ project = "drgnx"
 [toolchains.ci-rust]
 image = { artifact = "ci-rust-image" }
 
+# The `fleet` stage's own toolchain: the Rust image and the tools of a job that runs its own containers (podman, crun,
+# netavark, skopeo; test/container/Containerfile.fleet), so the other stages keep the smaller image.
+[toolchains.ci-fleet]
+image = { artifact = "ci-fleet-image" }
+
 # `fmt` is the one stage that still keeps cargo's registry cache: it reads no crate. Every stage that builds reads its crates
 # from the `deps-cargo` artifact (`deps = true`), which a fetch job with a network writes once per Cargo.lock.
 [caches.cargo-home]
@@ -578,6 +583,81 @@ preset = "cargo"
 deps = true
 features = ["sandbox", "fs-matrix"]
 run = ["cargo", "test", "--locked", "-j", "{jobs}", "-p", "sleipnir", "--features", "linux", "--test", "fs_matrix"]
+parser = "exit"
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+caches = ["sccache"]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# The fake fleet in one job (test/runners/README.md, "The fleet in a runner job"): fake runners with systemd and rootless
+# podman, in the job's own containers. The job asks for the runner's `nested-containers` feature (a `mine` runner, granted
+# for this project); it has no network, so its images are artifacts: `fleet-base` (the base at the digest of
+# test/runners/images.pin, an archive) and `fleet-runner-image` (the fake runner's image, used as its root file system).
+# `/tmp` is on the job's disk: the job's own podman keeps its storage there. In no pipeline and not in `[gate]` until the
+# user says so. Rows: `fleet=ROW,ROW` (fleet-stage.sh names them).
+[[artifact]]
+name = "ci-fleet-image"
+kind = "image"
+dir = "test/container"
+path = "test/container/Containerfile.fleet"
+inputs = [
+  "test/container/Containerfile.fleet",
+  "test/container/rust-packages.sh",
+  "test/container/mise.sh",
+  "test/container/mise-tools.sh",
+  "test/container/mise.toml",
+  "test/container/mise.lock",
+  "test/container/fleet-packages.sh",
+]
+
+[[artifact]]
+name = "fleet-base"
+kind = "fetch"
+toolchain = "ci-fleet"
+# skopeo copies by digest and checks every blob against it: the image cannot change the data
+key-toolchain = false
+pins = ["test/runners/images.pin", "test/runners/fleet-base.sh"]
+hosts = ["registry.fedoraproject.org:443"]
+steps = [["bash", "test/runners/fleet-base.sh", "{out}"]]
+
+[[artifact]]
+name = "fleet-runner-image"
+kind = "image"
+dir = "test/runners/fake-runner"
+path = "test/runners/fake-runner/Containerfile"
+inputs = ["test/runners/fake-runner/*"]
+
+[[stage]]
+name = "fleet"
+toolchain = "ci-fleet"
+git = "ro"
+features = ["nested-containers"]
+tmp = "disk"
+# not the `cargo` preset: its stages share one `deps-cargo` fetch, which is keyed by the one toolchain `ci-rust`. The crates
+# are that fetch's, used as hub-grammars uses them (a copy-on-write layer, its vendor folder as cargo's source); the build
+# goes to the job's /tmp
+run = ["env", "JOBS={jobs}", "DRGNX_FLEET_DEPS={art:deps-cargo}", "bash", "test/runners/fleet-stage.sh", "{art:fleet-base}", "{art:fleet-runner-image}", "{rows}"]
+parser = "exit"
+select = "args:{name}"
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+caches = ["sccache"]
+uses = [
+  { artifact = "fleet-base", use = "ro" },
+  { artifact = "fleet-runner-image", use = "ro" },
+  { artifact = "deps-cargo", use = "cow" },
+  { artifact = "ghostty-vt-tarballs", use = "ro" },
+]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# The row of a job without the feature (sleipnir's `nested_job` `plain::`): its bounding set is empty, no_new_privs is on
+# and a user namespace of many ids is refused. In no pipeline and not in `[gate]`, as `fleet`.
+[[stage]]
+name = "nested-plain"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+run = ["cargo", "test", "--locked", "-j", "{jobs}", "-p", "sleipnir", "--features", "linux", "--test", "nested_job", "plain::"]
 parser = "exit"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 caches = ["sccache"]

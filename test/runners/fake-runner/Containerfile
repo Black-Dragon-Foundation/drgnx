@@ -1,7 +1,8 @@
 # A fake SSH runner: Fedora 45 with sshd (certificate and key login), systemd as PID 1, the user `runner` with linger,
 # the memory/pids/cpu controllers delegated to user@.service, and rootless podman on the systemd cgroup manager.
-# Built and run only by test/runners/fleet.sh (see test/runners/README.md).
-FROM registry.fedoraproject.org/fedora:45
+# Built and run only by test/runners/fleet.sh, or built as the `fleet-runner-image` artifact of drgnx's pack (see
+# test/runners/README.md). The base is the digest of ../images.pin (xtask's drgnx_pack test keeps the two equal).
+FROM registry.fedoraproject.org/fedora@sha256:074216df519cc535eb1e659be3c9a3f9286f5d178c87bc28f2e366de364261aa
 
 RUN dnf -y install systemd openssh-server openssh-clients podman git fuse-overlayfs slirp4netns shadow-utils \
         iproute procps-ng passwd util-linux crun curl \
@@ -22,10 +23,25 @@ RUN chmod 4755 /usr/bin/newuidmap /usr/bin/newgidmap
 RUN mkdir -p /etc/systemd/system/user@.service.d \
     && printf '[Service]\nDelegate=memory pids cpu cpuset io\n' > /etc/systemd/system/user@.service.d/delegate.conf
 
-# podman: systemd cgroup manager, fuse-overlayfs under an overlay container
-RUN h=$(getent passwd runner | cut -d: -f6) && mkdir -p "$h/.config/containers" \
+# A fake runner inside a runner job (the `fleet` stage, the runner's `nested-containers` feature): the job keeps
+# no_new_privs on and it passes to every child, so the setuid newuidmap above gains nothing there and `runner`'s rootless
+# podman could not map its ids. So `runner`'s sessions get the two capabilities the map needs as ambient capabilities,
+# which no_new_privs does not block: its user manager (AmbientCapabilities) and its PAM sessions of sshd and runuser
+# (pam_cap: `^` raises a capability to ambient; `keepcaps defer` sets it after the session's setuid; first in the auth
+# stack, so its credential step runs before any `sufficient` module ends the stack). They are capabilities of the job's
+# own user namespace only. In this image only: a real runner keeps the setuid helper (the user, 2026-12-21).
+RUN printf '[Service]\nAmbientCapabilities=CAP_SETUID CAP_SETGID\n' > /etc/systemd/system/user@.service.d/ambient.conf \
+    && printf '^cap_setuid,cap_setgid runner\n' > /etc/security/capability.conf \
+    && for f in sshd runuser runuser-l; do sed -i '1i auth optional pam_cap.so keepcaps defer' "/etc/pam.d/$f"; done \
+    && test -e /usr/lib64/security/pam_cap.so
+
+# podman: systemd cgroup manager, fuse-overlayfs under an overlay container. The storage file is /fleet/storage.conf
+# (runner's own file links to it), so `fleet.sh up` can mount another one there: without /dev/fuse, the kernel's overlay
+# with the storage on a volume at /fleet/storage
+RUN h=$(getent passwd runner | cut -d: -f6) && mkdir -p "$h/.config/containers" /fleet \
     && printf '[containers]\ncgroup_manager="systemd"\nevents_logger="file"\n[engine]\ncgroup_manager="systemd"\n' > "$h/.config/containers/containers.conf" \
-    && printf '[storage]\ndriver="overlay"\n[storage.options.overlay]\nmount_program="/usr/bin/fuse-overlayfs"\n' > "$h/.config/containers/storage.conf" \
+    && printf '[storage]\ndriver="overlay"\n[storage.options.overlay]\nmount_program="/usr/bin/fuse-overlayfs"\n' > /fleet/storage.conf \
+    && ln -s /fleet/storage.conf "$h/.config/containers/storage.conf" \
     && chown -R runner:runner "$h/.config"
 
 # sshd: key or user-CA certificate login for `runner` only; the keys are mounted at /fleet by fleet.sh. Options added

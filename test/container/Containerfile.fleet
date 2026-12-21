@@ -1,0 +1,11 @@
+# The `ci-fleet` toolchain (.drgnx/jobs.toml; nested-containers design, section 4, Q4): the Rust image's steps
+# (Containerfile.rust) and then the tools of a job that runs its own containers (fleet-packages.sh): podman, crun,
+# netavark, aardvark-dns, skopeo and the ssh client. Only the `fleet` stage and the `fleet-base` fetch run in it, so the
+# other stages keep the smaller image.
+FROM registry.fedoraproject.org/fedora:45
+COPY rust-packages.sh mise.sh mise-tools.sh mise.toml mise.lock fleet-packages.sh /tmp/
+# the runner's package cache and its lock, as Containerfile.rust says
+RUN steps='sh /tmp/rust-packages.sh && bash /tmp/mise.sh && bash /tmp/mise-tools.sh && sh /tmp/fleet-packages.sh && fc-cache -f' && \
+    if [ -d /var/cache/drgnx-build ]; then flock /var/cache/drgnx-build/lock sh -c "$steps"; else sh -c "$steps"; fi && \
+    rm /tmp/rust-packages.sh /tmp/mise.sh /tmp/mise-tools.sh /tmp/mise.toml /tmp/mise.lock /tmp/fleet-packages.sh
+ENV RUSTUP_HOME=/usr/local/rustup
