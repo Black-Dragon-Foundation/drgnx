@@ -1640,7 +1640,7 @@ impl Front {
             self.refused(s.conn, s.class, Some(method.name), e);
         }
         if let Some(id) = id {
-            out.push(answer_line(s.conn, Some(method.name), id, result, ignored));
+            out.push(answer_line_off(s.conn, Some(method.name), id, result, ignored).await);
         }
         if let Some(line) = need_keys.and_then(|data| event_line("gateway/need-keys", data)) {
             out.push(line);
@@ -1711,9 +1711,21 @@ fn internal(message: String) -> Error {
     Error::new(ErrorCode::Internal, message)
 }
 
+/// An answer whose lower bound ([`lower_bound`]) is over this is serialized on a blocking thread
+/// ([`answer_line_off`]): the escape scan of megabytes is no work for a connection's worker.
+const OFF_PLANE_BYTES: u64 = 1 << 20;
+
+/// What an answer becomes before its serialization: a line made already (an error, or an answer whose lower bound is
+/// over the limit), or the whole answer with its lower bound.
+enum Plan {
+    Line(Arc<str>),
+    Whole(Box<Answer>, u64),
+}
+
 /// The answer line for ID of METHOD: the result with the dropped keys, or the error; an answer over
 /// [`MAX_HUB_LINE`] becomes the error `too-large` with its size, the limit and the params of the method that ask for
-/// less (never a cut line, never `internal`).
+/// less (never a cut line, never `internal`). An answer whose strings alone are over the limit is refused before it
+/// is serialized: its `bytes` is that lower bound. For a caller on a connection's task: [`answer_line_off`].
 pub(crate) fn answer_line(
     conn: u64,
     method: Option<&str>,
@@ -1721,48 +1733,15 @@ pub(crate) fn answer_line(
     result: Result<Value, Error>,
     ignored: Vec<String>,
 ) -> Arc<str> {
-    let text = match result {
-        Ok(mut result) => {
-            let truncated = kall::cut_result(method, &mut result);
-            serde_json::to_string(&Answer {
-                id: id.clone(),
-                result,
-                ignored,
-                truncated,
-            })
-        }
-        Err(error) => serde_json::to_string(&ErrorAnswer {
-            id: id.clone(),
-            error,
-        }),
+    match plan(conn, method, id, result, ignored) {
+        Plan::Line(line) => line,
+        Plan::Whole(a, _) => whole_line(conn, method, *a),
     }
-    .expect("an answer serializes");
-    #[cfg(test)]
-    saman::lock(&tests::WHOLE).push((std::thread::current().id(), text.len()));
-    let text = if text.len() > MAX_HUB_LINE {
-        tracing::warn!(
-            conn,
-            method,
-            bytes = text.len(),
-            "an answer over the hub's line limit was replaced"
-        );
-        serde_json::to_string(&ErrorAnswer {
-            id,
-            error: Error::too_large(
-                method,
-                text.len() as u64,
-                MAX_HUB_LINE as u64,
-                method.map(registry::narrowing_params).unwrap_or_default(),
-            ),
-        })
-        .expect("an error serializes")
-    } else {
-        text
-    };
-    format!("{text}\n").into()
 }
 
-/// [`answer_line`] for a caller on the control plane (a connection's task): stub.
+/// [`answer_line`] for a caller on the control plane (a connection's task): a large answer (its lower bound over
+/// [`OFF_PLANE_BYTES`]) is serialized and measured on a blocking thread, so the worker goes on with its other tasks
+/// (the c46 gate: "a hub stalled: late 303 ms; saman-worker in conn" for an answer of 17 MB).
 pub(crate) async fn answer_line_off(
     conn: u64,
     method: Option<&str>,
@@ -1770,7 +1749,130 @@ pub(crate) async fn answer_line_off(
     result: Result<Value, Error>,
     ignored: Vec<String>,
 ) -> Arc<str> {
-    answer_line(conn, method, id, result, ignored)
+    match plan(conn, method, id, result, ignored) {
+        Plan::Line(line) => line,
+        Plan::Whole(a, bound) if bound > OFF_PLANE_BYTES => {
+            let (m, id) = (method.map(str::to_string), a.id.clone());
+            let made =
+                saman::spawn_blocking("answer-line", move |_| whole_line(conn, m.as_deref(), *a))
+                    .await;
+            match made {
+                Ok(line) => line,
+                Err(e) => error_line(
+                    conn,
+                    method,
+                    id,
+                    internal(format!("the answer was not written: {}", e.message())),
+                ),
+            }
+        }
+        Plan::Whole(a, _) => whole_line(conn, method, *a),
+    }
+}
+
+/// The cut, the lower bound and the refusal that needs no serialization.
+fn plan(
+    conn: u64,
+    method: Option<&str>,
+    id: Id,
+    result: Result<Value, Error>,
+    ignored: Vec<String>,
+) -> Plan {
+    match result {
+        Err(error) => Plan::Line(error_line(conn, method, id, error)),
+        Ok(mut result) => {
+            let truncated = kall::cut_result(method, &mut result);
+            let bound = lower_bound(&result);
+            if bound > MAX_HUB_LINE as u64 {
+                Plan::Line(too_large_line(conn, method, id, bound))
+            } else {
+                Plan::Whole(
+                    Box::new(Answer {
+                        id,
+                        result,
+                        ignored,
+                        truncated,
+                    }),
+                    bound,
+                )
+            }
+        }
+    }
+}
+
+/// The least length of V as JSON: its strings and keys with their quotes, one byte for every other node. The cost is
+/// one step per node, never per byte of a string.
+fn lower_bound(v: &Value) -> u64 {
+    let mut total = 0u64;
+    let mut stack = vec![v];
+    while let Some(v) = stack.pop() {
+        let here = match v {
+            Value::String(s) => s.len() as u64 + 2,
+            Value::Array(items) => {
+                stack.extend(items);
+                2
+            }
+            Value::Object(map) => {
+                let mut keys = 2u64;
+                for (k, x) in map {
+                    keys = keys.saturating_add(k.len() as u64 + 3);
+                    stack.push(x);
+                }
+                keys
+            }
+            _ => 1,
+        };
+        total = total.saturating_add(here);
+    }
+    total
+}
+
+/// The whole answer A serialized and measured: over [`MAX_HUB_LINE`] it is `too-large` with its exact size.
+fn whole_line(conn: u64, method: Option<&str>, a: Answer) -> Arc<str> {
+    let text = serde_json::to_string(&a).expect("an answer serializes");
+    #[cfg(test)]
+    saman::lock(&tests::WHOLE).push((std::thread::current().id(), text.len()));
+    if text.len() > MAX_HUB_LINE {
+        too_large_line(conn, method, a.id, text.len() as u64)
+    } else {
+        format!("{text}\n").into()
+    }
+}
+
+/// The error ERROR on ID (an error over the limit is `too-large` too).
+fn error_line(conn: u64, method: Option<&str>, id: Id, error: Error) -> Arc<str> {
+    let text = serde_json::to_string(&ErrorAnswer {
+        id: id.clone(),
+        error,
+    })
+    .expect("an error serializes");
+    if text.len() > MAX_HUB_LINE {
+        too_large_line(conn, method, id, text.len() as u64)
+    } else {
+        format!("{text}\n").into()
+    }
+}
+
+/// The `too-large` error on ID for an answer of METHOD that is BYTES long (at least BYTES, where the lower bound
+/// decided).
+fn too_large_line(conn: u64, method: Option<&str>, id: Id, bytes: u64) -> Arc<str> {
+    tracing::warn!(
+        conn,
+        method,
+        bytes,
+        "an answer over the hub's line limit was replaced"
+    );
+    let text = serde_json::to_string(&ErrorAnswer {
+        id,
+        error: Error::too_large(
+            method,
+            bytes,
+            MAX_HUB_LINE as u64,
+            method.map(registry::narrowing_params).unwrap_or_default(),
+        ),
+    })
+    .expect("an error serializes");
+    format!("{text}\n").into()
 }
 
 #[cfg(test)]

@@ -113,6 +113,7 @@ pub struct TooLargeData {
     /// The method whose answer it was, when the sender knows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
+    /// The answer's size; at least this many bytes where the sender refused it from a lower bound, before it wrote it.
     pub bytes: u64,
     pub limit: u64,
     /// The params of the method that make an answer smaller (a page's `limit` and `cursor`, a byte range's

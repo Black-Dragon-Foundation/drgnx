@@ -895,13 +895,16 @@ mod flood {
             if let Some(id) = req.id {
                 let bytes = req.params["bytes"].as_u64().unwrap_or(0) as usize;
                 let text = Value::String("x".repeat(bytes));
-                out.push(crate::front::answer_line(
-                    0,
-                    Some("__test_big_answer"),
-                    id,
-                    Ok(text),
-                    vec![],
-                ));
+                out.push(
+                    crate::front::answer_line_off(
+                        0,
+                        Some("__test_big_answer"),
+                        id,
+                        Ok(text),
+                        vec![],
+                    )
+                    .await,
+                );
             }
             return true;
         }
