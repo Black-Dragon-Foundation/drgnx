@@ -49,7 +49,7 @@ mod trusted;
 pub mod watch;
 mod write;
 
-pub use commit::{Commit, commit_way};
+pub use commit::{Commit, commit_way, fast_commit_of};
 pub use extents::{Extents, tree_extents};
 pub use open::{Kind, Meta, Pinned};
 pub use token::{

@@ -1264,12 +1264,16 @@ attempt ends.
     `MergeEnd` recorded, under the partition's lock. The merge collects each directory a rename changed (both sides of
     the rename, each once: `Moved::dirs`), and `eitri::commit_metadata(dirs)` commits them in the way of the file system
     (`fstatfs`, `eitri::commit_way`): on btrfs one transaction commit (`BTRFS_IOC_START_SYNC` and `WAIT_SYNC`, which
-    covers every rename of the transaction); on ext4 and xfs one `fsync` of the directory changed last (the journal
-    commits the renames before it in order); on any other file system an `fsync` of each directory in order. It is never
+    covers every rename of the transaction); on xfs, and on an ext4 whose superblock says it has no `fast_commit`
+    (read from `/dev/block/MAJ:MIN` at each commit, `eitri::fast_commit_of`), one `fsync` of the directory changed last
+    (the journal commits the renames before it in order); on an ext4 with `fast_commit` (a fast commit writes only the
+    inodes an fsync names), on one whose superblock cannot be read, and on any other file system, an `fsync` of each
+    directory in order. It is never
     a `syncfs` of the whole file system, so it does not wait for the data other jobs wrote (2026-12-22: a merge's
     `syncfs` waited for every build's dirty pages). Its log line names the directories, the way and the seconds.
     Tests: `a_merge_names_the_directories_its_renames_changed`,
-    `a_merge_commits_its_directories_and_never_syncs_the_file_system`, `the_commit_way_follows_the_file_system`. A crash before that leaves `Changing(Merge)`, which the restart trashes whole;
+    `a_merge_commits_its_directories_and_never_syncs_the_file_system`, `the_commit_way_follows_the_file_system`,
+    `ext4_takes_one_fsync_only_when_fast_commit_is_known_off`, `the_superblock_says_whether_fast_commit_is_on`. A crash before that leaves `Changing(Merge)`, which the restart trashes whole;
     a sync that fails is a failed merge. The log line of each merge (`layer lK merged`) gives the seconds of its parts
     (renames, lock, end), the count and seconds of each kind of call (`readdir`, `stat`, `xattr`, `chmod`, `rename`,
     `set_times`, `sync`: `MergeCalls`), and the machine's IO pressure (`/proc/pressure/io`, `some` and `full` avg10) at
