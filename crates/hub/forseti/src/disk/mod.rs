@@ -634,10 +634,9 @@ impl FsReading {
             return FsLevel::Alarm;
         }
         let free = self.effective_free();
-        // stub: the floors are the wrong way round
-        let mut level = if free < p.clean_below {
+        let mut level = if free < p.stop_floor {
             FsLevel::Alarm
-        } else if free < p.stop_floor {
+        } else if free < p.clean_below {
             FsLevel::Warn
         } else {
             FsLevel::Ok

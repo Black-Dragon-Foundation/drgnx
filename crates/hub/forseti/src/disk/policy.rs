@@ -168,6 +168,18 @@ pub fn defaults_kind(k: ItemKind) -> KindPolicy {
         ItemKind::Version | ItemKind::Model => Some(1),
         _ => None,
     };
+    // what a report calls evictable (§4.8): build output after 24 h, a recording after 30 days, every other kind after
+    // 3 days; a kind that is reported only or never goes by age has none (it reads as pinned)
+    let idle_s = match k {
+        ItemKind::BuildDir | ItemKind::Output => Some(DAY_S),
+        ItemKind::Recording => Some(30 * DAY_S),
+        ItemKind::StreamLog
+        | ItemKind::Version
+        | ItemKind::ShadowRepo
+        | ItemKind::VectorCache
+        | ItemKind::Blobs => None,
+        _ => Some(3 * DAY_S),
+    };
     KindPolicy {
         share,
         max: None,
@@ -178,7 +190,7 @@ pub fn defaults_kind(k: ItemKind) -> KindPolicy {
         min_age_s: 15 * 60,
         half_life_s: 3 * DAY_S,
         cost_prior: 600.0,
-        idle_s: None,
+        idle_s,
     }
 }
 
