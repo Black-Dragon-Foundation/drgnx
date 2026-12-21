@@ -716,7 +716,7 @@ mod tests {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let root = d.path().join("root");
-            let k = ArtifactKey("i".repeat(64));
+            let k = ArtifactKey("a".repeat(64));
             let store = Store::at(&root);
             let mut reg = Register::open(b, &root).unwrap();
             let part = store
