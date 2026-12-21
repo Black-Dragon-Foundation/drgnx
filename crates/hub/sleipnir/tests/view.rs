@@ -265,7 +265,15 @@ fn dotdot_from_the_cwd_stays_in_the_view() {
 fn an_inherited_folder_fd_does_not_reach_the_test() {
     saman::entry(|b| {
         let fx = fixture(b);
-        let file = eitri::open_read(b, &fx.work()).unwrap();
+        // a descriptor of the full tree's folder, open when the wrapper starts (a folder: `eitri::open_read` is for files)
+        let folder = rustix::fs::open(
+            fx.work(),
+            rustix::fs::OFlags::RDONLY
+                | rustix::fs::OFlags::DIRECTORY
+                | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::Mode::empty(),
+        )
+        .unwrap();
         let mut spec = support::spec(
             VIEW,
             &[
@@ -277,7 +285,7 @@ fn an_inherited_folder_fd_does_not_reach_the_test() {
         );
         spec.cwd = Some(fx.work().join("crates/u"));
         spec.pass_fds = vec![draugr::PassFd {
-            fd: std::sync::Arc::new(std::os::fd::OwnedFd::from(file)),
+            fd: std::sync::Arc::new(folder),
             target: 9,
         }];
         let out = support::run(b, spec);

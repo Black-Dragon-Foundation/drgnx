@@ -117,8 +117,15 @@ pub fn entry_name(exe: &Path) -> String {
 }
 
 /// EXE's entry of the table in DIR, or none when it has no file.
-pub fn read_entry(_sys: &dyn Sys, _dir: &Path, _exe: &Path) -> Result<Option<ExeEntry>, Refusal> {
-    Ok(None)
+pub fn read_entry(sys: &dyn Sys, dir: &Path, exe: &Path) -> Result<Option<ExeEntry>, Refusal> {
+    let file = dir.join(entry_name(exe));
+    match sys.read_file(&file) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| Refusal::Table(file, io::Error::new(io::ErrorKind::InvalidData, e))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Refusal::Table(file, e)),
+    }
 }
 
 /// The mount classes of the table in DIR.
@@ -132,8 +139,19 @@ pub fn read_classes(sys: &dyn Sys, dir: &Path) -> Result<MountClasses, Refusal> 
 }
 
 /// Whether the sha256 of PROGRAM is WANT (64 hex digits).
-pub fn check_program(_program: &File, _want: &str) -> io::Result<bool> {
-    Ok(true)
+pub fn check_program(program: &File, want: &str) -> io::Result<bool> {
+    let mut f = program;
+    let mut hash = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
+    let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    Ok(got == want)
 }
 
 fn step(unit: &str, name: &str, r: io::Result<()>) -> Result<(), Refusal> {
@@ -146,8 +164,21 @@ fn step(unit: &str, name: &str, r: io::Result<()>) -> Result<(), Refusal> {
 
 /// A user namespace and a mount namespace for this process, with the identity map of its ids (an unprivileged process
 /// writes `gid_map` only after `setgroups` is denied).
-pub fn unshare_user_mount(_ns: &dyn Ns) -> Result<(), (&'static str, io::Error)> {
-    Ok(())
+pub fn unshare_user_mount(ns: &dyn Ns) -> Result<(), (&'static str, io::Error)> {
+    let (uid, gid) = ns.ids();
+    ns.unshare(NEW_USER_AND_MOUNT).map_err(|e| ("unshare", e))?;
+    ns.write_file(Path::new("/proc/self/setgroups"), b"deny")
+        .map_err(|e| ("setgroups", e))?;
+    ns.write_file(
+        Path::new("/proc/self/uid_map"),
+        format!("{uid} {uid} 1\n").as_bytes(),
+    )
+    .map_err(|e| ("uid_map", e))?;
+    ns.write_file(
+        Path::new("/proc/self/gid_map"),
+        format!("{gid} {gid} 1\n").as_bytes(),
+    )
+    .map_err(|e| ("gid_map", e))
 }
 
 /// Whether this process can make the namespaces of a view. It changes the process's own namespaces: the caller is a
@@ -159,8 +190,28 @@ pub fn probe(ns: &dyn Ns) -> bool {
 /// What the runner's facts say about views: whether the `drgnx-view` of the bundle folder DIR can make the namespaces of
 /// a view on this host (it runs `--probe`), and the sha256 of that program (the scheme of every output key holds it).
 /// A folder with no such program: no view and no digest.
-pub fn host_probe(_b: &saman::Blocking, _dir: &Path) -> (bool, String) {
-    (false, String::new())
+pub fn host_probe(b: &saman::Blocking, dir: &Path) -> (bool, String) {
+    let program = dir.join("drgnx-view");
+    let Ok(bytes) = eitri::read_file(b, &program, 256 << 20) else {
+        return (false, String::new());
+    };
+    let digest: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let spec = draugr::Spec {
+        program,
+        args: vec!["--probe".into()],
+        env: draugr::env::build(&["PATH"], &[], &[]),
+        cwd: None,
+        stdin_null: true,
+        pass_fds: vec![],
+        new_session: false,
+    };
+    match draugr::run(b, spec, std::time::Duration::from_secs(30)) {
+        Ok(out) if out.status.success() => (true, digest),
+        _ => (false, digest),
+    }
 }
 
 /// The path of the entry REL under the root ROOT.
@@ -259,16 +310,53 @@ pub fn mount_view(sys: &dyn Sys, ent: &ExeEntry, classes: &MountClasses) -> Resu
 /// Enters the view of ENT and starts PROGRAM with ARGS (ARGS[0] is the program's name). It returns only with the reason
 /// that it did not start.
 pub fn enter(
-    _sys: &dyn Sys,
+    sys: &dyn Sys,
     ent: &ExeEntry,
-    _classes: &MountClasses,
-    _program: &File,
-    _args: &[OsString],
+    classes: &MountClasses,
+    program: &File,
+    args: &[OsString],
 ) -> Refusal {
-    Refusal::Step {
-        unit: ent.view.unit.clone(),
-        step: "not written".into(),
-        err: io::Error::from(io::ErrorKind::Unsupported),
+    let unit = ent.view.unit.as_str();
+    let run = || -> Result<Infallible, Refusal> {
+        let cwd = sys.getcwd();
+        let caps = sys.caps();
+        unshare_user_mount(sys).map_err(|(s, err)| Refusal::Step {
+            unit: unit.into(),
+            step: s.into(),
+            err,
+        })?;
+        step(unit, "private", sys.make_private())?;
+        mount_view(sys, ent, classes)?;
+        // the old working folder still holds the full tree: a second `chdir` puts it in the view (and `..` stays there)
+        let cwd = cwd.map_err(|err| Refusal::Step {
+            unit: unit.into(),
+            step: "getcwd".into(),
+            err,
+        })?;
+        step(unit, "chdir", sys.chdir(&cwd))?;
+        step(unit, "cloexec", sys.cloexec_inherited())?;
+        let caps = caps.map_err(|err| Refusal::Step {
+            unit: unit.into(),
+            step: "capget".into(),
+            err,
+        })?;
+        step(unit, "capset", sys.set_caps(&caps))?;
+        let mut shown: Vec<&str> = ent.view.tree.iter().map(String::as_str).collect();
+        shown.extend(ent.view.outputs.iter().map(String::as_str));
+        shown.extend(ent.view.exes.iter().map(|(p, _)| p.as_str()));
+        sys.note(&format!(
+            "drgnx view: unit {unit} sees only: {} (a read elsewhere gets ENOENT; add the path to the unit's view-extra)",
+            shown.join(" ")
+        ));
+        Err(Refusal::Step {
+            unit: unit.into(),
+            step: "exec".into(),
+            err: sys.exec_fd(program, args),
+        })
+    };
+    match run() {
+        Err(r) => r,
+        Ok(never) => match never {},
     }
 }
 
