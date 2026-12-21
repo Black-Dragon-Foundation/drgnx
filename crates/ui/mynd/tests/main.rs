@@ -6,6 +6,7 @@
 mod common;
 
 mod build;
+mod graph;
 mod items;
 mod layout;
 mod lists_conformance;
