@@ -2,7 +2,7 @@
 //! merges waits for it (desktop, 2026-12-21: two `nextest` jobs built 700 crates cold, some 15 GB of writes each, while
 //! the only folders of their share `compiled` settled and merged).
 
-use super::tests::{done, key, pool, source, staged, target};
+use super::tests::{done, key, pool, source, staged, target, write};
 use super::{Borrow, BorrowError, Pool, PoolSlot, Role};
 use forseti::WaitReason;
 use forseti::share::Method;
@@ -87,6 +87,8 @@ fn a_stage_waits_for_its_shares_folder_that_merges_and_then_layers_over_it() {
             .unwrap()
             .remove(0);
         assert_eq!(layer.n, n);
+        // the build wrote in its layer: the layer closes good, and its merge is owed
+        write(b, &layer.layer.clone().unwrap().upper, "one", "1");
         p.release_layer(b, layer, &tree, (true, None)).unwrap();
         let r = suite(b, &mut p, &k);
         assert!(merge_waiting(&r), "{:?}", r.as_ref().map(|l| l.n));
