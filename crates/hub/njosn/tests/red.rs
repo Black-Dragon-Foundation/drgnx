@@ -1094,3 +1094,170 @@ fn r23_a_loopback_connect_names_the_task_that_listens() {
         .expect("an owner event");
     assert_eq!(owner.map(|o| o.tgid), Some(me));
 }
+
+/// The receive of one notification that the test itself answers; `EINTR` is tried again.
+fn recv_notif(fd: i32) -> libc::seccomp_notif {
+    let mut n: libc::seccomp_notif = unsafe_zeroed();
+    loop {
+        // SAFETY: an ioctl on a listener fd with a struct seccomp_notif that we own.
+        let r = unsafe { libc::ioctl(fd, libc::SECCOMP_IOCTL_NOTIF_RECV as _, &mut n) };
+        if r == 0 {
+            return n;
+        }
+        assert_eq!(errno(), libc::EINTR, "the receive");
+    }
+}
+
+/// Answer notification `id` with `continue`: the errno of a refused answer (`ENOENT`: the kernel removed the call).
+fn send_continue(fd: i32, id: u64) -> Result<(), i32> {
+    let resp = libc::seccomp_notif_resp {
+        id,
+        val: 0,
+        error: 0,
+        flags: libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE as u32,
+    };
+    // SAFETY: an ioctl on a listener fd with a struct seccomp_notif_resp.
+    let r = unsafe { libc::ioctl(fd, libc::SECCOMP_IOCTL_NOTIF_SEND as _, &resp) };
+    if r == 0 { Ok(()) } else { Err(errno()) }
+}
+
+/// The state letter of a thread (`S`: an interruptible sleep, `D`: an uninterruptible or killable one).
+fn task_state(b: &saman::Blocking, tgid: i32, tid: i32) -> Option<char> {
+    let stat = eitri::read_string(
+        b,
+        Path::new(&format!("/proc/{tgid}/task/{tid}/stat")),
+        1 << 12,
+    )
+    .ok()?;
+    let at = stat.rfind(')')?;
+    stat[at + 1..].trim_start().chars().next()
+}
+
+/// What a signal after the receive did to an open under a listener made with `opts`.
+struct AfterSignal {
+    /// The handler ran before the answer: the kernel gave up the call (it restarts, `SA_RESTART`).
+    handled_before_answer: bool,
+    /// The answer to the received notification.
+    answer: Result<(), i32>,
+    /// The handler ran in the end.
+    handled: usize,
+    /// The open's result: an fd, or the negated errno.
+    opened: i32,
+}
+
+/// The test receives the work thread's open itself, then signals the thread (`SIGUSR1`, `SA_RESTART`), then answers.
+/// With the killable wait the thread sleeps killable from the receive: the signal stays pending, and the answer goes
+/// to the call. Without it the signal wakes the thread, the kernel removes the call, the handler runs and the open
+/// restarts as a new notification. The wait for one of the two ends by the handler or the thread's state, never by a
+/// clock. The rest of the thread's calls (the restarted open, its exit) go to njosn's listener.
+fn signal_after_the_receive(opts: InstallOptions) -> AfterSignal {
+    static HANDLED: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn handler(_: i32) {
+        HANDLED.fetch_add(1, Ordering::AcqRel);
+    }
+    saman::entry(|b| {
+        let (fd_tx, fd_rx) = mpsc::channel();
+        let (ptr_tx, ptr_rx) = mpsc::channel();
+        let (res_tx, res_rx) = mpsc::channel();
+        let work = saman::spawn_thread("njosn-test-work", move |_b| {
+            let mut act: libc::sigaction = unsafe_zeroed();
+            act.sa_sigaction = handler as extern "C" fn(i32) as usize;
+            act.sa_flags = libc::SA_RESTART;
+            // SAFETY: a handler that only adds to an atomic.
+            assert_eq!(
+                unsafe { libc::sigaction(libc::SIGUSR1, &act, std::ptr::null_mut()) },
+                0
+            );
+            let path = cstr("/tmp/njosn-killable");
+            let fd = njosn::install(&opts).expect("install");
+            fd_tx.send(fd).expect("the fd");
+            ptr_tx.send(path.as_ptr() as u64).expect("the path");
+            let got = open_c(&path);
+            if got >= 0 {
+                close(got);
+            }
+            res_tx.send(got).expect("the result");
+        })
+        .unwrap();
+        let fd = saman::recv(b, &fd_rx).expect("the work thread installed the filter");
+        let ptr = saman::recv(b, &ptr_rx).expect("the path's address");
+        let raw = std::os::fd::AsRawFd::as_raw_fd(&fd);
+        // the C library opens with `openat(AT_FDCWD, path, …)`; a call before it is answered at once
+        let n = loop {
+            let n = recv_notif(raw);
+            if i64::from(n.data.nr) == libc::SYS_openat && n.data.args[1] == ptr {
+                break n;
+            }
+            assert_eq!(send_continue(raw, n.id), Ok(()));
+        };
+        let (tgid, tid) = (std::process::id() as i32, n.pid as i32);
+        let before = HANDLED.load(Ordering::Acquire);
+        // SAFETY: a signal to the work thread, which waits in the received open.
+        unsafe { libc::syscall(libc::SYS_tgkill, tgid, tid, libc::SIGUSR1) };
+        let handled_before_answer = loop {
+            if HANDLED.load(Ordering::Acquire) != before {
+                break true;
+            }
+            if task_state(b, tgid, tid) == Some('D') {
+                break false;
+            }
+            std::thread::yield_now();
+        };
+        let answer = send_continue(raw, n.id);
+        let (tx, rx) = mpsc::sync_channel(4096);
+        let (mut collector, _events) = collect(rx);
+        let listener = Listener::start(fd, Options::default(), tx).expect("start");
+        listener.join();
+        assert_ne!(collector.wait_blocking(), saman::tree::End::Panicked);
+        let opened = saman::recv(b, &res_rx).expect("the work thread ended with a result");
+        assert!(saman::join(b, work).is_ok());
+        AfterSignal {
+            handled_before_answer,
+            answer,
+            handled: HANDLED.load(Ordering::Acquire) - before,
+            opened,
+        }
+    })
+    .unwrap()
+}
+
+/// A recorder on a kernel with the killable wait (5.19 or later): a signal after the receive does not restart the call.
+/// The answer goes to the call, and the handler runs after it.
+#[test]
+fn r25_a_signal_after_the_receive_does_not_restart_a_recorders_call() {
+    let features = njosn::probe::kernel();
+    assert!(
+        features.wait_killable,
+        "this test needs a kernel of 5.19 or later: {features:?}"
+    );
+    let opts = InstallOptions::recorder(CallSet::Opens, &features);
+    assert!(opts.wait_killable, "{opts:?}");
+    let got = signal_after_the_receive(opts);
+    assert!(
+        !got.handled_before_answer,
+        "the signal interrupted the received call"
+    );
+    assert_eq!(got.answer, Ok(()), "the answer did not reach the call");
+    assert_eq!(got.handled, 1, "the handler runs once, after the answer");
+    assert!(got.opened >= 0, "the open: errno {}", -got.opened);
+}
+
+/// A recorder on a kernel without the killable wait (older than 5.19) keeps the present path: a signal after the
+/// receive gives up the call, the late answer finds it removed (`ENOENT`), and the open restarts and still succeeds.
+#[test]
+fn r25b_without_the_killable_wait_a_signal_after_the_receive_restarts_the_call() {
+    let older = njosn::probe::Features {
+        wait_killable: false,
+        ..njosn::probe::kernel()
+    };
+    let opts = InstallOptions::recorder(CallSet::Opens, &older);
+    assert!(!opts.wait_killable, "{opts:?}");
+    let got = signal_after_the_receive(opts);
+    assert!(
+        got.handled_before_answer,
+        "the signal waited for the answer"
+    );
+    assert_eq!(got.answer, Err(libc::ENOENT));
+    assert_eq!(got.handled, 1);
+    assert!(got.opened >= 0, "the open: errno {}", -got.opened);
+}

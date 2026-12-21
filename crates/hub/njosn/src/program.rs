@@ -72,6 +72,17 @@ pub struct InstallOptions {
     pub restart_before_recv: bool,
 }
 
+impl InstallOptions {
+    /// A recorder's listener on a kernel with `features`.
+    pub fn recorder(calls: CallSet, features: &crate::probe::Features) -> Self {
+        Self {
+            calls,
+            wait_killable: !features.wait_killable,
+            restart_before_recv: features.restart_before_recv,
+        }
+    }
+}
+
 /// The marker word of a nested install: "njos".
 pub const MARKER: u32 = 0x6e6a_6f73;
 /// The marker's version.
