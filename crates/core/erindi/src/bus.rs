@@ -118,6 +118,7 @@ impl Follow {
                 }
                 Delivery::Resync(r) => {
                     head.cursor = r.head.clone();
+                    head.resyncs += 1;
                 }
             }
             true

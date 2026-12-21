@@ -270,7 +270,10 @@ impl Io {
         };
         self.machine.handshake();
         self.publish();
-        let proven = self.meanwhile(conn::handshake(stream, &cap, stuck)).await;
+        let session = self.opts.session.clone();
+        let proven = self
+            .meanwhile(conn::handshake(stream, &cap, stuck, session.as_deref()))
+            .await;
         match proven {
             None => {}
             Some(Err(f)) => self.failed(f),

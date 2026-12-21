@@ -69,15 +69,22 @@ impl Machine {
     }
 
     /// The hub proved itself: calls go, unless OURS (the editor's build commit; None skips the check) is not the hub's.
-    pub(crate) fn ready(&mut self, hello: HelloReply, _ours: Option<&str>) {
+    pub(crate) fn ready(&mut self, hello: HelloReply, ours: Option<&str>) {
         if matches!(self.state, State::Handshake { .. }) {
             self.delay = Duration::ZERO;
             self.waited = Duration::ZERO;
             self.attempt = 0;
-            self.state = State::Mismatch {
-                ours: String::new(),
-                theirs: String::new(),
-                hello: Box::new(hello),
+            // a hub that does not say its commit is not this build
+            let theirs = hello.runtime.as_ref().map_or("", |r| r.commit.as_str());
+            self.state = match ours {
+                Some(ours) if ours != theirs => State::Mismatch {
+                    ours: ours.to_owned(),
+                    theirs: theirs.to_owned(),
+                    hello: Box::new(hello),
+                },
+                _ => State::Ready {
+                    hello: Box::new(hello),
+                },
             };
         }
     }

@@ -113,17 +113,27 @@ pub(crate) enum Act {
 impl Channel {
     /// The one writer: INPUT moves the state, and says what to do.
     pub(crate) fn step(&mut self, input: Input) -> Act {
-        match input {
-            Input::Ready { .. } => {
-                *self = Channel::Asked { link: 0 };
-                Act::Nothing
-            }
-            Input::Answer { .. } => {
-                *self = Channel::On { link: 0 };
+        match (*self, input) {
+            (_, Input::Ready { link }) => {
+                *self = Channel::Asked { link };
                 Act::Subscribe
             }
-            Input::Lost => Act::Drop,
-            Input::Push => Act::Deliver { link: 0 },
+            (Channel::Asked { link: asked }, Input::Answer { link, ok }) if asked == link => {
+                *self = if ok {
+                    Channel::On { link }
+                } else {
+                    Channel::Off
+                };
+                Act::Nothing
+            }
+            // an answer of an older link, or one that nobody asked for
+            (_, Input::Answer { .. }) => Act::Nothing,
+            (_, Input::Lost) => {
+                *self = Channel::Off;
+                Act::Nothing
+            }
+            (Channel::On { link }, Input::Push) => Act::Deliver { link },
+            (_, Input::Push) => Act::Drop,
         }
     }
 }
