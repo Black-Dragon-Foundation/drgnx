@@ -2,6 +2,15 @@ use super::queued::{exit_of, status_of};
 use super::*;
 use crate::runners::job::Phase;
 
+/// A plain job a hub before this one ran here: the job store's restore says whether its process was adopted.
+struct Candidate {
+    id: String,
+    pid: Option<i32>,
+    /// It takes room here (a server takes none).
+    timeboxed: bool,
+    own: forseti::Priority,
+}
+
 /// The answer to the user's stop of job ID, one the queue made itself (an artifact's build), from what the job store
 /// said of the stop (STOPPED). It has no folder, so the row is the made one.
 pub(super) fn queue_stop_answer(id: &str, stopped: villa::Result<Phase>) -> Result<ExecRow, Error> {
@@ -584,40 +593,11 @@ impl Inner {
         self.row(id).await.ok_or_else(|| no_job(id))
     }
 
-    /// The jobs whose process lives now: their folder has meta with a pid and a start time that still name a process, and
-    /// no record of an end. What the queue's restart takes as `alive` when its state is built again after a panic: such a
-    /// job keeps running, whatever the job store says of how it started. Blocking (it reads the job folders). It
-    /// reads the job store as its last acknowledged batch left it ([`Queue::read_jobs_acked`]: it acts outside on what it
-    /// reads), as [`Inner::reattach`] does: no ask, so it never waits for the owner, which holds every ask until its
-    /// restore has run.
-    pub(super) fn live_units(&self, b: &saman::Blocking) -> HashSet<String> {
-        let mut alive = HashSet::new();
-        let jobs: std::collections::HashMap<String, crate::runners::job::Job> = self
-            .queue
-            .read_jobs_acked()
-            .into_iter()
-            .map(|j| (j.id.clone(), j))
-            .collect();
-        for e in eitri::fs::read_dir(b, &self.root)
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let id = e.file_name().to_string_lossy().to_string();
-            if let Some(j) = jobs.get(&id)
-                && self.end_from(b, j).is_none()
-                && let Some(m) = Self::meta_from(j)
-                && matches!((m.pid, m.start_time), (Some(p), Some(t)) if unit::same_process(b, p, t))
-            {
-                alive.insert(id);
-            }
-        }
-        alive
-    }
-
     /// The jobs the store ended whose end no folder records: the queue's state was built again, and an end its old state
     /// gave out (to the job layer's ends of the batch that panicked) may not have been carried out. Blocking (it reads
-    /// the job folders); the store as acknowledged, as [`Inner::live_units`] reads it.
+    /// the job folders). It reads the job store as its last acknowledged batch left it ([`Queue::read_jobs_acked`]: it
+    /// acts outside on what it reads): no ask, so it never waits for the owner, which holds every ask until its restore
+    /// has run.
     pub(super) fn unrecorded_ends(&self, b: &saman::Blocking) -> Vec<String> {
         self.queue
             .read_jobs_acked()
@@ -658,9 +638,8 @@ impl Inner {
     /// (below); one that runs here is adopted while its process lives (the store's restart ends it when not, and its end
     /// comes back); one the store ended has its end recorded now.
     pub(super) fn reattach(self: &Arc<Self>, b2: &saman::Blocking) {
-        let mut running = HashSet::new();
-        // ended by this hub itself (a networked or keyed job): the store's restart leaves them to it
-        let mut ending = HashSet::new();
+        // the plain jobs that ran here: the job store's restore says which it adopted
+        let mut candidates: Vec<Candidate> = vec![];
         // before the queue's restore the owner answers no ask: the store is read as acknowledged (it acts on what it reads)
         let jobs: std::collections::HashMap<String, crate::runners::job::Job> = self
             .queue
@@ -709,6 +688,8 @@ impl Inner {
                         crate::runners::job::Proc {
                             pid,
                             start_time,
+                            pgid: pid,
+                            boot_id: draugr::boot_id(b2).unwrap_or_default(),
                             unit: Some(unit::unit_name(&id)),
                             relay: None,
                             keyed,
@@ -722,7 +703,6 @@ impl Inner {
                 // a networked job lost its relay with the last hub: it is ended, not adopted (B3), and left out of
                 // `running`, so the sweep below takes its sidecar
                 if relayed {
-                    ending.insert(id.clone());
                     let me = self.clone();
                     self.tasks.spawn("exec:end-relayed", async move {
                         if let (Some(podman), Ok(name)) =
@@ -750,7 +730,6 @@ impl Inner {
                 }
                 // a keyed job's key socket and log went with the last hub: it is ended, not adopted
                 if m.keyed {
-                    ending.insert(id.clone());
                     let me = self.clone();
                     // read here, on this blocking thread: the task below only signals
                     let same = m.pid.filter(|&p| {
@@ -774,76 +753,100 @@ impl Inner {
                     });
                     continue;
                 }
-                let alive = matches!((m.pid, m.start_time), (Some(p), Some(t)) if unit::same_process(b2, p, t));
-                let me = self.clone();
                 // the store ended it but its end was not recorded here
                 if job.as_ref().is_some_and(|j| j.phase.ended().is_some()) {
+                    let me = self.clone();
                     self.tasks.spawn("exec:end-recorded", async move {
                         me.finish(&id).await;
                     });
                     continue;
                 }
-                // it ran here and its process is gone: the store's restart ends it, and its end comes back
-                if !alive {
-                    tracing::info!(
-                        job = id,
-                        pid = ?m.pid,
-                        "exec: a job that ran here has no process now: the store's restart ends it"
-                    );
-                    continue;
-                }
-                tracing::info!(job = id, pid = ?m.pid, "exec: a job adopted: its process is watched again");
-                running.insert(id.clone());
-                // its group is the job store's again: the hub's writer records it, and the next hub finds the row
-                let adopted_pid = m.pid.filter(|_| alive);
-                if let Some(p) = adopted_pid {
-                    draugr::groups::register(b2, p, draugr::groups::Owner::JobStore);
-                }
-                // it still takes its room here (a server takes none)
-                if m.timebox_s.is_some() {
-                    let own = job.map_or(forseti::Priority::P1, |j| j.own);
-                    self.queue.adopt(b2, &id, own, now() as u64);
-                }
-                self.tasks.spawn("exec:watch", async move {
-                    crate::clock::real_long(me.watch(&id, None, None, None, None)).await;
-                    // the job ended: its row goes with its group
-                    if let Some(p) = adopted_pid {
-                        draugr::groups::forget(p);
-                    }
+                // whether its process lives is the job store's restart's to say (the kernel, at the restore below): one
+                // it adopts is watched again, one it does not ends there with its reason, and its end comes back
+                let own = job.map_or(forseti::Priority::P1, |j| j.own);
+                candidates.push(Candidate {
+                    id,
+                    pid: m.pid,
+                    timeboxed: m.timebox_s.is_some(),
+                    own,
                 });
             }
         }
         let me = self.clone();
-        let alive: HashSet<String> = running.union(&ending).cloned().collect();
         self.tasks.spawn("exec:queue-restore", async move {
-            me.clone().restore(alive).await;
+            let adopted = me.clone().restore().await;
+            let mut running = HashSet::new();
+            for c in candidates {
+                if !adopted.contains(&c.id) {
+                    tracing::info!(
+                        job = c.id,
+                        pid = ?c.pid,
+                        "exec: a job that ran here has no process now: the job store's restart ended it"
+                    );
+                    continue;
+                }
+                tracing::info!(job = c.id, pid = ?c.pid, "exec: a job adopted: its process is watched again");
+                running.insert(c.id.clone());
+                me.watch_adopted(c).await;
+            }
             me.restored.send_replace(true);
+            me.sweep_leftovers(running);
             me.finish_unrecorded().await;
         });
-        // a podman client that died with the last hub leaves its container (and a networked job its sidecar): remove
-        // those of this hub's label no running job owns, and the relay images of an older binary
-        if let Some(podman) = self.hooks.podman.clone() {
-            let shell = self.hooks.shell_env.clone();
-            let px_dir = self.hooks.px_dir.clone();
-            // a task of the hub's own: a blocking step whose handle is dropped at once is cancelled when it has not
-            // begun, so the sweep would run on some starts and not on others
-            self.tasks.spawn("exec:leftovers", async move {
-                annall::done(
-                    crate::clock::blocking(move |b| {
-                        let current = px_dir.and_then(|d| net::px_image_ref(b, &d));
-                        container::remove_leftovers(
-                            b,
-                            &shell,
-                            &podman,
-                            &container::owner_tag(b),
-                            &running,
-                            current.as_deref(),
-                        )
-                    })
-                    .await,
-                    "crate::clock::blocking",
-                );
-            });
-        }
+    }
+
+    /// An adopted job of the last hub, C: its group is the job store's again, it takes its room here again (a server
+    /// takes none), and its process is watched until its end.
+    async fn watch_adopted(self: &Arc<Self>, c: Candidate) {
+        let me = self.clone();
+        let (id, pid, timeboxed, own) = (c.id.clone(), c.pid, c.timeboxed, c.own);
+        annall::done(
+            crate::clock::blocking(move |b| {
+                if let Some(p) = pid {
+                    draugr::groups::register(b, p, draugr::groups::Owner::JobStore);
+                }
+                if timeboxed {
+                    me.queue.adopt(b, &id, own, now() as u64);
+                }
+            })
+            .await,
+            "crate::clock::blocking",
+        );
+        let me = self.clone();
+        self.tasks.spawn("exec:watch", async move {
+            crate::clock::real_long(me.watch(&c.id, None, None, None, None)).await;
+            if let Some(p) = c.pid {
+                draugr::groups::forget(p);
+            }
+        });
+    }
+
+    /// A podman client that died with the last hub leaves its container (and a networked job its sidecar): those of this
+    /// hub's label that no job in RUNNING (the adopted) owns are removed, and the relay images of an older binary.
+    fn sweep_leftovers(self: &Arc<Self>, running: HashSet<String>) {
+        let Some(podman) = self.hooks.podman.clone() else {
+            return;
+        };
+        let shell = self.hooks.shell_env.clone();
+        let px_dir = self.hooks.px_dir.clone();
+        // a task of the hub's own: a blocking step whose handle is dropped at once is cancelled when it has not begun, so
+        // the sweep would run on some starts and not on others
+        self.tasks.spawn("exec:leftovers", async move {
+            annall::done(
+                crate::clock::blocking(move |b| {
+                    let current = px_dir.and_then(|d| net::px_image_ref(b, &d));
+                    container::remove_leftovers(
+                        b,
+                        &shell,
+                        &podman,
+                        &container::owner_tag(b),
+                        &running,
+                        current.as_deref(),
+                    )
+                })
+                .await,
+                "crate::clock::blocking",
+            );
+        });
     }
 }

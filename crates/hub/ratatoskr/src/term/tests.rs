@@ -195,7 +195,7 @@ fn orphaned_at_once_detached_after_the_grace() {
             let (t, ev) = open(dir).await;
             t.hello(b, 3, "s1");
             assert!(matches!(next(&mut rx).await, In::Attach { .. }));
-            // another Emacs, live all along
+            // another editor, live all along
             t.hello(b, 9, "s2");
             let s = listed(&t, "aa", Some("s1")).await;
             assert!(s.mine && !s.orphaned && s.detached_at.is_none(), "{s:?}");
@@ -258,7 +258,7 @@ fn an_attached_terminal_is_not_offered() {
             };
             assert!(
                 t.attach_to(b, 9, &ask).is_err(),
-                "no stealing from a live Emacs"
+                "no stealing from a live editor"
             );
             // the hub's clock, as above
             let at = mono_ms();

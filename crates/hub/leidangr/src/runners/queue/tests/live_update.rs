@@ -125,7 +125,13 @@ fn a_build_that_ends_while_the_hub_restarts_is_ended_once_and_a_queued_job_stays
             q.submit_on_owner(job("x2", Priority::P3, 64), 101);
             q.core(|st| {
                 for id in ["x1", "x2"] {
-                    drop(st.apply(id, jb::Event::HubRestarted { alive: false }, 110));
+                    drop(st.apply(
+                        id,
+                        jb::Event::HubRestarted {
+                            found: jb::Found::Lost(jb::Lost::ProcessGone),
+                        },
+                        110,
+                    ));
                 }
             });
             assert!(

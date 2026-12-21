@@ -16,7 +16,7 @@ fn a_ready_job_stays_queued_across_a_restart_and_its_why_line_says_so() {
         since: 150,
         deadline: Some(900),
     };
-    let (p, fx) = transition(&j, &Event::HubRestarted { alive: false }, &ctx(500)).unwrap();
+    let (p, fx) = transition(&j, &Event::HubRestarted { found: GONE }, &ctx(500)).unwrap();
     assert!(fx.is_empty(), "{fx:?}");
     let Phase::Ready {
         why,
@@ -36,6 +36,6 @@ fn a_ready_job_stays_queued_across_a_restart_and_its_why_line_says_so() {
 fn a_held_job_stays_held_across_a_restart() {
     let mut j = job("q2", &["q1"]);
     j.phase = Phase::Held(Held::Needs(vec!["q1".into()]));
-    let (p, _) = transition(&j, &Event::HubRestarted { alive: false }, &ctx(500)).unwrap();
+    let (p, _) = transition(&j, &Event::HubRestarted { found: GONE }, &ctx(500)).unwrap();
     assert_eq!(p, j.phase);
 }

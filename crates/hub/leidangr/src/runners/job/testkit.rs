@@ -10,6 +10,11 @@ use std::path::Path;
 /// `jobs.wait-limit` in the tests: an hour.
 pub const LIMIT_S: u64 = 3600;
 
+/// A restart's word on a job's process: it lives (adopted).
+pub const ALIVE: super::phase::Found = super::phase::Found::Alive;
+/// A restart's word on a job's process: it is gone.
+pub const GONE: super::phase::Found = super::phase::Found::Lost(super::phase::Lost::ProcessGone);
+
 pub fn ctx(now: u64) -> Ctx {
     Ctx {
         now,

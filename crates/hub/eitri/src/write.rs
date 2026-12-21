@@ -332,6 +332,8 @@ pub fn open_lock(abs: &Path, mode: u32) -> Result<std::fs::File, FsError> {
                 path: abs.to_path_buf(),
             });
         }
+        // A directory refuses a read-write open at once (before the `fstat` below): it is the same answer.
+        Err(Errno::ISDIR) => return Err(FsError::NotRegular),
         Err(e) => return Err(e.into()),
     };
     let st = rustix::fs::fstat(&fd)?;
@@ -576,6 +578,13 @@ pub fn open_existing(abs: &Path) -> Result<std::fs::File, FsError> {
 /// durable in one step ([`sync_fs`]) instead of two `fsync`s a file (proof ipf9: a fetch's 40,934 files took 10 minutes).
 pub fn rename_file_unsynced(from: &Path, to: &Path) -> Result<(), FsError> {
     rename_entry_with(from, to, FileType::RegularFile, FsError::NotRegular, false)
+}
+
+/// Renames the directory `from` to `to` as [`rename_dir`] does, with NO directory sync: the caller makes its many renames
+/// durable in one step ([`sync_fs`]). On btrfs each directory sync waits for the tree log and a device flush (desktop,
+/// 2026-12-21: a merge of 1,059 entries spent 238 s in the four syncs each entry cost).
+pub fn rename_dir_unsynced(from: &Path, to: &Path) -> Result<(), FsError> {
+    rename_entry_with(from, to, FileType::Directory, FsError::NotDir, false)
 }
 
 /// Everything written so far on the file system that holds DIR is on disk when this returns: one `syncfs` (Linux), or an

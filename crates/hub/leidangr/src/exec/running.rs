@@ -564,6 +564,13 @@ impl Inner {
                 return Err(e);
             }
         };
+        // the boot it starts in: a restarted hub's job store takes a process of another boot as gone (none read: the same)
+        let boot_id = saman::blocking::FS
+            .run("leidangr-boot-id", draugr::boot_id)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
         let started = now();
         let mut meta = Meta {
             id: id.to_string(),
@@ -587,6 +594,9 @@ impl Inner {
         let mut proc = crate::runners::job::Proc {
             pid,
             start_time,
+            // the job's process leads its own group (draugr's spawn)
+            pgid: pid,
+            boot_id,
             unit: meta.unit.clone(),
             relay: meta.relay.clone(),
             keyed: meta.keyed,

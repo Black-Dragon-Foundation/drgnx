@@ -59,7 +59,7 @@ fn a_restart_keeps_a_build_detached_and_its_pass_ends_it() {
         s.submit(build("xb", "kkk"), &ctx(100)).unwrap();
         running_on(&mut s, "xb", "r1", 101);
         let mut s = reload(b, t.path());
-        s.restart(&|_| false, &ctx(200)).unwrap();
+        s.restart(&|_| GONE, &ctx(200)).unwrap();
         assert!(
             matches!(phase(&s, "xb"), Phase::Detached { ref runner, .. } if runner == "r1"),
             "{:?}",
@@ -177,7 +177,7 @@ fn an_ended_need_is_read_after_a_restart() {
         s.apply("xa", Event::verdict(Verdict::Pass), &ctx(102))
             .unwrap();
         let mut s = reload(b, t.path());
-        s.restart(&|_| false, &ctx(200)).unwrap();
+        s.restart(&|_| GONE, &ctx(200)).unwrap();
         s.submit(job("xc", &["xa"]), &ctx(201)).unwrap();
         assert!(
             matches!(phase(&s, "xc"), Phase::Ready { .. }),
@@ -242,13 +242,13 @@ fn a_job_here_whose_unit_is_gone_ends_at_the_restart_once() {
         // it ran: its start went out
         s.apply("xl", Event::Started, &ctx(101)).unwrap();
         let mut s = reload(b, t.path());
-        s.restart(&|_| false, &ctx(200)).unwrap();
+        s.restart(&|_| GONE, &ctx(200)).unwrap();
         let once = phase(&s, "xl");
         assert!(
             matches!(
                 once,
                 Phase::Ended(End {
-                    how: How::HubRestarted,
+                    how: How::ProcessLost(super::phase::Lost::ProcessGone),
                     verdict: Verdict::Infra(_),
                     ..
                 })
@@ -256,7 +256,7 @@ fn a_job_here_whose_unit_is_gone_ends_at_the_restart_once() {
             "{once:?}"
         );
         let mut s = reload(b, t.path());
-        s.restart(&|_| false, &ctx(300)).unwrap();
+        s.restart(&|_| GONE, &ctx(300)).unwrap();
         assert_eq!(phase(&s, "xl"), once);
     })
     .unwrap();
@@ -277,7 +277,7 @@ fn a_stop_survives_a_restart() {
         };
         s.apply("xr", Event::Stop(stop), &ctx(102)).unwrap();
         let mut s = reload(b, t.path());
-        s.restart(&|_| false, &ctx(110)).unwrap();
+        s.restart(&|_| GONE, &ctx(110)).unwrap();
         assert!(
             matches!(phase(&s, "xr"), Phase::Stopping { .. }),
             "{:?}",
@@ -644,7 +644,7 @@ fn a_canary_ends_at_a_restart_and_a_command_there_is_adopted() {
         running_on(&mut s, "xc0", "r1", 101);
         running_on(&mut s, "xj0", "r1", 101);
         let mut s = reload(b, t.path());
-        s.restart(&|_| true, &ctx(200)).unwrap();
+        s.restart(&|_| ALIVE, &ctx(200)).unwrap();
         let end = phase(&s, "xc0");
         assert!(
             matches!(
@@ -659,7 +659,7 @@ fn a_canary_ends_at_a_restart_and_a_command_there_is_adopted() {
         assert!(matches!(phase(&s, "xj0"), Phase::Detached { .. }));
         // a second restart changes nothing
         let before = s.jobs();
-        s.restart(&|_| true, &ctx(201)).unwrap();
+        s.restart(&|_| ALIVE, &ctx(201)).unwrap();
         assert_eq!(s.jobs(), before);
     })
     .unwrap();
@@ -1249,7 +1249,7 @@ fn a_job_held_for_inputs_keeps_its_machine_and_is_placed_again() {
         assert_eq!(phase(&s, "xa"), held(&["tool", "img"]));
         // the hub restarts: the held job keeps its machine and its waits
         let mut s = reload(b, t.path());
-        s.restart(&|_| false, &ctx(200)).unwrap();
+        s.restart(&|_| GONE, &ctx(200)).unwrap();
         assert_eq!(phase(&s, "xa"), held(&["tool", "img"]));
         s.apply(
             "xa",
@@ -1351,7 +1351,7 @@ fn a_restart_takes_each_starting_job_by_its_table() {
     placed(&mut s, "xl", Site::Local, 101);
     placed(&mut s, "xg", Site::Local, 101);
     let mut s = reload(b, t.path());
-    s.restart(&|id: &str| id == "xl", &ctx(200)).unwrap();
+    s.restart(&|j: &super::phase::Job| if j.id == "xl" { ALIVE } else { GONE }, &ctx(200)).unwrap();
     assert!(
         matches!(phase(&s, "xr"), Phase::Detached { ref runner, attempt: 1, .. } if runner == "r1"),
         "{:?}",
@@ -1381,7 +1381,7 @@ fn a_restart_takes_each_starting_job_by_its_table() {
     );
     assert!(s.get("xg").unwrap().room.is_none(), "it holds no room");
     let once = s.jobs();
-    s.restart(&|id: &str| id == "xl", &ctx(201)).unwrap();
+    s.restart(&|j: &super::phase::Job| if j.id == "xl" { ALIVE } else { GONE }, &ctx(201)).unwrap();
     assert_eq!(s.jobs(), once, "a second restart changes nothing");
 }).unwrap();
 }

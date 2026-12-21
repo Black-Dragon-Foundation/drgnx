@@ -1,20 +1,25 @@
 # Architecture overview
 
-drgnx is an Emacs Lisp framework with two core primitives that every module plugs into:
+drgnx is a native editor written in Rust. One Cargo workspace holds the whole product, in layers that depend only
+downward:
 
-1. **The workbench** (`wb/`): each frame is a workbench with an editor area (editor groups that never split
-   on their own) and three docks (left: Buffers / Explorer / Outline; right: agents, chat, board; bottom:
-   terminal, problems, output, results, help). A change bus (`drgnx-signal`) is the only subscriber to raw
-   Emacs window/buffer hooks and emits deduplicated events, which makes "the layout never jumps" a structural
-   property. Layout invariants I1–I10 are tested in headless sessions.
-2. **The command registry** (`core/`): one `drgnx-command-define` entry (no keys) generates menus, context menus,
-   which-key labels, the palette, the key sheet, docs and the Settings page; key profiles (VS Code, Emacs, Vim,
-   stacked as layers, plus `keys.toml`) give the commands their keys ([keys.md](../guide/keys.md)).
+1. **`crates/std/`**: one crate per cross-cutting standard (errors, output, paths, time, files, processes,
+   concurrency, secrets, commands, keys, settings, UI tokens, test harness). The owner crate is the only way to do its
+   concern; `cargo xtask standards` refuses any other way ([standards](standards/README.md)).
+2. **`crates/core/`**: text and models (`hlidskjalf`, `rodd`): the buffer model, row fitting and the face table.
+3. **`crates/hub/`**: the hub and its services. The hub (`ratatoskr`) is the one owner of the state that outlives a
+   window: projects, sessions, search ([Hrafn](hrafn-index.md)), the stores, the job runners, the agents and the
+   sandbox. Clients talk to it over the wire methods that `runstav` registers ([the hub](hub.md)).
+4. **`crates/ui/`**: drawing, the windowing shell, views and the UI kit (`glitnir`, `skel`, `sja`, `ritari`, `smidja`,
+   `tafl`). The app is a client of the hub, like any other client.
+5. **`crates/ext/`**: the extension API and its hosts (`mal`, `sattr`); extensions are written in Luau.
+6. **`app/`**: the editor binary.
 
-Around them: a module system (`drgnx-module-define`, staged loading, per-module error isolation, doctor
-checks, settings), reproducible package management on package.el (lockfile, generations, rollback, network
-access only in batch), the `drgnx` CLI, the headless UI harness with MCP tools for agents, a provider
-registry for AI features, and the semantic search module.
+Two rules shape every layer:
 
-Layers, lowest to highest: Emacs built-ins → core → workbench → modules → external modules → user config
-(`~/.config/drgnx`, never inside the checkout).
+- **The command registry** (`bod`): one registry entry per command, with a doc, generates menus, the palette, key sheets
+  and the docs. Key profiles (VS Code, Emacs, Vim, and `keys.toml`) give the commands their keys ([keys](standards/keys.md)).
+- **One owner, one writer** for every entity with a lifecycle ([standards: state](standards/state.md)): a rendered doc or a
+  cache is never a second truth.
+
+User configuration lives in `~/.config/drgnx` (`settings.toml`, `keys.toml`, `init.luau`), never inside the checkout.

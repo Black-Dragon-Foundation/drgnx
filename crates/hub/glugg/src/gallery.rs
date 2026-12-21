@@ -164,7 +164,7 @@ fn work(b: &saman::Blocking, job: Job) -> Done {
     }
 }
 
-/// Write BYTES to PATH, mode 0600, through a rename (Emacs never reads half a file).
+/// Write BYTES to PATH, mode 0600, through a rename (the host never reads half a file).
 fn write_private(b: &saman::Blocking, path: &std::path::Path, bytes: &[u8]) -> villa::Result<()> {
     use std::os::fd::AsFd;
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {

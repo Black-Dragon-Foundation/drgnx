@@ -43,10 +43,13 @@ fn key(r: &draugr::Record) -> Option<(i32, u64)> {
 
 /// What turns the rows WRITTEN into the rows LIVE says.
 pub fn diff(written: &BTreeSet<(i32, u64)>, live: &[(Owner, draugr::Record)]) -> Delta {
+    // a job's process is the job store's alone (jobs.db, store batch 6d): only the hub's own children have rows
+    let live: Vec<&(Owner, draugr::Record)> =
+        live.iter().filter(|(o, _)| *o == Owner::Hub).collect();
     let live_keys: BTreeSet<(i32, u64)> = live.iter().filter_map(|(_, r)| key(r)).collect();
     Delta {
         add: live
-            .iter()
+            .into_iter()
             .filter(|(_, r)| key(r).is_some_and(|k| !written.contains(&k)))
             .cloned()
             .collect(),
@@ -211,11 +214,6 @@ async fn write_rows(db: urdr::Handle, delta: Delta) -> villa::Result<()> {
     db.write(move |c| {
         for (owner, r) in &delta.add {
             let start = r.start_time.and_then(|t| i64::try_from(t).ok());
-            // a job a hub adopts has its row from the last hub: the row is made again, never doubled
-            c.execute(
-                "delete from proc where pid = ?1 and start_time = ?2",
-                rusqlite::params![r.pid, start],
-            )?;
             c.execute(
                 "insert into proc (purpose, pid, start_time, pgid, boot_id, at) values (?1, ?2, ?3, ?4, ?5, ?6)",
                 rusqlite::params![owner.purpose(), r.pid, start, r.pgid, r.boot_id, at],
@@ -262,50 +260,10 @@ pub fn start(db: urdr::Handle) -> Recorder {
     }
 }
 
-/// Whether the job process of a pid and start time was adopted (it reads the live groups from files, so it takes a token).
-pub type Adopted = std::sync::Arc<dyn Fn(&saman::Blocking, i32, u64) -> bool + Send + Sync>;
-
-/// The job store, at start, after it adopted the jobs it could: every `job` row it did not adopt (ADOPTED says, by pid and
-/// start time) is ended (its group killed if it still lives) and its row goes. The rows of the adopted stay: their
-/// groups are registered again by the adoption, and the writer makes each row again and removes it when the job ends. How
-/// many groups were killed.
-pub async fn end_unadopted_jobs(db: &urdr::Handle, adopted: Adopted) -> villa::Result<usize> {
-    let rows = read_rows(db, true).await?;
-    // ADOPTED reads the live groups from files: on the FS class, a row at a time
-    let (mine, left): (Vec<_>, Vec<_>) = crate::clock::blocking(move |b| {
-        rows.into_iter()
-            .partition(|r| matches!((r.pid, r.start_time), (Some(p), Some(s)) if adopted(b, p, s)))
-    })
-    .await
-    .map_err(|e| villa::Error::invalid(format!("the adopted jobs were not read: {e}")))?;
-    let killed = reap_and_log(&left, "ended a job process nobody adopted").await;
-    let gone: Vec<(Option<i32>, Option<i64>)> = left
-        .iter()
-        .map(|r| (r.pid, r.start_time.and_then(|t| i64::try_from(t).ok())))
-        .collect();
-    db.write(move |c| {
-        for (pid, start) in &gone {
-            c.execute(
-                "delete from proc where purpose = 'job' and pid is ?1 and start_time is ?2",
-                rusqlite::params![pid, start],
-            )?;
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|e| villa::Error::invalid(format!("cannot clear runtime.db's job rows: {e}")))?;
-    drop(mine);
-    Ok(killed)
-}
-
-/// The `proc` rows: those of the job store (`job`) when JOBS, else every other (the hub's children, an older hub's backend).
-async fn read_rows(db: &urdr::Handle, jobs: bool) -> villa::Result<Vec<draugr::Record>> {
+/// The `proc` rows: the hub's children (and an older hub's backend). A job's process has no row (store batch 6d).
+async fn read_rows(db: &urdr::Handle) -> villa::Result<Vec<draugr::Record>> {
     db.read(move |c| {
-        let mut st = c.prepare(if jobs {
-            "select pid, start_time, pgid, boot_id from proc where purpose = 'job'"
-        } else {
-            "select pid, start_time, pgid, boot_id from proc where purpose is not 'job'"
-        })?;
+        let mut st = c.prepare("select pid, start_time, pgid, boot_id from proc")?;
         let rows = st
             .query_map([], |r| {
                 let int = |i: usize| r.get::<_, Option<i64>>(i).ok().flatten();
@@ -340,12 +298,12 @@ async fn reap_and_log(rows: &[draugr::Record], what: &str) -> usize {
 
 /// Every process group of the hub `runtime.db` recorded (a crashed hub's, or an older hub's Lisp backend, purpose
 /// `backend`) reaped: a live one whose pid, start time and boot still match is killed, a reused pid is left alone. Their
-/// rows go. A `job` row is left: a job's process outlives the hub, and the job store adopts or ends it
-/// ([`end_unadopted_jobs`]). How many groups were killed (each is logged once).
+/// rows go. A job's process has no row: it outlives the hub, and the job store's restart asks the kernel about it
+/// (jobs.db, store batch 6d). How many groups were killed (each is logged once).
 pub async fn reap_recorded(db: &urdr::Handle) -> villa::Result<usize> {
-    let rows = read_rows(db, false).await?;
+    let rows = read_rows(db).await?;
     let killed = reap_and_log(&rows, "killed an orphan a crashed or older hub left").await;
-    db.write(|c| Ok(c.execute("delete from proc where purpose is not 'job'", [])?))
+    db.write(|c| Ok(c.execute("delete from proc", [])?))
         .await
         .map_err(|e| villa::Error::invalid(format!("cannot clear runtime.db's processes: {e}")))?;
     Ok(killed)

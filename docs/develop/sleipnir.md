@@ -1254,7 +1254,17 @@ attempt ends.
     `draugr::ioclass`, which has no effect under the block scheduler `none`), started at the settle's end after
     `outputs-free`. A crash leaves `gone-*` folders that no record names; the restart's `sweep_layers` removes them.
     **The merge is never in a job's release time** (P6 step A, 2026-12-20,
-    `docs/specs/drgnx/2026-12-20-p6-early-layer-design.md` in the org folder): the release only closes the layer, and the
+    `docs/specs/drgnx/2026-12-20-p6-early-layer-design.md` in the org folder). **The renames of a merge do not sync**: on
+    btrfs each directory sync waits for the tree log and a device flush, and a synced rename syncs both its folders
+    (desktop, 2026-12-21: a merge of 1,059 entries spent 238 s in about four syncs per entry, under IO pressure of 52 %).
+    After the renames, one `eitri::sync_fs` (`syncfs`) makes them all durable, and only after it returns is `MergeEnd`
+    recorded, under the partition's lock. A crash before that leaves `Changing(Merge)`, which the restart trashes whole;
+    a sync that fails is a failed merge. The log line of each merge (`layer lK merged`) gives the seconds of its parts
+    (renames, lock, end), the count and seconds of each kind of call (`readdir`, `stat`, `xattr`, `chmod`, `rename`,
+    `set_times`, `sync`: `MergeCalls`), and the machine's IO pressure (`/proc/pressure/io`, `some` and `full` avg10) at
+    the merge's begin and end. No rename replaces a file (the lower entry is set aside first), so btrfs' flush on a
+    rename over a file does not apply. Tests: `a_merge_counts_its_calls_by_kind`,
+    `a_merge_records_its_end_only_after_its_sync_returns`. The release only closes the layer, and the
     job's result goes to the hub at once. `Pool::settle_layers` runs every merge that waits, after the result, on the class
     `serve-settle` of its own (`Serve::settle_folders`, before `settle_writable`; the hello calls it too, for what a restart
     left), never behind the guard's removals, and the serve's log names each merge's time (`outputs-merge`). A settle asked
@@ -1468,7 +1478,7 @@ so a crash mid-write leaves the old register; a register that does not parse is 
   (`stund::now`): each by its extent map (`eitri::tree_extents`; blocks where the filesystem has none) and never following a link, never `du`.
 - `reconcile()` lists the folders under `jobs/`, `artifacts/`, `outputs/`, `slots*/` and `cache/<project>/<trust>/`
   that no entry stands for: each is added as an `unknown` item, reported and kept (only the one-time prune removes
-  those). Entries whose folder is gone leave the register (`take_gone`). A link is never followed or listed.
+  those), except a folder under `jobs/`: it is a job folder, last used at its mtime (below, "Claims"). Entries whose folder is gone leave the register (`take_gone`). A link is never followed or listed.
 
 ### The disk guard (`sync::guard`)
 
@@ -1497,11 +1507,14 @@ Free space comes from `statvfs` (`guard::df`), never from adding up sizes.
   folder), and a probe (a non-blocking exclusive lock, let go at once) says live, dead or gone: the kernel ends a lock
   with its process, so "this serve started" never means "the maker is dead". `restart` reads each item by its state and
   its claim: `Making` with no live claim goes to the trash (`MakeFailed`), with a live one it stays; `Held` with a live
-  claim stays, else it is released; `Doomed` is `Kept` again; `Trashed` is finished; then the blobs are swept. Last, a
-  folder under `jobs/` that no entry names joins the register as a job folder, last used at its mtime, and the guard
-  removes it by the job folder's rules (`adopt_job_folders`; the admission records a job folder before it makes it, so
-  such a folder is never a live job's; desktop, 2026-12-20: a copy of the runner root while a serve ran left 9). Test:
-  `a_job_folder_the_register_does_not_name_joins_it_at_the_restart`. A
+  claim stays, else it is released; `Doomed` is `Kept` again; `Trashed` is finished; then the blobs are swept. The
+  guard's read (`Register::reconcile`, at the start and at each free-space check: the one writer of what the folder holds
+  unregistered) adds a folder under `jobs/` that no item covers as a job folder, last used at its mtime, and replaces an
+  `unknown` item of one; the guard removes it by the job folder's keep (the admission records a job folder before it
+  makes it, so such a folder is never a live job's; desktop: a copy of the runner root while a serve ran left 9 on
+  2026-12-20, and 7 health-check folders of 12-09 to 12-14 stood as `unknown`, which no rule removes). Tests:
+  `a_job_folder_the_register_does_not_name_joins_it_at_the_reconcile`,
+  `an_unknown_folder_under_jobs_becomes_a_job_folder_at_its_own_time`. A
   removal of an item whose claim is live is refused. A folder that holds a part also sweeps the blobs when it goes, and a
   job folder that built an image names it (`Change::Image`, from the iidfile) before it moves, so `drop_image` (the
   `image:<id>` item first, then `podman image rm`) never leaves an image with no owner. `serve` takes an exclusive lock
@@ -2157,11 +2170,17 @@ event. Every `state` carries `need_mib` (our jobs' need); the hub shows them wit
 
 The user's `jobs pause` of a running job is a `freeze` frame (hub to runner: `r`, `by`): the runner freezes the attempt
 and answers `froze` with `by` set; only the hub's `thaw` (`jobs resume`) lets it go. A runner that does not know `freeze`
-ignores it and the job stays `running` on the hub.
+ignores it and the job stays `running` on the hub. Both are acts (act, check, then record; `serve/act.rs`): the freezer
+runs on the control class, and only once it took does the `control` record get `by_user` (the pause) or lose it (the
+resume). A pause the platform refused records nothing and sends no `froze`; a resume it refused keeps `by_user`; the next
+frame asks the platform again. The start's resume of what an earlier `serve` left paused is the same act. Tests:
+`a_user_pause_the_platform_refuses_records_nothing_and_the_next_freeze_asks_again`,
+`a_resume_the_platform_refuses_keeps_the_pause_and_the_next_thaw_asks_again`,
+`a_user_pause_stands_across_a_restart_from_its_record_alone`.
 
-**The restart story of a freeze (one rule).** Whether an attempt is frozen is the runner's fact: the mark
-`frozen-by-user` (with who) and the `control` record's freeze in its folder stand while the cgroup is frozen and go when
-it is let go. The hub's `Phase::Frozen` is the mirror: set by `froze`, ended by `thawed`, `resume` or the hub's backstop
+**The restart story of a freeze (one rule).** Whether an attempt is frozen is the runner's fact: the `control` record in
+its folder (`by_user` with who, for the user's pause; the controller's freeze with its figures) is its one store, and
+both stand while the cgroup is frozen and go when it is let go. The hub's `Phase::Frozen` is the mirror: set by `froze`, ended by `thawed`, `resume` or the hub's backstop
 deadline. After any loss of the hub's knowledge, the runner's `hello-ok` list decides (`AttemptInfo::frozen`,
 `Event::Reattached { frozen }`); no frame tells it again.
 

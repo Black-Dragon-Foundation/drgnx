@@ -938,66 +938,7 @@ pub fn restart(b: &saman::Blocking, reg: &mut Register) -> usize {
     }
     // a crash between a commit's link and its record leaves blobs that no copy holds
     sweep_blobs(b, reg.root());
-    acted += adopt_job_folders(b, reg);
     acted + super::outputs::trash_unfinished(b, reg) // a merge or a scratch that did not end: trashed whole
-}
-
-/// The folders under `jobs/` that no register entry names join the register as job folders, last used at their own
-/// time (their mtime), so the guard removes them by the job folder's rules, as it removes any item it holds (it removes
-/// nothing by path). The admission records a job folder before it makes it (`Serve::register_job`), so such a folder is
-/// never a live job's: a copy of the runner root while a `serve` ran left them (desktop, 2026-12-20: 9 health-check
-/// folders). Returns how many joined.
-fn adopt_job_folders(b: &saman::Blocking, reg: &mut Register) -> usize {
-    const JOBS: &str = "jobs"; // the job folders' parent under the runner root (`Serve::register_job`)
-    let named: std::collections::HashSet<PathBuf> = reg
-        .items()
-        .iter()
-        .filter_map(|i| reg.get(&i.id).map(|(_, rel)| rel))
-        .collect();
-    let Ok(rd) = eitri::fs::read_dir(b, reg.root().join(JOBS)) else {
-        return 0;
-    };
-    let mut joined = 0;
-    for e in rd.flatten() {
-        let Some(name) = e.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        let rel = Path::new(JOBS).join(&name);
-        let Ok(md) = e.metadata() else { continue };
-        if !md.is_dir() || named.contains(&rel) {
-            continue;
-        }
-        let at = md
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or_else(epoch_s, |d| d.as_secs());
-        let item = DiskItem {
-            id: rel.display().to_string(),
-            kind: ItemKind::JobFolder,
-            owner: String::new(),
-            machine: String::new(),
-            bytes: 0,
-            shared: 0,
-            family: None,
-            sizing: Default::default(),
-            last_used: at,
-            created: at,
-            name: None,
-            budget_bytes: None,
-            trust: forseti::JobTrust::Private,
-        };
-        match reg.add(b, item, &rel) {
-            Ok(()) => {
-                tracing::warn!(rel = %rel.display(), "the disk guard: a job folder the register did not name joins it");
-                joined += 1;
-            }
-            Err(e) => {
-                tracing::warn!(rel = %rel.display(), error = %e, "the disk guard: a job folder not named in the register")
-            }
-        }
-    }
-    joined
 }
 
 /// The rest of item ID's removal from `Trashed`: its paths renamed again (one already moved is skipped), the trash

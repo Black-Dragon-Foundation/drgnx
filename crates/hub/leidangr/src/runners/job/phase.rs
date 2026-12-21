@@ -230,8 +230,10 @@ pub enum How {
     Denied(WaitReason),
     /// Its runner went, and it could not run again.
     Lost(String),
-    /// The hub restarted while it ran here, and its unit was gone.
+    /// The hub restarted and the job could not go on: a runner's health canary, or a server here that never started.
     HubRestarted,
+    /// The hub restarted while it ran here, and the kernel no longer had its process ([`Lost`]).
+    ProcessLost(Lost),
     /// It ended `oom` and no larger attempt is left to run ([`forseti::OomEnd`]): the machine cannot give more, or the
     /// mode's re-runs are used.
     Oom(forseti::OomEnd),
@@ -578,11 +580,19 @@ pub struct Job {
 }
 
 /// A process that runs on this machine, in place: its pid and start time (a reused pid is never taken for it), its
-/// transient unit, its relay's sidecar and whether its keys are the hub's, and the graph entity that records it.
+/// process group and the boot it started in, its transient unit, its relay's sidecar and whether its keys are the hub's,
+/// and the graph entity that records it. jobs.db is the one store of a job's process: a restarted hub's job store asks
+/// the kernel about it ([`super::adopt`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Proc {
     pub pid: i32,
     pub start_time: u64,
+    /// Its process group (the job's process leads its own group).
+    #[serde(default)]
+    pub pgid: i32,
+    /// The kernel's boot id when it started: another boot's process is gone (a row without one is too).
+    #[serde(default)]
+    pub boot_id: String,
     pub unit: Option<String>,
     /// A networked job's sidecar (its container name): a restarted hub ends such a job rather than adopting it.
     pub relay: Option<String>,
@@ -592,6 +602,25 @@ pub struct Proc {
     pub entity: Option<String>,
     /// When the process started (seconds since the epoch).
     pub at: f64,
+}
+
+/// What the kernel says of a job's process when the hub starts again ([`super::adopt::found`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Found {
+    /// Its process lives, with its recorded start time, in this boot: the job is adopted.
+    Alive,
+    /// Its process is gone: the job ends (or runs again) with this reason.
+    Lost(Lost),
+}
+
+/// Why a restarted hub does not find a job's process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Lost {
+    /// No process with its pid and start time lives (it ended, or its pid is another process's now; that one is never
+    /// signalled).
+    ProcessGone,
+    /// The machine started again since: its boot id is not this boot's.
+    Rebooted,
 }
 
 impl Phase {

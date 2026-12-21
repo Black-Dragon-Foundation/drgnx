@@ -296,11 +296,3 @@ a row that is still needed stays whatever the key says. A repository's settings 
 | `retention.step-days` | 180 | the steps of ended sessions (a step a history operation names stays) |
 | `retention.spend-days` | 90 | spend rows; older rows are summed into one row per day, job, task, agent, provider and model, so a budget's sum does not change |
 | `retention.message-days` | 180 | sent messages; older ones are first appended to `<data>/archive/messages-YYYY-MM.jsonl` (queued and sending ones never go) |
-
-## Moving from `settings.el`
-
-An earlier install kept its settings in `settings.el`. At its first start the hub converts that file to `settings.toml`
-(keys renamed `drgnx-<area>-<rest>` to `<area>.<rest>`, comments kept) and moves the old file to `settings.el.migrated`.
-If a `settings.toml` is already there with other content the hub changes nothing and says so in its log: merge the two
-by hand and move `settings.el` aside. The old per-store rows (`records.adopt` of a forgotten folder, "only I close my
-tasks") move into their settings files the same way and are then deleted from the work database.

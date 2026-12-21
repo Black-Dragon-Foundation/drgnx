@@ -30,7 +30,7 @@
 //! And at the end of every sequence (8): with the clock past every bound and the jobs ahead ended, every job has
 //! ended or waits only on the user (a card, or the job it needs waits on one).
 
-use super::phase::{Class, Kind, Phase, Requeue, Site, Stop, Why};
+use super::phase::{Class, Found, How, Job, Kind, Lost, Phase, Requeue, Site, Stop, Why};
 use super::store::Store;
 use super::testkit::*;
 use super::transition::{Effect, Event};
@@ -41,6 +41,9 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The jobs a sequence works on: a command, one that needs it, the build of `k0`, a consumer of `k0`, a server, and a
 /// runner's canary.
 const IDS: [&str; 6] = ["xj0", "xj1", "xb0", "xu0", "xs0", "xc0"];
+
+/// The boot the sequences' processes start in.
+const BOOT: &str = "boot-a";
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -161,6 +164,8 @@ fn proc_of(i: usize, keyed: bool) -> super::phase::Proc {
     super::phase::Proc {
         pid: 100 + i as i32,
         start_time: 7,
+        pgid: 100 + i as i32,
+        boot_id: BOOT.into(),
         unit: None,
         relay: None,
         keyed,
@@ -410,7 +415,13 @@ impl Run {
                     before,
                     "invariant 5: a restart reads back what was written"
                 );
-                let alive = |id: &str| *lives && id == "xs0";
+                let alive = |j: &Job| {
+                    if *lives && j.id == "xs0" {
+                        Found::Alive
+                    } else {
+                        Found::Lost(Lost::ProcessGone)
+                    }
+                };
                 back.restart(&alive, &ctx(self.now)).unwrap();
                 let once = snapshot(&back);
                 if let Some(c) = back.get("xc0") {
@@ -795,7 +806,7 @@ impl Run {
             "test 5: an acknowledged batch is on the file"
         );
         if point == 2 {
-            let alive = |_: &str| false;
+            let alive = |_: &Job| Found::Lost(Lost::ProcessGone);
             self.store.restart(&alive, &ctx(self.now)).unwrap();
             self.acked(b);
             let once = snapshot(&self.store);
@@ -852,5 +863,167 @@ impl Run {
                 j.id, j.phase
             );
         }
+    }
+}
+
+/// What the kernel has of one job's process at a re-open (section 5 (d) of the store batch 6 design).
+#[derive(Clone, Copy, Debug)]
+enum Kernel {
+    /// Its pid with its start time.
+    Same,
+    /// Its pid is another process's (another start time): never signalled.
+    Reused,
+    /// No process with its pid.
+    Gone,
+}
+
+/// Where one job is when the hub stops: running, frozen or stopping here.
+#[derive(Clone, Copy, Debug)]
+enum Here {
+    Running,
+    Frozen,
+    Stopping,
+}
+
+fn here() -> impl Strategy<Value = Here> {
+    prop_oneof![
+        Just(Here::Running),
+        Just(Here::Frozen),
+        Just(Here::Stopping)
+    ]
+}
+
+fn kernel() -> impl Strategy<Value = Kernel> {
+    prop_oneof![Just(Kernel::Same), Just(Kernel::Reused), Just(Kernel::Gone)]
+}
+
+/// Job `xk{I}` brought to WHERE here, its process `proc_of(I)`: the phase it reached.
+fn bring(store: &mut Store, i: usize, at: Here, now: u64) -> Phase {
+    let id = format!("xk{i}");
+    store.submit(job(&id, &[]), &ctx(now)).unwrap();
+    store
+        .apply(&id, placed(Site::Local, 1, now), &ctx(now))
+        .unwrap();
+    store.apply(&id, Event::Started, &ctx(now)).unwrap();
+    store
+        .apply(&id, Event::Launched(proc_of(i, false)), &ctx(now))
+        .unwrap();
+    match at {
+        Here::Running => {}
+        Here::Frozen => {
+            store
+                .apply(
+                    &id,
+                    Event::Froze {
+                        why: super::phase::FrozenWhy::Control {
+                            need_mib: 4000,
+                            signal: None,
+                            pct: 0,
+                        },
+                        deadline: now + 3600,
+                    },
+                    &ctx(now),
+                )
+                .unwrap();
+        }
+        Here::Stopping => {
+            let stop = Stop {
+                by: "you".into(),
+                at: now,
+            };
+            store.apply(&id, Event::Stop(stop), &ctx(now)).unwrap();
+        }
+    }
+    store.get(&id).unwrap().phase
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
+
+    // [D] property (store batch 6d, section 5 (d); the manager's call 2026-12-21: the kernel, never this process's table):
+    // jobs running, frozen or stopping here at a re-open, each process alive, reused or gone, in the same boot or after a
+    // reboot, with groups no job names. Every job in a running phase is adopted (its phase as it was) or ends (or runs
+    // again) with its typed reason; no job whose process is not its own gets a kill; a second re-open changes nothing.
+    // An unnamed group is never the store's to find (only a start's unit names one, in the job layer).
+    #[test]
+    fn a_reopen_adopts_or_ends_each_process_by_the_kernel(
+        jobs in proptest::collection::vec((here(), kernel()), 1..5),
+        rebooted in any::<bool>(),
+        unnamed in proptest::collection::vec(900i32..999, 0..3),
+    ) {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut store = store(b, t.path());
+            let now = 100;
+            let before: Vec<Phase> = jobs
+                .iter()
+                .enumerate()
+                .map(|(i, (at, _))| bring(&mut store, i, *at, now))
+                .collect();
+            store.flush(b);
+            // the kernel after the hub's stop: this boot, and the live processes by pid with their start times
+            let boot = if rebooted { "boot-b" } else { BOOT };
+            let mut live: BTreeMap<i32, u64> = unnamed.iter().map(|&p| (p, 1)).collect();
+            for (i, (_, k)) in jobs.iter().enumerate() {
+                let p = proc_of(i, false);
+                match k {
+                    Kernel::Same => live.insert(p.pid, p.start_time),
+                    Kernel::Reused => live.insert(p.pid, p.start_time + 1),
+                    Kernel::Gone => None,
+                };
+            }
+            let found = |j: &Job| {
+                super::adopt::of_job(j, &|p| {
+                    super::adopt::found(p, Some(boot), &|pid| live.get(&pid).copied())
+                })
+            };
+            drop(store);
+            let mut back = reload(b, t.path());
+            let fx = back.restart(&found, &ctx(now)).unwrap();
+            for (i, (at, k)) in jobs.iter().enumerate() {
+                let id = format!("xk{i}");
+                let j = back.get(&id).unwrap();
+                let alive = !rebooted && matches!(k, Kernel::Same);
+                let lost = if rebooted { Lost::Rebooted } else { Lost::ProcessGone };
+                let killed = fx.iter().any(|(f, e)| *f == id && matches!(e, Effect::Kill));
+                assert!(
+                    alive || !killed,
+                    "{id} ({at:?}, {k:?}, rebooted {rebooted}): a process that is not its own is never killed: {fx:?}"
+                );
+                if alive {
+                    assert_eq!(j.phase, before[i], "{id} ({at:?}): adopted, its phase as it was");
+                    continue;
+                }
+                match at {
+                    Here::Running => assert!(
+                        matches!(&j.phase, Phase::Ended(e) if e.how == How::ProcessLost(lost)),
+                        "{id} ({k:?}, rebooted {rebooted}): ends with its typed reason: {:?}",
+                        j.phase
+                    ),
+                    Here::Frozen if j.spec.restartable => assert!(
+                        j.phase.queued(),
+                        "{id} ({k:?}): a restartable frozen job runs again: {:?}",
+                        j.phase
+                    ),
+                    Here::Frozen => assert!(
+                        matches!(&j.phase, Phase::Ended(e) if e.how == How::ProcessLost(lost)),
+                        "{id} ({k:?}, rebooted {rebooted}): ends with its typed reason: {:?}",
+                        j.phase
+                    ),
+                    Here::Stopping => assert!(
+                        matches!(&j.phase, Phase::Ended(e) if matches!(e.how, How::Cancelled(_))),
+                        "{id} ({k:?}): its stop ends it: {:?}",
+                        j.phase
+                    ),
+                }
+            }
+            back.flush(b);
+            let once = snapshot(&back);
+            drop(back);
+            let mut again = reload(b, t.path());
+            again.restart(&found, &ctx(now)).unwrap();
+            assert_eq!(snapshot(&again), once, "a second re-open changes nothing");
+        })
+        .unwrap();
     }
 }

@@ -688,7 +688,7 @@ pub struct EolFitParams {
     pub items: Vec<EolItem>,
 }
 
-/// One diagnostic: the client's KEY for it, the buffer POSITION (Emacs's) it starts at, and its TEXT.
+/// One diagnostic: the client's KEY for it, the buffer POSITION (the host's) it starts at, and its TEXT.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EolItem {
@@ -723,7 +723,7 @@ pub struct GitBlameLineParams {
     /// Relative to the worktree.
     pub path: String,
     pub worktree_root: String,
-    /// The buffer position (Emacs's: 1-based, in characters) of the line.
+    /// The buffer position (the host's: 1-based, in characters) of the line.
     pub pos: i64,
     /// The columns the text may take; under 20 nothing is answered, over 80 it is cut to 80.
     pub width: i64,
@@ -795,7 +795,7 @@ pub enum HunkMarkKind {
     Deleted,
 }
 
-/// One gutter mark: the line (1-based) and the position (Emacs's, 1-based, in characters) the line starts at.
+/// One gutter mark: the line (1-based) and the position (the host's, 1-based, in characters) the line starts at.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HunkMark {

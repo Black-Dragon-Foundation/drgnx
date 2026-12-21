@@ -1,5 +1,5 @@
 //! Where a hub's files are (design 3.1): the same rule as Lisp's `drgnx-paths-dir 'data` and `drgnx-hub-socket`
-//! (`core/drgnx-paths.el`, `core/drgnx-hub-client.el`), oddities of Emacs's `expand-file-name` kept.  The shared
+//! (`core/drgnx-paths.el`, `core/drgnx-hub-client.el`), oddities of the host's `expand-file-name` kept.  The shared
 //! fixture `test/fixtures/hub-socket-cases.json` pins Lisp, the conformance harness and this module.  A relative env
 //! value is out of scope (a DEFERRED row).
 
@@ -47,7 +47,7 @@ impl fmt::Display for PathError {
 
 impl std::error::Error for PathError {}
 
-/// `expand-file-name` of an absolute name, as Emacs's C code canonicalises it (fileio.c): "/./" and "/x/../" go,
+/// `expand-file-name` of an absolute name, as the host's C code canonicalises it (fileio.c): "/./" and "/x/../" go,
 /// repeated "/" collapse except a leading "//", three or more leading "/" become one, and ".." at the root
 /// stays when something follows it ("/../b") and goes when it is last ("/.." is kept, "/../.." is "/").
 fn normalize(name: &str) -> String {
@@ -104,7 +104,7 @@ fn as_directory(s: &str) -> String {
     }
 }
 
-/// `(expand-file-name NAME DIR)` for a relative NAME and an absolute DIR (not itself canonicalised first, as in Emacs).
+/// `(expand-file-name NAME DIR)` for a relative NAME and an absolute DIR (not itself canonicalised first, as in the host).
 fn expand_in(name: &str, dir: &str) -> String {
     normalize(&format!("{}{}", as_directory(dir), name))
 }
@@ -152,7 +152,7 @@ pub fn cache_dir(env: &Env) -> PathBuf {
     PathBuf::from(directory(&dirs(env).cache))
 }
 
-/// `<tmp>`, Emacs's `temporary-file-directory` on Linux and macOS: the first of TMPDIR, TMP, TEMP that is set, else
+/// `<tmp>`, the host's `temporary-file-directory` on Linux and macOS: the first of TMPDIR, TMP, TEMP that is set, else
 /// /tmp.  A relative value counts for nothing, as a relative XDG variable does (the editor would read it against its
 /// own folder, the hub against its own).
 fn temporary_file_directory(env: &Env) -> String {

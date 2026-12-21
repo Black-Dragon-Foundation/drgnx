@@ -205,9 +205,79 @@ fn opaque(_: &saman::Blocking, _: &Path) -> bool {
     false
 }
 
+/// One kind of the merge's file system calls: how many ran and their seconds in all.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Tally {
+    pub n: u64,
+    pub s: f64,
+}
+
+impl Tally {
+    /// F run and counted.
+    fn time<T>(&mut self, f: impl FnOnce() -> T) -> T {
+        let lap = stund::Lap::start();
+        let r = f();
+        self.n += 1;
+        self.s += lap.secs();
+        r
+    }
+}
+
+/// The merge's file system calls by kind, so a slow merge says which call waited (desktop, 2026-12-21: 116 entries took
+/// from 4.5 s to 46.5 s, all of it in the renames part).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct MergeCalls {
+    pub readdir: Tally,
+    pub stat: Tally,
+    pub xattr: Tally,
+    pub chmod: Tally,
+    pub rename: Tally,
+    pub set_times: Tally,
+    /// The one sync of the file system after the renames (`Pool::finish_layers`).
+    pub sync: Tally,
+}
+
+impl MergeCalls {
+    /// The figures for a log line: `stat 12/0.01 s` for each kind that ran.
+    fn words(&self) -> String {
+        [
+            ("readdir", self.readdir),
+            ("stat", self.stat),
+            ("xattr", self.xattr),
+            ("chmod", self.chmod),
+            ("rename", self.rename),
+            ("set_times", self.set_times),
+            ("sync", self.sync),
+        ]
+        .iter()
+        .filter(|(_, t)| t.n > 0)
+        .map(|(k, t)| format!("{k} {}/{:.2} s", t.n, t.s))
+        .collect::<Vec<_>>()
+        .join(", ")
+    }
+}
+
+/// The machine's IO pressure (`/proc/pressure/io`): `some` and `full` avg10, percent, for the merge's log line; none
+/// where the kernel has none.
+fn io_pressure(b: &saman::Blocking) -> Option<(f64, f64)> {
+    let text = eitri::read_string(b, Path::new("/proc/pressure/io"), eitri::SMALL_FILE).ok()?;
+    let p = crate::linux::probe::parse_pressure(&text).ok()?;
+    Some((p.some.avg10, p.full.map_or(0.0, |f| f.avg10)))
+}
+
+/// IO pressure P in words: `io some 28.6 % full 18.1 %`, or `io pressure unknown`.
+fn pressure_words(p: Option<(f64, f64)>) -> String {
+    p.map_or_else(
+        || "io pressure unknown".to_string(),
+        |(some, full)| format!("io some {some:.1} % full {full:.1} %"),
+    )
+}
+
 /// What of LOWER's path is there, and what it is.
-fn kind(b: &saman::Blocking, p: &Path) -> Option<fs::FileType> {
-    eitri::fs::symlink_metadata(b, p)
+fn kind(b: &saman::Blocking, p: &Path, calls: &mut MergeCalls) -> Option<fs::FileType> {
+    calls
+        .stat
+        .time(|| eitri::fs::symlink_metadata(b, p))
         .ok()
         .map(|m| m.file_type())
 }
@@ -215,11 +285,17 @@ fn kind(b: &saman::Blocking, p: &Path) -> Option<fs::FileType> {
 /// DIR made writable and searchable by its owner: one stat, and one change when its mode lacks the bits. The merge needs
 /// this of each folder it adds to or removes from, and of no other (a walk of the whole pool folder made a release take
 /// minutes, 2026-12-19).
-fn ensure_writable(b: &saman::Blocking, dir: &Path) -> io::Result<()> {
+fn ensure_writable(b: &saman::Blocking, dir: &Path, calls: &mut MergeCalls) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let mode = eitri::fs::metadata(b, dir)?.permissions().mode();
+    let mode = calls
+        .stat
+        .time(|| eitri::fs::metadata(b, dir))?
+        .permissions()
+        .mode();
     if mode & 0o700 != 0o700 {
-        eitri::fs::set_permissions(b, dir, fs::Permissions::from_mode(mode | 0o700))?;
+        calls.chmod.time(|| {
+            eitri::fs::set_permissions(b, dir, fs::Permissions::from_mode(mode | 0o700))
+        })?;
     }
     Ok(())
 }
@@ -240,56 +316,67 @@ impl SetAside {
 
     /// P, an entry of the lower, moved into the folder, whatever it is; nothing there is fine. A directory that moves to
     /// another parent must be writable by its owner (its `..` changes).
-    fn take(&mut self, b: &saman::Blocking, p: &Path) -> io::Result<()> {
-        let Some(t) = kind(b, p) else {
+    fn take(&mut self, b: &saman::Blocking, p: &Path, calls: &mut MergeCalls) -> io::Result<()> {
+        let Some(t) = kind(b, p, calls) else {
             return Ok(());
         };
         if self.next == 0 {
             eitri::fs::create_dir_all(b, &self.dir)?;
         }
         if t.is_dir() {
-            ensure_writable(b, p)?;
+            ensure_writable(b, p, calls)?;
         }
         let to = self.dir.join(self.next.to_string());
         self.next += 1;
-        eitri::fs::rename(b, p, &to)
+        calls.rename.time(|| eitri::fs::rename_unsynced(b, p, &to))
     }
 }
 
 /// The layer UPPER merged into LOWER (the pool folder's `data`): a whiteout deletes, an opaque directory replaces, a
 /// directory that is not in LOWER moves whole, a directory that is merges into it, a file or a link replaces. Renames
 /// only, so each entry is on the file system of LOWER; what a layer entry replaces or deletes goes into OLD, never
-/// unlinked here. Returns the entries it moved or set aside.
+/// unlinked here. Returns the entries it moved or set aside; CALLS counts each file system call by kind. No call here
+/// syncs: the renames are unsynced (the caller syncs the file system once, after them), and no rename replaces a file
+/// (the lower entry is set aside first, so each rename's target is free).
 pub(super) fn merge_into(
     b: &saman::Blocking,
     lower: &Path,
     upper: &Path,
     old: &mut SetAside,
+    calls: &mut MergeCalls,
 ) -> io::Result<u64> {
     let mut moved = 0;
     // an entry is added to LOWER or removed from it: it needs this mode, and only the folders the merge visits are changed
-    ensure_writable(b, lower)?;
-    for e in eitri::fs::read_dir(b, upper)? {
-        let e = e?;
+    ensure_writable(b, lower, calls)?;
+    let entries = calls
+        .readdir
+        .time(|| eitri::fs::read_dir(b, upper).and_then(|rd| rd.collect::<io::Result<Vec<_>>>()))?;
+    for e in entries {
         let (from, to) = (e.path(), lower.join(e.file_name()));
-        let m = eitri::fs::symlink_metadata(b, &from)?;
+        let m = calls.stat.time(|| eitri::fs::symlink_metadata(b, &from))?;
         if whiteout(&m) {
-            old.take(b, &to)?;
+            old.take(b, &to, calls)?;
             moved += 1;
         } else if m.is_dir() {
-            let there = kind(b, &to);
-            if there.is_some_and(|t| t.is_dir()) && !opaque(b, &from) {
-                moved += merge_into(b, &to, &from, old)?;
-                eitri::fs::set_permissions(b, &to, m.permissions())?;
-                set_times(b, &to, &m)?;
+            let there = kind(b, &to, calls);
+            if there.is_some_and(|t| t.is_dir()) && !calls.xattr.time(|| opaque(b, &from)) {
+                moved += merge_into(b, &to, &from, old, calls)?;
+                calls
+                    .chmod
+                    .time(|| eitri::fs::set_permissions(b, &to, m.permissions()))?;
+                calls.set_times.time(|| set_times(b, &to, &m))?;
                 continue;
             }
-            old.take(b, &to)?;
-            eitri::fs::rename(b, &from, &to)?;
+            old.take(b, &to, calls)?;
+            calls
+                .rename
+                .time(|| eitri::fs::rename_unsynced(b, &from, &to))?;
             moved += 1;
         } else {
-            old.take(b, &to)?;
-            eitri::fs::rename(b, &from, &to)?;
+            old.take(b, &to, calls)?;
+            calls
+                .rename
+                .time(|| eitri::fs::rename_unsynced(b, &from, &to))?;
             moved += 1;
         }
     }
@@ -325,7 +412,9 @@ impl Pool {
                 .map(|k| layers.join(format!("{GONE}{name}-{k}")))
                 .find(|p| !eitri::fs::present(b, p))
                 .unwrap_or_else(|| layers.join(format!("{GONE}{name}")));
-            if let Err(e) = eitri::fs::rename(b, &sub, &to) {
+            // unsynced: it runs under the partition's lock, and a crash that loses it leaves a layer folder that no record
+            // names, which the restart's `sweep_layers` removes
+            if let Err(e) = eitri::fs::rename_unsynced(b, &sub, &to) {
                 annall::eline!(
                     "the output pool: layer {}: not set aside: {e}",
                     sub.display()
@@ -389,17 +478,41 @@ impl Pool {
             annall::eline!("the output pool: {id}: a test's probe: {e}");
         }
         // each part of the merge is timed, so a slow merge says which part was slow (the renames, the lock, the record)
+        // and the machine's IO pressure at its begin and its end says whether the disk was busy with others' work
+        let io_begin = io_pressure(b);
         let lap = stund::Lap::start();
         let mut old = SetAside::in_folder(layer_dir.join("old"));
-        let entries = match merge_into(b, &dir.join("data"), &layer_dir.join("upper"), &mut old) {
+        let mut calls = MergeCalls::default();
+        let merged = merge_into(
+            b,
+            &dir.join("data"),
+            &layer_dir.join("upper"),
+            &mut old,
+            &mut calls,
+        );
+        let entries = match merged {
             Ok(entries) => entries,
             Err(e) => {
                 annall::eline!("the output pool: {id}: the merge failed: {e}");
                 return Some(Finish::Failed);
             }
         };
+        // the renames do not sync (on btrfs each directory sync waits for the tree log and a device flush: 238 s for 1,059
+        // entries, desktop 2026-12-21); one sync of the file system makes them all durable, and only after it returns is
+        // the end recorded. A crash before it leaves `Changing(Merge)`, which the restart trashes whole
+        let synced = calls.sync.time(|| {
+            #[cfg(test)]
+            if let Some(probe) = &self.on_sync {
+                probe(b, &dir)?;
+            }
+            eitri::sync_fs(b, &dir).map_err(villa::Error::from)
+        });
+        if let Err(e) = synced {
+            annall::eline!("the output pool: {id}: the merge's sync failed: {e}");
+            return Some(Finish::Failed);
+        }
         let renames_s = lap.secs();
-        // a crash before the end leaves `Changing(Merge)`, which the restart trashes whole, as before
+        let io_end = io_pressure(b);
         let lap = stund::Lap::start();
         let Some(_gate) = partition_lock(b, &dir) else {
             return Some(Finish::Failed);
@@ -419,8 +532,11 @@ impl Pool {
         self.finish_layer_dirs(b, &dir);
         annall::eline!(
             "the output pool: {id}: layer {lid} merged ({entries} entries; renames {renames_s:.1} s, lock {lock_s:.1} s, \
-             end {:.1} s)",
-            lap.secs()
+             end {:.1} s; calls: {}; at the begin {}, at the end {})",
+            lap.secs(),
+            calls.words(),
+            pressure_words(io_begin),
+            pressure_words(io_end)
         );
         Some(Finish::Merged)
     }
