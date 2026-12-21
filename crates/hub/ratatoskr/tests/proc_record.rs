@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use draugr::groups::Owner;
 use draugr::{Child, Opts, Record, Spec, boot_id, env, spawn, spawn_with, start_time};
-use ratatoskr::proc_record::{Delta, diff, end_unadopted_jobs, reap_recorded, run, start};
+use ratatoskr::proc_record::{Delta, diff, reap_recorded, run, start};
 use saman::beat::State;
 use stund::real::timeout;
 use tokio::sync::{Notify, oneshot, watch};
@@ -254,10 +254,11 @@ async fn purpose_of(db: &urdr::Handle, pid: i32) -> String {
     .unwrap()
 }
 
-/// A job's process outlives the hub (the job store adopts it by pid and start time), so its row is a `job` row and the
-/// next start does not reap it; a hub child's row is a `child` row and is reaped, as before.
+/// A job's process outlives the hub, and it is jobs.db's alone (the job store's restart asks the kernel about it, store
+/// batch 6d): it has no row and the next start does not reap it; a hub child's row is a `child` row and is reaped, as
+/// before.
 #[test]
-fn a_jobs_group_is_a_job_row_and_a_restart_reaps_only_the_hubs_children() {
+fn a_jobs_group_has_no_row_and_a_restart_reaps_only_the_hubs_children() {
     saman::entry(|b| {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
@@ -267,68 +268,15 @@ fn a_jobs_group_is_a_job_row_and_a_restart_reaps_only_the_hubs_children() {
             let mut hubs_child = spawn(sleeper()).await.unwrap();
             let (jp, hp) = (jobs_child.id(), hubs_child.id());
             let (_gj, _gh) = (Group(jp), Group(hp));
-            let both = {
-                let mut v = [jp, hp];
-                v.sort_unstable();
-                v
-            };
-            until_rows(&db, &mut rec.synced, |r| r == both).await;
-            assert_eq!(purpose_of(&db, jp).await, "job");
+            until_rows(&db, &mut rec.synced, |r| r == [hp]).await;
             assert_eq!(purpose_of(&db, hp).await, "child");
-            // the next hub starts: the hub's child is reaped, the job is left running with its row
+            // the next hub starts: the hub's child is reaped, the job is left running, with no row
             let killed = reap_recorded(&db).await.unwrap();
             assert_eq!(killed, 1, "only the hub's child is killed");
             hubs_child.wait().await.unwrap();
             assert!(!group_exists(hp), "the hub's child is gone");
             assert!(group_exists(jp), "the job's process still runs");
-            assert_eq!(
-                rows(&db).await,
-                [jp],
-                "the job's row stays for the job store"
-            );
-        })
-    })
-    .unwrap()
-}
-
-/// The job store at start ends every job row it did not adopt (its group killed, its row deleted) and leaves the adopted
-/// one running with its row.
-#[test]
-fn the_job_store_ends_the_job_rows_it_does_not_adopt() {
-    saman::entry(|b| {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (_store, db) = runtime_db::open(b, dir.path()).unwrap();
-            let mut rec = start(db.clone());
-            let mut adopted = spawn_with(sleeper(), &job()).await.unwrap();
-            let mut left = spawn_with(sleeper(), &job()).await.unwrap();
-            let (ap, lp) = (adopted.id(), left.id());
-            let (_ga, _gl) = (Group(ap), Group(lp));
-            let both = {
-                let mut v = [ap, lp];
-                v.sort_unstable();
-                v
-            };
-            until_rows(&db, &mut rec.synced, |r| r == both).await;
-            reap_recorded(&db).await.unwrap();
-            assert_eq!(rows(&db).await, both, "a restart leaves both job rows");
-            let a_start = start_time(b, ap).unwrap();
-            let ended = end_unadopted_jobs(
-                &db,
-                std::sync::Arc::new(move |_b, pid, start| pid == ap && start == a_start),
-            )
-            .await
-            .unwrap();
-            assert_eq!(ended, 1, "one group was killed");
-            left.wait().await.unwrap();
-            assert!(!group_exists(lp), "the job nobody adopted is gone");
-            assert!(group_exists(ap), "the adopted job still runs");
-            assert_eq!(rows(&db).await, [ap], "its row stays, the other's goes");
-            // the adopted job ends: its row goes with it
-            // SAFETY: SIGKILL to the group this test started.
-            unsafe { libc::kill(-ap, libc::SIGKILL) };
-            adopted.wait().await.unwrap();
-            until_rows(&db, &mut rec.synced, <[i32]>::is_empty).await;
+            assert!(rows(&db).await.is_empty(), "no row is left");
         })
     })
     .unwrap()

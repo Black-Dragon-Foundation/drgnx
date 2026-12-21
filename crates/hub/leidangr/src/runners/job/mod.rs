@@ -1,6 +1,7 @@
-//! The job store (docs/develop/hub.md, "Runners: the job store"): one table, `job` in `runtime.db`, is a job's only
-//! truth. [`phase`] is its state with the reason as data, [`transition`] the one rule that changes it, [`store`] the one
-//! writer that keeps each change in one transaction, [`render`] its words.
+//! The job store (docs/develop/hub.md, "Runners: the job store"): one table, `job` in `jobs.db`, is a job's only
+//! truth, its process here included ([`Proc`]). [`phase`] is its state with the reason as data, [`transition`] the one
+//! rule that changes it, [`store`] the one writer that keeps each change in one transaction, [`render`] its words,
+//! [`adopt`] the kernel's word on a job's process when the hub starts again.
 
 pub mod adopt;
 pub mod blobs;

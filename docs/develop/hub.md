@@ -444,13 +444,13 @@ dump (the other parts still work). The tokio version in use (1.54) names only `t
   a start that ends early drops it, which ends it too. At a forced end the rows stay, and the next start reaps them.
   **One owner per process** (`draugr::groups::Owner`, set through `Opts::owner` at the spawn and kept in the row's
   `purpose`): a `child` row (`Owner::Hub`) is a process of the hub's own work; it must not outlive the hub, so the stop
-  waits for it, the forced end ends it, and the next start reaps it. A `job` row (`Owner::JobStore`) is a job's process
-  (`leidangr` spawns it so): it outlives the hub on purpose. The stop does not wait for it, the forced end leaves it, and
-  the next start's reap leaves its row. The job store then adopts it by pid and start time (`exec` `reattach` registers
-  the group again as the job store's, so the writer makes its row again, and removes it when the job ends); the job rows
-  no live job-store group matches are ended (their group killed) and deleted, so no job process is left that nobody will
-  reap (`proc_record::end_unadopted_jobs`, run when the runner opens, which is at the hub's start: `exec::ensure_open`). The
-  terminal worker (`spawn_direct`) is not recorded: it outlives the hub by design. **The window left open:** a hub killed
+  waits for it, the forced end ends it, and the next start reaps it. A job's process (`Owner::JobStore`, `leidangr`
+  spawns it so) has no row: it outlives the hub on purpose, and `jobs.db` is its one store (`Job.proc`: pid, start time,
+  pgid, boot id; store batch 6d). The stop does not wait for it and the forced end leaves it. At the next start the job
+  store's restart asks the kernel about each job's process (`job::adopt`: its pid with its start time, in this boot):
+  one that lives is adopted (`exec` `reattach` watches it again), one that does not ends with its typed reason
+  (`How::ProcessLost(ProcessGone | Rebooted)`), and a pid that is another process's now is never signalled. runtime.db's
+  schema step 15 deleted the `job` rows an older hub wrote. The terminal worker (`spawn_direct`) is not recorded: it outlives the hub by design. **The window left open:** a hub killed
   between a child's spawn and its row's commit leaves that one child unrecorded.
 - **The orphan reaper:** at start Ratatoskr reaps the process rows (pid, start time, pgid, boot id) a crashed run
   left in `runtime.db` (written as above, or by an older hub's Lisp backend). For each row, in this order:
@@ -4999,7 +4999,14 @@ only. `get`, `rev` and `jobs` read both maps.
     kind of job it is comes from the job's row (its `pending`: keys, a container's network), never from the OS: a plain
     job is `Running` like any adopted job; a keyed or networked one ends with the restart reason of its kind, as one that
     ran does. No unit: the job goes back to the queue (`Requeue::NotStarted`), as it never ran; a user's server, which
-    never queues, ends `infra` ("the server never started"). A second unit of one job never starts beside a live one;
+    never queues, ends `infra` ("the server never started"). A second unit of one job never starts beside a live one.
+    This look by the unit's name is the only way an unnamed group is found;
+  - `Running`, `Frozen` or `Stopping` here: the store's restart takes the kernel's word on the job's `Proc`
+    (`job::adopt::found`, through `queue::Alive::Kernel`): its pid with its recorded start time in this boot is alive,
+    and the job runs on (a frozen one is asked to freeze again, a stopping one to be killed again). Another boot is
+    `Lost::Rebooted`; no process, or the pid with another start time, is `Lost::ProcessGone`, and nothing is signalled.
+    A lost job ends `How::ProcessLost(..)` (a restartable frozen one runs again; a stopping one ends cancelled). The
+    restore answers the jobs it adopted, and the job layer watches only those (`Inner::reattach`);
   - the other phases are as before.
 - **File work** (`queue/files.rs`): the renames of a job's log, the end of a redacted log, a late result's file and the
   rows read back from a requeued attempt's log run on one thread of the queue, `queue-files`, in order, each after the
@@ -5139,8 +5146,8 @@ runner saying `hello` again and ready at its `hello-ok`, as at a new link), and 
 hub restart. The generation grows, so the state's release of a `Slot` of the old state is ignored. The owner then holds every message until a new `Restore` has run, and sends one
 `Out` with `rebuilt`: `exec:queue-out` runs the restart story again (`Inner::rebuilt`: it flushes the queue's database
 writes, waits until no launch is in flight (`Queue::launches_settled`: a slot is a launch until its process runs), then
-`restore` with `Inner::live_units` as `alive`, the jobs whose process still lives, and records the ends the store
-settled that no folder records, `Inner::unrecorded_ends`). So no running job ends. The route rows of jobs that hold no
+`restore`, whose restart asks the kernel again about each job's process, and records the ends the store settled that
+no folder records, `Inner::unrecorded_ends`). So no running job ends. The route rows of jobs that hold no
 attempt go with the restart. The ends of checks that the job layer was given and did not acknowledge are given again.
 The rebuild lets the old store's connection go first (`Store::release`), so `jobs.db` has one writing connection at every
 moment; if the store then does not open, the owner ends (every ask is cancelled), as the file is gone from the old state. If the

@@ -8,9 +8,17 @@ use super::phase::{Found, Job, Lost, Proc};
 /// What the kernel says of P: BOOT is this boot's id (none: it could not be read), START_OF the start time of a live,
 /// non-zombie pid (none: no such process).
 pub fn found(p: &Proc, boot: Option<&str>, start_of: &dyn Fn(i32) -> Option<u64>) -> Found {
-    // stub (red): the kernel is not asked yet
-    let _not_asked = (p, boot, start_of);
-    Found::Alive
+    // a process of another boot is gone, whatever its pid names now; a row with no boot id is taken as one
+    if p.boot_id.is_empty() || boot != Some(p.boot_id.as_str()) {
+        return Found::Lost(Lost::Rebooted);
+    }
+    // its pid with its start time: its own process. Another start time is another process (never signalled); the group
+    // id is the leader's pid, so a group whose leader is gone is gone with it
+    if start_of(p.pid) == Some(p.start_time) {
+        Found::Alive
+    } else {
+        Found::Lost(Lost::ProcessGone)
+    }
 }
 
 /// What the kernel has of J's process, KERNEL asked about it: a job with no process here has none.
