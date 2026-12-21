@@ -21,6 +21,8 @@ pub struct Ctx {
     pub src: String,
     /// The artifact build's output folder; none outside a build.
     pub out: Option<String>,
+    /// A fetch build's copy of the newest earlier folder of the same fetch (`{prev}`); none outside a fetch.
+    pub prev: Option<String>,
     pub build: String,
     /// The stage's declared outputs, each at its fixed path inside (`{out:NAME}`).
     pub outputs: BTreeMap<String, String>,
@@ -336,6 +338,7 @@ mod tests {
         Ctx {
             src: "/work".into(),
             out: Some("/out".into()),
+            prev: None,
             build: "/outputs/build".into(),
             outputs: [("tree".to_string(), "/outputs/tree".to_string())].into(),
             arts: [("hub-bin".to_string(), "/art/hub-bin".to_string())].into(),
@@ -493,6 +496,28 @@ mod tests {
                 "--out=/out",
             ])
         );
+    }
+
+    /// `{prev}` is the runner's read-only copy of the newest earlier folder of the same fetch (an empty folder when
+    /// there is none): only a fetch build has it; anywhere else it is the pack's refusal.
+    #[test]
+    fn prev_is_the_earlier_fetchs_folder_and_only_a_fetchs() {
+        let fetch = Ctx {
+            prev: Some("/prev".into()),
+            ..ctx()
+        };
+        assert_eq!(
+            expand(
+                &v(&["cp", "-R", "{prev}/vendor/a", "{out}/vendor/a"]),
+                &fetch
+            )
+            .unwrap(),
+            v(&["cp", "-R", "/prev/vendor/a", "/out/vendor/a"])
+        );
+        let e = expand(&v(&["ls", "{prev}"]), &ctx()).unwrap_err();
+        assert_eq!(e.detail(), Some(forseti::classify::infra::PACK), "{e:?}");
+        assert!(e.to_string().contains("{prev}"), "{e}");
+        assert!(e.to_string().contains("fetch"), "{e}");
     }
 
     #[test]
