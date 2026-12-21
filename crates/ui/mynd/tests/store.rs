@@ -569,7 +569,10 @@ proptest! {
                                     );
                                 } else {
                                     store.transition(id, DocEvent::SaveFailed { kind: villa::Kind::Io }).expect("a failure ends the save");
-                                    prop_assert!(matches!(store.doc_state(id).unwrap(), DocState::Conflicted { why: skjal::Conflict::SaveFailed { .. }, .. }));
+                                    prop_assert!(
+                                        matches!(store.doc_state(id).unwrap(), DocState::Conflicted { why: skjal::Conflict::SaveFailed { .. }, .. }),
+                                        "a failed save is conflicted"
+                                    );
                                 }
                             }
                             Err(e) => prop_assert_eq!(e.kind(), villa::Kind::Refused),
