@@ -52,7 +52,8 @@ impl Kinds {
         e.longest = e.longest.max(took);
     }
 
-    /// What the messages of KIND have taken since the owner began.
+    /// What the messages of KIND have taken since the owner began (a test reads it; the dump reads [`Kinds::text`]).
+    #[cfg(test)]
     pub fn spent(&self, kind: &str) -> Spent {
         saman::lock(&self.state)
             .by

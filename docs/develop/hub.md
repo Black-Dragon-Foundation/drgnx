@@ -5016,7 +5016,12 @@ only. `get`, `rev` and `jobs` read both maps.
   through after every step of the protocol, so a restart gives the protocol back exactly what it had. `job_units`
   (migration 23) holds a unit-keyed stage's frozen file listing (`(path, blob)`, what its units' keys are of), written
   in the same entering transaction and read when the runner lists the units (`Store::unit_files`): it is too big for
-  the job's row, which every look decodes.
+  the job's row, which every look decodes. Like `job_input`, it is deleted in the transaction that ends the job (jobs.db
+  step 12 removed what ended jobs had left: 1.3 GB on one hub). The units' keys are made once, from the listing, on the
+  job store's thread, and kept in the job's plan (`job_listing`, `Listed::keys`): the job's end records its passes at
+  those keys, so the queue's owner never walks the tree for them (one `finished` held it for 58 s, 2026-12-21). A key
+  is made from one pass over the tree's files: each file's owners are found by its parent folders, not by a walk of the
+  tree for each unit and member (`forseti::passkey`).
 - **The queue over it** (`runners/queue.rs`): placement reads the store at every tick and writes only through events
   (`Waits`, `Placed`, `Started`, `Accepted`, `Requeued`, `Verdict`, `LinkLost`, `Reattached`, `GraceEnded`, `Stop`, `Clock`); what
   an end causes reaches the job layer as an `Outcome` at the tick (an end outside a tick waits in the queue's outbox).

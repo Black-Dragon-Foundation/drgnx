@@ -87,6 +87,11 @@ const STEP_11: &str = "alter table runner_health rename column body to fitness; 
 update runner_health set fitness = json_object('health', json(fitness), 'strikes', json('[]'), 'in_a_row', 0, \
  'bench', null, 'unknown', json_object('count', 0, 'since', 0, 'words', ''), 'lost', json('[0,0]'));";
 
+/// Step 12 (2026-12-21): the file listing of a job goes with its end (only a live job's is read); the listings that
+/// ended jobs left (1.3 GB on the installed hub, one of 0.6 MB for each job) go. The update compacts a migrated file.
+const STEP_12: &str =
+    "delete from job_units where job in (select id from job where phase = 'ended');";
+
 /// The rewrite of [`step_8`]: the JSON columns that can hold a verdict, a requeue, a frozen reason or a wait reason.
 pub(crate) mod renamed {
     use serde_json::{Value, json};
@@ -325,6 +330,11 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
             up: urdr::schema::Up::Sql(STEP_11),
             foreign_keys_off: false,
         },
+        urdr::schema::Step {
+            to: 12,
+            up: urdr::schema::Up::Sql(STEP_12),
+            foreign_keys_off: false,
+        },
     ],
     refill: urdr::schema::Refill::None,
     commit: Some(urdr::schema::Commit::Durable),
@@ -541,6 +551,43 @@ mod tests {
                 read("r2").health(),
                 &crate::runners::health::Health::Unproven
             );
+        })
+    }
+
+    /// [D] (the installed hub, 2026-12-21: 1.3 GB of listings of ended jobs) A jobs.db at 11 opens at 12 without the
+    /// file listings of its ended jobs; a live job's listing stays.
+    #[test]
+    fn a_jobs_db_at_11_opens_without_the_listings_of_ended_jobs() {
+        urdr::schema::testing::with_token(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("jobs.db");
+            eitri::create_new(b, &path, 0o600).unwrap();
+            {
+                let c = urdr::open_scratch(&path).unwrap();
+                c.execute_batch(
+                    "create table if not exists meta(key text primary key, value text not null)",
+                )
+                .unwrap();
+                c.execute_batch(include_str!("../schema/jobs.db/11.sql"))
+                    .unwrap();
+                c.execute("insert into meta(key, value) values ('schema', '11')", [])
+                    .unwrap();
+                c.execute_batch(
+                    "insert into job(id, phase, body) values ('xe', 'ended', '{}'), ('xl', 'running', '{}'); \
+                     insert into job_units(job, body) values ('xe', '[]'), ('xl', '[]');",
+                )
+                .unwrap();
+            }
+            super::make(b, dir.path()).unwrap();
+            let c = urdr::open_scratch(&path).unwrap();
+            let left: Vec<String> = c
+                .prepare("select job from job_units order by job")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert_eq!(left, vec!["xl".to_string()]);
         })
     }
 }
