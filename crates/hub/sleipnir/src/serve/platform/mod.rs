@@ -234,7 +234,9 @@ pub trait Platform: Send + Sync {
     /// What the job runner can't do here (none: it can), what it could not find out in time (podman's `info` that took
     /// longer than its bound: not known, so no refusal), and the features it gives jobs.
     fn job_runner(&self, b: &saman::Blocking) -> (Option<String>, Option<String>, Vec<String>);
-    /// Job ID's memory in use, MiB, where it can be read.
+    /// Job ID's memory in use, MiB, where it can be read. In this call and every other one that names a job ID
+    /// (`kill`, `pause`, `unpause`, `reclaim`, `weight_unit`, `pressure_read`, `job_cgroup`, `job_procs`), ID is the
+    /// attempt's run id ([`crate::proto::JobRef::run_id`]): each attempt has its own slice and container.
     fn current_mib(&self, b: &saman::Blocking, id: &str) -> Option<u64>;
     /// Starts the attempt (its `job.json` written, job-exec running past this `serve`): the name the attempt runs
     /// under (its unit) and job-exec's pid (0 when unknown).

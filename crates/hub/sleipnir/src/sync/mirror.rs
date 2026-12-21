@@ -19,6 +19,46 @@ use super::git::{Git, run, set_env, spawn};
 use super::register::Register;
 use super::{Result, refused};
 
+/// The one writer of a mirror: while it lives, no other writer (of this process or another) changes the mirror's refs,
+/// objects or config.
+/// It is the exclusive `flock` on the maker's lock of the register item `mirror:<id>` ([`super::guard::lock_rel`]), so
+/// the disk engine sees a mirror being written as live.
+#[derive(Debug)]
+pub struct Writer {
+    id: String,
+    claim: eitri::claim::Claim,
+}
+
+impl Writer {
+    /// The lock stays held through an `exec` of this process (`git-receive`'s `git receive-pack`).
+    pub fn keep_on_exec(&self) -> std::io::Result<()> {
+        self.claim.keep_on_exec()
+    }
+
+    /// The writer must be of mirror M: a write under another mirror's lock is refused.
+    fn of(&self, m: &Mirror) -> Result<()> {
+        if self.id == m.id {
+            Ok(())
+        } else {
+            Err(refused(
+                m.id.as_bytes(),
+                "written under another mirror's writer",
+            ))
+        }
+    }
+}
+
+/// The path of mirror REPO_ID's writer lock under ROOT, its folder made.
+fn writer_path(b: &saman::Blocking, root: &Path, repo_id: &str) -> Result<PathBuf> {
+    check_id(repo_id)?;
+    eitri::fs::create_dir_all(b, root.join("locks"))?;
+    Ok(root.join(super::guard::lock_rel(&format!("mirror:{repo_id}"))))
+}
+
+fn claim_err(e: eitri::claim::ClaimError) -> super::SyncError {
+    std::io::Error::other(e.to_string()).into()
+}
+
 /// A bare mirror under the runner folder.
 #[derive(Clone, Debug)]
 pub struct Mirror {
@@ -126,16 +166,62 @@ pub fn used(b: &saman::Blocking, root: &Path, repo_id: &str) {
 }
 
 impl Mirror {
-    /// The mirror for `repo_id` under `root`, made bare (with no template, so no sample hook) if it isn't there.
-    /// `core.hooksPath=/dev/null` is written into its config every time, besides the hardened git's own `-c`.
-    pub fn ensure(b: &saman::Blocking, root: &Path, repo_id: &str) -> Result<Mirror> {
-        check_id(repo_id)?;
-        let m = Mirror {
+    /// Waits until it is the one writer of mirror REPO_ID under ROOT.
+    pub fn writer(b: &saman::Blocking, root: &Path, repo_id: &str) -> Result<Writer> {
+        let path = writer_path(b, root, repo_id)?;
+        let claim = eitri::claim::hold(b, &path).map_err(claim_err)?;
+        Ok(Writer {
+            id: repo_id.to_string(),
+            claim,
+        })
+    }
+
+    /// [`Mirror::writer`] when no other writer holds the mirror now; `None` while one does.
+    pub fn try_writer(b: &saman::Blocking, root: &Path, repo_id: &str) -> Result<Option<Writer>> {
+        let path = writer_path(b, root, repo_id)?;
+        match eitri::claim::take_alone(b, &path) {
+            Ok(claim) => Ok(Some(Writer {
+                id: repo_id.to_string(),
+                claim,
+            })),
+            Err(eitri::claim::ClaimError::Busy) => Ok(None),
+            Err(e) => Err(claim_err(e)),
+        }
+    }
+
+    /// The mirror for `repo_id` under `root`, as it is named (nothing read or written).
+    fn named(root: &Path, repo_id: &str) -> Mirror {
+        Mirror {
             root: root.to_path_buf(),
             id: repo_id.to_string(),
             git_dir: root.join("git").join(repo_id),
             helper: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("sleipnir")),
-        };
+        }
+    }
+
+    /// The mirror for `repo_id` under `root`, made bare (with no template, so no sample hook) if it isn't there, with
+    /// `core.hooksPath=/dev/null` in its config (besides the hardened git's own `-c`). A mirror that is made and set is
+    /// only read; one that needs a write gets it under the mirror's writer ([`Mirror::writer`]).
+    pub fn ensure(b: &saman::Blocking, root: &Path, repo_id: &str) -> Result<Mirror> {
+        check_id(repo_id)?;
+        let m = Mirror::named(root, repo_id);
+        if m.is_set(b) {
+            return Ok(m);
+        }
+        let w = Mirror::writer(b, root, repo_id)?;
+        Mirror::ensure_with(b, &w, root, repo_id)
+    }
+
+    /// [`Mirror::ensure`] by the mirror's writer W: what is missing is made or set under it.
+    pub fn ensure_with(
+        b: &saman::Blocking,
+        w: &Writer,
+        root: &Path,
+        repo_id: &str,
+    ) -> Result<Mirror> {
+        check_id(repo_id)?;
+        let m = Mirror::named(root, repo_id);
+        w.of(&m)?;
         if eitri::fs::symlink_metadata(b, m.git_dir.join("HEAD")).is_err() {
             eitri::fs::create_dir_all(b, &m.git_dir)?;
             run(
@@ -148,22 +234,41 @@ impl Mirror {
             // no job checked out yet was an `unknown` folder of the report)
             used(b, root, repo_id);
         }
+        if !m.hooks_off(b) {
+            run(
+                b,
+                "turn the mirror's hooks off",
+                m.git().cmd(
+                    b,
+                    [
+                        "config",
+                        "--local",
+                        "--replace-all",
+                        "core.hooksPath",
+                        "/dev/null",
+                    ],
+                ),
+                None,
+            )?;
+        }
+        Ok(m)
+    }
+
+    /// The mirror is made and its config turns its hooks off: nothing to write.
+    fn is_set(&self, b: &saman::Blocking) -> bool {
+        eitri::fs::symlink_metadata(b, self.git_dir.join("HEAD")).is_ok() && self.hooks_off(b)
+    }
+
+    /// Its config says `core.hooksPath=/dev/null`, once.
+    fn hooks_off(&self, b: &saman::Blocking) -> bool {
         run(
             b,
-            "turn the mirror's hooks off",
-            m.git().cmd(
-                b,
-                [
-                    "config",
-                    "--local",
-                    "--replace-all",
-                    "core.hooksPath",
-                    "/dev/null",
-                ],
-            ),
+            "read the mirror's hooks setting",
+            self.git()
+                .cmd(b, ["config", "--local", "--get-all", "core.hooksPath"]),
             None,
-        )?;
-        Ok(m)
+        )
+        .is_ok_and(|out| out == b"/dev/null\n")
     }
 
     /// The hardened git on this mirror (bare: no work tree).
@@ -212,9 +317,11 @@ impl Mirror {
     pub fn fetch_origin(
         &self,
         b: &saman::Blocking,
+        w: &Writer,
         url: &str,
         cred: Option<OriginCred>,
     ) -> Result<()> {
+        w.of(self)?;
         check_url(url)?;
         let served = cred
             .as_ref()
@@ -265,7 +372,8 @@ impl Mirror {
     }
 
     /// Fetches a verified bundle file's refs into `refs/hub/`, every object checked.
-    pub(crate) fn fetch_bundle(&self, b: &saman::Blocking, file: &Path) -> Result<()> {
+    pub(crate) fn fetch_bundle(&self, b: &saman::Blocking, w: &Writer, file: &Path) -> Result<()> {
+        w.of(self)?;
         let c = self.git().cmd(
             b,
             [
@@ -285,8 +393,9 @@ impl Mirror {
 
 /// The command `sleipnir git-receive --root ROOT REPO` execs: `git receive-pack` on the mirror REPO names (its id,
 /// or its path `ROOT/git/<id>`), hardened as every git of sleipnir, with the caller's stdin and stdout (the hub's
-/// `git push` over SSH). No hook runs and every object received is checked.
-pub fn git_receive(b: &saman::Blocking, root: &Path, repo: &str) -> Result<draugr::Spec> {
+/// `git push` over SSH). No hook runs and every object received is checked. The mirror's writer comes with it, kept on
+/// exec: the caller holds it until it execs, and `git receive-pack` holds it to its end.
+pub fn git_receive(b: &saman::Blocking, root: &Path, repo: &str) -> Result<(draugr::Spec, Writer)> {
     let trimmed = repo.trim_end_matches('/');
     let p = Path::new(trimmed);
     let id = p
@@ -303,9 +412,13 @@ pub fn git_receive(b: &saman::Blocking, root: &Path, repo: &str) -> Result<draug
             ));
         }
     }
-    let m = Mirror::ensure(b, root, id)?;
-    Ok(m.git()
-        .cmd(b, [OsStr::new("receive-pack"), m.git_dir.as_os_str()]))
+    let w = Mirror::writer(b, root, id)?;
+    let m = Mirror::ensure_with(b, &w, root, id)?;
+    w.keep_on_exec()?;
+    let spec = m
+        .git()
+        .cmd(b, [OsStr::new("receive-pack"), m.git_dir.as_os_str()]);
+    Ok((spec, w))
 }
 
 #[cfg(test)]
@@ -383,6 +496,31 @@ mod tests {
             let (item, rel) = reg.get("mirror:r").expect("the mirror is registered");
             assert_eq!(item.kind, forseti::disk::ItemKind::Mirror);
             assert_eq!(rel, Path::new("git/r"));
+        })
+        .unwrap();
+    }
+
+    /// [D] pure (gate c47-all2 of 2026-12-21: two attempts of other trees fetched their bundles into one mirror at once,
+    /// and the second ended `infra: setup` with "cannot lock ref 'refs/hub/hub/job': is at … but expected …"). A mirror
+    /// has one writer at a time: while one holds it, no other gets it, in this process or another.
+    #[test]
+    fn a_mirror_lets_one_writer_in_at_a_time() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let w = Mirror::writer(b, t.path(), "r").unwrap();
+            assert!(
+                Mirror::try_writer(b, t.path(), "r").unwrap().is_none(),
+                "a second writer of the mirror waits for the first"
+            );
+            assert!(
+                Mirror::try_writer(b, t.path(), "s").unwrap().is_some(),
+                "another mirror has its own writer"
+            );
+            drop(w);
+            assert!(
+                Mirror::try_writer(b, t.path(), "r").unwrap().is_some(),
+                "the writer is free once the first lets go"
+            );
         })
         .unwrap();
     }

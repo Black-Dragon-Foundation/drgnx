@@ -4,9 +4,8 @@
 //! grow and no re-run could pass it.
 
 use forseti::ceiling::{AUTO, hard};
-use forseti::estimate::{Estimate, Rows, window_of as of};
+use forseti::estimate::{RunMode, ShedHistory, WINDOW, of};
 use forseti::history::{HistRow, Reuse, RowSizing};
-use forseti::sizing::SizingSettings;
 use forseti::{Grant, Verdict};
 use proptest::prelude::*;
 
@@ -53,15 +52,9 @@ fn oom(at: u64, peak: u64) -> HistRow {
     row(at, peak, Verdict::Oom, false, sz)
 }
 
-fn est(rows: &[HistRow], s: &SizingSettings) -> Estimate {
-    of(
-        &Rows {
-            here: rows,
-            neighbour: &[],
-            elsewhere: &[],
-        },
-        s,
-    )
+/// The memory figure of a cold run of a key with ROWS (the one estimate, [`of`]).
+fn est(rows: &[HistRow]) -> Option<u64> {
+    of(rows, RunMode::Cold, &ShedHistory::default(), 0).mem_p95_mib
 }
 
 /// [D] pure: the ceiling of an automatic job is the machine's room; an explicit maximum (a user's own `mem_mib`) still
@@ -79,49 +72,33 @@ fn an_auto_ceiling_is_the_machines_room_and_an_explicit_maximum_still_limits() {
 /// written ceiling of 5,120: the censored row counts as `peak × OOM_BUMP`.
 #[test]
 fn a_key_that_ended_oom_at_its_cap_needs_more_than_the_old_written_ceiling() {
-    let s = SizingSettings::default();
-    let e = est(&[oom(100, 4566)], &s);
+    let e = of(&[oom(100, 4566)], RunMode::Cold, &ShedHistory::default(), 0);
     let need = (4566.0 * forseti::estimate::OOM_BUMP).ceil() as u64;
     assert!(need > 5120);
-    assert_eq!(forseti::grant::need(&e, 1, forseti::grant::UNIT_MIB), need);
+    assert_eq!(forseti::grant::reserve_mib(&e, 0), need);
 }
 
 /// [D] pure: a peak measured while the run was disturbed (memory under pressure, paused, squeezed) never lowers the
 /// figure: the key's biggest cold sample stays while three newer, disturbed and lower runs pass.
 #[test]
 fn a_disturbed_run_never_lowers_the_figure() {
-    let s = SizingSettings::default();
     let calm = [cold(10, 9000, false)];
     let mut rows = calm.to_vec();
     for (i, peak) in [3000, 3100, 3200].into_iter().enumerate() {
         rows.push(cold(20 + i as u64, peak, true));
     }
-    let Estimate::Known {
-        envelope_mib: before,
-        ..
-    } = est(&calm, &s)
-    else {
-        panic!("known");
-    };
-    let Estimate::Known {
-        envelope_mib: after,
-        ..
-    } = est(&rows, &s)
-    else {
-        panic!("known");
-    };
-    assert_eq!(before, 9000);
-    assert_eq!(after, 9000);
+    assert_eq!(est(&calm), Some(9000));
+    assert_eq!(est(&rows), Some(9000));
 }
 
 proptest! {
-    /// [P] The figure follows the peaks: the envelope is never under the biggest undisturbed peak of the last `cold-runs`
-    /// cold runs, whatever order they come in, and restarts (the same rows again) give the same figure.
+    /// [P] The figure follows the peaks: it is never under the biggest undisturbed peak of the newest cold runs (fewer
+    /// than a window: the p95 is their maximum), whatever order they come in, and restarts (the same rows again) give the
+    /// same figure.
     #[test]
     fn the_figure_follows_the_undisturbed_peaks(
         peaks in proptest::collection::vec((600u64..20_000, any::<bool>()), 1..8)
     ) {
-        let s = SizingSettings::default();
         let rows: Vec<HistRow> = peaks
             .iter()
             .enumerate()
@@ -131,13 +108,13 @@ proptest! {
             .iter()
             .rev()
             .filter(|(_, d)| !*d)
-            .take(s.cold_runs)
+            .take(WINDOW)
             .map(|(p, _)| *p)
             .collect();
-        let again = est(&rows, &s);
-        prop_assert_eq!(&again, &est(&rows, &s));
-        if let (Some(top), Estimate::Known { envelope_mib, .. }) = (window.iter().max(), &again) {
-            prop_assert!(*envelope_mib >= *top, "{again:?} {top}");
+        let again = est(&rows);
+        prop_assert_eq!(again, est(&rows));
+        if let (Some(top), Some(figure)) = (window.iter().max(), again) {
+            prop_assert!(figure >= *top, "{figure} {top}");
         }
     }
 }

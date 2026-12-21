@@ -968,9 +968,6 @@ fn hist_row(spec: &JobSpec, machine: &str, result: &Value, now: u64) -> Option<H
             } else {
                 forseti::history::Reuse::None
             },
-            // no output folder is borrowed and no rebuild set known when a job is offered: it runs, and is judged, cold
-            predicted: Some(forseti::Predicted::Cold),
-            warm_figure_mib: 0,
             censored_cpu: grant.cores > 0 && cpu_s >= 0.9 * f64::from(grant.cores) * wall_s,
             units,
             // the most compilers a job in the jobserver ran at one look (its result's `parallel`); none: it took no part
@@ -1051,7 +1048,7 @@ pub async fn kept(queue: &Queue, sessions: Option<&urdr::Handle>) -> Kept {
     let history = ask_rows(queue, |c| {
             let mut st = c.prepare(
                 "select key, machine, warm, wall, cpu, peak_mib, verdict, at, io_mib, censored_mem, cap_mib, \
-                 reserve_mib, cores, jobs, reuse, predicted, warm_figure_mib, censored_cpu, units, mem_basis, \
+                 reserve_mib, cores, jobs, reuse, censored_cpu, units, mem_basis, \
                  peak_par, tokens_max from rq_history order by at, rowid",
             )?;
             let rows = st
@@ -1072,13 +1069,11 @@ pub async fn kept(queue: &Queue, sessions: Option<&urdr::Handle>) -> Kept {
                         cores: r.get(12)?,
                         jobs: r.get(13)?,
                         reuse: r.get(14)?,
-                        predicted: r.get(15)?,
-                        warm_figure_mib: r.get(16)?,
-                        censored_cpu: r.get(17)?,
-                        units: r.get(18)?,
-                        mem_basis: r.get(19)?,
-                        peak_par: r.get(20)?,
-                        tokens_max: r.get(21)?,
+                        censored_cpu: r.get(15)?,
+                        units: r.get(16)?,
+                        mem_basis: r.get(17)?,
+                        peak_par: r.get(18)?,
+                        tokens_max: r.get(19)?,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -2511,13 +2506,7 @@ impl Queue {
         let verdict = serde_json::to_string(&row.verdict).unwrap_or_default();
         let (key, machine, at) = (row.key.clone(), row.machine.clone(), row.at as f64);
         let r = row.clone();
-        let (units, predicted) = (
-            serde_json::to_string(&r.sz.units).unwrap_or_else(|_| "[]".into()),
-            r.sz.predicted.map(|p| match p {
-                forseti::Predicted::Cold => "cold",
-                forseti::Predicted::Warm => "warm",
-            }),
-        );
+        let units = serde_json::to_string(&r.sz.units).unwrap_or_else(|_| "[]".into());
         // the row and the prune of its key on its machine are one write: the table keeps what the list keeps
         let mut steps = kinds::Steps::begin("run record");
         let settings = st.settings_of(&machine, None);
@@ -2546,8 +2535,8 @@ impl Queue {
                 // the sizing columns of the row just inserted
                 c.execute(
                 "update rq_history set censored_mem = ?1, cap_mib = ?2, reserve_mib = ?3, cores = ?4, jobs = ?5, \
-                 reuse = ?6, predicted = ?7, warm_figure_mib = ?8, censored_cpu = ?9, units = ?10, mem_basis = ?11, \
-                 peak_par = ?12, tokens_max = ?13 where rowid = last_insert_rowid()",
+                 reuse = ?6, censored_cpu = ?7, units = ?8, mem_basis = ?9, \
+                 peak_par = ?10, tokens_max = ?11 where rowid = last_insert_rowid()",
                 (
                     r.sz.censored_mem,
                     r.grant.mem_cap_mib as i64,
@@ -2555,8 +2544,6 @@ impl Queue {
                     i64::from(r.grant.cores),
                     i64::from(r.sz.jobs),
                     r.sz.reuse.word(),
-                    predicted,
-                    r.sz.warm_figure_mib as i64,
                     r.sz.censored_cpu,
                     units,
                     i64::from(r.sz.mem_basis),

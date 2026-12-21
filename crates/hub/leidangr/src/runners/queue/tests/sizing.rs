@@ -91,10 +91,15 @@ fn jobs_why_lists_the_sizing_of_its_key() {
     q.submit_on_owner(job("x1", Priority::P3, 512), 100);
     let lines = q.wait_lines_on_owner("x1", 100);
     assert!(
-        lines.contains(&"estimate: unknown (no run of this key yet)".to_string()),
+        lines.contains(
+            &"estimate: unknown (no run of this key says anything of memory yet)".to_string()
+        ),
         "{lines:?}"
     );
-    assert!(lines.iter().any(|l| l.starts_with("need: ")), "{lines:?}");
+    assert!(
+        lines.contains(&"need: 512 MiB (its declared minimum; no estimate yet)".to_string()),
+        "{lines:?}"
+    );
     // a key with no rows starts under the settle rule (allocator design 5.2), never as a probe with a reserved cap
     assert!(
         lines.contains(&forseti::why::NO_ROWS_LINE.to_string()),
@@ -105,7 +110,7 @@ fn jobs_why_lists_the_sizing_of_its_key() {
         "the probe slot is gone: {lines:?}"
     );
     assert!(
-        lines.contains(&"warm mode: not earned (0 of 5 hits in a row)".to_string()),
+        lines.contains(&"warm mode: not earned (0 of 5 warm runs in a row)".to_string()),
         "{lines:?}"
     );
     let spec = q.spec_on_owner("x1").unwrap();
@@ -118,16 +123,51 @@ fn jobs_why_lists_the_sizing_of_its_key() {
         "a key with a run has rows: {lines:?}"
     );
     assert!(
-        lines.iter().any(|l| l.starts_with(
-            "estimate: known from this machine: envelope 4000 MiB over the last 1 cold runs"
-        )),
+        lines
+            .iter()
+            .any(|l| l.starts_with("estimate for a cold run: memory p95 4000 MiB")),
         "{lines:?}"
     );
     assert!(
-        lines.iter().any(|l| l.contains(" MiB at 4 jobs")),
-        "the need is shown at the jobs of its last run: {lines:?}"
+        lines.contains(&"need: 4000 MiB (the memory p95 of its key)".to_string()),
+        "the need is the key's memory p95: {lines:?}"
     );
 }).unwrap();
+    })
+    .unwrap();
+}
+
+/// [D] pure (the one estimator, the manager's call 2026-12-21: the `jobs why` need line read a second estimate that the
+/// grant never read, so it named 2304 MiB for a key whose grant reserved 4000): the need line of `jobs why` names the
+/// reserve that the grant of an offer to that machine holds, from the same `KeyEstimate`.
+#[test]
+fn the_need_line_and_the_grant_read_the_same_estimate() {
+    saman::entry(|b| {
+        saman::entry(|_| {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            q.submit_on_owner(job("x1", Priority::P3, 512), 100);
+            let spec = q.spec_on_owner("x1").unwrap();
+            let ran = json!({"verdict": "Pass", "wall_s": 60.0, "cpu_s": 60.0, "mem_peak_mib": 4000, "jobs": 4});
+            let s2 = spec.clone();
+            q.hand(move |_, q, st| q.record_run(st, &s2, LOCAL, &ran, 150));
+            let s3 = spec.clone();
+            let est = q.core(move |st| st.estimate_on(&s3, None, LOCAL, 0));
+            let est_mib = forseti::grant::reserve_mib(&est, spec.mem_mib.min);
+            let (grant, _) = forseti::grant::grant_for(&spec, est_mib, 8192, 8);
+            assert_eq!(grant.reserve_mib, 4000);
+            let lines = q.wait_lines_on_owner("x1", 200);
+            let need = lines
+                .iter()
+                .find(|l| l.starts_with("need: "))
+                .unwrap_or_else(|| panic!("no need line: {lines:?}"));
+            assert!(
+                need.starts_with(&format!("need: {} MiB", grant.reserve_mib)),
+                "the need line names the grant's reserve {}: {need}",
+                grant.reserve_mib
+            );
+        })
+        .unwrap();
     })
     .unwrap();
 }
@@ -186,9 +226,9 @@ fn a_projects_sizing_table_reaches_the_basis_only_when_safer() {
     .unwrap();
 }
 
-/// [D] pure (proof ipf13: xtask-bin had 13 runs and still asked 24312 MiB): a stage whose tree crossed a size bucket has no
-/// rows under its new key, and the basis reads the same stage's rows of the other bucket: its estimate is known, from the
-/// sibling key, never a blind probe.
+/// [D] pure (proof ipf13: xtask-bin had 13 runs and still asked 24312 MiB; the manager's call 2026-12-21: the fallback
+/// binds): a stage whose tree crossed a size bucket has no rows under its new key, and its estimate reads the same
+/// stage's rows of the nearest bucket on that machine: the nearest bucket's figure, and the grant reserves it.
 #[test]
 fn a_stage_on_a_tree_of_another_size_bucket_reads_its_siblings_rows() {
     saman::entry(|b| {
@@ -208,16 +248,20 @@ fn a_stage_on_a_tree_of_another_size_bucket_reads_its_siblings_rows() {
             let mut grown = spec.clone();
             grown.derived.tree_bucket = Some(11);
             assert_ne!(forseti::history_key(&spec), forseti::history_key(&grown));
-            let estimate = q.core(move |st| st.basis_on(&grown, None, LOCAL, 0).estimate);
-            assert!(
-                matches!(
-                    estimate,
-                    forseti::estimate::Estimate::Known {
-                        source: forseti::estimate::Source::NeighbourKey(10),
-                        ..
-                    }
-                ),
-                "{estimate:?}"
+            let g2 = grown.clone();
+            let (estimate, basis) = q.core(move |st| {
+                (
+                    st.estimate_on(&g2, None, LOCAL, 0),
+                    st.basis_on(&g2, None, LOCAL, 0).estimate,
+                )
+            });
+            assert_eq!(estimate.mem_p95_mib, Some(3730), "{estimate:?}");
+            assert_eq!(basis, estimate, "`jobs why` reads the same figure");
+            let est_mib = forseti::grant::reserve_mib(&estimate, grown.mem_mib.min);
+            let (grant, _) = forseti::grant::grant_for(&grown, est_mib, 8192, 8);
+            assert_eq!(
+                grant.reserve_mib, 3730,
+                "the nearest bucket's figure binds the grant"
             );
         })
     })

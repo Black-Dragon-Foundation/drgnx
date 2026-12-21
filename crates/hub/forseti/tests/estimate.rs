@@ -66,15 +66,22 @@ fn only_the_last_20_rows_count_and_no_rows_is_none() {
     assert_eq!(est(&[], RunMode::Cold).mem_p95_mib, None);
 }
 
-/// [D] pure: a censored row (a real OOM) is a lower bound of the p95.
+/// [D] pure (the one estimator, the manager's call 2026-12-21): a censored row is a lower bound of the p95. A run that
+/// died of memory (`oom`, `contention-oom`) needed more than its peak, so it counts at `peak × OOM_BUMP`; a run the
+/// runner shed stopped at a peak it did reach, so it counts at that peak.
 #[test]
-fn a_censored_row_is_a_lower_bound() {
-    let mut rows: Vec<HistRow> = (0..5).map(|i| mem(i, 1000, false)).collect();
-    let mut oom = mem(5, 1500, false);
-    oom.verdict = Verdict::Oom;
-    oom.sz.censored_mem = true;
-    rows.push(oom);
-    assert_eq!(est(&rows, RunMode::Cold).mem_p95_mib, Some(1500));
+fn a_censored_oom_row_counts_at_one_and_a_half_its_peak_and_a_shed_row_at_its_peak() {
+    let censored = |verdict: Verdict| {
+        let mut rows: Vec<HistRow> = (0..5).map(|i| mem(i, 1000, false)).collect();
+        let mut r = mem(5, 1500, false);
+        r.verdict = verdict;
+        r.sz.censored_mem = true;
+        rows.push(r);
+        est(&rows, RunMode::Cold).mem_p95_mib
+    };
+    assert_eq!(censored(Verdict::Oom), Some(2250));
+    assert_eq!(censored(Verdict::ContentionOom), Some(2250));
+    assert_eq!(censored(Verdict::Shed), Some(1500));
 }
 
 /// [D] pure (the desktop, 2026-12-21: a build key's cold mode had two clean rows and one `Shed` row of 15 hours before,
@@ -105,15 +112,56 @@ fn a_warm_run_with_no_warm_rows_uses_cold_rows() {
     assert_eq!(est(&rows, RunMode::Warm).mem_p95_mib, Some(403));
 }
 
-/// [D] pure: a cold run with no cold rows is one and a half times the largest warm row.
+/// [D] pure (manager's call, 2026-12-21): a cold run with no cold rows reads the other rows by the same rule: the p95
+/// of the fresh rows; one and a half times the largest only for rows of an older basis.
 #[test]
-fn a_cold_run_with_no_cold_rows_is_one_and_a_half_times_the_max() {
+fn a_cold_run_with_no_cold_rows_reads_the_p95_of_the_other_rows() {
     let rows: Vec<HistRow> = [200, 400, 300]
         .iter()
         .enumerate()
         .map(|(i, p)| mem(i as u64, *p, true))
         .collect();
-    assert_eq!(est(&rows, RunMode::Cold).mem_p95_mib, Some(600));
+    assert_eq!(est(&rows, RunMode::Cold).mem_p95_mib, Some(400));
+    let older: Vec<HistRow> = rows
+        .iter()
+        .cloned()
+        .map(|mut r| {
+            r.sz.mem_basis = MEM_BASIS - 1;
+            r
+        })
+        .collect();
+    assert_eq!(est(&older, RunMode::Cold).mem_p95_mib, Some(600));
+}
+
+/// [D] pure (the desktop, 2026-12-21: the nextest key's 20 runs since 04:10 were all warm and peaked at 11003 MiB at
+/// most, while two older `Shed` rows were censored at 14628 and 12444; the cold mode read `1.5 x` the censored 14628 and
+/// every nextest reserved 21942 MiB of the 31 GiB desktop). A censored row out of the window bounds nothing, in the
+/// cold mode's fallback too: the need stays under 13 GB.
+#[test]
+fn a_stale_censored_row_does_not_size_a_cold_run_with_only_warm_rows() {
+    let shed = |at: u64, peak: u64| {
+        let mut r = mem(at, peak, true);
+        r.verdict = Verdict::Shed;
+        r.sz.censored_mem = true;
+        r
+    };
+    let mut rows = vec![shed(0, 12_444), shed(1, 14_628)];
+    let peaks = [
+        8_753, 1_377, 126, 9_027, 9_044, 150, 10_218, 126, 127, 145, 127, 130, 9_794, 11_003, 126,
+        152, 130, 1_145, 137, 9_832,
+    ];
+    rows.extend(
+        peaks
+            .iter()
+            .enumerate()
+            .map(|(i, p)| mem(2 + i as u64, *p, true)),
+    );
+    let need = est(&rows, RunMode::Cold).mem_p95_mib.unwrap_or(0);
+    assert!(need < 13_000, "the cold need is {need} MiB");
+    assert!(
+        need >= 9_832,
+        "it still covers the measured peaks: {need} MiB"
+    );
 }
 
 /// [D] pure (F11): the CPU per wall second is read per mode.
@@ -134,6 +182,55 @@ fn wall_p95_is_per_mode() {
     assert_eq!(e.wall_p95_s, Some(19.0));
     assert_eq!(e.wall_p50_s, Some(10.0));
     assert_eq!(est(&rows, RunMode::Cold).wall_p95_s, Some(500.0));
+}
+
+/// [D] pure (the manager's call, 2026-12-21: offers always wrote `predicted = cold`, so a mode counted from predictions
+/// stayed cold for every key): the warm mode comes from what the newest rows measured. The key is warm when its newest
+/// `warm-hits` rows on the machine all borrowed a folder at the same epoch and are not censored.
+#[test]
+fn the_warm_mode_comes_from_the_rows_measured_runs() {
+    use forseti::sizing::SizingSettings;
+    use forseti::warm::{WarmMode, mode};
+    let s = SizingSettings::default();
+    let mut rows: Vec<HistRow> = (0..4).map(|i| mem(i, 300, true)).collect();
+    assert_eq!(mode(&rows, &s), WarmMode::Cold { hits: 4, needed: 5 });
+    rows.push(mem(4, 300, true));
+    assert_eq!(mode(&rows, &s), WarmMode::Warm);
+    rows.push(mem(5, 7000, false));
+    assert_eq!(
+        mode(&rows, &s),
+        WarmMode::Cold { hits: 0, needed: 5 },
+        "a cold run"
+    );
+    rows.extend((6..11).map(|i| mem(i, 300, true)));
+    assert_eq!(mode(&rows, &s), WarmMode::Warm, "five warm runs again");
+    let mut cut = mem(11, 300, true);
+    cut.verdict = Verdict::Shed;
+    cut.sz.censored_mem = true;
+    rows.push(cut);
+    assert_eq!(
+        mode(&rows, &s),
+        WarmMode::Cold { hits: 0, needed: 5 },
+        "a censored run"
+    );
+}
+
+/// [D] pure (the one estimator: the prune keeps what the estimate reads, by the same censored rule): a censored row stays
+/// while it is among the newest `WINDOW` rows of the key over all modes, and goes after that; it is never kept as one
+/// of the cold rows.
+#[test]
+fn the_prune_keeps_a_censored_row_only_inside_the_window() {
+    use forseti::estimate::keep;
+    use forseti::sizing::SizingSettings;
+    let s = SizingSettings::default();
+    let mut shed = mem(0, 14_628, false);
+    shed.verdict = Verdict::Shed;
+    shed.sz.censored_mem = true;
+    let mut rows = vec![shed];
+    rows.extend((1..=5).map(|i| mem(i, 9000, true)));
+    assert!(keep(&rows, &s)[0], "inside the window it stays");
+    rows.extend((6..=WINDOW as u64 + 1).map(|i| mem(i, 9000, true)));
+    assert!(!keep(&rows, &s)[0], "past the window it goes");
 }
 
 /// [D] pure: a job shed `evict-max` times is protected, and its figure is at least its need at the last shed.

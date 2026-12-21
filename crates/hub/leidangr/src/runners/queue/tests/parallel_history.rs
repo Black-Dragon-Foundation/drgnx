@@ -5,8 +5,8 @@ use super::*;
 
 // [D] pure: a run whose result says its cgroup ran 6 compilers at one look, with at most 12 tokens in its pool, leaves a row
 // with `peak_par` 6 and `tokens` 12 (H4 of the 2026-12-21 audit), the row comes back
-// after a restart, and the key's next estimate takes 6 as a floor of its useful parallelism (6 × 1.25), where CPU time over
-// wall time says 2
+// after a restart, and the key's next estimate takes 6 as a floor of its useful parallelism (`par_peak`), where CPU time
+// over wall time says 2
 #[test]
 fn a_jobserver_jobs_parallelism_is_in_its_history_row_and_the_next_estimate() {
     saman::entry(|b| {
@@ -55,17 +55,14 @@ fn a_jobserver_jobs_parallelism_is_in_its_history_row_and_the_next_estimate() {
                 [(6, 12)],
                 "the row carries the run's compilers and the most tokens it held"
             );
-            let parallel = |e: forseti::estimate::Estimate| match e {
-                forseti::estimate::Estimate::Known { parallel, .. } => parallel,
-                other => panic!("{other:?}"),
-            };
-            assert_eq!(parallel(estimate), Some(7.5), "the estimate reads them");
+            let parallel = |e: forseti::estimate::KeyEstimate| e.par_peak;
+            assert_eq!(parallel(estimate), Some(6), "the estimate reads them");
             assert!(q.end(b).is_some(), "the queue ended");
             let again = queue();
             again.restore_kept_on_owner(kept(&again, None).await);
             let (peak, estimate) = read(&again);
             assert_eq!(peak, [(6, 12)], "the row comes back after a restart");
-            assert_eq!(parallel(estimate), Some(7.5));
+            assert_eq!(parallel(estimate), Some(6));
         })
     })
     .unwrap();

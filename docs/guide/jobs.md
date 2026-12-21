@@ -209,7 +209,7 @@ caused for a crowd of jobs, not for this job's own limit, is `contention-oom`: i
 `evict-max` and teaches no cap. A job a runner stopped to make room for another (it was `evicted` before) is `shed`.
 
 The setting `jobs.sizing` is one table (user level; a repository's `.drgnx/settings.toml` may only make the rules
-safer: more `cold-runs`, fewer retries, a higher `owed-share`, a shorter `freeze-max`). Every key is optional, and
+safer: fewer retries, a higher `owed-share`, a larger `cache-margin-mib`, a shorter `freeze-max`). Every key is optional, and
 `[jobs.sizing.machine.NAME]` puts the same keys over the table for one machine:
 
 ```toml
@@ -233,10 +233,15 @@ comes from these keys:
 | `head-wait-windows` | 3 | the windows (2 s each) the head of the queue waits before one runner drains for it |
 | `owed-share` | 1.0 | the share of the young jobs' growth still to come that a runner keeps back from new jobs |
 
-`jobs why J` shows the sizing of a job's key: `estimate: known from this machine: envelope 17000 MiB over the last 3 cold
-runs …` (or `unknown`, `partial`, and a source on another machine or tree-size bucket), the `need` at one job and at the
-`{jobs}` of its last run, the `no rows` line while its key has no runs at all, the `warm mode` with each warm run as a
-hit or a miss, and one `oom re-run` line for each attempt that ended `oom`.
+`jobs why J` shows the sizing of a job's key, from the same figure that its grant holds: `estimate for a cold run: memory
+p95 17000 MiB, wall p95 600 s, parallelism 6` (or `unknown`), the `need` (`need: 17000 MiB (the memory p95 of its key)`,
+or the job's declared minimum while there is no estimate), the `no rows` line while its key has no runs at all, the
+`warm mode` (earned when the key's newest 5 runs on the machine were all warm, `warm-hits`), and one `oom re-run` line
+for each attempt that ended `oom`. A stage whose tree crossed a size bucket has no runs under its new key: its figure
+is the one of the same stage on the nearest tree size on that machine, and its grant holds that figure.
+
+The keys `cold-runs`, `heavy-units`, `keep-warm` and `keep-for` are gone (the history keeps what the estimate reads):
+a table that still has one gets the answer of any key that is no sizing setting.
 
 A project's own `.drgnx/settings.toml` may set `jobs.sizing` too, but only to make the rules safer; a lower `owed-share`,
 for one, is ignored and the hub's log names it.

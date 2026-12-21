@@ -155,7 +155,7 @@ impl Ctx {
     fn pump_one(&self, b: &saman::Blocking, mut p: PumpIn) -> PumpOut {
         let (dir, meta) = (&p.dir, &p.meta);
         let cgroup = (meta.started().is_some() && !p.unit_watched)
-            .then(|| self.platform.job_cgroup(b, &meta.r.job))
+            .then(|| self.platform.job_cgroup(b, &meta.r.run_id()))
             .flatten();
         let mut look_failed = p.look_failed;
         if p.check_unit && meta.started().is_some() && !eitri::fs::present(b, dir.join(RESULT)) {
@@ -790,7 +790,7 @@ impl<W: Write + 'static> Serve<W> {
                 k,
                 forseti::attempt::Event::Close(forseti::attempt::Release::Swept),
             );
-            self.live.remove(k);
+            self.forget(k);
             return next;
         }
         self.retest
@@ -932,6 +932,10 @@ impl<W: Write + 'static> Serve<W> {
             if self.ready(b) == Next::Stop {
                 return Next::Stop;
             }
+            // a start that waits for a folder that settled borrows it now
+            if self.settled_starts() == Next::Stop {
+                return Next::Stop;
+            }
         }
         self.remove_gone()
     }
@@ -1016,7 +1020,7 @@ impl<W: Write + 'static> Serve<W> {
         if self.attempt_step(key, forseti::attempt::Event::Given) == Next::Stop {
             return Next::Stop;
         }
-        self.live.remove(key);
+        self.forget(key);
         self.end_tries.remove(key);
         if self.send(&Frame::Finished {
             r,

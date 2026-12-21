@@ -6,6 +6,9 @@
 //! A claim path is a file (made with mode `0600` when it is missing) or a directory (a directory takes a `flock` as a
 //! file does, and needs only read access). A claim path never moves while someone may take it, except with the folder
 //! that holds it.
+//!
+//! [`hold`] is the waiting, exclusive form: the one writer of what the path names (a runner's mirror), which a second
+//! writer waits for.
 
 use std::fmt;
 use std::fs::{File, TryLockError};
@@ -61,6 +64,19 @@ fn io_err(e: io::Error) -> ClaimError {
 }
 
 impl Claim {
+    /// The lock stays held through an `exec` of this process: the program it becomes holds it to its end (a runner's
+    /// `git-receive` that execs `git receive-pack` as the mirror's one writer).
+    pub fn keep_on_exec(&self) -> io::Result<()> {
+        rustix::io::fcntl_setfd(&self._file, rustix::io::FdFlags::empty()).map_err(io::Error::from)
+    }
+
+    /// Whether the lock goes at an `exec` of this process (true until [`Claim::keep_on_exec`]).
+    pub fn closes_on_exec(&self) -> io::Result<bool> {
+        rustix::io::fcntl_getfd(&self._file)
+            .map(|f| f.contains(rustix::io::FdFlags::CLOEXEC))
+            .map_err(io::Error::from)
+    }
+
     /// Whether PATH still names the inode this claim locks (false: the path was removed or replaced, and the claim
     /// shows nothing of what the path names now).
     pub fn names(&self, path: &Path) -> io::Result<bool> {
@@ -84,6 +100,23 @@ pub fn take(b: &Blocking, path: &Path) -> Result<Claim, ClaimError> {
 /// as [`Probe::Live`].
 pub fn take_alone(b: &Blocking, path: &Path) -> Result<Claim, ClaimError> {
     lock(b, path, true)
+}
+
+/// An exclusive lock on PATH that waits until every other holder (shared or alone) lets go: the one writer of what
+/// PATH names. A file is made with mode `0600` when it is missing.
+/// The thread that calls it waits: the kernel gives the lock when the holder ends or dies (no timer, no probe loop).
+pub fn hold(b: &Blocking, path: &Path) -> Result<Claim, ClaimError> {
+    let file = if path.is_dir() {
+        File::open(path).map_err(io_err)?
+    } else {
+        crate::open_lock(b, path, 0o600).map_err(ClaimError::Fs)?
+    };
+    file.lock().map_err(io_err)?;
+    let claim = Claim { _file: file };
+    if !claim.names(path).map_err(io_err)? {
+        return Err(ClaimError::Replaced);
+    }
+    Ok(claim)
 }
 
 /// Blocks until no process holds PATH (an exclusive lock, which the kernel gives when every holder, shared or alone, has

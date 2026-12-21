@@ -102,7 +102,7 @@ pub fn admit(here: &Here<'_>, offer: &Offer) -> Result<Admitted, Refused> {
         forseti::control::admit_room(&offer.est, offer.spec.mem_mib.min, frame)
             .map_err(Refused::wait)?;
     }
-    let est_mib = offer.est.mem_p95_mib.unwrap_or(offer.spec.mem_mib.min);
+    let est_mib = forseti::grant::reserve_mib(&offer.est, offer.spec.mem_mib.min);
     let (grant, jobs) =
         forseti::grant::grant_for(offer.spec, est_mib, offer.guard_mib, limits.cores_usable);
     Ok(Admitted { grant, jobs })
