@@ -777,6 +777,21 @@ fn tokens_add_one_and_halve() {
     );
 }
 
+/// [D] (the c42 desktop, 2026-12-21) a job with no learned parallelism can use every token: the total grows past one
+/// per job while the CPU is under its target (the pool reads an unknown parallelism as the machine's cores too).
+#[test]
+fn an_unknown_parallelism_lets_the_tokens_grow() {
+    let mut f = facts(MachineRole::Dedicated, Mode::Away);
+    let mut j = job("a", Priority::P3, 500, 500, 600, 10.0);
+    j.est.par_peak = None;
+    f.running = vec![j];
+    let mut c = ctl_in(&f, State::Fill);
+    c.tokens = 1;
+    press(&mut f, Signal::CpuSomeWork, 10.0);
+    let (_, a) = run(&c, &f, Event::Window);
+    assert!(a.contains(&Action::Tokens { total: 2 }), "{a:?}");
+}
+
 #[test]
 fn a_mode_change_writes_weights_and_tokens_only() {
     let mut f = facts(MachineRole::Shared, Mode::Present);
