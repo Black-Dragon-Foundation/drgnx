@@ -91,6 +91,7 @@ pub(crate) struct Tasks {
 
 /// An event that the table made, with the stream that gets it: decided by the tree under the table's lock, in the step
 /// that made the event, and never asked again when it is sent.
+#[derive(Debug)]
 pub(crate) struct Routed {
     pub to: Option<SubId>,
     pub event: Event,
@@ -628,7 +629,7 @@ mod tests {
             assert_eq!(s.task.tid, tid);
             assert_eq!(s.task.start, info.start);
             assert!(
-                matches!(s.events.last(), Some(Event::Born { .. })),
+                matches!(s.events.last().map(|r| &r.event), Some(Event::Born { .. })),
                 "{:?}",
                 s.events
             );
@@ -667,7 +668,7 @@ mod tests {
                 again
                     .events
                     .iter()
-                    .any(|e| matches!(e, Event::Gone { task } if *task == stale)),
+                    .any(|r| matches!(r.event, Event::Gone { task } if task == stale)),
                 "{:?}",
                 again.events
             );
@@ -675,7 +676,7 @@ mod tests {
                 again
                     .events
                     .iter()
-                    .any(|e| matches!(e, Event::Born { task, .. } if *task == first.task)),
+                    .any(|r| matches!(r.event, Event::Born { task, .. } if task == first.task)),
                 "{:?}",
                 again.events
             );
