@@ -10,13 +10,19 @@
 //!   +--settle-begin--> Settling --end--> Free{content as it was}   (a restart leaves it Settling: the walk is owed)
 //!   +--layer-open--> Shared (layers: open, closed) --layer-close--> Shared
 //!                    Shared, none open, a good one closed --merge-begin(newest good)--> Changing(Merge)
+//!                         --merge-step(the chain's bottom layer)--> Changing(Merge), that layer gone
 //!                         --end--> Free{Built or Unknown(NoEvidence)}, layers gone
 //!                         --failed--> Free{Unknown(Interrupted(Merge))}   (the host trashes the folder)
+//!                         --restart--> Changing(Merge) as it was   (the merge resumes from the record)
 //!                    Shared, none open, none good --layers-dropped--> Free{content as it was}
-//!                    Shared with a good layer closed takes no new layer (merge-waiting), but a read-only view that
-//!                    stacks on that layer (`over`, P6 B) unless a writer waits for the merge (`writer-waits`, ended by
-//!                    merge-begin and by a restart); the merge waits for the views as for any open layer
+//!                    Shared with a good layer closed takes no new layer that does not stack (merge-waiting); a layer
+//!                    that stacks on the newest good one (`over`: a writer while the chain is under its bound, a
+//!                    read-only view) is taken unless a writer waits for the merge (`writer-waits`, ended by
+//!                    merge-begin and by a restart); the merge waits for every open layer
 //! ```
+//!
+//! The chain of a closed layer is that layer and, through `over`, the layers under it, to one over the folder's files
+//! alone. A merge moves the chain of the newest good layer into the folder from the bottom, one `merge-step` a layer.
 //!
 //! The kernel's locks (`hold`, `seed`) say who is alive; this record says what the content is and what change is in
 //! progress. A content claim (`Built`) is made only by an event that carries the evidence that the job wrote in the folder.
@@ -25,6 +31,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::outputs::TrimDecl;
+use crate::settle::MergeRates;
 
 /// A change that rewrites files of a folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,8 +135,16 @@ pub enum LayerState {
         over: Option<String>,
     },
     /// The job's result is sent; nothing of it is merged yet. GOOD: the job ended well and wrote something (the evidence
-    /// rule); SOURCE names the record of the tree it built from, when GOOD.
-    Closed { source: Option<String>, good: bool },
+    /// rule); SOURCE names the record of the tree it built from, when GOOD. OVER: the layer it stacked on, kept from its
+    /// open state (the chain). ENTRIES: the entries of its upper, as its release counted them (a merge's cost).
+    Closed {
+        source: Option<String>,
+        good: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        over: Option<String>,
+        #[serde(default)]
+        entries: u64,
+    },
 }
 
 /// One layer over a folder: ID is its name under the folder (`l1`).
@@ -155,6 +170,13 @@ pub struct Folder {
     /// merge starts when the views that are open end. The merge's end (or its failure) and a restart clear it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub writer_waits: bool,
+    /// The newest layer of the chain that the merge moves, while it is `Changing(Merge)`: a merge that yielded or that a
+    /// restart found goes on from here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge: Option<String>,
+    /// What the folder's merges cost by kind of call (the settle scheduler's cost order), written at each `MergeEnd`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rates: Option<MergeRates>,
 }
 
 impl Folder {
@@ -167,6 +189,8 @@ impl Folder {
             trim: TrimDecl::default(),
             layers: vec![],
             writer_waits: false,
+            merge: None,
+            rates: None,
         }
     }
 
@@ -201,6 +225,49 @@ impl Folder {
             return None;
         }
         self.merge_waiting().then(|| self.newest_good()).flatten()
+    }
+
+    /// The chain of layer ID, bottom first: the layers it stacks on through `over`, then itself. A name the record does
+    /// not hold ends the chain there (the layers under it were merged).
+    pub fn chain(&self, id: &str) -> Vec<String> {
+        let mut out = vec![];
+        let mut at = Some(id.to_string());
+        while let Some(name) = at.take() {
+            let Some(l) = self.layers.iter().find(|l| l.id == name) else {
+                break;
+            };
+            // a loop in the record cannot be made by `transition` (a layer stacks only on one that is closed already)
+            if out.contains(&name) {
+                break;
+            }
+            at = match &l.state {
+                LayerState::Open { over, .. } | LayerState::Closed { over, .. } => over.clone(),
+            };
+            out.push(name);
+        }
+        out.reverse();
+        out
+    }
+
+    /// The depth of the chain of the newest good layer (0: none).
+    pub fn depth(&self) -> u32 {
+        self.newest_good()
+            .map_or(0, |l| self.chain(&l.id).len() as u32)
+    }
+
+    /// The entries of the chain of the newest good layer, as the releases counted them.
+    pub fn chain_entries(&self) -> u64 {
+        let Some(l) = self.newest_good() else {
+            return 0;
+        };
+        self.chain(&l.id)
+            .iter()
+            .filter_map(|id| self.layers.iter().find(|l| l.id == *id))
+            .map(|l| match l.state {
+                LayerState::Closed { entries, .. } => entries,
+                LayerState::Open { .. } => 0,
+            })
+            .sum()
     }
 
     /// A layer of a job is open.
@@ -249,25 +316,31 @@ pub enum Event {
     },
     /// A writer of the folder's stage found it waiting for its merge and waits too: new views stack on it no more.
     WriterWaits,
-    /// The job of layer ID ended; GOOD and SOURCE as in `LayerState::Closed`.
+    /// The job of layer ID ended; GOOD, SOURCE and ENTRIES as in `LayerState::Closed`.
     LayerClose {
         id: String,
         source: Option<String>,
         good: bool,
+        entries: u64,
     },
     /// No layer is open and none is good: the layers are removed and the folder is as it was.
     LayersDropped,
     PruneBegin,
     PruneEnd,
     PruneFailed,
-    /// The merge of layer ID (the newest good closed one) into the folder begins.
+    /// The merge of the chain of layer ID (the newest good closed one) into the folder begins.
     MergeBegin {
         id: String,
     },
-    /// The layer is in the folder; SOURCE as in `Release`.
+    /// Layer ID, the bottom of the chain that the merge moves, is in the folder: it leaves the record.
+    MergeStep {
+        id: String,
+    },
+    /// The chain is in the folder; SOURCE as in `Release`; RATES: the folder's merge rates with this merge learned.
     MergeEnd {
         worktree: String,
         source: Option<String>,
+        rates: Option<MergeRates>,
     },
     MergeFailed,
     /// The folder is free and its files are owed their write bits.
@@ -362,7 +435,15 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
         }
         // P6 B: a writer of the folder's stage waits for the merge; new views stack on it no more
         (Phase::Shared, Event::WriterWaits) if f.merge_waiting() => n.writer_waits = true,
-        (Phase::Shared, Event::LayerClose { id, source, good }) => {
+        (
+            Phase::Shared,
+            Event::LayerClose {
+                id,
+                source,
+                good,
+                entries,
+            },
+        ) => {
             let Some(at) = f
                 .layers
                 .iter()
@@ -371,9 +452,15 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
                 return Err(refuse());
             };
             let mut l = n.layers.remove(at);
+            let over = match l.state {
+                LayerState::Open { over, .. } => over,
+                LayerState::Closed { .. } => None,
+            };
             l.state = LayerState::Closed {
                 source: source.clone().filter(|_| *good),
                 good: *good,
+                over,
+                entries: *entries,
             };
             n.layers.push(l);
         }
@@ -382,8 +469,17 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
                 return Err(refuse());
             }
             n.phase = Phase::Changing(Op::Merge);
+            n.merge = Some(id.clone());
             // the writer's wait is over: the merge runs, and its end lends the folder
             n.writer_waits = false;
+        }
+        // the bottom of the chain only, and never its top: the end records the top with the folder's new content
+        (Phase::Changing(Op::Merge), Event::MergeStep { id }) => {
+            let chain = f.merge.as_deref().map(|m| f.chain(m)).unwrap_or_default();
+            if chain.len() < 2 || chain[0] != *id {
+                return Err(refuse());
+            }
+            n.layers.retain(|l| l.id != *id);
         }
         (Phase::Shared, Event::LayersDropped) => {
             if f.layer_open() || f.newest_good().is_some() {
@@ -392,9 +488,20 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
             n.phase = Phase::Free;
             n.layers.clear();
         }
-        (Phase::Changing(Op::Merge), Event::MergeEnd { worktree, source }) => {
+        (
+            Phase::Changing(Op::Merge),
+            Event::MergeEnd {
+                worktree,
+                source,
+                rates,
+            },
+        ) => {
             n.phase = Phase::Free;
             n.layers.clear();
+            n.merge = None;
+            if rates.is_some() {
+                n.rates = rates.clone();
+            }
             n.owner.worktree = worktree.clone();
             n.content = match source {
                 Some(source) => Content::Built {
@@ -406,6 +513,7 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
         (Phase::Changing(Op::Merge), Event::MergeFailed) => {
             n.phase = Phase::Free;
             n.layers.clear();
+            n.merge = None;
             n.content = unknown(Why::Interrupted(Op::Merge));
         }
         (Phase::Free, Event::SettleBegin) => n.phase = Phase::Settling,
@@ -432,6 +540,8 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
             n.phase = Phase::Free;
             n.content = unknown(Why::Crashed);
         }
+        // a merge resumes from its record: each entry is in one place after each rename, so the next merge moves the rest
+        (Phase::Changing(Op::Merge), Event::Restart { .. }) => {}
         (Phase::Changing(op), Event::Restart { .. }) => {
             n.phase = Phase::Free;
             n.layers.clear();
@@ -443,10 +553,14 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
             // a waiting writer is a job of the hub's queue: it asks again after the restart
             n.writer_waits = false;
             for l in &mut n.layers {
-                if matches!(l.state, LayerState::Open { .. }) && !live_layers.contains(&l.id) {
+                if let LayerState::Open { over, .. } = &l.state
+                    && !live_layers.contains(&l.id)
+                {
                     l.state = LayerState::Closed {
                         source: None,
                         good: false,
+                        over: over.clone(),
+                        entries: 0,
                     };
                 }
             }
@@ -487,6 +601,7 @@ fn event_word(e: &Event) -> &'static str {
         Event::PruneEnd => "prune-end",
         Event::PruneFailed => "prune-failed",
         Event::MergeBegin { .. } => "merge-begin",
+        Event::MergeStep { .. } => "merge-step",
         Event::MergeEnd { .. } => "merge-end",
         Event::MergeFailed => "merge-failed",
         Event::SettleBegin => "settle-begin",

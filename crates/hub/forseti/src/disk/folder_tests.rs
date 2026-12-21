@@ -66,6 +66,7 @@ fn close(id: &str, good: bool) -> Event {
         id: id.into(),
         source: good.then(|| format!("s-{id}")),
         good,
+        entries: 3,
     }
 }
 
@@ -143,6 +144,7 @@ fn a_change_ends_built_or_unknown_with_its_reason() {
         Event::MergeEnd {
             worktree: "w2".into(),
             source: Some("s2".into()),
+            rates: None,
         },
     );
     assert_eq!(
@@ -199,7 +201,7 @@ fn an_exit_the_diagram_has_not_is_refused() {
 }
 
 /// [D] The restart table of 6.6: a lent folder with no live job is unknown (crashed), one a job still holds stays lent, a
-/// prune in progress is interrupted, a merge in progress is interrupted too (the host trashes the folder), a free one stays.
+/// prune in progress is interrupted, a merge in progress stays as it is (it resumes from its record), a free one stays.
 #[test]
 fn restart_follows_its_table_and_is_idempotent() {
     let free = built("s1");
@@ -217,13 +219,7 @@ fn restart_follows_its_table_and_is_idempotent() {
         }
     );
     let merge = merging(&free);
-    let r = step(&merge, restart(false));
-    assert_eq!(
-        r.content,
-        Content::Unknown {
-            why: Why::Interrupted(Op::Merge)
-        }
-    );
+    assert_eq!(step(&merge, restart(false)), merge, "the merge resumes");
     assert_eq!(step(&free, restart(false)), free);
 }
 
@@ -267,12 +263,15 @@ fn event() -> impl Strategy<Value = Event> {
         Just(Event::LayersDropped),
         Just(Event::MergeEnd {
             worktree: "w".into(),
-            source: Some("m".into())
+            source: Some("m".into()),
+            rates: None
         }),
         Just(Event::MergeEnd {
             worktree: "w".into(),
-            source: None
+            source: None,
+            rates: Some(crate::settle::MergeRates::default())
         }),
+        layer_id().prop_map(|id| Event::MergeStep { id }),
         Just(Event::MergeFailed),
         Just(Event::SettleBegin),
         Just(Event::SettleEnd),
@@ -314,7 +313,7 @@ proptest! {
             let once = transition(&f, &restart(false)).unwrap();
             let twice = transition(&once, &restart(false)).unwrap();
             prop_assert_eq!(&once, &twice);
-            prop_assert!(matches!(once.phase, Phase::Free | Phase::Lent | Phase::Settling | Phase::Shared));
+            prop_assert!(matches!(once.phase, Phase::Free | Phase::Lent | Phase::Settling | Phase::Shared | Phase::Changing(Op::Merge)));
             if f.phase == Phase::Lent {
                 let stop = Event::Unfinished { worktree: "w".into() };
                 prop_assert!(transition(&f, &stop).is_ok());
@@ -408,6 +407,7 @@ fn a_merge_starts_only_for_the_newest_good_closed_layer_when_none_is_open() {
         Event::MergeEnd {
             worktree: "w".into(),
             source: Some("s-l3".into()),
+            rates: None,
         },
     );
     assert_eq!(end.phase, Phase::Free);
@@ -566,6 +566,50 @@ fn restart_ends_the_layers_no_job_holds() {
     assert!(transition(&g, &merge("l1")).is_ok());
 }
 
+/// [D] (the settle scheduler, resumable chain merges) A writer's layer stacked on a good closed layer keeps its `over`
+/// when it closes, so the newest good layer's chain is both, bottom first; the merge moves the chain one `merge-step` a
+/// layer from the bottom (never the top, never out of order), a restart keeps the merge where it was, and its end
+/// writes the folder's rates.
+#[test]
+fn a_merge_moves_its_chain_from_the_bottom_and_resumes() {
+    let f = step(&built("s1"), open("l1"));
+    let f = step(&f, close("l1", true));
+    let f = step(&f, view("l2", "l1"));
+    let f = step(&f, close("l2", true));
+    assert_eq!(f.chain("l2"), ["l1", "l2"]);
+    assert_eq!(f.depth(), 2);
+    assert_eq!(f.chain_entries(), 6);
+    let m = step(&f, merge("l2"));
+    assert_eq!(m.merge.as_deref(), Some("l2"));
+    let step_of = |id: &str| Event::MergeStep { id: id.into() };
+    assert!(transition(&m, &step_of("l2")).is_err(), "never the top");
+    let s = step(&m, step_of("l1"));
+    assert_eq!(layer_ids(&s), ["l2"]);
+    assert_eq!(s.chain("l2"), ["l2"], "l2 stands on the folder alone");
+    assert!(transition(&s, &step_of("l2")).is_err());
+    assert_eq!(step(&s, restart(false)), s, "a restart keeps the merge");
+    let rates = crate::settle::MergeRates::default().learned(
+        &[(
+            "rename".to_string(),
+            crate::settle::CallTally { n: 4, s: 0.4 },
+        )]
+        .into_iter()
+        .collect(),
+        2,
+    );
+    let end = step(
+        &s,
+        Event::MergeEnd {
+            worktree: "w".into(),
+            source: Some("s-l2".into()),
+            rates: Some(rates.clone()),
+        },
+    );
+    assert_eq!(end.phase, Phase::Free);
+    assert_eq!(end.merge, None);
+    assert_eq!(end.rates, Some(rates));
+}
+
 /// The folder drained to `Free` by the events a host sends: every open layer closes, then a merge or a drop.
 fn drain(mut f: Folder) -> Folder {
     for _ in 0..16 {
@@ -579,6 +623,7 @@ fn drain(mut f: Folder) -> Folder {
             Phase::Changing(Op::Merge) => Event::MergeEnd {
                 worktree: "w".into(),
                 source: None,
+                rates: None,
             },
             Phase::Shared => {
                 if let Some(l) = f

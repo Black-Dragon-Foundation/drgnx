@@ -747,9 +747,12 @@ pub enum WaitReason {
         output: String,
     },
     /// A folder of the stage's output pool has a good layer closed and waits for its merge, and no other folder may be
-    /// taken or made: OUTPUT is the output's name.
+    /// taken or made: OUTPUT is the output's name. FOLDERS: the pool folders (their register ids) whose merge lets the
+    /// job start, the demand the hub sends back to the runner's settle scheduler (`demand` frame).
     MergeWaiting {
         output: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        folders: Vec<String>,
     },
     /// The runner could not read its output pool's record for the output OUTPUT (an I/O fault): it cannot tell whether a
     /// folder is free, so it says so and takes nothing, never "free". Ends at the runner's next state or a job's end there.
