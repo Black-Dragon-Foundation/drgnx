@@ -186,7 +186,7 @@ impl Ctx {
             limits.no_jobs_on_battery = false;
         }
         if let Ok(df) = self.platform.df(b, &self.cfg.root) {
-            limits.disk.stop_below_gb = self
+            limits.disk_stop_gb = self
                 .disk_policy_for(b, df.total)
                 .stop_floor
                 .div_ceil(crate::sync::guard::GB);

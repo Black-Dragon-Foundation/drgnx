@@ -33,7 +33,7 @@ use crate::sync::slot::{self, SlotFamily};
 use forseti::disk::pass as fpass;
 use forseti::disk::plan::{self as fplan, Pass, PlanPins};
 use forseti::disk::policy::{Check, DiskPolicy};
-use forseti::disk::{DiskItem, DiskReport, DiskRules, ItemKind, classes, owners_quota};
+use forseti::disk::{DiskItem, DiskReport, ItemKind, classes, owners_quota};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
@@ -538,7 +538,8 @@ pub(super) struct DiskRead {
     btrfs_unallocated: Option<u64>,
     fs: Vec<forseti::disk::FsReading>,
     storage: super::platform::Storage,
-    rules: DiskRules,
+    /// The policy of this reading: the report's per-kind figures read its ages.
+    policy: DiskPolicy,
     /// The report's number ([`crate::sync::register::next_round`]).
     round: u64,
     /// The hash of the policy the register keeps (none sent yet: empty).
@@ -599,14 +600,6 @@ impl Ctx {
         p
     }
 
-    /// The rules the `disk` report's per-kind figures still read (the hub's view moves onto the policy in W3).
-    fn report_rules(&self) -> DiskRules {
-        DiskRules {
-            quota_gb: owners_quota(self.platform.disk_quota_gb(), None),
-            ..DiskRules::standard()
-        }
-    }
-
     /// Every filesystem the runner's folders live on: the runner folder's first, then the image store's graph root.
     fn fs_now(&self, b: &saman::Blocking) -> Vec<forseti::disk::FsReading> {
         self.platform
@@ -665,7 +658,7 @@ impl Ctx {
             btrfs_unallocated: self.platform.btrfs_unallocated(b, root),
             fs: self.fs_now(b),
             storage: self.platform.storage(),
-            rules: self.report_rules(),
+            policy,
             round,
             policy_hash: reg.policy().map(|p| p.hash).unwrap_or_default(),
             role: self.limits.role,
@@ -1544,7 +1537,7 @@ impl<W: Write + 'static> Serve<W> {
             btrfs_unallocated,
             fs,
             storage,
-            rules,
+            policy,
             round,
             policy_hash,
             role,
@@ -1559,7 +1552,7 @@ impl<W: Write + 'static> Serve<W> {
             ours,
             quota,
             btrfs_unallocated,
-            classes: classes(&items, epoch_s(), &self.disk.pins, &rules),
+            classes: classes(&items, epoch_s(), &self.disk.pins, &policy),
             // the whole set, every time: the hub replaces what it had
             items,
             fs,
