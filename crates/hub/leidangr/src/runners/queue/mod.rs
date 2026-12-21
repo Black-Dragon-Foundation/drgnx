@@ -708,8 +708,8 @@ struct Remote {
     /// The link ([`Session::id`]) its last `hello-ok` came on (0: none yet): before it, the runner is no candidate,
     /// no copy there is a source, and it hears no pins (artifact placement spec §12).
     hello_link: u64,
-    /// The machine's one ceiling, MiB, as its last `hello-ok` said it ([`forseti::ceiling::machine`], computed by the
-    /// runner's `serve`): the hub computes no other. None: it has said none yet (or 0: its machine could not be read).
+    /// The machine's one ceiling, MiB, as its last `hello-ok` or `ceiling` frame said it ([`forseti::ceiling::machine`],
+    /// computed by the runner's `serve`): the hub computes no other. None: it has said none yet (or 0: its machine could not be read).
     ceiling_mib: Option<u64>,
 }
 

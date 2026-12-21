@@ -1548,7 +1548,8 @@ are no flags (`--profile`, `--reserve-mib` and `--reserve-threads` are refused):
 it at once (`forseti::Limits::with_reserve`; a shared machine reads `reserve-mib`, `reserve-threads` and
 `away-reserve-mib`, a dedicated one `dedicated-reserve-mib` and `dedicated-reserve-threads`; a memory reserve between 1
 and 1023 is refused). Until one arrives `serve` is `shared` with the default keys. When the machine's ceiling changes
-after the `hello-ok`, `serve` writes the pool's `memory.max` once and sends a `ceiling` frame. The runner's own `runner.conf` has `[retry] end_tries = N` (5): how many times an
+after the `hello-ok`, `serve` writes the pool's `memory.max` once and sends a `ceiling` frame; the hub takes its `mib`
+as the runner's ceiling at once (the `oom` rule reads it), as it takes the `hello-ok`'s `ceiling_mib`. The runner's own `runner.conf` has `[retry] end_tries = N` (5): how many times an
 attempt's end may fail before the runner gives the attempt up (`Platform::end_tries`). `--io-pct N` (1 to 100; `runner add|profile --io-pct`, kept in the runner's record) is the IO gate's limit:
 no job starts while the machine's IO `full avg10` is above it (`forseti::Limits::with_io_pct`; none keeps the profile's;
 `serve` refuses to start on a value outside 1 to 100). `--island CPUS` is the timing island (design §5.6): `serve` refuses to start unless it is whole L3 groups

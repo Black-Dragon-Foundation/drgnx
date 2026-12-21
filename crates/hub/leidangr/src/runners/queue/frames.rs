@@ -1218,6 +1218,13 @@ impl Queue {
                 }
                 return;
             }
+            // the machine's ceiling changed there (a new `machine` frame): the runner's word, as at its hello
+            Frame::Ceiling { mib } => {
+                if let Some(r) = st.runners.get_mut(runner) {
+                    r.ceiling_mib = (mib > 0).then_some(mib);
+                }
+                return;
+            }
             // this machine's disk is the hub's own pass's (`tick_jobs`): the one writer of the register's `local`
             Frame::Disk(_) if runner == LOCAL => {
                 return;
