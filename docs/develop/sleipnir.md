@@ -212,8 +212,11 @@ none and keeps PSI (`the_platforms_pressure_event_holds_the_offers`).
 `linux::podman::argv(req, caps, runner_args)` is the one builder of a `podman run` line, used by the hub's own container
 jobs (`exec/container.rs` calls it with `RunnerArgs::local(owner_tag)`) and by the runners. It is pure and builds on every
 target, so a hub on macOS uses it too. Fixed for every job: `--rm`, `--pull=never`, `--userns=keep-id`,
-`--cap-drop=all`, `--security-opt=no-new-privileges`, `--read-only`, `--tmpfs /tmp`, the pids, memory and CPU limits
-(the pids limit is one per MiB of the memory cap, at least 512: `podman::pids_for`),
+`--cap-drop=all`, `--security-opt=no-new-privileges`, `--read-only`, `--tmpfs /tmp`, the pids and memory limits
+(the pids limit is one per MiB of the memory cap, at least 512: `podman::pids_for`), and `--cpus` only where a setting
+asks for a CPU cap (`Caps.cpus`: `agents-job-cpus`, the bench). A runner's job has no CPU quota: it shares the CPU by
+the runner slice's `cpu.weight` and its jobserver tokens (the allocator design, 5.3.4); its grant's cores size only its
+`{jobs}` (the installed c42 gave every job `--cpus 1`),
 `--memory-swap` equal to `--memory`, `--oom-score-adj=1000`, `--cgroup-conf=memory.oom.group=1`, `--network=none`, a
 digest-pinned image from the allow-list, and the command after the image, where podman reads no options. Every job container
 carries its owner's labels (`drgnx.owner=<tag>` on a hub, `drgnx.runner=<hub id>` on a runner, and `drgnx.job=<id>`), so

@@ -1365,7 +1365,9 @@ pub(in crate::serve) fn job_caps(
             image,
         }],
         memory: format!("{}M", guard_mib.max(6)),
-        cpus: Some(grant.cores.max(1)),
+        // no CPU quota: the job shares the CPU by `cpu.weight` and its jobserver tokens (the allocator design, 5.3.4);
+        // its grant's cores size only its `{jobs}`
+        cpus: None,
         pids: podman::pids_for(guard_mib),
         proxy: None,
         net_hosts: vec![],

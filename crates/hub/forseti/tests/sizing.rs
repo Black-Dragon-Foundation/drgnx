@@ -383,14 +383,8 @@ fn forseti_spec() -> forseti::JobSpec {
 fn a_grant_takes_the_whole_core_range() {
     let mut spec = forseti_spec();
     spec.command = vec!["cargo".into(), "build".into(), "-j{jobs}".into()];
-    for par_peak in [None, Some(1)] {
-        let est = forseti::estimate::KeyEstimate {
-            par_peak,
-            ..Default::default()
-        };
-        let (grant, jobs) = forseti::grant::grant_for(&spec, &est, 2048, 4096);
-        assert_eq!((grant.cores, jobs), (4, 4), "par_peak {par_peak:?}");
-    }
+    let (grant, jobs) = forseti::grant::grant_for(&spec, 2048, 4096);
+    assert_eq!((grant.cores, jobs), (4, 4));
 }
 
 // ---- the prediction and the warm mode

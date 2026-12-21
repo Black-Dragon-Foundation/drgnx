@@ -75,20 +75,12 @@ pub fn need(est: &Estimate, n: u32, unit_mib: u64) -> u64 {
     }
 }
 
-/// The grant and the `{jobs}` of a job the controller let start: the cores of its learned parallelism within its range, the
-/// cap the machine's guard gives (GUARD_MIB, never under the job's own minimum) and the memory the controller counted
-/// for it (EST_MIB). The controller decides whether the job starts; this only states what it holds.
-pub fn grant_for(
-    spec: &crate::model::JobSpec,
-    est: &crate::estimate::KeyEstimate,
-    est_mib: u64,
-    guard_mib: u64,
-) -> (Grant, u32) {
-    let max = spec.cores.max.max(spec.cores.min).max(1);
-    let cores = est
-        .par_peak
-        .unwrap_or(spec.cores.min)
-        .clamp(spec.cores.min.max(1), max);
+/// The grant and the `{jobs}` of a job the controller let start: its whole core range (the CPU is shared by `cpu.weight`
+/// and the jobserver tokens, design 5.3.4, never by a cap; a `par_peak` learned under a cap must never keep a run at
+/// it), the cap the machine's guard gives (GUARD_MIB, never under the job's own minimum) and the memory the controller
+/// counted for it (EST_MIB). The controller decides whether the job starts; this only states what it holds.
+pub fn grant_for(spec: &crate::model::JobSpec, est_mib: u64, guard_mib: u64) -> (Grant, u32) {
+    let cores = spec.cores.max.max(spec.cores.min).max(1);
     let has_jobs = spec.command.iter().any(|a| a.contains("{jobs}"));
     let grant = Grant {
         cores,

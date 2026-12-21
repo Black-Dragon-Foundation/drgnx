@@ -120,7 +120,7 @@ pub fn admit(here: &Here<'_>, last: LastStart, offer: &Offer) -> Result<Admitted
             .map_err(Refused::wait)?;
     }
     let est_mib = offer.est.mem_p95_mib.unwrap_or(offer.spec.mem_mib.min);
-    let (grant, jobs) = forseti::grant::grant_for(offer.spec, &offer.est, est_mib, offer.guard_mib);
+    let (grant, jobs) = forseti::grant::grant_for(offer.spec, est_mib, offer.guard_mib);
     Ok(Admitted { grant, jobs })
 }
 

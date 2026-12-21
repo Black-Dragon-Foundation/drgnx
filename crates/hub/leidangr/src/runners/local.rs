@@ -127,7 +127,7 @@ pub fn in_place(
         hard
     };
     let est_mib = est.mem_p95_mib.unwrap_or(min);
-    Ok(forseti::grant::grant_for(spec, est, est_mib, guard).0)
+    Ok(forseti::grant::grant_for(spec, est_mib, guard).0)
 }
 
 /// Whether in-place job SPEC may start by count: RUNNING of at most SLOTS run here. The grant: the job's least cores and
