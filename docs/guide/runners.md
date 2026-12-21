@@ -327,7 +327,8 @@ cover it. It is off by default:
   `userns`, `apparmor`, `subuid`, `kernel`). drgnx never changes a setting of the machine to get it;
 - a machine's owner turns it off with `nested-containers = "off"` under `[features]` of its `runner.conf`;
 - you allow it for one project on one `mine` runner: `ratatoskr runner feature NAME nested-containers on --project P`.
-  A shared or my-cloud runner refuses it.
+  A shared or my-cloud runner refuses it. As with `jobs allow`, P is the project's name or its id (`jobs project
+  list`); the hub keeps the id, which is what a job carries. A text that names no registered project is refused.
 
 The risk: root in a user namespace reaches kernel code (mounts, network devices) that a plain job does not, and a bug
 there can let a job become root on the machine. Allow it only for a project you trust. An artifact never gets it.
