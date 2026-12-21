@@ -232,6 +232,44 @@ fn present_never_sheds() {
     .unwrap();
 }
 
+/// [D] (the freeze hang of 2026-12-21) A freeze the platform refuses is undone: the job's record says it runs, the hub
+/// hears no `froze`, and the controller's state names no frozen job, so nothing waits for a freeze that never was.
+#[test]
+fn a_freeze_the_platform_refuses_is_undone() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _, dir) = running_j1(b, d.path(), MachineRole::Shared, true, true);
+        saman::lock(&calls).pause_fails = true;
+        let mut told = vec![];
+        for _ in 0..3 {
+            told.extend(window(b, (&mut s, &out), &clock, &calls, |r| {
+                r.mem_some_user_us[0] += 100_000
+            }));
+        }
+        assert!(
+            saman::lock(&calls).paused.contains(&"j1".to_string()),
+            "the freeze was asked"
+        );
+        let rec = Control::read(b, &dir);
+        assert!(rec.frozen_since_ms.is_none(), "{rec:?}");
+        assert!(
+            !told.iter().any(|f| matches!(f, Frame::Froze { .. })),
+            "{told:?}"
+        );
+        let state = s.link.ctl.as_ref().map(|c| c.state.clone());
+        assert!(
+            !matches!(
+                state,
+                Some(forseti::control::State::Freeze { ref job, .. }) if job.0 == "j1"
+            ),
+            "{state:?}"
+        );
+    })
+    .unwrap();
+}
+
 /// [D] (5.3.5) With a person at the machine and no swap a freeze would hold the memory: the controller kills one job,
 /// the lowest and youngest, with the reason `evicted`; it freezes nothing.
 #[test]

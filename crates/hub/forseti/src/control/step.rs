@@ -407,6 +407,7 @@ impl Cx<'_> {
             n.room = Some(RoomAct {
                 prio,
                 acted_ms: f.now_ms,
+                free_mib: free,
             });
             return true;
         };
@@ -451,6 +452,7 @@ impl Cx<'_> {
         n.room = Some(RoomAct {
             prio,
             acted_ms: f.now_ms,
+            free_mib: free,
         });
         true
     }
