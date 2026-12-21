@@ -630,7 +630,6 @@ fn oom(
 ) -> super::transition::OomRun {
     super::transition::OomRun {
         grant: forseti::OomGrant { cap_mib, jobs },
-        want_mib: 0,
         ceiling_mib,
         mode,
         max,
@@ -638,9 +637,8 @@ fn oom(
     }
 }
 
-// [D] pure (a file; job-sizing design §5.6): an `oom` goes back to the queue with its own reason, each attempt with a
-// strictly larger grant than every one before, the grants kept in the job's row (a restart keeps them), and apart from the
-// attempt counter, which counts every attempt
+// [D] pure (a file; the allocator design 5.3.7): an `oom` goes back to the queue with its own reason, the grants kept in
+// the job's row (a restart keeps them), and apart from the attempt counter, which counts every attempt
 #[test]
 fn an_oom_goes_back_larger_and_the_grants_survive_a_restart() {
     saman::entry(|b| {
@@ -689,8 +687,8 @@ fn an_oom_goes_back_larger_and_the_grants_survive_a_restart() {
     .unwrap();
 }
 
-// [D] pure (a file; job-sizing design §5.6): when neither the cap nor the jobs can change the job ends `oom` with
-// `NeedsMoreThanTheMachine`, in every mode; when the mode's re-runs are used it ends with `OomRerunsUsed`
+// [D] pure (a file; the allocator design 5.3.7): when the `smart` re-runs are used the job ends `oom` with
+// `NeedsMoreThanTheMachine`; when the user's `off` or `once` allows no more it ends with `OomRerunsUsed`
 #[test]
 fn an_oom_that_cannot_grow_ends_with_its_reason() {
     saman::entry(|b| {
@@ -710,8 +708,8 @@ fn an_oom_that_cannot_grow_ends_with_its_reason() {
                 other => panic!("{other:?}"),
             }
         };
-        // at the ceiling with one job: nothing can be larger
-        let why = end_of(Event::Oom(oom(20_000, 1, Smart, 3, 20_000)), "xa0");
+        // the machine's re-runs are used (none left)
+        let why = end_of(Event::Oom(oom(20_000, 1, Smart, 0, 20_000)), "xa0");
         assert!(
             matches!(
                 why,

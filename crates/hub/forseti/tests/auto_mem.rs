@@ -6,7 +6,6 @@
 use forseti::ceiling::{AUTO, hard};
 use forseti::estimate::{Estimate, Rows, window_of as of};
 use forseti::history::{HistRow, Reuse, RowSizing};
-use forseti::rerun::{OomGrant, Rerun, next};
 use forseti::sizing::SizingSettings;
 use forseti::{Grant, Verdict};
 use proptest::prelude::*;
@@ -85,33 +84,6 @@ fn a_key_that_ended_oom_at_its_cap_needs_more_than_the_old_written_ceiling() {
     let need = (4566.0 * forseti::estimate::OOM_BUMP).ceil() as u64;
     assert!(need > 5120);
     assert_eq!(forseti::grant::need(&e, 1, forseti::grant::UNIT_MIB), need);
-}
-
-/// [D] pure (ipf11): the `oom` re-run reaches past the old ceiling. After one `oom` at 4,198 the second attempt asks what
-/// the estimate wants (above 5,120) and every later one is larger, up to the machine's room, never `OomRerunsUsed` or
-/// `NeedsMoreThanTheMachine` while the machine has room.
-#[test]
-fn an_oom_rerun_reaches_past_the_old_ceiling_up_to_the_machines_room() {
-    let s = SizingSettings::default();
-    let room = hard(AUTO, Some(30_000));
-    let want = 8300;
-    let mut prior = vec![OomGrant {
-        cap_mib: 4198,
-        jobs: 1,
-    }];
-    let Rerun::Again { cap_mib, jobs } = next(s.oom_rerun, s.oom_rerun_max, &prior, want, room)
-    else {
-        panic!("a second attempt is allowed");
-    };
-    assert!(cap_mib > 5120, "{cap_mib}");
-    assert_eq!(jobs, 1);
-    // each attempt that ends `oom` again gets a strictly larger cap until the machine's room is reached
-    prior.push(OomGrant { cap_mib, jobs });
-    let Rerun::Again { cap_mib: more, .. } = next(s.oom_rerun, s.oom_rerun_max, &prior, want, room)
-    else {
-        panic!("a third attempt is allowed while the machine has room");
-    };
-    assert!(more > cap_mib && more <= room, "{more}");
 }
 
 /// [D] pure: a peak measured while the run was disturbed (memory under pressure, paused, squeezed) never lowers the

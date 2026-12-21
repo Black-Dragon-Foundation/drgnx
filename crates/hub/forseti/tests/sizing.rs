@@ -383,8 +383,19 @@ fn forseti_spec() -> forseti::JobSpec {
 fn a_grant_takes_the_whole_core_range() {
     let mut spec = forseti_spec();
     spec.command = vec!["cargo".into(), "build".into(), "-j{jobs}".into()];
-    let (grant, jobs) = forseti::grant::grant_for(&spec, 2048, 4096);
+    let (grant, jobs) = forseti::grant::grant_for(&spec, 2048, 4096, 24);
     assert_eq!((grant.cores, jobs), (4, 4));
+}
+
+/// [D] (M4 and L7 of the 2026-12-21 audit) a stage with no `cores` (the range up to 1024) gets the machine's cores as its
+/// grant and its `{jobs}`, never 1024 processes.
+#[test]
+fn a_grant_never_passes_the_machines_cores() {
+    let mut spec = forseti_spec();
+    spec.command = vec!["cargo".into(), "build".into(), "-j{jobs}".into()];
+    spec.cores = forseti::Range { min: 1, max: 1024 };
+    let (grant, jobs) = forseti::grant::grant_for(&spec, 2048, 4096, 24);
+    assert_eq!((grant.cores, jobs), (24, 24));
 }
 
 /// [D] (the c42 desktop, 2026-12-21) a pass whose parallelism reached its grant's cores was bound by the cap: it gives no
@@ -406,6 +417,24 @@ fn a_pass_bound_by_its_cores_gives_no_par_peak() {
     rows.push(warm(3, 1000));
     let est = forseti::estimate::of(&rows, RunMode::Warm, &ShedHistory::default(), 0);
     assert_eq!(est.par_peak, Some(5));
+}
+
+/// [D] (H4 of the 2026-12-21 utilization audit) a pass that ran as many compilers as its pool held tokens was bound by
+/// the tokens: it gives no `par_peak`; a pass with tokens to spare gives its compilers.
+#[test]
+fn a_pass_bound_by_its_tokens_gives_no_par_peak() {
+    use forseti::estimate::{RunMode, ShedHistory};
+    let ran = |at: u64, tokens: u32| {
+        let mut r = warm(at, 1000);
+        r.sz.peak_par = 8;
+        r.sz.tokens = tokens;
+        r
+    };
+    let est = |rows: &[HistRow]| {
+        forseti::estimate::of(rows, RunMode::Warm, &ShedHistory::default(), 0).par_peak
+    };
+    assert_eq!(est(&[ran(1, 8), ran(2, 6)]), None, "bound by the tokens");
+    assert_eq!(est(&[ran(1, 8), ran(2, 16)]), Some(8));
 }
 
 // ---- the prediction and the warm mode
@@ -566,33 +595,26 @@ proptest! {
         prop_assert_eq!(mode(&rows, &s) == WarmMode::Warm, expect_warm);
     }
 
-    /// The `oom` re-run: no two attempts have the same cap and jobs; each re-run has a larger cap, or the same cap
-    /// and fewer jobs; the count never passes the mode's maximum; every job ends.
+    /// The `oom` re-run (5.3.7, a count only): the count never passes the mode's maximum; every job ends.
     #[test]
-    fn oom_reruns_are_strictly_larger_and_end(
+    fn oom_reruns_are_counted_and_end(
         mode_n in 0u8..3,
         max in 1u32..6,
         ceiling in 4000u64..30_000,
-        start_cap in 500u64..4000,
+        cap in 500u64..4000,
         jobs0 in 1u32..12,
-        wants in prop::collection::vec(0u64..40_000, 12),
     ) {
         let m = [RerunMode::Off, RerunMode::Once, RerunMode::Smart][mode_n as usize];
-        let mut prior = vec![OomGrant { cap_mib: start_cap.min(ceiling), jobs: jobs0 }];
+        let g = OomGrant { cap_mib: cap.min(ceiling), jobs: jobs0 };
+        let mut prior = vec![g];
         let mut reruns = 0u32;
         let allowed = match m { RerunMode::Off => 0, RerunMode::Once => 1, RerunMode::Smart => max };
-        for want in wants {
-            match next(m, max, &prior, want, ceiling) {
-                Rerun::Again { cap_mib, jobs } => {
+        for _ in 0..12 {
+            match next(m, max, &prior, ceiling) {
+                Rerun::Again => {
                     reruns += 1;
                     prop_assert!(reruns <= allowed, "{} re-runs, allowed {}", reruns, allowed);
-                    prop_assert!(cap_mib <= ceiling);
-                    prop_assert!(jobs >= 1);
-                    for p in &prior {
-                        prop_assert!(cap_mib > p.cap_mib || (cap_mib == p.cap_mib && jobs < p.jobs),
-                            "{:?} is not larger than {:?}", (cap_mib, jobs), p);
-                    }
-                    prior.push(OomGrant { cap_mib, jobs });
+                    prior.push(g);
                 }
                 Rerun::End(OomEnd::OomRerunsUsed { attempts }) => {
                     prop_assert_eq!(attempts as usize, prior.len());

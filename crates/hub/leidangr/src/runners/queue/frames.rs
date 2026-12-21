@@ -2332,9 +2332,9 @@ impl Queue {
         Some(jb::EvictRun { max, state })
     }
 
-    /// What the `oom` re-run rule needs for job ID's attempt that ended VERDICT with RESULT on RUNNER (design §5.6): the
-    /// attempt's cap and `{jobs}`, what the estimate wants now (the attempt's censored row is in the history already),
-    /// and the job's own ceiling. None for any other verdict, and for a job the store no longer holds.
+    /// What the `oom` re-run rule needs for job ID's attempt that ended VERDICT with RESULT on RUNNER (the allocator
+    /// design, 5.3.7: a count only): the attempt's cap and `{jobs}`, and the job's own ceiling. None for any other
+    /// verdict, and for a job the store no longer holds.
     fn oom_run(
         st: &Core,
         id: &str,
@@ -2350,10 +2350,8 @@ impl Queue {
         let basis = st.basis_on(&j.spec, j.place.sizing.as_ref(), machine, j.evictions);
         let jobs = result["jobs"].as_u64().unwrap_or(1).max(1) as u32;
         let cap_mib = result["grant"]["mem_cap_mib"].as_u64().unwrap_or(0);
-        let want = forseti::grant::need(&basis.estimate, jobs, forseti::grant::UNIT_MIB);
         Some(jb::OomRun {
             grant: forseti::OomGrant { cap_mib, jobs },
-            want_mib: (want as f64 * forseti::rerun::CAP_MARGIN).ceil() as u64,
             ceiling_mib: forseti::ceiling::hard(
                 j.spec.mem_mib.max,
                 st.runners.get(machine).and_then(|r| r.ceiling_mib),

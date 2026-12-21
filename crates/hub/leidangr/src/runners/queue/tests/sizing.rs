@@ -48,8 +48,8 @@ fn the_oom_ceiling_follows_what_the_machine_gives() {
     .unwrap();
 }
 
-/// [D] pure (ipf11, the runners repair's F2): a job with no stage maximum (`AUTO`) re-runs after an `oom` up to what the
-/// machine gives jobs, never to a written number: after one `oom` at 4,198 MiB the re-run is granted past 5,120.
+/// [D] pure (ipf11, the runners repair's F2): a job with no stage maximum (`AUTO`) has the machine's room as its ceiling,
+/// never a written number, and its first `oom` runs again (5.3.7: a count only).
 #[test]
 fn an_automatic_jobs_oom_rerun_reaches_the_machines_room() {
     let auto = forseti::ceiling::AUTO;
@@ -60,16 +60,15 @@ fn an_automatic_jobs_oom_rerun_reaches_the_machines_room() {
         cap_mib: 4198,
         jobs: 1,
     }];
-    match forseti::rerun::next(
-        s.oom_rerun,
-        s.oom_rerun_max,
-        &prior,
-        8_300,
-        forseti::ceiling::hard(auto, Some(16_000)),
-    ) {
-        forseti::rerun::Rerun::Again { cap_mib, .. } => assert!(cap_mib > 5120, "{cap_mib}"),
-        other => panic!("{other:?}"),
-    }
+    assert_eq!(
+        forseti::rerun::next(
+            s.oom_rerun,
+            s.oom_rerun_max,
+            &prior,
+            forseti::ceiling::hard(auto, Some(16_000)),
+        ),
+        forseti::rerun::Rerun::Again
+    );
 }
 
 /// [D] pure (job-sizing design §10): `jobs why` lists the sizing of a job's key: its estimate (unknown at first, then

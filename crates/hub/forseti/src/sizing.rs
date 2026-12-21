@@ -2,7 +2,7 @@
 //! estimate ([`crate::estimate`]), the controller ([`crate::control`]) and the `oom` re-run ([`crate::rerun`]). Every
 //! figure here is a default that the first month of rows calibrates. The keys of the old grant are gone (allocator
 //! design 5.7); the figures that stay are fixed in their owner: [`crate::grant::UNIT_MIB`],
-//! [`crate::estimate::OOM_BUMP`], [`crate::rerun::CAP_MARGIN`].
+//! [`crate::estimate::OOM_BUMP`].
 
 use serde::{Deserialize, Serialize};
 

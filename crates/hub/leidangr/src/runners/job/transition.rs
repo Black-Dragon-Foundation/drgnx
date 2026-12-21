@@ -79,13 +79,11 @@ pub const WAIT_LIMIT_S: u64 = 3600;
 /// How long a stopped attempt's end is awaited before its job ends cancelled anyway.
 pub const STOP_WAIT_S: u64 = 30;
 
-/// An attempt that ended `oom`: what it had, and what the next one may have (the inputs of [`forseti::rerun::next`]).
+/// An attempt that ended `oom`: what it had, and the inputs of [`forseti::rerun::next`] (a count only, 5.3.7).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OomRun {
     /// The cap and `{jobs}` the attempt ran with.
     pub grant: forseti::OomGrant,
-    /// What the estimate wants now, after the attempt's censored row (MiB).
-    pub want_mib: u64,
     /// The most memory a job may be given (MiB).
     pub ceiling_mib: u64,
     pub mode: forseti::RerunMode,
@@ -883,24 +881,22 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             if run.protected {
                 return Ok(end(
                     Verdict::Oom,
-                    How::Oom(forseti::OomEnd::NeedsMoreThanTheMachine {
-                        need_mib: run.want_mib,
-                        ceiling_mib: run.ceiling_mib,
-                        jobs: run.grant.jobs,
-                    }),
+                    How::Oom(forseti::rerun::machine_end(
+                        Some(&run.grant),
+                        run.ceiling_mib,
+                    )),
                 ));
             }
             let mut prior = job.oom_grants.clone();
             prior.push(run.grant);
             Ok(
-                match forseti::rerun::next(run.mode, run.max, &prior, run.want_mib, run.ceiling_mib)
-                {
-                    forseti::Rerun::Again { .. } => requeue(Requeue::Oom),
+                match forseti::rerun::next(run.mode, run.max, &prior, run.ceiling_mib) {
+                    forseti::Rerun::Again => requeue(Requeue::Oom),
                     forseti::Rerun::End(why) => end(Verdict::Oom, How::Oom(why)),
                 },
             )
         }
-        // an attempt its runner's memory ladder evicted: the machine was short of memory, which says nothing of the job. It
+        // an attempt its runner's controller shed: the machine was short of memory, which says nothing of the job. It
         // goes back to the queue with its reason and no end, so the jobs that need it keep waiting for it; the `evict-max`th
         // eviction, and one of a job that may not run again (or is never queued), end it `evicted`
         (
