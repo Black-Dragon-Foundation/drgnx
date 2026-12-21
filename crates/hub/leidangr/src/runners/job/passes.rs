@@ -384,6 +384,12 @@ impl Store {
         self.read_sync(move |c| pass_in(c, &s, &u, &k))
     }
 
+    /// The `jobs why` lines of the output keys of job JOB (see [`output_why_in`]).
+    pub fn output_why(&self, job: &str) -> Vec<String> {
+        let j = job.to_string();
+        self.read_sync(move |c| output_why_in(c, &j))
+    }
+
     /// The unit list of the latest job of STAGE at TREE that listed one.
     pub fn unit_list(&self, stage: &str, tree: &str) -> Option<Vec<UnitDef>> {
         let (s, t) = (stage.to_string(), tree.to_string());
@@ -541,6 +547,68 @@ pub(super) fn unit_list_in(c: &urdr::Connection, stage: &str, tree: &str) -> Opt
         )
         .ok()?;
     decode::<Listed>(&body).ok().map(|p| p.units)
+}
+
+/// The lines of `jobs why` for the output keys of job JOB, on C: for each unit that has a key, the part that differs from
+/// the unit's parts in the latest earlier job of the same stage that kept parts (`fixed`, `view`, or the programs by
+/// path); for each unit that has none, its reason. Nothing for a job that is no output stage's.
+pub fn output_why_in(c: &urdr::Connection, job: &str) -> Vec<String> {
+    use forseti::why::{MissPart, miss_part};
+    let Ok((stage, body)) = c.query_row(
+        "select stage, body from job_listing where job = ?1",
+        [job],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    ) else {
+        return vec![];
+    };
+    let Ok(now) = decode::<Listed>(&body) else {
+        return vec![];
+    };
+    let mut lines: Vec<String> = now
+        .no_key
+        .iter()
+        .map(|(u, why)| format!("output key of {u}: none ({why:?})"))
+        .collect();
+    if now.parts.is_empty() {
+        return lines;
+    }
+    // the latest other job of the stage that kept parts
+    let mut earlier: Option<Listed> = None;
+    if let Ok(mut st) = c.prepare(
+        "select body from job_listing where stage = ?1 and job != ?2 order by rowid desc limit 20",
+    ) && let Ok(rows) = st.query_map([&stage, job], |r| r.get::<_, String>(0))
+    {
+        for b in rows.flatten() {
+            if let Ok(l) = decode::<Listed>(&b)
+                && !l.parts.is_empty()
+            {
+                earlier = Some(l);
+                break;
+            }
+        }
+    }
+    for (unit, parts) in &now.parts {
+        let Some(old) = earlier.as_ref().and_then(|e| e.parts.get(unit)) else {
+            lines.push(format!(
+                "output key of {unit}: no earlier record to compare with"
+            ));
+            continue;
+        };
+        match miss_part(old, parts) {
+            MissPart::Same => {}
+            MissPart::Fixed => lines.push(format!(
+                "output key of {unit}: the machine facts, the stage or the key rules differ from the last record"
+            )),
+            MissPart::View => lines.push(format!(
+                "output key of {unit}: what its view shows of the tree differs from the last record"
+            )),
+            MissPart::Programs(paths) => lines.push(format!(
+                "output key of {unit}: these programs differ from the last record: {}",
+                paths.join(", ")
+            )),
+        }
+    }
+    lines
 }
 
 /// The keys of stage ID's units at TREE (its files FILES): what a job of it is judged by (`gate`: the keys `jobs green`

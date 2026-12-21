@@ -1986,13 +1986,13 @@ impl Queue {
         let passed = verdict == forseti::Verdict::Pass;
         let ran = super::unitcache::recordable(&run, &rows, passed, &ok_exits);
         // an output-keyed stage that passed and keyed no unit says why, once: its units ran whole and recorded nothing
-        if passed
+        let no_output_key = passed
             && pack.stage_id.output.is_some()
             && ran.is_empty()
             && tree_only.is_empty()
             && tree_keys.is_empty()
-            && !run.units.is_empty()
-        {
+            && !run.units.is_empty();
+        if no_output_key {
             let why: Vec<String> = listed
                 .no_key
                 .iter()
@@ -2096,7 +2096,15 @@ impl Queue {
             cache: None,
             phases: vec![],
             evict: None,
-            recorded: jb::recorded::RecordedEvidence::default(),
+            // the stage row `jobs check` reads its warning from: an output-keyed stage that keyed no unit says so
+            recorded: if no_output_key {
+                jb::recorded::RecordedEvidence {
+                    stage: Some(jb::recorded::NotRecorded::NoOutputKey.stats(&pack.stage_id.stage)),
+                    ..jb::recorded::RecordedEvidence::default()
+                }
+            } else {
+                jb::recorded::RecordedEvidence::default()
+            },
             pending,
         }
     }

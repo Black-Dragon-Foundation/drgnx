@@ -80,3 +80,71 @@ fn green_finds_output_stages_by_the_tree_key() {
     })
     .unwrap();
 }
+
+/// Job J of ID at tree TREE keeps a plan with the output-key PARTS of unit `a` (and the reasons NO_KEY).
+fn planned(
+    s: &mut Store,
+    j: &str,
+    (id, tree): (&StageId, &str),
+    parts: forseti::unitkey::KeyParts,
+    no_key: Vec<(String, forseti::unitkey::Unkeyed)>,
+) {
+    let mut job = job(j, &[]);
+    job.stage = Some(StageRef {
+        digest: id.digest(),
+        tree: tree.into(),
+    });
+    s.submit(job, &ctx(200)).unwrap();
+    s.apply(j, placed(Site::Local, 1, 200), &ctx(200)).unwrap();
+    let plan = Listed {
+        units: units(),
+        parts: BTreeMap::from([("a".to_string(), parts)]),
+        no_key,
+        ..Listed::default()
+    };
+    s.put_plan(j, &plan).unwrap();
+}
+
+// [D] pure (a file): `jobs why` names the part of an output key that differs from the stage's last record, and the reason
+// a unit has no key
+#[test]
+fn why_names_the_part_that_differs_and_the_reason_for_no_key() {
+    use forseti::unitkey::{KeyParts, Unkeyed};
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(b, dir.path());
+        let id = output_stage();
+        let old = KeyParts {
+            fixed: "f".into(),
+            scheme: "s".into(),
+            view: "v1".into(),
+            programs: vec![("p".into(), "1".into())],
+            key: "k1".into(),
+        };
+        planned(&mut s, "xj0", (&id, "t1"), old.clone(), vec![]);
+        assert_eq!(
+            s.output_why("xj0"),
+            vec!["output key of a: no earlier record to compare with".to_string()]
+        );
+        let new = KeyParts {
+            view: "v2".into(),
+            key: "k2".into(),
+            ..old
+        };
+        planned(
+            &mut s,
+            "xj1",
+            (&id, "t2"),
+            new,
+            vec![("b".into(), Unkeyed::BuildFailed)],
+        );
+        let lines = s.output_why("xj1");
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].starts_with("output key of b: none"), "{lines:?}");
+        assert!(
+            lines[1].contains("view shows of the tree differs"),
+            "{lines:?}"
+        );
+    })
+    .unwrap();
+}

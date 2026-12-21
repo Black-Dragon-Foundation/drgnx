@@ -166,8 +166,22 @@ impl Queue {
         let id = id.to_string();
         // the chain may reach any live job: the writer reads each one's history, then the owner walks the chain
         let hist = self.histories(None).await?;
-        self.ask_owner(move |_, q, st| q.why_in(st, &id, &hist))
-            .await
+        // an output-keyed job's keys: the part that differs from the stage's last record, read by the writer
+        let job = id.clone();
+        let later = self
+            .ask_owner(move |_, _, st| {
+                st.store
+                    .read_later(move |c| jb::passes::output_why_in(c, &job))
+            })
+            .await?;
+        let keys = jb::answered(later).await?;
+        let mut steps = self
+            .ask_owner(move |_, q, st| q.why_in(st, &id, &hist))
+            .await?;
+        if let (Some(first), false) = (steps.first_mut(), keys.is_empty()) {
+            first.text = format!("{} [{}]", first.text, keys.join("; "));
+        }
+        Ok(steps)
     }
 
     /// The phase histories of job ID, or of every live job (none), read by the writer: the owner reads no file.
