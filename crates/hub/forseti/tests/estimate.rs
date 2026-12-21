@@ -228,9 +228,9 @@ fn the_prune_keeps_a_censored_row_only_inside_the_window() {
     shed.sz.censored_mem = true;
     let mut rows = vec![shed];
     rows.extend((1..=5).map(|i| mem(i, 9000, true)));
-    assert!(keep(&rows, 30, &s)[0], "inside the window it stays");
+    assert!(keep(&rows, &s)[0], "inside the window it stays");
     rows.extend((6..=WINDOW as u64 + 1).map(|i| mem(i, 9000, true)));
-    assert!(!keep(&rows, 30, &s)[0], "past the window it goes");
+    assert!(!keep(&rows, &s)[0], "past the window it goes");
 }
 
 /// [D] pure: a job shed `evict-max` times is protected, and its figure is at least its need at the last shed.

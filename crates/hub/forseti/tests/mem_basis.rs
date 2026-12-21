@@ -2,9 +2,8 @@
 //! its page cache) and what the estimate does with a row of an older definition (2026-12-13: a build's written files made
 //! the learned peak 22 GiB, which held room the machine had).
 
-use forseti::estimate::{Estimate, Rows, RunMode, ShedHistory, of, window_of};
+use forseti::estimate::{RunMode, ShedHistory, of};
 use forseti::history::{HistRow, MEM_BASIS, Reuse, RowSizing};
-use forseti::sizing::SizingSettings;
 use forseti::{Grant, Verdict};
 
 /// A cold pass at AT with PEAK MiB, under the sizing SZ.
@@ -42,40 +41,20 @@ fn cold(at: u64, peak: u64, mem_basis: u32) -> HistRow {
     )
 }
 
-fn est(rows: &[HistRow]) -> Estimate {
-    window_of(
-        &Rows {
-            here: rows,
-            neighbour: &[],
-            elsewhere: &[],
-        },
-        &SizingSettings::default(),
-    )
+fn est(rows: &[HistRow]) -> Option<u64> {
+    of(rows, RunMode::Cold, &ShedHistory::default(), 2).mem_p95_mib
 }
 
-/// [D] pure: a row of the old definition (basis 0: `memory.peak`, page cache counted) is no sample; the rows of the
-/// current definition are, so the figure is their peak, not the old rows' 22 GiB.
+/// [D] pure: a row of the old definition (basis 0: `memory.peak`, page cache counted) is no sample, only a lower bound
+/// while no row of the current definition exists; the rows of the current definition are, so the figure is their peak,
+/// not the old rows' 22 GiB.
 #[test]
 fn a_row_that_counted_the_page_cache_does_not_size_a_job() {
     let old: Vec<HistRow> = (0..4).map(|i| cold(100 + i, 22_528, 0)).collect();
-    assert!(
-        !matches!(est(&old), Estimate::Known { .. }),
-        "an old row is no sample: {:?}",
-        est(&old)
-    );
+    assert_eq!(est(&old), Some(33_792), "1.5 x max, a lower bound");
     let mut rows = old;
     rows.extend((0..3).map(|i| cold(200 + i, 3000, MEM_BASIS)));
-    let e = est(&rows);
-    assert!(
-        matches!(
-            e,
-            Estimate::Known {
-                envelope_mib: 3000,
-                ..
-            }
-        ),
-        "{e:?}"
-    );
+    assert_eq!(est(&rows), Some(3000));
 }
 
 /// [D] pure: a stored row that lacks the field has basis 0; a row made now has the current one.

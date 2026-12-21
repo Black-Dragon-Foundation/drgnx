@@ -86,10 +86,6 @@ fn from_value(base: &SizingSettings, v: &Value) -> Result<SizingSettings, String
                 }
             }
             "oom-rerun-max" => s.oom_rerun_max = count(v).map_err(at)?,
-            "cold-runs" => s.cold_runs = whole(v).map_err(at)?.max(1) as usize,
-            "heavy-units" => s.heavy_units = whole(v).map_err(at)? as usize,
-            "keep-warm" => s.keep_warm = whole(v).map_err(at)? as usize,
-            "keep-for" => s.keep_for_s = span_s(v).map_err(at)?,
             "evict-max" => s.evict_max = count(v).map_err(at)?,
             "infra-setup-max" => s.infra_setup_max = count(v).map_err(at)?,
             "stall-max" => s.stall_max = count(v).map_err(at)?,
@@ -237,7 +233,6 @@ mod tests {
     fn the_sizing_table_decodes_per_machine() {
         let v = json!({
             "owed-share": 1.3,
-            "keep-for": "7d",
             "oom-rerun": "once",
             "control": {"away": {"slow": {"mem-some-system": 7.0}}},
             "freeze-max": "15m",
@@ -245,7 +240,6 @@ mod tests {
         });
         let user = for_machine(&v, "laptop").unwrap();
         assert_eq!(user.owed_share, 1.3);
-        assert_eq!(user.keep_for_s, 7 * 86_400);
         assert_eq!(user.oom_rerun, RerunMode::Once);
         assert_eq!(user.evict_max, 2, "the default");
         use forseti::control::Signal;
@@ -372,7 +366,7 @@ mod tests {
 
     // [D] pure: a project's table may make the rules safer and never looser than the user's or the machine's own
     // (design §5.9): a lower `owed-share`, a longer `freeze-max` and more `stall-max` re-runs are refused by name; a
-    // higher `owed-share` and more `cold-runs` hold; a key the project leaves out is the machine's
+    // higher `owed-share` and a larger `cache-margin-mib` hold; a key the project leaves out is the machine's
     #[test]
     fn a_project_table_cannot_loosen_the_machines() {
         let user = json!({
@@ -380,12 +374,15 @@ mod tests {
             "machine": {"desktop": {"owed-share": 1.5, "freeze-max": "5m", "stall-max": 1}},
         });
         // the desktop asks 1.5; the project asks less, a longer freeze and more re-runs: all refused
-        let loose = json!({"owed-share": 1.2, "freeze-max": "10m", "stall-max": 4, "cold-runs": 5});
+        let loose = json!({"owed-share": 1.2, "freeze-max": "10m", "stall-max": 4, "cache-margin-mib": 2048});
         let (s, refused) = resolve(&user, Some(&loose), "desktop").unwrap();
         assert_eq!(s.owed_share, 1.5, "the machine's own value holds");
         assert_eq!(s.freeze_max_s, 300);
         assert_eq!(s.stall_max, 1);
-        assert_eq!(s.cold_runs, 5, "more cold runs is safer: taken");
+        assert_eq!(
+            s.cache_margin_mib, 2048,
+            "a larger cache margin is safer: taken"
+        );
         assert_eq!(refused, ["stall-max", "owed-share", "freeze-max"]);
         // the same table on another machine: the user's 1.3 is the bar
         let (s, refused) = resolve(&user, Some(&json!({"owed-share": 1.4})), "laptop").unwrap();

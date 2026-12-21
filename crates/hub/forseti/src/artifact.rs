@@ -23,7 +23,6 @@ pub const SCHEMA: &str = "artifact/4";
 pub const SCHEDULING_ONLY: &[&str] = &[
     "mem",
     "cores",
-    "unit-mib",
     "disk-gib",
     "timebox",
     "wall-min",
@@ -65,7 +64,6 @@ pub const FIELDS: &[&str] = &[
     "list",
     "mem",
     "cores",
-    "unit-mib",
     "timebox",
     "stall",
     "silent",

@@ -81,7 +81,7 @@ pub fn in_place(
         spec.mem_mib.max,
         (frame.ceiling_mib > 0).then_some(frame.ceiling_mib),
     );
-    let est_mib = est.mem_p95_mib.unwrap_or(min);
+    let est_mib = forseti::grant::reserve_mib(est, min);
     Ok(forseti::grant::grant_for(spec, est_mib, guard, machine_cores).0)
 }
 
