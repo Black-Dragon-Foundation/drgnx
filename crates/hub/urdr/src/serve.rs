@@ -561,11 +561,23 @@ impl Serve {
         for (_, req, refused) in answered {
             req.ask.end(refused);
         }
-        self.acks.send_if_modified(|a| {
+        let moved = self.acks.send_if_modified(|a| {
             let moved = *a != floor;
             *a = floor;
             moved
         });
+        if moved {
+            self.wake_owner();
+        }
+    }
+
+    /// The owner's wake ([`Writes::on_acks`]), after the acks moved or the store ended; a panic in it is only logged.
+    fn wake_owner(&self) {
+        if let Some(wake) = &self.writes.on_acks
+            && catch_unwind(AssertUnwindSafe(wake.as_ref())).is_err()
+        {
+            tracing::warn!("a store's owner wake panicked");
+        }
     }
 
     /// One group: `BEGIN IMMEDIATE`, each write (in its own savepoint for `Isolate`), `COMMIT`, then the publish hook,
@@ -624,6 +636,8 @@ impl Serve {
                 for (_, req) in self.parked.drain(..) {
                     req.ask.end(Some(Error::Ended(what.clone())));
                 }
+                // the owner learns the end as it learns an ack: it reads the state when woken
+                self.wake_owner();
             }
         }
     }

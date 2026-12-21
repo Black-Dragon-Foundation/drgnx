@@ -45,7 +45,10 @@ pub use testprogress::{RunningTest, TestProgress};
 /// 16: the frame `outputs-free` (runner → hub: a settle of the output pool ended and its folders are lendable): the hub
 /// gives back the jobs the runner refused for an output folder, so a job that waits for its share's folder starts when
 /// that folder's merge or walk ends (an event, no timer).
-pub const PROTO_VERSION: u32 = 16;
+/// 17: the `disk-policy` frame's kind rules carry `idle_s`, the age at which the runner's report reads an item as
+/// evictable (a policy with none reads it as never aging).
+/// 18: `pong`'s slow call carries `queued_ms`, the call's time in its class's queue apart from its run time (`age_ms`).
+pub const PROTO_VERSION: u32 = 18;
 
 #[cfg(test)]
 mod shape;
@@ -572,6 +575,12 @@ mod tests {
                 hash: "abc123".into(),
                 policy: Box::new(forseti::disk::policy::DiskPolicy {
                     stop_floor: 2 << 30,
+                    // a kind with its idle age: the shape carries the field the report's evictable state reads
+                    kinds: [(
+                        forseti::disk::ItemKind::Output,
+                        forseti::disk::policy::defaults_kind(forseti::disk::ItemKind::Output),
+                    )]
+                    .into(),
                     hash: "abc123".into(),
                     ..Default::default()
                 }),
@@ -757,6 +766,7 @@ mod tests {
                     label: "launch".into(),
                     attempt: Some("j1.2".into()),
                     age_ms: 75_000,
+                    queued_ms: 3_000,
                     call: 12,
                 }),
                 watch: Some("inotify_init1: Too many open files".into()),

@@ -346,6 +346,9 @@ pub struct Hooks {
     /// What ends the process when the job store's writer is stuck past its close's bound (the hub's control thread's
     /// forced end, [`queue::ForcedEnd`]). None: the queue exits the process itself.
     pub forced_end: Option<queue::ForcedEnd>,
+    /// The hub's one disks register, which the job store's urdr store is opened on (the hub gives its own; a test's base
+    /// is a register of its own).
+    pub disks: urdr::disk::Disks,
     /// The projects' edit histories and the state folder they live in: a runner's applied changes are one version
     /// there. None: they are applied unrecorded (tests).
     pub history: Option<Arc<dyn ReturnedHistory>>,
@@ -477,6 +480,7 @@ impl Default for Hooks {
             guard_read: None,
             scope_of: None,
             forced_end: None,
+            disks: urdr::disk::Disks::default(),
             history: None,
             wait_limit: None,
             quiet_minutes: None,
@@ -1106,6 +1110,7 @@ impl Runner {
                 exec_root: root.clone(),
                 local,
                 store: crate::runners::job::store::file_beside(&root),
+                disks: hooks.disks.clone(),
             },
         ) {
             Ok(q) => q,

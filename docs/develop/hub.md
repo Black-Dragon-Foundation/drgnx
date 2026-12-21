@@ -4782,16 +4782,23 @@ only. `get`, `rev` and `jobs` read both maps.
   slow reader sees the latest version, nothing is queued); no other site bumps the version or publishes a change. A runner's health is its own row
   (`runner_health`), never a `kv` key. `submit` refuses a need the store doesn't hold (never read as met). An ended job stays in the table
   (`prune` drops those older than `jobs.ended-days`), so a consumer submitted later reads its end.
-- **The writer thread and the ack** (hub supervisor design, "S3b-2 stage 2"; `job/writer.rs`, `queue/gate.rs`):
+- **The commit path and the ack** (store batch 6c; `job/writer.rs`, `queue/gate.rs`):
   - The queue's owner thread decides from the jobs in memory (`Store`, write-through: the owner changes its copy and
     stages the rows in the same step). It reads no file and never waits for the disk.
-  - Each owner turn's rows are one `Batch`. At the end of the turn the owner numbers it (`seq`), sends it to the thread
-    `jobs-writer`, and goes on. One batch has one store version.
-  - `jobs-writer` owns the one writing connection. It commits up to 64 waiting batches in one transaction at
-    `synchronous = FULL`. A failure aborts the whole group: nothing of it is acknowledged, the writer stops and says
-    why, and the owner ends. The restart reads the file as the last ack left it.
-  - After a commit the writer publishes each batch's change on the bus, stores the last number in `Shared::acked`
-    and wakes the owner (`Msg::Acked`, a tell: it needs no permit, so a full mailbox does not stop it).
+  - Each owner turn's rows are one `Batch`. At the end of the turn the owner numbers it (`seq`), hands it to the file's
+    urdr store as one write with no answer (`urdr::Handle::enqueue`), and goes on. One batch has one store version.
+    The reads that wait for the batch (`Store::later`) go in the same write, which stages them.
+  - The urdr store's thread (`urdr:jobs.db`) owns the one writing connection, on the hub's disks. It commits up to 64
+    waiting batches in one transaction (`OnFail::EndStore`, `Commit::Durable`: `synchronous = FULL`). A failure aborts
+    the whole group: nothing of it is acknowledged, the store ends (`Ended(Failed)`), and the owner ends. The restart
+    reads the file as the last ack left it.
+  - After a commit the store's publish hook puts each batch's change on the bus and runs the batches' reads (so what
+    they send is there when the owner hears the ack); then the store's acks move and its
+    wake (`Writes.on_acks`) wakes the owner (`Msg::Acked`, a tell: it needs no permit, so a full mailbox does not stop
+    it). The same wake comes when the store ends.
+  - **A full store queue is `StoreBehind`, never a blocked owner.** The store's queue holds 256 requests. While it is
+    half full, the owner decides no new start. A seal that meets a full queue takes no number: the batch stays open,
+    whole, with its reads, and goes at the next seal, which the next ack starts (an event, not a timer).
   - **Nothing outward leaves before its ack.** A frame to a runner, the answer to an asker, what the job layer gets and
     file work are thunks in the gate. The end of the turn binds each thunk to the batch of that turn. A thunk runs on the
     owner when its batch is acknowledged, in the order it was made.
@@ -4819,29 +4826,25 @@ only. `get`, `rev` and `jobs` read both maps.
     ask from a thread with no runtime (the hub's start, the hand-fed tests) has the same bound and error: it blocks on
     the reply with a deadline on the `stund` clock (`saman::owner::Mailbox::ask_within`), with no tokio timer. The
     thread parks until the reply wakes it or the deadline passes (a virtual clock's timer, else the real deadline):
-    it never looks at a fixed interval.
+    it never looks at a fixed interval. The real deadline ends the wait too, under a virtual clock that stands still:
+    a lost answer fails a test in real seconds, and its error says "a lost answer" (not the bound of the virtual
+    clock). The store's own bounded waits (its flush, pause and close: `job::writer::recv_until`) take the earlier of
+    the two deadlines in the same way, and `Waited::Late` names which one ended them.
   - No ack for more than 2 s while a batch waits is a stall of "jobs.db's writer": one warning in the log and one
     `notice` (key `jobs-writer-stall`) for the episode; the ack clears it.
   - The owner's report has a second wait figure, `head_wait_ms`: how long the message at the head of its mailbox
     waits now.
-- **The writer's states** (`job/writer.rs`, `WriterState`). The writer is an entity with one owner, the store, and one
-  state type:
-  - `Open`: it takes batches.
-  - `Closing {since}`: it was told to end after the batches sent before; `since` is when, on the hub's clock.
-  - `Ended {reason}`: its thread has ended and is joined, so its connection is closed. The reason is typed
-    (`WriterEnd`): `Closed` (it was told to), `Failed` (a group did not commit, with the error), `Crashed` (a test's
-    crash between the queue and the ack) or `Panicked`.
-  - `Stuck {since, call}`: the close bound (`CLOSE_BOUND`, 20 s on the hub's clock) passed and its thread is still alive
-    in a call (`WriterCall`: a commit of batch `seq`, a read after a commit, a test's hold), which began at `since`.
-
-  `Store::close(bound)` gives `Ended` or `Stuck`, never a bool. When the thread ended without answering the close (its
-  channel closed: a failure or a crash), that is `Ended` with the reason the thread recorded. The join then returns at
-  once.
-- **One writer per file, by type.** A writer thread holds its file's lease (`job/writer.rs`, `Lease`: the exclusive lock
-  of `jobs.db.writer`, which goes with its descriptor or with the process) from before the open of its connection until
-  that connection is closed. `Store::open_writer` refuses a file whose lease is held, in this process or another, and
-  `Store::reopen(&mut self)` refuses while its own writer is not `Ended`. So a second writer cannot exist, also not after
-  a failed close: a `Stuck` writer keeps its lease.
+- **The commit path's state** is the urdr store's one state (`urdr::StoreState`, `Store::store_state`): `Ready`,
+  `Stuck {since_ms, call}` (the close bound, `CLOSE_BOUND`, 20 s on the hub's clock, passed and its thread is still
+  alive in `call`, the code place of its request) or `Ended(Closed | Failed | Panicked | StuckClose)`. A panic of the
+  store thread is `Ended(Panicked)` at once. `Store::close(bound)` asks the thread to end and waits on the hub's clock
+  until it has ended or the bound passed: `Ended` or `Stuck`, never a bool. `Store::join_writer` waits for a stuck one
+  with no bound (after the forced end) and gives the thread's own end; a thread that gave none is `StuckClose`, never
+  read as a panic.
+- **One writer per file, by type.** The urdr store holds the file's lease (`jobs.db.writer`) until its connection is
+  closed. `Store::open_writer_on` refuses a file whose lease is held, in this process or another (`Conflict`), and
+  `Store::reopen(&mut self)` refuses while its own store has not ended. So a second writer cannot exist, also not after
+  a failed close: a `Stuck` store keeps its lease.
 - **The stop and the rebuild.** No wait without a bound, and no lie at the bound:
   - The stop (the owner's last turn): close with `CLOSE_BOUND`. `Ended`: the owner ends, and the hub's stop goes on
     (it joins the owner before it lets the hub's lock go). `Stuck`: the owner writes the stall record (the writer, its
@@ -5596,9 +5599,12 @@ ago` (minutes after 120 s). Tests: `runners::queue::tests::link_health::` [D], `
 `runner_list_prints_ping_skew_and_last_heard`, conformance `runners/list-carries-link-health`.
 
 **A runner's slow call (`LinkHealth.slow`).** Each `pong` from `serve` names its oldest call in flight (`SlowCall
-{label, attempt, age_ms, call}`; none when no call runs), and the clock reading keeps it (`Remote.slow`).
-`health::past_bound` passes it on only at `SLOW_CALL_S` (60 s) or more: `link_health` carries it as `slow`, and
-`health::slow_warning` writes one WARN to the hub's log per call (`Remote.slow_told` holds the call last warned of).
+{label, attempt, age_ms, queued_ms, call}`: `age_ms` its time on its class's thread, 0 before it starts, `queued_ms` its
+time in its class's queue before that; none when no call runs), and the clock reading keeps it (`Remote.slow`).
+`health::past_bound` passes it on only at `SLOW_CALL_S` (60 s) or more of the two together: `link_health` carries it as
+`slow` (its `age_ms` the sum), and `health::slow_warning` writes one WARN to the hub's log per call (`Remote.slow_told`
+holds the call last warned of), with the two times apart ("runs for N s, after Q s in its class's queue", or "waits Q s
+in its class's queue"), so a call behind another of its class does not look slow itself.
 `runner list` prints `serve's `LABEL` (JOB.ATTEMPT) runs for N s` under the link line. The conformance hub has no
 runner, so the slow call has no conformance case; the tests are in `runners::queue::tests::link_health::` and
 `runner_cli::tests::`.

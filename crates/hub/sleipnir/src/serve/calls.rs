@@ -19,7 +19,7 @@ use saman::blocking::Class;
 use std::any::Any;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 use stund::Instant;
 
@@ -51,8 +51,13 @@ pub(super) static CONTROL: Class = Class::new("serve-control", 2, 64);
 pub(super) static SYNC: Class = Class::new("serve-sync", 2, 32);
 /// The log reads of every attempt: one pass at a time.
 pub(super) static PUMP: Class = Class::new("serve-pump", 1, 1);
-/// The disk guard: the free-space check's reconcile and sizing, a pass's plan and its removals (one pass at a time).
+/// The disk guard: the free-space check's reconcile and sizing, a pass's plan and its removals (one pass at a time), and
+/// the removal of the output pool's finished layers (`gone`, after a settle).
 pub(super) static GUARD: Class = Class::new("serve-guard", 1, 2);
+/// The settle of the output pool (its merges and walks, after a job's result): a class of its own, so a settle never
+/// waits behind the guard's long removals (desktop, 2026-12-21: a settle queued behind a 168 s trash pass while the jobs
+/// of its share waited). One settle is in flight at a time (`settle_due` owes the next), so the class is never full.
+pub(super) static SETTLE: Class = Class::new("serve-settle", 1, 1);
 /// The artifact copies: an export's staging and its chunks' reads, an import's chunks' writes and its end.
 pub(super) static COPY: Class = Class::new("serve-copy", 2, 32);
 
@@ -84,8 +89,10 @@ struct Flight<W: Write + 'static> {
     label: &'static str,
     /// The attempt it holds.
     key: Option<AttemptKey>,
-    /// When it started: its age, for the `pong`'s slow call.
+    /// When it was sent: with STARTED, its time in its class's queue, for the `pong`'s slow call.
     since: stund::Pace,
+    /// When it began on its class's thread (set there, once): its run time, for the `pong`'s slow call.
+    started: Arc<OnceLock<stund::Pace>>,
     then: Then<W>,
 }
 
@@ -192,19 +199,24 @@ impl<W: Write + 'static> Serve<W> {
             });
             then(s, b, r)
         });
+        let started = Arc::new(OnceLock::new());
         self.calls.flight.insert(
             id,
             Flight {
                 label,
                 key,
                 since: sent_now(),
+                started: started.clone(),
                 then,
             },
         );
         handle
             .spawn("serve-call", async move {
                 let done = class
-                    .run(label, work)
+                    .run(label, move |b| {
+                        started.get_or_init(sent_now);
+                        work(b)
+                    })
                     .await
                     .map(|t| Box::new(t) as Box<dyn Any + Send>);
                 saman::delivered(tx.send(Event::Done(id, done)), "a call's end");
@@ -223,6 +235,8 @@ impl<W: Write + 'static> Serve<W> {
         let Some(f) = self.calls.flight.remove(&id) else {
             return Next::Go;
         };
+        // a class thread is free again: a settle its class refused may go
+        self.settle_refused = false;
         if (f.then)(self, b, done) == Next::Stop {
             return Next::Stop;
         }
@@ -243,7 +257,7 @@ impl<W: Write + 'static> Serve<W> {
     /// A call LABEL in flight that never ends by itself, for a test that driven by hand needs one running (a call that
     /// runs on the owner thread has ended before the next line); [`Serve::end_held_calls`] ends them.
     #[cfg(test)]
-    pub(super) fn hold_call(&mut self, label: &'static str) {
+    pub(super) fn hold_call(&mut self, label: &'static str) -> u64 {
         let id = self.calls.next;
         self.calls.next += 1;
         self.calls.flight.insert(
@@ -252,9 +266,19 @@ impl<W: Write + 'static> Serve<W> {
                 label,
                 key: None,
                 since: sent_now(),
+                started: Arc::new(OnceLock::new()),
                 then: Box::new(|_, _, _| Next::Go),
             },
         );
+        id
+    }
+
+    /// Held call ID starts now on its class's thread (until now it waited in the class's queue).
+    #[cfg(test)]
+    pub(super) fn start_held(&mut self, id: u64) {
+        if let Some(f) = self.calls.flight.get(&id) {
+            f.started.get_or_init(sent_now);
+        }
     }
 
     /// The calls [`Serve::hold_call`] made end, with nothing applied.
@@ -303,13 +327,19 @@ impl<W: Write + 'static> Serve<W> {
     /// The oldest call in flight, as a `pong` names it.
     pub(super) fn slow(&self) -> Option<SlowCall> {
         let (id, f) = self.calls.flight.iter().next()?;
+        let now = Instant::now();
+        let ms = |d: Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
+        let sent = f.since.since(now);
+        // run time on its thread, and the queue time before it (so far, when it has not started)
+        let ran = f.started.get().map_or(Duration::ZERO, |s| s.since(now));
         Some(SlowCall {
             label: f.label.to_string(),
             attempt: f.key.as_ref().map(|(job, a)| match a {
                 0 => job.clone(),
                 _ => format!("{job}.{a}"),
             }),
-            age_ms: u64::try_from(f.since.since(Instant::now()).as_millis()).unwrap_or(u64::MAX),
+            age_ms: ms(ran),
+            queued_ms: ms(sent.saturating_sub(ran)),
             call: *id,
         })
     }

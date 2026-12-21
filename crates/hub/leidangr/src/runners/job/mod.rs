@@ -35,7 +35,7 @@ pub use transition::{
     Ctx, Effect, Event, EvictRun, OomRun, Reported, STOP_WAIT_S, WAIT_LIMIT_S, freeze_rerun,
     infra_retry, passed, transition,
 };
-pub use writer::{RowOp, WriterCall, WriterEnd, WriterState};
+pub use writer::RowOp;
 
 #[cfg(test)]
 mod frozen_tests;

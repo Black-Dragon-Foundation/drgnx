@@ -288,7 +288,7 @@ holds) and the state. `ratatoskr recording pin NAME` and `unpin NAME` keep or re
 **On the disk register.** The setting `recordings.root` (an absolute folder, level user or machine; unset: no
 recordings are counted) names where the org folder keeps its recordings (`recordings/drgnx/`). The hub's `recordings`
 source (`R/records/disk.rs`) reports each directory under it that holds a `manifest.json` as a `recording` item. A
-recording is evictable after **30 days** unused (the directory's modification time; `DiskRules::recording_idle_s`), and
+recording is evictable after **30 days** unused (the directory's modification time; the recording kind's `KindPolicy::idle_s`), and
 the guard removes one only when it is below the floor or over the owner's quota, oldest first, never by age alone. The
 source keeps (its `live` says yes, and its `remove` refuses with `Kind::Refused`):
 

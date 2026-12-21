@@ -314,6 +314,97 @@ fn the_last_closed_good_layer_merges_and_the_other_is_removed() {
     .unwrap();
 }
 
+/// The `gone-*` folders under folder F's layers.
+fn gone_of(b: &saman::Blocking, f: &Path) -> Vec<std::path::PathBuf> {
+    super::subdirs(b, &f.join(layer::LAYERS))
+        .into_iter()
+        .filter(|d| {
+            d.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("gone-"))
+        })
+        .collect()
+}
+
+// [D] (desktop, 2026-12-21: merges of 75 to 211 s, the unlinks of GBs of replaced files and of the other layers inside the
+// merge window, while every job of the share waited) The merge only renames: the lower file a layer file replaces moves
+// into the finished layers, the older layer is not removed, and the folder's merge is on record as ended with every byte
+// still on disk. The walk frees the folder; only then does the removal of the finished layers run.
+#[test]
+fn the_merge_only_renames_and_the_removal_runs_after_the_folder_is_free() {
+    use std::os::unix::fs::MetadataExt;
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = layered(b, root.path());
+        let (first, ty) = at(b, &mut p, &[("a.rs", "2")]);
+        let (second, _) = at(b, &mut p, &[("a.rs", "2")]);
+        let f = folder_of(&p, &first);
+        let id = first.id.clone();
+        let old_ino = eitri::fs::metadata(b, f.join("data/built")).unwrap().ino();
+        put(b, &first.layer.clone().unwrap().upper, "one", "1");
+        put(
+            b,
+            &second.layer.clone().unwrap().upper,
+            "built",
+            "object file of tree Y",
+        );
+        p.release_layer(b, first, &ty, (true, None)).unwrap();
+        p.release_layer(b, second, &ty, (true, None)).unwrap();
+        assert_eq!(p.settle_layers(b).len(), 1, "the settle merges one");
+        assert_eq!(text(b, &f.join("data/built")), "object file of tree Y");
+        assert_eq!(
+            phase_of(b, root.path(), &id),
+            Phase::Settling,
+            "the merge has ended"
+        );
+        let gone = gone_of(b, &f);
+        assert_eq!(
+            gone.len(),
+            2,
+            "both finished layers wait for their removal: {gone:?}"
+        );
+        let inos: Vec<u64> = gone.iter().flat_map(|g| inodes_under(b, g)).collect();
+        assert!(
+            inos.contains(&old_ino),
+            "the replaced lower file was moved, not unlinked, in the merge"
+        );
+        p.settle_writable(b);
+        assert_eq!(
+            phase_of(b, root.path(), &id),
+            Phase::Free,
+            "the folder is free"
+        );
+        assert_eq!(
+            p.remove_gone(b),
+            2,
+            "the removal runs after the folder is free"
+        );
+        assert!(gone_of(b, &f).is_empty());
+    })
+    .unwrap();
+}
+
+/// The inode numbers of the files under DIR.
+fn inodes_under(b: &saman::Blocking, dir: &Path) -> Vec<u64> {
+    use std::os::unix::fs::MetadataExt;
+    let mut out = vec![];
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        let Ok(m) = eitri::fs::symlink_metadata(b, &p) else {
+            continue;
+        };
+        if m.is_dir() {
+            out.extend(inodes_under(b, &p));
+        } else {
+            out.push(m.ino());
+        }
+    }
+    out
+}
+
 // [D] A job that did not end well leaves the folder as it was.
 #[test]
 fn a_layer_of_a_job_that_did_not_end_well_is_dropped() {
@@ -423,7 +514,8 @@ fn the_merge_follows_whiteouts_and_opaque_directories_of_a_real_overlay() {
         };
         let t = d.path();
         crate::sync::share::open_work(b, &t.join("work/work"));
-        let moved = layer::merge_into(b, &t.join("lower"), &t.join("upper")).unwrap();
+        let mut old = layer::SetAside::in_folder(t.join("old"));
+        let moved = layer::merge_into(b, &t.join("lower"), &t.join("upper"), &mut old).unwrap();
         assert!(moved >= 4, "{moved}");
         let lower = t.join("lower");
         assert!(!eitri::fs::present(b, lower.join("gone")), "a whiteout deletes");

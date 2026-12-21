@@ -1003,6 +1003,10 @@ only_from = { set_control = "acted", set = "set_control" }
 [control_plane]
 entries = [
     "crates/hub/leidangr/src/runners/queue/owner.rs",
+    "crates/hub/leidangr/src/runners/registry.rs",
+    "crates/hub/leidangr/src/runners/registry/connect.rs",
+    "crates/hub/leidangr/src/runners/registry/pause.rs",
+    "crates/hub/leidangr/src/runners/registry/redial.rs",
     "crates/hub/sleipnir/src/serve/frame_loop.rs",
 ]
 apis = [

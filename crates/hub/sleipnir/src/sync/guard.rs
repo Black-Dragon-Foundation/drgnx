@@ -776,13 +776,21 @@ pub fn trash(
 
 /// [`remove_tree`] in the slices SLICING names (`eitri::remove_tree_slice`), its `between` run after each slice that
 /// leaves more: a tree another uid of the user's range owns goes whole through `podman unshare` (as [`remove_beneath`]
-/// does), so a big tree of that kind is not cut. Gone already counts as removed.
+/// does), so a big tree of that kind is not cut. Gone already counts as removed. It runs at the idle I/O class, so the
+/// jobs' reads and writes go first (`draugr::ioclass`; no effect under the block scheduler `none`).
 fn remove_tree_sliced(
     b: &saman::Blocking,
     root: &Path,
     rel: &Path,
     slicing: &mut Slicing<'_>,
 ) -> io::Result<()> {
+    let _idle = match draugr::ioclass::IoIdle::enter() {
+        Ok(g) => Some(g),
+        Err(e) => {
+            tracing::warn!(error = %e, "the disk guard: the idle I/O class");
+            None
+        }
+    };
     loop {
         match eitri::remove_tree_slice(b, root, rel, slicing.slice) {
             Ok(s) if s.done => return Ok(()),
