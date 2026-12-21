@@ -189,6 +189,7 @@ impl Readers {
             let rx = rx.clone();
             let path = path.to_path_buf();
             let thread = saman::spawn_thread("urdr-read", move |b| {
+                mark_own_thread();
                 loop {
                     // one reader waits for the next message; the others wait for the lock
                     let msg = saman::recv(b, &saman::lock(&rx));
@@ -297,18 +298,67 @@ pub(crate) fn name_of(path: &std::path::Path) -> String {
 /// What the store thread runs now: where its request came from and since when.
 pub(crate) type Running = Arc<Mutex<Option<(&'static std::panic::Location<'static>, Instant)>>>;
 
-/// Owns the store thread. `shutdown` ends it and waits (a blocking call: off the runtime); a drop without it only reports
-/// and asks the thread to end, and never waits. Pending requests fail with `Error::Closed`.
+/// Owns the store thread. `shutdown` ends it and waits (a blocking call: off the runtime). A drop without it asks the
+/// thread to end; the drop of the last of the store and its handles also joins the thread when it is not on a runtime's
+/// thread or on one of the store's own threads, so the file's lease is free when that drop returns ([`Ends`]). Pending
+/// requests fail with `Error::Closed`.
 pub struct Store {
     tx: mpsc::Sender<Job>,
-    /// The thread and its end: the ask, the thread's own end signal, the join.
-    thread: ThreadEnd,
+    /// The thread's end and the store's state, shared with every handle: the last of them to go ends the thread.
+    ends: Arc<Ends>,
     /// The thread's heartbeat (see [`Store::beat`]).
     beat: Arc<saman::beat::Beat>,
     /// What the thread runs now, for a close that does not end in its bound.
     running: Running,
+}
+
+/// The store thread's end and the store's state: one per store, held by the store and by each of its handles. When the
+/// last of them goes, the thread is ended and joined there, unless that drop runs on a runtime's thread (it must not
+/// block) or on one of the store's own threads (it would wait for itself): then the thread's own drop reports once and
+/// asks, and the lease goes when the thread ends.
+pub(crate) struct Ends {
+    /// The thread and its end: the ask, the thread's own end signal, the join.
+    thread: Mutex<ThreadEnd>,
     /// The store's state: its thread writes it; the close gives only `Stuck` and `Panicked`, through the same transition.
     track: Track,
+}
+
+std::thread_local! {
+    /// Whether this thread is one of a store's own (its owner thread, a reader, the sync thread): a drop there never
+    /// joins the store thread.
+    static OWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Mark the calling thread as one of a store's own threads ([`Ends`]).
+pub(crate) fn mark_own_thread() {
+    OWN.with(|own| own.set(true));
+}
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        let thread = self
+            .thread
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if tokio::runtime::Handle::try_current().is_ok() || OWN.with(std::cell::Cell::get) {
+            // the thread's own drop reports (once) and asks; the lease goes when the thread ends
+            return;
+        }
+        if thread.end_unbounded() == End::Panicked {
+            tracing::warn!("the urdr store thread panicked outside a request");
+            self.track.transition(Input::Panicked);
+        }
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        // the owner's drop ends the thread: a handle left is served `Error::Closed`, and the last of them joins it
+        let thread = saman::lock(&self.ends.thread);
+        if !thread.ended() {
+            thread.ask();
+        }
+    }
 }
 
 /// How a store opens: what [`Store::spawn_in`] takes besides the file.
@@ -401,6 +451,8 @@ pub struct Handle {
     state: watch::Receiver<StoreState>,
     /// The posts and handed-over writes the full queue refused ([`Handle::dropped_posts`]).
     dropped: Arc<AtomicU64>,
+    /// The thread's end, shared with the store: the last of the store and its handles to go ends it ([`Ends`]).
+    _ends: Arc<Ends>,
 }
 
 impl Store {
@@ -687,6 +739,7 @@ impl Store {
             move |b| {
                 // a panic of a request reads as `Dead`, a quiet end as `Idle`
                 let _alive = mine.guard();
+                mark_own_thread();
                 // the pressure, the frames that wait for a checkpoint and the sync thread: this thread is their one writer,
                 // and a restart starts the pressure `Normal` again
                 let keeper = Keeper::new(Gauge::new(limits), out, page, log.clone(), syncer);
@@ -694,6 +747,10 @@ impl Store {
             },
         )
         .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
+        let ends = Arc::new(Ends {
+            thread: Mutex::new(thread),
+            track,
+        });
         let handle = Handle {
             tx: tx.clone(),
             writable,
@@ -713,14 +770,14 @@ impl Store {
             acks,
             state,
             dropped: Arc::default(),
+            _ends: ends.clone(),
         };
         Ok((
             Store {
                 tx,
-                thread,
+                ends,
                 beat,
                 running,
-                track,
             },
             handle,
         ))
@@ -734,52 +791,53 @@ impl Store {
 
     /// A handle that asks the thread to stop, and says when it has, with no runtime ([`Stopper`]): the hub's forced end.
     pub fn stopper(&self) -> Stopper {
-        self.thread.stopper()
+        saman::lock(&self.ends.thread).stopper()
     }
 
-    /// Stop the thread and wait for it, which closes the connection: the one end of a store (a drop only reports).
+    /// Stop the thread and wait for it, which closes the connection: the store's end on any thread ([`Ends`] for a drop).
     /// It blocks until the thread has ended; it never waits for room in the queue (so a runtime's thread may call it, as
     /// the graph writer's callers do): a full queue's stop is the thread's own ask, as in [`Store::close`].
-    pub fn shutdown(mut self) {
+    pub fn shutdown(self) {
         if self.tx.try_send(Job::Stop).is_err() {
             // a full queue: the thread's own ask (the end below) asks again; a gone thread needs none
             tracing::debug!("the urdr store's queue is full: the shutdown asks again");
         }
-        if self.thread.end_unbounded() == End::Panicked {
+        if saman::lock(&self.ends.thread).end_unbounded() == End::Panicked {
             tracing::warn!("the urdr store thread panicked outside a request");
-            self.track.transition(Input::Panicked);
+            self.ends.track.transition(Input::Panicked);
         }
     }
 
     /// The store's state now ([`StoreState`]).
     pub fn state(&self) -> StoreState {
-        self.track.now()
+        self.ends.track.now()
     }
 
     /// Stop the thread and wait for its end at most BOUND (real time; a protocol deadline: the hub's stop gives it). The
     /// end, `Ended(Closed)` (or `Ended(Panicked)`), or `Stuck` with what the thread runs: such a thread is left, and the
     /// hub's stop forces its end. Blocking: not for an async worker. What is queued before the stop is written first.
-    pub fn close(mut self, bound: Duration) -> StoreState {
+    pub fn close(self, bound: Duration) -> StoreState {
         if self.tx.try_send(Job::Stop).is_err() {
             // a full queue: the thread's own ask (the end below) asks again; a gone thread needs none
             tracing::debug!("the urdr store's queue is full: the close asks again");
         }
-        match self.thread.end(bound) {
+        let end = saman::lock(&self.ends.thread).end(bound);
+        match end {
             End::Stuck { after, call } => {
                 let (call, since) = match *saman::lock(&self.running) {
                     Some((at, since)) => (format!("{}:{}", at.file(), at.line()), since.elapsed()),
                     None => (call, after),
                 };
-                self.track.transition(Input::Stuck {
+                self.ends.track.transition(Input::Stuck {
                     since_ms: u64::try_from(since.as_millis()).unwrap_or(u64::MAX),
                     call,
                 });
             }
-            End::Panicked => self.track.transition(Input::Panicked),
+            End::Panicked => self.ends.track.transition(Input::Panicked),
             // the thread's own end gave `Closed` (or an end before it)
             _ => {}
         }
-        self.track.now()
+        self.ends.track.now()
     }
 }
 

@@ -90,6 +90,7 @@ impl Syncer {
         let pending = Arc::new(AtomicBool::new(false));
         let asked = pending.clone();
         let thread = saman::spawn_thread("urdr-sync", move |b| {
+            crate::thread::mark_own_thread();
             while let Ok(msg) = saman::recv(b, &rx) {
                 if let Some(before) = &before {
                     before();

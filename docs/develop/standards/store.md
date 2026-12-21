@@ -117,7 +117,10 @@ Its caller sets the loop's rules in `urdr::Writes` when it opens the store (`Opt
   the file's only writer lock (Hrafn's vector caches use it through their stores). A writer in any process, this one
   included, refuses the open (`Error::Leased`, with that PID). A store that is to open again in the same process (a
   hub restart in one process) is ended first: every end of a store is joined and lets the lease go, so a restart is
-  "end, then open". `urdr::wait_lease_free` waits for a holder of another process (the kernel's lock wakes the wait,
+  "end, then open". A drop is an end too when it is the last of the store and its handles: it joins the thread there,
+  so the lease is free when the drop returns; only on a runtime's thread or on one of the store's own threads (where
+  it must not block, or would wait for itself) does it report once and ask, and then the lease goes when the thread
+  ends. `urdr::wait_lease_free` waits for a holder of another process (the kernel's lock wakes the wait,
   with no timer). The lock file stays on disk. The store's thread is named `urdr:<file name>`.
 - **The owner's opening rule** (`Writes.open`). Without one the store opens through `urdr::schema`. With one, the rule
   runs on the store thread with the connection and answers `Ready`, `NotReady(text)` (the rule runs again at the next
