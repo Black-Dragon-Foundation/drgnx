@@ -745,7 +745,7 @@ impl<W: Write + 'static> Serve<W> {
             "hash",
             Some(key),
             move |b| ctx.hash_programs(b, &req, &output),
-            move |s, _b, done| s.hashed(&r, done.and_then(|d| d)),
+            move |s, _b, done| s.hashed(&r, done),
         )
     }
 
