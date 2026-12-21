@@ -93,9 +93,10 @@ fn a_submit_cut_short_by_a_panic_is_not_entered_and_runs_once_when_asked_again()
 
 /// The restart's sweeps act outside on what they read (test 18, second half): they read the job store as its last
 /// acknowledged batch left it, never the owner's memory. An end the owner decided and the writer has not acknowledged is
-/// not an end to record yet, and its process is still a live unit; after the ack it is an end.
+/// not an end to record yet; after the ack it is an end. (Which processes live is the kernel's, at the job store's
+/// restart: store batch 6d.)
 #[test]
-fn the_restart_reads_acked_state_for_live_units() {
+fn the_restart_reads_acked_state_for_unrecorded_ends() {
     saman::entry(|b2| {
         saman::block_on_current(async move {
             let d = tempfile::tempdir().unwrap();
@@ -139,20 +140,16 @@ fn the_restart_reads_acked_state_for_live_units() {
             assert!(decided.phase.ended().is_some(), "{:?}", decided.phase);
             let sweep = |inner: &Arc<Inner>| {
                 let inner = inner.clone();
-                crate::clock::blocking(move |b| (inner.unrecorded_ends(b), inner.live_units(b)))
+                crate::clock::blocking(move |b| inner.unrecorded_ends(b))
             };
-            let (ends, live) = sweep(&inner).await.unwrap();
+            let ends = sweep(&inner).await.unwrap();
             assert!(ends.is_empty(), "no end before its ack: {ends:?}");
-            assert!(
-                live.contains(&id),
-                "still a live unit before the ack: {live:?}"
-            );
             hold.release();
             stund::real::timeout(Duration::from_secs(30), end)
                 .await
                 .expect("the end's answer after the ack")
                 .unwrap();
-            let (ends, _) = sweep(&inner).await.unwrap();
+            let ends = sweep(&inner).await.unwrap();
             assert_eq!(ends, vec![id.clone()], "the end after its ack");
             saman::lock(&inner.finishing).remove(&id);
         })

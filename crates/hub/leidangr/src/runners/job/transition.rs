@@ -2,8 +2,8 @@
 //! transaction; nothing else changes a job's phase.
 
 use super::phase::{
-    CacheStats, Class, End, Failure, FrozenWhy, Held, How, Job, Kind, Phase, Proc, Requeue, Room,
-    Site, Stop, Why,
+    CacheStats, Class, End, Failure, Found, FrozenWhy, Held, How, Job, Kind, Phase, Proc, Requeue,
+    Room, Site, Stop, Why,
 };
 use forseti::Verdict;
 use forseti::phase_row::PhaseRow;
@@ -193,8 +193,9 @@ pub enum Event {
     CardAnswered(bool),
     /// The clock moved: deadlines, graces and stop waits.
     Clock,
-    /// The hub started again; ALIVE: its attempt here still runs (adopted by its unit).
-    HubRestarted { alive: bool },
+    /// The hub started again; FOUND: what the kernel says of its process here ([`super::adopt`]): alive (adopted), or lost
+    /// with its reason. A job with no process here takes it too, and ignores it.
+    HubRestarted { found: Found },
     /// Its process started here: the store keeps it as the job's [`Job::proc`], what a restarted hub finds it by and stops
     /// it by. Its phase doesn't change.
     Launched(Proc),
@@ -1203,14 +1204,16 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             Phase::Running {
                 site: Site::Local, ..
             },
-            Event::HubRestarted { alive: false },
+            Event::HubRestarted {
+                found: Found::Lost(lost),
+            },
         ) => Ok(end(
             Verdict::Infra(if job.kind == Kind::Server {
                 format!("hub restarted: the server {} was gone", job.id)
             } else {
                 "hub restarted".into()
             }),
-            How::HubRestarted,
+            How::ProcessLost(*lost),
         )),
         // a frozen attempt here: its unit lives (it stays frozen, and the freeze is asked again: the effect is idempotent),
         // or the machine started again and nothing of it lives: a job that may run again goes back to the queue as a new
@@ -1221,17 +1224,24 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 attempt: frozen,
                 ..
             },
-            Event::HubRestarted { alive: true },
+            Event::HubRestarted {
+                found: Found::Alive,
+            },
         ) => Ok((job.phase.clone(), vec![Effect::Freeze { attempt: *frozen }])),
         (
             Phase::Frozen {
                 site: Site::Local, ..
             },
-            Event::HubRestarted { alive: false },
+            Event::HubRestarted {
+                found: Found::Lost(lost),
+            },
         ) => Ok(if job.spec.restartable {
             requeue(Requeue::Rebooted)
         } else {
-            end(Verdict::Infra("hub restarted".into()), How::HubRestarted)
+            end(
+                Verdict::Infra("hub restarted".into()),
+                How::ProcessLost(*lost),
+            )
         }),
         (
             Phase::Stopping {
@@ -1239,21 +1249,27 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 site: Site::Local,
                 ..
             },
-            Event::HubRestarted { alive: false },
+            Event::HubRestarted {
+                found: Found::Lost(_),
+            },
         ) => Ok(end(Verdict::Cancelled, How::Cancelled(stop.clone()))),
         // its unit lives: the stop goes on, and its kill is asked again (the hub that asked first may not have run it)
         (
             Phase::Stopping {
                 site: Site::Local, ..
             },
-            Event::HubRestarted { alive: true },
+            Event::HubRestarted {
+                found: Found::Alive,
+            },
         ) => Ok((job.phase.clone(), vec![Effect::Kill])),
         // a user's server never queues: one that never started is gone with the hub that was to start it
         (
             Phase::Starting {
                 site: Site::Local, ..
             },
-            Event::HubRestarted { alive: false },
+            Event::HubRestarted {
+                found: Found::Lost(_),
+            },
         ) if job.kind == Kind::Server => Ok(end(
             Verdict::Infra(format!(
                 "hub restarted: the server {} never started",
@@ -1269,8 +1285,8 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 attempt,
                 ..
             },
-            Event::HubRestarted { alive },
-        ) => Ok(if *alive {
+            Event::HubRestarted { found },
+        ) => Ok(if *found == Found::Alive {
             (
                 Phase::Running {
                     site: Site::Local,

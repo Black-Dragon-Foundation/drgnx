@@ -2045,6 +2045,8 @@ fn left_running(
         crate::runners::job::Proc {
             pid,
             start_time,
+            pgid: pid,
+            boot_id: draugr::boot_id(b).unwrap(),
             unit: None,
             relay: relay.map(str::to_string),
             keyed,

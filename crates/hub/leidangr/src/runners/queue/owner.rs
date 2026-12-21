@@ -402,9 +402,31 @@ fn run(
             }
             Msg::Restore { kept, alive, reply } => {
                 q.restore_kept_in(core, *kept);
-                fx.outcomes
-                    .append(&mut q.restart_in(b, core, &|id| alive.contains(id), now));
-                restores.push(reply);
+                let found = alive.found(b);
+                fx.outcomes.append(&mut q.restart_in(b, core, &*found, now));
+                // the jobs here that still run after the restart: their processes were adopted
+                let adopted: HashSet<String> = core
+                    .store
+                    .live_all()
+                    .into_iter()
+                    .filter(|j| {
+                        matches!(
+                            j.phase,
+                            jb::Phase::Running {
+                                site: jb::Site::Local,
+                                ..
+                            } | jb::Phase::Frozen {
+                                site: jb::Site::Local,
+                                ..
+                            } | jb::Phase::Stopping {
+                                site: jb::Site::Local,
+                                ..
+                            }
+                        )
+                    })
+                    .map(|j| j.id.clone())
+                    .collect();
+                restores.push((reply, adopted));
                 core.wake = core.wake.or(Wake::BOTH);
                 driven = true;
             }
@@ -541,10 +563,10 @@ fn run(
     Queue::write_disk_rows(core);
     // the restore is answered when what it decided is on the disk, and after what it gave the job layer (the same file
     // thread, in order): the job layer then runs its restart story over it
-    for r in restores {
+    for (r, adopted) in restores {
         core.gate.push(Box::new(move |_, q, _| {
             q.files.run(Box::new(move |_b| {
-                saman::delivered(r.send(()), "restore reply");
+                saman::delivered(r.send(adopted), "restore reply");
             }));
         }));
     }
@@ -719,16 +741,29 @@ impl Queue {
         .await
     }
 
-    /// The restart story: KEPT put back, the store's restart over the jobs ALIVE says still run here. Until it has run
-    /// the owner holds every other message.
+    /// The restart story: KEPT put back, and the store's restart with the kernel's word on each job's process here. Until
+    /// it has run the owner holds every other message. The jobs here whose processes it adopted.
+    pub async fn restore(&self, kept: Kept) -> villa::Result<HashSet<String>> {
+        self.mail
+            .ask(|reply| Msg::Restore {
+                kept: Box::new(kept),
+                alive: Alive::Kernel,
+                reply,
+            })
+            .await
+    }
+
+    /// [`Queue::restore`] for a test's queue, whose jobs have no real process: the jobs in ALIVE live, the others are gone.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn restore_owned(&self, kept: Kept, alive: HashSet<String>) -> villa::Result<()> {
         self.mail
             .ask(|reply| Msg::Restore {
                 kept: Box::new(kept),
-                alive,
+                alive: Alive::Ids(alive),
                 reply,
             })
             .await
+            .map(|_adopted| ())
     }
 
     /// F run on the owner thread over the state, with its answer. F may use the queue's methods, never `ask` (an error

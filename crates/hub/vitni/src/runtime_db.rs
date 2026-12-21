@@ -66,6 +66,10 @@ const STEP_13: &str = hefill::session::CREATE;
 /// writer): `seen_state`, `seen` and `seen_blob`.
 const STEP_14: &str = hefill::seen::CREATE;
 
+/// 14 to 15 (store batch 6d): a job's process is jobs.db's alone (`Job.proc`); the `proc` rows the hub kept of its
+/// jobs' groups (`purpose = 'job'`) go, and only the hub's own children have rows from here.
+const STEP_15: &str = "delete from proc where 0;";
+
 /// The whole of runtime.db: its tables, then the general outbox (data-flow design §8.1: the effects the changes of its
 /// stores cause), the version counters (one row per store of the file, §8.5) and the kept outcomes of `(actor, req)`
 /// commands (§8.2). One chain for the file; each step names its store in a comment.
@@ -96,6 +100,11 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
         urdr::schema::Step {
             to: 14,
             up: urdr::schema::Up::Sql(STEP_14),
+            foreign_keys_off: false,
+        },
+        urdr::schema::Step {
+            to: 15,
+            up: urdr::schema::Up::Sql(STEP_15),
             foreign_keys_off: false,
         },
     ],
@@ -332,6 +341,40 @@ mod tests {
                     .collect();
                 assert_eq!(got, *cols, "{table}");
             }
+        })
+        .unwrap();
+    }
+
+    // [D] pure (a file; store batch 6d): a runtime.db at 14 with the rows of a job's group and of a hub's child steps to
+    // 15: the job's row goes (its process is jobs.db's alone), the child's stays
+    #[test]
+    fn runtime_db_step_deletes_job_rows() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let (store, _h) = open(b, dir.path()).unwrap();
+            store.shutdown();
+            {
+                let c = rusqlite_like(&dir.path().join("runtime.db"));
+                c.execute_batch(
+                    "insert into proc (purpose, pid, start_time, pgid, boot_id, at) values ('job', 11, 1, 11, 'b', 1.0);
+                     insert into proc (purpose, pid, start_time, pgid, boot_id, at) values ('child', 12, 1, 12, 'b', 1.0);
+                     update meta set value = '14' where key = 'schema';",
+                )
+                .unwrap();
+            }
+            let (store, _h) = open(b, dir.path()).unwrap();
+            store.shutdown();
+            let c = urdr::open_readonly(&dir.path().join("runtime.db")).unwrap();
+            assert_eq!(urdr::meta(&c, "schema").unwrap().as_deref(), Some("15"));
+            let mut st = c
+                .prepare("select purpose from proc order by pid")
+                .unwrap();
+            let left: Vec<String> = st
+                .query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert_eq!(left, ["child"], "only the hub's child keeps its row");
         })
         .unwrap();
     }

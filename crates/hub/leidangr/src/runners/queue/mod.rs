@@ -66,6 +66,7 @@ mod wake;
 mod watch;
 mod words;
 
+pub use self::core::Alive;
 use self::core::{Core, Msg};
 use self::refusals::{class_of, refusal, requeue_of, state_refusal, wait_name};
 use self::routes::{QRoute, Routes};
