@@ -1,11 +1,13 @@
-//! `<state>/hub/runtime.db`: the hub's own recovery state (design 3.3), through urdr (0600, WAL, `synchronous=FULL`).
+//! `<state>/hub/runtime.db`: the hub's own recovery state (design 3.3), through urdr (0600, WAL, `synchronous=NORMAL`:
+//! the store's sync thread flushes).
 //!
 //! One schema, no migrations (the user, 2026-11-29: "wipe all data, reimport till this system becomes stable"): the schema
 //! changes in place, and a file of any other schema, older or newer (left by a newer binary before an `update --back`),
 //! is deleted with its `-wal` and `-shm` and a new one made, never opened and never kept aside (`urdr`'s `open_store`, the
 //! one place that decides it). It loses what the file held (sessions, queued jobs): installs are disposable.
 //!
-//! - `proc`, `msession`, `registration`, `kv`: the processes the hub started, the sessions whose `mcp.sock` it minted
+//! - `proc`, `msession`, `registration`, `kv`: the hub's own children (`purpose = 'child'`; a job's process is jobs.db's
+//!   alone, store batch 6d), the sessions whose `mcp.sock` it minted
 //!   ([`crate::sessions`]), the gateway's registrations by the SHA-256 of their token (never the token), and
 //!   `gateway_port` and `providers` ([`crate::gateway`]).
 //! - `asession`, `wake`, `delegation`: the agent sessions the hub holds, one row each with its life, turn, holds, queue,
@@ -68,7 +70,7 @@ const STEP_14: &str = hefill::seen::CREATE;
 
 /// 14 to 15 (store batch 6d): a job's process is jobs.db's alone (`Job.proc`); the `proc` rows the hub kept of its
 /// jobs' groups (`purpose = 'job'`) go, and only the hub's own children have rows from here.
-const STEP_15: &str = "delete from proc where 0;";
+const STEP_15: &str = "delete from proc where purpose = 'job';";
 
 /// The whole of runtime.db: its tables, then the general outbox (data-flow design §8.1: the effects the changes of its
 /// stores cause), the version counters (one row per store of the file, §8.5) and the kept outcomes of `(actor, req)`
