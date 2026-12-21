@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use forseti::{ArtifactKey, KeyInputs, Role};
+use forseti::{ArtifactKey, Canon, KeyInputs, Role};
 use sleipnir::proto::ManifestEntry;
 use vordr::jobs::{self, JobPack};
 
@@ -376,6 +376,24 @@ pub fn keyed_uses(
         .filter(|(_, u)| u.keyed)
         .map(|(k, _)| k)
         .collect())
+}
+
+/// The output cfg of the stage whose resolved entry is CANON (`keys = "output"`) with PRESET: the facts it names, its stage
+/// files (the preset's, and each word of its `build` and `run`: a word that names no tree file matches nothing), and
+/// the view keys `view-extra`, `view-extra-all` and `view-git`. None for a stage whose keys are declared.
+pub fn output_cfg(
+    _canon: &Canon,
+    _preset: Option<&vordr::preset::Preset>,
+) -> villa::Result<Option<forseti::unitkey::OutputCfg>> {
+    Ok(None)
+}
+
+/// The programs of a build as the preset's `executables` command printed them: `UNIT<TAB>KIND<TAB>PATH` a line (KIND
+/// `test`, `bin` or `out`). A line that does not read refuses the whole listing, so no unit is keyed from half of it.
+pub fn read_programs(
+    _text: &str,
+) -> Result<Vec<(String, forseti::unitkey::ProgramKind, String)>, forseti::unitkey::Unkeyed> {
+    Ok(vec![])
 }
 
 #[cfg(test)]
@@ -1009,5 +1027,112 @@ keep = {{ from = "{{build}}", paths = ["out"] }}
             );
         })
         .unwrap();
+    }
+
+    fn output_pack(extra: &str) -> String {
+        format!(
+            "jobs = 2\nproject = \"p\"\n\n[[stage]]\nname = \"s\"\nhost = true\npreset = \"cargo\"\n\
+             run = [\"sh\", \"test/jobs/run.sh\", \"--flag\"]\n{extra}\n"
+        )
+    }
+
+    // [D] pure: `keys = "output"` gives the cfg of the stage's identity: the facts, the stage files (the preset's and the
+    // words of `build` and `run`) and each view key; a stage with declared keys has none
+    #[test]
+    fn the_output_cfg_reaches_the_stage_id() {
+        use forseti::recorded::Fact;
+        use forseti::unitkey::ViewPath;
+        let text = output_pack(
+            "keys = \"output\"\nbuild = [\"sh\", \"test/jobs/build.sh\"]\nfacts = [\"kernel\"]\n\
+             view-extra = { xtask = [\".\"], vordr = [\"data/x\", \"out:target/debug/h\"] }\n\
+             view-extra-all = [\"docs\"]\nview-git = [\"vordr\"]",
+        );
+        let pack = load(&text, "jobs.toml").unwrap();
+        let canon = pack.resolve("s").unwrap();
+        let preset = vordr::preset::builtin("cargo");
+        let cfg = output_cfg(&canon, preset.as_ref())
+            .unwrap()
+            .expect("an output stage has a cfg");
+        assert_eq!(cfg.facts, [Fact::Kernel]);
+        for f in [
+            ".config/nextest.toml",
+            ".cargo/config.toml",
+            "test/jobs/build.sh",
+            "test/jobs/run.sh",
+        ] {
+            assert!(cfg.stage_files.iter().any(|x| x == f), "{f}: {cfg:?}");
+        }
+        assert_eq!(cfg.stage_files.len(), {
+            let mut u = cfg.stage_files.clone();
+            u.sort();
+            u.dedup();
+            u.len()
+        });
+        assert_eq!(
+            cfg.extra,
+            [
+                (
+                    "vordr".to_string(),
+                    vec![
+                        ViewPath::Tree("data/x".into()),
+                        ViewPath::Output("target/debug/h".into())
+                    ]
+                ),
+                ("xtask".to_string(), vec![ViewPath::Tree(".".into())]),
+            ]
+        );
+        assert_eq!(cfg.extra_all, [ViewPath::Tree("docs".into())]);
+        assert_eq!(cfg.git, ["vordr"]);
+        let declared = pack_of(&output_pack("keys = \"declared\""));
+        assert_eq!(output_cfg(&declared, preset.as_ref()).unwrap(), None);
+        let default = pack_of(&output_pack(""));
+        assert_eq!(output_cfg(&default, preset.as_ref()).unwrap(), None);
+    }
+
+    fn pack_of(text: &str) -> Canon {
+        load(text, "jobs.toml").unwrap().resolve("s").unwrap()
+    }
+
+    // [D] pure: the listing of a build is a line each: unit, kind and path; a bad line refuses the whole listing
+    #[test]
+    fn the_executables_lines_parse() {
+        use forseti::unitkey::{ProgramKind, Unkeyed};
+        let text = "a\ttest\t/outputs/target/debug/deps/a-1\n\nb\tbin\t/outputs/target/debug/b\n\
+                    b\tout\t/outputs/target/debug/build/b-2/out\n";
+        assert_eq!(
+            read_programs(text).unwrap(),
+            [
+                (
+                    "a".into(),
+                    ProgramKind::Test,
+                    "/outputs/target/debug/deps/a-1".into()
+                ),
+                (
+                    "b".into(),
+                    ProgramKind::Bin,
+                    "/outputs/target/debug/b".into()
+                ),
+                (
+                    "b".into(),
+                    ProgramKind::Out,
+                    "/outputs/target/debug/build/b-2/out".into()
+                ),
+            ]
+        );
+        assert_eq!(read_programs("").unwrap(), []);
+        for bad in [
+            "a\ttest",
+            "a\tweird\t/p",
+            "\ttest\t/p",
+            "a\ttest\t",
+            "a test /p",
+        ] {
+            let text = format!("a\ttest\t/ok\n{bad}\n");
+            assert_eq!(
+                read_programs(&text),
+                Err(Unkeyed::ProgramsUnknown(bad.to_string())),
+                "{bad:?}"
+            );
+        }
     }
 }

@@ -176,3 +176,38 @@ rerun-if-changed = '^cargo::?rerun-if-changed=(.*)$'
 # the build step is cargo's own build of the test programs; nextest's build after it runs the same command and finds
 # every unit fresh (the run step runs the programs from the target folder: no archive is made)
 build-step = 'cargo test .*--no-run'
+
+# Output keys (`keys = "output"`): what a test unit's key and view are made of, as facts. After the stage's `build`, the
+# command lists the programs of the build as `UNIT<TAB>KIND<TAB>PATH` lines (KIND `test`: a test program; `bin`: a program
+# that is no test; `out`: a build script's output folder), from nextest's binary list. It keeps that list and cargo's
+# metadata in `$CARGO_TARGET_DIR/drgnx-view/` (`binaries.json`, `cargo-metadata.json`), which the stage's run step reads in
+# place of a build (`cargo nextest run --binaries-metadata ... --cargo-metadata ...`). A path is as the tool prints it: the
+# runner makes it relative to its output folder. `unit` is the package name that the `[units]` listing uses.
+[unit-keys]
+executables = ["sh", "-c", '''
+set -eu
+d="${CARGO_TARGET_DIR:-target}/drgnx-view"
+mkdir -p "$d"
+cargo nextest list --workspace --all-targets --list-type binaries-only --message-format json > "$d/binaries.json"
+cargo metadata --format-version 1 > "$d/cargo-metadata.json"
+jq -r "$0" "$d/binaries.json"
+''', '''
+def pkg: . as $id
+  | if ($id | test("#"))
+    then ($id | split("#")) as $p
+      | ($p[1] | if test("@") then split("@")[0] else ($p[0] | split("/") | last) end)
+    else ($id | split(" ")[0]) end;
+.["rust-build-meta"] as $m
+| $m["target-directory"] as $t
+| ($m["base-output-directories"][0] // "debug") as $b
+| (.["rust-binaries"] | to_entries[] | .value | "\(.["package-id"] | pkg)\ttest\t\(.["binary-path"])"),
+  ($m["non-test-binaries"] | to_entries[] | (.key | pkg) as $u | .value[] | "\($u)\tbin\t\($t)/\($b)/\(.path)"),
+  ($m["build-script-out-dirs"] | to_entries[] | "\(.key | pkg)\tout\t\($t)/\(.value)")
+''']
+# the tree files that steer every test of the stage; `.cargo/config.toml` is here because its `[env]` table sets the
+# run-time environment of the tests
+stage-files = [".config/nextest.toml", ".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain"]
+# cargo and nextest start each test program as `RUNNER EXE ARGS` when the target runner variable is set
+view-hook = { env = { x86_64 = "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER", aarch64 = "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER" } }
+# the test listing: the view program checks the program and runs it with no view
+view-skip-args = ["--list"]
