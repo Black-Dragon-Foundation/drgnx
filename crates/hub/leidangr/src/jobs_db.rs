@@ -1,7 +1,7 @@
 //! `<state>/hub/jobs.db`: the runners' own store (the queue's, apart from the hub's recovery state in `runtime.db`), through
-//! urdr (0600, WAL, `synchronous=NORMAL`: the one commit an outward effect follows is made durable by the job store before
-//! the effect, `leidangr::runners::job::store`). It has its own file so the commits of a busy queue never wait for the
-//! sessions' and the gateway's, and the other way round (docs/develop/store-map.md).
+//! urdr (0600, WAL, `Commit::Durable`: `synchronous=FULL`, so every commit the job store's urdr store acknowledges is on
+//! the disk before an outward effect follows it, `leidangr::runners::job::store`). It has its own file so the commits of a
+//! busy queue never wait for the sessions' and the gateway's, and the other way round (docs/develop/store-map.md).
 //!
 //! This module is the file's schema and its opener: the store is the runners' (`leidangr` owns it, with the job store's
 //! writer), and `vitni::runtime_db` keeps the hub's other recovery state. Its tables came from `runtime.db`; a hub makes
@@ -342,8 +342,8 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
 
 inventory::submit!(urdr::schema::Registered(&SCHEMA));
 
-/// The spec of the file in HUB_DIR: 0600, WAL, `synchronous=NORMAL`. This spec only makes the file (`make`) and opens it
-/// for a test; the runners' job store opens it with `synchronous=FULL` (`leidangr::runners::job::store`).
+/// The spec of the file in HUB_DIR: 0600, WAL, `Commit::Durable` (`synchronous=FULL`). This spec only makes the file
+/// (`make`) and opens it for a test; the runners' job store opens it on its urdr store (`leidangr::runners::job::store`).
 pub fn spec(hub_dir: &Path) -> urdr::StoreSpec {
     urdr::StoreSpec {
         path: hub_dir.join("jobs.db"),

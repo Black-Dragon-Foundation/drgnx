@@ -287,6 +287,7 @@ mod rows {
                     exec_root: dir.path().join("exec"),
                     local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                     store: dir.path().join("runtime.db"),
+                    disks: urdr::disk::Disks::default(),
                 },
             );
             q.submit_on_owner(
@@ -483,6 +484,7 @@ mod rows {
                         exec_root: dir.path().join("exec"),
                         local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                         store: dir.path().join("runtime.db"),
+                        disks: urdr::disk::Disks::default(),
                     },
                 );
                 // the registry asks the queue's owner for the machine's settings, which answers after its restore
@@ -570,6 +572,7 @@ mod rows {
                 exec_root: dir.path().join("exec"),
                 local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                 store: dir.path().join("runtime.db"),
+                disks: urdr::disk::Disks::default(),
             });
             queue
                 .restore_owned(Default::default(), Default::default())
@@ -632,6 +635,7 @@ mod rows {
                             exec_root: dir.path().join("exec"),
                             local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                             store: dir.path().join("runtime.db"),
+                            disks: urdr::disk::Disks::default(),
                         },
                     );
                     let owners = saman::tree::Tree::strict("mac-test", saman::tree::Mode::InOrder);
@@ -689,6 +693,7 @@ mod rows {
                         exec_root: dir.path().join("exec"),
                         local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                         store: dir.path().join("runtime.db"),
+                        disks: urdr::disk::Disks::default(),
                     },
                 );
                 let store = Arc::new(MemStore::default());

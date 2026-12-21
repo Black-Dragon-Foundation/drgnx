@@ -684,7 +684,7 @@ impl Run {
     fn reopen(&mut self, b: &saman::Blocking) {
         let closed = self.store.close(b, super::CLOSE_BOUND);
         assert!(
-            matches!(closed, super::WriterState::Ended { .. }),
+            matches!(closed, urdr::StoreState::Ended(_)),
             "the old writer ends: {closed:?}"
         );
         self.store.reopen(b).unwrap();
@@ -699,18 +699,20 @@ impl Run {
         let before = snapshot(&self.store);
         let tracked = (self.stopped.clone(), self.ran_here.clone());
         let hold = self.store.pause_writer(b);
+        let held_from = self.store.seq();
         self.step(b, op);
         self.store.seal();
+        // whether the held store thread has a batch to commit when the crash comes (an op may stage nothing)
+        let holds_a_batch = self.store.seq() > held_from;
         let state = self.store.close(b, std::time::Duration::ZERO);
         assert!(
-            matches!(
-                state,
-                super::WriterState::Stuck {
-                    call: super::WriterCall::Held,
-                    ..
-                }
-            ),
+            matches!(state, urdr::StoreState::Stuck { .. }),
             "a held writer past the bound is stuck: {state:?}"
+        );
+        assert!(
+            matches!(self.store.store_state(), urdr::StoreState::Stuck { .. }),
+            "the urdr store is stuck: {:?}",
+            self.store.store_state()
         );
         assert!(
             self.store.reopen(b).is_err(),
@@ -722,11 +724,17 @@ impl Run {
         );
         // the forced end: the process ends, and the writer with it, with no commit of what it held
         hold.crash();
+        self.store.join_writer();
+        // a held batch: the crash is a panic before its commit; nothing held: the thread reads the close and ends
+        let ended = if holds_a_batch {
+            urdr::state::End::Panicked
+        } else {
+            urdr::state::End::Closed
+        };
         assert_eq!(
-            self.store.join_writer(b),
-            super::WriterState::Ended {
-                reason: super::WriterEnd::Crashed
-            }
+            self.store.store_state(),
+            urdr::StoreState::Ended(ended),
+            "the crash ends the urdr store's thread before its commit"
         );
         self.store.reopen(b).unwrap();
         assert_eq!(

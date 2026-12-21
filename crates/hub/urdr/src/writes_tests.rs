@@ -651,3 +651,118 @@ proptest::proptest! {
         .unwrap();
     }
 }
+
+// the owner's wake (`Writes::on_acks`): called after each move of the acks, which have moved when it runs, and once when
+// a group ends the store (the acks stay); a queue owner with no runtime is woken by it
+#[test]
+fn on_acks_wakes_the_owner_after_the_acks_and_at_an_end_store_end() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let seen: Arc<Mutex<Vec<u64>>> = Arc::default();
+        let acks: Arc<std::sync::OnceLock<crate::writes::Acks>> = Arc::default();
+        let (seen2, acks2) = (seen.clone(), acks.clone());
+        let writes = Writes {
+            on_fail: OnFail::EndStore,
+            on_acks: Some(Arc::new(move || {
+                let now = acks2.get().map_or(u64::MAX, |a| *a.borrow());
+                saman::lock(&seen2).push(now);
+            })),
+            ..Writes::default()
+        };
+        let (store, h) = open(b, &dir.path().join("g.db"), writes).unwrap();
+        acks.set(h.acks()).unwrap();
+        assert_eq!(h.enqueue(insert(1)).unwrap(), 1);
+        skuld::wait_until("the wake after the ack", 10, || {
+            (!saman::lock(&seen).is_empty()).then_some(())
+        });
+        assert_eq!(
+            *saman::lock(&seen),
+            vec![1],
+            "the acks moved before the wake"
+        );
+        h.enqueue(|_| Err(Error::Aborted)).unwrap();
+        skuld::wait_until("the wake at the end", 10, || {
+            (saman::lock(&seen).len() == 2).then_some(())
+        });
+        assert!(h.state().is_end(), "{:?}", h.state());
+        assert_eq!(
+            *saman::lock(&seen),
+            vec![1, 1],
+            "the end wakes once; the acks stay"
+        );
+        store.shutdown();
+    })
+    .unwrap();
+}
+
+// a read after commit with no answer (`Handle::after_commit_post`): it runs on the store thread after the group of its
+// write has committed, and sees that write
+#[test]
+fn a_read_after_commit_with_no_answer_sees_its_write() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let writes = Writes {
+            on_fail: OnFail::EndStore,
+            ..Writes::default()
+        };
+        let (store, h) = open(b, &dir.path().join("g.db"), writes).unwrap();
+        let release = saman::block_on_current(hold(&h));
+        let seq = h.enqueue(insert(7)).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<i64>();
+        h.after_commit_post(seq, move |c| {
+            let n = c
+                .query_row("select count(*) from t", [], |r| r.get::<_, i64>(0))
+                .unwrap_or(-1);
+            saman::delivered(tx.send(n), "test: the read after commit");
+        })
+        .unwrap();
+        release.send(()).unwrap();
+        let n = saman::recv_timeout(b, &rx, std::time::Duration::from_secs(10));
+        assert_eq!(n.ok(), Some(1), "the read ran after its write's commit");
+        store.shutdown();
+    })
+    .unwrap();
+}
+
+// a close whose bound passes leaves the store `Stuck` and keeps it: the forced end's join waits for the thread's end
+// through the same store, and the file's lease is free when the join returns
+#[test]
+fn a_stuck_close_is_joined_later_through_the_same_store() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("g.db");
+        let (store, h) = open(b, &path, Writes::default()).unwrap();
+        let release = saman::block_on_current(hold(&h));
+        let stuck = store.close(std::time::Duration::from_millis(50));
+        assert!(matches!(stuck, StoreState::Stuck { .. }), "{stuck:?}");
+        release.send(()).unwrap();
+        assert_eq!(
+            store.join(),
+            StoreState::Ended(crate::state::End::Closed),
+            "the join waits for the end"
+        );
+        drop(h);
+        open(b, &path, Writes::default()).unwrap().0.shutdown();
+    })
+    .unwrap();
+}
+
+// a store thread that panics (here: in the test's hook before a commit) is `Ended(Panicked)` at once, written by the
+// thread itself as it unwinds: no close or join has to find it out
+#[test]
+fn a_store_thread_that_panics_reads_ended_panicked_at_once() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let writes = Writes {
+            on_fail: OnFail::EndStore,
+            before_commit: Some(Arc::new(|_| panic!("test: a panic before the commit"))),
+            ..Writes::default()
+        };
+        let (store, h) = open(b, &dir.path().join("g.db"), writes).unwrap();
+        h.enqueue(insert(1)).unwrap();
+        skuld::wait_until("the store ends", 10, || h.state().is_end().then_some(()));
+        assert_eq!(h.state(), StoreState::Ended(crate::state::End::Panicked));
+        store.shutdown();
+    })
+    .unwrap();
+}

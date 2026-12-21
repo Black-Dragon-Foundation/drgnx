@@ -2304,6 +2304,7 @@ mod tests {
                 exec_root: dir.path().join("exec"),
                 local,
                 store: dir.path().join("jobs.db"),
+                disks: urdr::disk::Disks::default(),
             },
         );
         // the registry asks the owner thread, which holds every message until its restore has run

@@ -1153,6 +1153,8 @@ pub struct QueueCfg {
     /// The `jobs.db` file the job store ([`super::job::Store`]) opens its one connection on: `<state>/hub/jobs.db`. Every
     /// table of the file (the jobs, and the queue's own rows) is written through that connection and no other.
     pub store: PathBuf,
+    /// The hub's one disks register: the job store's urdr store is on it, so the disk's pressure has one owner.
+    pub disks: urdr::disk::Disks,
 }
 
 /// The queue.
@@ -1264,9 +1266,10 @@ pub struct Queue {
 /// Keeps the machine (`local` or a runner's name) a session's next jobs go to, by session id.
 pub type MachineSink = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
-/// The forced end of the process, asked for with the job store's writer's state (`Stuck`): the hub's ends the process
-/// through its control thread. It need not return; when it does (a test's), the owner goes on waiting for the writer.
-pub type ForcedEnd = Arc<dyn Fn(&jb::WriterState) + Send + Sync>;
+/// The forced end of the process, asked for with the job store's urdr store's state (`Stuck`): the hub's ends the
+/// process through its control thread. It need not return; when it does (a test's), the owner goes on waiting for the
+/// store thread.
+pub type ForcedEnd = Arc<dyn Fn(&urdr::StoreState) + Send + Sync>;
 
 /// A listener of finished checks.
 type CheckEndedCb = Box<dyn Fn(&runstav::methods::runners::CheckEnded) + Send + Sync>;
@@ -1398,8 +1401,8 @@ impl Queue {
         cfg: QueueCfg,
     ) -> villa::Result<(QueueOwner, mpsc::UnboundedReceiver<LinkEvent>)> {
         // the hub opened (and migrated) this file before the queue: a store that can't open is no queue at all
-        let store =
-            jb::Store::open_writer(b, &cfg.store).map_err(|e| Self::store_refused(&cfg, &e))?;
+        let store = jb::Store::open_writer_on(b, &cfg.store, &cfg.disks)
+            .map_err(|e| Self::store_refused(&cfg, &e))?;
         Self::over(cfg, store)
     }
 
@@ -1410,7 +1413,7 @@ impl Queue {
         cfg: QueueCfg,
         ended: &jb::Ended,
     ) -> villa::Result<(QueueOwner, mpsc::UnboundedReceiver<LinkEvent>)> {
-        let store = jb::Store::open_writer_after(b, &cfg.store, ended)
+        let store = jb::Store::open_writer_after(b, &cfg.store, ended, &cfg.disks)
             .map_err(|e| Self::store_refused(&cfg, &e))?;
         Self::over(cfg, store)
     }

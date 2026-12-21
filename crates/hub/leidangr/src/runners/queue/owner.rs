@@ -556,8 +556,8 @@ fn run(
         let state = core.store.close(b, jb::CLOSE_BOUND);
         core.end_turn(b, q);
         core.gate.drop_all();
-        if matches!(state, jb::WriterState::Stuck { .. }) {
-            q.writer_stuck(b, core, &state);
+        if matches!(state, urdr::StoreState::Stuck { .. }) {
+            q.writer_stuck(core, &state);
         }
     }
     q.writer_look(core);
@@ -862,16 +862,17 @@ impl Queue {
         st.gate.drop_all();
         // a writer stuck past the bound: no rebuild in this process. The forced end ends it, and the next start rebuilds
         // from the store
-        if matches!(state, jb::WriterState::Stuck { .. }) {
-            self.writer_stuck(b, st, &state);
+        if matches!(state, urdr::StoreState::Stuck { .. }) {
+            self.writer_stuck(st, &state);
             return false;
         }
-        // the next writer opens with the end of the old one: no path opens beside a writer that has not ended
-        let Some(ended) = st.store.ended() else {
+        // the next writer opens with the end of the old one, on the same disks (the hub's): no path opens beside a writer
+        // that has not ended
+        let (Some(ended), Some(disks)) = (st.store.ended(), st.store.disks()) else {
             tracing::error!("runners: the old job store's writer has no end: no rebuild");
             return false;
         };
-        let mut store = match jb::Store::open_writer_after(b, &self.store_file, &ended) {
+        let mut store = match jb::Store::open_writer_after(b, &self.store_file, &ended, &disks) {
             Ok(s) => s,
             Err(e) => {
                 tracing::error!(
@@ -946,12 +947,12 @@ impl Queue {
     /// The job store's writer is STATE (`Stuck`): the stall record (the writer, its call, since when), then the forced
     /// end. When the forced end returns (a test's), the owner waits for the writer to end: it never ends before it, so
     /// the hub's lock goes only with the process, and the bound of this wait is the forced end.
-    pub(super) fn writer_stuck(&self, b: &saman::Blocking, st: &mut Core, state: &jb::WriterState) {
-        if let jb::WriterState::Stuck { since, call } = state {
+    pub(super) fn writer_stuck(&self, st: &mut Core, state: &urdr::StoreState) {
+        if let urdr::StoreState::Stuck { since_ms, call } = state {
             tracing::error!(
                 writer = "jobs.db",
-                call = ?call,
-                since_ms = since,
+                call = %call,
+                since_ms = since_ms,
                 "runners: the job store's writer is stuck past its close's bound: the forced end"
             );
         }
@@ -959,7 +960,7 @@ impl Queue {
             Some(f) => f(state),
             None => std::process::exit(FORCED_EXIT),
         }
-        st.store.join_writer(b);
+        st.store.join_writer();
     }
 
     /// How many rebuilds a minute the owner makes before it stops.
