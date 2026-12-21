@@ -697,7 +697,10 @@ pub(super) fn green_in(
         let hits = output_hits(c, id, tree, facts)?;
         return Some(
             hits.into_iter()
-                .filter(|(_, hit)| hit.is_none_or(|at| !passkey::fresh_enough(at.1, now, max_age)))
+                .filter(|(_, hit)| {
+                    hit.as_ref()
+                        .is_none_or(|at| !passkey::fresh_enough(at.1, now, max_age))
+                })
                 .map(|(unit, _)| unit)
                 .collect(),
         );
