@@ -171,6 +171,7 @@ impl LinuxPlatform {
             partition_said: AtomicBool::new(false),
             psi_armed: AtomicBool::new(false),
             logind: Default::default(),
+            view_ok: false,
         }
     }
 

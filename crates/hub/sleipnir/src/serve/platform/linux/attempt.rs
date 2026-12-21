@@ -9,8 +9,8 @@ use crate::linux::podman::{
 };
 use crate::serve::platform::LaunchReq;
 use crate::viewtable::MountClasses;
+use draugr::Output;
 use std::path::{Path, PathBuf};
-use std::process::Output;
 use std::time::Duration;
 
 impl LinuxPlatform {

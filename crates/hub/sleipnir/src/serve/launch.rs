@@ -711,7 +711,7 @@ impl<W: Write + 'static> Serve<W> {
             "build",
             Some(key),
             move |b| ctx.run_build(b, &req, &output),
-            move |s, _b, done| s.build_ended(&r, done),
+            move |s, _b, done| s.build_ended(&r, done.and_then(|d| d)),
         )
     }
 
@@ -745,7 +745,7 @@ impl<W: Write + 'static> Serve<W> {
             "hash",
             Some(key),
             move |b| ctx.hash_programs(b, &req, &output),
-            move |s, _b, done| s.hashed(&r, done),
+            move |s, _b, done| s.hashed(&r, done.and_then(|d| d)),
         )
     }
 
