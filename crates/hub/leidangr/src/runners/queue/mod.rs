@@ -1886,6 +1886,12 @@ impl Queue {
         }
     }
 
+    /// The hub restarts runner NAME's `serve` on purpose from now ([`Queue::restart_planned`]).
+    pub(super) fn restart_planned_in(&self, _st: &mut Core, _name: &str) {}
+
+    /// The hub's restart of runner NAME's `serve` is over ([`Queue::restart_done`]).
+    pub(super) fn restart_done_in(&self, _st: &mut Core, _name: &str) {}
+
     /// Runner NAME's health check is due at the next tick.
     pub(super) fn check_now_in(&self, st: &mut Core, name: &str) {
         if let Some(r) = st.runners.get_mut(name) {
