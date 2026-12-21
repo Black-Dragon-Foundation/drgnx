@@ -45,6 +45,13 @@ pub fn step(c: &Ctl, f: &Facts, e: &Event, t: &Targets, s: &SizingSettings) -> (
                 n.state = State::Hold(Reason::ContentionOom);
             }
         }
+        Event::FreezeFailed(j) => {
+            // the platform refused the freeze (`serve` undid the record): the job cools down as after a thaw, so the
+            // room's next stage takes another candidate, and no state names it frozen (`keep_freeze_state`)
+            let cd = n.cooldown.entry(j.clone()).or_default();
+            cd.until_ms = freeze::cooldown_until(cd.freezes.max(1), f.now_ms);
+            cx.evaluate(c, &mut n, &mut acts, window);
+        }
         Event::Head(h) => {
             // the hub's head that waits for room here: its one writer (the priority-room design, 6)
             n.room_head = *h;
@@ -414,6 +421,24 @@ impl Cx<'_> {
         if f.now_ms < act.acted_ms + WINDOW_MS {
             // one window between the stages: the last one's effect is not read yet
             return true;
+        }
+        // what a freeze truly freed is the rise of free for jobs since the room acted, never its jobs' need on paper
+        // (choice A, the user 2026-12-21): none in one window (no swap taken, its reclaim moved nothing) and the room
+        // thaws its frozen jobs and ends at once, rather than hold the machine until `freeze-max`
+        let frozen: Vec<JobId> = f
+            .running
+            .iter()
+            .filter(|r| r.frozen_since_ms.is_some() && r.frozen_for == Some(prio))
+            .map(|r| r.job.clone())
+            .collect();
+        if !frozen.is_empty() && free <= act.free_mib {
+            for j in frozen {
+                acts.push(Action::Thaw { job: j.clone() });
+                let cd = n.cooldown.entry(j).or_default();
+                cd.until_ms = freeze::cooldown_until(cd.freezes.max(1), f.now_ms);
+            }
+            end_room(n, acts);
+            return false;
         }
         if sum < lack {
             // nothing more can free what it lacks: a room that froze a job waits for its memory, or for the head to go

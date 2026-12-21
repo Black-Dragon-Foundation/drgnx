@@ -203,6 +203,7 @@ impl<W: Write + 'static> Serve<W> {
             ),
         }
         let (platform, id) = (self.platform.clone(), job.0.clone());
+        let (job, undo_dir) = (job.clone(), dir.clone());
         self.call(
             &calls::CONTROL,
             "freeze",
@@ -213,7 +214,7 @@ impl<W: Write + 'static> Serve<W> {
                 platform.pause(b, &id)?;
                 villa::Result::Ok(())
             },
-            move |s, _b, done| match done.and_then(|d| d) {
+            move |s, b, done| match done.and_then(|d| d) {
                 Ok(()) => {
                     s.mark(&r.job, "paused", "the controller's freeze");
                     s.pool_reclaim(&r.job, reclaim_mib);
@@ -229,8 +230,20 @@ impl<W: Write + 'static> Serve<W> {
                     })
                 }
                 Err(e) => {
-                    annall::eline!("sleipnir serve: the freeze of {}: {e}", r.job);
-                    Next::Go
+                    // the freeze did not happen: the record (its one store) says the job runs again, and the controller
+                    // hears it, so no state waits for a freeze that never was
+                    annall::eline!(
+                        "sleipnir serve: the freeze of {} failed ({e}): undone; the job runs",
+                        r.job
+                    );
+                    if let Some(rec) = s.control_record(&job, |c| {
+                        c.frozen_since_ms = None;
+                        c.for_prio = None;
+                    }) {
+                        note_err("the control record", rec.write(b, &undo_dir));
+                    }
+                    s.ctl_step(Event::FreezeFailed(job), None)
+                        .map_or(Next::Go, |(_, n)| n)
                 }
             },
         );
