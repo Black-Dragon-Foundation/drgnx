@@ -358,6 +358,13 @@ A preset gives the facts, in its `[unit-keys]` table (the `cargo` preset has one
 that makes the tool start each test through the view program) and `view-skip-args` (the arguments of a test listing, which
 runs with no view).
 
+drgnx's own `nextest` stage is the example. Its two steps are two scripts: `build = ["bash",
+"test/jobs/nextest-build.sh", "--locked", "--features", "..."]` builds the test programs and nothing else (the preset's
+`executables` command then lists them and writes the binary list and the metadata under `$target/drgnx-view`), and
+`run = ["bash", "test/jobs/nextest-run.sh", GRAMMARS, MODELS, "--", "{rows}"]` runs nextest from those two files, with
+no build. `view-extra = { xtask = ["."] }` shows the xtask tests the whole tree, since they read the sources of other
+crates. The stage switches from `keys = "declared"` to `keys = "output"` only after the proof runs.
+
 ## Pass records
 
 A stage that sets `split = "units"` has one **pass record** per unit (a crate, a workspace package, a Go package, a
