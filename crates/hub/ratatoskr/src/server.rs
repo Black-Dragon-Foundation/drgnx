@@ -1648,6 +1648,7 @@ fn embed_idle(front: &Arc<Front>, shots: &crate::clock::Shots) {
     if g.writer.state() != urdr::StoreState::Ready {
         return;
     }
+    let st = g.writer.status();
     let shared = front.search.embed.clone();
     // a step still running (a round, a probe) keeps the next one away
     let Some(held) = crate::embed::Stepping::begin(&shared) else {
