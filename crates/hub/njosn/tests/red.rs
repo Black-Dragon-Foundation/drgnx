@@ -37,6 +37,11 @@ fn trace_text() -> String {
     String::from_utf8_lossy(&saman::lock(&annall::daily::capture_all())).into_owned()
 }
 
+/// Forget what was logged so far: a test that repeats a case shows only the trace of the run that failed.
+fn trace_clear() {
+    saman::lock(&annall::daily::capture_all()).clear();
+}
+
 /// The events of one listener, and how it ended.
 struct Seen {
     events: Vec<Event>,
@@ -807,6 +812,21 @@ fn raw_listener_install() -> i32 {
 #[test]
 fn r06_a_nested_install_gets_its_subtree_and_the_outer_keeps_it() {
     trace_on();
+    r06_once();
+}
+
+/// r06 fifty times in one process: its races (an answered open whose task exits first, a hello that comes with the
+/// stop) came back three times in single runs (runs cd-c2, b11-c41b, c43-pre1).
+#[test]
+fn r06b_a_nested_install_holds_over_fifty_runs() {
+    trace_on();
+    for _ in 0..50 {
+        trace_clear();
+        r06_once();
+    }
+}
+
+fn r06_once() {
     let (outer, inner) = saman::entry(|b| {
         let (fd_tx, fd_rx) = mpsc::channel();
         let (inner_tx, inner_rx) = mpsc::channel();
