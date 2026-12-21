@@ -966,10 +966,15 @@ fn a_collected_attempt_loses_its_private_output_folders_and_keeps_its_records() 
             eitri::fs::present(b, &own),
             "kept until the hub collects it"
         );
+        s.settle_due = false;
         s.handle(b, Frame::Done { r: jr() });
         assert!(
             !eitri::fs::present(b, &own),
             "the private output folder goes at the collect"
+        );
+        assert!(
+            s.settle_due,
+            "an attempt that leaves the live map owes the settle: a layer its lease held ends there"
         );
         assert!(eitri::fs::present(b, dir.join(RESULT)), "the result stays");
         assert!(
@@ -989,7 +994,7 @@ fn a_start_that_meets_a_folder_waiting_for_its_settle_waits_then_borrows_it() {
     saman::entry(|b| {
         use crate::sync::outputs::{Pool, key_of};
         let d = tempfile::tempdir().unwrap();
-        let (mut s, out, _calls, up) = serve(b, d.path());
+        let (mut s, out, calls, up) = serve(b, d.path());
         let root = d.path().join("root");
         let mut reg = crate::sync::register::Register::open(b, &root).unwrap();
         let mut one = reg.policy_or_builtin(1000 * GB, forseti::MachineRole::Dedicated);
@@ -1047,8 +1052,8 @@ fn a_start_that_meets_a_folder_waiting_for_its_settle_waits_then_borrows_it() {
             "the attempt waits, it does not end"
         );
         assert!(
-            !eitri::fs::present(b, dir.join("outputs")),
-            "nothing is built in the job's own folder"
+            saman::lock(&calls).launched.is_empty(),
+            "it is not launched in a folder of its own"
         );
         // the settle walks the folder and ends: the waiting launch borrows it
         assert!(s.settle_folders(b) == Next::Go);

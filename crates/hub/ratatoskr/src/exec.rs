@@ -528,7 +528,8 @@ async fn decide_session_job(
 }
 
 pub async fn start(f: &Front, c: &Caller, p: StartParams) -> Result<Started, Error> {
-    start_as(f, c, p, None).await
+    // boxed: the start holds a whole job spec across its awaits, over the dispatch arm's bound (`agent_core::ARM_MAX`)
+    Box::pin(start_as(f, c, p, None)).await
 }
 
 // a job the hub starts for a command it doesn't trust: in `stjorn::host` (the orchestration gates make it)

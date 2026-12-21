@@ -622,6 +622,47 @@ fn a_crash_between_record_and_rename_renames_again() {
     .unwrap();
 }
 
+// [D] tmpfs root (desktop restart, 2026-12-21: "an item's restart step failed", jobs/x1a292cfc2fa18.1, "Directory not
+// empty (os error 39)": its trash name `trash/4107` was given twice, and the other removal's `0` was in it) A trash name
+// whose folder is on disk is never given, and a restart that finishes a removal into a trash folder another removal
+// holds still moves the item there and empties it.
+#[test]
+fn a_taken_trash_name_is_not_given_and_a_restart_into_one_ends_the_removal() {
+    saman::entry(|b| {
+        use forseti::disk::state::Event;
+        let items = [item("jobs/a.1", ItemKind::JobFolder, 4 * DAY)];
+        let (t, mut reg) = folder(b, &items);
+        // a trash folder of another removal that did not end, at the name the counter gives next
+        let first = reg.next_trash(b).unwrap();
+        let n: u64 = first.trim_start_matches("trash/").parse().unwrap();
+        let taken = format!("trash/{}", n + 1);
+        eitri::fs::create_dir_all(b, t.path().join(&taken).join("0/y")).unwrap();
+        let next = reg.next_trash(b).unwrap();
+        assert_ne!(next, taken, "a name whose folder is on disk is not given");
+        assert!(!eitri::fs::present(b, t.path().join(&next)));
+        // a removal recorded into the taken name (a register from before the fix), then a crash before its rename
+        let e = evict("jobs/a.1", 3);
+        reg.transition(b, "jobs/a.1", Change::State(Event::Plan(e)), NOW)
+            .unwrap();
+        reg.transition(
+            b,
+            "jobs/a.1",
+            Change::State(Event::Renamed(taken.clone())),
+            NOW,
+        )
+        .unwrap();
+        let mut again = Register::open(b, t.path()).unwrap();
+        restart(b, &mut again);
+        assert!(
+            again.get("jobs/a.1").is_none(),
+            "the removal ended: {:?}",
+            again.state("jobs/a.1")
+        );
+        assert!(!eitri::fs::present(b, t.path().join(rel_of("jobs/a.1"))));
+    })
+    .unwrap();
+}
+
 // [D] tmpfs root (spec §6.1): an image goes by podman's `image rm`, never through the trash
 #[test]
 fn an_image_goes_by_podman_and_never_through_trash() {
