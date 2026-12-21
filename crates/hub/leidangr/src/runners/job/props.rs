@@ -699,8 +699,11 @@ impl Run {
         let before = snapshot(&self.store);
         let tracked = (self.stopped.clone(), self.ran_here.clone());
         let hold = self.store.pause_writer(b);
+        let held_from = self.store.seq();
         self.step(b, op);
         self.store.seal();
+        // whether the held store thread has a batch to commit when the crash comes (an op may stage nothing)
+        let holds_a_batch = self.store.seq() > held_from;
         let state = self.store.close(b, std::time::Duration::ZERO);
         assert!(
             matches!(state, urdr::StoreState::Stuck { .. }),
@@ -722,9 +725,15 @@ impl Run {
         // the forced end: the process ends, and the writer with it, with no commit of what it held
         hold.crash();
         self.store.join_writer();
+        // a held batch: the crash is a panic before its commit; nothing held: the thread reads the close and ends
+        let ended = if holds_a_batch {
+            urdr::state::End::Panicked
+        } else {
+            urdr::state::End::Closed
+        };
         assert_eq!(
             self.store.store_state(),
-            urdr::StoreState::Ended(urdr::state::End::Panicked),
+            urdr::StoreState::Ended(ended),
             "the crash ends the urdr store's thread before its commit"
         );
         self.store.reopen(b).unwrap();

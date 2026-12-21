@@ -643,8 +643,8 @@ impl Store {
 
     /// The turn ends: the open batch is numbered and handed to the store. An empty batch is not sent. A full store queue
     /// takes no number: the batch stays open, whole, and goes with the next seal (the owner's next turn, which the store's
-    /// next ack starts: an event, never a timer, and the owner never blocks). A read the queue refused after its write
-    /// goes with the next batch, which commits after this one.
+    /// next ack starts: an event, never a timer, and the owner never blocks). The batch's reads go with it, and run after
+    /// its commit and before its ack.
     pub fn seal(&mut self) {
         if self.poison {
             self.poison = false;
@@ -669,9 +669,7 @@ impl Store {
                 tracing::error!("runners: the job store has ended: a batch is not committed");
                 return;
             }
-            Sent::Taken { posts } => {
-                self.batch.posts = posts;
-            }
+            Sent::Taken => {}
         }
         self.seq += 1;
         if self.dirty {

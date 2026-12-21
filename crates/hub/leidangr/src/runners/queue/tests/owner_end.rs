@@ -635,6 +635,11 @@ fn a_rebuild_keeps_the_disk_sources_the_watchers_and_the_upgrade_drain() {
     .unwrap();
 }
 
+/// The connections that may write `jobs.db` while its urdr store is open: the store thread's owner connection, which
+/// writes every row, and its sync thread's, which only checkpoints (store batch 6c). No other one may hold the file.
+#[cfg(target_os = "linux")]
+const STORE_WRITERS: usize = 2;
+
 /// How many open file descriptors of this process hold the file PATH with a write mode: each SQLite connection that may
 /// write it holds one.
 #[cfg(target_os = "linux")]
@@ -697,7 +702,11 @@ fn jobs_db_has_one_writing_connection() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("jobs.db");
         let (q, mut out) = busy_queue(b, &rt, dir.path());
-        assert_eq!(writers_of(b, &file), 1, "the job store's connection only");
+        assert_eq!(
+            writers_of(b, &file),
+            STORE_WRITERS,
+            "the job store's connections only"
+        );
         // a run the queue learns from is kept in `rq_history`, through that connection
         let mut spec = blank_spec("x1");
         spec.command = vec!["make".into(), "check".into()];
@@ -708,7 +717,7 @@ fn jobs_db_has_one_writing_connection() {
         assert_eq!(rows_of(b, dir.path(), "rq_history"), 1, "the run is kept");
         assert_eq!(
             writers_of(b, &file),
-            1,
+            STORE_WRITERS,
             "after a write of the queue's own rows"
         );
         // a panic builds the state again: the old connection ends first, then the fresh one opens
@@ -717,7 +726,7 @@ fn jobs_db_has_one_writing_connection() {
             reached("the owner says it rebuilt", || rebuilt_told(&mut out)),
             "the owner rebuilt"
         );
-        assert_eq!(writers_of(b, &file), 1, "after a rebuild");
+        assert_eq!(writers_of(b, &file), STORE_WRITERS, "after a rebuild");
         assert_eq!(
             rows_of(b, dir.path(), "rq_history"),
             1,
@@ -783,7 +792,7 @@ fn a_closed_store_holds_no_connection_to_its_file() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("jobs.db");
         let mut store = jb::Store::open_writer(b, &file).unwrap();
-        assert_eq!(writers_of(b, &file), 1, "open");
+        assert_eq!(writers_of(b, &file), STORE_WRITERS, "open");
         assert_eq!(
             store.close(b, jb::CLOSE_BOUND),
             urdr::StoreState::Ended(urdr::state::End::Closed),

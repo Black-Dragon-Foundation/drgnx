@@ -110,6 +110,9 @@ pub struct Shared {
     /// The changes of the batches of the running group that wrote jobs (version, ids), in order: each batch's write adds
     /// its own in the transaction, and the publish hook takes them after the commit.
     staged: Mutex<Vec<(u64, Vec<String>)>>,
+    /// The reads of the running group's batches ([`Post`]), in order: each batch's write adds its own, and the publish hook
+    /// runs them after the commit, before the ack.
+    reads: Mutex<Vec<Post>>,
     /// The bus the commits publish on, once the hub gives one.
     bus: Mutex<Option<straumr::Bus>>,
 }
@@ -183,8 +186,8 @@ pub struct Writer {
 
 /// What a send of a batch came to.
 pub(super) enum Sent {
-    /// The batch is the store's; POSTS are the reads the full queue refused after its write (they go with the next batch).
-    Taken { posts: Vec<Post> },
+    /// The batch, with its reads, is the store's.
+    Taken,
     /// The channel is full: the batch, whole, back to the owner's open batch (it goes with the next seal).
     Full(Batch),
     /// The store has ended: its state says why.
@@ -247,6 +250,11 @@ impl Writer {
             let versions = std::mem::take(&mut *saman::lock(&s.staged));
             let bus = saman::lock(&s.bus).clone();
             transition(c, bus.as_ref(), versions, &s);
+            // the reads that waited for these batches see them; they run before the ack wakes the owner
+            let reads = std::mem::take(&mut *saman::lock(&s.reads));
+            for p in reads {
+                p(c);
+            }
         });
         let w = shared.clone();
         #[cfg_attr(not(any(test, feature = "test-support")), expect(unused_mut))]
@@ -354,9 +362,9 @@ impl Writer {
         self.handle.queued()
     }
 
-    /// Batch B (numbered by the owner) handed to the store, with its reads after its commit. Never a wait: a full queue
-    /// gives the batch back whole, and a read the queue refuses after its write is given back to go with the next batch
-    /// (which commits after this one, so the read still sees it).
+    /// Batch B (numbered by the owner) handed to the store as one write, with its reads: the write stages them, and the
+    /// publish hook runs them after the group's commit and before its ack (as the reads of the old writer ran), so what
+    /// they send is there when the owner hears the ack. Never a wait: a full queue gives the batch back whole.
     pub(super) fn send(&self, b: Batch) -> Sent {
         let Batch {
             seq,
@@ -365,12 +373,14 @@ impl Writer {
             ops,
             posts,
         } = b;
-        let rows: Arc<Mutex<Option<Vec<RowOp>>>> = Arc::new(Mutex::new(Some(ops)));
-        let body = rows.clone();
+        let parts: Arc<Mutex<Option<(Vec<RowOp>, Vec<Post>)>>> =
+            Arc::new(Mutex::new(Some((ops, posts))));
+        let body = parts.clone();
         let shared = self.shared.clone();
         let staged = version.map(|v| (v, ids.clone()));
         let sent = self.handle.enqueue(move |c| {
-            for op in saman::lock(&body).take().unwrap_or_default() {
+            let (ops, posts) = saman::lock(&body).take().unwrap_or_default();
+            for op in ops {
                 op(c).map_err(|e| {
                     tracing::error!("runners: the job store's batch {seq} fails: {e}");
                     urdr::Error::Refused(format!("batch {seq}: {e}"))
@@ -379,16 +389,18 @@ impl Writer {
             if let Some(change) = staged {
                 saman::lock(&shared.staged).push(change);
             }
+            saman::lock(&shared.reads).extend(posts);
             Ok(())
         });
         let at = match sent {
             Ok(at) => at,
             Err(urdr::Error::Full) => {
+                let (ops, posts) = saman::lock(&parts).take().unwrap_or_default();
                 return Sent::Full(Batch {
                     seq,
                     version,
                     ids,
-                    ops: saman::lock(&rows).take().unwrap_or_default(),
+                    ops,
                     posts,
                 });
             }
@@ -403,21 +415,7 @@ impl Writer {
                 self.base + seq
             );
         }
-        if posts.is_empty() {
-            return Sent::Taken { posts };
-        }
-        let reads: Arc<Mutex<Vec<Post>>> = Arc::new(Mutex::new(posts));
-        let run = reads.clone();
-        match self.handle.after_commit_post(at, move |c| {
-            for p in std::mem::take(&mut *saman::lock(&run)) {
-                p(c);
-            }
-        }) {
-            Ok(()) => Sent::Taken { posts: vec![] },
-            Err(_) => Sent::Taken {
-                posts: std::mem::take(&mut *saman::lock(&reads)),
-            },
-        }
+        Sent::Taken
     }
 
     /// Every commit from now on is published on BUS.
@@ -609,7 +607,7 @@ impl Sink {
                     p(c);
                 }
                 *acked = seq;
-                Sent::Taken { posts: vec![] }
+                Sent::Taken
             }
         }
     }

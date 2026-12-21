@@ -4915,18 +4915,18 @@ only. `get`, `rev` and `jobs` read both maps.
     stages the rows in the same step). It reads no file and never waits for the disk.
   - Each owner turn's rows are one `Batch`. At the end of the turn the owner numbers it (`seq`), hands it to the file's
     urdr store as one write with no answer (`urdr::Handle::enqueue`), and goes on. One batch has one store version.
-    The reads that wait for the batch (`Store::later`) go as one read after its commit (`after_commit_post`).
+    The reads that wait for the batch (`Store::later`) go in the same write, which stages them.
   - The urdr store's thread (`urdr:jobs.db`) owns the one writing connection, on the hub's disks. It commits up to 64
     waiting batches in one transaction (`OnFail::EndStore`, `Commit::Durable`: `synchronous = FULL`). A failure aborts
     the whole group: nothing of it is acknowledged, the store ends (`Ended(Failed)`), and the owner ends. The restart
     reads the file as the last ack left it.
-  - After a commit the store's publish hook puts each batch's change on the bus; then the store's acks move and its
+  - After a commit the store's publish hook puts each batch's change on the bus and runs the batches' reads (so what
+    they send is there when the owner hears the ack); then the store's acks move and its
     wake (`Writes.on_acks`) wakes the owner (`Msg::Acked`, a tell: it needs no permit, so a full mailbox does not stop
     it). The same wake comes when the store ends.
   - **A full store queue is `StoreBehind`, never a blocked owner.** The store's queue holds 256 requests. While it is
     half full, the owner decides no new start. A seal that meets a full queue takes no number: the batch stays open,
-    whole, and goes at the next seal, which the next ack starts (an event, not a timer). A read that the queue refuses
-    after its write goes with the next batch, which commits after it.
+    whole, with its reads, and goes at the next seal, which the next ack starts (an event, not a timer).
   - **Nothing outward leaves before its ack.** A frame to a runner, the answer to an asker, what the job layer gets and
     file work are thunks in the gate. The end of the turn binds each thunk to the batch of that turn. A thunk runs on the
     owner when its batch is acknowledged, in the order it was made.
