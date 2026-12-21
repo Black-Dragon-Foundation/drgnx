@@ -105,9 +105,16 @@ pub struct Remote {
 }
 
 impl RunnerCfg {
-    /// An attempt's grace on this runner: 600 s when its user lingers (its jobs outlive the link), 0 without.
+    /// The grace of an attempt on a runner whose user lingers (its jobs outlive the link).
+    pub const LINGER_GRACE: Duration = Duration::from_secs(600);
+
+    /// An attempt's grace on this runner: [`Self::LINGER_GRACE`] when its user lingers, 0 without.
     pub fn grace(&self) -> Duration {
-        Duration::from_secs(if self.linger { 600 } else { 0 })
+        if self.linger {
+            Self::LINGER_GRACE
+        } else {
+            Duration::ZERO
+        }
     }
 
     /// Refuses a config that could reach ssh as anything but a value: a host or name that reads as an option or

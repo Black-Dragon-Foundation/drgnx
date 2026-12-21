@@ -174,7 +174,7 @@ impl Core {
             r.next_check.hash(&mut h);
             r.check.is_some().hash(&mut h);
             r.upgrade.is_some().hash(&mut h);
-            r.enabled.len().hash(&mut h);
+            r.r.enabled.len().hash(&mut h);
             r.features.len().hash(&mut h);
             r.linger.hash(&mut h);
             // the pull that stands is what a placement gives a job to

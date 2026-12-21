@@ -1438,15 +1438,11 @@ impl Registry {
         };
         let rec = &rec;
         let cfg = self.serve_cfg(rec).await?;
+        // the record's opt-ins ride with the link in one message: no first hello is judged without them
         self.cfg
             .queue
             .dial(&*self.cfg.transport, &cfg, remote_of(rec))
             .await?;
-        self.cfg
-            .queue
-            .set_enabled(&rec.name, rec.enabled.clone())
-            .await
-            .map_err(owner)?;
         // the caller's list shows the link's state, not the `unreachable` of a dial not yet answered
         self.cfg
             .queue
@@ -1853,10 +1849,12 @@ fn remote_of(rec: &Record) -> RemoteRunner {
             forseti::Os::Linux
         },
         arch: rec.arch.clone(),
-        grace_s: if rec.linger { 600 } else { 0 },
+        // the grace of a lingering runner: whether it lingers is its `hello`'s word at each link (`Remote::grace`), never
+        // the record's of its add
+        grace_s: RunnerCfg::LINGER_GRACE.as_secs(),
         image: rec.image.clone(),
         role: forseti_role(rec.role),
-        enabled: Default::default(),
+        enabled: rec.enabled.clone(),
     }
 }
 

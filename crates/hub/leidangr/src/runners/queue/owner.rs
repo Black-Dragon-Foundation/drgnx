@@ -838,7 +838,8 @@ impl Queue {
     /// jobs are the store's, so none ends. What is not job state carries over: the readers of settings, the ends that
     /// waited for a tick, the disk register's sources, the telemetry watchers, the store's bus, the runners' upgrade
     /// drains and links (each says `hello` again and is ready at its `hello-ok`, as at a new link). The slots made
-    /// before it are of an older generation: their release is ignored. The keyed logs' redactors go, as at a hub
+    /// before it are of an older generation: their release is ignored. The copies of the registry's records (the
+    /// pauses, this machine's opt-ins) carry over. The keyed logs' redactors go, as at a hub
     /// restart. The old connection ends before the fresh one opens (one writing connection). False when the store does
     /// not open again: its file is gone from the old state, and the owner ends.
     pub(super) fn rebuild(&self, b: &saman::Blocking, st: &mut Core) -> bool {
@@ -897,6 +898,10 @@ impl Queue {
         fresh.outbox = std::mem::take(&mut st.outbox);
         fresh.disk.carry_sources(&mut st.disk);
         fresh.telemetry = std::mem::take(&mut st.telemetry);
+        // the copies of the registry's records (the pauses, this machine's opt-ins): the registry writes them only at a
+        // change, so the fresh state takes them, never an empty set (audit D5)
+        fresh.paused = std::mem::take(&mut st.paused);
+        fresh.local_enabled = std::mem::take(&mut st.local_enabled);
         for (name, mut r) in std::mem::take(&mut st.runners) {
             r.session.send(fresh.machine_frame(&name, r.r.role));
             r.session.send(Frame::Hello {

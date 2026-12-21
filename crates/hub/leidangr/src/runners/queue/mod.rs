@@ -695,8 +695,6 @@ struct Remote {
     /// The key facts of its last probe (recorded keys): replaced whole by each probe-result; none: unknown (no facts, or
     /// none read). The probe-result handler is the one writer.
     key_facts: Option<BTreeMap<String, String>>,
-    /// The opt-in container features the user allowed there, as (project, feature) (`runners/feature`).
-    enabled: BTreeSet<(Feature, ProjectId)>,
     /// `runner upgrade` drains it first: offered no job meanwhile ([`Queue::upgrade_drain`]).
     upgrade: Option<UpgradeDrain>,
     /// The hub restarts its `serve` on purpose now (an upgrade, the update's bundle copy, a changed flag: every
@@ -783,8 +781,6 @@ struct ReadyNow {
     /// What our jobs use there and what the rest of the machine uses, MiB (its ladder's reading).
     ours_mib: u64,
     others_mib: u64,
-    /// Whether a person works at the machine (the runner's word).
-    mode: forseti::ceiling::Mode,
 }
 
 /// What a runner's last `ready` said of its load, with the jobs the store holds frozen there ([`Core::load_in`]).
@@ -2042,7 +2038,6 @@ impl Queue {
                 probe_facts,
                 net: vec![],
                 key_facts: None,
-                enabled: BTreeSet::new(),
                 upgrade: None,
                 restarting: false,
                 version: Default::default(),
@@ -2167,7 +2162,8 @@ impl Queue {
         st.job(id).map(|j| j.spec)
     }
 
-    /// Runner NAME's opt-in features per project, as the registry's record has them.
+    /// Runner NAME's opt-in features per project, as the registry's record has them (`runner feature`; a link takes
+    /// them with its [`RemoteRunner`]).
     pub(super) fn set_enabled_in(
         &self,
         st: &mut Core,
@@ -2175,7 +2171,7 @@ impl Queue {
         enabled: BTreeSet<(Feature, ProjectId)>,
     ) {
         if let Some(r) = st.runners.get_mut(name) {
-            r.enabled = enabled;
+            r.r.enabled = enabled;
         }
     }
 
@@ -2307,7 +2303,9 @@ impl Queue {
     }
 
     /// Runner NAME on a new SESSION (a reconnect, or a changed profile): it says `hello` now and is ready at its
-    /// `hello-ok`; its strikes stay. False when no runner of that name is known.
+    /// `hello-ok`; its strikes stay. False when no runner of that name is known. REMOTE (a dial's) is the record as it
+    /// stands now: the queue's view takes it whole (a new image, role, trust or opt-in), so a new link never runs on the
+    /// view of the first one.
     ///
     /// The old session ends without a `Lost` (closing it stops its reader), so a health check that ran on it is dropped
     /// here, as `link_lost` drops one, never judged: a fresh check is due at once on the new link.
@@ -2317,12 +2315,16 @@ impl Queue {
         st: &mut Core,
         name: &str,
         session: Session,
-        _remote: Option<RemoteRunner>,
+        remote: Option<RemoteRunner>,
     ) -> bool {
         let gate = st.gate.clone();
-        let Some(role) = st.runners.get(name).map(|r| r.r.role) else {
+        let Some(r) = st.runners.get_mut(name) else {
             return false;
         };
+        if let Some(remote) = remote {
+            r.r = remote;
+        }
+        let role = r.r.role;
         let machine = st.machine_frame(name, role);
         let Some(r) = st.runners.get_mut(name) else {
             return false;
@@ -2403,7 +2405,7 @@ impl Queue {
     /// (MiB), and the jobs the store holds frozen there (the job store's `Frozen` phase, the one truth).
     pub(super) fn load_in(&self, st: &mut Core, name: &str) -> Option<RunnerLoad> {
         let r = st.runners.get(name)?.ready.as_ref()?;
-        let (ours, others, mode) = (r.ours_mib, r.others_mib, r.mode);
+        let (ours, others, mode) = (r.ours_mib, r.others_mib, r.state.mode);
         let frozen = st
             .store
             .live_arcs()

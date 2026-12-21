@@ -124,16 +124,33 @@ impl Registry {
         } else {
             self.record(name).await?
         };
+        let before = rec.clone();
         if paused.is_none() || rec.paused.is_none() {
             rec.paused = paused;
         }
         self.cfg.store.put(&rec).await.map_err(failed)?;
-        self.cfg
-            .queue
-            .set_paused(name, rec.paused.is_some())
-            .await
-            .map_err(owner)?;
+        let told = self.cfg.queue.set_paused(name, rec.paused.is_some()).await;
+        self.kept_or_undone(&before, told).await?;
         self.view(&rec).await
+    }
+
+    /// The record and the queue's copy of it stay one (audit D5): when the queue did not take the change (TOLD failed),
+    /// the record BEFORE it is put back and the queue's error is returned.
+    async fn kept_or_undone(
+        &self,
+        before: &Record,
+        told: villa::Result<()>,
+    ) -> Result<(), RegError> {
+        let Err(e) = told else {
+            return Ok(());
+        };
+        if let Err(undo) = self.cfg.store.put(before).await {
+            tracing::warn!(
+                "runners: {}: the record is not put back after the queue refused its change: {undo}",
+                before.name
+            );
+        }
+        Err(owner(e))
     }
 
     /// This machine's switches: the ones P gives are kept in its record (BY at NOW: `jobs` off is its pause), the queue
@@ -176,6 +193,7 @@ impl Registry {
     ) -> Result<wire::Runner, RegError> {
         self.turn(move |me| async move {
             let mut rec = me.local_stored().await?;
+            let before = rec.clone();
             set_feature(
                 &mut rec.enabled,
                 Trust::Mine,
@@ -184,11 +202,8 @@ impl Registry {
                 p.on,
             )?;
             me.cfg.store.put(&rec).await.map_err(failed)?;
-            me.cfg
-                .queue
-                .set_local_features(rec.enabled.clone())
-                .await
-                .map_err(owner)?;
+            let told = me.cfg.queue.set_local_features(rec.enabled.clone()).await;
+            me.kept_or_undone(&before, told).await?;
             me.view(&rec).await
         })
         .await

@@ -902,6 +902,8 @@ impl Queue {
                         // a runner that fills again may take what it refused for threads or other busy reasons
                         r.busy_held.clear();
                     }
+                    // one ceiling (audit D8): the floor test's and the room test's read the same value
+                    r.ceiling_mib = (frame.ceiling_mib > 0).then_some(frame.ceiling_mib);
                     r.ready = Some(ReadyNow {
                         // a state frame has no read time: the hub's arrival time stands for it
                         sampled_ms: Some(now.saturating_mul(1000)),
@@ -911,7 +913,6 @@ impl Queue {
                         on_battery,
                         ours_mib: frame.need_mib,
                         others_mib: 0,
-                        mode: frame.mode,
                         state: frame,
                         disk,
                     });
@@ -1237,6 +1238,10 @@ impl Queue {
             Frame::Ceiling { mib } => {
                 if let Some(r) = st.runners.get_mut(runner) {
                     r.ceiling_mib = (mib > 0).then_some(mib);
+                    // the last state's copy follows in the same write (audit D8): one ceiling for every test
+                    if let Some(ready) = r.ready.as_mut() {
+                        ready.state.ceiling_mib = mib;
+                    }
                 }
                 return;
             }
@@ -1278,6 +1283,13 @@ impl Queue {
                     .map(|d| (d.id.clone(), d.refused.clone(), d.why.text()))
                     .collect();
                 self.evicted_copies(b, st, runner, &each, now);
+                // what the runner removed may hold an input the hub thinks synced there: the list ends, and the next
+                // job's sync asks the runner what it has (audit D11)
+                if !done.is_empty()
+                    && let Some(r) = st.runners.get_mut(runner)
+                {
+                    r.synced.clear();
+                }
                 st.disk.evicted(runner, order, &done);
                 return;
             }

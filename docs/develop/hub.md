@@ -5192,7 +5192,8 @@ ceiling), so the first job of the order that fits gets the pull (`Queue::pull_re
 need and the free figure, the reason of a state that is not `fill`, or `NoPull` when the job fits and no pull stands:
 the runner settles after a start or answers an offer, and `jobs why` never words that as a lack of memory). A job whose
 least memory is over a runner's ceiling for one job is refused there (`BelowFloor`, a refusal that does not end by
-itself), and this machine's in-place admission says the same. The controller never refuses a `job`; it only
+itself), and this machine's in-place admission says the same. The ceiling is one value (audit D8): the `hello-ok`, each
+`state` and each `ceiling` frame write `Remote::ceiling_mib` and the last state's copy in the same step. The controller never refuses a `job`; it only
 learns of it (a job with no rows arms the settle). A runner hears `job-waiting` (`yes` when a waiting job passes the
 placement filter for it, and `head`: the first waiting job of the highest effective priority that passes it, with its
 need there, `Queue::tell_runners`) on change and after each `hello-ok`; its controller makes room from lower-priority
@@ -5388,7 +5389,7 @@ layer's finish). The queue keeps each key's last 5 runs per machine, and `forset
 between machines from each new row (`Learned::observe_run`). A bundle the runner took in times the link: its bytes
 over the time from its sending to the runner's next `sync-need` (`Learned::observe_transfer`), and a candidate's
 transfer counts its overlay's bytes unless an attempt there synced the same inputs (the queue remembers the last 64
-input keys per runner). A start is warm on a runner whose last `ready` lists the job's slot
+input keys per runner; an `evicted` frame that removed anything ends the list, audit D11). A start is warm on a runner whose last `ready` lists the job's slot
 (`sleipnir::sync::slot::SlotFamily::of(spec)`) and holds its image; `serve` lists the slot folders under its root and the
 images its attempts ran in. Every candidate's estimate reads the job's history on every machine, and the pick is
 `forseti::pick_with` with what was learned and each candidate's warmth. After a restart `queue::kept` reads `rq_rows`
@@ -5731,6 +5732,14 @@ and makes the health check due. `runners/switch` and `runner feature local` writ
 (`Registry::switch`, `Registry::local_feature`). `Registry::seed_queue`, at `connect_all`, gives the queue every stored
 pause and this machine's features; the local runner's switches were seeded before the queue opened (`seed_local`).
 `runners/list` names the pauser (`paused_by`). `runner unbench` is for strikes only.
+
+The record and the queue's copy stay one (audit D5-D7): when the queue refuses the change, the registry puts the record
+before it back (`kept_or_undone`); a rebuild of the queue's state after a panic carries the copies over
+(`Core::paused`, `Core::local_enabled`). A remote runner's opt-ins ride in its `RemoteRunner` (`enabled`), the queue's
+view of its record that each dial gives with the link in one message (`registry::remote_of`): the first link and every
+new one (`Queue::set_session_in` takes the view whole: a new image, role, trust or opt-in) never run on an older view.
+Its grace is always the lingering one (`RunnerCfg::LINGER_GRACE`); whether the runner lingers is its `hello`'s word at
+each link (`Remote::grace`), never the record's of its add.
 
 `Registry::add(host, trust, …)`, in order, each step a `sh -c` on the runner over the user's own ssh (the generated
 config, no terminal): `uname -m`, `uname -s`, `$HOME` and, on a Mac, `sysctl.proc_translated` (neither Linux nor

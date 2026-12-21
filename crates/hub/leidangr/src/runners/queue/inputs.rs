@@ -188,7 +188,7 @@ impl Queue {
         let own = if m == LOCAL {
             st.local_enabled.contains(&entry)
         } else {
-            r.is_some_and(|r| r.enabled.contains(&entry))
+            r.is_some_and(|r| r.r.enabled.contains(&entry))
         };
         let mine = m == LOCAL || r.is_some_and(|r| r.r.trust == RunnerTrust::Mine);
         if own || (mine && st.allow.allowed(project, "build-net", "mine")) {
@@ -235,7 +235,7 @@ impl Queue {
         let Some(r) = st.runners.get(m) else {
             return Some(Unreach::NoSource);
         };
-        let have = place::advertised(&r.features, &r.enabled, project, r.r.trust);
+        let have = place::advertised(&r.features, &r.r.enabled, project, r.r.trust);
         let image = b.derived.build.as_ref().filter(|ab| ab.kind == "image");
         let mut need = b.features.clone();
         // an image build needs podman there, as its probe says (a probe not in yet says nothing)
