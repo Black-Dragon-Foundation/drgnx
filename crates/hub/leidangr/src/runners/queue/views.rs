@@ -761,8 +761,8 @@ impl Queue {
     }
 
     /// The lines of `jobs why` for job ID's sizing (design §10): its key's estimate and where it came from, the need,
-    /// the probe slot, the warm mode and its record, and the `oom` attempts (with the end when the machine could not
-    /// give more). A job the store does not hold has none.
+    /// the settle rule of a key with no rows, the warm mode and its record, and the `oom` attempts (with the end when the
+    /// machine could not give more). A job the store does not hold has none.
     pub(super) fn sizing_lines(st: &Core, id: &str) -> Vec<String> {
         use forseti::why;
         let Some(q) = st.store.get(id) else {
@@ -791,11 +791,7 @@ impl Queue {
             why::estimate_line(&basis.estimate),
             why::need_line(&basis.estimate, jobs, unit_mib),
         ];
-        lines.extend(why::probe_line(
-            &basis.estimate,
-            q.spec.heavy(),
-            basis.settings.probes,
-        ));
+        lines.extend(why::no_rows_line(&basis.estimate).map(String::from));
         lines.extend(why::warm_lines(&basis.mode, &forseti::warm::record(&rows)));
         let end = match &q.phase {
             Phase::Ended(e) => match &e.how {

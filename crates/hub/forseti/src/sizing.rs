@@ -35,10 +35,6 @@ pub struct SizingSettings {
     pub keep_warm: usize,
     /// Warm rows older than this are pruned, seconds; the cold window is never pruned by age.
     pub keep_for_s: u64,
-    /// The most heavy jobs with no cold row (probes) that run at a time on one machine: an upper bound.
-    pub probes: u32,
-    /// A job whose `mem_max` is at least this share of the machine's usable memory is heavy, percent.
-    pub heavy_share_pct: u64,
     /// Sheds of one job by its runners' controllers and its contention OOMs: past it the job is protected (never shed
     /// again; its `oom` needs more than the machine), and one more eviction ends it `evicted` (the store counts them,
     /// [`Basis::evictions`](crate::grant::Basis)).
@@ -96,8 +92,6 @@ impl Default for SizingSettings {
             heavy_units: 3,
             keep_warm: 20,
             keep_for_s: 30 * 86_400,
-            probes: 4,
-            heavy_share_pct: 25,
             evict_max: 2,
             infra_setup_max: 2,
             stall_max: 1,
@@ -123,7 +117,7 @@ impl Default for SizingSettings {
 
 impl SizingSettings {
     /// The settings a repository's `.drgnx/settings.toml` may set: only what makes the rules safer. Each field of
-    /// REPO that is less safe than SELF's is ignored (fewer `cold_runs`, more `probes`, a lower `owed_share`, a longer
+    /// REPO that is less safe than SELF's is ignored (fewer `cold_runs`, more retries, a lower `owed_share`, a longer
     /// `freeze_max`); the rest is the safer of the two. The returned list names each field it refused.
     pub fn only_safer(&self, repo: &SizingSettings) -> (SizingSettings, Vec<&'static str>) {
         let mut out = self.clone();
@@ -140,8 +134,6 @@ impl SizingSettings {
         take("cold-runs", cold_runs >= self.cold_runs, &mut |o| {
             o.cold_runs = cold_runs
         });
-        let probes = repo.probes;
-        take("probes", probes <= self.probes, &mut |o| o.probes = probes);
         // a retry count: fewer retries is safer, so a project may lower one and never raise it
         let (setup, stall, strikes, unknown, bundle) = (
             repo.infra_setup_max,

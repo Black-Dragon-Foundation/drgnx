@@ -1,5 +1,5 @@
 //! The sizing lines of `jobs why` (job-sizing design §10): what a key's estimate is and where it came from, the need,
-//! the probe slot, the warm mode with its record, and the `oom` attempts. Pure text of the facts the caller gives;
+//! the settle rule of a key with no rows (allocator design 5.2), the warm mode with its record, and the `oom` attempts. Pure text of the facts the caller gives;
 //! nothing here reads a store.
 
 use crate::estimate::{Estimate, PartialWhy, Source, UnknownWhy};
@@ -85,31 +85,14 @@ pub fn need_line(e: &Estimate, jobs_n: u32, unit_mib: u64) -> String {
 pub const NO_ROWS_LINE: &str = "no rows: away or dedicated, it waits for the settle of the last start of a key with no rows (one per window); present, its estimate is half the machine's ceiling";
 
 /// [`NO_ROWS_LINE`] for a key with no rows at all; None for any other estimate.
-pub fn no_rows_line(_e: &Estimate) -> Option<&'static str> {
-    None
-}
-
-/// The probe slot: a heavy job whose key has no cold run reserves its whole cap and runs with at most PROBES such jobs
-/// on a machine. None for a job that is no probe.
-pub fn probe_line(e: &Estimate, heavy: bool, probes: u32) -> Option<String> {
-    let no_cold = matches!(
+pub fn no_rows_line(e: &Estimate) -> Option<&'static str> {
+    matches!(
         e,
-        Estimate::Unknown { .. }
-            | Estimate::Partial {
-                why: PartialWhy::NoColdRow,
-                ..
-            }
-    );
-    (heavy && no_cold).then(|| {
-        format!(
-            "probe: no cold run of this key yet, so it reserves its whole cap and shares {} on a machine with other probes",
-            if probes == 1 {
-                "its slot (1 probe at a time)".to_string()
-            } else {
-                format!("{probes} slots")
-            }
-        )
-    })
+        Estimate::Unknown {
+            why: UnknownWhy::NoRows
+        }
+    )
+    .then_some(NO_ROWS_LINE)
 }
 
 /// The warm mode of the key and its record: each warm prediction, newest first, as a hit or a miss.
@@ -263,27 +246,6 @@ mod tests {
         };
         assert_eq!(no_rows_line(&warm), None);
         assert_eq!(no_rows_line(&known(Source::Here)), None);
-    }
-
-    // [D] pure (design §10): the probe slot is named for a heavy job with no cold run only
-    #[test]
-    fn the_probe_line_names_the_slot_for_a_heavy_job_with_no_cold_run() {
-        let unknown = Estimate::Unknown {
-            why: UnknownWhy::NoRows,
-        };
-        assert_eq!(
-            probe_line(&unknown, true, 1).as_deref(),
-            Some(
-                "probe: no cold run of this key yet, so it reserves its whole cap and shares its slot (1 probe at a time) on a machine with other probes"
-            )
-        );
-        assert!(probe_line(&unknown, true, 2).unwrap().contains("2 slots"));
-        assert_eq!(
-            probe_line(&unknown, false, 1),
-            None,
-            "a light job is no probe"
-        );
-        assert_eq!(probe_line(&known(Source::Here), true, 1), None);
     }
 
     // [D] pure (design §10): the warm mode, how far it is from earned, and the record of each warm prediction
