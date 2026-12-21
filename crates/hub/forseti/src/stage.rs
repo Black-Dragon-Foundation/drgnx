@@ -61,7 +61,8 @@ pub struct StageId {
     /// An output-keyed stage (unit keys): the facts it names and the specs of its views. `Some` makes the stage's
     /// records output keys; its fixed part has no recorder fields. A stage is never traced and output-keyed.
     #[serde(default)]
-    pub output: Option<OutputCfg>,
+    /// Boxed: the identity is held across awaits in the hub's futures, which have a size limit.
+    pub output: Option<Box<OutputCfg>>,
 }
 
 impl StageId {

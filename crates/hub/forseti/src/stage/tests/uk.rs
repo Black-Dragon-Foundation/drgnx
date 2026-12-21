@@ -5,7 +5,7 @@ use crate::unitkey::ViewPath;
 
 fn output(cfg: OutputCfg) -> StageId {
     StageId {
-        output: Some(cfg),
+        output: Some(Box::new(cfg)),
         ..id()
     }
 }
