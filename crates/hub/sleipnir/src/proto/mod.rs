@@ -304,6 +304,7 @@ mod tests {
                         owed_mib: 264,
                     },
                     cache_margin_mib: 1024,
+                    backfill: None,
                 },
                 running: vec![r()],
                 slots: vec!["s1".into()],

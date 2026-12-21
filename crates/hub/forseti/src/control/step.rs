@@ -330,6 +330,7 @@ impl Cx<'_> {
             need_mib: self.f.running.iter().map(|r| r.need_mib).sum(),
             terms,
             cache_margin_mib: self.k.cache_margin_mib,
+            backfill: None,
         }
     }
 

@@ -640,6 +640,7 @@ impl<W: Write + 'static> Serve<W> {
             need_mib: 0,
             terms: Default::default(),
             cache_margin_mib: self.sizing.cache_margin_mib,
+            backfill: None,
         };
         self.send_state(&frame, &Last::default())
     }

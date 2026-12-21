@@ -931,6 +931,87 @@ fn the_draining_head_blocks_other_pulls() {
     assert_eq!(pulls(&a), 1, "{a:?}");
 }
 
+/// The state frame among ACTS.
+fn sent(a: &[Action]) -> StateFrame {
+    a.iter()
+        .find_map(|x| match x {
+            Action::Send(fr) => Some(fr.clone()),
+            _ => None,
+        })
+        .expect("a state frame")
+}
+
+/// [D] (the installed c42, 2026-12-21: a held 13.9 GB head, three smaller jobs waiting, nothing started; backfill
+/// approved by the user 2026-12-21) a runner that drains for a head that does not fit says a backfill window: the head's
+/// room exists when the running job ends by its estimate (30 s), with the spare room then. A job backfills when it
+/// ends before then or its room is spare then; a job with no estimate never does; every other job is still held.
+#[test]
+fn a_draining_runner_backfills_jobs_that_never_delay_the_head() {
+    let mut f = facts(MachineRole::Dedicated, Mode::Away);
+    f.avail_mib = 14_000;
+    // one running job: need and peak at its p95 (it owes nothing), 30 s of its wall_p95 left
+    let mut a = job("a", Priority::P3, 8000, 8000, 8000, 30.0);
+    a.peak_mib = 8000;
+    f.running = vec![a];
+    f.head = Some(Head {
+        job: id("h"),
+        est: est(13_900),
+        drain_here: true,
+    });
+    let (n, acts) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    assert_eq!(n.state, State::Hold(Reason::Drain { head: id("h") }));
+    let fr = sent(&acts);
+    // the head's need in the one formula: 13 900 and its cache margin (1390)
+    let need = 13_900 + 1390;
+    let room = fr.free_for_jobs_mib + 8000;
+    assert!(
+        fr.free_for_jobs_mib <= need,
+        "the head does not fit now: {fr:?}"
+    );
+    assert_eq!(
+        fr.backfill,
+        Some(Backfill {
+            before_s: 30,
+            spare_mib: (room - need - 1) as u64,
+        }),
+        "{fr:?}"
+    );
+    assert!(fr.takes_pulls(), "a draining runner with a window pulls");
+    let short = KeyEstimate {
+        wall_p95_s: Some(20.0),
+        ..est(4000)
+    };
+    let long_small = KeyEstimate {
+        wall_p95_s: Some(600.0),
+        ..est(100)
+    };
+    let long_big = KeyEstimate {
+        wall_p95_s: Some(600.0),
+        ..est(fr.backfill.unwrap().spare_mib + 1)
+    };
+    assert!(may_backfill(&short, &fr), "ends before the head can start");
+    assert!(may_backfill(&long_small, &fr), "its room is spare then");
+    assert!(!may_backfill(&long_big, &fr), "it would delay the head");
+    assert!(!may_backfill(&no_rows(), &fr), "no estimate: never");
+    assert_eq!(holds_for(&fr, &id("s"), &short), None);
+    assert_eq!(
+        holds_for(&fr, &id("b"), &long_big),
+        Some(&Reason::Drain { head: id("h") })
+    );
+    assert_eq!(
+        holds_for(&fr, &id("h"), &est(13_900)),
+        None,
+        "the head itself"
+    );
+    // no running job gives room back: no window, and only the head may start
+    f.running.clear();
+    f.avail_mib = 10_000;
+    let (_, acts) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    let fr = sent(&acts);
+    assert_eq!(fr.backfill, None, "{fr:?}");
+    assert!(!fr.takes_pulls());
+}
+
 #[test]
 fn start_takes_the_slowed_and_frozen_jobs_from_the_facts() {
     let mut f = facts(MachineRole::Shared, Mode::Away);

@@ -334,6 +334,54 @@ pub struct StateFrame {
     /// ([`fits`]).
     #[serde(default = "default_cache_margin")]
     pub cache_margin_mib: u64,
+    /// While the runner drains for a head that does not fit: the backfill window ([`backfill_window`]); none: no job but
+    /// the head may start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backfill: Option<Backfill>,
+}
+
+/// The backfill window of a runner that drains for a head (the allocator design, 5.2; approved by the user 2026-12-21).
+/// By the running jobs' wall estimates, the head's room exists in `before_s` seconds, and then `spare_mib` more than it
+/// needs. A smaller job may start beside the held head when it ends before then (its `wall_p95 <= before_s`) or its room
+/// is spare then (its estimate `<= spare_mib`), so it never delays the head.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Backfill {
+    pub before_s: u64,
+    pub spare_mib: u64,
+}
+
+/// The backfill window of the head with estimate HEAD on the machine of F, with FREE MiB free for jobs now: walk the
+/// running jobs by the time they end by estimate (`wall_p95 − elapsed`; a job with no `wall_p95` never counts), adding
+/// the room each gives back (its need and its owed growth), until the head fits ([`fits`]' need). None: the head does
+/// not fit even when they all end, so no time bounds a backfill.
+pub fn backfill_window(
+    _f: &Facts,
+    _s: &SizingSettings,
+    _head: &KeyEstimate,
+    _free: i64,
+) -> Option<Backfill> {
+    None
+}
+
+/// Whether a job with estimate EST may start beside the head a runner drains for, by that runner's FRAME: the frame
+/// has a backfill window, the job has a memory and a wall estimate (a job with none never backfills), and it ends
+/// before the head's room exists or its room is spare then. The room now is the one formula's, judged apart.
+pub fn may_backfill(_est: &KeyEstimate, _frame: &StateFrame) -> bool {
+    false
+}
+
+/// The reason FRAME's state holds JOB, with estimate EST, off its machine: [`State::holds`], except that a job that may
+/// backfill ([`may_backfill`]) is not held by the drain for another head.
+pub fn holds_for<'a>(frame: &'a StateFrame, job: &JobId, _est: &KeyEstimate) -> Option<&'a Reason> {
+    frame.state.holds(job)
+}
+
+impl StateFrame {
+    /// Whether the runner that said this frame may pull a job: in `fill`, or while it drains with a backfill window. The
+    /// runner's pull and the hub's standing pull read this one rule.
+    pub fn takes_pulls(&self) -> bool {
+        matches!(self.state, State::Fill)
+    }
 }
 
 /// The default `cache-margin-mib` of a frame that does not carry one.

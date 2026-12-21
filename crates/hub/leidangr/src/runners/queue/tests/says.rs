@@ -81,6 +81,7 @@ pub(super) fn state_frame_at(
                 ..FreeTerms::default()
             },
             cache_margin_mib: 1024,
+            backfill: None,
         },
         running,
         slots: said.slots.clone(),

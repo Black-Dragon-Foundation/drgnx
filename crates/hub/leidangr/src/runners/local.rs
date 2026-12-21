@@ -439,6 +439,7 @@ mod tests {
                 ..Default::default()
             },
             cache_margin_mib: 1024,
+            backfill: None,
         }
     }
 
@@ -497,6 +498,40 @@ mod tests {
             capped.mem_cap_mib, 6000,
             "the machine's ceiling caps the grant"
         );
+    }
+
+    // [D] pure (the installed c42, 2026-12-21; backfill approved by the user 2026-12-21): a machine that drains for a
+    // head with a backfill window admits a smaller job that ends before the head's room exists; a job that would
+    // delay the head is held for it
+    #[test]
+    fn an_in_place_job_backfills_beside_a_held_head() {
+        let mut spec = blank_spec("x1");
+        spec.mem_mib = forseti::Range {
+            min: 1024,
+            max: 8192,
+        };
+        let x1 = forseti::JobId("x1".into());
+        let mut fr = frame(20_000, 0, 0, 0);
+        fr.state = State::Hold(Reason::Drain {
+            head: forseti::JobId("h".into()),
+        });
+        fr.backfill = Some(forseti::control::Backfill {
+            before_s: 60,
+            spare_mib: 0,
+        });
+        let short = KeyEstimate {
+            wall_p95_s: Some(30.0),
+            ..est(Some(2000))
+        };
+        assert!(in_place(&x1, &spec, &short, &fr, true, None).is_ok());
+        let long = KeyEstimate {
+            wall_p95_s: Some(600.0),
+            ..est(Some(2000))
+        };
+        assert!(matches!(
+            in_place(&x1, &spec, &long, &fr, true, None),
+            Err(WaitReason::HeadProtection(_))
+        ));
     }
 
     // [D] pure (the c42 gate, 2026-12-20: its job waited on "local: room is kept for job X", X itself): a machine that

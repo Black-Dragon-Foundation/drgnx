@@ -148,6 +148,7 @@ mod tests {
             need_mib: 0,
             terms: Default::default(),
             cache_margin_mib: 0,
+            backfill: None,
         }
     }
 
