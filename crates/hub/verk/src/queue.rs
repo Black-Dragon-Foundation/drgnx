@@ -246,12 +246,13 @@ mod tests {
                 Box::pin(async { None })
             }
             fn notify(&self) {}
-            fn session_role(&self, sid: &str) -> Option<Role> {
-                match sid {
+            fn session_role<'a>(&'a self, sid: &'a str) -> BoxFuture<'a, Option<Role>> {
+                let role = match sid {
                     "m1" => Some(Role::Manager),
                     "w1" => Some(Role::Worker),
                     _ => None,
-                }
+                };
+                Box::pin(async move { role })
             }
         }
         saman::block_on_current(async {

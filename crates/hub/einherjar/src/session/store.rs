@@ -183,6 +183,49 @@ pub async fn record(db: &urdr::Handle, rec: Record) -> Result<(), urdr::Error> {
     .await
 }
 
+/// REC kept before its launch opens the session's socket: the row the socket's role is read from at its first bind
+/// (F6). A row that is there (a start again on a kept id) keeps all but who the session is (its role, folder and
+/// profile); [`record`] writes the rest once the launch is done.
+pub async fn record_first(db: &urdr::Handle, rec: Record) -> Result<(), urdr::Error> {
+    db.write(move |c| {
+        c.execute(
+            "insert into asession(sid, name, profile, role, cwd, task, job, acp, enforced, parent, at) \
+             values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) on conflict(sid) do update set \
+             profile = excluded.profile, role = excluded.role, cwd = excluded.cwd",
+            (
+                rec.sid,
+                rec.name,
+                rec.profile,
+                rec.role,
+                rec.cwd,
+                rec.task,
+                rec.job,
+                rec.acp,
+                i64::from(rec.enforced),
+                rec.parent,
+                rec.at,
+            ),
+        )?;
+        Ok(())
+    })
+    .await
+}
+
+/// Who session SID is as its row says: its role (`chat`, `worker`, `manager`; none when not set) and its profile. None
+/// when there is no row. The one source of a session's role for its sockets and its tools' checks (F6).
+pub async fn recorded_who(
+    db: &urdr::Handle,
+    sid: &str,
+) -> Result<Option<(Option<String>, String)>, urdr::Error> {
+    let s = sid.to_owned();
+    db.read(move |c| {
+        let mut q = c.prepare("select role, profile from asession where sid = ?1")?;
+        let mut rows = q.query_map([&s], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.next().transpose()?)
+    })
+    .await
+}
+
 /// SID's recorded role is ROLE (the user made it a manager).
 pub async fn set_role(db: &urdr::Handle, sid: &str, role: &str) -> Result<(), urdr::Error> {
     let (s, r) = (sid.to_owned(), role.to_owned());

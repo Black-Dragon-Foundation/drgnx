@@ -247,10 +247,10 @@ pub trait Hub: Send + Sync {
         Box::pin(async { Err("the debugger is the hub's: none here".to_string()) })
     }
 
-    /// The role of the hub's session SID (its matrix column); `None` for an id the hub does not hold.  The default (no
-    /// hub): none.
-    fn session_role(&self, _sid: &str) -> Option<norn::matrix::Role> {
-        None
+    /// The role of the hub's session SID (its matrix column), as its session record says now; `None` for an id the hub
+    /// has no record of.  The default (no hub): none.
+    fn session_role<'a>(&'a self, _sid: &'a str) -> BoxFuture<'a, Option<norn::matrix::Role>> {
+        Box::pin(async { None })
     }
 
     /// The question OP of the `code` tool (`search`, `symbols`, `outline`, …) with ARGS, about the project at ROOT, the

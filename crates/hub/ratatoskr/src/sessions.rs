@@ -378,14 +378,12 @@ pub struct Sessions {
     outside_live: OutsideTable,
     outside_next: std::sync::atomic::AtomicU64,
     store: OnceLock<Store>,
+    /// The bound sockets. A session's role is not kept here: each bind reads it from the session's `asession` row
+    /// ([`Sessions::recorded_who`]), the one record of who a session is (F6).
     live: Mutex<BTreeMap<String, Live>>,
-    /// Sessions made managers (Task 25): their socket also serves the manager tools.
-    managers: Mutex<BTreeSet<String>>,
     /// Codex sessions whose hooks subscribe to a kind: their socket also serves `before_tool`, which Codex's managed
     /// hook calls ([`crate::agents::before_tool_tool`]).
     before_tool: Mutex<BTreeSet<String>>,
-    /// Chats in a project: their socket also serves the pair tools (`read_file`, `edit_file`, `write_file`).
-    project_chats: Mutex<BTreeSet<String>>,
     /// Outside bridges connected now.
     outside: Arc<AtomicUsize>,
     /// The hub ends: every outside bridge's connection closes ([`Sessions::end_outside`]).
@@ -402,8 +400,6 @@ pub struct Sessions {
     /// The agent sessions whose process the hub waits for now (`crate::workbench`): one wait for each, whatever
     /// the number of bridges the agent has.
     pub(crate) agent_watch: Arc<Mutex<BTreeSet<String>>>,
-    /// The columns a session's abilities run as (`bridge` says them before the session opens).
-    whos: Mutex<BTreeMap<String, norn::matrix::Who>>,
 }
 
 /// The front's hold on its [`Sessions`]: the moves that are one turn of the owner (`open`, `close`, `manager_tools`) take
@@ -831,14 +827,11 @@ impl Sessions {
             outside: Arc::new(AtomicUsize::new(0)),
             outside_end: CancellationToken::new(),
             turns: saman::ordered::Ordered::new("sessions-turns"),
-            managers: Mutex::new(BTreeSet::new()),
             before_tool: Mutex::new(BTreeSet::new()),
-            project_chats: Mutex::new(BTreeSet::new()),
             front: OnceLock::new(),
             sockets: crate::clock::Shots::new(tree, "session-sockets"),
             search_tools: OnceLock::new(),
             agent_watch: Arc::default(),
-            whos: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -863,15 +856,38 @@ impl Sessions {
             .map_err(|e| internal(format!("the sessions' owner has ended: {e}")))?
     }
 
-    /// The columns session SID's abilities run as: said before the session opens, kept until it closes.
-    pub fn note_who(&self, sid: &str, who: norn::matrix::Who) {
-        saman::lock(&self.whos).insert(sid.to_owned(), who);
+    /// Who session SID is, as its `asession` row says now: its role (a row with no role is a worker's), its profile and
+    /// that profile's provider. None when it has no row (or the store is not open). Read at each bind and at each tool
+    /// call's role check, never kept: the row is the one record of who a session is, and a restart keeps it (F6).
+    pub async fn recorded_who(&self, sid: &str) -> Option<norn::matrix::Who> {
+        let db = self.store.get()?.db.clone();
+        let (role, profile) = match einherjar::session::store::recorded_who(&db, sid).await {
+            Ok(row) => row?,
+            Err(e) => {
+                tracing::warn!(sid, "cannot read a session's row: {e}");
+                return None;
+            }
+        };
+        let role = role
+            .and_then(|r| serde_json::from_value(serde_json::Value::String(r)).ok())
+            .unwrap_or(norn::matrix::Role::Worker);
+        let provider = self
+            .front
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .and_then(|f| f.settings.find_profile(&profile))
+            .and_then(|p| p.ai);
+        Some(norn::matrix::Who {
+            role: Some(role),
+            agent: Some(profile),
+            provider,
+        })
     }
 
-    /// The key of the plugin set that runs for session SID now, when its columns are known and it has abilities.
-    fn wants_plugins(&self, sid: &str) -> Option<String> {
+    /// The key of the plugin set that runs for session SID now, when it has a row and abilities.
+    async fn wants_plugins(&self, sid: &str) -> Option<String> {
+        self.recorded_who(sid).await?;
         let front = self.front.get().and_then(std::sync::Weak::upgrade)?;
-        saman::lock(&self.whos).get(sid)?;
         let set = front
             .core
             .plugins
@@ -953,21 +969,10 @@ impl Sessions {
             .and_then(|l| l.search.clone())
     }
 
-    /// Session SID is a manager: its next socket serves the manager tools too (an open socket is closed and opened
-    /// again by the caller).
-    pub fn mark_manager(&self, sid: &str) {
-        saman::lock(&self.managers).insert(sid.to_owned());
-    }
-
     /// Session SID is a Codex session with hooks: its next socket serves `before_tool` too.  Never behind the hook
     /// wrapper of the other tools: it runs the hooks itself, and never hooks itself.
     pub fn mark_before_tool(&self, sid: &str) {
         saman::lock(&self.before_tool).insert(sid.to_owned());
-    }
-
-    /// Session SID is a chat in a project: its next socket serves the pair tools too.
-    pub fn mark_project_chat(&self, sid: &str) {
-        saman::lock(&self.project_chats).insert(sid.to_owned());
     }
 
     /// Sessions are kept in DB, their directories made for the hub's main SOCKET under ENV (once; at start).
@@ -1103,7 +1108,7 @@ impl Sessions {
             profile: p.profile.map(|n| n.as_str().to_owned()),
             tracker: p.tools.map(|t| t.tracker),
             search,
-            plugins: self.wants_plugins(&sid),
+            plugins: self.wants_plugins(&sid).await,
         };
         // recorded before bound: a hub that dies in between leaves a row whose socket the next start binds
         insert(&store.db, &row)
@@ -1223,7 +1228,8 @@ impl Sessions {
     }
 
     async fn manager_tools_now(&self, sid: &str) {
-        let marked = saman::lock(&self.managers).contains(sid);
+        let role = self.recorded_who(sid).await.and_then(|w| w.role);
+        let marked = role == Some(norn::matrix::Role::Manager);
         let (row, debug) = {
             let live = saman::lock(&self.live);
             match live.get(sid) {
@@ -1241,7 +1247,8 @@ impl Sessions {
     }
 
     /// What ROW's socket serves, as plain data (call 16): the tracker tools as its task says, else as its profile says,
-    /// else on; the debugger's when DEBUG; the role's own tools (a manager's, a chat in a project's pair tools).
+    /// else on; the debugger's when DEBUG; the role's own tools (a manager's, a chat's pair tools). The role is the one
+    /// the session's `asession` row says now; a socket with no session row is a worker's.
     async fn caller_for(&self, row: &Row, debug: bool) -> Caller {
         let task = match row.task_entity() {
             Some(id) => crate::graph::task_tools(&self.tools, id).await,
@@ -1251,15 +1258,11 @@ impl Sessions {
             debug,
             ..crate::graph::tool_sets(task, row.tracker)
         };
-        let manager = saman::lock(&self.managers).contains(&row.sid);
-        let chat = saman::lock(&self.project_chats).contains(&row.sid);
-        let role = if manager {
-            norn::matrix::Role::Manager
-        } else if chat {
-            norn::matrix::Role::Chat
-        } else {
-            norn::matrix::Role::Worker
-        };
+        let role = self
+            .recorded_who(&row.sid)
+            .await
+            .and_then(|w| w.role)
+            .unwrap_or(norn::matrix::Role::Worker);
         Caller::hub(role, sets)
     }
 
@@ -1364,7 +1367,7 @@ impl Sessions {
     ) -> Option<PathBuf> {
         row.plugins.as_ref()?;
         let front = self.front.get()?.upgrade()?;
-        let who = saman::lock(&self.whos).get(&row.sid)?.clone();
+        let who = self.recorded_who(&row.sid).await?;
         let path = dir.join(paths::SESSION_PLUGINS_SOCKET);
         let listener = match bind_socket_async(&path).await {
             Ok(l) => l,
@@ -1569,11 +1572,9 @@ impl Sessions {
     async fn end(&self, store: &Store, sid: &str, why: &str) -> bool {
         let live = saman::lock(&self.live).remove(sid);
         saman::lock(&self.before_tool).remove(sid);
-        saman::lock(&self.project_chats).remove(sid);
         let Some(live) = live else {
             return false;
         };
-        saman::lock(&self.whos).remove(sid);
         // its sockets and directory are removed off the hub's workers (a removal that waits on the disk holds none)
         let socks: Vec<PathBuf> = std::iter::once(live.path.clone())
             .chain(live.gateway.clone())
@@ -2232,7 +2233,7 @@ mod tests {
         })
     }
 
-    // [D] LINE-P3-P9-INTERPLAY-1: a project chat's mark goes with its session, as the before-tool mark does
+    // [D] LINE-P3-P9-INTERPLAY-1: the before-tool mark goes with its session (a chat's role is its row's, not a mark)
     #[test]
     fn a_closed_sessions_marks_go_with_it() {
         saman::block_on_current(async move {
@@ -2243,10 +2244,8 @@ mod tests {
                 .open(params(json!({"agent": "s-1", "owner": me()})))
                 .await
                 .unwrap();
-            h.front.mcp.mark_project_chat(&a.sid);
             h.front.mcp.mark_before_tool(&a.sid);
             assert!(h.front.mcp.close(&a.sid).await.unwrap());
-            assert!(!saman::lock(&h.front.mcp.project_chats).contains(&a.sid));
             assert!(!saman::lock(&h.front.mcp.before_tool).contains(&a.sid));
             h.front.end_now().await;
         })

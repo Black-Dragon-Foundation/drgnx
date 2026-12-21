@@ -492,7 +492,12 @@ of the bridge's own kind wins over it, and no bridge has the kind `any` (`Identi
   outside agent's `ext:` id (`tools::plan::actor`). The hub side resolves it with `outside::who_for` (a session's columns,
   or an outside agent's binding read now with the caps) and `manager::gate_in`; `debug::agent::tool` and the
   record-conflict door (`records::tool_call`) take both. `verk::session_tools(sets, role)` is the one list a hub
-  session is served (`Sessions::caller_for` makes the caller it is served from); the unit test
+  session is served (`Sessions::caller_for` makes the caller it is served from). A hub session's role has one record,
+  its `asession` row (`chat`, `worker` or `manager`; a chat in a project and a plain chat alike are `chat`): the start
+  writes the row before the launch opens the socket, each bind reads the role from it (`Sessions::recorded_who`), and
+  each tool call's role check (`verk::Hub::session_role`) reads it again, so a call before the launch is done, or while
+  a restored session resumes, is judged by the record; `agents/role` changes the row, and the socket keeps no copy. The
+  unit test
   `a_session_list_is_the_outside_full_list_plus_the_hub_only_tools` keeps it equal to `tools_for_tier(Full)` plus
   `HUB_ONLY_TOOLS` and the role's own tools, so a new tool is placed on purpose. The full tier adds the debugger's six
   tools and the conflict tools (`OUTSIDE_FULL_TOOLS`). The debugger's six (`OUTSIDE_DEBUG_TOOLS`) follow the hub
@@ -710,7 +715,8 @@ is passed to the hub's `Hub::debug`, which gates each call by the matrix's `debu
 
 Abilities are served apart from the hub's own tools: `Sessions` binds `plugins.sock` (`SESSION_PLUGINS_SOCKET`) in the
 session's directory when the session opens with an approved, enabled plugin that has an ability and its columns are
-known (`bridge` calls `Sessions::note_who` first), and `bridge()` adds the `drgnx-plugins` entry beside `drgnx-search`.
+known (`Sessions::recorded_who` reads them from the session's `asession` row, which the start writes before the
+launch opens the socket), and `bridge()` adds the `drgnx-plugins` entry beside `drgnx-search`.
 A connection's tool list is made when it connects (`abilities::offered`): the abilities of `Plugins::abilities_for` the
 session's project, none when the `plugin.abilities` cell is Never; the tools of a plugin set are kept by its hashes.
 `mimir::Tool::name`/`description` return `&str`, so a name made at run time (`PLUGIN_ABILITY`) is served.
