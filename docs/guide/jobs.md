@@ -457,6 +457,7 @@ ratatoskr jobs pin add|rm ID | ratatoskr jobs pin list     # keep an artifact (b
 ratatoskr jobs artifacts [--kind K]                        # key, kind, size, holder, last use
 ratatoskr jobs pack show [WORKTREE] [--overlay DIR]        # the project file; what your overlay adds or replaces
 ratatoskr jobs pack lint FILE                              # file:line: reason, for each refusal
+ratatoskr jobs pack schema                                 # what this hub's pack reader knows, as JSON (the install contract)
 ratatoskr jobs retire NAME...                              # git worktree remove (never --force), then let go of its pins
 ratatoskr jobs project add PATH [--name N]                 # register the repository PATH is in; prints its id
 ratatoskr jobs project list                                # the registered projects: id, name, origin

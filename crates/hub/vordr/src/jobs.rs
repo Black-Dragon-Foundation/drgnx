@@ -61,7 +61,7 @@ pub fn parser_refusal(p: &str) -> String {
     }
 }
 
-const TOP: &[&str] = &[
+pub(crate) const TOP: &[&str] = &[
     "jobs",
     "project",
     "toolchains",
@@ -75,7 +75,7 @@ const TOP: &[&str] = &[
     "default-pipeline",
     "tools",
 ];
-const STAGE_ONLY: &[&str] = &[
+pub(crate) const STAGE_ONLY: &[&str] = &[
     "trace",
     "facts",
     "host",
@@ -99,7 +99,7 @@ const STAGE_ONLY: &[&str] = &[
     "prune",
     "progress",
 ];
-const ARTIFACT_ONLY: &[&str] = &[
+pub(crate) const ARTIFACT_ONLY: &[&str] = &[
     "trace",
     "kind",
     "keep",
@@ -114,8 +114,23 @@ const ARTIFACT_ONLY: &[&str] = &[
     "key-toolchain",
     "after",
 ];
-const TOOLCHAIN: &[&str] = &["image", "env"];
-const CACHE: &[&str] = &["kind", "env", "sharing", "budget-gib", "stats"];
+pub(crate) const TOOLCHAIN: &[&str] = &["image", "env"];
+pub(crate) const CACHE: &[&str] = &["kind", "env", "sharing", "budget-gib", "stats"];
+/// The keys a stage and an artifact both take besides their fields: the values of each are checked in place.
+pub(crate) const ENTRY_EXTRA: &[&str] = &["flaky", "recheck"];
+/// The placeholder words that stand alone (`{rows}`) and the ones that name something after a `:` (`{art:NAME}`).
+pub(crate) const PLACEHOLDERS: &[&str] = &[
+    "rows",
+    "src",
+    "out",
+    "build",
+    "jobs",
+    "deadline",
+    "island",
+    "scope",
+    "scope-features",
+];
+pub(crate) const NAMED_PLACEHOLDERS: &[&str] = &["art", "cache", "key"];
 const STATS: &[&str] = &["command", "reader"];
 const EXPECT: &[&str] = &["min-ran", "max-skipped"];
 const GATE: &[&str] = &["stages", "max-age"];
@@ -460,7 +475,26 @@ pub(crate) fn env_pairs(cx: &mut Cx, item: &Item, what: &str) -> Vec<(String, St
 /// A `{name}` in S that the pack may not use: unknown names are refused, the ones that ship later say so. `{key:NAME}`
 /// is allowed only where KEYS_OK (an `env` value). `${…}` and text that is no placeholder (`{ }`, `{1,2}`) pass.
 fn placeholders(cx: &mut Cx, span: Option<Range<usize>>, s: &str, keys_ok: bool) {
+    for name in placeholder_names(s) {
+        let head = name.split([':', '.']).next().unwrap_or("");
+        match head {
+            h if PLACEHOLDERS.contains(&h) => {}
+            "art" | "cache" if name.contains(':') => {}
+            "key" if name.contains(':') && keys_ok => {}
+            "key" => cx.err(span.clone(), "`{key:NAME}` is allowed only in `env`"),
+            "cell" | "shard" | "shards" | "input" => {
+                cx.err(span.clone(), format!("`{{{name}}}` {LATER}"))
+            }
+            _ => cx.err(span.clone(), format!("unknown placeholder `{{{name}}}`")),
+        }
+    }
+}
+
+/// The NAME of each `{NAME}` placeholder in S, in order: a word that starts with a lower-case letter. `${…}` and text
+/// that is no placeholder (`{ }`, `{1,2}`) are none.
+pub(crate) fn placeholder_names(s: &str) -> Vec<&str> {
     let b = s.as_bytes();
+    let mut out = vec![];
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'{'
@@ -473,24 +507,14 @@ fn placeholders(cx: &mut Cx, span: Option<Range<usize>>, s: &str, keys_ok: bool)
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b':' | b'_' | b'-'));
             if word {
-                let head = name.split([':', '.']).next().unwrap_or("");
-                match head {
-                    "rows" | "src" | "out" | "build" | "jobs" | "deadline" | "island" | "scope"
-                    | "scope-features" => {}
-                    "art" | "cache" if name.contains(':') => {}
-                    "key" if name.contains(':') && keys_ok => {}
-                    "key" => cx.err(span.clone(), "`{key:NAME}` is allowed only in `env`"),
-                    "cell" | "shard" | "shards" | "input" => {
-                        cx.err(span.clone(), format!("`{{{name}}}` {LATER}"))
-                    }
-                    _ => cx.err(span.clone(), format!("unknown placeholder `{{{name}}}`")),
-                }
+                out.push(name);
             }
             i += end + 2;
             continue;
         }
         i += 1;
     }
+    out
 }
 
 /// `{build}` and a bare `{out}` in S, a stage's string: only an artifact build has a build folder and an output; the
@@ -651,16 +675,10 @@ fn stats_def(cx: &mut Cx, item: &Item) -> Option<StatsDef> {
     })
 }
 
-fn entry(
-    cx: &mut Cx,
-    t: &dyn TableLike,
-    span: Option<Range<usize>>,
-    artifact: bool,
-) -> Option<Entry> {
-    let what = if artifact { "an artifact" } else { "a stage" };
-    let extra: &[&str] = if artifact { ARTIFACT_ONLY } else { STAGE_ONLY };
-    // the fields a stage or an artifact has: the schema's, less what belongs to toolchains and caches alone
-    let own: Vec<&str> = FIELDS
+/// The fields a stage or an artifact has: the schema's, less what belongs to toolchains and caches alone (each then adds
+/// its own: [`STAGE_ONLY`], [`ARTIFACT_ONLY`], and both [`ENTRY_EXTRA`]).
+pub(crate) fn entry_fields() -> Vec<&'static str> {
+    FIELDS
         .iter()
         .copied()
         .filter(|f| {
@@ -686,8 +704,18 @@ fn entry(
                     | "stats"
             )
         })
-        .collect();
-    cx.keys(t, &[&own, extra, &["flaky", "recheck"]], what);
+        .collect()
+}
+
+fn entry(
+    cx: &mut Cx,
+    t: &dyn TableLike,
+    span: Option<Range<usize>>,
+    artifact: bool,
+) -> Option<Entry> {
+    let what = if artifact { "an artifact" } else { "a stage" };
+    let extra: &[&str] = if artifact { ARTIFACT_ONLY } else { STAGE_ONLY };
+    cx.keys(t, &[&entry_fields(), extra, ENTRY_EXTRA], what);
     let line_of = |k: &str, t: &dyn TableLike| t.get_key_value(k).and_then(|(key, _)| key.span());
     let Some(name) = t.get("name").and_then(str_of) else {
         cx.err(span, format!("{what} needs a `name`"));
