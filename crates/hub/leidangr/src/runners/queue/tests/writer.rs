@@ -976,8 +976,13 @@ fn a_held_writer_holds_no_ping_and_no_pull() {
             let dir = tempfile::tempdir().unwrap();
             let (q, mut heard, mut answer) = one_runner(b2, dir.path());
             let hold = q.pause_writer(b2);
-            // r1's standing pull takes the job: its offer waits for the batch
-            q.submit_on_owner(job("xp", Priority::P4, T0), T0);
+            // r1's standing pull takes the job: its offer waits for the batch. The submit is the owner's own message: an
+            // ask that writes answers after the ack, which the held writer never gives (on the test's clock no bound ends
+            // that wait: the c46 gate's 300 s hang)
+            q.tell_owner(move |b, q, st| {
+                q.submit_in(b, st, job("xp", Priority::P4, T0), T0);
+                q.tick_soon();
+            });
             q.job_on_owner("xp");
             assert!(q.writer_seq() > q.writer_acked(), "a batch waits");
             assert!(q.held_effects() >= 1, "the offer waits");
