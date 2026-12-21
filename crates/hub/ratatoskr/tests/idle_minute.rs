@@ -98,9 +98,10 @@ fn origins_of(answer: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
-/// A file that changes in the idle minute of a hub WITH a local runner, beyond [`WRITES`]: none now. The runner's register and
-/// its line on the hub's stderr change in the start's tail, which the minute does not include; an entry here names the plan
-/// file that owns the runner's own writes (the plan's batch 8) if one shows again.
+/// A file that changes in the idle minute of a hub WITH a local runner, beyond [`WRITES`]: none now. The runner's register
+/// changes in the start's tail, which the minute does not include, and its lines go to its own log (`serve.err`, as a
+/// runner process's stderr goes to its own pipe), never to the hub's stderr; an entry here names the plan file that owns
+/// the runner's own writes (the plan's batch 8) if one shows again.
 const WRITES_RUNNER: &[(&str, &str)] = &[];
 /// What is wrong with the origins that woke: an origin in no table, a `DEBT` entry that did not wake, or an entry with
 /// no owner plan or an unknown class.

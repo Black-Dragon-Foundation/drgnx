@@ -1,5 +1,9 @@
 //! Tests only (`test` and the `test-support` feature): the local runner's `serve` on a thread of the test's process, on a
 //! double of the OS, behind a socket pair. The hub itself has one path, the child process of [`super`].
+//!
+//! The thread sets saman's log scope to `<runner root>/serve.err` ([`serve_log`]) before it runs `serve`, and every
+//! thread and task that `serve` starts carries it, as they carry the clock: the runner's lines go to its own file, as a
+//! runner process's stderr goes to its own pipe, and never to the stderr of the process the double runs in.
 
 use super::super::link::Session;
 use super::super::queue::{LOCAL, Queue, RemoteRunner};
@@ -7,6 +11,7 @@ use super::super::transport::{Channel, Channels, Redial};
 use sleipnir::serve::platform::Platform;
 use sleipnir::serve::{self, Config};
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -60,8 +65,44 @@ impl Probe {
     }
 }
 
+/// The in-process runner's own log, `<root>/serve.err`: where a runner process's stderr goes (a pipe of its own, never
+/// the hub's stderr). Its lines are not the hub's: a WARN of `serve` written to the hub's stderr changes a file of the
+/// hub (the idle-minute test's flake). None, with a WARN, when the file cannot be opened.
+fn serve_log(b: &saman::Blocking, root: &Path) -> Option<tracing::Dispatch> {
+    let path = root.join("serve.err");
+    match eitri::fs::append(b, &path, true) {
+        Ok(file) => {
+            let file = Arc::new(file);
+            Some(annall::daily::subscriber_to(
+                move || ServeLog(file.clone()),
+                false,
+            ))
+        }
+        Err(e) => {
+            tracing::warn!(
+                "runners: the local runner's log {} is not open: {e}",
+                path.display()
+            );
+            None
+        }
+    }
+}
+
+/// A writer of the in-process runner's log file.
+struct ServeLog(Arc<std::fs::File>);
+
+impl std::io::Write for ServeLog {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        (&*self.0).write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        (&*self.0).flush()
+    }
+}
+
 /// `serve` on CFG in a thread of its own, over a socket pair, with PROBE's thread started from that thread; the
-/// channels the hub's session takes.
+/// channels the hub's session takes. Every thread and task that `serve` starts writes its lines to [`serve_log`].
 pub(crate) fn link(cfg: &Config, platform: &Platforms, probe: &Arc<Probe>) -> villa::Result<Link> {
     let (hub, there) = UnixStream::pair().map_err(|e| villa::Error::io(e.to_string()))?;
     hub.set_nonblocking(true)
@@ -73,6 +114,8 @@ pub(crate) fn link(cfg: &Config, platform: &Platforms, probe: &Arc<Probe>) -> vi
     let (done, ended) = tokio::sync::oneshot::channel();
     let (cfg, platform, probe) = (cfg.clone(), platform.clone(), probe.clone());
     saman::spawn_thread("local-runner", move |b| {
+        // the runner's lines go to its own log, which every thread and task that `serve` starts carries
+        let _log = serve_log(b, &cfg.root).map(saman::log_scope);
         annall::done(probe.start(), "the runner's probe");
         let rc = serve::run_on(b, cfg, input, there, |c| platform(b, c));
         probe.end();
