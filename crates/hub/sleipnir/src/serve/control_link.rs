@@ -36,6 +36,12 @@ fn stall_of_pct(pct: f64) -> u64 {
     ((pct * WINDOW_US / 100.0).round() as u64).max(1000)
 }
 
+/// The controller's cores: the work slice's cpuset WORK_CPUS when the look read it (a timing island's cores are not
+/// ours: L5 of the 2026-12-21 utilization audit), else the limits' USABLE.
+pub(super) fn cores_of(work_cpus: u32, usable: u32) -> u32 {
+    if work_cpus > 0 { work_cpus } else { usable }
+}
+
 /// The share of a window of DT_MS ms in which a counter that rose from PREV to NOW µs stalled, percent.
 pub(super) fn pct(prev: u64, now: u64, dt_ms: u64) -> f64 {
     if dt_ms == 0 {
@@ -155,6 +161,9 @@ pub(super) struct Last {
     pub pressure: Pressure,
     /// False: no pressure file was read (the controller runs on the estimates alone).
     pub psi: bool,
+    /// The cores of the work slice's cpuset (L5 of the 2026-12-21 utilization audit: a timing island's cores are not
+    /// ours); 0 when no file says it, and the limits' `cores_usable` stands.
+    pub work_cpus: u32,
     pub jobs: BTreeMap<String, JobRead>,
     pub slots: Vec<String>,
     pub on_battery: bool,
@@ -174,7 +183,7 @@ pub(super) struct Side {
 #[derive(Debug)]
 pub(super) struct Link {
     /// The controller's own state; none until the first look.
-    ctl: Option<Ctl>,
+    pub(super) ctl: Option<Ctl>,
     pub(super) targets: Targets,
     win: Windows,
     pub(super) last: Option<Last>,
@@ -186,14 +195,11 @@ pub(super) struct Link {
     /// it does not fit (the pull replaces it).
     pub(super) next: Option<NextJob>,
     version: Version,
-    /// The end of the settle after a start of a job with no rows (a deadline the design sets: no event can say it).
-    pub(super) settle_at: Option<u64>,
-    /// The job whose offer armed that settle: if a later check refuses it, nothing started and the settle goes.
+    /// The job whose offer armed the settle (`Ctl::settle_until_ms`): if a later check refuses it, nothing started and the
+    /// settle goes.
     armed_by: Option<String>,
     /// The end of the window that a state of one window holds for (a start, a change of mode): a deadline of the design.
     pub(super) window_at: Option<u64>,
-    /// The bounded re-read the controller armed while it acts (5.3.4): a look is due then, as no event may come first.
-    pub(super) reread_at: Option<u64>,
     /// The jobs refused for a reason of the machine, until admitted or withdrawn.
     waits: BTreeSet<String>,
     /// Of those, the ones refused for the work disk: the disk check reads the free space for them.
@@ -238,10 +244,8 @@ impl Link {
             side: None,
             next: None,
             version: Version::first(e),
-            settle_at: None,
             armed_by: None,
             window_at: None,
-            reread_at: None,
             waits: BTreeSet::new(),
             disk_waits: BTreeSet::new(),
             pressure_waits: BTreeSet::new(),
@@ -257,6 +261,18 @@ impl Link {
     /// The controller's jobserver token total (5.3.4); none before its first look.
     pub(super) fn tokens(&self) -> Option<u32> {
         self.ctl.as_ref().map(|c| c.tokens)
+    }
+
+    /// The end of the settle after a start of a job with no rows (a deadline the design sets: no event can say it). The
+    /// controller's `Ctl` is its one store (L7 of the 2026-12-21 old-code audit); none before the first look.
+    pub(super) fn settle_at(&self) -> Option<u64> {
+        self.ctl.as_ref().and_then(|c| c.settle_until_ms)
+    }
+
+    /// The bounded re-read the controller armed while it acts (5.3.8): a look is due then, as no event may come first.
+    /// The controller's `Ctl` is its one store.
+    pub(super) fn reread_at(&self) -> Option<u64> {
+        self.ctl.as_ref().and_then(|c| c.reread_at_ms)
     }
 
     /// The controller's last `state` frame (the one the hub heard last); none before the first look. An offer's room is
@@ -298,7 +314,6 @@ impl Link {
     pub(super) fn unstart(&mut self, job: &str) {
         if self.armed_by.as_deref() == Some(job) {
             self.armed_by = None;
-            self.settle_at = None;
             if let Some(c) = self.ctl.as_mut() {
                 c.settle_until_ms = None;
             }
@@ -392,7 +407,7 @@ impl<W: Write + 'static> Serve<W> {
             ceiling_mib: last.ceiling_mib,
             user_need_mib: last.user_need_mib,
             swap: last.swap,
-            cores: self.limits.cores_usable,
+            cores: cores_of(last.work_cpus, self.limits.cores_usable),
             pressure: last.pressure.clone(),
             running,
             next,
@@ -475,7 +490,6 @@ impl<W: Write + 'static> Serve<W> {
                         out = Next::Stop;
                     }
                 }
-                Action::ArmSettle { at_ms } => self.link.settle_at = Some(*at_ms),
                 a => self.act(a, why, need_of),
             }
         }
@@ -685,17 +699,29 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     /// The settle of a job with no rows is over (the deadline of `settle_at` passed): the controller may start the next.
+    /// The deadlines are the controller's (`Ctl`): a passed one is taken off it here, so a look that is no window (which
+    /// would re-arm it) never leaves it in the past.
     pub(super) fn settle_tick(&mut self) -> Next {
         if self.link.window_at.is_some_and(|at| ctl_ms() >= at) {
             self.link.window_at = None;
             self.ready_due = true;
         }
-        if self.link.reread_at.is_some_and(|at| ctl_ms() >= at) {
-            self.link.reread_at = None;
+        let now = ctl_ms();
+        let (mut reread, mut settle) = (false, false);
+        if let Some(c) = self.link.ctl.as_mut() {
+            reread = c.reread_at_ms.is_some_and(|at| now >= at);
+            settle = c.settle_until_ms.is_some_and(|at| now >= at);
+            if reread {
+                c.reread_at_ms = None;
+            }
+            if settle {
+                c.settle_until_ms = None;
+            }
+        }
+        if reread {
             self.ready_due = true;
         }
-        if self.link.settle_at.is_some_and(|at| ctl_ms() >= at) {
-            self.link.settle_at = None;
+        if settle {
             return self
                 .ctl_step(Event::SettleDone, None)
                 .map_or(Next::Go, |(_, n)| n);
@@ -743,6 +769,7 @@ impl<W: Write + 'static> Serve<W> {
             swap,
             pressure,
             psi,
+            work_cpus: read.as_ref().map_or(0, |r| r.work_cpus),
             jobs,
             slots,
             on_battery: !m.on_ac,
@@ -819,8 +846,8 @@ impl<W: Write + 'static> Serve<W> {
                 return Next::Go;
             }
         };
+        self.link.targets = sizing.control.clone().with_io_pct(limits.io_full_pct);
         self.limits = limits;
-        self.link.targets = sizing.control.clone();
         self.sizing = sizing;
         if !self.hello || ceiling == 0 || ceiling == self.ceiling_told {
             return Next::Go;
@@ -858,6 +885,13 @@ mod tests {
         assert!(fresh);
         let v = p.pct[&Signal::MemSomeSystem];
         assert!((v - 5.0).abs() < 1e-9, "{v}");
+    }
+
+    // [D] (L5) the controller's cores are the work slice's cpuset when read: a timing island's cores are not ours
+    #[test]
+    fn the_cores_are_the_work_slices_cpuset() {
+        assert_eq!(cores_of(20, 24), 20);
+        assert_eq!(cores_of(0, 24), 24);
     }
 
     // [D] a read inside a window gives the last pressure and closes no window

@@ -96,9 +96,9 @@ impl<W: std::io::Write + 'static> Serve<W> {
         // waits: no kernel event exists for falling pressure (psi.rst: a trigger fires when a stall rises over its
         // threshold, never when it falls), and memory freed outside drgnx says nothing
         for at in [
-            self.link.settle_at,
+            self.link.settle_at(),
             self.link.window_at,
-            self.link.reread_at,
+            self.link.reread_at(),
         ]
         .into_iter()
         .flatten()

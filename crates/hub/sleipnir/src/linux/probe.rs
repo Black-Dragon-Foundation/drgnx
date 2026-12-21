@@ -144,6 +144,14 @@ impl Probe {
                 "memory.pressure",
                 false,
             ),
+            work_cpus: eitri::read_string(
+                b,
+                std::path::Path::new(&work_dir.join("cpuset.cpus.effective")),
+                eitri::SMALL_FILE,
+            )
+            .ok()
+            .and_then(|t| parse_cpu_list(&t).ok())
+            .map_or(0, |c| u32::try_from(c.len()).unwrap_or(u32::MAX)),
             jobs: Default::default(),
         };
         for (id, slice) in jobs {
@@ -170,7 +178,7 @@ impl Probe {
     }
 
     /// The machine at NOW, under LIMITS (which say whether the user's apps' pressure is read apart). What runs is the
-    /// scheduler's to fill in (`running`, `last_start`, `features`); another program's memory is only the lower
+    /// scheduler's to fill in (`running`, `features`); another program's memory is only the lower
     /// `MemAvailable`.
     pub fn machine(
         &self,
@@ -205,8 +213,6 @@ impl Probe {
             disk_unused_gib: 0,
             disk_health: Default::default(),
             on_ac: self.power(b).on_ac,
-            last_start: None,
-            last_start_small: false,
             running: vec![],
             features: vec![],
             reachable: true,
@@ -237,8 +243,6 @@ impl Probe {
                 disk_unused_gib: 0,
                 disk_health: Default::default(),
                 on_ac: true,
-                last_start: None,
-                last_start_small: false,
                 running: vec![],
                 features: vec![],
                 reachable: true,
@@ -638,6 +642,9 @@ pub struct PressureRead {
     /// Memory some of `system.slice`: with the user session's, the cgroups outside the work slice (the controller's
     /// memory row, the design 5.3.2; the system's own file also counts the stall of our slowed slices).
     pub mem_some_system_slice_us: u64,
+    /// The CPUs of the work slice's `cpuset.cpus.effective`: the cores our jobs may use, without a timing island's
+    /// (L5 of the 2026-12-21 utilization audit). 0: the file can't be read.
+    pub work_cpus: u32,
     pub jobs: std::collections::BTreeMap<String, JobRead>,
 }
 

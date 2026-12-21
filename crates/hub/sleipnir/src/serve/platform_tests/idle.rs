@@ -491,13 +491,27 @@ fn an_armed_re_read_is_the_one_wake_of_an_acting_controller() {
         let d = tempfile::tempdir().unwrap();
         let mut s = idle(b, d.path());
         assert!(s.next_wait() > super::super::READY_EVERY, "idle: no beat");
-        s.link.reread_at = Some(super::super::control_link::ctl_ms() + 1000);
+        // the controller's `Ctl` is the deadline's one store (L7 of the 2026-12-21 old-code audit)
+        s.link.ctl = Some(forseti::control::Ctl {
+            state: forseti::control::State::Fill,
+            settle_until_ms: None,
+            under_windows: 0,
+            reread_at_ms: Some(super::super::control_link::ctl_ms() + 1000),
+            slowed: vec![],
+            cooldown: Default::default(),
+            tokens: 1,
+            sent: None,
+            room_head: None,
+            room: None,
+        });
         assert!(
             s.next_wait() <= Duration::from_secs(1),
             "the re-read wakes: {:?}",
             s.next_wait()
         );
-        s.link.reread_at = None;
+        if let Some(c) = s.link.ctl.as_mut() {
+            c.reread_at_ms = None;
+        }
         assert!(
             s.next_wait() > super::super::READY_EVERY,
             "no re-read, no wake"

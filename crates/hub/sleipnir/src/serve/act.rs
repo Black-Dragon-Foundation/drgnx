@@ -95,12 +95,13 @@ impl<W: Write + 'static> Serve<W> {
                 self.freeze(job, *reclaim_mib, why, *for_prio, need_of(job));
             }
             Action::Thaw { job } => self.thaw(job),
-            Action::ArmReRead { at_ms } => self.link.reread_at = Some(*at_ms),
-            Action::DisarmReRead => self.link.reread_at = None,
             // the runner slice's weights: one CPU and IO weight, the pool's to write
             Action::RunnerWeights { cpu, .. } => self.pool_runner_weight(*cpu),
-            // the tokens are the controller's state: the pool reads them at its sizing after each look
+            // the tokens, the re-read and the settle are the controller's state (`Ctl`, their one store): the pool reads
+            // the tokens at its sizing after each look, and the wait reads the two deadlines
             Action::Tokens { .. }
+            | Action::ArmReRead { .. }
+            | Action::DisarmReRead
             | Action::Pull { .. }
             | Action::ArmSettle { .. }
             | Action::Send(_) => {}
@@ -132,7 +133,6 @@ impl<W: Write + 'static> Serve<W> {
             },
             move |s, _b, done| {
                 if let Ok(Some(slice)) = done {
-                    s.weights.remove(&slice);
                     s.pool_write(pool::Order::JobSlow { slice, mib }, |_| {});
                 }
                 Next::Go
@@ -294,7 +294,8 @@ impl<W: Write + 'static> Serve<W> {
             .max(1)
     }
 
-    /// Whether the controller slowed JOB (its record says so): the CPU weights of the priorities leave it alone.
+    /// Whether the controller slowed JOB (its record says so).
+    #[cfg(test)]
     pub(super) fn slowed(&self, job: &str) -> bool {
         self.live
             .values()
