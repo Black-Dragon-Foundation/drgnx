@@ -152,6 +152,14 @@ impl CoordDb {
         }
     }
 
+    /// The end of the writer [`CoordDb::spawn`] started: it stops and is joined, so the file's lease is free when this
+    /// returns; every clone's next write is refused. Nothing for a store on the hub's writer (its tree ends that one).
+    /// Blocking.
+    pub fn end(&self, _b: &saman::Blocking) {}
+
+    /// The writer [`CoordDb::spawn`] started ends with TREE (its stop runs [`CoordDb::end`]): a test's front.
+    pub fn register(&self, _tree: &saman::tree::Tree) {}
+
     /// The read lane of the file (the owner of the re-open of a replaced file).
     pub fn lane(&self) -> &Arc<Reopen> {
         &self.lane
@@ -668,6 +676,39 @@ pub(crate) mod tests {
                     .await
                     .unwrap();
             })
+        })
+        .unwrap();
+    }
+
+    /// The owned writer's end is joined: while a clone of the store still lives (as the hub's other holders do), `end`
+    /// frees the file's lease, a new store on the file writes, and the old clone's write is refused.
+    #[test]
+    fn the_owned_writer_ends_joined_and_frees_the_file() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("work.db");
+            let db = CoordDb::spawn(b, &file);
+            let kept = db.clone();
+            db.end(b);
+            drop(db);
+            // on a thread of its own: an open that waited for the old writer would hold the test, the bound fails it
+            let (tx, rx) = std::sync::mpsc::channel();
+            let f2 = file.clone();
+            let next = saman::spawn_thread("norn-test-next", move |b| {
+                saman::delivered(tx.send(CoordDb::spawn(b, &f2)), "test: the next store");
+            })
+            .unwrap();
+            // the file's lease is free after the end (a writer still held refuses the spawn, which never answers)
+            let again = skuld::wait_until("the next store opens", 10, || rx.try_recv().ok());
+            saman::join(b, next).unwrap();
+            saman::block_on_current(async {
+                again.write(hub_meta(), |_| Ok(())).await.unwrap();
+                assert!(
+                    kept.write(hub_meta(), |_| Ok(())).await.is_err(),
+                    "the ended writer refuses"
+                );
+            });
+            again.end(b);
         })
         .unwrap();
     }

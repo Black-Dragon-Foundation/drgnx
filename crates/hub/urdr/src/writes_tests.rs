@@ -218,7 +218,8 @@ fn isolate_answers_each_write_its_own_outcome_and_acks_the_group() {
 }
 
 // the lease: a writer of the file in another process (here: a lock that no lease of this process holds) refuses a
-// store and an owned connection; a second store of this process waits for the first one's end
+// store and an owned connection; a second store of this process is refused too while the first lives, and opens once
+// the first's joined end (`shutdown`) has returned
 #[test]
 fn a_second_writer_of_a_file_gets_conflict() {
     saman::entry(|b| {
@@ -241,16 +242,46 @@ fn a_second_writer_of_a_file_gets_conflict() {
         );
         drop(elsewhere);
         let (first, _h) = open(b, &path, Writes::default()).unwrap();
-        // the wait itself is `lease::tests`; here: the second store of this process opens once the first has ended
+        // on a thread of its own: an open that waited instead would hold the test, and the bound fails it
+        let (tx, rx) = std::sync::mpsc::channel();
         let second = {
             let path = path.clone();
             saman::spawn_thread("urdr-test-second", move |b| {
-                open(b, &path, Writes::default()).map(|(s, _)| s)
+                let got = open(b, &path, Writes::default()).map(|(s, _)| s);
+                let refused = matches!(got, Err(Error::Leased { .. }));
+                if let Ok(s) = got {
+                    s.shutdown();
+                }
+                saman::delivered(tx.send(refused), "test: the second open");
             })
             .unwrap()
         };
+        let refused = skuld::wait_until("the second open answers", 10, || rx.try_recv().ok());
+        assert!(
+            refused,
+            "a second store of this process is refused while the first lives"
+        );
+        saman::join(b, second).unwrap();
         first.shutdown();
-        saman::join(b, second).unwrap().unwrap().shutdown();
+        open(b, &path, Writes::default()).unwrap().0.shutdown();
+    })
+    .unwrap();
+}
+
+// each store thread names its file: a thread that is left (a store dropped without its end) says which store it was
+#[test]
+fn the_store_thread_names_its_file() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, h) = open(b, &dir.path().join("g.db"), Writes::default()).unwrap();
+        let name = saman::block_on_current(async {
+            h.on_owner()
+                .read(|_| Ok(std::thread::current().name().map(str::to_string)))
+                .await
+        })
+        .unwrap();
+        assert_eq!(name.as_deref(), Some("urdr:g.db"));
+        store.shutdown();
     })
     .unwrap();
 }
@@ -280,6 +311,48 @@ fn a_replaced_file_reopens_at_the_next_group() {
                 rows(&h).await,
                 vec![3],
                 "the new file at the path is written and read"
+            );
+            assert_eq!(h.state(), StoreState::Ready);
+            end(store).await;
+        })
+    })
+    .unwrap();
+}
+
+// the property test's smallest failing case, kept: a read after commit, then the file and its log moved away (outside
+// the hub, as a user does); the next group is refused, the store makes the file again, and the read lane reads the new
+// file (its old connections close without touching the new file's `-wal` and `-shm`)
+#[test]
+fn a_read_after_commit_then_a_moved_file_is_made_again_and_read() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("g.db");
+        let (store, h) = open(b, &path, Writes::default()).unwrap();
+        saman::block_on_current(async {
+            h.write(insert(1)).await.unwrap();
+            let seq = *h.acks().borrow();
+            let n = h
+                .after_commit(seq, |c| {
+                    Ok(c.query_row("select count(*) from t", [], |r| r.get::<_, i64>(0))?)
+                })
+                .await
+                .unwrap();
+            assert_eq!(n, 1);
+            for suffix in ["", "-wal", "-shm"] {
+                let from = dir.path().join(format!("g.db{suffix}"));
+                if eitri::fs::present_async(&from).await {
+                    eitri::rename_file_async(&from, &dir.path().join(format!("old.db{suffix}")))
+                        .await
+                        .unwrap();
+                }
+            }
+            let refused = h.write(insert(2)).await;
+            assert!(matches!(refused, Err(Error::Replaced)), "{refused:?}");
+            h.write(insert(3)).await.unwrap();
+            assert_eq!(
+                rows(&h).await,
+                vec![3],
+                "the file made again is written and read"
             );
             assert_eq!(h.state(), StoreState::Ready);
             end(store).await;

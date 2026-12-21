@@ -110,7 +110,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_holder_in_this_process_is_waited_for_and_one_elsewhere_is_refused() {
+    fn a_second_holder_is_refused_in_this_process_and_in_any_other() {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("x.db");
@@ -121,31 +121,28 @@ mod tests {
                 std::process::id().to_string(),
                 "the holder's PID"
             );
-            // the second open of this process waits for the first's end, then holds the lease
-            let (waits_tx, waits_rx) = std::sync::mpsc::channel();
+            // a second open of this process is refused at once, named by this process's PID (on a thread of its own:
+            // an open that waited instead would hold the test, and the bound below fails it)
             let (tx, rx) = std::sync::mpsc::channel();
             let second = {
                 let file = file.clone();
                 saman::spawn_thread("urdr-test-lease", move |b| {
-                    let got = Lease::take_noting(b, &file, || {
-                        saman::delivered(waits_tx.send(()), "test: the second open waits");
-                    });
-                    saman::delivered(tx.send(got.is_ok()), "test: the second lease");
-                    got
+                    let got = Lease::take(b, &file).map(drop);
+                    saman::delivered(tx.send(got), "test: the second lease");
                 })
                 .unwrap()
             };
-            saman::recv(b, &waits_rx).unwrap();
-            assert!(
-                rx.try_recv().is_err(),
-                "the second open waits while the first holds"
-            );
+            let got = skuld::wait_until("the second open answers", 10, || rx.try_recv().ok());
+            match got {
+                Err(Error::Leased { holder, .. }) => {
+                    assert_eq!(holder, std::process::id().to_string(), "the holder's PID");
+                }
+                other => panic!("a second holder of this process is refused: {other:?}"),
+            }
+            saman::join(b, second).unwrap();
             drop(first);
-            assert!(
-                saman::recv(b, &rx).unwrap(),
-                "the second open holds the lease after the first's end"
-            );
-            drop(saman::join(b, second).unwrap());
+            // the released lease is free for the next open
+            drop(Lease::take(b, &file).unwrap());
             assert_eq!(
                 eitri::read_string(b, &lock, 64).unwrap(),
                 "",
