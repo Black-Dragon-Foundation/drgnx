@@ -45,15 +45,6 @@ impl Reuse {
     }
 }
 
-/// What a run was predicted to be at its start: a cold build (all of its work) or a warm one (a reused folder at the
-/// same epoch with no heavy unit to rebuild).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Predicted {
-    Cold,
-    Warm,
-}
-
 /// What `HistRow::mem_peak_mib` means, as a number the row carries. Basis 2 is the job's `need`: `anon + shmem + (kernel −
 /// slab_reclaimable)` (see [`HistRow::mem_peak_mib`]); basis 1 left the reclaimable slab in; a row without the field (basis
 /// 0) counted the job's page cache too (Linux's `memory.peak`), which a build's written files inflated to many GiB, so an
@@ -80,13 +71,6 @@ pub struct RowSizing {
     pub jobs: u32,
     #[serde(default)]
     pub reuse: Reuse,
-    /// The prediction at the run's start; none: made before the prediction existed.
-    #[serde(default)]
-    pub predicted: Option<Predicted>,
-    /// The reservation the run would have had as a warm run (`warm × reserve-margin`), MiB; 0: it had no warm figure.
-    /// A warm prediction is a hit when the peak is at or under it.
-    #[serde(default)]
-    pub warm_figure_mib: u64,
     /// `cpu_s ≥ 0.9 × cores × wall_s`: the run used all its cores.
     #[serde(default)]
     pub censored_cpu: bool,
@@ -112,8 +96,6 @@ impl Default for RowSizing {
             censored_mem: false,
             jobs: 0,
             reuse: Reuse::default(),
-            predicted: None,
-            warm_figure_mib: 0,
             censored_cpu: false,
             units: vec![],
             peak_par: 0,

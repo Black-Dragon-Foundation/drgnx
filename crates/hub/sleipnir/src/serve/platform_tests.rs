@@ -1825,8 +1825,8 @@ fn serve_start_resumes_what_was_paused() {
         );
         assert_eq!(
             saman::lock(&calls2).unpaused,
-            ["j1"],
-            "a start lets the left one go"
+            ["j1_1"],
+            "a start lets the left one go, by its run id"
         );
     })
     .unwrap();

@@ -225,14 +225,14 @@ a timer or a count of runs.
   `censored_mem` (the true need is above the peak: an `oom` at its cap, or an eviction above the reservation), `jobs`,
   `reuse` (`none`, `other-epoch`, `same-epoch`; `same-epoch` only for a warm start of a job that borrows a kept output
   folder: a job with no output folder, or a scratch one, reused nothing, so its rows are cold, one run makes its key
-  known, and it is sized by its use, not as a probe; held-inputs findings, P3), `predicted` (`cold` or `warm`), `warm_figure_mib`, `censored_cpu` and
+  known, and it is sized by its use, not as a probe; held-inputs findings, P3), `censored_cpu` and
   `units` (the 20 biggest unit peaks). `queue::record_run` is the one writer; it prunes with `estimate::keep` in the same
   call, so the table and the queue's list agree. `keep(rows, settings)` keeps exactly the rows that a reader reads: the
   memory rows and the passes that `of` reads for each mode (a censored row only inside the window), the newest
   `warm-hits` rows (the warm mode), the newest 20 undisturbed cold passes (`history::CPU_COLD_KEPT`, the CPU limit) and
   the rows of the expected time and the disk need. So a prune never changes an estimate, the warm mode, the CPU limit
-  or the expected time (a property test asserts it). No estimate reads `predicted` and `warm_figure_mib` since the one
-  estimator; the rows still carry them.
+  or the expected time (a property test asserts it). The offer's guess (`predicted`) and its warm figure
+  (`warm_figure_mib`) left the row and the table with the one estimator (jobs.db step 13): no reader was left.
 - **The key estimate** (`estimate::of(rows, RunMode, &ShedHistory, evict_max) -> KeyEstimate`, pure; allocator design
   5.2): the one formula for each figure, read from the newest `WINDOW` (20) rows of the run mode (warm: a folder at the
   same epoch, not censored; else cold). `mem_p95_mib` is the nearest-rank p95 of the `need` peak, so with fewer than 20
