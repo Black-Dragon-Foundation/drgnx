@@ -1,7 +1,8 @@
-//! What the queue keeps about checks (docs/develop/hub.md, "Runners: checks"): the jobs in flight by identity (a job
-//! with the identity of one in flight joins it), the author's recent passes (reused for a day), the checks under way
-//! (their end is told once, when every stage's row is final), the waits that were told (once each, at ten minutes) and
-//! the chain `jobs why` follows. Pure: the queue feeds it and reads it under its own lock.
+//! What the queue keeps about checks (docs/develop/hub.md, "Runners: checks"): only the waits that were told (once each,
+//! at ten minutes, [`Checks`]). The rest is the job store's, read at each look: the jobs in flight by identity (a job
+//! with the identity of one in flight joins it), the passes, the checks under way (their end is told once, when every
+//! stage's row is final). This module also has the pure helpers for them and the chain `jobs why` follows. The queue's
+//! owner thread is its one caller.
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -140,7 +140,7 @@ impl Queue {
         if let Some(h) = now_health
             && let Err(e) = st.store.set_health(name, Some(&h))
         {
-            tracing::warn!("runners: {name}: its health in runtime.db: {}", e.message());
+            tracing::warn!("runners: {name}: its health in jobs.db: {}", e.message());
         }
         let Some(r) = st.runners.get_mut(name) else {
             return;

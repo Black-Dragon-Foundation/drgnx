@@ -150,7 +150,8 @@ pub(crate) struct Core {
     pub(super) drain_off: BTreeMap<String, u64>,
     pub(super) drain_gave_up: BTreeSet<String>,
     pub(super) drain_evicted: BTreeSet<String>,
-    /// The checks under way and the jobs in flight by identity ([`super::checks`]); the passes are the job store's.
+    /// The waits told once ([`super::checks`]); the checks under way, the jobs in flight and the passes are the job
+    /// store's.
     pub(super) checks: super::checks::Checks,
     /// What the announcements said last of each waiting job ([`super::waits::Said`]); its waits are the store's.
     pub(super) said: super::waits::Said,
