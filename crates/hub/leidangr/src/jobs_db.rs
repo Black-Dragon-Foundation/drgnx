@@ -387,6 +387,11 @@ mod tests {
     // the committed dump is what the code makes; migrated equals fresh from every dump; a second open is current
     urdr::schema_tests!(super::SCHEMA);
 
+    /// The number of the chain's last step: where every migration ends (a new step moves it, no test names it).
+    fn newest() -> String {
+        super::SCHEMA.steps.last().map_or(1, |s| s.to).to_string()
+    }
+
     /// [D] (the c41 install, 2026-12-20: "jobs.db: unknown variant `Evicted`" stopped the runners) A jobs.db at 7 that a
     /// hub of the older names wrote opens at 8, and every old name reads as its new meaning.
     #[test]
@@ -431,7 +436,7 @@ mod tests {
                     r.get(0)
                 })
                 .unwrap();
-            assert_eq!(n, "11", "at the newest number");
+            assert_eq!(n, newest(), "at the newest number");
             let body: String = c
                 .query_row("select body from job where id = 'j1'", [], |r| r.get(0))
                 .unwrap();
@@ -488,7 +493,7 @@ mod tests {
                     r.get(0)
                 })
                 .unwrap();
-            assert_eq!(n, "11", "at the newest number");
+            assert_eq!(n, newest(), "at the newest number");
             let tables: i64 = c
                 .query_row(
                     "select count(*) from sqlite_schema where type = 'table' \
