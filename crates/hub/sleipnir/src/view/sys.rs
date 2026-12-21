@@ -22,6 +22,8 @@ pub struct CapSets {
     pub effective: [u32; 2],
     pub permitted: [u32; 2],
     pub inheritable: [u32; 2],
+    /// The bounding set (one bit for each capability): a new user namespace starts it full, so it is put back.
+    pub bounding: u64,
 }
 
 /// What the probe needs of the machine: a namespace, a file write and the caller's ids.
@@ -414,14 +416,41 @@ impl Sys for Real {
                 data.as_mut_ptr(),
             )
         })?;
+        let mut bounding = 0u64;
+        for cap in 0..64u64 {
+            // SAFETY: prctl with PR_CAPBSET_READ takes one integer and returns 1, 0, or -1 (EINVAL past the last cap)
+            let r = unsafe { libc::prctl(libc::PR_CAPBSET_READ, cap as libc::c_ulong, 0, 0, 0) };
+            if r < 0 {
+                break;
+            }
+            if r == 1 {
+                bounding |= 1 << cap;
+            }
+        }
         Ok(CapSets {
             effective: [data[0].effective, data[1].effective],
             permitted: [data[0].permitted, data[1].permitted],
             inheritable: [data[0].inheritable, data[1].inheritable],
+            bounding,
         })
     }
 
     fn set_caps(&self, caps: &CapSets) -> io::Result<()> {
+        // the new namespace gave a full bounding set; drop what the caller did not have (this needs the caps that the
+        // namespace gave, so it comes before the capset that takes them away)
+        for cap in 0..64u64 {
+            // SAFETY: prctl with PR_CAPBSET_READ takes one integer and returns 1, 0, or -1 (EINVAL past the last cap)
+            let r = unsafe { libc::prctl(libc::PR_CAPBSET_READ, cap as libc::c_ulong, 0, 0, 0) };
+            if r < 0 {
+                break;
+            }
+            if r == 1 && caps.bounding & (1 << cap) == 0 {
+                // SAFETY: prctl with PR_CAPBSET_DROP takes one capability number
+                check_int(unsafe {
+                    libc::prctl(libc::PR_CAPBSET_DROP, cap as libc::c_ulong, 0, 0, 0)
+                })?;
+            }
+        }
         let mut head = CapHeader {
             version: CAP_V3,
             pid: 0,

@@ -554,7 +554,7 @@ fn bwrap_runs_inside_the_view() {
         let out = script(
             b,
             &fx,
-            "bwrap --unshare-user --ro-bind / / --dev /dev --proc /proc echo nested",
+            "bwrap --unshare-user --ro-bind / / --dev-bind /dev /dev --proc /proc echo nested",
         );
         assert_eq!(out.status.code(), Some(0), "{}", out.stderr_text());
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "nested");
