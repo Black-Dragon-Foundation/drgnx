@@ -102,11 +102,14 @@ enum Begun {
 }
 
 /// The digest of the artifact (PROJECT, VARIANT, KIND and KEY) when this runner holds it whole and the digest is WANT.
+/// An image artifact is held only when IMAGE_HAS says podman has the image of its record (`podman image inspect` in
+/// `serve`; a test passes its own).
 fn held(
     b: &saman::Blocking,
     root: &Path,
     (project, variant, kind, key): (&str, Variant, &str, &ArtifactKey),
     want: &str,
+    image_has: &dyn Fn(&str) -> bool,
 ) -> Option<String> {
     if want.is_empty() {
         return None;
@@ -129,7 +132,9 @@ fn held(
             .ok()?,
         )
         .ok()?;
-        crate::artifact::image::id_of(b, &rec.id).ok()?;
+        if !image_has(&rec.id) {
+            return None;
+        }
     }
     Some(have)
 }
@@ -316,7 +321,9 @@ impl<W: Write + 'static> Serve<W> {
                     "import-begin",
                     Some(hold),
                     move |b| {
-                        if let Some(d) = held(b, &root, (&project, variant, &kind, &key), &digest) {
+                        let image_has = |id: &str| crate::artifact::image::id_of(b, id).is_ok();
+                        let what = (project.as_str(), variant, kind.as_str(), &key);
+                        if let Some(d) = held(b, &root, what, &digest, &image_has) {
                             return Ok(Begun::Held(d));
                         }
                         let mut i =
@@ -695,4 +702,59 @@ fn read_at(b: &saman::Blocking, path: &Path, offset: u64, max: usize) -> std::io
         ));
     }
     Ok(buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // [D] pure (F-10 of the runner-faults table): an `import-begin` of an image artifact this runner holds whole, with the
+    // digest the hub names, is held only while podman has the image of its record; no podman is run: the check is passed
+    // in
+    #[test]
+    fn a_held_image_artifact_needs_its_podman_image() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path().join("root");
+            let k = ArtifactKey("i".repeat(64));
+            let store = Store::at(&root);
+            let mut reg = Register::open(b, &root).unwrap();
+            let part = store
+                .begin(b, "p", Variant::Gate, "image", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            let rec = crate::artifact::image::Recorded {
+                id: "abc".into(),
+                source: "built".into(),
+                reference: None,
+            };
+            let json = serde_json::to_vec(&rec).unwrap();
+            eitri::replace_file(
+                b,
+                &part.path().join(crate::artifact::image::RECORD),
+                json.as_slice(),
+            )
+            .unwrap();
+            let there = part.commit(b, &mut reg, 10).unwrap();
+            let digest = content_digest(b, &there).unwrap();
+            let what = ("p", Variant::Gate, "image", &k);
+            assert_eq!(
+                held(b, &root, what, &digest, &|_| false),
+                None,
+                "podman lacks it"
+            );
+            assert_eq!(
+                held(b, &root, what, &digest, &|id| id == "abc"),
+                Some(digest.clone()),
+                "podman has the record's image"
+            );
+            assert_eq!(
+                held(b, &root, what, "sha256:other", &|_| true),
+                None,
+                "another digest is no hold"
+            );
+        })
+        .unwrap();
+    }
 }
