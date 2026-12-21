@@ -682,7 +682,7 @@ impl Terms {
                 && live(s)
             {
                 return Err(villa::Error::invalid(format!(
-                    "terminal {id} is open in another Emacs"
+                    "terminal {id} is open in another editor"
                 )));
             }
             let t = st.terms.get_mut(id).expect("just found");

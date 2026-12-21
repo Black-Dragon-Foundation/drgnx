@@ -170,7 +170,7 @@ mod tests {
                 "--project",
                 "/x",
             ],
-            &["apply", "drgnx-process", "--outside", "--kind", "emacs"],
+            &["apply", "drgnx-process", "--outside", "--kind", "vim"],
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }

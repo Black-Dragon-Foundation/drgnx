@@ -53,7 +53,7 @@ define_class!(
     unsafe impl NSObjectProtocol for AppDelegate {}
 
     unsafe impl NSApplicationDelegate for AppDelegate {
-        /// Lisp decides (it asks when `ns-confirm-quit` is set, then kills Emacs): AppKit is told to wait.
+        /// Lisp decides (it asks when `ns-confirm-quit` is set, then kills the host): AppKit is told to wait.
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
             deliver(MacEv::Menu(0, APP_QUIT));

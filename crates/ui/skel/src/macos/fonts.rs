@@ -1,6 +1,6 @@
 //! The fonts Core Text opens, for the glue's font driver (`glue/src/font.rs`); the faces are `text.rs`'s.
 //!
-//! An open font is a `CTFont` made from a face's PostScript name at the pixel size Emacs asks for
+//! An open font is a `CTFont` made from a face's PostScript name at the pixel size the host asks for
 //! (`macfont_open`), so its metrics are already device pixels; glyphs and their bounds come from Core Text a page at a
 //! time, for the glue's glyph tables.
 
@@ -344,7 +344,7 @@ pub fn with_cmap<R>(handle: u64, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
 }
 
 /// Test hook: register the font file at `path` for this process (`CTFontManagerRegisterFontsForURL`, process scope),
-/// as an app installing a font while Emacs runs.  Core Text then posts its registered-fonts notification.
+/// as an app installing a font while the host runs.  Core Text then posts its registered-fonts notification.
 #[cfg(feature = "test-hooks")]
 pub fn register(path: &str) -> bool {
     let url = objc2_foundation::NSURL::fileURLWithPath(&NSString::from_str(path));

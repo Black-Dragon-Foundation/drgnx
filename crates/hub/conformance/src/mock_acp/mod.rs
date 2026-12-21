@@ -4,7 +4,7 @@
 //! `protocolVersion: 2` gets it from the Claude and Codex personalities (`v2.rs`: the turn ends at `state_update idle`,
 //! background work is listed, `bg:*` words); every other personality answers 1.
 //!
-//! A prompt's text is a program, one word-line per step (a port of `test/fixtures/mock-acp.el`'s words):
+//! A prompt's text is a program, one word-line per step:
 //!
 //! | line | what the turn does |
 //! |---|---|

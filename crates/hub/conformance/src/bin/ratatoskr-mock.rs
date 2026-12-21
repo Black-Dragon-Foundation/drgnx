@@ -3,7 +3,7 @@
 //! - `llm --script FILE [--log FILE] [--tls CA_FILE] [--parent PID]` prints `MOCK-LLM-PORT N` and serves a scripted
 //!   provider on 127.0.0.1.  With `--tls` it makes a certificate authority and a leaf for `localhost` and 127.0.0.1
 //!   at start, writes the CA's certificate (PEM, no key) to CA_FILE, prints `MOCK-LLM-CA CA_FILE` before the port
-//!   line and serves TLS; the keys stay in memory.  Else plain.  A port of `test/fixtures/mock-llm.el`.  The
+//!   line and serves TLS; the keys stay in memory.  Else plain.  The
 //!   script is a JSON array of answers `{path, match?, status, delay_ms, body, headers, once, chunks, content_type,
 //!   no_end}`; the first whose `path` is a prefix of the request path and whose `match` occurs in the body answers,
 //!   else 404 `{}`.  `once` answers once and goes; `status` 0 never answers; `chunks` `[[delay_ms, text]…]` streams

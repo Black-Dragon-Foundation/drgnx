@@ -43,7 +43,7 @@ usable prefix.
 ```
 
 `manifest.json` is written at start: `{format: "drgnx-recording", version: 1, normalize: 1, scrub: 1, status:
-"incomplete", provenance: "mock" | "live", started, ended, drgnx_commit, nidhogg_version, build: "release" | "test",
+"incomplete", provenance: "mock" | "live", started, ended, drgnx_commit, build: "release" | "test",
 adapters, providers, profiles, worktree, connections, caps, spend, lint, roots}`. `roots` names the run's state, data,
 home and temp directories (`{"$STATE": PATH, …}`), so a replay elsewhere can normalize the recorded bodies; `export`
 keeps it. `record stop` fills `status` (`complete` when the command run ended 0, else `incomplete`), `ended` and `lint`;
@@ -238,7 +238,7 @@ disk register removes keeps its run, with the replay marked gone. An `incomplete
 
 ## The commands
 
-The commands are `ratatoskr recording …`: native, no Emacs. A recording is a hub of its own on a fresh root, so it
+The commands are `ratatoskr recording …`: native. A recording is a hub of its own on a fresh root, so it
 never reads or writes the user's own hub.
 
 - `recording start NAME [--cap-usd N] [--cap-weekly P] [--max-minutes M] [--root DIR] [--mock]` makes `DATE-NAME`
@@ -285,7 +285,7 @@ hooks are not changed: the user's own settings call `agents hook EVENT --record 
 them: directory, manifest `status`, `provenance`, `started`, the size (`--sizes`; `st_blocks`, so what the disk really
 holds) and the state. `ratatoskr recording pin NAME` and `unpin NAME` keep or release one.
 
-**On the disk register.** The setting `drgnx-recordings-root` (an absolute folder, level user or machine; unset: no
+**On the disk register.** The setting `recordings.root` (an absolute folder, level user or machine; unset: no
 recordings are counted) names where the org folder keeps its recordings (`recordings/drgnx/`). The hub's `recordings`
 source (`R/records/disk.rs`) reports each directory under it that holds a `manifest.json` as a `recording` item. A
 recording is evictable after **30 days** unused (the directory's modification time; the recording kind's `KindPolicy::idle_s`), and
@@ -305,8 +305,7 @@ removed as a link, never followed. The refusals are recorded by the register lik
 
 **The bundle** is `bundle/` in a run: `run.json` (the command's exit), and what the test writes while its hub is
 still up, because the hub dies with the test: `transcript.json` (the sessions' normalized transcripts) and `work.db`
-(`graph/backup`'s copy). The hub log, the screenshots and the jank reports are not collected yet (the smoke script runs
-in a batch Emacs, which makes none).
+(`graph/backup`'s copy). The hub log, the screenshots and the jank reports are not collected yet.
 
 **Export** (`recording export NAME --to DIR`) refuses a run whose manifest is not `provenance: "mock"` when DIR is under
 `test/fixtures/recordings/`, one over 256 KiB, a non-empty destination, and (running the lint over the run) one with
@@ -320,62 +319,6 @@ run's roots, the `cwd` of the first payload (`$WT`) and the user's home (`$HOME`
 that still names a path in the parent folder of the home (another user's folder) is refused, and nothing is made.
 Live recordings stay in the org folder; only payloads made neutral this way, and exports of mock runs, go into the
 repository.
-
-## The smoke row
-
-`test/ui/drgnx-agents-smoke-test.el` (`drgnx-agents-smoke/`) is the script of the live run, as a test: a real hub in its
-own process, this Emacs the editor, two worker sessions (a gateway profile and a plain one) that each edit a file of a
-toy project (fixed identity and dates, so its base commit is the same everywhere), ask for the edit's permission (the
-card shows; allowed), record a decision through the hub's MCP tool and commit. It runs three ways: with
-`DRGNX_RECORD` (the outside ends recorded; `DRGNX_SMOKE_PROFILES=mock` for the scripted mocks, `live` for the profiles
-in your own settings), with `DRGNX_REPLAY` (backed by that recording), and with neither, the default: the repository's
-`test/fixtures/recordings/smoke-mock` replayed at speed 0, strict, with no keys, in CI. Its asserts hold in all of them
-(card, reply, the decision in work.db, the sessions end); a replay adds that the normalized transcript equals the
-recording's and that the misses file is empty. Without the fixture it fails with "no recording at …".
-
-The mock fixture was made with `DRGNX_SMOKE_PROFILES=mock bin/drgnx record start smoke-mock -- test`, then `record
-stop smoke-mock` and `record export smoke-mock --to test/fixtures/recordings/smoke-mock` (with `DRGNX_RATATOSKR_BIN`
-naming a test-hooks hub, `ratatoskr-mock` beside it, in a container: the batch run is the host's otherwise).
-Re-record it, from the mocks only, when the hub's side of the ACP handshake changes: a replay then fails "replay
-miss: initialize differs … re-record" (last: 2026-11-11, `clientCapabilities._meta` for the `_drgnx/panel`
-extension).
-
-Not in the script yet: the fork of a turn into a new process (no wire method reaches `fork_conversation`), and the
-editor chat through the gateway on a cheap model (the mocks have no provider for it). The live run adds them when they
-can be driven.
-
-## The host-session smoke run
-
-Yours to start, never an agent's. It spends a capped amount of real credit and subscription share, so it runs only
-when you say go, after agents part 5 is in.
-
-**Before:** a release build of the runtime (`drgnx runtime build`), Node and `@agentclientprotocol/claude-agent-acp`
-0.93.0 or newer on the host, your normal login (Claude) and your OpenRouter key as the editor hands it over. No
-container, no dedicated key. Set a credit limit on the OpenRouter key if you like, and read your Claude weekly usage on
-the usage page (the "before" share). The profiles it uses are `claude (Kimi via OpenRouter)` and `claude` in your own
-settings (`drgnx-agents-profiles`).
-
-1. In a host harness session (its own Emacs and hub on a fresh state root, never your daily one), with the org
-   folder's `DRGNX_RECORDINGS` set so the run lands there (`recordings/drgnx/DATE-smoke-live/`):
-
-   ```
-   DRGNX_SMOKE_PROFILES=live bin/drgnx record start smoke-live --cap-usd 5 --cap-weekly 3 --max-minutes 20 -- test --ui
-   ```
-
-   The caps are $5 on OpenRouter (the gateway refuses past the run's budget; the key's own limit is the second wall)
-   and 3 % of a weekly Claude limit (read `pace/get`, or your usage page, before and after). `--max-minutes 20` ends
-   the command.
-2. Stop it yourself when the usage page shows 3 points more than before, or the OpenRouter activity page shows $5, or a
-   turn runs over 5 minutes: end the command (C-c); the run stays `incomplete` and is still a usable prefix.
-3. `bin/drgnx record stop smoke-live` must exit 0 (lint pass).
-4. Replay it at once, for nothing:
-   `bin/drgnx replay smoke-live --speed 0 --strict -- test --ui`. It must pass with no misses. Optional: `--speed 1`
-   in a visible session, to watch it at live pace.
-5. Look afterwards: `report.md` (counts, the caps, the stall, the lint), the spend by provider against OpenRouter's
-   activity page, your Claude share before and after, `bundle/work.db`'s rows (the decisions, spend rows), the toy
-   project's files and the agents' commits, and an empty `misses.jsonl`.
-6. The run stays in the org folder: commit it there with explicit paths (the org folder's pre-commit hook lints
-   staged `recordings/`). Never copy it into this repository: only `record export` of a mock run goes there.
 
 ## Reader-thread stall
 
@@ -405,8 +348,7 @@ milliseconds, the look moves off the reader thread.
 - `crates/hub/conformance/src/bin/ratatoskr-mock.rs`: `llm --replay DIR [--speed N] [--misses FILE] [--parent PID]`;
   `crates/hub/conformance/src/mock_acp/replay.rs`: `acp --replay DIR --as KIND [--speed N] [--misses FILE] [--roots
   JSON] [--strict]`.
-- `crates/hub/ratatoskr/src/recording_cli.rs` (`ratatoskr recording lint`), `core/drgnx-record.el` and
-  `bin/drgnx` (`cmd_record`, `cmd_replay`): the commands.
+- `crates/hub/ratatoskr/src/recording_cli.rs` (`ratatoskr recording lint`): the commands.
 
 ## Tests
 
@@ -438,8 +380,3 @@ milliseconds, the look moves off the reader thread.
 - `cargo nextest run -p domr --test it -E 'test(/^replay_strict::/)'` (pattern C: the test is the hub): `strict_fails_a_replay_that_left_recorded_lines_unused`,
   `without_strict_the_same_replay_ends_clean`, `a_sigterm_ends_the_replay_as_stdin_closing_does`,
   `a_sigterm_does_not_count_the_hubs_notification_it_raced`, `a_replay_under_another_root_sends_its_own_paths`.
-- `test/unit/drgnx-record-cli-test.el` (`drgnx-record-cli/`): the lint fails on a planted key without printing it (needs
-  `DRGNX_RATATOSKR_BIN`), `export-never-copies-the-bundle`, `export-keeps-the-manifests-roots-and-normalizes-the-streams`,
-  `export-refuses-over-256-kib`, a live run, a refusing lint; `stop` and a failing lint; the repository's fixtures lint
-  clean. The fake keys are built from two parts.
-- `test/ui/drgnx-agents-smoke-test.el`: the smoke row above.
