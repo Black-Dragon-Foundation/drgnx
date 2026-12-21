@@ -111,6 +111,7 @@ pub mod doctor;
 pub use kvedja::door_cli;
 pub mod editor;
 pub mod embed;
+pub mod eval;
 pub use kvedja::embed_serve;
 pub use muninn::embed_direct;
 pub use muninn::eval_cli;

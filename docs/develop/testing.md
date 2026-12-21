@@ -206,6 +206,19 @@ process-wide state under plain `cargo test`).
 The debug adapters run live in their own image; see [debugging.md](debugging.md), "Live adapters: the image", and
 [ci.md](ci.md), "The debug adapters".
 
+## The token benchmark
+
+`ratatoskr::eval::tokens` is the part of the token benchmark (agent workbench spec §7) that needs no model: the same small
+fixes done once by an agent with the fallback tools only (`Arm::Fallback`: no drgnx server, no drgnx hooks) and once with
+drgnx's (`Arm::Drgnx`). A task file `test/eval/tokens/tasks/NAME.toml` has `name`, `start` (the commit the agent starts
+from), `brief`, `check` (the command that must pass) and `allowed` (the paths the diff may touch: a file, or a folder
+with a trailing `/`; `Task::parse`). A run is `solved` only when its check passed and every changed path is allowed. The
+`report` prints one line per task and arm (turns, cached input, output, tool output bytes) and a `FLAG` line for each
+task where the drgnx arm took more turns than the fallback arm. Runs are replayed from recorded sessions through
+`ratatoskr-mock`; a live run costs money, so `claude_part` (part (b), the user's subscription) refuses without `--live`
+and never runs in a test. The task files and the `ratatoskr eval tokens` command wait for the user's choice of the 20
+merged fixes.
+
 ## The cloud mock
 
 `ratatoskr-mock cloud` stands in for AWS and GCP in tests of the cloud runners. It reaches no real cloud: no network
