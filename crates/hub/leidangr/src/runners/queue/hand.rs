@@ -325,7 +325,15 @@ impl Queue {
 
     pub fn set_session_on_owner(&self, name: &str, session: Session) -> bool {
         let name = name.to_string();
-        self.hand(move |b, q, st| q.set_session_in(b, st, &name, session))
+        self.hand(move |b, q, st| q.set_session_in(b, st, &name, session, None))
+    }
+
+    /// Runner R on a new SESSION, with its record as it stands now (a dial's own call).
+    pub fn relink_on_owner(&self, r: RemoteRunner, session: Session) -> bool {
+        self.hand(move |b, q, st| {
+            let name = r.name.clone();
+            q.set_session_in(b, st, &name, session, Some(r))
+        })
     }
 
     pub fn set_features_on_owner(&self, name: &str, features: Vec<String>) {

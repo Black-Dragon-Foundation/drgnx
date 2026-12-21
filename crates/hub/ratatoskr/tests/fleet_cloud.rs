@@ -548,6 +548,7 @@ mod cloud {
                 grace_s: 120,
                 image: Some(img.into()),
                 role: forseti::MachineRole::Dedicated,
+                enabled: Default::default(),
             },
             session,
         );

@@ -228,6 +228,8 @@ impl World {
                     frozen_since_ms: l.frozen_since,
                     frozen_for: l.frozen_for,
                     tokens: u32::from(l.frozen_since.is_none()),
+                    freezes: 0,
+                    cool_until_ms: 0,
                 })
                 .collect(),
             next: self.queue.first().map(|p| Next {

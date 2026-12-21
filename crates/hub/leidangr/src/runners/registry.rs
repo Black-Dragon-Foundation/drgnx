@@ -1440,7 +1440,7 @@ impl Registry {
         let cfg = self.serve_cfg(rec).await?;
         self.cfg
             .queue
-            .dial(&*self.cfg.transport, &cfg, self.remote(rec, &cfg))
+            .dial(&*self.cfg.transport, &cfg, remote_of(rec))
             .await?;
         self.cfg
             .queue
@@ -1453,23 +1453,6 @@ impl Registry {
             .settled(&rec.name, super::queue::HELLO_SETTLE)
             .await;
         Ok(rec.clone())
-    }
-
-    fn remote(&self, rec: &Record, cfg: &RunnerCfg) -> RemoteRunner {
-        RemoteRunner {
-            name: rec.name.clone(),
-            trust: forseti_trust(rec.trust),
-            accept: forseti_accept(rec.accept),
-            os: if rec.os.starts_with("macos") {
-                forseti::Os::Macos
-            } else {
-                forseti::Os::Linux
-            },
-            arch: rec.arch.clone(),
-            grace_s: cfg.grace().as_secs(),
-            image: rec.image.clone(),
-            role: forseti_role(rec.role),
-        }
     }
 
     /// The records a test plays, put in the store before the hub's start links them ([`super::played::seed`]).
@@ -1857,10 +1840,47 @@ fn all_missing(p: &Probe) -> Vec<Missing> {
     m
 }
 
+/// The queue's view of record REC: what the queue places by, and the opt-ins the user allowed, given with the link in one
+/// message.
+fn remote_of(rec: &Record) -> RemoteRunner {
+    RemoteRunner {
+        name: rec.name.clone(),
+        trust: forseti_trust(rec.trust),
+        accept: forseti_accept(rec.accept),
+        os: if rec.os.starts_with("macos") {
+            forseti::Os::Macos
+        } else {
+            forseti::Os::Linux
+        },
+        arch: rec.arch.clone(),
+        grace_s: if rec.linger { 600 } else { 0 },
+        image: rec.image.clone(),
+        role: forseti_role(rec.role),
+        enabled: Default::default(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::redial::RedialRound;
     use super::*;
+
+    // [D] pure (audits D5, D7): the queue's view of a record carries its opt-ins (taken with the link, in one message),
+    // and the grace a lingering runner gets whatever the record said of linger at its add: the runner's `hello` says
+    // whether it lingers now
+    #[test]
+    fn the_queues_view_carries_the_opt_ins_and_the_linger_grace() {
+        let mut r: Record = serde_json::from_value(serde_json::json!({
+            "name": "desktop", "host": "h", "trust": "mine", "role": "dedicated", "accept": "all", "root": "/r",
+            "prefix": "drgnx-", "bundle": "b", "arch": "x86_64", "os": "fedora 45", "cores": 10, "mem_mib": 1,
+            "disk_free_gb": 1, "podman": "", "linger": false, "landlock_abi": 0
+        }))
+        .unwrap();
+        r.enabled = [(Feature::Render, ProjectId::from("drgnx"))].into();
+        let q = remote_of(&r);
+        assert_eq!(q.grace_s, 600, "the hello decides");
+        assert_eq!(q.enabled, r.enabled);
+    }
 
     // [D] a local `sh` runs the wrapper as the runner's shell does
     #[test]

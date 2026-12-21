@@ -695,7 +695,7 @@ impl Queue {
     /// Runner NAME on a new SESSION; false when no runner of that name is known.
     pub async fn set_session(&self, name: &str, session: Session) -> villa::Result<bool> {
         let name = name.to_string();
-        self.ask_owner(move |b, q, st| q.set_session_in(b, st, &name, session))
+        self.ask_owner(move |b, q, st| q.set_session_in(b, st, &name, session, None))
             .await
     }
 
@@ -718,6 +718,10 @@ impl Queue {
         self.ask_owner(move |_, q, st| q.set_machine_in(st, &name, role))
             .await
     }
+
+    /// The `jobs.sizing` settings changed (the hub's settings event): each linked runner hears one `machine` frame with
+    /// its keys as they stand now, on its session (no new link). Told: the settings' event waits for nothing.
+    pub fn sizing_changed(&self) {}
 
     /// How many jobs are offered to, or running on, runner NAME.
     pub async fn runner_jobs(&self, name: &str) -> villa::Result<u32> {

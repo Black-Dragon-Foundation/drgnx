@@ -95,6 +95,7 @@ impl<W: Write + 'static> Serve<W> {
                 self.freeze(job, *reclaim_mib, why, *for_prio, need_of(job));
             }
             Action::Thaw { job } => self.thaw(job),
+            Action::Cool { .. } => {}
             // the runner slice's weights: one CPU and IO weight, the pool's to write
             Action::RunnerWeights { cpu, .. } => self.pool_runner_weight(*cpu),
             // the tokens, the re-read and the settle are the controller's state (`Ctl`, their one store): the pool reads

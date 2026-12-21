@@ -212,6 +212,7 @@ async fn a_rows_job_on_r1(
             grace_s: 0,
             image: None,
             role: forseti::MachineRole::Dedicated,
+            enabled: Default::default(),
         },
         session,
     );

@@ -70,6 +70,8 @@ pub fn control_run(m: &ControlMachine, jobs: &[ControlJob], horizon_s: u64) -> C
                     frozen_since_ms: None,
                     frozen_for: None,
                     tokens: 1,
+                    freezes: 0,
+                    cool_until_ms: 0,
                 }
             })
             .collect();

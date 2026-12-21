@@ -353,6 +353,7 @@ fn queue_with_r1(
             grace_s: 600,
             image: Some(img.into()),
             role: forseti::MachineRole::Dedicated,
+            enabled: Default::default(),
         },
         session,
     );
@@ -567,6 +568,7 @@ mod queue {
                         grace_s: 600,
                         image: Some(img.clone()),
                         role: forseti::MachineRole::Dedicated,
+                        enabled: Default::default(),
                     },
                     session,
                 );
@@ -703,6 +705,7 @@ mod drill {
                     grace_s,
                     image: Some(img.clone()),
                     role: forseti::MachineRole::Dedicated,
+                    enabled: Default::default(),
                 };
                 let (channels, mut child1) = serve(b, "r1", &root1, prefix, hub);
                 q.add_runner_on_owner(
@@ -1025,6 +1028,7 @@ mod watchdog {
                     grace_s: 600,
                     image: Some(img.clone()),
                     role: forseti::MachineRole::Dedicated,
+                    enabled: Default::default(),
                 },
                 session,
             );

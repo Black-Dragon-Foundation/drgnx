@@ -507,6 +507,9 @@ pub struct RemoteRunner {
     pub image: Option<String>,
     /// What the machine is for: sent to its `serve` in the `machine` frame before each `hello` and at each change.
     pub role: forseti::MachineRole,
+    /// The opt-in container features the user allowed there, as (project, feature) (`runners/feature`): taken with the
+    /// link in the same message, so no placement pass sees a linked runner without them.
+    pub enabled: BTreeSet<(Feature, ProjectId)>,
 }
 
 /// A runner as the queue sees it: its state with its data (a bench's reason and strike times), its strikes and the last
@@ -2265,7 +2268,7 @@ impl Queue {
         // one message: a runner the queue knows takes the new session, else the first link adds it
         let linked = self
             .ask_owner(move |b, q, st| {
-                if !q.set_session_in(b, st, &name, session.clone()) {
+                if !q.set_session_in(b, st, &name, session.clone(), Some(remote.clone())) {
                     q.add_runner_in(st, remote, session);
                 }
             })
@@ -2314,6 +2317,7 @@ impl Queue {
         st: &mut Core,
         name: &str,
         session: Session,
+        _remote: Option<RemoteRunner>,
     ) -> bool {
         let gate = st.gate.clone();
         let Some(role) = st.runners.get(name).map(|r| r.r.role) else {

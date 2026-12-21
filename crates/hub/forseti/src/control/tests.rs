@@ -64,6 +64,8 @@ fn job(name: &str, p: Priority, need: u64, current: u64, p95: u64, elapsed: f64)
         frozen_since_ms: None,
         frozen_for: None,
         tokens: 1,
+        freezes: 0,
+        cool_until_ms: 0,
     }
 }
 
@@ -1604,4 +1606,102 @@ fn a_priority_rooms_hold_is_its_own_wait_reason() {
         r.wait_reason(Mode::Away),
         crate::model::WaitReason::PriorityRoom { prio: 1 }
     );
+}
+
+/// [D] (audit D9: one store of the freeze count and the cooldown) A restart of `serve` keeps a job's cooldown: it is in
+/// the job's record, and the facts carry it, so the controller that starts again does not freeze that job at once.
+#[test]
+fn a_restart_keeps_a_jobs_cooldown_from_its_record() {
+    let mut g = facts(MachineRole::Shared, Mode::Present);
+    g.swap = true;
+    let mut c = job("c", Priority::P5, 500, 500, 600, 10.0);
+    c.freezes = 1;
+    c.cool_until_ms = 101_000;
+    g.running = vec![job("b", Priority::P4, 500, 500, 600, 20.0), c];
+    press(&mut g, Signal::MemSomeUser, 3.0);
+    let start = ctl_in(&g, State::Fill);
+    let (_, a) = run(&start, &g, Event::Window);
+    assert!(
+        a.iter()
+            .any(|x| matches!(x, Action::Freeze { job, .. } if *job == id("b"))),
+        "c cools down: {a:?}"
+    );
+}
+
+/// [D] (audit D9) A thaw tells `serve` the job's cooldown to write in its record, from the record's own freeze count
+/// (the facts'): 2 x 2^(2-1) windows after two freezes.
+#[test]
+fn a_thaw_tells_serve_the_cooldown_to_record() {
+    let mut f = facts(MachineRole::Shared, Mode::Present);
+    f.swap = true;
+    let mut c = frozen(job("c", Priority::P5, 500, 100, 600, 30.0), 50_000);
+    c.freezes = 2;
+    f.running = vec![c];
+    let start = ctl_in(
+        &f,
+        State::Freeze {
+            reason: over(Signal::MemSomeUser),
+            job: id("c"),
+            windows: 3,
+        },
+    );
+    let (_, a) = run(&start, &f, Event::Window);
+    assert!(a.contains(&Action::Thaw { job: id("c") }), "{a:?}");
+    assert!(
+        a.contains(&Action::Cool {
+            job: id("c"),
+            until_ms: 100_000 + 4 * 2 * 1000,
+        }),
+        "{a:?}"
+    );
+}
+
+/// [D] (audit D9) A thaw the platform refused leaves the job frozen: the state names it frozen again, and the same event
+/// asks no second thaw.
+#[test]
+fn a_refused_thaw_names_the_job_frozen_again() {
+    let mut f = facts(MachineRole::Shared, Mode::Present);
+    f.swap = true;
+    f.running = vec![frozen(job("c", Priority::P5, 500, 100, 600, 30.0), 50_000)];
+    let c = ctl_in(
+        &f,
+        State::Slow {
+            reason: over(Signal::MemSomeUser),
+            windows: 0,
+        },
+    );
+    let (n, a) = run(&c, &f, Event::ThawFailed(id("c")));
+    assert!(
+        matches!(&n.state, State::Freeze { job, .. } if *job == id("c")),
+        "{:?}",
+        n.state
+    );
+    assert!(!a.iter().any(|x| matches!(x, Action::Thaw { .. })), "{a:?}");
+}
+
+/// [D] (audit D9) A slow that could not be done leaves no slowed job in the controller; an unslow that could not be done
+/// keeps the job slowed (its record still says so).
+#[test]
+fn a_failed_slow_or_unslow_follows_what_was_done() {
+    let mut f = facts(MachineRole::Shared, Mode::Present);
+    f.running = vec![job("c", Priority::P5, 500, 500, 600, 30.0)];
+    let mut c = ctl_in(
+        &f,
+        State::Slow {
+            reason: over(Signal::MemSomeUser),
+            windows: 0,
+        },
+    );
+    c.slowed = vec![id("c")];
+    let (n, _) = run(&c, &f, Event::SlowFailed(id("c")));
+    assert!(n.slowed.is_empty(), "{:?}", n.slowed);
+    assert!(!matches!(n.state, State::Slow { .. }), "{:?}", n.state);
+    f.running[0].slowed = true;
+    let c = ctl_in(&f, State::Hold(over(Signal::MemSomeUser)));
+    let c = Ctl {
+        slowed: vec![],
+        ..c
+    };
+    let (n, _) = run(&c, &f, Event::UnslowFailed(id("c")));
+    assert_eq!(n.slowed, vec![id("c")]);
 }

@@ -176,6 +176,8 @@ pub fn start(b: &saman::Blocking, queue: &Arc<Queue>, spec: Spec) -> villa::Resu
         grace_s: 600,
         image: None,
         role: MachineRole::Shared,
+        // this machine's opt-ins are its own record's (`local_enabled`), given by the registry
+        enabled: Default::default(),
     };
     // a registration made at the hub's start, before the owner takes any other message (it holds them all until the
     // queue is restored): a setup message, which the owner runs at once

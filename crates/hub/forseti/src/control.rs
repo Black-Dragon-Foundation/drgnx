@@ -201,6 +201,10 @@ pub struct Running {
     /// The freeze was for a waiting head of this priority (a priority freeze); none: a freeze for pressure, or no freeze.
     pub frozen_for: Option<Priority>,
     pub tokens: u32,
+    /// How many times it was frozen (its record's count, the one store: `serve` fills it from the job's record).
+    pub freezes: u32,
+    /// No new freeze of it before this time, ms (its record's, written by `serve` on [`Action::Cool`]); 0: none.
+    pub cool_until_ms: u64,
 }
 
 /// The job the hub would give next, with its estimate and the memory it declares at least (its `mem.min`): the start
@@ -253,6 +257,12 @@ pub enum Event {
     Thawed(JobId),
     /// The platform refused the freeze of a job (`serve` undid its record): the job runs, and no state names it frozen.
     FreezeFailed(JobId),
+    /// The platform refused the thaw of a job (`serve` kept its record frozen and told the hub nothing): it is frozen.
+    ThawFailed(JobId),
+    /// The slow of a job could not be done (its slice not found, or its limits not written): it is not slowed.
+    SlowFailed(JobId),
+    /// The lift of a job's slow could not be done: it is still slowed.
+    UnslowFailed(JobId),
     /// A change of the work slice's `memory.events`.
     WorkEvents {
         oom_grew: bool,
@@ -302,6 +312,12 @@ pub enum Action {
     },
     Thaw {
         job: JobId,
+    },
+    /// No new freeze of JOB before UNTIL_MS: `serve` writes it in the job's record (its one store), and the facts carry
+    /// it back ([`Running::cool_until_ms`]).
+    Cool {
+        job: JobId,
+        until_ms: u64,
     },
     KillPresent {
         job: JobId,

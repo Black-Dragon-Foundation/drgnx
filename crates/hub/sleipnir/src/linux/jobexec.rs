@@ -220,6 +220,9 @@ pub struct Control {
     pub for_prio: Option<forseti::Priority>,
     /// The controller killed it (a shed or the one-job kill): it is never acted on again while it ends.
     pub killed: bool,
+    /// No new freeze of it before this time (the controller's clock, ms; 0: none): its cooldown after a thaw or a
+    /// refused freeze, kept here so a restart of `serve` keeps it.
+    pub cool_until_ms: u64,
 }
 
 impl Control {

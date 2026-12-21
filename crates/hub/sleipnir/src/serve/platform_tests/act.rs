@@ -270,6 +270,113 @@ fn a_freeze_the_platform_refuses_is_undone() {
     .unwrap();
 }
 
+/// [D] (audit D9: act, check, then record) A refused freeze counts no freeze and no act: the record after the undo is
+/// the record before the freeze, whole.
+#[test]
+fn a_refused_freeze_counts_no_freeze() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _, dir) = running_j1(b, d.path(), MachineRole::Shared, true, true);
+        saman::lock(&calls).pause_fails = true;
+        for _ in 0..3 {
+            window(b, (&mut s, &out), &clock, &calls, |r| {
+                r.mem_some_user_us[0] += 100_000
+            });
+        }
+        assert!(saman::lock(&calls).paused.contains(&"j1".to_string()));
+        let rec = Control::read(b, &dir);
+        assert!(rec.freezes == 0 && rec.acted == 0, "{rec:?}");
+    })
+    .unwrap();
+}
+
+/// [D] (audit D9) A thaw the platform refuses leaves the job frozen in its record (job-exec keeps the frozen time out of
+/// its run time) and tells the hub nothing: no `thawed` for a job that is still frozen.
+#[test]
+fn a_refused_thaw_sends_no_thawed_and_keeps_the_record_frozen() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _, dir) = running_j1(b, d.path(), MachineRole::Shared, true, true);
+        for _ in 0..3 {
+            window(b, (&mut s, &out), &clock, &calls, |r| {
+                r.mem_some_user_us[0] += 100_000
+            });
+        }
+        assert_eq!(saman::lock(&calls).paused, vec!["j1".to_string()]);
+        saman::lock(&calls).unpause_fails = true;
+        let mut told = vec![];
+        for _ in 0..3 {
+            told.extend(window(b, (&mut s, &out), &clock, &calls, |_| {}));
+        }
+        assert!(
+            saman::lock(&calls).unpaused.contains(&"j1".to_string()),
+            "the thaw was asked"
+        );
+        let rec = Control::read(b, &dir);
+        assert!(rec.frozen_since_ms.is_some(), "{rec:?}");
+        assert!(
+            !told.iter().any(|f| matches!(f, Frame::Thawed { .. })),
+            "{told:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] (audit D9) A thaw writes the job's cooldown in its record (the one store of it), so a `serve` that starts again
+/// does not freeze the job again at once.
+#[test]
+fn a_thaw_records_the_cooldown() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _, dir) = running_j1(b, d.path(), MachineRole::Shared, true, true);
+        for _ in 0..3 {
+            window(b, (&mut s, &out), &clock, &calls, |r| {
+                r.mem_some_user_us[0] += 100_000
+            });
+        }
+        for _ in 0..3 {
+            window(b, (&mut s, &out), &clock, &calls, |_| {});
+        }
+        assert_eq!(saman::lock(&calls).unpaused, vec!["j1".to_string()]);
+        let rec = Control::read(b, &dir);
+        assert!(
+            rec.frozen_since_ms.is_none() && rec.cool_until_ms > 0,
+            "{rec:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] (audit D9) A slow that cannot be done (the job's slice is not found) leaves the record unslowed, and the
+/// controller holds no slowed job: the record never says what the kernel did not do.
+#[test]
+fn a_slow_that_cannot_be_done_leaves_the_record_unslowed() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _, dir) =
+            running_j1(b, d.path(), MachineRole::Shared, false, false);
+        saman::lock(&calls).slow_fails = true;
+        window(b, (&mut s, &out), &clock, &calls, |r| {
+            r.mem_some_system_slice_us += 200_000;
+            r.mem_some_system_us += 200_000;
+        });
+        let rec = Control::read(b, &dir);
+        assert!(!rec.slowed && rec.acted == 0, "{rec:?}");
+        assert!(!s.slowed("j1"));
+        let slowed = s.link.ctl.as_ref().map(|c| c.slowed.clone());
+        assert_eq!(slowed, Some(vec![]), "the controller's list");
+    })
+    .unwrap();
+}
+
 /// [D] (5.3.5) With a person at the machine and no swap a freeze would hold the memory: the controller kills one job,
 /// the lowest and youngest, with the reason `evicted`; it freezes nothing.
 #[test]

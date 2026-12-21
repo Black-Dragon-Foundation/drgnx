@@ -44,6 +44,10 @@ pub struct Calls {
     pub paused: Vec<String>,
     /// Whether the fake's pause fails (podman's error): the freeze is asked and refused.
     pub pause_fails: bool,
+    /// Whether the fake's unpause fails (podman's error): the thaw is asked and refused.
+    pub unpause_fails: bool,
+    /// Whether a job's slice cannot be found for a slow (the slow is asked and cannot be done).
+    pub slow_fails: bool,
     /// The jobs let go on after a freeze.
     pub unpaused: Vec<String>,
     /// Each reclaim asked of a frozen job: the job and the MiB.
@@ -446,7 +450,11 @@ impl Platform for Fake {
         Ok(())
     }
     fn unpause(&self, _b: &saman::Blocking, id: &str) -> villa::Result<()> {
-        saman::lock(&self.calls).unpaused.push(id.to_string());
+        let mut c = saman::lock(&self.calls);
+        c.unpaused.push(id.to_string());
+        if c.unpause_fails {
+            return Err(villa::Error::io(format!("podman unpause {id}: refused")));
+        }
         Ok(())
     }
     fn reclaim(&self, _b: &saman::Blocking, id: &str, _file: &str, mib: u64) -> villa::Result<()> {
@@ -457,8 +465,8 @@ impl Platform for Fake {
         }
         Ok(())
     }
-    fn weight_unit(&self, _b: &saman::Blocking, _id: &str) -> Option<String> {
-        None
+    fn weight_unit(&self, _b: &saman::Blocking, id: &str) -> Option<String> {
+        (!saman::lock(&self.calls).slow_fails).then(|| format!("drgnx-job-{id}.slice"))
     }
     fn set_properties(
         &self,

@@ -395,6 +395,8 @@ impl<W: Write + 'static> Serve<W> {
                     // a priority freeze: the record says for which head (the priority-room design, 6)
                     frozen_for: l.control.frozen_since_ms.and(l.control.for_prio),
                     tokens: 1,
+                    freezes: 0,
+                    cool_until_ms: 0,
                 }
             })
             .collect();

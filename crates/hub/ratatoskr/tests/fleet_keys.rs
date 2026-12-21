@@ -305,6 +305,7 @@ fn queue_r1_with(
             grace_s: 600,
             image: Some(img.into()),
             role: forseti::MachineRole::Dedicated,
+            enabled: Default::default(),
         },
         session,
     );

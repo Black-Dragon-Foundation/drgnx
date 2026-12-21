@@ -246,7 +246,13 @@ pub enum Due {
     WallMax,
     /// An attempt that was asked for its log gets no word.
     Ask,
+    /// An offer gets no answer ([`OFFER_WAIT_S`]).
+    Offer,
 }
+
+/// How long an offer waits for its runner's word (an `admit`, a `refuse`, a `started`) before the hub takes it back. A
+/// one-shot deadline per offer: a runner that drops an offer sends no event.
+pub const OFFER_WAIT_S: u64 = 120;
 
 /// The reason a requeue for a lost runner carries.
 pub const RUNNER_LOST: &str = "infra: runner lost";
@@ -1025,6 +1031,88 @@ mod tests {
             state,
             log_offset: 30,
         }]
+    }
+
+    fn placed(c: &mut Core, attempt: u32, nonce: Nonce, at: u64) {
+        c.step(
+            at,
+            Event::Placed {
+                job: "j1".into(),
+                attempt,
+                nonce,
+                runner: A.into(),
+                grace_s: 600,
+                restartable: true,
+            },
+        );
+    }
+
+    // [D] pure (review L2): an offer whose answer never comes is not held until the link ends: past OFFER_WAIT_S with no
+    // word its runner is told to drop it and the job goes back to the queue, as a refusal
+    #[test]
+    fn an_offer_with_no_answer_ends_as_a_refusal() {
+        let mut c = Core::default();
+        placed(&mut c, 1, N1, 100);
+        assert!(c.step(100 + OFFER_WAIT_S - 1, Event::Tick).is_empty());
+        assert!(
+            c.deadlines().contains(&(Due::Offer, 100 + OFFER_WAIT_S)),
+            "{:?}",
+            c.deadlines()
+        );
+        let out = c.step(100 + OFFER_WAIT_S, Event::Tick);
+        assert!(
+            out.contains(&Effect::SendCancel {
+                runner: A.into(),
+                r: r1()
+            }),
+            "{out:?}"
+        );
+        assert!(
+            out.contains(&Effect::Requeue {
+                job: "j1".into(),
+                reason: REFUSED.into()
+            }),
+            "{out:?}"
+        );
+        assert_eq!(state(&c), AttemptState::Requeued);
+    }
+
+    // [D] pure (audit D4): a cancel is owed to the attempt it was sent to: the job's next attempt is not cancelled by it
+    #[test]
+    fn a_cancel_belongs_to_its_attempt() {
+        let mut c = Core::default();
+        placed(&mut c, 1, N1, 100);
+        c.step(101, Event::Cancel { job: "j1".into() });
+        let out = c.step(
+            102,
+            Event::Refused {
+                runner: A.into(),
+                r: r1(),
+                waited: None,
+            },
+        );
+        assert!(
+            out.iter().any(|e| matches!(e, Effect::Verdict { .. })),
+            "{out:?}"
+        );
+        let n2 = Nonce([2; 16]);
+        placed(&mut c, 2, n2, 103);
+        let out = c.step(
+            104,
+            Event::Refused {
+                runner: A.into(),
+                r: JobRef {
+                    job: "j1".into(),
+                    attempt: 2,
+                    nonce: n2,
+                },
+                waited: None,
+            },
+        );
+        assert!(
+            out.iter().any(|e| matches!(e, Effect::Requeue { .. })),
+            "{out:?}"
+        );
     }
 
     fn requeue() -> Effect {

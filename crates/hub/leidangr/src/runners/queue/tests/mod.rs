@@ -9,6 +9,7 @@ mod disk_pins;
 mod disk_policy;
 mod events;
 mod events_props;
+mod findings;
 mod free_for_jobs;
 mod frozen_move;
 mod health_relink;
@@ -166,6 +167,7 @@ fn remote(name: &str, grace_s: u64) -> RemoteRunner {
         grace_s,
         image: Some(IMG.into()),
         role: forseti::MachineRole::Dedicated,
+        enabled: BTreeSet::new(),
     }
 }
 

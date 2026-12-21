@@ -418,6 +418,7 @@ impl Drill {
             grace_s: 600,
             image: Some(self.img.clone()),
             role: self.role(),
+            enabled: Default::default(),
         }
     }
 
@@ -1583,6 +1584,7 @@ mod drill {
                     grace_s: 600,
                     image: Some(d.img.clone()),
                     role: d.role(),
+                    enabled: Default::default(),
                 },
                 s,
             );

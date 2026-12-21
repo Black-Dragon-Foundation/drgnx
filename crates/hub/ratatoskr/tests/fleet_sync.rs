@@ -404,6 +404,7 @@ fn queue_on(
             grace_s: 600,
             image: Some(img.into()),
             role: forseti::MachineRole::Dedicated,
+            enabled: Default::default(),
         },
         session,
     );
