@@ -720,9 +720,14 @@ fn step(w: &mut World, tree: &mut Tree, e: usize) -> bool {
             // the event: it goes where the tree's answer to the notification said (never asked again now, when the
             // task may be gone), which is where the kernel covered it at the answer
             let at = w.execs[e].cover_at_answer;
-            assert_eq!(
-                w.execs[e].route, at,
-                "an event of {task:?} goes to the subscription that covers it"
+            // or to the pending subscription of an install that never took (its `ADDFD` failed or was removed after the
+            // call was notified): that subscription is dropped with its pump, so the event reaches no stream, as no
+            // subscription covers the task
+            let route = w.execs[e].route;
+            let dropped = route.is_some_and(|s| !w.installed_ok.contains(&s));
+            assert!(
+                route == at || dropped && at.is_none(),
+                "an event of {task:?} goes to the subscription that covers it ({route:?}, {at:?})"
             );
             if let Some(s) = at {
                 assert!(
@@ -1000,6 +1005,25 @@ fn an_open_notified_before_the_install_result_is_told_still_reaches_its_stream()
         1, // start the exit
         1, 1, 1, 1, 1, 1, // its notification, answer, events, children, `Gone`, end
         0, 0, 0, 0, 0, 0, // then the open's events, and the rest
+    ];
+    run(&ops, &picks);
+}
+
+// [D] pure (the c46 gate), one fixed order of the model: the install's `ADDFD` fails, and task 100's open is notified
+// before the answering thread tells the tree the result. The open is routed to the pending subscription; the failure
+// drops that subscription, so the open's event reaches no stream, as no subscription covers the task.
+#[test]
+fn an_open_notified_before_a_failed_install_is_told_reaches_no_stream() {
+    // install (its `ADDFD` fails), then open, by task 100
+    let ops = [(2, 0, 2), (1, 0, 0)];
+    let picks = [
+        0, // start the install
+        0, 0, 0, // its notification, decision, `ADDFD` (it fails): task 100 runs again
+        1, // start the open
+        1, // its notification (the install is still pending in the tree)
+        0,
+        0, // the install's result is told (the subscription is dropped), and the install ends
+        0, 0, 0, 0, // the open's answer, its event, and the rest
     ];
     run(&ops, &picks);
 }
