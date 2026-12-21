@@ -539,11 +539,9 @@ impl Queue {
                 need_mib,
                 free_mib: free,
             }),
-            // it fits, but the runner has not asked: it waits for the pull
-            (Ok(()), None) => Some(WaitReason::NoRoom {
-                need_mib: min,
-                free_mib: free,
-            }),
+            // it fits, but the runner has not asked: it waits for the pull, never for memory (`jobs why` said "needs 512
+            // MiB; 18969 MiB is free")
+            (Ok(()), None) => Some(WaitReason::NoPull),
             (Ok(()), Some(_)) => None,
         }
     }
@@ -708,6 +706,13 @@ impl Queue {
             // a host stage runs outside a container: on the user's own runners only
             if job.spec.derived.host && r.r.trust != RunnerTrust::Mine {
                 off.push(never(name, "a host stage stays on your own runners".into()));
+                continue;
+            }
+            // a job whose least memory is over the runner's ceiling for one job never fits there, whatever is free (R-G 2
+            // part 2): a refusal, not a wait for memory
+            let need = job.spec.mem_mib.min;
+            if let Some(why) = crate::runners::local::below_floor(need, r.ceiling_mib) {
+                off.push(refusal(name, why, Class::Never, None));
                 continue;
             }
             // it refused this job after it started one (a busy thread, slot family, island, output folder, lock, disk or

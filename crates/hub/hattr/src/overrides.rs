@@ -47,6 +47,27 @@ fn refused(path: impl Into<String>, message: impl Into<String>) -> Refused {
     }
 }
 
+/// The path of the first key of the `jobs.sizing` table V, or of a `machine.NAME` table in it, that is no sizing setting
+/// ([`forseti::sizing::SIZING_KEYS`]), like `machine.desktop.evict-mx`; none: every key is one.
+fn unknown_sizing_key(v: &Value) -> Option<String> {
+    let known = |k: &String| forseti::sizing::SIZING_KEYS.contains(&k.as_str());
+    for (k, own) in v.as_object()? {
+        if k != "machine" {
+            if !known(k) {
+                return Some(k.clone());
+            }
+            continue;
+        }
+        for (name, keys) in own.as_object().into_iter().flatten() {
+            let mut own_keys = keys.as_object().into_iter().flatten().map(|(k, _)| k);
+            if let Some(bad) = own_keys.find(|k| !known(k)) {
+                return Some(format!("machine.{name}.{bad}"));
+            }
+        }
+    }
+    None
+}
+
 fn de<T: DeserializeOwned>(v: &Value) -> Result<T, Refused> {
     serde_path_to_error::deserialize(v).map_err(|e| {
         let path = e.path().to_string();
@@ -231,9 +252,16 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
             values.jobs_checks_shown = n;
         }
         "jobs.sizing" => {
-            // the keys and values are checked by the queue's decoder (`forseti::SizingSettings`); here it must be a table
+            // the values are checked by the queue's decoder (`forseti::SizingSettings`); here it must be a table, and every
+            // key must be a sizing setting (`forseti::sizing::SIZING_KEYS`): one that is not is refused by its name
             if !v.is_object() {
                 return Err(refused("", "a table (job-sizing design §5.9)"));
+            }
+            if let Some(path) = unknown_sizing_key(v) {
+                return Err(refused(
+                    path,
+                    "not a sizing setting (job-sizing design §5.9)",
+                ));
             }
             values.jobs_sizing = v.clone();
         }

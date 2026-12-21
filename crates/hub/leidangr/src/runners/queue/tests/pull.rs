@@ -74,6 +74,77 @@ fn a_standing_pull_gets_a_job_on_arrival() {
     .unwrap();
 }
 
+// [D] pure (c45 item a; the allocator design 5.2): the state frame handler keeps a runner's standing pull while it drains
+// with a backfill window (`takes_pulls`), and ends it at a drain with none
+#[test]
+fn a_standing_pull_holds_through_a_drain_only_with_a_backfill_window() {
+    use forseti::control::{Backfill, Reason, State};
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            let pull = |q: &Queue| q.core(|st| st.runners.get("r1").and_then(|r| r.pull));
+            assert!(pull(&q).is_some(), "fill: the pull stands");
+            let drain = |counter: u64, backfill: Option<Backfill>| {
+                let said = says::Said {
+                    free_mib: 20_000,
+                    avail_mib: 30_000,
+                    ..Default::default()
+                };
+                let version = forseti::attempt::Version { epoch: 1, counter };
+                let mut f = says::state_frame_at(version, &said, vec![]);
+                if let Frame::State { frame, .. } = &mut f {
+                    frame.state = State::Hold(Reason::Drain {
+                        head: forseti::JobId("head".into()),
+                    });
+                    frame.backfill = backfill;
+                }
+                f
+            };
+            let window = Backfill {
+                before_s: 600,
+                spare_mib: 0,
+            };
+            frame(&q, "r1", drain(1000, Some(window)), 101);
+            assert!(pull(&q).is_some(), "a drain with a window keeps the pull");
+            frame(&q, "r1", drain(1001, None), 102);
+            assert!(pull(&q).is_none(), "a drain with no window ends it");
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (R-G 2 part 2): a job whose least memory is more than a runner's ceiling for one job is refused there with
+// `BelowFloor` (it never fits, whatever is free) and runs on a runner whose ceiling covers it
+#[test]
+fn a_job_above_a_runners_ceiling_is_refused_there_and_runs_elsewhere() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello_free(&q, "r1", true, 40_000, 100);
+            frame(&q, "r1", Frame::Ceiling { mib: 16_384 }, 100);
+            q.submit_on_owner(job("big", Priority::P3, 24_576), 100);
+            q.tick(100);
+            assert_eq!(machine(&q, "big"), None, "16 GiB is its ceiling");
+            let waiting = q.row_on_owner("big").unwrap().waiting.unwrap_or_default();
+            assert!(
+                waiting.contains("the machine's ceiling for one job is 16384 MiB"),
+                "{waiting}"
+            );
+            add(&q, "r2", 600);
+            hello_free(&q, "r2", true, 40_000, 101);
+            frame(&q, "r2", Frame::Ceiling { mib: 65_536 }, 101);
+            q.tick(101);
+            assert_eq!(machine(&q, "big").as_deref(), Some("r2"));
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: a pull is used up by its job: the next job waits until the runner pulls again (after it admitted the first)
 #[test]
 fn a_pull_is_used_up_by_its_job() {

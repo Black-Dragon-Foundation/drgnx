@@ -246,6 +246,10 @@ The keys `cap-margin`, `reserve-margin`, `warm-reserve`, `hold-margin`, `hold-fl
 controller replaced them. A table that still has one is refused with the key's name (`jobs.sizing.cap-margin: the
 machine's controller replaced this key …: remove it`).
 
+A key that is no sizing setting (a typo like `owed-shar`, in the table or in a `[jobs.sizing.machine.NAME]` table) is
+refused when you set the table, and the error names it (`machine.desktop.evict-mx: not a sizing setting`). A table set
+before that check keeps its other keys: the hub passes the unknown key over.
+
 **Free for jobs.** Each machine has one number for the memory its jobs may still use: *free for jobs* = available −
 floor − reserve − owed (the growth still to come of its young jobs). The machine's controller computes it, and every view
 shows that number: `ratatoskr jobs`, `runner top`, `runner list` and the `no room` words of `jobs why`. `ratatoskr jobs`
@@ -283,7 +287,9 @@ it and the user's need), `dedicated-reserve-mib` (default 0) and `dedicated-rese
 dedicated machine keeps for you, in both modes, so you can reserve on both kinds of machine; `max-job-mib` (default none:
 the most one job may hold) and `runaway-margin-mib` (default 256: how far a job's own memory limit stays under the work
 slice's). The machine's one ceiling for a job is `MemTotal − floor − the largest reserve`, never above `max-job-mib`; the
-runner sends it to the hub, and the mode (present or away) never moves it.
+runner sends it to the hub, and the mode (present or away) never moves it. A job whose least memory is over a machine's
+ceiling never goes there: `jobs why` says so for that machine (`it needs at least 24576 MiB; the machine's ceiling for one
+job is 16384 MiB`), and the job runs on a machine whose ceiling covers it.
 
 **The reserve for the user.** A machine keeps memory and threads free for the person at it. The keys are the machine's
 own (`[jobs.sizing.machine.NAME]`; a project never sets them): `reserve-mib` (at least 1024, or 0 for none) and

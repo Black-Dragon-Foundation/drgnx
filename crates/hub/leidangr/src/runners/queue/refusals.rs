@@ -35,6 +35,7 @@ pub(super) fn class_of(r: &WaitReason, runner: &str, state: Option<&RunnerState>
         | WaitReason::NotAllowed(_)
         | WaitReason::NoRunner
         | WaitReason::NoIsland
+        | WaitReason::BelowFloor { .. }
         | WaitReason::DiskNetwork => Class::Never,
         _ => Class::Transient,
     }

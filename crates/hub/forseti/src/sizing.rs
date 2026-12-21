@@ -8,6 +8,37 @@ use serde::{Deserialize, Serialize};
 
 use crate::control::Targets;
 
+/// The keys of the `jobs.sizing` table, as the user writes them (§5.9), besides `machine` (a table of a machine's own
+/// keys). The settings layer refuses any other key at set time with its name; the hub's decoder reads each of these.
+pub const SIZING_KEYS: [&str; 26] = [
+    "warm-hits",
+    "oom-rerun",
+    "oom-rerun-max",
+    "cold-runs",
+    "heavy-units",
+    "keep-warm",
+    "keep-for",
+    "evict-max",
+    "infra-setup-max",
+    "stall-max",
+    "strikes-to-bench",
+    "unknown-checks",
+    "bundle-tries",
+    "reserve-mib",
+    "reserve-threads",
+    "away-reserve-mib",
+    "dedicated-reserve-mib",
+    "dedicated-reserve-threads",
+    "max-job-mib",
+    "runaway-margin-mib",
+    "control",
+    "near-end",
+    "cache-margin-mib",
+    "head-wait-windows",
+    "owed-share",
+    "freeze-max",
+];
+
 /// What an `oom` end does (`oom-rerun`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
