@@ -346,9 +346,8 @@ fn a_job_waits_for_its_shares_folder_that_settles_and_the_settles_end_says_so() 
     saman::entry(|b| {
         use crate::sync::outputs::{Pool, key_of};
         let d = tempfile::tempdir().unwrap();
+        // driven by hand with no events: each call (the offer's, the settle's) runs where it is asked for
         let (mut s, out, _, _) = serve(b, d.path());
-        let (tx, rx) = mpsc::channel();
-        s.events = Some(tx);
         let root = d.path().join("root");
         let decl = forseti::OutputDecl {
             name: "target".into(),
@@ -400,24 +399,15 @@ fn a_job_waits_for_its_shares_folder_that_settles_and_the_settles_end_says_so() 
             "the job waits for the folder: {frames:?}"
         );
         assert!(s.settle_folders(b) == Next::Go);
-        let mut sent = vec![];
-        while !sent.iter().any(|f| matches!(f, Frame::OutputsFree { .. })) {
-            match saman::recv_timeout(b, &rx, Duration::from_secs(10)) {
-                Ok(Event::Done(id, done)) => {
-                    assert!(s.call_done(b, id, done) == Next::Go);
-                }
-                Ok(_) => {}
-                Err(_) => panic!("no outputs-free after the settle: {sent:?}"),
-            }
-            sent.extend(out.take());
-        }
+        let sent = out.take();
         assert!(
             sent.iter()
                 .any(|f| matches!(f, Frame::OutputsFree { folders } if *folders >= 1)),
-            "{sent:?}"
+            "the settle's end says outputs-free: {sent:?}"
         );
         s.handle(b, offer(&suite));
-        let sent = answers(b, &mut s, &out, &rx, 1);
+        let sent = out.take();
+        assert!(!sent.is_empty(), "the offer is answered");
         assert!(
             !sent.iter().any(|f| matches!(
                 f,

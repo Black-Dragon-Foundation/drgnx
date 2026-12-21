@@ -654,23 +654,46 @@ fn a_good_layer_merges_when_the_last_open_layer_ends_badly() {
 }
 
 // [D] (10.2, 10.5 test 5; the manager's rule of 2026-12-20) Overlapping jobs do not keep a merge away: once a good layer has
-// closed, the folder takes no new layer. A third job of the stage takes another folder; the merge starts when the layers that
-// were open end.
+// closed, the folder takes no new layer. A third job of the stage waits for the merge (`MergeWaiting`, its wait on the
+// folder's record): the stage's only folder comes soon, so it builds nothing cold in a new folder (the warm-pick rule,
+// desktop 2026-12-21). The merge starts when the layers that were open end.
 #[test]
 fn a_waiting_merge_is_not_starved_by_a_third_job() {
     saman::entry(|b| {
         let root = tempfile::tempdir().unwrap();
-        let (mut p, build) = layered(b, root.path());
+        let (mut p, _) = layered(b, root.path());
         let (first, ty) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
         let (second, _) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
         put(b, &first.layer.clone().unwrap().upper, "one", "1");
         put(b, &second.layer.clone().unwrap().upper, "two", "2");
         let (id, f) = (first.id.clone(), folder_of(&p, &first));
         p.release_layer(b, first, &ty, (true, None)).unwrap();
-        let (third, _) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
-        assert_ne!(
-            third.n, build,
-            "the folder with a good layer closed takes no new layer"
+        let (src, tree) = source(b, &[("a.rs", "2")]);
+        let third = p
+            .borrow_all(
+                b,
+                &[(key(Role::Author, None), target())],
+                src.path(),
+                ("w", "compile", "objects"),
+                &tree,
+            )
+            .map(|l| l[0].n);
+        assert!(
+            matches!(
+                third,
+                Err(super::BorrowError::Busy(
+                    forseti::WaitReason::MergeWaiting { .. }
+                ))
+            ),
+            "the folder with a good layer closed takes no new layer, and the job waits for it: {third:?}"
+        );
+        assert!(
+            Register::open(b, root.path())
+                .unwrap()
+                .folder(&id)
+                .unwrap()
+                .writer_waits,
+            "the wait is on the folder's record: no view stacks on it"
         );
         assert_eq!(
             layers_of(b, root.path(), &id).len(),
@@ -687,7 +710,6 @@ fn a_waiting_merge_is_not_starved_by_a_third_job() {
         assert_eq!(text(b, &f.join("data/two")), "2");
         p.settle_writable(b);
         assert_eq!(phase_of(b, root.path(), &id), Phase::Free);
-        drop(third);
     })
     .unwrap();
 }

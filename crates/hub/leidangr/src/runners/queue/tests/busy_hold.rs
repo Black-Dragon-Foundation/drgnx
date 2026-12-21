@@ -127,6 +127,13 @@ fn an_output_refusal_ends_when_the_runner_says_its_folders_are_free() {
                 hello(&q, "r1", true, 100);
                 ready(&q, "r1", 8000, &[], &[], 100);
                 busy_refused(&q, &reason);
+                // the runner pulls again after its refusal (the `job` answered its pull): the hold stands
+                pull_now(&q, "r1", 106);
+                assert_eq!(
+                    placed(&q, 106),
+                    None,
+                    "{reason:?}: a pull alone ends no hold"
+                );
                 frame(&q, "r1", Frame::OutputsFree { folders: 1 }, 106);
                 ready(&q, "r1", 8000, &[], &[], 107);
                 assert_eq!(
