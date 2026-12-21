@@ -445,10 +445,11 @@ impl Serve {
     fn reopen(&mut self, b: &saman::Blocking, keeper: &mut Keeper, why: Option<NotReady>) {
         if let Some(why) = why {
             self.track.transition(Input::FileChanged(why));
-            // every connection of the old file closes before another file opens at the path: SQLite finds a connection's
-            // `-wal` and `-shm` by the file's name, so an old connection's last close (its checkpoint, its delete of the
-            // log) would act on the new file's log. Until the open, the owner holds a stand-in that serves nothing (the
-            // state refuses every group: the next one opens again).
+            // every connection of the old file closes before another file opens at the path (SQLite: a file renamed
+            // under open connections is undefined). An old connection's last close does not touch the new file's log:
+            // SQLite skips the close's checkpoint and the delete of `-wal`/`-shm` when the file has moved (pager.c,
+            // `databaseIsUnmoved`; test `a_new_file_keeps_its_log_when_the_old_connections_close`). Until the open, the
+            // owner holds a stand-in that serves nothing (the state refuses every group: the next one opens again).
             match crate::open::open_memory() {
                 Ok(stand_in) => self.conn = stand_in,
                 Err(e) => tracing::warn!("urdr: no stand-in connection: {e}"),
@@ -586,9 +587,11 @@ impl Serve {
             });
         }
         if let Some(why) = self.changed(b) {
-            // the group that sees another file is refused: its writes were meant for the file that was there
-            Serve::refuse(group, || Error::Replaced);
-            return self.reopen(b, keeper, Some(why));
+            // the group that sees another file is refused: its writes were meant for the file that was there. The new file
+            // is opened first (owner, read lane, sync thread), then the refusal is answered: a caller's next read or
+            // write, sent after the answer, finds only the new file's connections
+            self.reopen(b, keeper, Some(why));
+            return Serve::refuse(group, || Error::Replaced);
         }
         let at = group.first().map(|(_, r)| r.at);
         if let Some(at) = at {
