@@ -746,3 +746,23 @@ fn a_stuck_close_is_joined_later_through_the_same_store() {
     })
     .unwrap();
 }
+
+// a store thread that panics (here: in the test's hook before a commit) is `Ended(Panicked)` at once, written by the
+// thread itself as it unwinds: no close or join has to find it out
+#[test]
+fn a_store_thread_that_panics_reads_ended_panicked_at_once() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let writes = Writes {
+            on_fail: OnFail::EndStore,
+            before_commit: Some(Arc::new(|_| panic!("test: a panic before the commit"))),
+            ..Writes::default()
+        };
+        let (store, h) = open(b, &dir.path().join("g.db"), writes).unwrap();
+        h.enqueue(insert(1)).unwrap();
+        skuld::wait_until("the store ends", 10, || h.state().is_end().then_some(()));
+        assert_eq!(h.state(), StoreState::Ended(crate::state::End::Panicked));
+        store.shutdown();
+    })
+    .unwrap();
+}

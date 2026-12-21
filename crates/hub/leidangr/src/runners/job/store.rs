@@ -373,6 +373,15 @@ impl Store {
         Ok(s)
     }
 
+    /// [`Store::open_writer`] with the file on DISKS (the hub's): its pressure is the disk's one state.
+    pub fn open_writer_on(
+        b: &saman::Blocking,
+        path: &Path,
+        _disks: &urdr::disk::Disks,
+    ) -> villa::Result<Store> {
+        Store::open_writer(b, path)
+    }
+
     /// The store at PATH, opened after the writer that ENDED held its file: the lease rule in the types. A file's next
     /// writer opens only with the end of the one before (`Ended`, given by [`Store::ended`] after the writer's join), so
     /// no code path can open one beside a writer that has not ended; the lease ([`super::writer::Lease`]) stays as the

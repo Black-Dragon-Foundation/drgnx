@@ -909,6 +909,73 @@ mod tests {
         .unwrap();
     }
 
+    // [D] pure (store batch 6c, the manager's call): a seal that meets a full channel keeps its batch open and takes no
+    // number; a second seal while the channel is full keeps it again; once the store thread takes requests again, the
+    // next seal sends it, and nothing is lost
+    #[test]
+    fn a_seal_into_a_full_channel_keeps_its_batch_for_the_next_seal() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = Store::open_writer(b, &dir.path().join("jobs.db")).unwrap();
+            let hold = s.pause_writer(b);
+            let mut kept = None;
+            for i in 0..400u32 {
+                s.write_rows(super::super::store::row_op(move |tx| {
+                    urdr::set_meta(tx, "n", &i.to_string()).map_err(super::super::store::db)
+                }))
+                .unwrap();
+                let before = s.seq();
+                s.seal();
+                if s.batch_open() {
+                    assert_eq!(s.seq(), before, "a kept batch takes no number");
+                    kept = Some(i);
+                    break;
+                }
+            }
+            let i = kept.expect("a seal met the full channel");
+            s.seal();
+            assert!(s.batch_open(), "the channel is still full: kept again");
+            hold.release();
+            s.flush(b);
+            assert!(!s.batch_open(), "the next seal sent it");
+            assert_eq!(s.acked(), s.seq(), "every batch is acknowledged");
+            let mut last = s.later(|c| {
+                c.query_row("select value from meta where key = 'n'", [], |r| {
+                    r.get::<_, String>(0)
+                })
+                .ok()
+            });
+            s.flush(b);
+            assert_eq!(
+                last.try_recv().ok().flatten(),
+                Some(i.to_string()),
+                "the kept batch is on the file"
+            );
+        })
+        .unwrap();
+    }
+
+    // [D] pure (store batch 6c): jobs.db opens on the hub's one `Disks`: an open hold of those disks holds its open
+    #[test]
+    fn the_job_store_opens_on_the_hubs_disks() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let disks = urdr::disk::Disks::default();
+            disks.hold_open(true);
+            let (path, d2) = (dir.path().join("jobs.db"), disks.clone());
+            let opening = saman::spawn_thread("test-jobs-open", move |b| {
+                Store::open_writer_on(b, &path, &d2).map(drop)
+            })
+            .unwrap();
+            skuld::wait_until("the open waits in the hub's disks", 10, || {
+                (disks.held_opens() == 1).then_some(())
+            });
+            disks.hold_open(false);
+            saman::join(b, opening).unwrap().unwrap();
+        })
+        .unwrap();
+    }
+
     // [D] pure (store batch 6c): the job store commits on its urdr store's thread; no thread of its own writes jobs.db
     #[test]
     fn the_job_store_commits_on_the_urdr_store_thread() {
