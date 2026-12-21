@@ -1,7 +1,9 @@
 //! Each sandboxed debug session's block of loopback ports (spec §21). On macOS, Seatbelt lets a session's adapter
 //! and program use only the ports named in its profile (`mac_loopback_ports`), so each session gets a fixed block:
-//! the adapter's port, the program's, and one per child process. Blocks sit below macOS's ephemeral range, so the
-//! system never hands one out for an outgoing connection.
+//! the adapter's port, the program's, and one per child process. Blocks sit below both ephemeral ranges (macOS's from
+//! 49152, Linux's default from 32768), so the system never hands one out for an outgoing connection or a `bind(0)`: a
+//! claimed port is free but not held until the session's own program binds it, and a stranger's bind in that gap ends
+//! the session.
 //!
 //! A block is claimed machine-wide: an exclusive `flock` on its file in [`LOCK_DIR`] (sticky and open to every
 //! account, so two hubs, a test hub or another user's, never hand out the same block), held for the session's life
@@ -9,8 +11,8 @@
 //! shares until it execs (the descriptor is close-on-exec): so the block's drop unlocks it (`LOCK_UN` frees it for
 //! every copy) before closing, and a block is free the moment its session lets it go. A `fcntl` record lock would not
 //! pass to children, but it is the process's, so one hub's two claims of a file would both hold it. Under the lock each port is bound once on 127.0.0.1, ::1 and 0.0.0.0 and let go: a
-//! block locked elsewhere or with a port another process holds is passed over (the macOS runner's spike found 47610
-//! taken now and then), and when every block is taken the session is refused, naming the range.
+//! block locked elsewhere or with a port another process holds is passed over (the macOS runner's spike found a port
+//! of an earlier range taken now and then), and when every block is taken the session is refused, naming the range.
 //!
 //! The probe and the adapter's own bind are apart, so before the hub connects to a block port (or starts a program
 //! that will) it checks that every listener there is the session's ([`owned`]): a stranger's ends the session.
@@ -28,8 +30,10 @@ use std::sync::{Arc, Mutex};
 pub const MAC_EPHEMERAL: u16 = 49152;
 /// The first port of Linux's default ephemeral range (`ip_local_port_range`): blocks stay below it too.
 pub const LINUX_EPHEMERAL: u16 = 32768;
-/// The ports blocks are cut from.
-pub const RANGE: Range<u16> = 47000..49000;
+/// The ports blocks are cut from: 250 blocks of [`LEN`], below both ephemeral starts, so no `bind(0)` or outgoing
+/// connection on the machine can take a claimed port between the probe and the kernel's own bind. Not 30000-32767: that
+/// is the Kubernetes NodePort default range, which k3s or kind on a user's machine binds by name.
+pub const RANGE: Range<u16> = 28000..30000;
 /// Ports per block: the adapter, the program and up to six children.
 pub const LEN: u16 = 8;
 /// Where blocks are locked, for every hub on the machine.
