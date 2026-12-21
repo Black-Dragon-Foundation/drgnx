@@ -416,7 +416,10 @@ head), calls `step` on each event and does the `Action`s through the pool. Times
   row; the table has no target of their own for the two parts. Without PSI (macOS) the row is the platform's signal.
 - **The start rule** (`Fill` and an open `Hold`): `Pull` when every hold target is under, `free for jobs >
   est_mib + cache_margin` and `Σ need + owed + est_mib <= ceiling`. `free_for_jobs = avail − floor − reserve − owed`;
-  `owed` is `owed-share × Σ (est − need)⁺` of the jobs younger than their `wall_p95`, in every mode. Each pulled job
+  `owed` is `owed-share × Σ (est − max(need, peak))⁺` of the jobs younger than their `wall_p95`, in every mode
+  (`peak` is the job slice's `memory.peak`: a job that reached its estimate owes nothing more, also while its need
+  between two steps is near zero). The token rule (5.3.4) reads a job with no `par_peak` as able to use every core,
+  as the pool does. Each pulled job
   counts its whole estimate in `owed` at once, so several starts in one window settle by effect. A job with no rows is
   estimated at `cache_margin(0)` (away, dedicated) or `ceiling / 2` (present), starts alone and arms a one-shot 2 s
   settle deadline (`SettleDone`). The head of the hub's queue that this runner drains blocks every other pull until it

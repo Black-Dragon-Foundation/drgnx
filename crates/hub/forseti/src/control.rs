@@ -435,14 +435,16 @@ pub fn admit_room(
     })
 }
 
-/// The growth that young jobs still have: `owed-share × Σ (est − need)⁺` over running jobs younger than their `wall_p95`.
+/// The growth that young jobs can still have: `owed-share × Σ (est − max(need, peak))⁺` over running jobs younger than
+/// their `wall_p95`. A job that already reached its estimate (its slice's `memory.peak`) owes nothing more, also while
+/// its need between two steps is near zero.
 pub fn owed(f: &Facts, s: &SizingSettings) -> u64 {
     let k = Knobs::of(s);
     let sum: u64 = f
         .running
         .iter()
         .filter(|r| r.est.wall_p95_s.is_none_or(|w| r.elapsed_s < w))
-        .map(|r| est_mib(&r.est, f).saturating_sub(r.need_mib))
+        .map(|r| est_mib(&r.est, f).saturating_sub(r.need_mib.max(r.peak_mib)))
         .sum();
     (sum as f64 * k.owed_share) as u64
 }
