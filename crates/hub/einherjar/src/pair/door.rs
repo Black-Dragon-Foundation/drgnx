@@ -121,7 +121,7 @@ pub fn refused_text(reason: &str, lines: Option<[u64; 2]>) -> String {
             format!("the file changed on disk under the user's unsaved edits: {REREAD}")
         }
         "read-only" => "the buffer is read-only in the editor".to_string(),
-        "locked" => "another Emacs has this file locked".to_string(),
+        "locked" => "another editor has this file locked".to_string(),
         "not-open" => "not open in the editor; ask the user to open it".to_string(),
         "pair-off" => OFF_BY_USER.to_string(),
         "held" => HELD.to_string(),
