@@ -590,10 +590,11 @@ impl Hub for ToolHub {
         })
     }
 
-    /// A session's role, as the hub's session table has it now (its matrix column).
-    fn session_role(&self, sid: &str) -> Option<norn::matrix::Role> {
-        use stjorn::host::Host as _;
-        self.front()?.agents().who(sid)?.role
+    /// A session's role (its matrix column), as its `asession` row says now: the same record its socket's bind reads,
+    /// so a call is judged alike before the launch has the session in the agents' table, while it resumes, and after.
+    fn session_role<'a>(&'a self, sid: &'a str) -> BoxFuture<'a, Option<norn::matrix::Role>> {
+        let front = self.front();
+        Box::pin(async move { front?.mcp.recorded_who(sid).await?.role })
     }
 
     /// The `code` tool's question: the search tool of the op, run for the folder the caller works in. The tools are built

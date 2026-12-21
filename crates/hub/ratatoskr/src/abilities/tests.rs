@@ -19,6 +19,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 struct Rig {
     dir: tempfile::TempDir,
+    /// runtime.db: a session's row says who it is (its role and profile).
+    db: urdr::Handle,
     _store: urdr::Store,
     _decisions: urdr::Store,
     f: Arc<Front>,
@@ -55,10 +57,11 @@ async fn rig(b2: &saman::Blocking, names: &[&str]) -> Rig {
         &[("TMPDIR", dir.path().to_str().unwrap())],
         rustix::process::geteuid().as_raw(),
     );
-    f.mcp.open_store(env, socket, db);
+    f.mcp.open_store(env, socket, db.clone());
     f.mcp.bind_search(&f);
     let r = Rig {
         dir,
+        db,
         _store: store,
         _decisions: decisions,
         f,
@@ -165,7 +168,32 @@ impl Rig {
     }
 
     async fn open(&self, sid: &str, who: &Who) -> runstav::methods::mcp::SessionAnswer {
-        self.f.mcp.note_who(sid, who.clone());
+        // who it is goes in its row before its socket opens, as a start writes it
+        let role = who.role.map(|r| {
+            serde_json::to_value(r)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_owned()
+        });
+        einherjar::session::store::record_first(
+            &self.db,
+            einherjar::session::store::Record {
+                sid: sid.into(),
+                name: sid.into(),
+                profile: who.agent.clone().unwrap_or_default(),
+                role: role.unwrap_or_default(),
+                cwd: "/w".into(),
+                task: None,
+                job: None,
+                acp: String::new(),
+                enforced: false,
+                parent: None,
+                at: 1.0,
+            },
+        )
+        .await
+        .unwrap();
         let p = json!({"agent": sid, "sid": sid, "cwd": "/w", "owner": std::process::id()});
         self.f
             .mcp

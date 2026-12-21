@@ -7,6 +7,27 @@ pub fn find_profile(front: &dyn Host, name: &str) -> Option<AgentProfile> {
     front.settings().find_profile(name)
 }
 
+/// REC kept before the launch ([`store::record_first`]); true when this start made the row (none was there), so a start
+/// that fails takes it away again.
+async fn record_first(db: &urdr::Handle, rec: store::Record) -> bool {
+    let sid = rec.sid.clone();
+    let had = match store::recorded_who(db, &sid).await {
+        Ok(row) => row.is_some(),
+        Err(e) => {
+            tracing::warn!(sid, "cannot read a session's row: {e}");
+            true
+        }
+    };
+    if let Err(e) = store::record_first(db, rec).await {
+        tracing::warn!(
+            sid,
+            "cannot record a session in runtime.db before its launch: {e}"
+        );
+        return false;
+    }
+    !had
+}
+
 /// A launch ready to spawn: the process, the sandbox helper's status pipe, and whether the lock is enforced.
 pub(crate) struct Prepared {
     pub(crate) spec: draugr::Spec,
@@ -796,6 +817,27 @@ pub async fn open_with(
     {
         front.runs().set_scope(&sid, plan, project);
     }
+    // who the session is goes in its row before the launch opens its socket: the socket's role, and each tool call's,
+    // is read from the row (F6), so nothing it does before the launch is done is judged as another role's
+    let first_row = match hub.db() {
+        Some(db) => {
+            let rec = store::Record {
+                sid: sid.clone(),
+                name: name.clone(),
+                profile: profile.name.clone(),
+                role: format!("{role:?}").to_lowercase(),
+                cwd: cwd.to_string_lossy().into_owned(),
+                task: p.task.as_ref().map(|t| t.as_str().to_string()),
+                job: p.job.as_ref().map(|j| j.as_str().to_string()),
+                acp: String::new(),
+                enforced: false,
+                parent: parent.clone(),
+                at: now(),
+            };
+            record_first(db, rec).await
+        }
+        None => false,
+    };
     let launched = launch(
         front,
         &profile,
@@ -817,6 +859,10 @@ pub async fn open_with(
             // a first start that fails is the session's end, and no cell exists to end it: its MCP session, which the
             // launch opened first, is released here, with its directory
             annall::done(front.mcp().close(&sid).await, "session");
+            // and the row this start wrote first: a session that never started has none
+            if first_row && let Some(db) = hub.db() {
+                delete_row(db, &sid).await;
+            }
             return Err(e);
         }
     };
@@ -918,7 +964,6 @@ pub(super) fn mcp_entries(mcp: &[hermod::McpServer]) -> Vec<plock::McpEntry> {
 pub(super) async fn bridge(
     front: &dyn Host,
     profile: &AgentProfile,
-    who: Who,
     sid: &str,
     cwd: &Path,
     task: Option<&str>,
@@ -931,8 +976,7 @@ pub(super) async fn bridge(
             path
         }
         None => {
-            // the columns its abilities run as, before the session opens (a `plugins.sock` is bound with it)
-            front.mcp().note_who(sid, who);
+            // who it is (its role, the columns its abilities run as) is its row's, read when the socket is bound
             // the tools act as the session id: the id a plan run claims its task for (`runner::tick::start`)
             let params = serde_json::from_value(json!({
                 "agent": sid,
@@ -1135,13 +1179,10 @@ pub(super) async fn launch_steps(
             front.mcp().mark_before_tool(sid);
         }
     }
-    // a chat in a project gets the pair tools from its start (read_file, edit_file, write_file), paired or not
-    let scratch = launch::scratch_path(&runstav::paths::Env::process(), sid);
-    if launch::kind(role, cwd, &scratch) == launch::Kind::Chat {
-        front.mcp().mark_project_chat(sid);
-    }
+    // a chat (in a project or in its own scratch folder) gets the pair tools from its start (read_file, edit_file,
+    // write_file), paired or not: its socket serves the role its row says
     let stages = crate::stages::Stages::new("session launch", sid);
-    let mcp = bridge(front, profile, who_of(role, profile), sid, cwd, task, job).await;
+    let mcp = bridge(front, profile, sid, cwd, task, job).await;
     stages.at("the MCP bridge");
     let mcp_servers = mcp_names(&mcp);
     let prep = match prepare(

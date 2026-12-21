@@ -169,7 +169,7 @@ pub const CHAT_CHANGES_NO_RECORD: &str = "a chat changes no record of the projec
 pub const MANAGERS_ONLY: &str = "is the manager's: the user binds an agent as manager (`ratatoskr outside bind --role manager`)";
 
 /// The role rule of the tool TOOL's row ([`super::table::TOOL_TABLE`]) for WHO, checked before the body runs. The role
-/// is read once per call: a hub session's from the hub's session table (a session the hub does not hold is a worker),
+/// is read once per call: a hub session's from its session record (a session the hub has no record of is a worker),
 /// an outside agent's from the user's binding for its kind and folder, read now. The answer is WHO with that role,
 /// which the body and the matrix use; a refusal names the role and the rule (an unbound agent: the bind command).
 pub(crate) async fn role_checked(
@@ -189,10 +189,10 @@ pub(crate) async fn role_checked(
     }
     // the role, read once for this call
     let (who, role) = match who {
-        // a hub session the hub does not name a role for is a worker
+        // a hub session its record names no role for is a worker
         Identity::Session { sid, .. } => (
             who.clone(),
-            Some(coord.hub().session_role(sid).unwrap_or(Role::Worker)),
+            Some(coord.hub().session_role(sid).await.unwrap_or(Role::Worker)),
         ),
         Identity::Outside {
             kind,
@@ -442,8 +442,8 @@ mod tests {
             Box::pin(async { None::<Vec<SessionRow>> })
         }
         fn notify(&self) {}
-        fn session_role(&self, _sid: &str) -> Option<norn::matrix::Role> {
-            Some(norn::matrix::Role::Worker)
+        fn session_role<'a>(&'a self, _sid: &'a str) -> BoxFuture<'a, Option<norn::matrix::Role>> {
+            Box::pin(async { Some(norn::matrix::Role::Worker) })
         }
         fn loop_records_need_manager(&self) -> bool {
             self.0

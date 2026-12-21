@@ -57,8 +57,6 @@ pub trait Host: Send + Sync + 'static {
     fn refresh_settings(&self) -> Boxed<'_, ()>;
     /// The gateway follows the budgets of JOB.
     fn follow_budget<'a>(&'a self, job: &'a str) -> Boxed<'a, ()>;
-    /// SID is a manager: its MCP connection gets the manager's tools.
-    fn mark_manager(&self, sid: &str);
     /// The plugins' MCP tools changed: the connections are told.
     fn plugins_refresh(&self);
     /// The queue of every machine, once the job runner is open (`exec::queue`; it opens at the hub's start). Only the
@@ -152,9 +150,6 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     }
     fn follow_budget<'a>(&'a self, job: &'a str) -> Boxed<'a, ()> {
         (**self).follow_budget(job)
-    }
-    fn mark_manager(&self, sid: &str) {
-        (**self).mark_manager(sid);
     }
     fn plugins_refresh(&self) {
         (**self).plugins_refresh();

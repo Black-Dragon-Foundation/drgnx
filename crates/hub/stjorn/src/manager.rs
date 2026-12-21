@@ -135,8 +135,8 @@ pub async fn role(f: &dyn Host, c: &Caller, p: RoleParams) -> Result<bool, Error
     if s.role() != Role::Chat || s.parent().is_some() {
         return Err(refuse("only a chat session of your own becomes a manager"));
     }
+    // its row says manager from here on: the socket's next bind (the rotation's launch) serves the manager tools
     f.agents().record_role(&sid, "manager").await;
-    f.mark_manager(&sid);
     link_budget(f, &sid, s.job_id(), s.cwd()).await;
     let first = restart_prompt(f, &sid).await;
     if !f.agents().rotate(&sid, first).await {

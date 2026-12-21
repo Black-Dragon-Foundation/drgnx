@@ -175,9 +175,8 @@ pub(super) async fn restart_manager_from_graph(
     row: &Row,
     cell: &Arc<SessionCell>,
 ) {
-    front.mcp().mark_manager(&row.0);
     let first = crate::manager::restart_prompt(front, &row.0).await;
-    // the hub just started: no socket is open yet, so the manager mark is read when the launch opens it
+    // its row says manager: each bind of its socket serves the manager tools
     cell.apply(life::Event::Launching {
         how: life::How::Fresh(first),
     });

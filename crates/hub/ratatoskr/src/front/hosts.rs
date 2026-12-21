@@ -95,9 +95,6 @@ impl Host for Front {
     fn follow_budget<'a>(&'a self, job: &'a str) -> Boxed<'a, ()> {
         Box::pin(self.gate.follow_budget(&self.core.budgets, job))
     }
-    fn mark_manager(&self, sid: &str) {
-        self.mcp.mark_manager(sid);
-    }
     fn plugins_refresh(&self) {
         self.mcp.plugins_refresh();
     }
@@ -238,9 +235,6 @@ impl einherjar::host::Mcp for crate::sessions::McpHandle {
     fn plugins_socket_of(&self, sid: &str) -> Option<PathBuf> {
         self.0.plugins_socket_of(sid)
     }
-    fn note_who(&self, sid: &str, who: norn::matrix::Who) {
-        self.0.note_who(sid, who);
-    }
     fn open(
         &self,
         p: runstav::methods::mcp::SessionParams,
@@ -250,17 +244,11 @@ impl einherjar::host::Mcp for crate::sessions::McpHandle {
     fn close<'a>(&'a self, sid: &'a str) -> Boxed<'a, Result<bool, Error>> {
         Box::pin(self.0.close(sid))
     }
-    fn mark_manager(&self, sid: &str) {
-        self.0.mark_manager(sid);
-    }
     fn manager_tools<'a>(&'a self, sid: &'a str) -> Boxed<'a, ()> {
         Box::pin(self.0.manager_tools(sid))
     }
     fn mark_before_tool(&self, sid: &str) {
         self.0.mark_before_tool(sid);
-    }
-    fn mark_project_chat(&self, sid: &str) {
-        self.0.mark_project_chat(sid);
     }
     fn plugins_flag(&self, sid: &str) -> Arc<std::sync::atomic::AtomicBool> {
         self.0.plugins_flag(sid)
