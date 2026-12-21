@@ -101,6 +101,78 @@ fn apart_runs_under_a_block_on_on_the_callers_clock() {
     assert_eq!(got, 7);
 }
 
+/// A log that keeps its text, for the log-scope tests.
+#[derive(Clone, Default)]
+struct Kept(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl Kept {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&crate::lock(&self.0)).into_owned()
+    }
+
+    fn dispatch(&self) -> tracing::Dispatch {
+        let to = self.clone();
+        annall::daily::subscriber_to(move || to.clone(), false)
+    }
+}
+
+impl std::io::Write for Kept {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        crate::lock(&self.0).extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+// a log scope reaches a thread and a pool task started under it, with the clock; with no scope, a started thread and
+// task log where the process logs (the global dispatcher), and a default that the starter set by hand is not carried
+#[test]
+fn a_log_scope_reaches_a_started_thread_and_a_pool_task_and_no_scope_carries_nothing() {
+    let (scoped, by_hand) = (Kept::default(), Kept::default());
+    let pool = crate::Executor::new(2).unwrap();
+    {
+        let _scope = crate::log_scope(scoped.dispatch());
+        crate::spawn_thread("scoped thread", |_b| {
+            tracing::warn!("from the scoped thread");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+        let task = pool.spawn("scoped task", async {
+            // a worker of the pool, not the test's thread
+            tracing::warn!("from the scoped task");
+            std::thread::current().name().map(str::to_string)
+        });
+        let worker = pool.block_on(task).unwrap();
+        assert_eq!(worker.as_deref(), Some("saman-worker"));
+    }
+    let text = scoped.text();
+    assert!(text.contains("from the scoped thread"), "{text}");
+    assert!(text.contains("from the scoped task"), "{text}");
+
+    let _by_hand = tracing::dispatcher::set_default(&by_hand.dispatch());
+    let thread_scope = crate::spawn_thread("unscoped thread", |_b| {
+        tracing::warn!("from the unscoped thread");
+        crate::log_scope::current().is_some()
+    })
+    .unwrap()
+    .join()
+    .unwrap();
+    let task_scope = pool
+        .block_on(pool.spawn("unscoped task", async {
+            tracing::warn!("from the unscoped task");
+            crate::log_scope::current().is_some()
+        }))
+        .unwrap();
+    assert!(!thread_scope && !task_scope, "no scope was set");
+    for kept in [scoped.text(), by_hand.text()] {
+        assert!(!kept.contains("unscoped"), "{kept}");
+    }
+}
+
 /// One poll of FUT with a waker that does nothing.
 fn futures_poll_once<F: std::future::Future>(
     fut: std::pin::Pin<&mut F>,

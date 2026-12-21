@@ -33,6 +33,15 @@ let mut guard = saman::lock(&state);     // also after a holder panicked
   scope. The installed clock (`stund::install`) is not carried; every thread reads it anyway. The thread clock's guard
   gives a reused thread (a blocking pool's) its own clock back after the work. No starter's caller sets a clock by
   hand, and in a release build nothing is carried.
+- **The log scope** (feature `log-scope`, which only dev-dependencies turn on: a product build has no scoped path).
+  `saman::log_scope(dispatch)` is the one way to set it: a test's own `tracing` dispatcher for this thread, while its
+  guard lives. The same starters carry it as they carry the clock: a thread or a blocking thread gets it for the work
+  (its guard gives a reused thread its scope from before back), and a task gets it as its own at each poll. With no
+  scope set nothing is carried, and every thread and task logs to the global dispatcher; a default set by hand
+  (`tracing::dispatcher::set_default`) is never carried. `annall::err_line` on a thread in a scope
+  (`saman::in_log_scope`) writes its line to the scope, as the stderr of the work it stands for. The user is the
+  in-process runner's double (`leidangr::runners::here`), whose `serve` and every thread and task it starts write their
+  lines to `<runner root>/serve.err`, as a runner process's stderr goes to its own pipe, and not to the hub's stderr.
 - `Cancel::child()` is cancelled with its parent; work checks `cancelled().await` at its awaits.
 - The UI loop runs posted closures with `UiLoop::run_pending`, never waiting, each under the `Watchdog`: over 8 ms is
   a warning, over 100 ms an error event with the handler's name.
