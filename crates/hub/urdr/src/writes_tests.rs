@@ -361,6 +361,66 @@ fn a_read_after_commit_then_a_moved_file_is_made_again_and_read() {
     .unwrap();
 }
 
+// a file put at the path from outside with its own log (frames not yet copied into the file): the old file's connections
+// close without touching the new file's `-wal` and `-shm` (SQLite finds them by the name), so the store opens the new
+// file with every row its log holds
+#[test]
+fn a_new_file_keeps_its_log_when_the_old_connections_close() {
+    use rusqlite::config::DbConfig;
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("g.db");
+        let next = dir.path().join("next.db");
+        let (store, h) = open(b, &path, Writes::default()).unwrap();
+        // the new file: row 7 in the file, row 8 only in its log
+        let (made, h2) = open(b, &next, Writes::default()).unwrap();
+        saman::block_on_current(async {
+            h2.write(insert(7)).await.unwrap();
+            end(made).await;
+        });
+        let w = crate::open_fixture(&next).unwrap();
+        w.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+        w.execute("insert into t values (8)", []).unwrap();
+        w.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+            .unwrap();
+        drop(w);
+        assert!(
+            eitri::fs::present(b, dir.path().join("next.db-wal")),
+            "the new file's log"
+        );
+        saman::block_on_current(async {
+            h.write(insert(1)).await.unwrap();
+            assert_eq!(rows(&h).await, vec![1], "the read lane has its connections");
+            for suffix in ["", "-wal", "-shm"] {
+                let from = dir.path().join(format!("g.db{suffix}"));
+                if eitri::fs::present_async(&from).await {
+                    eitri::rename_file_async(&from, &dir.path().join(format!("old.db{suffix}")))
+                        .await
+                        .unwrap();
+                }
+            }
+            for suffix in ["", "-wal", "-shm"] {
+                let from = dir.path().join(format!("next.db{suffix}"));
+                if eitri::fs::present_async(&from).await {
+                    eitri::rename_file_async(&from, &dir.path().join(format!("g.db{suffix}")))
+                        .await
+                        .unwrap();
+                }
+            }
+            let refused = h.write(insert(9)).await;
+            assert!(matches!(refused, Err(Error::Replaced)), "{refused:?}");
+            h.write(insert(9)).await.unwrap();
+            assert_eq!(
+                rows(&h).await,
+                vec![7, 8, 9],
+                "the new file's log is read, not deleted"
+            );
+            end(store).await;
+        });
+    })
+    .unwrap();
+}
+
 // a TRUNCATE checkpoint runs on the sync thread and cuts the log to nothing
 #[test]
 fn a_truncate_checkpoint_cuts_the_log_to_nothing() {
