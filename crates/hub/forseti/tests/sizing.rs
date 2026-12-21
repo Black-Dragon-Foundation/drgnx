@@ -387,6 +387,27 @@ fn a_grant_takes_the_whole_core_range() {
     assert_eq!((grant.cores, jobs), (4, 4));
 }
 
+/// [D] (the c42 desktop, 2026-12-21) a pass whose parallelism reached its grant's cores was bound by the cap: it gives no
+/// `par_peak`, so a key learned under the one-core cap falls back to the whole core range until an uncapped pass exists.
+#[test]
+fn a_pass_bound_by_its_cores_gives_no_par_peak() {
+    use forseti::estimate::{RunMode, ShedHistory};
+    let capped = |at: u64| {
+        let mut r = warm(at, 1000);
+        r.grant.cores = 1;
+        r.cpu_s = r.wall_s;
+        r
+    };
+    let rows = vec![capped(1), capped(2)];
+    let est = forseti::estimate::of(&rows, RunMode::Warm, &ShedHistory::default(), 0);
+    assert_eq!(est.par_peak, None, "only capped passes");
+    // an uncapped pass (cpu 3000 s over 600 s on 24 cores: 5) is the key's figure
+    let mut rows = rows;
+    rows.push(warm(3, 1000));
+    let est = forseti::estimate::of(&rows, RunMode::Warm, &ShedHistory::default(), 0);
+    assert_eq!(est.par_peak, Some(5));
+}
+
 // ---- the prediction and the warm mode
 
 fn predicted(at: u64, peak: u64, reserve: u64, figure: u64, censored: bool) -> HistRow {
