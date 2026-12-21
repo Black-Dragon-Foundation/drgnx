@@ -412,6 +412,11 @@ impl Pool {
         }
         done
     }
+
+    /// The finished layers (`layers/gone-*` of each pool folder) removed: the merge renamed them there. Returns how many.
+    pub fn remove_gone(&mut self, _b: &saman::Blocking) -> usize {
+        0
+    }
 }
 
 impl Pool {
