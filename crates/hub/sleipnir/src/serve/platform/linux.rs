@@ -570,7 +570,7 @@ impl Platform for LinuxPlatform {
         let proxy = relay.as_ref().map(|r| r.0.clone());
         let caps = Caps {
             proxy,
-            ..job_caps(&meta.grant, req.guard_mib, image, req.pins.clone())
+            ..job_caps(req.guard_mib, image, req.pins.clone())
         };
         let keyed = keys.is_some();
         let subdir = if meta.spec.cwd == Path::new(".") {
@@ -871,7 +871,7 @@ impl Platform for LinuxPlatform {
                         "a runner job is a container job: it needs an image",
                     ));
                 };
-                let caps = job_caps(&m.grant, req.guard_mib, image, req.pins.clone());
+                let caps = job_caps(req.guard_mib, image, req.pins.clone());
                 // the listing writes its tree as the stage does (`cargo metadata` may make a lock): its own layer
                 let units_layer = crate::linux::overlay::make(b, dir, "units")?;
                 let creq = ContainerReq {
@@ -1352,13 +1352,9 @@ pub(in crate::serve) fn net_helper(
     ))
 }
 
-/// The caps of a container job in IMAGE under GRANT, its memory its guard GUARD_MIB, its proxy pinning PINS.
-pub(in crate::serve) fn job_caps(
-    grant: &forseti::Grant,
-    guard_mib: u64,
-    image: String,
-    pins: Pins,
-) -> Caps {
+/// The caps of a container job in IMAGE, its memory its guard GUARD_MIB, its proxy pinning PINS. No CPU cap: the
+/// grant's cores size only the job's `{jobs}`.
+pub(in crate::serve) fn job_caps(guard_mib: u64, image: String, pins: Pins) -> Caps {
     Caps {
         images: vec![ContainerImage {
             name: "job".into(),
@@ -1426,14 +1422,7 @@ mod tests {
     // the process limit of a job grows with its memory cap, which is its share of the machine; a small job keeps 512
     #[test]
     fn the_process_limit_of_a_job_follows_its_memory_cap() {
-        let caps = |mem_cap_mib| {
-            let grant = forseti::Grant {
-                cores: 4,
-                mem_cap_mib,
-                reserve_mib: mem_cap_mib / 2,
-            };
-            job_caps(&grant, mem_cap_mib, "img".into(), vec![]).pids
-        };
+        let caps = |mem_cap_mib| job_caps(mem_cap_mib, "img".into(), vec![]).pids;
         assert_eq!(caps(256), podman::PIDS, "a small job keeps the floor");
         assert!(caps(22_528) >= 16 * 1024, "{}", caps(22_528));
         assert!(caps(22_528) > caps(8_192));
@@ -1444,17 +1433,6 @@ mod tests {
     // jobserver tokens (the allocator design, 5.3.4, work-conserving)
     #[test]
     fn a_runners_job_has_no_cpu_quota() {
-        for cores in [1, 4] {
-            let grant = forseti::Grant {
-                cores,
-                mem_cap_mib: 8192,
-                reserve_mib: 4096,
-            };
-            assert_eq!(
-                job_caps(&grant, 8192, "img".into(), vec![]).cpus,
-                None,
-                "a grant of {cores} cores"
-            );
-        }
+        assert_eq!(job_caps(8192, "img".into(), vec![]).cpus, None);
     }
 }

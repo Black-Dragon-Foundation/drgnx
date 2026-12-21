@@ -2272,12 +2272,7 @@ mod caps_tests {
     #[test]
     fn a_starts_pins_reach_the_jobs_caps() {
         let pins: Pins = vec![("registry.corp".into(), "10.0.0.5".parse().unwrap())];
-        let grant = forseti::Grant {
-            cores: 1,
-            mem_cap_mib: 256,
-            reserve_mib: 128,
-        };
-        assert_eq!(job_caps(&grant, 256, "img".into(), pins.clone()).pins, pins);
+        assert_eq!(job_caps(256, "img".into(), pins.clone()).pins, pins);
         let start = Frame::Start {
             r: JobRef {
                 job: "a3f".into(),
