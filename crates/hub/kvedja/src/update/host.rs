@@ -281,7 +281,7 @@ impl Host for RealHost<'_> {
 
     fn hold_lock(&self, b: &saman::Blocking) -> villa::Result<()> {
         let path = paths::lock_path(&paths::socket_path(b, self.env));
-        let lock = crate::lock::acquire(b, &path, &crate::lock::System)
+        let lock = crate::lock::acquire(b, &path)
             .map_err(|e| villa::Error::invalid(format!("the hub's lock cannot be taken: {e:?}")))?;
         *saman::lock(&self.held) = Some(lock);
         Ok(())
@@ -330,7 +330,7 @@ impl Host for RealHost<'_> {
     fn lock_free(&self, b: &saman::Blocking) -> bool {
         let lock = paths::lock_path(&paths::socket_path(b, self.env));
         matches!(
-            crate::lock::holder(b, &lock, &crate::lock::System),
+            crate::lock::holder(b, &lock),
             Ok(crate::lock::Holder::Nobody)
         )
     }

@@ -1973,7 +1973,7 @@ fn agent_plain_env(shell: &crate::shell_env::ShellEnv) -> Vec<(OsString, OsStrin
 }
 
 /// The base environment of a user's job: SOURCE (the hub's environment with the login shell's overlay, as the editor's
-/// jobs had the user manager's or Emacs's whole environment), less every name that looks like a key
+/// jobs had the user manager's or the editor's whole environment), less every name that looks like a key
 /// (`refused_env_name`) and every provider's key variable (KEY_ENVS).
 fn user_env(source: Vec<(OsString, OsString)>, key_envs: &[String]) -> Vec<(OsString, OsString)> {
     source

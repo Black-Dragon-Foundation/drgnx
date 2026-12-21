@@ -218,7 +218,7 @@ pub struct McpStatus {
     pub outside: u64,
 }
 
-/// The hub's status: the Lisp hub's keys and the front's.
+/// The hub's status: its identity and protocol, then the front's parts.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_256)]
@@ -238,10 +238,10 @@ pub struct HubStatus {
     pub drgnx_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<u64>,
-    /// The front's writer (none from a Lisp hub).
+    /// The front's writer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store: Option<StoreStatus>,
-    /// The front's MCP hosting (none from a Lisp hub).
+    /// The front's MCP hosting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<McpStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -250,16 +250,16 @@ pub struct HubStatus {
     pub refusals: Option<Refusals>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_agents: Option<String>,
-    /// The gateway the front serves (none from a Lisp hub).
+    /// The gateway the front serves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway: Option<GatewayStatus>,
-    /// A Lisp hub's gateway port (Ratatoskr says `gateway.port`).
+    /// The gateway's port (the hub also says it as `gateway.port`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway_port: Option<u64>,
-    /// A Lisp hub's registrations (Ratatoskr says `gateway.registrations`).
+    /// The gateway's registrations (the hub also says it as `gateway.registrations`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registrations: Option<u64>,
-    /// What the hub read of `settings.el` and the shipped defaults (none from a Lisp hub).
+    /// What the hub read of `settings.toml` and the shipped defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<SettingsStatus>,
     /// The sessions in a turn, or with a closed step still to be written (what `ratatoskr update` waits for); empty
@@ -269,7 +269,7 @@ pub struct HubStatus {
     /// The run this hub records or replays (`DRGNX_RECORD`, `DRGNX_REPLAY`); absent for a hub that does neither.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording: Option<RecordingStatus>,
-    /// Hrafn's file watches: what is watched and which projects run unwatched (none from a Lisp hub).
+    /// Hrafn's file watches: what is watched and which projects run unwatched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<WatchStatus>,
     /// The pressure of the stores whose thread has said it moved: the newest `store-pressure/*` fact of each, read from

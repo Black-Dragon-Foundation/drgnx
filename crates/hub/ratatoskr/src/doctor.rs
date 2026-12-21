@@ -931,6 +931,15 @@ pub fn doctor(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
             })
         });
     let sandbox = check.wait(b);
+    // a directory (or another kind of file) at the lock's path stops every start: say it and the one command
+    let lock_path = paths::lock_path(&socket);
+    if eitri::fs::symlink_metadata(b, &lock_path).is_ok_and(|m| !m.is_file()) {
+        annall::err_line(&format!(
+            "ratatoskr doctor: {} is not a hub lock file: remove it with `rm -r {}`",
+            lock_path.display(),
+            lock_path.display()
+        ));
+    }
     let v = report(b, env, &binary, running, &sandbox);
     if json_out {
         annall::out_line(&v.to_string());
