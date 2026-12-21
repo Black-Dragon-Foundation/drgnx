@@ -422,7 +422,8 @@ async fn write_loop(
 /// follows it (a job's end) holds.
 #[derive(Debug)]
 enum Seq {
-    Event(LinkEvent),
+    // boxed: an event carries a whole state frame, far larger than a log append
+    Event(Box<LinkEvent>),
     Log {
         r: JobRef,
         offset: u64,
@@ -447,7 +448,7 @@ async fn pump_loop(
         stats.working_since_queued.store(queued_at.max(1), Relaxed);
         match s {
             Seq::Event(e) => {
-                annall::done(events.send(e), "events send");
+                annall::done(events.send(*e), "events send");
             }
             Seq::Log {
                 r,
@@ -522,7 +523,7 @@ async fn read_loop(
         stats.depth.fetch_add(1, Relaxed);
         annall::done(seq.send((wall_ms(), s)), "events send");
     };
-    let tell = |e: LinkEvent| queue(Seq::Event(e));
+    let tell = |e: LinkEvent| queue(Seq::Event(Box::new(e)));
     let mut rx = BufReader::new(rx);
     let why = loop {
         // a read that begins with bytes in the buffer waits on no I/O for a frame that fits them: what it takes is the
