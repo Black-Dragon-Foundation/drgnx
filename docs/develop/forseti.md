@@ -53,7 +53,7 @@ total, the running jobs' declared disk need not yet written (`disk_unused_gib`),
 | the user's reserve | none (0 MiB, 0 threads) | 4 GiB and 4 threads (out of `cores_usable`) |
 
 | on battery | runs | no jobs |
-| disk (`Limits::disk`) | §4.8's `DiskRules::standard()`, below | the same |
+| disk stop floor (`Limits::disk_stop_gb`) | 20 GB, until a runner sets it from its policy, below | the same |
 | light only | no | no (the laptop as a runner sets `light_only`) |
 
 `Limits::with_reserve(mib, threads)` replaces the reserve for any role (the machine's `jobs.sizing` keys of that role;
@@ -75,31 +75,32 @@ missing tool ends the job with 127 and `toolcheck: the image has no NAME`
 
 ## The disk (`disk`)
 
-The editing-model design's §4.8, as rules the runner's guard (`sleipnir::sync::guard`) and the hub's register
-(`ratatoskr::runners::disk`) both read. `DiskRules::standard()`:
+The editing-model design's §4.8, as the one `DiskPolicy` (`forseti::disk::policy`) the runner's guard
+(`sleipnir::sync::guard`) and the hub's register (`ratatoskr::runners::disk`) both read. The floors scale with the
+disk's size (`policy::resolve`; `policy::builtin(total, role)` is the policy with no setting and no cap); on a large
+disk they are about the values of §4.8:
 
-| rule | value |
+| rule | where |
 |---|---|
-| `evict_below_gb`: the guard evicts below this much free | 80 GB |
-| `stop_below_gb`: running jobs stop below it (`infra: disk`, the job that grew most first); admission keeps it free after a job's need | 20 GB |
-| `build_idle_s`: build output (build dirs, a job's outputs) may go after | 24 h unused |
-| `other_idle_s`: everything else may go after | 3 days unused |
-| `recording_idle_s`: a recording may go after | 30 days unused |
-| `keep_images_per_name` | the newest 2 |
-| `quota_gb`: the owner's cap on what drgnx keeps on the machine | none unless set |
-| `pace_io_full_pct`, `pace_max_s`: a removal waits while IO `full` is above 20 %, at most 60 s | |
+| a machine cleans below this much free | `DiskPolicy::clean_below` (`FsReading::level` warns under it; about 80 GB on a large disk) |
+| running jobs stop below it (`infra: disk`, the job that grew most first); admission keeps it free after a job's need | `DiskPolicy::stop_floor` (`FsReading::level` alarms under it; about 20 GB on a large disk) |
+| an item reads as evictable once unused this long | `KindPolicy::idle_s`: build output 24 h, a recording 30 days, every other kind 3 days, none for a kind that never ages |
+| the newest images per name are kept | `KindPolicy::keep_newest` (2 for images) |
+| the owner's cap on what drgnx keeps on the machine | `DiskPolicy::quota` |
+| a removal waits while IO `full` is above a bar, at most a time | `DiskPolicy::pace_io_pct`, `pace_max_s` |
 
-`COMPILER_CACHE_GB` is 15. Every kind of item any line keeps is reserved in `ItemKind` (the runners' `job-folder`,
+`KindPolicy::idle_s` only decides what the report calls `evictable`; `max_age_s` is what removes an item at any free
+space. `COMPILER_CACHE_GB` is 15. Every kind of item any line keeps is reserved in `ItemKind` (the runners' `job-folder`,
 `output`, `artifact`, `build-dir`, `slot`, `cache`, `image`; the streams' `stream-worktree`, `stream-log`; the
 records' `records-backup`, `store-backup`, `recording`; and `unknown`, a folder nothing registered); the disk engine adds `version`, `telemetry`, `mirror` and `model` when its
-callers move. `rule_of(kind)` gives each its age rule: build dirs and outputs the build age, a stream log none
-(pinned), a recording the recording age, every other kind the other age.
+callers move. The kind's `idle_s` in the policy is its age: build dirs and outputs 24 h, a stream log none (pinned),
+a recording 30 days, every other kind 3 days.
 
-- **`state_of(item, now, active, pinned, rules)`**: `Active` (in use) beats `Pinned` beats the age: `Evictable` once
-  unused for its rule's time, else `Idle`. An active item is never evictable (`state_of_never_calls_an_active_item_evictable`).
+- **`state_of(item, now, active, pinned, policy)`**: `Active` (in use) beats `Pinned` beats the age: `Evictable` once
+  unused for its kind's `idle_s`, else `Idle`. An active item is never evictable (`state_of_never_calls_an_active_item_evictable`).
 - **`disk_fits(need, free, running_unused, warm_reuse, rules)`**: `free − running_unused − (need − warm_reuse)⁺ ≥
-  stop_below_gb`. The running jobs' unused need counts as taken, and the warm build dir the job would reuse as held.
-- **`classes(items, now, pins, rules)`**: per kind, the items, bytes and evictable bytes: the disk report's lines.
+  stop floor`. The running jobs' unused need counts as taken, and the warm build dir the job would reuse as held.
+- **`classes(items, now, pins, policy)`**: per kind, the items, bytes and evictable bytes: the disk report's lines.
 - The wire's shapes live here too, pure: `DiskItem`, `Pins` (the hub's `active` and `pinned` ids, `learned_at`),
   `Why` (`floor`, `quota`, `cache-budget`, `ordered: …`), `Evict`, `Evicted` (with `refused` when the guard kept it)
   and `ClassUse`.
@@ -207,7 +208,7 @@ one admission path). `admit` keeps only the checks that are the machine's own ru
   battery; the work disk's health (`DiskReadOnly`; for an `io_heavy` job also `DiskNetwork` and a btrfs disk short of
   unallocated space); the disk's stop floor: `disk::hold::disk_hold(free, need, reserved, stop)` after the job's need
   and the running jobs' unused need (`DiskFloorStop`, `DiskNeed`). It reads the measured free space only: no disk pass
-  holds a job. The runner's policy sets the floor (`limits.disk.stop_below_gb` from `DiskPolicy::stop_floor`).
+  holds a job. The runner's policy sets the floor (`limits.disk_stop_gb` from `DiskPolicy::stop_floor`).
 - **`on_battery_run`** and **`heavy_by_leave`** say whether a start ran only because `battery_ok` or `heavy_until`
   allowed it (its record and `jobs why` say so).
 
@@ -230,7 +231,7 @@ a timer or a count of runs.
 - **The key estimate** (`estimate::of(rows, RunMode, &ShedHistory, evict_max) -> KeyEstimate`, pure; allocator design
   5.2): the one formula for each figure, read from the newest `WINDOW` (20) rows of the run mode (warm: a folder at the
   same epoch, not censored; else cold). `mem_p95_mib` is the nearest-rank p95 of the `need` peak, so with fewer than 20
-  rows it is the maximum; a censored row (a real OOM) is a lower bound (`max(p95, highest censored)`); a warm run with
+  rows it is the maximum; a censored row (a real OOM) is a lower bound (`max(p95, highest censored)`) only while it is among the newest 20 rows of the key over all modes; a warm run with
   no warm row reads the cold rows; a cold run with no cold row is `1.5 × max(all rows)`; rows of an older `mem_basis`
   give `1.5 × max` as a lower bound until a row of the new basis in that mode replaces them. `wall_p50_s`, `wall_p95_s`
   and `cpu_p50` (median of `cpu_s / wall_s`) read the undisturbed passes of the mode; `par_peak` is the peak

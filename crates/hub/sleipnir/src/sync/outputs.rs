@@ -1343,7 +1343,8 @@ mod tests {
     use super::share_tests::pick_of;
     use super::*;
     use crate::sync::register::epoch_s;
-    use forseti::disk::{DiskRules, ItemKind, ItemState, state_of};
+    use forseti::disk::policy::DiskPolicy;
+    use forseti::disk::{ItemKind, ItemState, state_of};
     use forseti::{Point, Reuse};
     use rustix::fs::{AtFlags, CWD, Timestamps, utimensat};
     use std::collections::BTreeSet;
@@ -2853,7 +2854,7 @@ mod tests {
             assert_eq!(rel, Path::new("slots-target/abc-0"));
             let none = BTreeSet::new();
             assert_eq!(
-                state_of(&item, now, &none, &none, &DiskRules::standard()),
+                state_of(&item, now, &none, &none, &DiskPolicy::default()),
                 ItemState::Evictable,
                 "idle: evictable at once"
             );

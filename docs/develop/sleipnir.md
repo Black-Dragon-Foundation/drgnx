@@ -478,8 +478,8 @@ with it. Nothing outlives the job, so no daemon is left behind, and `serve` may 
   entry naming `metadata.google.internal`, `169.254.169.254`, `fd00:ec2::254` or any address that isn't public is
   refused, no name is pinned, and the proxy connects only to public addresses, so a listed name that resolves to
   `169.254.x` gets `403` too. (The agent browser's `METADATA_NEVER` replaces this list once both are on one line.)
-- watches the runner folder's disk every 10 s (`linux::disk`, which a Mac's job-exec runs itself). Below the stop floor (20 GB free,
-  `forseti::disk::DiskRules::stop_below_gb`) the job that grew most since its start is stopped: its helper writes
+- watches the runner folder's disk every 10 s (`linux::disk`, which a Mac's job-exec runs itself). Below the stop floor (the policy's
+  `forseti::disk::policy::DiskPolicy::stop_floor`) the job that grew most since its start is stopped: its helper writes
   `kill_reason("infra: disk")` and kills its container. A job's growth is its attempt folder's size less its size
   when its helper started (`disk-start`); every helper sums the same running attempts, so only one acts per reading
   and they agree which. In a test build the floor reads the folder's `test-machine.json` too.
@@ -863,8 +863,8 @@ The alternates name `/gitobjects` (`slot::GIT_OBJECTS_INSIDE`), where the contai
 folder read-only: a host path is not in the container (`slot::GitRo` carries both paths to the mount). What keeps those
 objects valid while a job reads them: the runner never prunes or repacks a mirror, only fetches and receives into it
 (git's own gc keeps every object a ref reaches, and a reader re-reads the pack list); the disk guard may remove a mirror
-only after 3 days unused (`DiskRules::other_idle_s`), and a checkout stamps its use (`mirror::used`) when it makes the
-dir. Every job gets `GIT_NO_LAZY_FETCH=1`, a switch. No job's environment carries `GIT_DIR`, `GIT_WORK_TREE` or any other
+only after 3 days unused (the mirror kind's `KindPolicy::idle_s`), and a mirror is in the register from the moment `Mirror::ensure` makes it (`mirror::used`, so a mirror that a sync
+made and no job used yet is no `unknown` folder), and a checkout stamps its use the same way when it makes the dir. Every job gets `GIT_NO_LAZY_FETCH=1`, a switch. No job's environment carries `GIT_DIR`, `GIT_WORK_TREE` or any other
 variable that names a repository (they reach every child: a test's `git init` in a temp folder wrote into the read-only
 dir, 375 tests of the proof run of 2026-12-13): the git dir is mounted read-only at `/work/.git`, where git finds it from
 any folder of the source. Its mountpoint is made in the attempt's own layer (the overlay, or the private copy), so a
@@ -1503,6 +1503,8 @@ Version 15: the frames `fetch` and `draining` are gone (neither had both ends); 
 machine's `max-job-mib` key is the one store); the `machine` frame's sizing has no `probes` and no `heavy_share_pct`.
 Version 16: the new frame `outputs-free` (runner to hub, `folders`): a settle of the output pool ended, and the hub gives
 back the jobs it held off the runner for an output folder.
+Version 17: the `disk-policy` frame's kind rules carry `idle_s`, the age at which the runner's report reads an item of
+that kind as evictable (none: the kind never ages). A policy without it reads as none.
 
 **The host's network facts** (`proto::net`, `linux::netfacts`; runner networking design §4.3). `probe-result`'s `Facts`
 has `net`: one `NetFact` per interface that is no loopback: its name, kind (`ethernet`, `wireguard`, `tun`, `bridge`,
