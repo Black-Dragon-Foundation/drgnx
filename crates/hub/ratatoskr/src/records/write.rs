@@ -764,8 +764,9 @@ mod tests {
     #[test]
     fn an_agents_new_plan_needs_a_path() {
         saman::block_on_current(async move {
-            let f = fix().await;
-            let front = crate::runner::effects::tests::front(f._dir.path()).await;
+            // a hub of its own (one writer of its work.db): the fixture's store would hold the same file's lease
+            let dir = tempfile::tempdir().unwrap();
+            let front = crate::runner::effects::tests::front(dir.path()).await;
             let c = Caller {
                 class: Class::Agent,
                 sid: Some("s-7".into()),

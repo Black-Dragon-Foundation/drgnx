@@ -104,6 +104,14 @@ pub(crate) async fn open_store_on(
     on_class(move |b| open_store(b, &path)).await
 }
 
+/// A restart of STORE, as a new hub's: the old store ends (joined, so its file's lease is free), then its file opens
+/// again. Every clone of the old store is closed.
+pub(crate) async fn restart_store(store: &mut hrafn::CodeStore) {
+    let closer = store.closer();
+    on_class(move |_b| closer.close()).await;
+    *store = open_store_on(store.path().to_path_buf()).await.unwrap();
+}
+
 /// The listing of ROOT as the hub lists it (git's door, the default rules, every path allowed), for an async test, on
 /// [`on_class`].
 pub(crate) async fn list_on(root: &std::path::Path) -> Vec<hrafn::Listed> {

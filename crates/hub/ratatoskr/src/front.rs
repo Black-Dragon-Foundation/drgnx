@@ -2043,7 +2043,8 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(how, Exit::Restart);
-            // a plain shutdown is still a plain stop
+            // a plain shutdown is still a plain stop (the next front opens once this one has ended, as a restart does)
+            f.end_now().await;
             let g = front_on(dir.path()).await;
             g.line(&mut s, &out, r#"{"id":2,"method":"shutdown"}"#)
                 .await;
@@ -2053,7 +2054,6 @@ mod tests {
                     .unwrap(),
                 Exit::Stopped
             );
-            f.end_now().await;
             g.end_now().await;
         })
     }

@@ -508,11 +508,21 @@ fn a_held_value_is_not_kept_and_an_applied_one_is() {
                 o("search.off", true.into(), "editor"),
             ],
         );
-        // a new Settings over the same runtime.db, as after a restart
-        let (_store, db) = vitni::runtime_db::open(b, h.dir.path()).unwrap();
+        // a new Settings over the same runtime.db, as after a restart: the old store ends first (its lease goes)
+        let Hub {
+            dir,
+            s,
+            _store: old,
+            kept,
+            _decisions,
+            work: _work,
+        } = h;
+        drop(s);
+        old.shutdown();
+        let (_store, db) = vitni::runtime_db::open(b, dir.path()).unwrap();
         let s2 = std::sync::Arc::new(Settings::new());
-        s2.open(h.dir.path().to_path_buf(), db);
-        s2.keep_overrides(h.kept.clone());
+        s2.open(dir.path().to_path_buf(), db);
+        s2.keep_overrides(kept.clone());
         on(&s2, s2.refresh());
         assert!(s2.values_for(None).search_off);
         assert_eq!(default_profile(&s2), None);

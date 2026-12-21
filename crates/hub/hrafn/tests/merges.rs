@@ -168,9 +168,7 @@ fn a_building_segment_at_a_kill_is_gone_at_open() {
                 before.iter().any(|s| s.state == SegState::Building),
                 "{before:?}"
             );
-            let path = r.store.path().to_path_buf();
-            let fresh = crate::open_store_on(&path).await.unwrap();
-            drop(std::mem::replace(&mut r.store, fresh));
+            crate::restart_store(&mut r.store).await;
             let after = r.store.ngram_segments().await.unwrap();
             assert!(
                 after.iter().all(|s| s.state != SegState::Building),

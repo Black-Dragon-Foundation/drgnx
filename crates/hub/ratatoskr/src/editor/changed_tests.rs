@@ -45,7 +45,7 @@ fn buffers_changed_never_joins_a_thread_on_a_worker() {
         let f = Arc::new(rt.block_on(async { front_in(b2, &root) }));
         f.core
             .presence
-            .bind_projects(norn::project::Door::in_dir(b2, &root));
+            .bind_projects(norn::project::Door::new(f.writer.db.clone()));
         let b = f.core.buffers.clone();
         b.bind(&f);
         lock(&b.views).step(ViewEv::Watch {
