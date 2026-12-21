@@ -328,7 +328,7 @@ fn argv_has_exactly_the_fixed_flags() {
         "--memory",
         "4G",
         "--memory-swap",
-        "4G",
+        "-1",
         "--cpus",
         "2",
         "--oom-score-adj=1000",
@@ -372,7 +372,8 @@ fn argv_has_exactly_the_fixed_flags() {
     assert_eq!(r[..at], head[..]);
 }
 
-/// [D] `--memory-swap` is always `--memory`: a job never swaps (a keyed job's secret never reaches swap).
+/// [D] A keyed job's `--memory-swap` is its `--memory` (its secret never reaches swap); any other job's is `-1`: it
+/// may swap (the allocator design 5.3.5).
 #[test]
 fn swap_equals_memory() {
     for m in ["512M", "4G", "1T"] {
@@ -380,19 +381,18 @@ fn swap_equals_memory() {
             memory: m.into(),
             ..caps()
         };
-        for a in [
-            local(&req(&["ls"]), &c).unwrap(),
-            on_runner(
-                &runner_req(&["ls"]),
-                &Caps {
-                    memory: m.into(),
-                    ..rcaps()
-                },
-            )
-            .unwrap(),
-        ] {
+        let keyed = on_runner(
+            &runner_req(&["ls"]),
+            &Caps {
+                memory: m.into(),
+                ..rcaps()
+            },
+        )
+        .unwrap();
+        let plain = local(&req(&["ls"]), &c).unwrap();
+        for (a, swap) in [(keyed, m), (plain, "-1")] {
             assert!(a.windows(2).any(|w| w == ["--memory", m]));
-            assert!(a.windows(2).any(|w| w == ["--memory-swap", m]));
+            assert!(a.windows(2).any(|w| w == ["--memory-swap", swap]), "{a:?}");
             assert_eq!(a.iter().filter(|s| s.starts_with("--memory")).count(), 2);
         }
     }
@@ -888,7 +888,7 @@ fn networked(name: &str, between: &[&str], labels: [&str; 2], sidecar: &str) -> 
         "--memory",
         "4G",
         "--memory-swap",
-        "4G",
+        "-1",
         "--cpus",
         "2",
         "--oom-score-adj=1000",

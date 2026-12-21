@@ -27,10 +27,12 @@ fn root_weights(calls: &Shared<Calls>) -> Vec<Vec<(String, String)>> {
         .collect()
 }
 
+/// The weights W of the runner slice, with its `MemoryLow` 0 (no protection: L3 of the 2026-12-21 utilization audit).
 fn weights(w: u32) -> Vec<(String, String)> {
     vec![
         ("CPUWeight".to_string(), w.to_string()),
         ("IOWeight".to_string(), w.to_string()),
+        ("MemoryLow".to_string(), "0".to_string()),
     ]
 }
 

@@ -61,10 +61,11 @@ fn offer(s: &mut Serve<Out>, b: &saman::Blocking, job: &str) {
     );
 }
 
-/// [D] (the desktop's "-1261 MiB free for jobs", 2026-12-15) a machine with room for one job (2,252 MiB over its floor
-/// for jobs of 1,200 MiB) admits the first job; a pull before the job has launched says less than a second job needs is
-/// free for jobs (the runner's one free figure counts every admitted attempt's owed room). Without the first's memory
-/// counted, the pull still said 2,252 MiB and both were admitted.
+/// [D] (the desktop's "-1261 MiB free for jobs", 2026-12-15) a machine with room for one job (3,300 MiB free; a
+/// dedicated machine keeps no floor term, its one margin is the cache margin: M6 of the 2026-12-21 audit) admits the
+/// first job; a pull before the job has launched says less than a second job needs is free for jobs (the runner's one
+/// free figure counts every admitted attempt's owed room). Without the first's memory counted, the pull still said
+/// 3,300 MiB and both were admitted.
 #[test]
 fn a_pull_before_the_first_job_launches_sees_the_firsts_memory_taken() {
     saman::entry(|b| {
@@ -83,9 +84,9 @@ fn a_pull_before_the_first_job_launches_sees_the_firsts_memory_taken() {
             light: false,
         };
         let fake = super::platform::fake::Fake::new(d.path().join("run"));
-        // the floor of a dedicated machine is 2048 MiB: 2,252 MiB are left for jobs, enough for one job's 1,200 MiB with
-        // the cache margin of 1,024 MiB (the one room formula), not for two
-        *saman::lock(&fake.avail_mib) = 4300;
+        // a dedicated machine has no floor term: 3,300 MiB are free for jobs, enough for one job's 1,200 MiB with the
+        // cache margin of 1,024 MiB (the one room formula), not for two
+        *saman::lock(&fake.avail_mib) = 3300;
         let out = Out::default();
         let mut s = Serve::with_platform(b, cfg, out.clone(), Box::new(fake)).unwrap();
         s.machine(b, forseti::MachineRole::Dedicated, Default::default());
@@ -106,7 +107,7 @@ fn a_pull_before_the_first_job_launches_sees_the_firsts_memory_taken() {
             "{first:?}"
         );
         // the answer is the admit only; a pull after it, before the job launches or is read, counts the job's owed room
-        // (its estimate, 1,024 MiB, less its read use, 0): no pull says the 2,252 MiB are still free
+        // (its estimate less its read use, 0): no pull says the 3,300 MiB are still free
         assert!(
             !first.iter().any(|f| matches!(f, Frame::State { .. })),
             "the answer is the admit only: {first:?}"
@@ -121,7 +122,7 @@ fn a_pull_before_the_first_job_launches_sees_the_firsts_memory_taken() {
             })
             .collect();
         assert!(
-            pulls.iter().all(|f| *f <= 2252 - 1024),
+            pulls.iter().all(|f| *f <= 3300 - 1024),
             "the first job's memory is taken: {first:?}"
         );
     })

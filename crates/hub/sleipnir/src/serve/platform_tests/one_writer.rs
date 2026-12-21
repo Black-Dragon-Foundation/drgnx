@@ -92,7 +92,8 @@ fn no_cap_lower_exists() {
     .unwrap();
 }
 
-/// [D] (F4) No slice sets `MemoryLow`: not the runner's, not the work slice's, not a job's.
+/// [D] (F4; L3 of the 2026-12-21 utilization audit) No slice gets a memory protection: the runner's slices set
+/// `MemoryLow` 0 (they clear one an old unit left), and no slice sets any other `…Low` value.
 #[test]
 fn no_slice_sets_memory_low() {
     saman::entry(|b| {
@@ -111,7 +112,8 @@ fn no_slice_sets_memory_low() {
             .collect();
         assert!(all.len() >= 4, "the writes were recorded: {all:?}");
         assert!(
-            all.iter().all(|(k, _)| !k.to_lowercase().contains("low")),
+            all.iter()
+                .all(|(k, v)| !k.to_lowercase().contains("low") || (k == "MemoryLow" && v == "0")),
             "{all:?}"
         );
     })

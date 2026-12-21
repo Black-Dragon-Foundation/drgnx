@@ -570,7 +570,7 @@ const SHAPES: &[(u32, &[(&str, u64)])] = &[
             ("telemetry-ranged", 0x3b675dfcedefe3dc),
             ("rules", 0xa07b492f4850efb2),
             ("rules#1", 0xdf9df5f1ea6ab3b9),
-            ("machine", 0x4c992c083a3480f8),
+            ("machine", 0xae7721be128fe539),
             ("ceiling", 0x6de52bbd63bd393c),
             ("ping", 0x9c1c8a6b717a81cb),
             ("pong", 0x2851865428edc58c),

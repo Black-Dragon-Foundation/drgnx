@@ -40,7 +40,8 @@ pub use testprogress::{RunningTest, TestProgress};
 /// `machine` frame's sizing has no dead keys and none of the old grant's fields (step 9, spec 5.7).
 /// 15: the frames `fetch` (no sender, no reader) and `draining` (no sender) are gone; `rules` has no `max_job_mib` (the
 /// machine's `max-job-mib` key in the `machine` frame is the one store, allocator design 5.8.7); the `machine` frame's
-/// sizing has no `probes` and no `heavy_share_pct` (no rule read them).
+/// sizing has no `probes` and no `heavy_share_pct` (no rule read them), and its `control` targets of a dedicated machine
+/// hold no start on CPU pressure (allocator design 5.3.2, H3).
 pub const PROTO_VERSION: u32 = 15;
 
 #[cfg(test)]

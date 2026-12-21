@@ -74,28 +74,23 @@ fn the_pack_traces_no_stage_that_writes_no_tables() {
 }
 
 /// [D] pure (runners batch 2, the manager 2026-11-28; the proof run 10e, 2026-12-13; F2, 2026-12-16): the heavy stages
-/// write no memory ceiling (it is automatic: the machine's room, and the key's measured history), and nextest runs 16
-/// test threads.
+/// write no memory ceiling (it is automatic: the machine's room, and the key's measured history), and no CPU bound: no
+/// `cores`, and nextest has no fixed `--test-threads` (the 2026-12-21 utilization audit, M4: a job has no CPU cap).
 #[test]
 fn drgnx_heavy_stages_take_the_desktops_limits() {
     let p = pack();
     for name in ["clippy", "build", "nextest"] {
-        assert!(p.resolve(name).unwrap().get("mem").is_none(), "{name}");
+        let r = p.resolve(name).unwrap();
+        assert!(r.get("mem").is_none(), "{name}");
+        assert!(r.get("cores").is_none(), "{name}");
     }
     // the stage's program is the script, which holds the run step's flags
     let words = format!("{:?}", p.resolve("nextest").unwrap().get("run"));
     assert!(words.contains("test/jobs/nextest.sh"), "{words}");
     let run = include_str!("../../test/jobs/nextest.sh");
-    let at = run
-        .find("--test-threads")
-        .unwrap_or_else(|| panic!("nextest: no --test-threads in {run}"));
-    let next: String = run[at + "--test-threads".len()..]
-        .chars()
-        .take(16)
-        .collect();
     assert!(
-        next.contains("16"),
-        "nextest: --test-threads {next} in {run}"
+        !run.contains("--test-threads"),
+        "nextest: a fixed thread count in {run}"
     );
 }
 

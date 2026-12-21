@@ -252,7 +252,8 @@ mod tests {
         let a = argv(IMG, Path::new("/r/bench/src"), Path::new("/r/bench/target")).unwrap();
         let has = |pair: [&str; 2]| a.windows(2).any(|w| w == pair);
         assert!(
-            has(["--memory", MEMORY]) && has(["--memory-swap", MEMORY]),
+            // the bench holds no keys: it may swap, like any job without keys (the allocator design 5.3.5)
+            has(["--memory", MEMORY]) && has(["--memory-swap", "-1"]),
             "{a:?}"
         );
         assert!(has(["--cpus", "1"]), "{a:?}");

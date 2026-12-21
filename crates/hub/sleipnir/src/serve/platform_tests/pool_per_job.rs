@@ -120,8 +120,9 @@ fn a_job_given_more_tokens_mid_build_serves_the_higher_priority_first() {
     .unwrap();
 }
 
-/// [D] (the allocator design, 5.3.4) The fifos hold the controller's token total, not `cores − Σ expected`: two windows
-/// over the work slice's CPU hold target halve the total twice (8, 4, 2), and a lone job's fifo follows it.
+/// [D] (the allocator design, 5.3.4, approved by the user 2026-12-21) The fifos hold the controller's token total, not
+/// `cores − Σ expected`: the total is the free cores (8 on this dedicated machine), and two windows of our own jobs' CPU
+/// contention never halve it; a lone job's fifo follows it.
 #[test]
 fn the_fifos_follow_the_controller_total() {
     saman::entry(|b| {
@@ -137,11 +138,11 @@ fn the_fifos_follow_the_controller_total() {
         start_job(b, &mut s, &out, "j1", forseti::Priority::P3);
         for _ in 0..2 {
             clock.advance(std::time::Duration::from_secs(2));
-            // 80 % of the window the work slice's tasks wait for a CPU: over the dedicated hold target (60 %)
+            // 80 % of the window the work slice's tasks wait for a CPU: our own contention, no reason to cut the total
             saman::lock(&calls).read.cpu_some_work_us += 1_600_000;
             s.ready(b);
         }
-        assert_eq!(s.pool_jobs["j1"].parallelism(), 2);
+        assert_eq!(s.pool_jobs["j1"].parallelism(), 8);
     })
     .unwrap();
 }

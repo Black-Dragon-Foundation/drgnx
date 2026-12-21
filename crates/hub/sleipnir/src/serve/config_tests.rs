@@ -38,7 +38,8 @@ fn serve_refuses_the_profile_flag() {
 
 /// [D] The reserve for the user comes from the sizing keys of the role: `reserve-mib` and `reserve-threads` of a shared
 /// machine, `dedicated-reserve-mib` and `dedicated-reserve-threads` of a dedicated one; a memory reserve below 1024 (but
-/// not 0) is refused. The reserve lowers the limits `serve` admits under by exactly that much, memory and cores.
+/// not 0) is refused. The memory reserve lowers the limits `serve` admits under by exactly that much; the reserve threads
+/// leave `cores_usable` whole (the token total takes them off: the allocator design 5.3.4).
 #[test]
 fn the_reserve_comes_from_the_sizing_keys_of_the_role() {
     saman::entry(|b| {
@@ -53,7 +54,7 @@ fn the_reserve_comes_from_the_sizing_keys_of_the_role() {
         let base = forseti::Limits::for_role(MachineRole::Dedicated, 0, 24);
         let l = c.limits(base, &keys).unwrap();
         assert_eq!((l.reserve_user_mib, l.reserve_user_threads), (2048, 2));
-        assert_eq!(l.cores_usable, base.cores_usable - 2);
+        assert_eq!(l.cores_usable, base.cores_usable);
         let shared = forseti::Limits::for_role(MachineRole::Shared, 0, 24);
         let l = c.limits(shared, &keys).unwrap();
         assert_eq!((l.reserve_user_mib, l.reserve_user_threads), (3072, 1));
