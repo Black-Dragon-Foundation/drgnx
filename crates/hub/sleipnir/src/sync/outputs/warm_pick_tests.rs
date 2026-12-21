@@ -41,15 +41,18 @@ fn a_stage_waits_for_its_shares_folder_that_settles_and_then_starts_from_it() {
         let r = suite(b, &mut p, &k);
         assert!(merge_waiting(&r), "{:?}", r.as_ref().map(|l| l.n));
         assert!(
-            p.busy(b, &k, "suite", "objects"),
+            p.busy(b, &k, "suite", "objects").unwrap(),
             "the offer's check waits as the borrow does"
         );
         assert!(
-            !p.busy(b, &k, "tool", "tool"),
+            !p.busy(b, &k, "tool", "tool").unwrap(),
             "a stage of another share does not wait for it"
         );
         assert_eq!(p.settle_writable(b).len(), 1);
-        assert!(!p.busy(b, &k, "suite", "objects"), "the walk ended");
+        assert!(
+            !p.busy(b, &k, "suite", "objects").unwrap(),
+            "the walk ended"
+        );
         let l = suite(b, &mut p, &k).unwrap();
         assert_eq!(
             l.seeded_from,
@@ -92,7 +95,7 @@ fn a_stage_waits_for_its_shares_folder_that_merges_and_then_layers_over_it() {
         p.release_layer(b, layer, &tree, (true, None)).unwrap();
         let r = suite(b, &mut p, &k);
         assert!(merge_waiting(&r), "{:?}", r.as_ref().map(|l| l.n));
-        assert!(p.busy(b, &k, "suite", "objects"));
+        assert!(p.busy(b, &k, "suite", "objects").unwrap());
         assert_eq!(p.settle_layers(b).len(), 1, "the merge runs");
         p.settle_writable(b);
         let l = suite(b, &mut p, &k).unwrap();

@@ -1239,6 +1239,14 @@ attempt ends.
     log names each merge's time (`outputs-merge`). A settle asked while one runs is owed (`settle_due`) and starts when that
     one ends (an event, no timer). The attempt's `lend` names how its own layer ended at the release (`layer_end`: `closed`,
     or `discarded` with `layer_why` `not-finished` or `no-evidence`).
+  - *Locks hold record steps only* (desktop, 2026-12-21: a 62 s merge held the partition's lock, an offer's check waited on
+    it, and the runner pulled nothing for minutes). The partition's lock is held for record steps, never across files:
+    `finish_layers` takes it for `MergeBegin` (or `LayersDropped`) and lets it go; the renames and the removal of the layers
+    run with no lock, because the record (`Changing(Merge)`) keeps every borrower and every new layer off the folder; it takes
+    the lock again for `MergeEnd` and the owed walk, as one unit. A dropped folder's layers are removed after the lock, each by
+    its recorded name (a layer that opens meanwhile takes a name not in use). A release walks its own upper for the evidence
+    before it takes the lock. An offer's check (`Pool::busy`) takes no partition lock at all: it reads the register, and the
+    borrow decides again under the lock. Tests: `sync::outputs::lock_hold_tests`.
   - *Merge waiting.* A folder with a good layer closed takes **no new layer** (`Folder::merge_waiting`), so overlapping jobs
     cannot keep the merge away: the next job of the stage takes another free folder, or a new one, and when it must wait the
     reason is `MergeWaiting` (`jobs why`: "the folder of its output waits for a merge"; the folder counts as busy for

@@ -272,6 +272,9 @@ pub struct Pool {
     /// then.
     #[cfg(test)]
     on_copy: Option<CopyProbe>,
+    /// A test's look at a step that holds no partition lock (a merge's copy, a release's walk), with its folder.
+    #[cfg(test)]
+    on_unlocked: Option<CopyProbe>,
 }
 
 /// A test's seam in [`Pool`]: called with the new folder before its clone starts.
@@ -287,7 +290,10 @@ mod layer;
 #[cfg(test)]
 mod layer_tests;
 #[cfg(test)]
+mod lock_hold_tests;
+#[cfg(test)]
 mod making_tests;
+mod offer;
 mod record;
 #[cfg(test)]
 mod record_tests;
@@ -340,6 +346,8 @@ impl Pool {
             way: None,
             #[cfg(test)]
             on_copy: None,
+            #[cfg(test)]
+            on_unlocked: None,
         })
     }
 
@@ -629,101 +637,6 @@ impl Pool {
             seed,
             layer: None,
             plain,
-        })
-    }
-
-    /// Whether a job of STAGE (none: no stage) and SHARE borrowing in K's partition would wait, as [`pick::decide`] says
-    /// at the borrow: every folder it could take is held and it may not make a new one, or its share has no free folder
-    /// while one of the share's folders comes soon ([`comes_soon`]). A stage may take a free folder of its own or one no
-    /// stage claimed, and make a new folder while it holds fewer than `max`; a job with no stage counts the whole
-    /// partition.
-    pub fn busy(&self, b: &saman::Blocking, k: &PoolSlot, stage: &str, share: &str) -> bool {
-        let part = self.partition(k);
-        let Ok(gate) = eitri::open_lock(b, std::path::Path::new(&part.join("lock")), 0o600) else {
-            return false;
-        };
-        if flock(&gate, FlockOperation::LockExclusive).is_err() {
-            return false;
-        }
-        let Ok(reg) = Register::open(b, &self.root) else {
-            return false;
-        };
-        let staged = !stage.is_empty();
-        let (mut n, mut own) = (0u32, 0u32);
-        // a free folder no stage claimed, a free folder of the share (a seed), a folder of the share that comes soon
-        let (mut unclaimed, mut seed, mut soon) = (false, false, false);
-        for dir in scratch::lendable(b, &part) {
-            n += 1;
-            let id = self.id_of(&dir);
-            let rec = reg.folder(&id);
-            let claimed_by = Pool::stage_of(&reg, &id);
-            let mine = staged && claimed_by == stage;
-            let of_share = staged && rec.as_ref().is_some_and(|f| f.owner.share == share);
-            if mine {
-                own += 1;
-            }
-            // a folder that merges or owes its walk is lent when that ends, and one with a good layer closed takes a layer
-            // when it is merged: it is busy until then
-            if rec.as_ref().is_some_and(comes_soon) {
-                soon |= of_share;
-                continue;
-            }
-            // layers read a shared folder and no job writes in it in place: its `hold` is nobody's
-            let shared = rec.is_some_and(|f| f.phase == forseti::disk::folder::Phase::Shared);
-            let held_not = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
-                .ok()
-                .is_some_and(|h| {
-                    try_lock(b, &h, FlockOperation::NonBlockingLockExclusive).unwrap_or(true)
-                });
-            seed |= of_share && (shared || held_not);
-            if held_not && copy_free(b, &dir).unwrap_or(true) {
-                if !staged || mine {
-                    return false;
-                }
-                unclaimed |= claimed_by.is_empty();
-            }
-        }
-        if soon && !seed {
-            return true;
-        }
-        let room = if staged { own < self.max } else { n < self.max };
-        !(room || unclaimed)
-    }
-
-    /// Whether a job of SHARE that waits at K's partition waits for a merge or a walk: a folder there has a good layer
-    /// closed and waits for its merge, or a folder of SHARE comes soon ([`comes_soon`]).
-    pub fn merge_waits(&self, b: &saman::Blocking, k: &PoolSlot, share: &str) -> bool {
-        let Ok(reg) = Register::open(b, &self.root) else {
-            return false;
-        };
-        scratch::lendable(b, &self.partition(k)).iter().any(|d| {
-            reg.folder(&self.id_of(d)).is_some_and(|f| {
-                f.merge_waiting() || (!share.is_empty() && f.owner.share == share && comes_soon(&f))
-            })
-        })
-    }
-
-    /// Whether a follower of SHARE (a scratch view, which runs what its share's stage built) must wait at K's partition: a
-    /// folder of that share runs its merge, owes its walk, or waits for its merge while a writer waits for it too (no view
-    /// stacks on it then, P6 B). A view taken now would read the folder without the build it follows, or an older folder of
-    /// the share. A folder whose merge waits with no writer waiting keeps no view waiting: the view stacks on its closed
-    /// layer ([`Pool::stacked`]). The settle's end reads the offers again (an event). A view of no share follows no stage
-    /// and never waits.
-    pub fn view_waits(&self, b: &saman::Blocking, k: &PoolSlot, share: &str) -> bool {
-        use forseti::disk::folder::{Op, Phase};
-        if share.is_empty() {
-            return false;
-        }
-        let Ok(reg) = Register::open(b, &self.root) else {
-            return false;
-        };
-        scratch::lendable(b, &self.partition(k)).iter().any(|d| {
-            reg.folder(&self.id_of(d)).is_some_and(|f| {
-                f.owner.share == share
-                    && ((f.merge_waiting() && f.writer_waits)
-                        || f.phase == Phase::Changing(Op::Merge)
-                        || f.phase == Phase::Settling)
-            })
         })
     }
 
@@ -1553,10 +1466,10 @@ mod tests {
             let a = staged(b, &mut p, &k, "w1", "compile");
             let c = staged(b, &mut p, &k, "w2", "compile");
             assert!(
-                p.busy(b, &k, "compile", "objects"),
+                p.busy(b, &k, "compile", "objects").unwrap(),
                 "compile holds two of two"
             );
-            assert!(!p.busy(b, &k, "tool", "tool"), "tool holds none");
+            assert!(!p.busy(b, &k, "tool", "tool").unwrap(), "tool holds none");
             let (src, tree) = source(b, &[("a.rs", "1")]);
             let third = p
                 .borrow_all(
@@ -2617,16 +2530,22 @@ mod tests {
             let k = key(Role::Author, None);
             let build = staged(b, &mut p, &k, "w", "compile");
             done(b, &mut p, build, "w");
-            assert!(!p.busy(b, &k, "compile", "objects"), "its folder is free");
+            assert!(
+                !p.busy(b, &k, "compile", "objects").unwrap(),
+                "its folder is free"
+            );
             let (_src, tree) = source(b, &[("a.rs", "1")]);
             // a stage with room reads it: one more folder of the share, and its own folder is not free for a writer
             let copy = pick_of((b, &p, &k), "suite", &tree);
             assert!(
-                p.busy(b, &k, "compile", "objects"),
+                p.busy(b, &k, "compile", "objects").unwrap(),
                 "a copy reads its folder"
             );
             drop(copy);
-            assert!(!p.busy(b, &k, "compile", "objects"), "no copy reads it");
+            assert!(
+                !p.busy(b, &k, "compile", "objects").unwrap(),
+                "no copy reads it"
+            );
         })
         .unwrap();
     }
@@ -2911,15 +2830,18 @@ mod tests {
             let mut p = pool(b2, root.path(), 2);
             let k = key(Role::Author, None);
             assert!(
-                !p.busy(b2, &k, "", ""),
+                !p.busy(b2, &k, "", "").unwrap(),
                 "nothing made yet: a new folder may be"
             );
             let a = lease(b2, &mut p, &k, "w1");
-            assert!(!p.busy(b2, &k, "", ""), "one of two held");
+            assert!(!p.busy(b2, &k, "", "").unwrap(), "one of two held");
             let b = lease(b2, &mut p, &k, "w2");
-            assert!(p.busy(b2, &k, "", ""), "both held, none may be added");
+            assert!(
+                p.busy(b2, &k, "", "").unwrap(),
+                "both held, none may be added"
+            );
             drop(a);
-            assert!(!p.busy(b2, &k, "", ""), "one is free again");
+            assert!(!p.busy(b2, &k, "", "").unwrap(), "one is free again");
             drop(b);
         })
         .unwrap();
