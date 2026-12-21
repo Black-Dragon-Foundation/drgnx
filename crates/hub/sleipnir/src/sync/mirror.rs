@@ -144,6 +144,9 @@ impl Mirror {
                 m.git().cmd(b, ["init", "-q", "--bare", "--template="]),
                 None,
             )?;
+            // the one place a mirror folder is made: it is in the register from here on (a mirror that a sync made and
+            // no job checked out yet was an `unknown` folder of the report)
+            used(b, root, repo_id);
         }
         run(
             b,

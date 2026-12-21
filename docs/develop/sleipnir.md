@@ -863,8 +863,8 @@ The alternates name `/gitobjects` (`slot::GIT_OBJECTS_INSIDE`), where the contai
 folder read-only: a host path is not in the container (`slot::GitRo` carries both paths to the mount). What keeps those
 objects valid while a job reads them: the runner never prunes or repacks a mirror, only fetches and receives into it
 (git's own gc keeps every object a ref reaches, and a reader re-reads the pack list); the disk guard may remove a mirror
-only after 3 days unused (the mirror kind's `KindPolicy::idle_s`), and a checkout stamps its use (`mirror::used`) when it makes the
-dir. Every job gets `GIT_NO_LAZY_FETCH=1`, a switch. No job's environment carries `GIT_DIR`, `GIT_WORK_TREE` or any other
+only after 3 days unused (the mirror kind's `KindPolicy::idle_s`), and a mirror is in the register from the moment `Mirror::ensure` makes it (`mirror::used`, so a mirror that a sync
+made and no job used yet is no `unknown` folder), and a checkout stamps its use the same way when it makes the dir. Every job gets `GIT_NO_LAZY_FETCH=1`, a switch. No job's environment carries `GIT_DIR`, `GIT_WORK_TREE` or any other
 variable that names a repository (they reach every child: a test's `git init` in a temp folder wrote into the read-only
 dir, 375 tests of the proof run of 2026-12-13): the git dir is mounted read-only at `/work/.git`, where git finds it from
 any folder of the source. Its mountpoint is made in the attempt's own layer (the overlay, or the private copy), so a
