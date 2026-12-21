@@ -1,12 +1,13 @@
 use super::*;
 
 /// A queue with runner r1 linked: its `hello-ok` names VERSION, and it is ready for a job that takes the one local slot's
-/// place. Job x1 is submitted and the queue ticks a few times, a long time apart. The machine x1 went to, and r1's row.
+/// place. Job x1 is submitted and the queue ticks a few times, a long time apart. The machine x1 was on after each tick
+/// (an offer r1 never answers ends at its deadline, audit D4: x1 is on r1 only until then), and r1's row.
 fn run_with(
     b: &saman::Blocking,
     version: u32,
 ) -> (
-    Option<String>,
+    Vec<Option<String>>,
     Option<runstav::methods::runners::RunnerStatus>,
 ) {
     let dir = tempfile::tempdir().unwrap();
@@ -31,12 +32,13 @@ fn run_with(
     ready(&q, "r1", 8000, &[], &[IMG], 100);
     q.submit_on_owner(job("x1", Priority::P3, 100), 100);
     // past the health check's period too: an old runner is checked no more
+    let mut machines = vec![];
     for now in [100, 101, 1_000, 100_000] {
         q.tick(now);
+        machines.push(q.row_on_owner("x1").and_then(|r| r.machine));
     }
-    let machine = q.row_on_owner("x1").and_then(|r| r.machine);
     let state = q.runner_on_owner("r1").map(|r| r.state);
-    (machine, state)
+    (machines, state)
 }
 
 // [D] pure: a runner whose `hello-ok` names another runner protocol than the hub's stays linked (no redial, no loss) but
@@ -46,8 +48,11 @@ fn run_with(
 fn a_runner_of_another_protocol_gets_no_job_and_no_reconnect_loop() {
     saman::entry(|b| {
         saman::block_on_current(async move {
-            let (machine, state) = run_with(b, PROTO_VERSION + 1);
-            assert_ne!(machine.as_deref(), Some("r1"), "{state:?}");
+            let (machines, state) = run_with(b, PROTO_VERSION + 1);
+            assert!(
+                machines.iter().all(|m| m.as_deref() != Some("r1")),
+                "{machines:?} {state:?}"
+            );
             assert_eq!(
                 state,
                 Some(runstav::methods::runners::RunnerStatus::OldProtocol {
@@ -55,8 +60,11 @@ fn a_runner_of_another_protocol_gets_no_job_and_no_reconnect_loop() {
                     ours: PROTO_VERSION
                 })
             );
-            let (machine, state) = run_with(b, PROTO_VERSION);
-            assert_eq!(machine.as_deref(), Some("r1"), "{state:?}");
+            let (machines, state) = run_with(b, PROTO_VERSION);
+            assert!(
+                machines.iter().any(|m| m.as_deref() == Some("r1")),
+                "{machines:?} {state:?}"
+            );
         })
     })
     .unwrap();
