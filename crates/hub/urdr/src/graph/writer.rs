@@ -1572,7 +1572,7 @@ pub(crate) mod tests {
                     })
                     .await
                     .unwrap();
-                assert_eq!(name.value.as_deref(), Some("urdr-writer"));
+                assert_eq!(name.value.as_deref(), Some("urdr:work.db"));
                 assert_ne!(saman::lock(&seen).unwrap(), me);
                 stop(w).await;
             })

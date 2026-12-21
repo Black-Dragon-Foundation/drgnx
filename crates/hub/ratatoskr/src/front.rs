@@ -170,6 +170,9 @@ impl Front {
         let bus = straumr::Bus::new(straumr::Limits::default());
         // strict: a live owner of this tree at its end fails the test (a test that needs one past its end ends it)
         let tree = saman::tree::Tree::strict("test-front", saman::tree::Mode::InOrder);
+        // a writer the test's store started ends, joined, with the tree (last: it started first), so the file's lease
+        // is free for the next front
+        coord_db.register(&tree);
         Front::with_graph(cap, socket, work_db, coord_db, None, bus, tree)
     }
 

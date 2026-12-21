@@ -137,7 +137,9 @@ conformance data). Rules:
   it; [store.md](store.md#the-writer-task-1)). The writer's opening rule (`norn::schema::open_rule`) makes a
   missing file, and a file of another schema again ([store.md](store.md#one-schema-no-migrations-before-launch)); the
   hub hands its writer to `CoordDb::with_graph`, `CoordDb::spawn` (tests) starts one of its own beside the path.
-  Nothing here opens a second write connection.
+  `CoordDb::end` stops that one and joins it, so its lease is free when it returns (every clone's next write is
+  refused), and `CoordDb::register` ends it with a stop tree (a test's front does). Nothing here opens a second write
+  connection.
 - **Every write has an author.** The writer inserts the request's `tx` row first, from the `TxMeta` the caller gives
   `write`; the author is never an argument:
   - a coordination tool: the session's identity (`Identity::tx_meta`): class `agent` (a session drgnx runs) or `ext`

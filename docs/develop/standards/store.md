@@ -114,10 +114,11 @@ Its caller sets the loop's rules in `urdr::Writes` when it opens the store (`Opt
   (`Error::Full`) and counts them (`dropped_posts`).
 - **One writer of a file.** A writable open takes the file's lease, `<file>.writer` (an `flock`; the file holds the
   writer's PID, written by the holder and emptied before its release), and holds it until the connection closes. It is
-  the file's only writer lock (Hrafn's vector caches use it through their stores). A writer in another process refuses
-  the open (`Error::Leased`, with that PID). A writer in this process (a store whose thread still ends, as at a
-  hub restart in one process) is waited for: the kernel's lock wakes the wait at its release, with no timer. The lock
-  file stays on disk.
+  the file's only writer lock (Hrafn's vector caches use it through their stores). A writer in any process, this one
+  included, refuses the open (`Error::Leased`, with that PID). A store that is to open again in the same process (a
+  hub restart in one process) is ended first: every end of a store is joined and lets the lease go, so a restart is
+  "end, then open". `urdr::wait_lease_free` waits for a holder of another process (the kernel's lock wakes the wait,
+  with no timer). The lock file stays on disk. The store's thread is named `urdr:<file name>`.
 - **The owner's opening rule** (`Writes.open`). Without one the store opens through `urdr::schema`. With one, the rule
   runs on the store thread with the connection and answers `Ready`, `NotReady(text)` (the rule runs again at the next
   group; writes answer `Error::NotReady`) or `Failed` (the store ends). A store with a rule whose file cannot be made

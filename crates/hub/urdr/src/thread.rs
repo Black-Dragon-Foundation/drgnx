@@ -272,6 +272,16 @@ fn nearest_folder<'p>(b: &saman::Blocking, folder: &'p std::path::Path) -> &'p s
     }
 }
 
+/// The name of the store thread of the file at PATH, `urdr:<file name>`: a thread list or a stack names the file.
+pub(crate) fn thread_name(path: &std::path::Path) -> String {
+    format!(
+        "urdr:{}",
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    )
+}
+
 /// The store's folder and file (`code/ab12.db`): its name in the pressure's fact.
 pub(crate) fn name_of(path: &std::path::Path) -> String {
     let part = |p: Option<&std::ffi::OsStr>| {
@@ -665,7 +675,7 @@ impl Store {
         });
         let asker = tx.clone();
         let thread = ThreadEnd::start(
-            "urdr",
+            &thread_name(&path),
             move || {
                 // a full queue refuses: the caller asks again once the thread has taken some
                 if asker.try_send(Job::Stop).is_err() {
@@ -1323,7 +1333,7 @@ mod tests {
                     .await
                     .unwrap();
                 assert!(
-                    !saman::live_threads().contains(&"urdr".to_string()),
+                    !saman::live_threads().contains(&"urdr:t.db".to_string()),
                     "the old thread is gone before the file opens again"
                 );
                 saman::spawn_blocking("urdr-test-open", move |b| {

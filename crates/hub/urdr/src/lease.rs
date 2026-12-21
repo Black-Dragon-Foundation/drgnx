@@ -6,11 +6,10 @@
 //! The lock file holds the holder's PID: the holder writes it right after it takes the lock and empties the file before
 //! it lets the lock go, so the file is the one record of who holds the lease, with one writer (the holder).
 //!
-//! - A holder in another process: a second writer is refused ([`Error::Leased`], with the PID from the lock file; an
-//!   empty one while a new holder has not written it yet).
-//! - A holder in this process (a store whose thread still ends, as at a hub restart in one process): the second open
-//!   waits for that holder's end. The wait is the kernel's lock itself (`flock`), so the holder's release is the event;
-//!   there is no timer and no poll.
+//! A second writer is refused in every process, this one included ([`Error::Leased`], with the PID from the lock file;
+//! an empty one while a new holder has not written it yet). A store in this process that is to open again (a hub
+//! restart in one process) is ended first: its end is joined and lets the lease go, so the next open finds it free.
+//! Code that must wait for a holder of another process waits with [`wait_free`] (the kernel's lock is the event).
 
 use crate::{Error, Result};
 use std::io::{Read, Seek, Write};
@@ -41,28 +40,17 @@ fn holder_of(f: &mut std::fs::File) -> String {
 }
 
 impl Lease {
-    /// The lease of the file at PATH. A holder in this process is waited for (until its end); a holder in another
-    /// process is [`Error::Leased`]. Blocking: on a blocking thread only.
+    /// The lease of the file at PATH; a holder in any process, this one included, is [`Error::Leased`]. Blocking: on a
+    /// blocking thread only.
     pub(crate) fn take(b: &saman::Blocking, path: &Path) -> Result<Lease> {
-        Lease::take_noting(b, path, || {})
-    }
-
-    /// [`Lease::take`]; WAITING runs once before a wait for a holder of this process (the tests' sign of the wait).
-    fn take_noting(b: &saman::Blocking, path: &Path, waiting: impl FnOnce()) -> Result<Lease> {
         let mut f = eitri::open_lock(b, &lock_path(path)?, 0o600)?;
         match f.try_lock() {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => {
-                let holder = holder_of(&mut f);
-                if holder != std::process::id().to_string() {
-                    return Err(Error::Leased {
-                        file: path.display().to_string(),
-                        holder,
-                    });
-                }
-                // this process holds it: its holder's end is the event (the kernel's lock wakes this wait)
-                waiting();
-                f.lock()?;
+                return Err(Error::Leased {
+                    file: path.display().to_string(),
+                    holder: holder_of(&mut f),
+                });
             }
             Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
         }

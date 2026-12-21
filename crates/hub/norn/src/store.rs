@@ -98,8 +98,9 @@ pub struct CoordDb {
     lane: Arc<Reopen>,
     /// The graph writer: it makes or migrates the file (its rule's answer is the not-ready text) and runs every write.
     graph: WriterHandle,
-    /// The writer [`CoordDb::spawn`] started (its thread stops with the last clone).
-    _owner: Option<Arc<Writer>>,
+    /// The writer [`CoordDb::spawn`] started, until [`CoordDb::end`] takes and joins it (each clone shares the one
+    /// slot, so the end of any clone ends it for all).
+    owner: Option<Arc<Mutex<Option<Writer>>>>,
 }
 
 impl CoordDb {
@@ -126,7 +127,7 @@ impl CoordDb {
         )
         .expect("the writer thread starts");
         let mut db = CoordDb::with_graph(handle);
-        db._owner = Some(Arc::new(writer));
+        db.owner = Some(Arc::new(Mutex::new(Some(writer))));
         db
     }
 
@@ -148,17 +149,30 @@ impl CoordDb {
         CoordDb {
             lane,
             graph: writer,
-            _owner: None,
+            owner: None,
         }
     }
 
     /// The end of the writer [`CoordDb::spawn`] started: it stops and is joined, so the file's lease is free when this
     /// returns; every clone's next write is refused. Nothing for a store on the hub's writer (its tree ends that one).
     /// Blocking.
-    pub fn end(&self, _b: &saman::Blocking) {}
+    pub fn end(&self, _b: &saman::Blocking) {
+        let taken = self.owner.as_ref().and_then(|o| saman::lock(o).take());
+        if let Some(writer) = taken {
+            writer.shutdown();
+        }
+    }
 
     /// The writer [`CoordDb::spawn`] started ends with TREE (its stop runs [`CoordDb::end`]): a test's front.
-    pub fn register(&self, _tree: &saman::tree::Tree) {}
+    pub fn register(&self, tree: &saman::tree::Tree) {
+        if self.owner.is_some() {
+            let db = self.clone();
+            tree.blocking(
+                saman::tree::Spec::new("work-db-writer", saman::tree::Kind::Thread),
+                move |b| db.end(b),
+            );
+        }
+    }
 
     /// The read lane of the file (the owner of the re-open of a replaced file).
     pub fn lane(&self) -> &Arc<Reopen> {

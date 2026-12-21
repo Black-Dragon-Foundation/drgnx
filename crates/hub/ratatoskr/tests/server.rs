@@ -853,7 +853,12 @@ fn every_owner_the_hub_starts_ends_with_the_hub() {
             .lines()
             .find(|l| l.contains("stop: the tree ended"))
             .unwrap_or_else(|| panic!("the stop says what ran after the tree: {log}"));
-        for thread in ["runners-queue", "queue-files", "jobs-writer", "urdr-writer"] {
+        for thread in [
+            "runners-queue",
+            "queue-files",
+            "jobs-writer",
+            "urdr:work.db",
+        ] {
             assert!(
                 !line.contains(thread),
                 "the thread {thread} still runs after the tree: {line}"
