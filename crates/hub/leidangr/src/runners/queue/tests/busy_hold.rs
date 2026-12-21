@@ -101,6 +101,85 @@ fn a_busy_refusal_ends_when_the_runner_reads_a_core_more_free() {
     }
 }
 
+/// The refusals for an output folder: the runner's settle ends them.
+fn output_reasons() -> Vec<forseti::WaitReason> {
+    vec![
+        forseti::WaitReason::OutputBusy {
+            output: "target".into(),
+        },
+        forseti::WaitReason::MergeWaiting {
+            output: "target".into(),
+        },
+    ]
+}
+
+// [D] pure (desktop, 2026-12-21: a `nextest` job waits for its share's folder, which settles or merges after build's
+// result went, so build's `finished` came before the folder was free): the runner's `outputs-free` (its settle ended)
+// gives the job back to it, with no attempt finished there and no timer
+#[test]
+fn an_output_refusal_ends_when_the_runner_says_its_folders_are_free() {
+    for reason in output_reasons() {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let (q, _rx) = test_queue(b, dir.path(), None, true);
+                add(&q, "r1", 600);
+                hello(&q, "r1", true, 100);
+                ready(&q, "r1", 8000, &[], &[], 100);
+                busy_refused(&q, &reason);
+                frame(&q, "r1", Frame::OutputsFree { folders: 1 }, 106);
+                ready(&q, "r1", 8000, &[], &[], 107);
+                assert_eq!(
+                    placed(&q, 107).as_deref(),
+                    Some("r1"),
+                    "{reason:?}: offered again after the runner's settle ended"
+                );
+            })
+        })
+        .unwrap();
+    }
+}
+
+// [D] pure: a job held for its share's folder stops at once when the user stops it, and the settle's end offers it to no
+// runner
+#[test]
+fn a_job_that_waits_for_a_merge_stops_and_is_not_offered_again() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            busy_refused(
+                &q,
+                &forseti::WaitReason::MergeWaiting {
+                    output: "target".into(),
+                },
+            );
+            q.stop_on_owner("x1", "test", 106).unwrap();
+            let job = q.job("x1").await.unwrap().expect("the job is in the store");
+            assert!(
+                matches!(
+                    job.phase.ended().map(|e| &e.how),
+                    Some(crate::runners::job::How::Cancelled(_))
+                ),
+                "the stop ends the waiting job: {:?}",
+                job.phase
+            );
+            frame(&q, "r1", Frame::OutputsFree { folders: 1 }, 107);
+            ready(&q, "r1", 8000, &[], &[], 108);
+            q.tick(108);
+            assert_eq!(
+                q.row_on_owner("x1").and_then(|r| r.machine),
+                None,
+                "a stopped job is offered to no runner"
+            );
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: a new link ends the hold, as for a probe refusal
 #[test]
 fn a_busy_refusal_ends_with_a_new_link() {

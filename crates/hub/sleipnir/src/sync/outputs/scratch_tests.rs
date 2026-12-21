@@ -262,7 +262,10 @@ fn a_free_scratch_folder_does_not_make_the_partition_free() {
         assert!(eitri::fs::present(b, scratch_dir.join(MARK)));
         p.max = 1;
         let held = staged(b, &mut p, &k, "w", "compile");
-        assert!(p.busy(b, &k, ""), "the scratch folder is not a free one");
+        assert!(
+            p.busy(b, &k, "", ""),
+            "the scratch folder is not a free one"
+        );
         done(b, &mut p, held, "w");
     })
     .unwrap();

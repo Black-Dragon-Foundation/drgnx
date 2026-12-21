@@ -1180,6 +1180,16 @@ attempt ends.
   another share because a sibling holds the best one. A job that writes (a borrow, a trim, the guard's removal) needs
   `hold` and `seed` both free, so no copy sees a folder change. **The way a new folder starts follows what the file system does**, never its name: the runner probes with a real clone and a real mount (`sync::share`, the `share` facts of the probe), and `forseti::share::choose` picks. The overlay is asked first (the user's rule: overlay, then clone, then copy): a file system where a rootless kernel overlay in a user namespace mounts starts the job as a **layer** over the idle folder (below), also where it clones. One that cannot overlay but clones clones. One with neither copies the bytes when the folder is at most `disk.share-copy-cap` (default 2 GiB; the runner's disk policy carries it to `Pool::with_copy_cap`), else the folder starts empty; `runner disk` then notes that jobs on this machine build cold. macOS keeps `clonefile`. A new or empty folder is a **cold** borrow, one with
   earlier work in it a **warm** one (`Lease::borrow`). Several outputs are borrowed in name order, all or none.
+- **A folder of the share that comes soon is waited for, never built around.** A folder that merges (`Changing(Merge)`),
+  owes its walk (`Settling`) or has a good layer closed whose merge waits (`merge-waiting`) is not lent, and is lendable
+  when that ends (`comes_soon`). A stage whose share has no free folder while one of the share's folders comes soon
+  waits (`MergeWaiting`): it starts no empty folder and takes no unclaimed one, and it starts empty only when its share
+  has no folder at all (desktop, 2026-12-21: two `nextest` jobs built 700 crates cold, some 15 GB of writes each, while
+  `build`'s folder settled and another merged). `Pool::busy`, which the offer's check asks, says the same as the borrow,
+  so the runner refuses the job with that reason. The job's `finished` comes before the settle of the folder it
+  released, so the settle's end sends `outputs-free` to the hub, which gives back the jobs it holds off this runner for an
+  output folder (`OutputBusy`, `MergeWaiting`): the wait ends on that event, with no timer and no other job's end. The
+  hub's hold is the queue's, so a stop ends the waiting job at once.
 - **The order of use** is the register's: each release gives the item the register's next use number (`used_seq`, one
   counter in `register.json`, a file with none reads 0; the register keeps its own version and `reconcile`, not
   `urdr::schema`, so the field needs no step; an entry of an older runner has no number, so its last-use time orders it).
@@ -1472,6 +1482,8 @@ target and its `pct`, `since_ms`) in place of the ladder's load numbers; the new
 controller let a frozen job go on, with `frozen_ms`, the time it was frozen.
 Version 15: the frames `fetch` and `draining` are gone (neither had both ends); `rules` has no `max_job_mib` (the
 machine's `max-job-mib` key is the one store); the `machine` frame's sizing has no `probes` and no `heavy_share_pct`.
+Version 16: the new frame `outputs-free` (runner to hub, `folders`): a settle of the output pool ended, and the hub gives
+back the jobs it held off the runner for an output folder.
 
 **The host's network facts** (`proto::net`, `linux::netfacts`; runner networking design §4.3). `probe-result`'s `Facts`
 has `net`: one `NetFact` per interface that is no loopback: its name, kind (`ethernet`, `wireguard`, `tun`, `bridge`,
@@ -1528,6 +1540,7 @@ does not parse.
 | `cancel`, `attach`, `done` | hub → runner | stop the attempt; after a reconnect, stream its log from the hub's offset and its end; the hub has the result, so the attempt's folder may go |
 | `preempting`, `idle` | runner → hub | when; since when (a cloud machine's watchdog said it is idle: the hub's idle stop reads it, runner backends design 3.4) |
 | `ceiling` | runner → hub | `mib`: the machine's ceiling changed after the `hello-ok` (a new `machine` frame); the hub takes it as the runner's ceiling |
+| `outputs-free` | runner → hub | `folders`: a settle of the output pool ended (merges and walks) and that many folders are lendable; the hub gives back the jobs it refused for an output folder (`output-busy`, `merge-waiting`) |
 | `disk` | runner → hub | `forseti::disk::DiskReport`: free and total bytes, what drgnx keeps, the owner's quota, btrfs's unallocated bytes, the use per kind, the items changed since the last report and the ids gone; after `hello-ok` (all items) and after every guard pass |
 | `pins` | hub → runner | `forseti::disk::Pins`: what is in use (active) and what queued jobs and the user keep (pinned); sent at every change (hello, a report, a commit, a job that enters the queue or ends); the runner keeps the last in `pins.json` and plans with it while no hub speaks to it |
 | `evict` / `evicted` | hub → runner / back | the user's `runner reclaim` order (the hub sends none after a report): its number, the item ids, why; each outcome (`Evicted`), with the order's number, or none for the runner's own pass |

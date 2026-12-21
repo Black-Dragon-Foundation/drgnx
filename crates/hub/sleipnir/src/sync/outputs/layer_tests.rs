@@ -483,7 +483,8 @@ fn a_merge_changes_the_modes_only_of_what_it_touches() {
 }
 
 // [D] (output-folder review, 6.6 and test 7) A crash in the middle of a merge: the register's record of the folder is
-// `Changing(Merge)`, no job takes it, and the runner's start trashes it whole. No file in the folder says it.
+// `Changing(Merge)`, no job takes it, and the runner's start trashes it whole. No file in the folder says it. A job of its
+// share waits for it (`MergeWaiting`) and starts no empty folder (desktop, 2026-12-21: cold builds while a folder merged).
 #[test]
 fn a_folder_whose_merge_did_not_end_is_never_lent_and_is_trashed_at_start() {
     saman::entry(|b| {
@@ -509,9 +510,24 @@ fn a_folder_whose_merge_did_not_end_is_never_lent_and_is_trashed_at_start() {
         ] {
             reg.folder_event(b, &id, None, |_| e).unwrap();
         }
-        let (l, _) = at(b, &mut p, &[("a.rs", "2")]);
-        assert_ne!(l.n, build, "the folder that is being merged is not lent");
-        drop(l);
+        let (src, tree) = source(b, &[("a.rs", "2")]);
+        let err = p
+            .borrow_all(
+                b,
+                &[(key(Role::Author, None), target())],
+                src.path(),
+                ("w", "suite", "objects"),
+                &tree,
+            )
+            .map(|l| l[0].n)
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                super::BorrowError::Busy(forseti::WaitReason::MergeWaiting { .. })
+            ),
+            "the folder that is being merged is not lent, and no empty one is made: {err:?}"
+        );
         let mut reg = Register::open(b, root.path()).unwrap();
         assert!(crate::sync::guard::restart(b, &mut reg) >= 1);
         assert!(
@@ -708,7 +724,10 @@ fn a_job_waits_for_the_merge_and_the_wait_says_so() {
             ),
             "{err:?}"
         );
-        assert!(p.busy(b, &k, "compile"), "the folder counts as busy");
+        assert!(
+            p.busy(b, &k, "compile", "objects"),
+            "the folder counts as busy"
+        );
         drop(second);
     })
     .unwrap();

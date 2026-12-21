@@ -42,7 +42,10 @@ pub use testprogress::{RunningTest, TestProgress};
 /// machine's `max-job-mib` key in the `machine` frame is the one store, allocator design 5.8.7); the `machine` frame's
 /// sizing has no `probes` and no `heavy_share_pct` (no rule read them), and its `control` targets of a dedicated machine
 /// hold no start on CPU pressure (allocator design 5.3.2, H3).
-pub const PROTO_VERSION: u32 = 15;
+/// 16: the frame `outputs-free` (runner → hub: a settle of the output pool ended and its folders are lendable): the hub
+/// gives back the jobs the runner refused for an output folder, so a job that waits for its share's folder starts when
+/// that folder's merge or walk ends (an event, no timer).
+pub const PROTO_VERSION: u32 = 16;
 
 #[cfg(test)]
 mod shape;
@@ -737,6 +740,7 @@ mod tests {
                 }),
             },
             Frame::Ceiling { mib: 26_112 },
+            Frame::OutputsFree { folders: 2 },
             Frame::Ping { at: 7, ms: 7_001 },
             Frame::Pong {
                 at: 8,

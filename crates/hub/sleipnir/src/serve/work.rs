@@ -546,15 +546,20 @@ impl Ctx {
                     output: d.name.clone(),
                 });
         }
+        // a stage that names no share is its own share, as at the borrow
+        let share = match spec.derived.outputs_share.as_str() {
+            "" => spec.name.as_str(),
+            s => s,
+        };
         let (d, key) = spec
             .derived
             .outputs
             .iter()
             .filter(|d| d.reuse == forseti::Reuse::Always)
             .map(|d| (d, outputs::key_of(spec, d, &[])))
-            .find(|(_, key)| pool.busy(b, key, &spec.name))?;
+            .find(|(_, key)| pool.busy(b, key, &spec.name, share))?;
         let output = d.name.clone();
-        Some(if pool.merge_waits(b, &key) {
+        Some(if pool.merge_waits(b, &key, share) {
             forseti::WaitReason::MergeWaiting { output }
         } else {
             forseti::WaitReason::OutputBusy { output }

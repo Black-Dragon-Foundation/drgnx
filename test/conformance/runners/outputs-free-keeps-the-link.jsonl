@@ -1,0 +1,11 @@
+{"scenario": "runners/outputs-free-keeps-the-link", "requires": ["v1", "test-hooks"], "doc": "[B] A runner says `outputs-free` when a settle of its output pool ends (the merges and the walks after a job's result): its folders are lendable again, and the hub gives back the jobs it refused for an output folder (`output-busy`, `merge-waiting`). The hub takes the frame on the link at the runner's protocol version and keeps the link: the runner is still listed after it."}
+{"do": "root"}
+{"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "role": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 32768, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
+{"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
+{"do": "runner_accept", "runner": "r1", "within_ms": 15000}
+{"do": "expect", "conn": "r1", "json": {"t": "hello", "version": "$capture:proto", "hub_id": "hub"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": "$proto", "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": [], "ceiling_mib": 26112}}
+{"do": "expect", "conn": "r1", "json": {"t": "named", "attempts": []}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "outputs-free", "folders": 2}}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "poll", "conn": "c", "json": {"id": 1, "method": "runners/list", "params": {}}, "expect": {"id": 1, "result": {"runners": {"$contains": [{"name": "r1"}]}, "at": {"store": "runners", "instance_id": "$string"}}}, "within_ms": 10000}
