@@ -111,6 +111,10 @@ fn list<'a>(t: &'a dyn TableLike, key: &str) -> Vec<&'a str> {
         .unwrap_or_default()
 }
 
+/// The keys whose strings the reader expands as placeholders (jobs.rs: `run`, `steps`, `dir` and `env`); a `{word}` in
+/// any other key (`select = "args:--arch={name}"`) is text, not a placeholder.
+const EXPANDED: [&str; 4] = ["run", "steps", "dir", "env"];
+
 /// The `[[KEY]]` entry of ROOT whose `name` is NAME.
 fn entry<'a>(root: &'a toml_edit::Table, key: &str, name: &str) -> Option<&'a dyn TableLike> {
     root.get(key)?
@@ -184,7 +188,9 @@ pub fn install_contract(text: &str, stage: &str, prior: &PackSchema) -> Vec<Stri
                     "{what}: the key `{k}` is unknown to the previous release"
                 ));
             }
-            placeholders(&what, item, &mut out);
+            if EXPANDED.contains(&k) {
+                placeholders(&what, item, &mut out);
+            }
         }
         match kind {
             Kind::Stage | Kind::Artifact => {
@@ -237,17 +243,19 @@ pub fn install_contract(text: &str, stage: &str, prior: &PackSchema) -> Vec<Stri
         }
     }
     // `[defaults]` fills the fields of every stage, the install stage's too
-    if let Some(d) = root.get("defaults") {
-        if let Some(t) = d.as_table_like() {
-            for (k, _) in t.iter() {
-                if !has(&prior.stage, k) {
-                    out.push(format!(
-                        "`[defaults]`: the key `{k}` is unknown to the previous release"
-                    ));
-                }
+    if let Some(t) = root.get("defaults").and_then(Item::as_table_like) {
+        for (k, _) in t.iter() {
+            if !has(&prior.stage, k) {
+                out.push(format!(
+                    "`[defaults]`: the key `{k}` is unknown to the previous release"
+                ));
             }
         }
-        placeholders("`[defaults]`", d, &mut out);
+        for k in EXPANDED {
+            if let Some(item) = t.get(k) {
+                placeholders("`[defaults]`", item, &mut out);
+            }
+        }
     }
     out.dedup();
     out

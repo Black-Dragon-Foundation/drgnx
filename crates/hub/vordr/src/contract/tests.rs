@@ -1,5 +1,5 @@
-//! test-pattern: pure (D): pack texts and schemas built in memory; the one file read is drgnx's own pack and its contract,
-//! included at build time.
+//! test-pattern: pure (D): pack texts and schemas built in memory. drgnx's own install stage is checked against its
+//! contract in xtask's pack tests (`xtask/tests/drgnx_pack.rs`): a runner crate reads no project's pack.
 
 use super::*;
 
@@ -28,6 +28,7 @@ fn prior() -> PackSchema {
             "preset",
             "env",
             "host",
+            "select",
         ]),
         artifact: words(&["name", "kind", "run", "toolchain", "inputs", "path"]),
         toolchain: words(&["image", "env"]),
@@ -74,6 +75,7 @@ uses = [{{ artifact = "tarballs", use = "ro" }}]
 run = ["sh", "-c", "build {{rows}}", "{{art:tarballs}}"]
 parser = "exit"
 preset = "cargo"
+select = "args:--arch={{name}}"
 {install_extra}
 
 [[stage]]
@@ -175,20 +177,4 @@ fn the_schema_is_what_this_reader_takes() {
     }
     let back: PackSchema = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
     assert_eq!(back, s);
-}
-
-// [D] pure: drgnx's own install stage keeps to the contract the repository holds (the previous release's schema,
-// `test/jobs/install-contract.json`; docs/guide/update.md says when it is written again)
-#[test]
-fn drgnx_s_install_stage_keeps_to_its_install_contract() {
-    let text = include_str!("../../../../../.drgnx/jobs.toml");
-    let prior: PackSchema = serde_json::from_str(include_str!(
-        "../../../../../test/jobs/install-contract.json"
-    ))
-    .unwrap();
-    assert!(prior.version >= 1 && !prior.stage.is_empty(), "{prior:?}");
-    assert_eq!(
-        install_contract(text, "install-bundle", &prior),
-        Vec::<String>::new()
-    );
 }

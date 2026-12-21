@@ -1603,3 +1603,16 @@ fn the_pack_reads_files_that_exist_and_never_copies_an_input_with_its_modes() {
         }
     }
 }
+
+/// [D] pure (update design, rule 1): drgnx's install stage keeps to the contract the repository holds (the previous
+/// release's schema, `test/jobs/install-contract.json`; docs/guide/update.md says when it is written again)
+#[test]
+fn drgnx_s_install_stage_keeps_to_its_install_contract() {
+    let prior: vordr::contract::PackSchema =
+        serde_json::from_str(include_str!("../../test/jobs/install-contract.json")).unwrap();
+    assert!(prior.version >= 1 && !prior.stage.is_empty(), "{prior:?}");
+    assert_eq!(
+        vordr::contract::install_contract(TEXT, "install-bundle", &prior),
+        Vec::<String>::new()
+    );
+}
