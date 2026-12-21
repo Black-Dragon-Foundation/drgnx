@@ -469,6 +469,20 @@ pub enum Frame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         head: Option<forseti::control::RoomHead>,
     },
+    /// hub → runner, on change and after each `hello-ok`: the demand for its pool folders (the settle scheduler's rule
+    /// 1): per folder that a job's `merge-waiting` refusal names, the highest effective priority of the jobs that wait,
+    /// the most dependents of one of them and how many wait. Empty: no job waits for a merge there.
+    Demand {
+        #[serde(default)]
+        folders: Vec<forseti::settle::Demand>,
+    },
+    /// runner → hub, on change and after each `hello-ok`: the settle scheduler's view (standard rule 5), the last
+    /// decision for each pool folder that has layers or jobs that wait for it, whole. The hub replaces its copy with
+    /// each frame and drops it with the link; `jobs why` says it for a job that waits for one of those folders.
+    Settle {
+        #[serde(default)]
+        folders: Vec<forseti::settle::Why>,
+    },
     /// runner → hub: the attempt is in (its folder and record are made), with the grant its job holds.
     Admit { r: JobRef, grant: Grant },
     /// runner → hub: the attempt could not start here, and why: a check that no pull can know (its output folders, its

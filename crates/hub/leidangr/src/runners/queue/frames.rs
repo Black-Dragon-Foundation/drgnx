@@ -503,6 +503,57 @@ impl Queue {
         }
     }
 
+    /// The demand for runner NAME's pool folders (the settle scheduler's facts, docs/develop/sleipnir.md "The settle
+    /// scheduler"): per folder that its `MergeWaiting` holds name, the highest effective priority of the queued jobs that
+    /// wait for it, the most dependents of one of them and how many wait. Read from `busy_held`, the holds' one store.
+    pub(super) fn demand_of(st: &Core, name: &str) -> Vec<forseti::settle::Demand> {
+        let Some(r) = st.runners.get(name) else {
+            return vec![];
+        };
+        let waits: Vec<(&String, &Vec<String>)> = r
+            .busy_held
+            .iter()
+            .filter_map(|(job, why)| match why {
+                WaitReason::MergeWaiting { folders, .. } if !folders.is_empty() => {
+                    Some((job, folders))
+                }
+                _ => None,
+            })
+            .collect();
+        if waits.is_empty() {
+            return vec![];
+        }
+        // the priorities the jobs have now, as the placement lifts them (a job that others wait for takes theirs)
+        let all: Vec<Job> = st
+            .store
+            .live_arcs()
+            .iter()
+            .map(|j| Self::forseti_job(j))
+            .collect();
+        let eff = Self::effective_in(st, &all);
+        let mut by: BTreeMap<String, forseti::settle::Demand> = BTreeMap::new();
+        for (job, folders) in waits {
+            let Some(q) = st.job(job) else { continue };
+            let priority = eff.get(&JobId(job.clone())).copied().unwrap_or(q.own);
+            for f in folders {
+                let d = by
+                    .entry(f.clone())
+                    .or_insert_with(|| forseti::settle::Demand {
+                        folder: f.clone(),
+                        priority,
+                        dependents: 0,
+                        waiting: 0,
+                    });
+                if (priority as u8) < (d.priority as u8) {
+                    d.priority = priority;
+                }
+                d.dependents = d.dependents.max(q.spec.derived.dependents);
+                d.waiting += 1;
+            }
+        }
+        by.into_values().collect()
+    }
+
     /// Runner NAME answered another job (it admitted one, or refused one): the jobs it refused because its admission had
     /// no place for the job ([`WaitReason::Busy`]) are given to it again; the other busy refusals stay.
     fn busy_answered(st: &mut Core, name: &str) {
@@ -518,6 +569,9 @@ impl Queue {
             r.pull = None;
             r.waiting_told = None;
             r.head_told = None;
+            r.demand_told = None;
+            // the settle view was that link's: `jobs why` never says a decision of a dead link
+            r.settle.clear();
         }
     }
 
@@ -1166,6 +1220,13 @@ impl Queue {
             // a settle of its output pool ended there: the jobs it refused for an output folder may start now
             Frame::OutputsFree { .. } => {
                 Self::outputs_may_end(st, runner);
+                return;
+            }
+            // the runner's settle view, whole: `jobs why` reads it
+            Frame::Settle { folders } => {
+                if let Some(r) = st.runners.get_mut(runner) {
+                    r.settle = folders;
+                }
                 return;
             }
             // this machine's disk is the hub's own pass's (`tick_jobs`): the one writer of the register's `local`
@@ -2570,8 +2631,8 @@ impl Queue {
                             let mut ran = result.clone();
                             if let Some(o) = ran.as_object_mut() {
                                 o.insert(
-                                    "warm".into(),
-                                    was_on.as_ref().is_some_and(|w| w.warm).into(),
+                                    "in_place".into(),
+                                    was_on.as_ref().is_some_and(|w| w.in_place).into(),
                                 );
                             }
                             self.record_run(st, &spec, r, &ran, now);

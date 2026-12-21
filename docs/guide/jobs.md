@@ -111,7 +111,11 @@ snapshot, whatever you edit meanwhile.
 `ratatoskr jobs` (and `--once`) show each job's priority, and the worktree and the tag of its check, after its text
 (`[gate, runners2, tag ad-gate]`), and each waiting job's place under it, in the order the scheduler reads: priority
 first, then the shortest expected job (`3rd of 7 (priority gate, then shortest first); the head is x1h, it needs 8000
-MiB`; fairness between projects moves a job a little at placement). Under a machine it shows its notes: the btrfs
+MiB`; fairness between projects moves a job a little at placement). The expected time of a job is the one on the
+machine it waits for (the machine whose refusal holds it), and the head's need is what that machine said it lacks; the
+list and the scheduler use one order. `ratatoskr jobs why J` of a job that waits for a merge of an output folder says
+what the runner's settle scheduler decided for that folder, and why (`the merge of F on R: wait (IO full 61.0 % reached
+its target: one merge less at once)`). Under a machine it shows its notes: the btrfs
 allocation with an alarm line when under 4 GiB is unallocated (a heavy job then waits; `runner disk` shows the balance
 command). A job that waits for disk space says "the disk is below its
 floor"; while a disk pass runs, it adds the step of the pass and how much it frees (`step 2, freeing 12.5 GB`).
@@ -232,6 +236,22 @@ comes from these keys:
 | `cache-margin-mib` | 1024 | the memory over a job's need kept for the file cache (a frozen job goes on only with this much more free) |
 | `head-wait-windows` | 3 | the windows (2 s each) the head of the queue waits before one runner drains for it |
 | `owed-share` | 1.0 | the share of the young jobs' growth still to come that a runner keeps back from new jobs |
+| `merge` | see below | the merges of a runner's build-output folders: how many run at once and when (a machine's own; a project may not change it) |
+
+`[jobs.sizing.merge]` (or `[jobs.sizing.machine.NAME.merge]`) sets how a runner merges the layers of its build-output
+folders. A folder that a waiting job needs merges first (the highest priority, then the job with the most jobs after it);
+merges run in parallel while the disk's IO pressure stays under `io-target`, and a merge no job waits for runs only
+while the disk is quiet:
+
+| Key | Default | What it sets |
+|---|---|---|
+| `io-target` | 30 | the IO full pressure, percent, under which one more merge may run at once |
+| `quiet` | `{ enter = 10, leave = 20 }` | a merge no job waits for starts under `enter` percent and stops at `leave` |
+| `rise-pct` | 50 | a merge whose file calls are this much slower than that folder's usual makes one merge less run at once |
+| `step` | 1 | how many more merges may run at once after a merge that ended well |
+| `max` | 4 | the most merges at once |
+| `stack-max` | 8 | the most layers a new job stacks on instead of waiting for a merge (the file system may allow fewer) |
+| `drain-at` | half the stack bound, at least 2 | the stack depth at which a folder takes no new stacked job until its merge |
 
 `jobs why J` shows the sizing of a job's key, from the same figure that its grant holds: `estimate for a cold run: memory
 p95 17000 MiB, wall p95 600 s, parallelism 6` (or `unknown`), the `need` (`need: 17000 MiB (the memory p95 of its key)`,

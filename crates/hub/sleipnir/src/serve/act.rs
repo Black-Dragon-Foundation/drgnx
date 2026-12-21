@@ -207,7 +207,7 @@ impl<W: Write + 'static> Serve<W> {
             let slice = platform.weight_unit(b, &id).ok_or_else(|| {
                 villa::Error::not_found(format!("the slice of job {id} is not found"))
             })?;
-            let (unit, props) = pool::Order::JobSlow { slice, mib }.order();
+            let (unit, props) = pool::Order::JobSlow { slice, mib }.order()?;
             platform.set_properties(b, &unit, &props)
         });
         let failed = job.clone();

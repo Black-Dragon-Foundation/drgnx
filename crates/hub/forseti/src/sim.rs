@@ -135,6 +135,126 @@ pub fn control_run(m: &ControlMachine, jobs: &[ControlJob], horizon_s: u64) -> C
     run
 }
 
+/// One pool folder of a settle run: its merge takes SECS alone; DEMAND: the jobs that wait for it (none: housekeeping).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SettleFolder {
+    pub id: String,
+    pub entries: u64,
+    pub secs: u64,
+    pub demand: Option<crate::settle::Demand>,
+}
+
+/// What a settle run did: each folder's merge start and end, ms from the start of the run.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SettleRun {
+    pub starts: Vec<(String, u64)>,
+    pub ends: Vec<(String, u64)>,
+}
+
+/// FOLDERS, each with a good closed layer and no layer open, run through the settle scheduler ([`crate::settle::step`])
+/// for HORIZON_S seconds with the default targets and settings: each merge in flight adds IO_PER_MERGE to the IO full
+/// share, a look every second, and an event at each merge end. Pure and deterministic.
+pub fn settle_run(folders: &[SettleFolder], io_per_merge: f64, horizon_s: u64) -> SettleRun {
+    use crate::settle::{
+        self, Action, Event as SEvent, Facts as SFacts, FolderFact, Kind, KindRate, MergeRates,
+    };
+    let (targets, settings) = (settle::Targets::default(), settle::Settings::default());
+    let mut run = SettleRun::default();
+    // per folder: running with (demanded, seconds left), paused with seconds left, or ended
+    let mut left: Vec<u64> = folders.iter().map(|f| f.secs).collect();
+    let mut running: Vec<Option<bool>> = vec![None; folders.len()];
+    let mut started = vec![false; folders.len()];
+    let mut ended = vec![false; folders.len()];
+    let facts = |running: &[Option<bool>], started: &[bool], ended: &[bool]| {
+        let n = running.iter().filter(|r| r.is_some()).count();
+        SFacts {
+            folders: folders
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !ended[*i])
+                .map(|(i, f)| FolderFact {
+                    id: f.id.clone(),
+                    kind: match running[i] {
+                        Some(demanded) => Kind::Running { demanded },
+                        None if started[i] => Kind::Paused,
+                        None => Kind::Waiting,
+                    },
+                    depth: 1,
+                    entries: f.entries,
+                    rates: Some(MergeRates {
+                        kinds: [(
+                            "rename".to_string(),
+                            KindRate {
+                                per_entry: 1.0,
+                                secs: f.secs as f64 / f.entries.max(1) as f64,
+                            },
+                        )]
+                        .into(),
+                    }),
+                })
+                .collect(),
+            demand: folders
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !ended[*i])
+                .filter_map(|(_, f)| f.demand.clone())
+                .collect(),
+            io_pct: Some(io_per_merge * n as f64),
+            stack_probe: 0,
+            undurable: 0,
+        }
+    };
+    let mut st = settle::State::start();
+    let mut events = vec![SEvent::Restart];
+    for now_s in 0..=horizon_s {
+        // the merges that ended in the last second
+        if now_s > 0 {
+            for i in 0..folders.len() {
+                if running[i].is_some() {
+                    left[i] = left[i].saturating_sub(1);
+                    if left[i] == 0 {
+                        running[i] = None;
+                        ended[i] = true;
+                        run.ends.push((folders[i].id.clone(), now_s * 1000));
+                        events.push(SEvent::MergeEnded {
+                            folder: folders[i].id.clone(),
+                            tally: Default::default(),
+                            prior: None,
+                        });
+                    }
+                }
+            }
+        }
+        events.push(SEvent::Look);
+        for e in std::mem::take(&mut events) {
+            let f = facts(&running, &started, &ended);
+            let (next, out) = settle::step(&st, &f, &e, &targets, &settings);
+            st = next;
+            for d in out {
+                let Some(i) = folders.iter().position(|x| match d.action() {
+                    Action::Merge { folder, .. } | Action::Yield { folder } => *folder == x.id,
+                    _ => false,
+                }) else {
+                    continue;
+                };
+                match d.action() {
+                    Action::Merge { demanded, .. } if running[i].is_none() && !ended[i] => {
+                        if !started[i] {
+                            run.starts.push((folders[i].id.clone(), now_s * 1000));
+                        }
+                        started[i] = true;
+                        running[i] = Some(*demanded);
+                    }
+                    // a yield ends the call between two entries: the folder is paused with what is left
+                    Action::Yield { .. } => running[i] = None,
+                    _ => {}
+                }
+            }
+        }
+    }
+    run
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,5 +337,54 @@ mod tests {
             .expect("the test jobs end");
         assert_eq!(last_end, 62_000);
         assert_eq!(started(&r, "build"), Some(62_000), "{r:?}");
+    }
+
+    /// The desktop's 2026-12-21 mix: three builders wait for the merges of their `target` folders (240 s each, P3, the
+    /// first with a check of four jobs after it), and one folder no job waits for; each merge adds 8 % of IO full.
+    fn settle_desktop() -> Vec<SettleFolder> {
+        let demand = |id: &str, dependents| crate::settle::Demand {
+            folder: id.into(),
+            priority: Priority::P3,
+            dependents,
+            waiting: 1,
+        };
+        let mut f: Vec<SettleFolder> = ["o10", "o11", "o12"]
+            .iter()
+            .enumerate()
+            .map(|(i, id)| SettleFolder {
+                id: (*id).into(),
+                entries: 240_000,
+                secs: 240,
+                demand: Some(demand(id, if i == 2 { 4 } else { 0 })),
+            })
+            .collect();
+        f.push(SettleFolder {
+            id: "o20".into(),
+            entries: 10_000,
+            secs: 10,
+            demand: None,
+        });
+        f
+    }
+
+    /// [D] (the settle scheduler, rules 1, 3 and 5; desktop 2026-12-21: three merges ran one after the other, 720 s) the
+    /// folder on the critical path merges first, the budget grows at the first end while the pressure is under its
+    /// target, so the other two merge at once and every builder's folder is free by 480 s; the folder no job waits for
+    /// starts only after the demanded ones have their slots
+    #[test]
+    fn the_desktop_merges_run_demand_first_and_in_parallel() {
+        let r = settle_run(&settle_desktop(), 8.0, 900);
+        let at = |v: &[(String, u64)], id: &str| v.iter().find(|(f, _)| f == id).map(|(_, t)| *t);
+        assert_eq!(
+            r.starts.first().map(|(f, _)| f.as_str()),
+            Some("o12"),
+            "{r:?}"
+        );
+        for id in ["o10", "o11", "o12"] {
+            let end = at(&r.ends, id).unwrap_or(u64::MAX);
+            assert!(end <= 480_000, "{id} ended at {end} ms: {r:?}");
+        }
+        let house = at(&r.starts, "o20").expect("the housekeeping merge runs");
+        assert!(house >= at(&r.starts, "o11").unwrap_or(u64::MAX), "{r:?}");
     }
 }
