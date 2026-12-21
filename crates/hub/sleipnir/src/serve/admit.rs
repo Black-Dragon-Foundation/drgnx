@@ -242,10 +242,7 @@ mod tests {
             let p = probe(b, d.path());
             let limits = Limits {
                 // no disk floor here: these rows are about memory
-                disk: forseti::disk::DiskRules {
-                    stop_below_gb: 0,
-                    ..forseti::disk::DiskRules::standard()
-                },
+                disk_stop_gb: 0,
                 ..Limits::for_role(MachineRole::Dedicated, 16384, 8)
             };
             let frame = StateFrame {
@@ -297,10 +294,7 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let p = probe(b, d.path());
             let limits = Limits {
-                disk: forseti::disk::DiskRules {
-                    stop_below_gb: 0,
-                    ..forseti::disk::DiskRules::standard()
-                },
+                disk_stop_gb: 0,
                 ..Limits::for_role(MachineRole::Dedicated, 16384, 8)
             };
             let frame = StateFrame {

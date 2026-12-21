@@ -51,7 +51,15 @@ pub fn of(rows: &[HistRow], mode: RunMode, shed: &ShedHistory, evict_max: u32) -
     let all: Vec<&HistRow> = rows.iter().collect();
     // a mode with no row of its own reads the other rows (a warm run: the cold rows, they are all there is)
     let basis = if in_mode.is_empty() { &all } else { &in_mode };
-    let mut mem = mem_of(&in_mode);
+    // a censored row is a lower bound only while it is among the newest rows of the key over all modes: a mode with few
+    // rows of its own does not carry a bound from before a window of later runs
+    let recent = newest(&all, |_| true);
+    let live: Vec<&HistRow> = in_mode
+        .iter()
+        .copied()
+        .filter(|r| !r.sz.censored_mem || recent.iter().any(|x| std::ptr::eq(*x, *r)))
+        .collect();
+    let mut mem = mem_of(&live);
     if mem.is_none() && mode == RunMode::Cold {
         mem = all
             .iter()

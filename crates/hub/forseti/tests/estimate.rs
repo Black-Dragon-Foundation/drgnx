@@ -77,6 +77,27 @@ fn a_censored_row_is_a_lower_bound() {
     assert_eq!(est(&rows, RunMode::Cold).mem_p95_mib, Some(1500));
 }
 
+/// [D] pure (the desktop, 2026-12-21: a build key's cold mode had two clean rows and one `Shed` row of 15 hours before,
+/// censored at 14832 MiB, while 26 passes had run since): a censored row binds a mode's estimate only while it is among
+/// the newest `WINDOW` rows of the key over all modes. A mode with few rows of its own does not carry a stale bound.
+#[test]
+fn a_stale_censored_row_does_not_bind_a_sparse_mode() {
+    let mut oom = mem(0, 14832, false);
+    oom.verdict = Verdict::Shed;
+    oom.sz.censored_mem = true;
+    let mut rows = vec![oom];
+    // twenty-two warm passes since, then two clean cold ones
+    rows.extend((1..=22).map(|i| mem(i, 10_000 + i, true)));
+    rows.push(mem(23, 11_239, false));
+    rows.push(mem(24, 10_381, false));
+    assert_eq!(est(&rows, RunMode::Cold).mem_p95_mib, Some(11_239));
+    // the same row, with fewer than a window of rows after it, still binds
+    let mut few = vec![rows[0].clone()];
+    few.push(mem(23, 11_239, false));
+    few.push(mem(24, 10_381, false));
+    assert_eq!(est(&few, RunMode::Cold).mem_p95_mib, Some(14_832));
+}
+
 /// [D] pure: a warm run with no warm rows uses the cold rows.
 #[test]
 fn a_warm_run_with_no_warm_rows_uses_cold_rows() {
