@@ -1721,13 +1721,14 @@ fn a_tree_larger_than_a_slice_is_removed_in_slices_with_the_io_wait_between_them
 fn an_unknown_item_is_never_removed_even_when_ordered() {
     saman::entry(|b| {
         let t = tempfile::tempdir().unwrap();
-        eitri::fs::create_dir_all(b, t.path().join("jobs/stray/x")).unwrap();
+        // under `exports/`: a folder under `jobs/` is a job folder, never unknown (the reconcile's rule)
+        eitri::fs::create_dir_all(b, t.path().join("exports/stray/x")).unwrap();
         let mut reg = Register::open(b, t.path()).unwrap();
         assert_eq!(reg.reconcile(b).len(), 1);
         let done = carry_out(
             b,
             &mut reg,
-            &[ordered("unknown:jobs/stray")],
+            &[ordered("unknown:exports/stray")],
             &|_| false,
             &mut Means {
                 b,
@@ -1738,7 +1739,7 @@ fn an_unknown_item_is_never_removed_even_when_ordered() {
             },
         );
         assert!(done[0].refused.is_some());
-        assert!(eitri::fs::present(b, t.path().join("jobs/stray/x")));
+        assert!(eitri::fs::present(b, t.path().join("exports/stray/x")));
         // no free space, a zero quota, every age past: still never planned
         let quota = DiskPolicy {
             quota: Some(0),
