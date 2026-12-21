@@ -308,13 +308,7 @@ impl Service {
     /// The folder of the editor's journals for the project at `root`: a pure function of the folder, so the editor finds it
     /// with no hub.
     pub fn journal_dir(&self, root: &Path) -> PathBuf {
-        use sha2::{Digest, Sha256};
-        let key: String = Sha256::digest(root.as_os_str().as_encoded_bytes())
-            .iter()
-            .take(8)
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        self.dir.join("journals").join(key)
+        runstav::paths::journal_dir_in(&self.dir, root)
     }
 
     /// The branch the editor opened the project at `root` on.

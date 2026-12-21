@@ -149,8 +149,20 @@ pub fn state_dir(env: &Env) -> PathBuf {
 
 /// The folder of the editor's journals for the project at ROOT: `<state>/hub/streams/journals/<key>`, a pure function of
 /// the state folder and ROOT, so the editor and the hub name one folder with no call between them.
-pub fn journal_dir(env: &Env, _root: &Path) -> PathBuf {
-    state_dir(env)
+pub fn journal_dir(env: &Env, root: &Path) -> PathBuf {
+    journal_dir_in(&state_dir(env).join("hub").join("streams"), root)
+}
+
+/// [`journal_dir`] under the streams folder STREAMS (`<state>/hub/streams`): the hub's streams service holds that folder,
+/// and names the journals' folder with this one function.
+pub fn journal_dir_in(streams: &Path, root: &Path) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let key: String = Sha256::digest(root.as_os_str().as_encoded_bytes())
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    streams.join("journals").join(key)
 }
 
 /// The cache folder: a name ending in "/" (Hrafn's models are under its `models/`).
