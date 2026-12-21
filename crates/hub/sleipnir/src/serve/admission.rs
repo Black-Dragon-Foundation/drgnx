@@ -170,6 +170,9 @@ impl Ctx {
                 forseti::WaitReason::OutputBusy { output } => {
                     format!("every build folder of its `{output}` output is held by running jobs")
                 }
+                forseti::WaitReason::OutputsUnreadable { output } => {
+                    format!("the record of its `{output}` output's folders can not be read")
+                }
                 _ => "its output folders are not free".to_string(),
             };
             return refuse(o.r, why, Some(reason));

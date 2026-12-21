@@ -747,7 +747,7 @@ fn a_job_waits_for_the_merge_and_the_wait_says_so() {
             "{err:?}"
         );
         assert!(
-            p.busy(b, &k, "compile", "objects"),
+            p.busy(b, &k, "compile", "objects").unwrap(),
             "the folder counts as busy"
         );
         drop(second);

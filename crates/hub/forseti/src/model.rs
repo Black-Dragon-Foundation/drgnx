@@ -743,6 +743,11 @@ pub enum WaitReason {
     MergeWaiting {
         output: String,
     },
+    /// The runner could not read its output pool's record for the output OUTPUT (an I/O fault): it cannot tell whether a
+    /// folder is free, so it says so and takes nothing, never "free". Ends at the runner's next state or a job's end there.
+    OutputsUnreadable {
+        output: String,
+    },
     /// btrfs has under 4 GiB unallocated: an `io_heavy` job waits (Task 28).
     DiskAlloc,
     /// The work disk is a network filesystem: an `io_heavy` job never places there.

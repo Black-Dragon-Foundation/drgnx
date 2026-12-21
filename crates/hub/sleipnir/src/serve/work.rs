@@ -531,7 +531,18 @@ impl Ctx {
         if !outputs::pooled(&spec.derived, spec.trust) {
             return None;
         }
-        let pool = self.pool(b)?;
+        // a pool or a record it can not read is said so, never read as free (the borrow would meet the fault later)
+        let unreadable = || {
+            spec.derived
+                .outputs
+                .first()
+                .map(|d| forseti::WaitReason::OutputsUnreadable {
+                    output: d.name.clone(),
+                })
+        };
+        let Some(pool) = self.pool(b) else {
+            return unreadable();
+        };
         // a scratch view takes no folder of its own: it waits only while a folder of its share waits for its merge or its
         // walk, which would leave it without the build it follows (the settle's end reads the offers again)
         if spec.derived.outputs_mode == forseti::OutputsMode::Scratch {
@@ -551,13 +562,29 @@ impl Ctx {
             "" => spec.name.as_str(),
             s => s,
         };
-        let (d, key) = spec
+        let mut found = None;
+        for d in spec
             .derived
             .outputs
             .iter()
             .filter(|d| d.reuse == forseti::Reuse::Always)
-            .map(|d| (d, outputs::key_of(spec, d, &[])))
-            .find(|(_, key)| pool.busy(b, key, &spec.name, share))?;
+        {
+            let key = outputs::key_of(spec, d, &[]);
+            match pool.busy(b, &key, &spec.name, share) {
+                Ok(false) => {}
+                Ok(true) => {
+                    found = Some((d, key));
+                    break;
+                }
+                Err(e) => {
+                    annall::eline!("sleipnir serve: the output pool's record: {e}");
+                    return Some(forseti::WaitReason::OutputsUnreadable {
+                        output: d.name.clone(),
+                    });
+                }
+            }
+        }
+        let (d, key) = found?;
         let output = d.name.clone();
         Some(if pool.merge_waits(b, &key, share) {
             forseti::WaitReason::MergeWaiting { output }

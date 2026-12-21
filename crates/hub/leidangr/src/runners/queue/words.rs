@@ -176,6 +176,9 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::OutputBusy { output } => {
             format!("every build folder of its `{output}` output is held by a running job")
         }
+        WaitReason::OutputsUnreadable { output } => {
+            format!("its runner could not read the record of its `{output}` output's folders (a disk fault)")
+        }
         WaitReason::DiskAlloc => {
             "btrfs has under 4 GiB unallocated: a heavy job waits (`runner disk` shows the balance command)".into()
         }

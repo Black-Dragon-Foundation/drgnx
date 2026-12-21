@@ -86,7 +86,7 @@ fn the_offers_check_answers_while_a_disk_act_holds_the_partition_lock() {
         .unwrap();
         let answer = saman::recv_timeout(b, &rx, WAIT);
         assert_eq!(
-            answer.ok(),
+            answer.ok().and_then(Result::ok),
             Some(false),
             "answered while the lock is held: its folder is free"
         );
