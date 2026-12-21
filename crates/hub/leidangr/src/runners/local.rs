@@ -94,6 +94,17 @@ impl Default for Admission {
     }
 }
 
+/// The refusal of a job whose least memory, NEED_MIB, is over a machine's one ceiling for a job, CEILING_MIB (none or
+/// 0: none said): it never fits there, whatever is free (R-G 2 part 2). The hub's placement and this machine's in-place
+/// admission read this one rule.
+pub fn below_floor(need_mib: u64, ceiling_mib: Option<u64>) -> Option<WaitReason> {
+    let ceiling_mib = ceiling_mib.filter(|c| *c > 0)?;
+    (need_mib > ceiling_mib).then_some(WaitReason::BelowFloor {
+        need_mib,
+        ceiling_mib,
+    })
+}
+
 /// Whether in-place job JOB (its spec SPEC), with estimate EST, may start on this machine now: this machine's `serve`
 /// said FRAME last, and PULLING says whether its pull stands. Its controller must be in `fill`, or drain for JOB itself
 /// ([`forseti::control::State::holds`]: a job is never held by its own reservation); the room is the one formula
@@ -113,6 +124,9 @@ pub fn in_place(
         return Err(reason.wait_reason(frame.mode));
     }
     let min = spec.mem_mib.min;
+    if let Some(why) = below_floor(min, Some(frame.ceiling_mib)) {
+        return Err(why);
+    }
     forseti::control::admit_room(est, min, frame)?;
     if !pulling {
         // it fits, but this machine's serve has not asked: it waits for the pull, never for memory

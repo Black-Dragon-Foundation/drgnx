@@ -284,7 +284,9 @@ it and the user's need), `dedicated-reserve-mib` (default 0) and `dedicated-rese
 dedicated machine keeps for you, in both modes, so you can reserve on both kinds of machine; `max-job-mib` (default none:
 the most one job may hold) and `runaway-margin-mib` (default 256: how far a job's own memory limit stays under the work
 slice's). The machine's one ceiling for a job is `MemTotal − floor − the largest reserve`, never above `max-job-mib`; the
-runner sends it to the hub, and the mode (present or away) never moves it.
+runner sends it to the hub, and the mode (present or away) never moves it. A job whose least memory is over a machine's
+ceiling never goes there: `jobs why` says so for that machine (`it needs at least 24576 MiB; the machine's ceiling for one
+job is 16384 MiB`), and the job runs on a machine whose ceiling covers it.
 
 **The reserve for the user.** A machine keeps memory and threads free for the person at it. The keys are the machine's
 own (`[jobs.sizing.machine.NAME]`; a project never sets them): `reserve-mib` (at least 1024, or 0 for none) and
