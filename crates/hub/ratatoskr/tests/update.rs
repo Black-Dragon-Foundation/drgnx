@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use ratatoskr::update::kits::KitDrift;
 use ratatoskr::update::manifest::{self, Manifest};
 use ratatoskr::update::plan::{self, Act, Applied, StorePlan};
 use ratatoskr::update::swap::{Layout, swap, version_id};
@@ -194,6 +195,10 @@ struct Fake {
     built: RefCell<Option<PathBuf>>,
     /// A `runtime.db` that the new hub writes an allow-list into while the check runs (the user's `jobs allow`).
     allow_in_check: RefCell<Option<PathBuf>>,
+    /// The agent kits the new version's `agents setup --check` finds out of date.
+    kit_drift: RefCell<Vec<KitDrift>>,
+    /// That check does not answer.
+    kit_check_fails: Cell<bool>,
     layout: Layout,
 }
 
@@ -225,6 +230,8 @@ impl Fake {
             staged: RefCell::new(String::new()),
             built: RefCell::new(None),
             allow_in_check: RefCell::new(None),
+            kit_drift: RefCell::new(vec![]),
+            kit_check_fails: Cell::new(false),
             layout,
         }
     }
@@ -449,6 +456,14 @@ impl Host for Fake {
             Some((n, why)) if n == name => Err(villa::Error::invalid(why.clone())),
             _ => Ok(()),
         }
+    }
+
+    fn kit_drift(&self, _b: &saman::Blocking, _: &Layout) -> villa::Result<Vec<KitDrift>> {
+        self.note("kit-check");
+        if self.kit_check_fails.get() {
+            return Err(villa::Error::invalid("agents setup did not answer"));
+        }
+        Ok(self.kit_drift.borrow().clone())
     }
 
     fn terminal(&self) -> bool {
@@ -814,6 +829,59 @@ fn a_check_that_names_another_commit_rolls_back_with_exit_6() {
         assert_eq!(look(b, &file), (Some(1), 1));
         assert!(fake.said().contains("put back"), "{}", fake.said());
         assert!(fake.said().contains("rolling back"), "{}", fake.said());
+    })
+    .unwrap();
+}
+
+/// [D] (update design, rule 4) After a good start the update asks the new version about the agent kits in the user's
+/// files and tells what differs with the command that writes it; it writes nothing, a kit that differs is no warning, a
+/// check that does not answer is one, and a rolled-back update asks nothing.
+#[test]
+fn an_update_tells_the_agent_kits_that_differ_and_writes_none() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        *fake.kit_drift.borrow_mut() = vec![KitDrift {
+            kind: "claude".into(),
+            text: "/h/.claude.json\n  - update the MCP server drgnx".into(),
+        }];
+        let b1 = build(b, d.path(), "c1");
+        let end = fake.update(b, &fake.from(&b1));
+        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+        let said = fake.said();
+        for part in [
+            "nothing was written",
+            "  - update the MCP server drgnx",
+            "ratatoskr agents setup --kind claude --user",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        assert!(
+            fake.called().iter().any(|c| c == "kit-check"),
+            "{:?}",
+            fake.called()
+        );
+
+        // a check that does not answer is a warning, and the update is still done
+        fake.kit_check_fails.set(true);
+        fake.said.borrow_mut().clear();
+        let b2 = build(b, d.path(), "c2");
+        let end = fake.update(b, &fake.from(&b2));
+        assert_eq!(end, UpdateEnd::Done { warnings: 1 }, "{}", fake.said());
+        assert!(fake.said().contains("agent kits"), "{}", fake.said());
+
+        // a rolled-back update asks nothing of the kits
+        fake.kit_check_fails.set(false);
+        fake.calls.borrow_mut().clear();
+        let b3 = build(b, d.path(), "c3");
+        *fake.says_commit.borrow_mut() = Some("not-c3".into());
+        let end = fake.update(b, &fake.from(&b3));
+        assert!(matches!(end, UpdateEnd::RolledBack { .. }), "{end:?}");
+        assert!(
+            !fake.called().iter().any(|c| c == "kit-check"),
+            "{:?}",
+            fake.called()
+        );
     })
     .unwrap();
 }

@@ -135,6 +135,8 @@ pub enum Sub {
     PackLint {
         file: PathBuf,
     },
+    /// `pack schema`: what this binary's pack reader knows, as JSON (the install contract's file).
+    PackSchema,
     Retire {
         names: Vec<String>,
     },
@@ -540,7 +542,14 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                     file: one("a file", r)?.into(),
                 }
             }
-            _ => return Err(bad("pack is `show [WORKTREE]` or `lint FILE`")),
+            Some((v, r)) if v == "schema" => {
+                allowed(&[])?;
+                if let Some(extra) = r.first() {
+                    return Err(bad(format!("unexpected argument {extra:?}")));
+                }
+                Sub::PackSchema
+            }
+            _ => return Err(bad("pack is `show [WORKTREE]`, `lint FILE` or `schema`")),
         },
         Some("retire") => {
             allowed(&[])?;
@@ -901,7 +910,9 @@ impl JobsCommand {
                 }
                 ("jobs/allow", p)
             }
-            Sub::PackShow { .. } | Sub::PackLint { .. } | Sub::Retire { .. } => return None,
+            Sub::PackShow { .. } | Sub::PackLint { .. } | Sub::PackSchema | Sub::Retire { .. } => {
+                return None;
+            }
         })
     }
 }
@@ -1482,6 +1493,12 @@ pub fn pack_lint(text: &str, file: &str) -> Vec<String> {
         .collect()
 }
 
+/// `jobs pack schema`: this binary's pack schema as pretty JSON, the text a project keeps as its install contract
+/// (`vordr::contract`).
+pub fn pack_schema() -> String {
+    serde_json::to_string(&vordr::contract::PackSchema::default()).unwrap_or_default()
+}
+
 /// `git worktree remove` of PATH without `--force`: a worktree with changes (or untracked files) is refused with git's
 /// words.
 pub fn remove_worktree(b: &saman::Blocking, path: &Path) -> villa::Result<()> {
@@ -1918,6 +1935,10 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
                 say(l);
             }
             return i32::from(!lines.is_empty());
+        }
+        Sub::PackSchema => {
+            say(&pack_schema());
+            return 0;
         }
         Sub::PackShow { worktree, overlay } => {
             return pack_show_cmd(b, &cwd, worktree.as_deref(), overlay.as_deref(), cmd.json);

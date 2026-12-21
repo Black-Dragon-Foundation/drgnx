@@ -59,4 +59,12 @@ mod tests {
         assert_eq!(exec_kind("container"), ExecKind::Container);
         assert_eq!(exec_kind("anything else"), ExecKind::Other);
     }
+
+    /// [D] the old `domr` kind is no kind any more: a stored job that names it reads as `other`, on the store and on the
+    /// wire (the conformance shards read their rows by the pack's `regex:` parser).
+    #[test]
+    fn the_old_domr_kind_reads_as_other() {
+        assert_eq!(CheckKind::from_name("domr"), CheckKind::Other);
+        assert_eq!(exec_kind("domr"), ExecKind::Other);
+    }
 }

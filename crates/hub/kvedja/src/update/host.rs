@@ -20,6 +20,8 @@ const CALL: Duration = Duration::from_secs(10);
 const START: Duration = Duration::from_secs(60);
 /// How long `runner upgrade NAME` may take: the drain, the copy and the canary.
 const UPGRADE: Duration = Duration::from_secs(3600);
+/// How long one `agents setup --check` may take: it reads a few files of the user's.
+const KIT_CHECK: Duration = Duration::from_secs(60);
 
 /// How long the build of a commit may take on the runners (a cold build of the hub and both bundles): the check waits on
 /// the hub's events, so this only bounds a check that never ends.
@@ -484,6 +486,44 @@ impl Host for RealHost<'_> {
                 }
             }
         }
+    }
+
+    fn kit_drift(
+        &self,
+        b: &saman::Blocking,
+        layout: &Layout,
+    ) -> villa::Result<Vec<super::kits::KitDrift>> {
+        use crate::agents_kit::setup::{Scope, kinds_set_up};
+        let Some(home) = self.env.home().filter(|h| h.starts_with('/')) else {
+            return Ok(vec![]);
+        };
+        // the kits whose user files hold drgnx's server: one that the user took out is not asked about
+        let kinds = kinds_set_up(b, Path::new(home), &Scope::User, &layout.stable())?;
+        // the new version's own setup answers: its texts and entries are the ones to compare with
+        let bin = self.me(b, Some(layout));
+        let mut out = vec![];
+        for kind in kinds {
+            let answer = self.output(
+                b,
+                &bin,
+                &[
+                    "agents",
+                    "setup",
+                    "--kind",
+                    kind.name(),
+                    "--user",
+                    "--check",
+                ],
+                KIT_CHECK,
+            )?;
+            out.extend(super::kits::drift_of(
+                kind.name(),
+                answer.status.code(),
+                &String::from_utf8_lossy(&answer.stdout),
+                &String::from_utf8_lossy(&answer.stderr),
+            )?);
+        }
+        Ok(out)
     }
 
     fn terminal(&self) -> bool {

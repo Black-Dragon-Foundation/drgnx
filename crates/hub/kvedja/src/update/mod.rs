@@ -10,6 +10,7 @@ pub mod clean;
 pub mod editor;
 pub mod gate;
 pub mod host;
+pub mod kits;
 pub mod last;
 pub mod links;
 pub mod manifest;
@@ -275,6 +276,10 @@ pub trait Host {
     /// (the check failed, or it did not end in time).
     fn canary_verdict(&self, b: &saman::Blocking, layout: &Layout, name: &str)
     -> villa::Result<()>;
+    /// The agent kits in the user's files that the new version's `agents setup --check` finds out of date ([`kits`]):
+    /// asked, never written.
+    fn kit_drift(&self, b: &saman::Blocking, layout: &Layout)
+    -> villa::Result<Vec<kits::KitDrift>>;
     /// Can the user be asked (a terminal, and no `--json`)?
     fn terminal(&self) -> bool;
     /// The user's yes or no.
