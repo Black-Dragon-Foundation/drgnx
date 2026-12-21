@@ -133,7 +133,7 @@ pub enum Event {
     /// Any other job frame from RUNNER (`log`, `row`, `key-use`, `admit`).
     FrameFrom { runner: String, r: JobRef },
     /// RUNNER's `refuse` of an offer: the attempt ends before it started, and its job goes back to the queue. WAITED:
-    /// the refusal names a wait (no room, a full probe slot, a disk pass), so it came before any admission: the offer was
+    /// the refusal names a wait (no room, a disk pass), so it came before any admission: the offer was
     /// no start and the job keeps its attempt number ([`WAITED`]).
     Refused {
         runner: String,

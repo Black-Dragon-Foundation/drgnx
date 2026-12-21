@@ -144,7 +144,6 @@ fn meta_of(started: Option<u64>) -> attempts::Meta {
             reserve_mib: 700,
         },
         jobs: 1,
-        probe: false,
         expected: None,
         est: Default::default(),
         bundle: String::new(),

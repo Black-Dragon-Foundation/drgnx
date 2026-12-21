@@ -5,11 +5,10 @@ threads. Time (`u64` seconds since the epoch) and machine state are parameters, 
 the machine and carry out what it returns:
 
 - the hub's queue, for this machine and the user's runners;
-- `sleipnir`, the runner, for its local admission;
-- jobq, the org folder's scheduler, which pins a tag (`forseti-v0.N`) on `main`.
+- `sleipnir`, the runner, for its local admission.
 
-It depends on `serde` and `sha2` only (`cargo tree -p forseti -e normal`; `sha2` is the result cache's key), so it
-builds for every target, Android's included, and brings no runtime into jobq. Its tests are pure ([D]) or run every order of a pure core with `skuld` ([A]).
+jobq, the org folder's old scheduler, is retired. forseti depends on `serde` and `sha2` only (`cargo tree -p forseti -e
+normal`; `sha2` is the result cache's key), so it builds for every target, Android's included. Its tests are pure ([D]) or run every order of a pure core with `skuld` ([A]).
 
 ## The words
 
@@ -65,7 +64,7 @@ the 2026-12-21 utilization audit, the manager's call).
 
 `io_full_pct` is the runner's `--io-pct` (the desktop passes 35), the one store of the IO target: none keeps the
 controller's table value. `control::Targets::with_io_pct` puts it in the dedicated and away hold sets as their
-`IoFullSystem` share (M1 of the audit, the manager's call). jobq fills `Limits` from its own configuration.
+`IoFullSystem` share (M1 of the audit, the manager's call).
 
 **The toolcheck** (`toolcheck`): `Derived::tools` are the programs a job's image must have (its project file's
 `tools`). They are the job's, not its command's: each executor runs the job's final command through
@@ -306,8 +305,7 @@ a timer or a count of runs.
 
 ## Two schedulers on one machine
 
-A hub and jobq share the laptop; a runner and jobq the desktop; two hubs may share a runner. No file is shared between
-them (the allocator design, step 8): another program's memory counts only through the lower `MemAvailable` that each
+Two hubs may share a runner, and another program may share any machine. No file is shared between them (the allocator design, step 8): another program's memory counts only through the lower `MemAvailable` that each
 controller reads, and each `serve` admits on its own controller's `state` frame (`control::admit_room`, the one room
 formula). The hub's own machine runs a `serve` as well, so the hub has no admission of its own.
 
@@ -595,7 +593,7 @@ a timing run, nor for a red (`Stored::red`); the verdict is judged again from th
 
 ## What cloud machines may cost (`cost`)
 
-Pure, for the hub's cloud meter (`docs/develop/hub.md`, "Runners: cloud spend"; design §6.7.5); jobq doesn't use it.
+Pure, for the hub's cloud meter (`docs/develop/hub.md`, "Runners: cloud spend"; design §6.7.5).
 Amounts are USD, times seconds.
 
 - `projection(month_spent, price_h, expected_busy_s, idle_s, running: &[RunningCost {price_h, remaining_s}])`: this

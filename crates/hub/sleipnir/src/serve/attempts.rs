@@ -39,9 +39,6 @@ pub struct Meta {
     /// The `{jobs}` of the grant: the units the attempt's command runs at once (0: an attempt from before sizing: one).
     #[serde(default)]
     pub jobs: u32,
-    /// The attempt holds the probe slot: its whole cap is reserved, and at most `probes` such attempts run at once.
-    #[serde(default)]
-    pub probe: bool,
     #[serde(default)]
     pub expected: Option<Expected>,
     /// The key's estimate the offer carried: the controller's figure for the job (its `owed` growth, a shed, a freeze).

@@ -767,8 +767,8 @@ impl Queue {
     }
 
     /// `jobs start --force` of queued job ID by BY: the job's soft holds are passed ([`Placement::forced_by`]: placement
-    /// skips the head's reservation, a probe slot that waits, a pressure and the battery for it, and the machine's
-    /// admission reads its limits as [`forseti::Limits::forced`]). The record names BY and one WARN line says so. A job
+    /// skips the head's reservation, a pressure and the battery for it, and the machine's admission passes the
+    /// battery). The record names BY and one WARN line says so. A job
     /// the queue doesn't hold, or one that is not queued, is refused, saying so.
     pub(super) fn force_job_in(&self, st: &mut Core, id: &str, by: &str) -> villa::Result<()> {
         let q = st

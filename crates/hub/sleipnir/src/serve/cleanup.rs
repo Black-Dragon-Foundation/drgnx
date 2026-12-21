@@ -448,7 +448,6 @@ mod tests {
                     reserve_mib: 128,
                 },
                 jobs: 1,
-                probe: false,
                 expected: None,
                 est: Default::default(),
                 bundle: "v1".into(),

@@ -189,7 +189,7 @@ pub fn lookup(store: &[Stored], key: &str, now: u64, want: &Want) -> Option<Cach
         })
 }
 
-/// KEY has both a pass and a red in STORE: `jobq done` shows it `flaky`.
+/// KEY has both a pass and a red in STORE: it is flaky.
 pub fn is_flaky(store: &[Stored], key: &str) -> bool {
     let has = |red| store.iter().any(|s| s.key == key && s.red == red);
     has(true) && has(false)

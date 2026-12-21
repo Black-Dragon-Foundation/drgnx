@@ -28,6 +28,7 @@ pub enum RunnerState {
     Sleeping {
         since: u64,
     },
+    /// `runner upgrade` drains it: no new job until its bundle is swapped (the hub's placement sets it on the candidate).
     Draining,
     Preempting,
     /// Its `hello-ok` names another runner protocol than the hub's: linked, but offered no job and checked no more

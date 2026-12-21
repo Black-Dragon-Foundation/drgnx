@@ -1,5 +1,5 @@
 //! The manual controls of a queued job (batch 10, item 4): `jobs move` records who moved it, `jobs start --force` passes
-//! the soft holds (a battery, a probe that waits, a pressure) and records who forced it, and the hard limits (the
+//! the soft holds (a battery, a pressure) and records who forced it, and the hard limits (the
 //! architecture) still refuse. test-pattern: [D] pure, the queue fed by hand.
 
 use super::super::place::offer_spec;
@@ -104,32 +104,6 @@ fn a_forced_job_is_offered_past_a_battery_hold() {
         })
     })
     .unwrap();
-}
-
-// [D] pure: the same for the probe slots that are full
-#[test]
-fn a_forced_job_is_offered_past_a_probe_hold() {
-    {
-        let reason = forseti::WaitReason::Probe { key: "k".into() };
-        saman::entry(|b| {
-            saman::block_on_current(async move {
-                let dir = tempfile::tempdir().unwrap();
-                let (q, _rx) = test_queue(b, dir.path(), None, true);
-                add(&q, "r1", 600);
-                hello(&q, "r1", true, 100);
-                refused_for(&q, &reason);
-                assert_eq!(q.force_job_on_owner("x1", "user"), Ok(()));
-                ready_keeping(&q, &reason, 105);
-                pull_now(&q, "r1", 105);
-                assert_eq!(
-                    placed(&q, 105).as_deref(),
-                    Some("r1"),
-                    "forced past {reason:?}"
-                );
-            })
-        })
-        .unwrap();
-    }
 }
 
 // [D] pure: a hard limit holds whatever is forced: a job for another architecture is never offered to a runner of

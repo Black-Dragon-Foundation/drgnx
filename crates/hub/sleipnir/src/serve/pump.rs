@@ -320,7 +320,6 @@ impl Ctx {
             o.insert("disk_gib".into(), serde_json::json!(disk_gib));
             // the sizing facts of the run, for the hub's history (job-sizing design §5.1)
             o.insert("jobs".into(), serde_json::json!(meta.jobs));
-            o.insert("probe".into(), serde_json::json!(meta.probe));
         }
         Finished { result, returned }
     }

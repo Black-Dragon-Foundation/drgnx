@@ -73,7 +73,7 @@ pub enum Requeue {
     RunnerLost,
     Preempted,
     Refused,
-    /// Its runner refused the offer with a wait (no room, a full probe slot, a disk pass): before any admission, so the
+    /// Its runner refused the offer with a wait (no room, a disk pass): before any admission, so the
     /// offer was no start and the job keeps its attempt number ([`super::store::Store::apply`]). Rows an older hub wrote
     /// say it so, with no reason; [`Requeue::WaitedFor`] names it.
     Waited,

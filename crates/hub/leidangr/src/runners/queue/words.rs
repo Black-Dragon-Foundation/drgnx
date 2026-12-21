@@ -171,9 +171,6 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::OutputBusy { output } => {
             format!("every build folder of its `{output}` output is held by a running job")
         }
-        WaitReason::Probe { key } => format!(
-            "a heavy job with no measured cold run is running ({key}): only one runs on a machine at a time"
-        ),
         WaitReason::DiskAlloc => {
             "btrfs has under 4 GiB unallocated: a heavy job waits (`runner disk` shows the balance command)".into()
         }

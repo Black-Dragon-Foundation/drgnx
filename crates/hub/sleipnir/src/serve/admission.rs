@@ -176,8 +176,8 @@ impl Ctx {
         }
         // the one floor is the policy's stop floor: admission reads the measured free space, and no pass that runs holds a job
         let mut limits = self.limits;
-        // a job the user or an agent started past its soft holds (`jobs start --force`): the battery is passed, and a
-        // probe waits for no probe slot. Memory, cores and the disk floor stay.
+        // a job the user or an agent started past its soft holds (`jobs start --force`): the battery is passed. Memory,
+        // cores and the disk floor stay.
         let forced = o.spec.derived.forced;
         if forced {
             limits.no_jobs_on_battery = false;
@@ -239,7 +239,6 @@ impl Ctx {
             priority: o.priority,
             grant: admitted.grant,
             jobs: admitted.jobs,
-            probe: false,
             expected: o.expected,
             est: o.est,
             bundle: self.bundle.clone(),
@@ -524,7 +523,6 @@ mod tests {
                     reserve_mib: 128,
                 },
                 jobs: 1,
-                probe: false,
                 expected: None,
                 est: Default::default(),
                 bundle: "v1".into(),

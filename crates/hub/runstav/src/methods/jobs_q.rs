@@ -205,7 +205,7 @@ pub(crate) fn methods() -> Vec<Method> {
             "jobs/force", JobsForce(ForceParams) -> JobForced,
             size: Small,
             classes: [User, Agent], writes: true,
-            doc: "a waiting job started past the soft holds (pressure, battery, a probe that waits, a memory reservation held for the head); the hard limits (podman, arch, disk, trust) still refuse and the job still runs under its memory limit. The user's connection always may; an agent's session needs the matrix row job.force. The record and one WARN line name who did it",
+            doc: "a waiting job started past the soft holds (pressure, battery, a memory reservation held for the head); the hard limits (podman, arch, disk, trust) still refuse and the job still runs under its memory limit. The user's connection always may; an agent's session needs the matrix row job.force. The record and one WARN line name who did it",
         ),
         method!(
             "jobs/pause", JobsPause(PauseParams) -> JobPaused,

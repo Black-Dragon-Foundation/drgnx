@@ -214,8 +214,8 @@ pub struct Placement {
     /// Who moved the job to its machine (`jobs move`): `user`, or `agent NAME (session SID)`; none: nobody did.
     pub moved_by: Option<String>,
     /// Who started it past a soft hold (`jobs start --force`): the same words as [`Placement::moved_by`]; none: nobody
-    /// did. While it is set, placement passes the soft holds of this job (the head's reservation, a probe that waits, a
-    /// pressure and the battery) and the machine's admission is told so.
+    /// did. While it is set, placement passes the soft holds of this job (the head's reservation, a pressure and the
+    /// battery) and the machine's admission is told so.
     pub forced_by: Option<String>,
     /// Each `jobs move --restart` of this job: who, when, and the attempt it ended.
     pub restarts: Vec<RestartNote>,

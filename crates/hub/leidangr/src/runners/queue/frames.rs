@@ -808,7 +808,7 @@ impl Queue {
                 {
                     rr.never_held.insert(job.clone(), why.clone());
                 }
-                // a refusal that names a wait (room, a probe slot, a disk pass, a gap) came before any admission: the offer
+                // a refusal that names a wait (room, a disk pass, a settle) came before any admission: the offer
                 // was no start, and takes no attempt number
                 let waited = reason.as_ref().map(wait_name);
                 let effects = st.attempts.step(
@@ -1101,7 +1101,7 @@ impl Queue {
             Frame::Finished { r, result } => {
                 let job = r.job.clone();
                 let mut steps = super::kinds::Steps::begin("finished");
-                // a job ended there: what it refused for its threads, slot family, island, output folders, probe slots or
+                // a job ended there: what it refused for its threads, slot family, island, output folders or
                 // while its disk guard freed space (the job's end is an event that guard passes run on) is given again
                 Self::busy_may_end(st, runner);
                 steps.step("held jobs ended");
