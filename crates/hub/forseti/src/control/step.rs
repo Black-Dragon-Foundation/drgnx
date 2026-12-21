@@ -716,12 +716,13 @@ impl Cx<'_> {
             .hold
             .get(&Signal::CpuSomeWork)
             .is_some_and(|t| self.val(Signal::CpuSomeWork) >= *t);
+        // a job with no learned parallelism can use every token (the pool reads it as the machine's cores)
         let wanted: u32 = self
             .f
             .running
             .iter()
             .filter(|r| r.frozen_since_ms.is_none())
-            .map(|r| r.est.par_peak.unwrap_or(1))
+            .map(|r| r.est.par_peak.unwrap_or(self.f.cores))
             .sum();
         let next = tokens::next(n.tokens, self.token_cap(), over, wanted > n.tokens);
         if next != n.tokens {
