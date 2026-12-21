@@ -1050,8 +1050,7 @@ target/debug/domr --hub-bin target/debug/ratatoskr --scenarios test/conformance 
 3), the cap (64 hex, 0600, gone after SIGTERM, never in the log) and the lock file's `PID START_TIME`. With
 `test-hooks` it also covers a reader that stops while a `__test_flood` of 32 MiB comes. That reader is dropped past
 16 MiB while another reader gets every line. In CI the `conformance` step runs every row in the Linux job
-(Nidhogg from `test/container/nidhogg.sh fedora-45`) and the macOS job (`nidhogg.sh macos`, which sets `DRGNX_EMACS`);
-the Emacs is for the canary row's editor CLIs.
+and the macOS job.
 
 ### The v1 rows
 
