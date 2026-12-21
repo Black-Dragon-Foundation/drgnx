@@ -996,7 +996,7 @@ impl Shared {
         let Some(root) = self.tasks.root(b, task) else {
             losses.push(Loss {
                 reason: LossReason::PidInvisible,
-                path: Some(path.to_string_lossy().into_owned()),
+                path: Some(loss_path(base, path)),
             });
             return Vec::new();
         };
@@ -1005,12 +1005,23 @@ impl Shared {
             Err(reason) => {
                 losses.push(Loss {
                     reason,
-                    path: Some(path.to_string_lossy().into_owned()),
+                    path: Some(loss_path(base, path)),
                 });
                 Vec::new()
             }
         }
     }
+}
+
+/// The path of a loss of a path that did not resolve: a relative PATH joined to its BASE (the working directory or the
+/// dirfd's target), so the reducer can place it by its text (sleipnir's reducer, design 15.3).
+fn loss_path(base: Option<&Path>, path: &Path) -> String {
+    match base {
+        Some(b) if !path.is_absolute() => b.join(path),
+        _ => path.to_path_buf(),
+    }
+    .to_string_lossy()
+    .into_owned()
 }
 
 /// Flags that a nested install may carry: the outer answers the call itself only for these.
@@ -1220,4 +1231,24 @@ fn no_new_privs(b: &Blocking, tid: u32) -> bool {
                 .map(|v| v.trim() == "1")
         })
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod loss_path_tests {
+    use super::*;
+
+    /// Design 15.3: a relative path that did not resolve is said with its base, an absolute one as it is, and one with no
+    /// base as its text (the reducer keeps that a loss).
+    #[test]
+    fn a_relative_path_that_did_not_resolve_is_said_with_its_base() {
+        assert_eq!(
+            loss_path(Some(Path::new("/work/src")), Path::new("../lib.rs")),
+            "/work/src/../lib.rs"
+        );
+        assert_eq!(
+            loss_path(Some(Path::new("/work")), Path::new("/usr/lib/x")),
+            "/usr/lib/x"
+        );
+        assert_eq!(loss_path(None, Path::new("a/b")), "a/b");
+    }
 }

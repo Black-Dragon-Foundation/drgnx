@@ -118,6 +118,27 @@ fn lexical(path: &Path) -> (PathBuf, Vec<PathBuf>) {
     (end, walked)
 }
 
+/// PATH is a kernel link to a task's folder or descriptor (`/proc/<pid>/cwd`, `root`, `fd/N`, the same under
+/// `task/<tid>`, `/dev/fd`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr`): njosn does not follow it (docs/develop/njosn.md,
+/// "Paths the helper cannot place"), so what is behind it is not known.
+fn task_link(path: &Path) -> bool {
+    let c: Vec<&str> = path
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(n) => n.to_str(),
+            _ => None,
+        })
+        .collect();
+    let pid = |s: &str| s == "self" || s == "thread-self" || s.bytes().all(|b| b.is_ascii_digit());
+    let own = |rest: &[&str]| matches!(rest, ["cwd" | "root"] | ["fd", _]);
+    match c.as_slice() {
+        ["proc", p, "task", t, rest @ ..] if pid(p) && pid(t) => own(rest),
+        ["proc", p, rest @ ..] if pid(p) => own(rest),
+        ["dev", "fd" | "stdin" | "stdout" | "stderr"] => true,
+        _ => false,
+    }
+}
+
 /// REL (a path under a git folder, or under its object store) names a git object by its hash: a loose object
 /// (`ab/<38 or 62 hex>`) or a pack, its index or its reverse index (`pack/pack-<40 or 64 hex>.pack|idx|rev`).
 fn git_object_name(rel: &str) -> bool {
@@ -596,7 +617,13 @@ impl<'a> Reducer<'a> {
             _ => return self.lose(task, reason, Some(path)),
         };
         let (end, walked) = lexical(&full);
-        if walked.iter().chain([&end]).any(|p| self.links.contains(p)) {
+        // a link that the job made, or a kernel link to a task's folder or descriptor (njosn cannot follow those): the
+        // target is not known
+        if walked
+            .iter()
+            .chain([&end])
+            .any(|p| self.links.contains(p) || task_link(p))
+        {
             return self.lose(task, reason, Some(path));
         }
         let Some((class, mount)) = self.t.mounts.class_of(&end) else {

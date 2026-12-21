@@ -543,9 +543,12 @@ Else the stage runs as before and the recorder says why it recorded nothing (`Ou
     taken out, when it is absolute (or relative to a known folder) and no link that the job made is on its way. Under the
     image, an artifact or `/proc`, `/sys`, `/dev` it is no loss. Under the job's scratch and outputs it is a read there
     (the write log decides, as for a resolved read). Under the tree it is a read of its owner, and each folder on the way
-    (also one that a `..` took off) is a `Stat` read. A relative path with no folder, a path behind a job-made link and a
-    path under no mount stay losses. A write that did not resolve is placed only where no later read depends on its log
-    (the image, `/proc`, and the outputs of a task of no unit).
+    (also one that a `..` took off) is a `Stat` read. A relative path with no folder, a path behind a job-made link, a
+    path through a kernel link to a task's folder or descriptor (`/proc/<pid>/cwd`, `root`, `fd/N`, `/dev/fd`,
+    `/dev/stdin`…; njosn does not follow those) and a path under no mount stay losses. njosn gives a relative path that
+    did not resolve with its base (the working directory or the dirfd's target), so it can be placed. A write that did
+    not resolve is placed only where no later read depends on its log (the image, `/proc`, and the outputs of a task of
+    no unit).
   - A read under `.git` of an object by its name (a loose object, a pack, its `.idx` or `.rev`) that is there is no
     loss: the name holds the content. A ref, a listing and an absent object are still `GitDir`.
   - A task's unit is found from all the events before the reducer reads the first one: the unit of the program that the

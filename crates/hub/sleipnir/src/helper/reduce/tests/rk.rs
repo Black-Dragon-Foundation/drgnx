@@ -814,7 +814,7 @@ fn covered_paths_that_did_not_resolve_are_no_losses() {
             LossReason::UnreadPath,
             "/usr/lib/x/../glibc-hwcaps/libm.so.6",
         ),
-        (LossReason::PidInvisible, "/proc/self/fd/4"),
+        (LossReason::PidInvisible, "/proc/self/status"),
         (LossReason::UnreadPath, "/tmp/.tmpA/f"),
         (LossReason::PidInvisible, "/cache/vendor/Cargo.toml"),
         (LossReason::UnreadPath, "/outputs/target/debug/build/x"),
@@ -870,6 +870,28 @@ fn an_unresolved_path_behind_a_link_the_job_made_stays_a_loss() {
     ev.push(unresolved(10, LossReason::UnreadPath, "/tmp/l/f"));
     let r = reduce(ev.into_iter(), &tables());
     assert_eq!(reasons(&r.units["a"].losses), vec![LossReason::UnreadPath]);
+}
+
+/// Design 15.3 (1): a path through a kernel link to a task's folder or descriptor (njosn does not follow those) stays a
+/// loss, also under `/proc` and `/dev` and also when a `..` comes after the link.
+#[test]
+fn an_unresolved_path_through_a_task_link_stays_a_loss() {
+    for p in [
+        "/proc/self/fd/4",
+        "/proc/12/cwd/x",
+        "/proc/self/task/12/root/../etc/f",
+        "/dev/fd/3",
+        "/dev/stdin",
+    ] {
+        let mut ev = two_units();
+        ev.push(unresolved(10, LossReason::UnreadPath, p));
+        let r = reduce(ev.into_iter(), &tables());
+        assert_eq!(
+            reasons(&r.units["a"].losses),
+            vec![LossReason::UnreadPath],
+            "{p}"
+        );
+    }
 }
 
 /// Design 15.3 (1): a relative path that did not resolve has no place: a loss of its owner, and of the whole stage when

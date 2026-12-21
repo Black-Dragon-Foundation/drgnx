@@ -70,7 +70,8 @@ the paths, then the answer, then the events. A call that goes away before the an
   `/proc/<pid>`, or through `/dev/fd/N` (or a standard descriptor), is `Loss(UnreadPath)`: the helper is not in the task's
   pid namespace, so the link's target is not found. `openat2` with `RESOLVE_IN_ROOT` is the same loss (an absolute path
   is then relative to the descriptor). A folder that the helper may not search (`EACCES`) is that loss, not an absent
-  path. The numbers of a call's events are taken before the call goes on, so the call that came first has the lower
+  path. The loss of a relative path that did not resolve names it joined to its base (the working directory or the
+  dirfd's target), so the reducer can place it by its text; with no base it names the relative text. The numbers of a call's events are taken before the call goes on, so the call that came first has the lower
   number whatever answering thread sends first; the reducer reads the calls in that order.
 - **More rows.** `chdir` (an existence read), and the calls of newer kernels (`getxattrat`, `listxattrat`, `setxattrat`,
   `removexattrat`, `file_getattr`, `file_setattr`, `open_tree_attr`) are in the table. A kernel `#!` or `PT_INTERP` read
