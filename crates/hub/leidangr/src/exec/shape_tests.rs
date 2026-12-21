@@ -33,7 +33,6 @@ fn the_container_job_needs_only_its_image_and_caps() {
         "job.pending.container",
         &[
             "caps",
-            "caps.cpus",
             "caps.images",
             "caps.images[].image",
             "caps.images[].name",
