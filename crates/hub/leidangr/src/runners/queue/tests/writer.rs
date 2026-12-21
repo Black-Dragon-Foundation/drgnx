@@ -963,3 +963,55 @@ fn what_the_job_layer_gets_waits_for_the_ack() {
     })
     .unwrap();
 }
+
+// [D] pure (audit M3: a slow commit of jobs.db holds only the frames that carry a transition): with the writer held and
+// the batch of a placing waiting (a commit that takes its time), the runner's ping is answered at once and its next pull
+// is taken at once; only the offer waits for the ack
+#[test]
+fn a_held_writer_holds_no_ping_and_no_pull() {
+    saman::entry(|b2| {
+        saman::block_on_current(async move {
+            use tokio::io::AsyncWriteExt;
+            let (_clock, _on) = clock();
+            let dir = tempfile::tempdir().unwrap();
+            let (q, mut heard, mut answer) = one_runner(b2, dir.path());
+            let hold = q.pause_writer(b2);
+            // r1's standing pull takes the job: its offer waits for the batch
+            q.submit_on_owner(job("xp", Priority::P4, T0), T0);
+            q.job_on_owner("xp");
+            assert!(q.writer_seq() > q.writer_acked(), "a batch waits");
+            assert!(q.held_effects() >= 1, "the offer waits");
+            answer
+                .write_all(b"{\"t\":\"ping\",\"at\":77,\"ms\":0}\n")
+                .await
+                .unwrap();
+            let mut gated = vec![];
+            let pong = bounded("the pong", async {
+                loop {
+                    let line = heard.next_line().await.unwrap().expect("the link ended");
+                    let f: Value = serde_json::from_str(&line).unwrap_or_default();
+                    if f["t"] == "pong" && f["at"] == 77 {
+                        return f;
+                    }
+                    if f["t"] == "job" {
+                        gated.push(f);
+                    }
+                }
+            })
+            .await;
+            assert_eq!(pong["at"], 77);
+            assert!(gated.is_empty(), "no offer before the ack: {gated:?}");
+            // the runner admitted nothing yet and pulls again: the owner takes it with the batch still waiting
+            q.core(|st| st.runners.get_mut("r1").unwrap().pull = None);
+            pull_now(&q, "r1", T0);
+            assert!(
+                q.core(|st| st.runners["r1"].pull.is_some()),
+                "the pull is taken"
+            );
+            assert!(q.writer_seq() > q.writer_acked(), "the batch still waits");
+            hold.release();
+            q.settle(b2);
+        })
+    })
+    .unwrap();
+}
