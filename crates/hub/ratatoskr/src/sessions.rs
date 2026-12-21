@@ -2188,6 +2188,29 @@ mod tests {
         .unwrap();
     }
 
+    // F6 (decision 2): a session whose record cannot be read gets the least role, a chat's: it changes no record
+    #[test]
+    fn a_session_whose_record_cannot_be_read_gets_the_least_role() {
+        saman::block_on_current(async move {
+            let Hub {
+                dir: _dir,
+                front,
+                _store: store,
+                ..
+            } = hub_on().await;
+            crate::clock::blocking(move |_b| store.shutdown())
+                .await
+                .unwrap();
+            let who = front.mcp.recorded_who("s-1").await;
+            assert_eq!(
+                who.and_then(|w| w.role),
+                Some(norn::matrix::Role::Chat),
+                "a record that cannot be read is the least role"
+            );
+            front.end_now().await;
+        })
+    }
+
     // F6: a session's role is its record's (`asession`), read at each bind: a fresh session whose row says chat is
     // served as a chat from its first socket, with no mark and before its process is in the agents' table (a write
     // that lands before the launch's mark is judged by the record)
