@@ -607,11 +607,8 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Go;
         };
         // in `fill`, or draining with a backfill window: the frame sent says it (`takes_pulls`, the hub's rule too)
-        let fill = c
-            .sent
-            .as_ref()
-            .is_some_and(|f: &StateFrame| matches!(f.state, forseti::control::State::Fill))
-            && c.settle_until_ms.is_none();
+        let fill =
+            c.sent.as_ref().is_some_and(StateFrame::takes_pulls) && c.settle_until_ms.is_none();
         let free = match self.free_now() {
             Some(free) if fill => free,
             _ => {
