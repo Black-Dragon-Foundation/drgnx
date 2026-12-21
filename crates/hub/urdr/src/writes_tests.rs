@@ -502,12 +502,20 @@ fn a_store_with_an_opening_rule_waits_for_its_folder() {
             writes,
         )
         .expect("a store whose folder is not there starts");
-        assert_eq!(
-            h.state(),
-            StoreState::NotReady(crate::state::NotReady::Missing)
+        assert!(
+            matches!(
+                h.state(),
+                StoreState::NotReady(crate::state::NotReady::Missing(_))
+            ),
+            "{:?}",
+            h.state()
         );
         saman::block_on_current(async {
-            assert!(matches!(h.write(insert(1)).await, Err(Error::NotReady(_))));
+            // the refusal says why the file cannot be opened (the state's reason)
+            match h.write(insert(1)).await {
+                Err(Error::NotReady(text)) => assert!(text.contains("cannot open"), "{text}"),
+                other => panic!("a missing folder refuses the write: {other:?}"),
+            }
             eitri::fs::create_dir_all(b, &folder).unwrap();
             h.write(insert(2)).await.unwrap();
             assert_eq!(h.state(), StoreState::Ready);

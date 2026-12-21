@@ -653,7 +653,9 @@ impl Store {
         match &missing {
             Some(why) => {
                 tracing::info!(path = %path.display(), "urdr: the store's file cannot be made yet ({why}): it opens at its next group");
-                track.transition(Input::Opened(Err(crate::state::NotReady::Missing)));
+                track.transition(Input::Opened(Err(crate::state::NotReady::Missing(
+                    why.clone(),
+                ))));
             }
             None => track.transition(crate::serve::input_of(outcome.as_ref())),
         }

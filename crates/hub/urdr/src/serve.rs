@@ -432,7 +432,7 @@ impl Serve {
     /// Whether another file, or none, stands at the path now.
     fn changed(&self, b: &saman::Blocking) -> Option<NotReady> {
         match file_id(b, &self.spec.path) {
-            None => Some(NotReady::Missing),
+            None => Some(NotReady::Missing("the file is gone".into())),
             Some(id) if Some(id) != self.id => Some(NotReady::Replaced),
             Some(_) => None,
         }
@@ -465,7 +465,7 @@ impl Serve {
                 Ok(l) => self.lease = Some(l),
                 Err(e) => {
                     tracing::warn!(path = %self.spec.path.display(), "urdr: the store's lease is not taken: {e}");
-                    return;
+                    return self.still_missing(e.to_string());
                 }
             }
         }
@@ -478,7 +478,7 @@ impl Serve {
             Ok(x) => x,
             Err(e) => {
                 tracing::warn!(path = %self.spec.path.display(), "urdr: the store's file cannot be opened again: {e}");
-                return;
+                return self.still_missing(e.to_string());
             }
         };
         self.conn = conn;
@@ -501,6 +501,15 @@ impl Serve {
         self.track.transition(input_of(out.as_ref()));
     }
 
+    /// A store whose file is still missing after an open that failed keeps that state with the newest reason (WHY: the
+    /// lease's or the open's error), through the one transition; any other state stays as it is.
+    fn still_missing(&self, why: String) {
+        if let crate::StoreState::NotReady(NotReady::Missing(_)) = self.track.now() {
+            self.track
+                .transition(Input::Opened(Err(NotReady::Missing(why))));
+        }
+    }
+
     /// Why the store takes no write now, by its state: it ended (what ended it), or its owner's rule said "not ready"
     /// (the rule's text); none when it takes writes.
     fn refusal(&self) -> Option<Error> {
@@ -510,8 +519,8 @@ impl Serve {
                 other => format!("{other:?}"),
             })),
             crate::StoreState::NotReady(NotReady::Refused(text)) => Some(Error::NotReady(text)),
-            crate::StoreState::NotReady(NotReady::Missing) => Some(Error::NotReady(format!(
-                "{} cannot be made yet",
+            crate::StoreState::NotReady(NotReady::Missing(why)) => Some(Error::NotReady(format!(
+                "{}: cannot open: {why}",
                 self.spec.path.display()
             ))),
             crate::StoreState::NotReady(NotReady::Replaced) => Some(Error::NotReady(format!(
@@ -574,7 +583,7 @@ impl Serve {
         // the owner's rule said "not ready", or the file could not be made yet, or the open of a replaced file failed: the
         // open runs again for this group
         if let crate::StoreState::NotReady(
-            NotReady::Refused(_) | NotReady::Missing | NotReady::Replaced,
+            NotReady::Refused(_) | NotReady::Missing(_) | NotReady::Replaced,
         ) = self.track.now()
         {
             self.reopen(b, keeper, None);

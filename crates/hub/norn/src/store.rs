@@ -191,6 +191,11 @@ impl CoordDb {
         match self.graph.state() {
             StoreState::NotReady(NotReady::Refused(text))
             | StoreState::Ended(End::Failed(text)) => CoordError::NotReady(text),
+            // the file cannot be opened (its folder is not there yet, or it is gone): the state's reason
+            StoreState::NotReady(NotReady::Missing(why)) => CoordError::NotReady(format!(
+                "{}: cannot open: {why}",
+                self.graph.path().display()
+            )),
             _ => CoordError::NotReady("work.db is not open yet".into()),
         }
     }

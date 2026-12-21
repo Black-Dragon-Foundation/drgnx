@@ -122,12 +122,13 @@ Its caller sets the loop's rules in `urdr::Writes` when it opens the store (`Opt
 - **The owner's opening rule** (`Writes.open`). Without one the store opens through `urdr::schema`. With one, the rule
   runs on the store thread with the connection and answers `Ready`, `NotReady(text)` (the rule runs again at the next
   group; writes answer `Error::NotReady`) or `Failed` (the store ends). A store with a rule whose file cannot be made
-  yet (its folder is not there) starts `NotReady(Missing)`: its writes answer `Error::NotReady`, and each group (or
-  `open_again`) tries the lease and the open again.
+  yet (its folder is not there) starts `NotReady(Missing(why))`: its writes answer `Error::NotReady` with
+  `<path>: cannot open: <why>`, and each group (or `open_again`) tries the lease and the open again (a failed try
+  keeps the state with its newest reason).
 - **A replaced file.** Once for each group the thread compares the file at the path with the one it holds. If the file
-  changed, the group answers `Error::Replaced`; every connection of the old file closes (SQLite finds a file's `-wal`
-  and `-shm` by name, so an old connection's last close would act on the new file's log), and then the thread opens
-  the new file.
+  changed, every connection of the old file closes (a file renamed under open connections is undefined for SQLite;
+  their last close leaves the new file's `-wal` and `-shm` alone, as SQLite skips it for a moved file), the thread
+  opens the new file, and only then the group answers `Error::Replaced`.
 - **A truncate checkpoint** (`checkpoint_truncate`) runs on the sync thread; the report says whether the log is empty.
 
 The store's state is one enum, `StoreState` (`urdr/src/state.rs`): `Opening`, `NotReady(Missing | Replaced |

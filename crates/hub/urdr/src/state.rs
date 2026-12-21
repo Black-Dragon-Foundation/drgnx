@@ -7,8 +7,9 @@ use tokio::sync::watch;
 /// Why a store is open and does not take writes now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotReady {
-    /// The file at the path is gone: the next group opens it again.
-    Missing,
+    /// The file at the path cannot be opened (it is gone, or its folder is not there), with why (the lease's or the
+    /// open's error): the next group opens it again.
+    Missing(String),
     /// Another file stands at the path (another `(dev, inode)`): the group that saw it was refused, and the store opened
     /// the new file (or waits for the next group, when that open failed).
     Replaced,
@@ -48,7 +49,7 @@ impl StoreState {
     pub fn name(&self) -> &'static str {
         match self {
             StoreState::Opening => "opening",
-            StoreState::NotReady(NotReady::Missing) => "missing",
+            StoreState::NotReady(NotReady::Missing(_)) => "missing",
             StoreState::NotReady(NotReady::Replaced) => "replaced",
             StoreState::NotReady(NotReady::Refused(_)) => "not-ready",
             StoreState::Ready => "ready",
@@ -139,7 +140,7 @@ mod tests {
     fn any_input() -> impl Strategy<Value = Input> {
         prop_oneof![
             Just(Input::Opened(Ok(()))),
-            Just(Input::Opened(Err(NotReady::Missing))),
+            Just(Input::Opened(Err(NotReady::Missing("no folder".into())))),
             Just(Input::Grouped(None)),
             Just(Input::Grouped(Some("a failed group".into()))),
             Just(Input::FileChanged(NotReady::Replaced)),
