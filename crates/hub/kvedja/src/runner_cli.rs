@@ -17,7 +17,7 @@
 //!                 `jobs.sizing` keys: these flags write them, for either role)
 //! runner switch [--battery-ok on|off] [--heavy-for SPAN] [--jobs on|off]
 //!                                           (this machine's switches; `--jobs off`: no job runs here, every one goes to a runner)
-//! runner feature NAME sandbox|udmabuf|render|build-net|kvm|ptrace on|off --project P   (a container feature for one project's jobs there)
+//! runner feature NAME sandbox|udmabuf|render|build-net|kvm|ptrace|nested-containers on|off --project P   (a container feature for one project's jobs there)
 //! runner remove NAME [--yes]
 //! runner audit [--key K] [--job J] [--limit N] [--cursor C]   (the keys sent to jobs and read by them, oldest first, a page at a time; the answer's `next` is the next `--cursor`)
 //! runner disk [NAME] [--json]               (each runner's disk: free, the quota, btrfs, per kind, every item)
@@ -587,7 +587,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         "feature" => {
             want(
                 3,
-                "feature NAME sandbox|udmabuf|render|build-net|kvm|ptrace on|off --project P",
+                "feature NAME sandbox|udmabuf|render|build-net|kvm|ptrace|nested-containers on|off --project P",
             )?;
             let feature = one_of(
                 "feature",
@@ -600,6 +600,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
                     "kvm",
                     "ptrace",
                     "fs-matrix",
+                    "nested-containers",
                 ],
             )
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
@@ -2359,6 +2360,21 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
             Ok(RunnerCommand::Call {
                 method: "runners/feature",
                 params: json!({"name": "desk", "project": "drgnx", "feature": "build-net", "on": true}),
+            })
+        );
+        // the nested-containers design: the user's grant of one project's nested containers on one runner
+        assert_eq!(
+            p(&[
+                "feature",
+                "desk",
+                "nested-containers",
+                "on",
+                "--project",
+                "drgnx"
+            ]),
+            Ok(RunnerCommand::Call {
+                method: "runners/feature",
+                params: json!({"name": "desk", "project": "drgnx", "feature": "nested-containers", "on": true}),
             })
         );
         assert!(

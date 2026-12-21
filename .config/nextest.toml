@@ -6,12 +6,13 @@
 [profile.default]
 # `sleipnir`'s `fs_matrix` needs the matrix mounts of a machine with the `fs-matrix` feature: only the `fsmatrix` stage
 # (`cargo test`, which fails the test by name when the matrix is missing) runs it, never a nextest stage: the `ci`
-# profile says it again, and the old script's check runs this profile
-default-filter = "not binary(=fs_matrix)"
+# profile says it again, and the old script's check runs this profile. `nested_job`'s rows need a job with or without the
+# runner's `nested-containers` feature: only the `fleet` and `nested-plain` stages run them.
+default-filter = "not binary(=fs_matrix) and not binary(=nested_job)"
 slow-timeout = { period = "60s", terminate-after = 5, grace-period = "10s" }
 
 [profile.ci]
-default-filter = "not binary(=fs_matrix)"
+default-filter = "not binary(=fs_matrix) and not binary(=nested_job)"
 slow-timeout = { period = "60s", terminate-after = 5, grace-period = "10s" }
 
 # nextest's profiles. `ci` writes the JUnit report the runners read: the cargo preset's `results.report`,

@@ -7,17 +7,20 @@ use super::{Feature, PathBuf};
 /// What a runner allows a job of PROJECT: the hub's `--feature` rows for PROJECT or for every project (`*`, a `mine`
 /// runner's `kvm` fact), except that a `kvm` row for PROJECT alone also needs the runner's own opt-in, `KVM_PROJECTS`
 /// (its `runner.conf`, [`kvm_projects`]): a shared or my-cloud machine's owner says which projects may have `/dev/kvm`.
-/// BUILD_NET_OFF (the same file's `build-net = "off"`) drops `build-net` whatever the rows say.
+/// BUILD_NET_OFF (the same file's `build-net = "off"`) drops `build-net` whatever the rows say. `nested-containers`
+/// needs a row for PROJECT itself (never `*`) and NESTED, this runner's own offer ([`super::nested::refusal`] none).
 pub fn allowed_for(
     project: &str,
     rows: &[(String, Feature)],
     kvm_projects: &[String],
     build_net_off: bool,
+    nested: bool,
 ) -> Vec<Feature> {
     let mut out: Vec<Feature> = vec![];
     for (p, f) in rows {
         let ok = match (p.as_str(), f) {
             (_, Feature::BuildNet) if build_net_off => false,
+            (p, Feature::NestedContainers) => nested && p == project,
             ("*", _) => true,
             (p, Feature::Kvm) => p == project && kvm_projects.iter().any(|k| k == project),
             (p, _) => p == project,

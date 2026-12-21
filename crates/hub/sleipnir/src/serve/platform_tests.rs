@@ -2559,10 +2559,13 @@ fn build_net_off_in_runner_conf_drops_the_grant() {
         ("p".to_string(), Feature::Render),
     ];
     assert_eq!(
-        allowed_for("p", &rows, &[], false),
+        allowed_for("p", &rows, &[], false, false),
         vec![Feature::BuildNet, Feature::Render]
     );
-    assert_eq!(allowed_for("p", &rows, &[], true), vec![Feature::Render]);
+    assert_eq!(
+        allowed_for("p", &rows, &[], true, false),
+        vec![Feature::Render]
+    );
 }
 
 /// [D] The `disk` frame carries every filesystem the adapters read and the storage kind.

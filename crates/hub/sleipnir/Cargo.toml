@@ -102,6 +102,12 @@ required-features = ["runner", "test-hooks"]
 name = "fs_matrix"
 required-features = ["linux"]
 
+# the rows of a job with the runner's `nested-containers` feature (`nested::`, the `fleet` stage) and of a job without it
+# (`plain::`, the `nested-plain` stage); each stage runs it by name and nextest's default filter leaves it out by name
+[[test]]
+name = "nested_job"
+required-features = ["linux"]
+
 # run inside a fake runner (tests/runner_host.rs): test/runners/fleet.sh builds this program alone, without the
 # default features, and runs it in every runner
 [[test]]

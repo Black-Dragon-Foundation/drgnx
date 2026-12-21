@@ -1458,11 +1458,11 @@ enum Placed {
     Wait(WaitReason),
 }
 
-/// The features a Linux runner offers a job of PROJECT: what its probe found, except `kvm` and `udmabuf`, plus the
-/// opt-ins ENABLED for `(feature, PROJECT)` (D2): `sandbox` always, `udmabuf` and `render` when the probe found the
-/// device or a GPU, only on a `mine` runner. `kvm` on a `mine` runner stays a probe fact for every project; on a
-/// `my-cloud` or `shared` one it needs the hub's opt-in for PROJECT **and** the runner's own, which its probe lists as
-/// `kvm-for:PROJECT` (its `runner.conf`).
+/// The features a Linux runner offers a job of PROJECT: what its probe found, except `kvm`, `udmabuf` and
+/// `nested-containers`, plus the opt-ins ENABLED for `(feature, PROJECT)` (D2): `sandbox` always, `udmabuf` and `render`
+/// when the probe found the device or a GPU, `nested-containers` when the probe offers it, only on a `mine` runner.
+/// `kvm` on a `mine` runner stays a probe fact for every project; on a `my-cloud` or `shared` one it needs the hub's
+/// opt-in for PROJECT **and** the runner's own, which its probe lists as `kvm-for:PROJECT` (its `runner.conf`).
 pub(super) fn advertised(
     probed: &[String],
     enabled: &BTreeSet<(Feature, ProjectId)>,
@@ -1470,9 +1470,13 @@ pub(super) fn advertised(
     trust: RunnerTrust,
 ) -> Vec<String> {
     let has = |d: &str| probed.iter().any(|x| x == d);
+    // the runner's own offer of `nested-containers` is a probe fact, never a feature by itself (below)
     let mut f: Vec<String> = probed
         .iter()
-        .filter(|p| !matches!(p.as_str(), "kvm" | "udmabuf") && !p.starts_with("kvm-for:"))
+        .filter(|p| {
+            !matches!(p.as_str(), "kvm" | "udmabuf" | "nested-containers")
+                && !p.starts_with("kvm-for:")
+        })
         .cloned()
         .collect();
     let on = |feature: Feature| enabled.contains(&(feature, project.clone()));
@@ -1487,6 +1491,8 @@ pub(super) fn advertised(
             (Feature::Udmabuf, Some("udmabuf")),
             (Feature::Render, Some("gpu")),
             (Feature::Ptrace, None),
+            // the runner's probe says it offers it (rootless, user namespaces, subuids, a new kernel, not turned off)
+            (Feature::NestedContainers, Some("nested-containers")),
         ] {
             if on(feature) && device.is_none_or(has) {
                 f.push(feature.name().into());

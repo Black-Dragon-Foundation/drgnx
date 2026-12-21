@@ -1224,6 +1224,28 @@ fn a_job_survives_its_starter() {
 
 // ---- the fake runner itself (moved from test/runners/s1): it passes the contract's checks ----
 
+/// [D] `runner`'s rootless podman maps the many ids of its subuid range: its user namespace's `uid_map` has more than the
+/// one line of its own id. In a fake runner inside a job with the runner's `nested-containers` feature, `no_new_privs` is
+/// on, so the setuid `newuidmap` gains nothing; the map works only with the ambient `CAP_SETUID` and `CAP_SETGID` that the
+/// fake runner's image gives `runner`'s sessions (test/runners/README.md, "The fleet in a runner job").
+#[test]
+#[ignore = "runner-host"]
+fn rootless_podman_as_runner_maps_many_ids() {
+    saman::entry(|b| {
+        let map = run(b, "podman", &["unshare", "cat", "/proc/self/uid_map"]);
+        let ids: u64 = map
+            .lines()
+            .filter_map(|l| l.split_whitespace().nth(2)?.parse::<u64>().ok())
+            .sum();
+        assert!(
+            // (the image's ranges, 1:999 and 1001:64535, and its own id)
+            map.lines().count() > 1 && ids >= 65535,
+            "runner's podman mapped only {ids} id(s):\n{map}"
+        );
+    })
+    .unwrap();
+}
+
 /// [D] podman there reports cgroup v2, the systemd manager and the `memory pids cpu` controllers, so the caps hold.
 #[test]
 #[ignore = "runner-host"]

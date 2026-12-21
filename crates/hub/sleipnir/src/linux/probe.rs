@@ -1103,6 +1103,15 @@ pub fn own_groups(b: &saman::Blocking) -> String {
         .unwrap_or_default()
 }
 
+/// The login's name (`id -un`), empty when `id` fails.
+pub fn own_name(b: &saman::Blocking) -> String {
+    run::limited(b, Path::new("id"), &["-un"], &[], TOOL_LIMIT)
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
 pub fn judge(o: &Observed) -> Result<Facts, Vec<Missing>> {
     let mut missing = vec![];
     // what the host lacks: it answered, and the answer is no

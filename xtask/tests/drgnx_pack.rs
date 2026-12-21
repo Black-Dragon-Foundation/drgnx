@@ -1488,6 +1488,7 @@ fn only_the_hub_grammars_artifact_and_the_fsmatrix_stage_ask_for_the_sandbox() {
             "hub-grammars" => &["sandbox"],
             "fsmatrix" => &["sandbox", "fs-matrix"],
             "install-gate" => &["installed-bundle"],
+            "fleet" => &["nested-containers"],
             _ => &[],
         };
         assert_eq!(asked, want, "`{}`", e.name);
@@ -1614,5 +1615,106 @@ fn drgnx_s_install_stage_keeps_to_its_install_contract() {
     assert_eq!(
         vordr::contract::install_contract(TEXT, "install-bundle", &prior),
         Vec::<String>::new()
+    );
+}
+
+const IMAGES_PIN: &str = include_str!("../../test/runners/images.pin");
+const FAKE_RUNNER: &str = include_str!("../../test/runners/fake-runner/Containerfile");
+
+/// [D] pure (nested-containers design, sections 4 and 7; the user, 2026-12-21: Q4 a separate `ci-fleet` toolchain, Q5
+/// the stage goes into `[gate]` only on the user's word): the `fleet` stage runs the fake fleet in its own containers,
+/// offline. It asks for `nested-containers` and nothing else, runs in the `ci-fleet` image, has `/tmp` on disk (the
+/// nested storage), and gets its two images as artifacts: the base archive (`fleet-base`, a fetch keyed by the pin and
+/// not by the image) and the fake runner's image (`fleet-runner-image`, built from its Containerfile). It is in no
+/// pipeline and not in `[gate]`. The fake runner's Containerfile starts from the pinned digest.
+#[test]
+fn the_fleet_stage_runs_offline_in_its_own_toolchain_and_in_no_gate() {
+    let p = pack();
+    let r = p.resolve("fleet").expect("the pack has a `fleet` stage");
+    assert_eq!(strs(&r, "features"), ["nested-containers"]);
+    assert_eq!(
+        format!("{:?}", r.get("tmp")),
+        "Some(Str(\"disk\"))",
+        "the nested storage is on the job's disk"
+    );
+    let tc = p
+        .toolchains
+        .iter()
+        .find(|t| t.name == "ci-fleet")
+        .expect("the pack has a `ci-fleet` toolchain");
+    assert_eq!(
+        tc.image,
+        vordr::jobs::ImageSrc::Artifact("ci-fleet-image".into())
+    );
+    assert!(
+        format!("{:?}", r.get("toolchain")).contains("ci-fleet"),
+        "{:?}",
+        r.get("toolchain")
+    );
+    let mut uses: Vec<(&str, &str)> = p
+        .entry("fleet")
+        .unwrap()
+        .uses
+        .iter()
+        .map(|u| (u.artifact.as_str(), u.how.as_str()))
+        .collect();
+    uses.sort_unstable();
+    // (and the crates and the tarballs that the hub's build script reads: the stage builds the fleet rows)
+    assert_eq!(
+        uses,
+        [
+            ("deps-cargo", "cow"),
+            ("fleet-base", "ro"),
+            ("fleet-runner-image", "ro"),
+            ("ghostty-vt-tarballs", "ro")
+        ]
+    );
+    assert!(
+        strs(&r, "run")
+            .iter()
+            .any(|w| w == "test/runners/fleet-stage.sh")
+    );
+    let base = p.resolve("fleet-base").unwrap();
+    assert_eq!(
+        format!("{:?}", base.get("key-toolchain")),
+        "Some(Bool(false))"
+    );
+    assert!(strs(&base, "pins").contains(&"test/runners/images.pin".to_string()));
+    assert_eq!(strs(&base, "hosts"), ["registry.fedoraproject.org:443"]);
+    let runner = p.entry("fleet-runner-image").unwrap();
+    assert_eq!(runner.kind.as_deref(), Some("image"));
+    // the plain job's row (design test 10) runs in a stage of its own without the feature
+    let plain = p
+        .resolve("nested-plain")
+        .expect("the pack has a `nested-plain` stage");
+    assert_eq!(strs(&plain, "features"), Vec::<String>::new());
+    let words = strs(&plain, "run");
+    assert!(
+        words.iter().any(|w| w == "nested_job") && words.iter().any(|w| w == "plain::"),
+        "{words:?}"
+    );
+    let gate = p.gate.as_ref().unwrap();
+    for stage in ["fleet", "nested-plain"] {
+        assert!(
+            !gate.stages.iter().any(|s| s == stage),
+            "{stage} is in [gate]"
+        );
+        for pl in &p.pipelines {
+            assert!(
+                !pl.stages.iter().any(|s| s == stage),
+                "{stage} is in {}",
+                pl.name
+            );
+        }
+    }
+    let pin = IMAGES_PIN
+        .lines()
+        .find(|l| !l.is_empty() && !l.starts_with('#'))
+        .expect("images.pin names the base");
+    assert!(pin.contains("@sha256:"), "{pin}");
+    assert_eq!(
+        FAKE_RUNNER.lines().find_map(|l| l.strip_prefix("FROM ")),
+        Some(pin),
+        "the fake runner starts from the pinned base"
     );
 }

@@ -470,12 +470,17 @@ fn set_feature(
 ) -> Result<(), RegError> {
     let Some(feature) = Feature::parse(feature) else {
         return Err(refused(format!(
-            "{feature:?} is not a runner feature: sandbox, udmabuf, render, kvm, build-net or ptrace"
+            "{feature:?} is not a runner feature: sandbox, udmabuf, render, kvm, build-net, ptrace or nested-containers"
         )));
     };
     if feature == Feature::Ptrace && on && trust != Trust::Mine {
         return Err(refused(
             "ptrace lets a job trace the processes of its container: it is allowed only on a `mine` runner, never on a shared or my-cloud one",
+        ));
+    }
+    if feature == Feature::NestedContainers && on && trust != Trust::Mine {
+        return Err(refused(
+            "nested-containers makes a job root of its own user namespace, with the capabilities to run containers there: it is allowed only on a `mine` runner, never on a shared or my-cloud one",
         ));
     }
     if project.is_empty()
@@ -2107,6 +2112,33 @@ mod tests {
         let mut e: BTreeSet<_> = [(Feature::Ptrace, ProjectId::from("drgnx"))].into();
         set_feature(&mut e, Trust::Shared, "drgnx", "ptrace", false).unwrap();
         assert!(e.is_empty());
+    }
+
+    // [D] pure (the nested-containers design, 2): nested-containers is a `mine` runner's opt-in for one project, as
+    // ptrace; shared and my-cloud runners refuse it with the reason; the error for an unknown name lists it
+    #[test]
+    fn nested_containers_maps_only_on_mine_for_its_project() {
+        let mut e = BTreeSet::new();
+        set_feature(&mut e, Trust::Mine, "drgnx", "nested-containers", true).unwrap();
+        assert_eq!(
+            e,
+            [(Feature::NestedContainers, ProjectId::from("drgnx"))].into()
+        );
+        for t in [Trust::Shared, Trust::MyCloud] {
+            let mut e = BTreeSet::new();
+            let err = set_feature(&mut e, t, "drgnx", "nested-containers", true).unwrap_err();
+            assert!(
+                matches!(err, RegError::Refused(ref m) if m.contains("only on a `mine`") && m.contains("nested-containers")),
+                "{err:?}"
+            );
+            assert!(e.is_empty());
+        }
+        let err =
+            set_feature(&mut BTreeSet::new(), Trust::Mine, "drgnx", "nest", true).unwrap_err();
+        assert!(
+            matches!(err, RegError::Refused(ref m) if m.contains("nested-containers")),
+            "{err:?}"
+        );
     }
 
     // [D] pure

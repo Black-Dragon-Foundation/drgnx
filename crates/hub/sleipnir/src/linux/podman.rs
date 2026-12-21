@@ -57,6 +57,7 @@ pub const WORK: &str = "/work";
 pub use forseti::outputs::OUTPUTS_INSIDE;
 
 mod conf;
+pub mod nested;
 pub mod trace;
 pub use conf::{allowed_for, fs_matrix, kvm_projects};
 /// Where `drgnx-key` appears.
@@ -662,6 +663,10 @@ pub enum Feature {
     /// bind-mounted read-only at [`INSTALLED_BUNDLE_INSIDE`] with `DRGNX_TEST_INSTALLED_BUNDLE` naming it: the install
     /// gate starts the last release's `serve` from it. The runner's own, like the matrix: no project opt-in.
     InstalledBundle,
+    /// A job runs its own containers ([`nested`]): id 0 of its own user namespace ([`nested::NESTED_USER`] in place of
+    /// `--userns=keep-id`), [`nested::NESTED_ARGS`] and [`SANDBOX_ARGS`]. Only on a `mine` runner that offers it
+    /// ([`nested::FACT`]) and where the user enabled it for the project.
+    NestedContainers,
 }
 
 /// Where the file-system matrix is inside a job that asked for it.
@@ -681,6 +686,7 @@ impl Feature {
             "ptrace" => Feature::Ptrace,
             "fs-matrix" => Feature::FsMatrix,
             "installed-bundle" => Feature::InstalledBundle,
+            "nested-containers" => Feature::NestedContainers,
             _ => return None,
         })
     }
@@ -695,6 +701,7 @@ impl Feature {
             Feature::Ptrace => "ptrace",
             Feature::FsMatrix => "fs-matrix",
             Feature::InstalledBundle => "installed-bundle",
+            Feature::NestedContainers => "nested-containers",
         }
     }
 }
@@ -721,6 +728,12 @@ fn feature_args(req: &ContainerReq, ra: &RunnerArgs) -> Result<Vec<OsString>, Re
         a.push(match f {
             Feature::Sandbox => {
                 a.extend(SANDBOX_ARGS.iter().map(OsString::from));
+                continue;
+            }
+            // the user swap (`--user=0:0` for keep-id) is in the fixed head ([`argv`]); the rest is here
+            Feature::NestedContainers => {
+                a.extend(SANDBOX_ARGS.iter().map(OsString::from));
+                a.extend(nested::NESTED_ARGS.iter().map(OsString::from));
                 continue;
             }
             Feature::Udmabuf => "--device=/dev/udmabuf".into(),
@@ -810,7 +823,13 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
         "--name",
         &name_of(&ra.name_prefix, &req.job)?,
         "--pull=never",
-        "--userns=keep-id",
+        // a nested-containers job is id 0 of podman's default rootless map, so id 0 is the runner's user (keep-id maps
+        // it to a subuid); the feature's grant is checked in `feature_args`, which refuses the job without it
+        if req.features.contains(&Feature::NestedContainers) {
+            nested::NESTED_USER
+        } else {
+            "--userns=keep-id"
+        },
         "--cap-drop=all",
         "--security-opt=no-new-privileges",
         "--read-only",

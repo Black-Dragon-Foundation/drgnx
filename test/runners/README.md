@@ -6,6 +6,7 @@ and rootless podman inside. A fleet is N of them plus one harness container on o
 
 ```
 fleet.sh up --runners N [--max-sessions K] [--no-linger | --no-linger-on I] [--sshd-opt OPT]... [--cloud MOCKBIN]
+            [--base-tar FILE --runner-rootfs DIR --hub-rootfs DIR]   # offline (the `fleet` stage, below)
 fleet.sh exec I -- CMD...      # in runner I (1-based), as `runner`, with its user manager's environment
 fleet.sh check I               # runner I's controllers are delegated as the caps need (`up` checks every runner)
 fleet.sh put FILE...           # copy files to /fleet/share in every runner (read-only there)
@@ -181,6 +182,53 @@ drills: a spot notice requeues with no strike and no red, through to the machine
 idle machine ends at its idle time and a busy one at the unattended lifetime after the hub's last contact; with the
 credentials expired nothing starts, the sweeper pauses, a machine's watchdog still ends it, and the sweeper's first
 pass after the login ends what is past its lifetime. Build `sleipnir` with `test-hooks` first (`test` shares it).
+
+## The fleet in a runner job: the `fleet` stage
+
+The `fleet` stage of drgnx's pack runs the fleet inside one runner job that has the runner's `nested-containers`
+feature (docs/guide/runners.md, "Containers inside a job"). Grant it once, on your own runner, for this project:
+`ratatoskr runner feature NAME nested-containers on --project drgnx`. The fake runner's image starts `FROM` the base by
+digest, so its build needs that digest on the project's image list (`ratatoskr jobs allow drgnx image sha256:…`, the
+digest of `images.pin`) and the `build-net` grant that every image build has. The stage is in no pipeline and not in
+`[gate]`; run it by name: `ratatoskr jobs check WORKTREE fleet` (rows: `fleet=ROW,ROW`). The `nested-plain` stage runs
+the row of a job without the feature (sleipnir's `nested_job` `plain::`).
+
+The job has no network, so its images come as artifacts, never a pull or a build in the job:
+
+| Artifact | What it is |
+|---|---|
+| `fleet-base` | the base image at the digest of `images.pin`, as an OCI archive (`fleet-base.sh`, `skopeo copy` by digest) |
+| `fleet-runner-image` | the image of `fake-runner/Containerfile`, which starts `FROM` the same digest; the job gets its root file system |
+| `ci-fleet-image` | the job's own image (`test/container/Containerfile.fleet`): the Rust image and podman, crun, netavark, skopeo |
+
+`fleet-stage.sh BASE_DIR ROOTFS [ROW...]` points the job's podman at the job's `/tmp` (the root file system is
+read-only), loads the base archive, builds the rows' binaries, runs the job's own rows (`nested`: sleipnir's
+`nested_job`), then brings the fleet up offline and runs the runner and harness rows (`host:BIN::FILTER`,
+`BIN::FILTER`), and always takes it down. With no row named it runs its default list (the job's rows, the fake runner's
+own checks, the jump-host row of `fleet_link` and the five projects of `fleet_fixtures`). `fleet.sh up` takes the
+offline mode from three options:
+
+```
+fleet.sh up --runners N --base-tar FILE --runner-rootfs DIR --hub-rootfs DIR
+```
+
+- `--base-tar FILE`: each runner gets FILE as `/fleet/base.tar`; nothing is pulled.
+- `--runner-rootfs DIR`: each runner is `podman run --rootfs DIR:O /sbin/init` (an overlay over the read-only
+  folder); nothing is built.
+- `--hub-rootfs DIR`: the harness is `podman run --rootfs DIR:O` (in the stage, the job's own root: it has the ssh
+  client and the toolchain).
+- The fleet's network is `--internal` then: no uplink, no forwarding; names still resolve.
+- `/dev/fuse` and `/dev/net/tun` are given to a runner only where they exist. A job has neither: the runners then keep
+  their podman storage on a volume of the fleet's own folder with the kernel's overlay (no fuse-overlayfs).
+
+**`runner`'s rootless podman under `no_new_privs`.** A job keeps `no-new-privileges` on, and it passes to every
+child, so in a fake runner inside a job the setuid `newuidmap` gains nothing and `runner` could not map its ids. So
+the fake runner's image gives `runner`'s sessions the two capabilities the map needs, `CAP_SETUID` and `CAP_SETGID`,
+as ambient capabilities (which `no_new_privs` does not block): its user manager (a `user@.service` drop-in,
+`AmbientCapabilities`) and its PAM sessions of sshd and runuser (`pam_cap.so keepcaps defer`, a `^` line in
+`/etc/security/capability.conf`). They are capabilities of the job's own user namespace only. This is in the fake
+runner's image only: a real runner and a normal job change nothing (the user, 2026-12-21). The row
+`rootless_podman_as_runner_maps_many_ids` (sleipnir `runner_host`) proves it.
 
 ## The file-system matrix
 
