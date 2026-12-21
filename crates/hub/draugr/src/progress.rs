@@ -1,7 +1,8 @@
 //! What a process group has done so far: one number that grows whenever a member works. [`crate::run::run_supervised`]
 //! reads it at the end of each window to tell a slow process that works from one that hangs.
 //!
-//! Linux: the CPU ticks (`utime` + `stime`, fields 14 and 15 of `/proc/PID/stat`) and the bytes read and written
+//! Linux: the CPU time (the nanoseconds of `/proc/PID/schedstat`, else the ticks `utime` + `stime`, fields 14 and 15 of
+//! `/proc/PID/stat`) and the bytes read and written
 //! (`rchar` + `wchar` of `/proc/PID/io`) of every process whose group is the one asked for. Other platforms read none.
 
 /// The work of the members of group PGID so far; none where it cannot be read (no `/proc`).
@@ -30,7 +31,17 @@ pub fn group_work(b: &saman::Blocking, pgid: i32) -> Option<u64> {
         if group != pgid {
             continue;
         }
-        total = total.saturating_add(ticks);
+        // the CPU time in nanoseconds where the kernel keeps it: a tick is 10 ms, and a child that works on a busy
+        // machine can get less than one tick in a short window (the c46 gate: a shell loop read as hung at 3.5 s)
+        let cpu = eitri::read_string(
+            b,
+            std::path::Path::new(&format!("/proc/{pid}/schedstat")),
+            eitri::SMALL_FILE,
+        )
+        .ok()
+        .and_then(|s| parse_schedstat(&s))
+        .unwrap_or(ticks);
+        total = total.saturating_add(cpu);
         if let Ok(io) = eitri::read_string(
             b,
             std::path::Path::new(&format!("/proc/{pid}/io")),
@@ -60,6 +71,12 @@ fn parse_stat(line: &str) -> Option<(i32, u64)> {
     Some((group, utime.saturating_add(stime)))
 }
 
+/// The nanoseconds on a CPU of a `/proc/PID/schedstat` line (its first field).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn parse_schedstat(line: &str) -> Option<u64> {
+    line.split_whitespace().next()?.parse().ok()
+}
+
 /// `rchar` + `wchar` of a `/proc/PID/io` text.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn io_bytes(text: &str) -> u64 {
@@ -82,6 +99,12 @@ mod tests {
         let line = "42 (a b) c) S 1 77 77 0 -1 4194560 100 0 0 0 5 7 0 0 20 0 1 0 100 1000 10 18446744073709551615";
         assert_eq!(parse_stat(line), Some((77, 12)));
         assert_eq!(parse_stat("garbage"), None);
+    }
+
+    #[test]
+    fn a_schedstat_line_gives_its_cpu_nanoseconds() {
+        assert_eq!(parse_schedstat("123456789 2000 7\n"), Some(123_456_789));
+        assert_eq!(parse_schedstat(""), None);
     }
 
     #[test]
