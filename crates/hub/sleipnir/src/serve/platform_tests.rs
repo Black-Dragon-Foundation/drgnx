@@ -211,6 +211,7 @@ mod net_watch;
 mod no_inputs;
 mod one_writer;
 mod parallel_record;
+mod phases;
 mod pool_per_job;
 mod pool_sizing;
 mod presence;
@@ -1327,6 +1328,17 @@ fn offered_with_units(
     out: &Out,
     argv: Option<Vec<String>>,
 ) {
+    offered_with_output(b, s, out, argv, None);
+}
+
+/// [`offered_with_units`] for a stage with output keys: OUTPUT rides on the `units-ask`.
+fn offered_with_output(
+    b: &saman::Blocking,
+    s: &mut Serve<Out>,
+    out: &Out,
+    argv: Option<Vec<String>>,
+    output: Option<crate::proto::OutputSpec>,
+) {
     s.handle(
         b,
         Frame::Hello {
@@ -1354,7 +1366,7 @@ fn offered_with_units(
             Frame::UnitsAsk {
                 r: jr(),
                 argv,
-                output: None,
+                output,
             },
         );
     }

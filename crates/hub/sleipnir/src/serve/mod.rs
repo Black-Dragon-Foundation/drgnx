@@ -40,6 +40,7 @@ mod loop_tests;
 mod net_link;
 pub mod outbox;
 mod parallel;
+mod phase;
 pub mod platform;
 #[cfg(test)]
 mod platform_tests;
@@ -400,6 +401,8 @@ struct Prepared {
     pooled: Vec<crate::sync::outputs::Pooled>,
     lent: Option<PoolLent>,
     slot_held: Option<slot::Held>,
+    /// The view table of its run (phase B of an output-keyed stage); none until the hub's plan made one.
+    view: Option<platform::ViewMount>,
 }
 
 /// What a checkout leaves an attempt: the source it runs on, its slot instance's id, the read lock that keeps the
@@ -537,9 +540,10 @@ pub struct Serve<W: Write + 'static> {
     bundle: String,
     live: BTreeMap<(String, u32), Live>,
     /// The units commands the hub sent (`units-ask`) for attempts that have not started, by attempt.
-    units_ask: BTreeMap<(String, u32), Vec<String>>,
-    /// Attempts whose units were listed and that wait for the hub's plan, with when they began waiting.
-    parked: BTreeMap<(String, u32), (Prepared, u64)>,
+    units_ask: BTreeMap<(String, u32), (Vec<String>, Option<crate::proto::OutputSpec>)>,
+    /// Attempts between the listing and the run: waiting for the hub's plan, building, hashing ([`phase::Phase`], whose
+    /// `transition` is the one writer of its state).
+    parked: BTreeMap<(String, u32), phase::Phase<Box<Prepared>>>,
     /// Attempts whose start met a pool folder waiting for its merge or its walk, with when they began waiting: each tries
     /// its borrow again at a settle's end ([`Serve::settled_starts`]), until [`launch::MERGE_WAIT_S`]. In memory only: a
     /// restarted `serve` has no such start (the attempt's record says it was admitted, and the hub's list ends it).
@@ -1008,11 +1012,17 @@ impl<W: Write + 'static> Serve<W> {
                     parser,
                 },
             ),
-            Frame::UnitsAsk { r, argv, .. } => {
-                self.units_ask.insert((r.job, r.attempt), argv);
+            Frame::UnitsAsk { r, argv, output } => {
+                self.units_ask.insert((r.job, r.attempt), (argv, output));
                 Next::Go
             }
-            Frame::UnitsPlan { r, argv, skip, .. } => self.units_plan(&r, argv, skip),
+            Frame::UnitsPlan {
+                r,
+                argv,
+                skip,
+                then,
+                views,
+            } => self.units_plan(&r, argv, skip, then, views),
             Frame::Attach { r, log_offset } => self.attach(&r, log_offset),
             Frame::Cancel { r } => self.cancel(&r),
             // `jobs resume` of a job the user paused (a thaw for an attempt that is not the live one, or not paused by the

@@ -8,9 +8,10 @@ use super::platform::LaunchReq;
 use super::work::Ctx;
 use super::{Next, Pins, PoolLent, Prepared, Serve, SyncIn, UNITS_WAIT_S, now_s, slot};
 use crate::linux::phases;
-use crate::proto::{Frame, JobRef};
+use crate::proto::{Frame, JobRef, OutputSpec, Then};
 use forseti::Verdict;
 use forseti::phase_row::name;
+use forseti::unitkey::UnitView;
 use std::io::Write;
 
 /// The phase NAME that LAP started, ended now, noted in the attempt's folder DIR for job-exec to put into its result. A
@@ -24,7 +25,7 @@ fn note_phase(b: &saman::Blocking, dir: &std::path::Path, n: &str, lap: &stund::
 /// What a `start` made of an attempt: parked for the hub's units plan (with the `units` frame), waiting for a pool
 /// folder's settle, or launched.
 enum Started {
-    Parked(Box<Prepared>, Frame),
+    Parked(Box<Prepared>, Frame, Option<OutputSpec>),
     Waits(Box<Checked>),
     Launched(Launched),
 }
@@ -40,7 +41,7 @@ pub(super) struct Checked {
     git_ro: Option<slot::GitRo>,
     jobserver: Option<std::path::PathBuf>,
     slot_held: Option<slot::Held>,
-    units: Option<Vec<String>>,
+    units: Option<UnitsAsked>,
     /// The `outputs-borrow` phase, from the first try.
     borrow: stund::Lap,
 }
@@ -88,8 +89,11 @@ struct StartIn {
     /// The island set on (its CPUs) or off before the job starts, when that changes.
     island: Option<Option<String>>,
     /// The units command the hub sent for it (`units-ask`).
-    units: Option<Vec<String>>,
+    units: Option<UnitsAsked>,
 }
+
+/// What a `units-ask` says: the listing's command, and the output keys' spec of a stage that has them.
+pub(super) type UnitsAsked = (Vec<String>, Option<OutputSpec>);
 
 impl Ctx {
     /// The work of a `start`: the checkout (synced inputs: the slot or a private copy of it; none: an empty source),
@@ -204,10 +208,11 @@ impl Ctx {
             guard_mib,
             lent,
             slot_held,
+            view: None,
         };
         // a stage that keeps pass records per unit: list its units in the attempt's own container, tell the hub, and
         // wait for its plan (`units-plan`) before the job runs
-        if let (Some(argv), Ok(src)) = (units, prep.src.as_ref()) {
+        if let (Some((argv, output)), Ok(src)) = (units, prep.src.as_ref()) {
             let listed = if argv.is_empty() {
                 Ok(String::new())
             } else {
@@ -227,6 +232,7 @@ impl Ctx {
                         pooled: prep.pooled.clone(),
                         guard_mib: prep.guard_mib,
                         role: self.limits.role,
+                        view: None,
                     },
                     &argv,
                 )
@@ -236,7 +242,7 @@ impl Ctx {
                 Ok(text) => Frame::units_listed(r, text, None),
                 Err(e) => Frame::units_listed(r, String::new(), Some(e.to_string())),
             };
-            return Started::Parked(Box::new(prep), frame);
+            return Started::Parked(Box::new(prep), frame, output);
         }
         Started::Launched(self.launch(b, prep))
     }
@@ -259,6 +265,7 @@ impl Ctx {
             pooled,
             lent,
             slot_held,
+            view,
         } = p;
         let ran_in = image.clone();
         let lap = stund::Lap::start();
@@ -287,6 +294,7 @@ impl Ctx {
                     pooled,
                     guard_mib,
                     role: self.limits.role,
+                    view,
                 },
             )
         });
@@ -394,14 +402,21 @@ impl<W: Write + 'static> Serve<W> {
     fn start_ended(&mut self, r: &JobRef, done: villa::Result<Started>) -> Next {
         let key: AttemptKey = (r.job.clone(), r.attempt);
         match done {
-            Ok(Started::Parked(mut prep, frame)) => {
+            Ok(Started::Parked(mut prep, frame, output)) => {
                 // what the attempt holds is in its record already, so a cancel or an end while it waits lets go
                 if let Some(l) = self.live.get_mut(&key) {
                     l.slot_held = prep.slot_held.take();
                     l.pool = prep.lent.take();
                     l.meta.slot = prep.meta.slot.clone();
                 }
-                self.parked.insert(key, (*prep, now_s()));
+                self.parked.insert(
+                    key,
+                    super::phase::Phase::ParkedListed {
+                        prep,
+                        since: now_s(),
+                        output,
+                    },
+                );
                 self.send(&frame)
             }
             Ok(Started::Waits(mut c)) => {
@@ -494,12 +509,20 @@ impl<W: Write + 'static> Serve<W> {
 
     /// The hub's plan for a parked attempt (`units-plan`): its command in place of the job's own, or nothing to run
     /// (`skip`: every unit has a record, so the attempt passes with no rows), or the job as it is.
-    pub(super) fn units_plan(&mut self, r: &JobRef, argv: Option<Vec<String>>, skip: bool) -> Next {
+    pub(super) fn units_plan(
+        &mut self,
+        r: &JobRef,
+        argv: Option<Vec<String>>,
+        skip: bool,
+        _then: Option<Then>,
+        _views: Vec<UnitView>,
+    ) -> Next {
         let key = (r.job.clone(), r.attempt);
         if self.find(r).is_none() {
             return Next::Go;
         }
-        let Some((mut prep, _)) = self.parked.remove(&key) else {
+        let Some(super::phase::Phase::ParkedListed { mut prep, .. }) = self.parked.remove(&key)
+        else {
             return Next::Go;
         };
         if skip {
@@ -529,7 +552,7 @@ impl<W: Write + 'static> Serve<W> {
         if let Some(argv) = argv {
             prep.meta.spec.command = argv;
         }
-        self.launch_prepared(r, prep)
+        self.launch_prepared(r, *prep)
     }
 
     /// Parked attempts the hub never answered within [`UNITS_WAIT_S`] run as they are: the cache is off for them.
@@ -538,17 +561,21 @@ impl<W: Write + 'static> Serve<W> {
         let late: Vec<AttemptKey> = self
             .parked
             .iter()
-            .filter(|(k, (_, since))| now.saturating_sub(*since) > UNITS_WAIT_S && !self.busy(k))
+            .filter(|(k, p)| {
+                p.since()
+                    .is_some_and(|since| now.saturating_sub(since) > UNITS_WAIT_S)
+                    && !self.busy(k)
+            })
             .map(|(k, _)| k.clone())
             .collect();
         for key in late {
-            if let Some((prep, _)) = self.parked.remove(&key) {
+            if let Some(super::phase::Phase::ParkedListed { prep, .. }) = self.parked.remove(&key) {
                 let r = prep.meta.r.clone();
                 annall::eline!(
                     "sleipnir serve: {}: no units plan from the hub: running it whole",
                     r.job
                 );
-                if self.launch_prepared(&r, prep) == Next::Stop {
+                if self.launch_prepared(&r, *prep) == Next::Stop {
                     return Next::Stop;
                 }
             }

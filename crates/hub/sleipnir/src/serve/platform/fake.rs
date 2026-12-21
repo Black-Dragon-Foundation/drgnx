@@ -99,6 +99,19 @@ pub struct Calls {
     pub units: Option<String>,
     /// Each units command it was asked to run.
     pub listed: Vec<Vec<String>>,
+    /// What a units command prints when its words (joined by a space) hold the key: the first that fits answers, else
+    /// [`Calls::units`].
+    pub answers: Vec<(String, String)>,
+    /// Whether the fake says it makes views.
+    pub view: bool,
+    /// Whether the fake's build ends with a code that is not zero.
+    pub build_fails: bool,
+    /// Each build command it was asked to run.
+    pub built: Vec<Vec<String>>,
+    /// The mount classes it gives for the view's table (none: no view).
+    pub classes: Option<crate::viewtable::MountClasses>,
+    /// The view table folder of each launched attempt, in order (none: no view).
+    pub view_tables: Vec<Option<PathBuf>>,
     /// The command each launched attempt ran with, in order.
     pub commands: Vec<Vec<String>>,
     /// How many times the image store's `df` was asked for.
@@ -354,9 +367,36 @@ impl Platform for Fake {
     ) -> villa::Result<String> {
         let mut c = saman::lock(&self.calls);
         c.listed.push(argv.to_vec());
+        let words = argv.join(" ");
+        if let Some((_, text)) = c.answers.iter().find(|(k, _)| words.contains(k.as_str())) {
+            return Ok(text.clone());
+        }
         c.units
             .clone()
             .ok_or_else(|| villa::Error::unavailable("the fake's units command fails"))
+    }
+    fn run_phase(
+        &self,
+        _b: &saman::Blocking,
+        _req: &LaunchReq,
+        argv: &[String],
+    ) -> villa::Result<super::PhaseRun> {
+        let mut c = saman::lock(&self.calls);
+        c.built.push(argv.to_vec());
+        Ok(super::PhaseRun {
+            ok: !c.build_fails,
+            log: b"the fake's build log\n".to_vec(),
+        })
+    }
+    fn can_view(&self) -> bool {
+        saman::lock(&self.calls).view
+    }
+    fn view_classes(
+        &self,
+        _b: &saman::Blocking,
+        _req: &LaunchReq,
+    ) -> villa::Result<Option<crate::viewtable::MountClasses>> {
+        Ok(saman::lock(&self.calls).classes.clone())
     }
     fn launch(&self, b: &saman::Blocking, req: &LaunchReq) -> villa::Result<(String, u32)> {
         self.at(b, "launch");
@@ -364,6 +404,8 @@ impl Platform for Fake {
         {
             let mut c = saman::lock(&self.calls);
             c.commands.push(req.meta.spec.command.clone());
+            c.view_tables
+                .push(req.view.as_ref().map(|v| v.table.clone()));
             c.launched
                 .push((req.meta.r.job.clone(), req.src.to_path_buf()));
             c.envs.push(req.env.clone());

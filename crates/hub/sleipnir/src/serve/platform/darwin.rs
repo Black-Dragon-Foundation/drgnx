@@ -349,6 +349,18 @@ impl Platform for DarwinPlatform {
         Ok((dir.display().to_string(), pid))
     }
 
+    /// A Mac makes no views, so its attempts never build first.
+    fn run_phase(
+        &self,
+        _b: &saman::Blocking,
+        _req: &LaunchReq,
+        _argv: &[String],
+    ) -> villa::Result<super::PhaseRun> {
+        Err(villa::Error::unavailable(
+            "a Mac runner makes no views, so it never builds first",
+        ))
+    }
+
     /// ARGV in the attempt's source, as a host command (a Mac runs no container), within two minutes.
     fn list_units(
         &self,

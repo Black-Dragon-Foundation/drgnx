@@ -988,6 +988,15 @@ impl Platform for LinuxPlatform {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
+    fn run_phase(
+        &self,
+        _b: &saman::Blocking,
+        _req: &LaunchReq,
+        _argv: &[String],
+    ) -> villa::Result<super::PhaseRun> {
+        Err(villa::Error::unavailable("not built yet"))
+    }
+
     fn active(&self, b: &saman::Blocking, unit: &str) -> bool {
         unit::active(b, unit)
     }

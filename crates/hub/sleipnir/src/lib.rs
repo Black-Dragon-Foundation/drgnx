@@ -44,5 +44,7 @@ pub mod sync;
 pub mod tool;
 #[cfg(all(feature = "linux", target_os = "linux"))]
 pub mod view;
+#[cfg(all(feature = "proto", feature = "sync"))]
+pub mod viewtable;
 #[cfg(all(feature = "runner", any(target_os = "linux", target_os = "macos")))]
 pub mod watchdog;

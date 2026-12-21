@@ -14,8 +14,6 @@ pub mod sys;
 #[cfg(test)]
 mod tests;
 
-use forseti::unitkey::UnitView;
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::convert::Infallible;
 use std::ffi::OsString;
@@ -24,45 +22,8 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use sys::{NEW_USER_AND_MOUNT, Ns, Sys};
 
-/// Where the runner mounts the wrapper, and its table.
-pub const HELPER: &str = "/run/drgnx/view";
-pub const TABLE_DIR: &str = "/run/drgnx/view.d";
-/// The file of the table that is no executable's: the mount classes.
-pub const MOUNTS_FILE: &str = "mounts.json";
-
-/// The mount points of the container by class (the design's 6.2), as the runner built them. The tree and the output
-/// folder are replaced by a tmpfs that shows the unit's entries; the git folders and the covered mount points are
-/// hidden unless the view shows git; the scratch folders are new and private for each process.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MountClasses {
-    /// The project's tree inside the container (`/work`).
-    pub tree: String,
-    /// The folder that the entries of `outputs` and of `exes` are relative to (`/outputs`).
-    pub out_root: String,
-    /// The git folders (`/work/.git`, `/gitobjects`).
-    pub git: Vec<String>,
-    /// The cache and runner mounts: covered by an empty read-only tmpfs.
-    #[serde(default)]
-    pub hidden: Vec<String>,
-    /// A new private tmpfs for each process.
-    #[serde(default = "scratch")]
-    pub scratch: Vec<String>,
-    /// An argument of the test's that means "a listing": the program is checked and runs with no view.
-    #[serde(default)]
-    pub skip_args: Vec<String>,
-}
-
-fn scratch() -> Vec<String> {
-    vec!["/tmp".into(), "/dev/shm".into()]
-}
-
-/// One executable's file of the table.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExeEntry {
-    /// The sha256 of the program, as the hub keyed it.
-    pub sha256: String,
-    pub view: UnitView,
-}
+// the table's types are the same on every platform: the runner writes them (`crate::viewtable`)
+pub use crate::viewtable::{ExeEntry, HELPER, MOUNTS_FILE, MountClasses, TABLE_DIR, entry_name};
 
 /// Why the wrapper ends with code 1. `Display` is the one line it writes.
 #[derive(Debug)]
@@ -106,15 +67,6 @@ impl std::fmt::Display for Refusal {
 }
 
 impl std::error::Error for Refusal {}
-
-/// The name of EXE's file in the table: the sha256 of its path, in hex.
-pub fn entry_name(exe: &Path) -> String {
-    use std::os::unix::ffi::OsStrExt;
-    Sha256::digest(exe.as_os_str().as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
 
 /// EXE's entry of the table in DIR, or none when it has no file.
 pub fn read_entry(sys: &dyn Sys, dir: &Path, exe: &Path) -> Result<Option<ExeEntry>, Refusal> {
