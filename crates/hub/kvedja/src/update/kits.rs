@@ -15,18 +15,41 @@ pub struct KitDrift {
 /// What the answer of `agents setup --kind KIND --user --check` says: exit 0 the kit is current (none), exit 1 it differs
 /// (OUT is the plan it printed); any other end is an error that names the kind and ERR.
 pub fn drift_of(
-    _kind: &str,
-    _exit: Option<i32>,
-    _out: &str,
-    _err: &str,
+    kind: &str,
+    exit: Option<i32>,
+    out: &str,
+    err: &str,
 ) -> villa::Result<Option<KitDrift>> {
-    Ok(None)
+    match exit {
+        Some(0) => Ok(None),
+        Some(1) => Ok(Some(KitDrift {
+            kind: kind.to_string(),
+            text: out.trim_end().to_string(),
+        })),
+        other => Err(villa::Error::invalid(format!(
+            "agents setup --kind {kind} --user --check ended with {}: {}",
+            other.map_or("no exit code".to_string(), |c| format!("exit {c}")),
+            err.trim()
+        ))),
+    }
 }
 
 /// The lines the update says for DRIFTS: for each kit, that it differs and nothing was written, the plan, and the command
 /// that writes it. None when every kit is current.
-pub fn lines(_drifts: &[KitDrift]) -> Vec<String> {
-    vec![]
+pub fn lines(drifts: &[KitDrift]) -> Vec<String> {
+    let mut out = vec![];
+    for d in drifts {
+        out.push(format!(
+            "  agents: the {} kit in your user files differs from this version (nothing was written):",
+            d.kind
+        ));
+        out.extend(d.text.lines().map(|l| format!("    {l}")));
+        out.push(format!(
+            "    to write it: ratatoskr agents setup --kind {} --user",
+            d.kind
+        ));
+    }
+    out
 }
 
 #[cfg(test)]

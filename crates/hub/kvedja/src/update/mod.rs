@@ -1101,6 +1101,16 @@ fn finish(
             names.join(", ")
         ));
     }
+    // the agent kits: the new version is asked what it would write, and nothing is written (rule 4)
+    match host.kit_drift(b, layout) {
+        Ok(drifts) => kits::lines(&drifts).iter().for_each(|l| host.say(l)),
+        Err(e) => {
+            warnings += 1;
+            host.say(&format!(
+                "WARNING: the agent kits were not checked ({e}): ratatoskr agents setup --kind K --user --check"
+            ));
+        }
+    }
     let state = runstav::paths::state_dir(env);
     let mut say = |l: &str| host.say(&format!("  {l}"));
     if let Err(e) = clean::clean(b, layout, &state, &mut say) {
