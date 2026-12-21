@@ -71,8 +71,9 @@ pub(crate) fn scratch_seed(folders: &[Folder]) -> Option<usize> {
 }
 
 /// The choice for a job of a stage (STAGED) or of no stage, over FOLDERS (the folders no job holds); ROOM: a new folder may
-/// be made.
-pub(crate) fn decide(staged: bool, room: bool, folders: &[Folder]) -> Decision {
+/// be made; SOON: a folder of the job's share is not in FOLDERS because its merge or its walk runs or waits, and it is
+/// lendable when that ends.
+pub(crate) fn decide(staged: bool, room: bool, _soon: bool, folders: &[Folder]) -> Decision {
     if !staged {
         // a job with no stage: the folder of its worktree, else the least recently used, else a new one
         let taken = folders
@@ -127,7 +128,10 @@ mod tests {
     fn a_closer_folder_of_the_share_is_copied_before_the_stages_own_old_one() {
         let own = folder(true, false, 40);
         let build = folder(false, true, 0);
-        assert_eq!(decide(true, true, &[own, build]), Decision::Copy(Some(1)));
+        assert_eq!(
+            decide(true, true, false, &[own, build]),
+            Decision::Copy(Some(1))
+        );
     }
 
     // [D] with no room the stage's own folder is taken, whatever is fresher
@@ -136,7 +140,7 @@ mod tests {
         let own = folder(true, false, 40);
         let build = folder(false, true, 0);
         assert_eq!(
-            decide(true, false, &[own, build]),
+            decide(true, false, false, &[own, build]),
             Decision::Take(0, Pick::Stage)
         );
     }
@@ -147,7 +151,7 @@ mod tests {
         let own = folder(true, false, 0);
         let build = folder(false, true, 0);
         assert_eq!(
-            decide(true, true, &[own, build]),
+            decide(true, true, false, &[own, build]),
             Decision::Take(0, Pick::Stage)
         );
     }
@@ -158,12 +162,12 @@ mod tests {
         let mut build = folder(false, true, 0);
         build.takeable = false;
         assert_eq!(
-            decide(true, true, &[build.clone()]),
+            decide(true, true, false, &[build.clone()]),
             Decision::Copy(Some(0))
         );
         let mut own = folder(true, false, 0);
         own.takeable = false;
-        assert_eq!(decide(true, false, &[own]), Decision::Busy);
+        assert_eq!(decide(true, false, false, &[own]), Decision::Busy);
     }
 
     // [D] (cache design P4: `clippy` seeded from a compiled folder, 22.5 GB of build output it never reads) A new folder of a
@@ -172,11 +176,49 @@ mod tests {
     fn a_stage_never_copies_a_folder_of_another_share() {
         let other = folder(false, false, 0);
         assert_eq!(
-            decide(true, true, std::slice::from_ref(&other)),
+            decide(true, true, false, std::slice::from_ref(&other)),
             Decision::Copy(None)
         );
         let same = folder(false, true, 3);
-        assert_eq!(decide(true, true, &[other, same]), Decision::Copy(Some(1)));
+        assert_eq!(
+            decide(true, true, false, &[other, same]),
+            Decision::Copy(Some(1))
+        );
+    }
+
+    // [D] (desktop, 2026-12-21: two `nextest` jobs built 700 crates cold, some 15 GB of writes each, while the only folders
+    // of their share settled and merged) A job of a stage whose share has a folder that settles or merges waits for it: it
+    // starts no empty folder and takes no unclaimed one. It still copies a free folder of the share, and with no folder of
+    // the share coming it starts empty as before.
+    #[test]
+    fn a_job_waits_for_its_shares_folder_that_settles_or_merges_and_never_starts_cold() {
+        let other = folder(false, false, 0);
+        assert_eq!(
+            decide(true, true, true, std::slice::from_ref(&other)),
+            Decision::Busy
+        );
+        let mut unclaimed = folder(false, false, 0);
+        unclaimed.unclaimed = true;
+        assert_eq!(
+            decide(true, true, true, std::slice::from_ref(&unclaimed)),
+            Decision::Busy,
+            "an unclaimed folder holds nothing of the share"
+        );
+        assert_eq!(
+            decide(true, true, false, std::slice::from_ref(&other)),
+            Decision::Copy(None)
+        );
+        let same = folder(false, true, 3);
+        assert_eq!(
+            decide(true, true, true, &[other, same]),
+            Decision::Copy(Some(1))
+        );
+        let own = folder(true, false, 7);
+        assert_eq!(
+            decide(true, true, true, &[own]),
+            Decision::Take(0, Pick::Stage),
+            "the stage's own folder is taken"
+        );
     }
 
     // [D] A job of no stage that needs a new folder copies the folder of its own worktree only.
@@ -185,13 +227,13 @@ mod tests {
         let mut stranger = folder(false, false, 0);
         stranger.takeable = false;
         assert_eq!(
-            decide(false, true, &[stranger.clone()]),
+            decide(false, true, false, &[stranger.clone()]),
             Decision::Copy(None)
         );
         let mut own = folder(false, false, 5);
         (own.takeable, own.same_worktree) = (false, true);
         assert_eq!(
-            decide(false, true, &[stranger, own]),
+            decide(false, true, false, &[stranger, own]),
             Decision::Copy(Some(1))
         );
     }
@@ -224,16 +266,24 @@ mod tests {
 
         // [P] whatever the folders: a job takes only a folder no copy reads; a new folder is made only when there is room;
         // a job that has room never takes its own folder while a folder of the share is strictly closer; and a copy takes
-        // the closest folder of the share when it takes one at all.
+        // the closest folder of the share when it takes one at all. A job of a stage whose share has a folder coming (SOON)
+        // never starts empty and never takes an unclaimed folder while the share has no free folder: it waits.
         #[test]
         fn the_choice_is_safe_and_fresh(
             staged in any::<bool>(),
             room in any::<bool>(),
+            soon in any::<bool>(),
             folders in proptest::collection::vec(arb_folder(), 0..8),
         ) {
-            match decide(staged, room, &folders) {
+            let share_free = folders.iter().any(|f| f.same_share);
+            let soon_wait = staged && soon && !share_free;
+            match decide(staged, room, soon, &folders) {
                 Decision::Take(i, _) => {
                     prop_assert!(folders[i].takeable);
+                    prop_assert!(
+                        !(soon_wait && folders[i].unclaimed),
+                        "an unclaimed folder taken while the share's folder comes"
+                    );
                     if staged && room {
                         let best = folders
                             .iter()
@@ -251,6 +301,10 @@ mod tests {
                 }
                 Decision::Copy(seed) => {
                     prop_assert!(room, "a new folder with no room");
+                    prop_assert!(
+                        !(soon_wait && seed.is_none()),
+                        "an empty folder while the share's folder comes"
+                    );
                     // a seed is a folder of the share (a job of a stage) or of the worktree (a job of no stage)
                     if let Some(i) = seed {
                         let ok = if staged { folders[i].same_share } else { folders[i].same_worktree };
@@ -268,11 +322,21 @@ mod tests {
                     }
                 }
                 Decision::Busy => {
-                    prop_assert!(!room, "a job waits while a new folder may be made");
                     prop_assert!(
-                        folders.iter().all(|f| !f.takeable || (staged && !f.mine && !f.unclaimed)),
-                        "a job waits while a folder it may take is free"
+                        !room || soon_wait,
+                        "a job waits while a new folder may be made and nothing of its share comes"
                     );
+                    if soon_wait {
+                        prop_assert!(
+                            folders.iter().all(|f| !(f.takeable && f.mine)),
+                            "a job waits while its own folder is free"
+                        );
+                    } else {
+                        prop_assert!(
+                            folders.iter().all(|f| !f.takeable || (staged && !f.mine && !f.unclaimed)),
+                            "a job waits while a folder it may take is free"
+                        );
+                    }
                 }
             }
         }

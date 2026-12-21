@@ -486,6 +486,10 @@ pub enum Frame {
     /// runner → hub: the machine's ceiling changed (a new `machine` frame): MIB is the one figure of
     /// [`forseti::ceiling::machine`]; the `hello-ok`'s `ceiling_mib` is the first one.
     Ceiling { mib: u64 },
+    /// runner → hub: a settle ended (the merges and the walks of the output pool, after a job's result), and FOLDERS
+    /// folders are lendable again. The jobs it refused for an output folder (`output-busy`, `merge-waiting`) may start
+    /// now: the hub gives them to it again. Sent at that end only, never on an interval.
+    OutputsFree { folders: u32 },
 
     // ---- sync
     /// hub → runner: what the attempt's inputs are: the commit of repository REPO (its mirror's id) and the overlay

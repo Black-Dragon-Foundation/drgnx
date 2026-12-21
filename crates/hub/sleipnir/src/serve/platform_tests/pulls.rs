@@ -336,3 +336,101 @@ fn a_follower_waits_with_merge_waiting_while_a_writer_waits_for_its_shares_merge
     })
     .unwrap();
 }
+
+/// [D] (desktop, 2026-12-21: two `nextest` jobs built cold while the only folder of their share settled) A job whose
+/// share's only folder owes its walk is refused with `MergeWaiting`, not started in an empty folder. The settle's end
+/// says `outputs-free` to the hub (the event that gives the job back, no timer), and the job's next offer is not refused
+/// for its output.
+#[test]
+fn a_job_waits_for_its_shares_folder_that_settles_and_the_settles_end_says_so() {
+    saman::entry(|b| {
+        use crate::sync::outputs::{Pool, key_of};
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        let (tx, rx) = mpsc::channel();
+        s.events = Some(tx);
+        let root = d.path().join("root");
+        let decl = forseti::OutputDecl {
+            name: "target".into(),
+            path: "target".into(),
+            point: forseti::Point::Env("OUT_DIR".into()),
+            mtime: true,
+            reuse: forseti::Reuse::Always,
+            trim: forseti::TrimDecl::default(),
+        };
+        let mut build = super::super::tests_spec();
+        build.derived.outputs = vec![decl.clone()];
+        build.derived.outputs_share = "compiled".into();
+        let mut suite = build.clone();
+        suite.name = "suite".into();
+        // the build stage's folder, released: its walk is owed after the hello (the hello settles what a restart left)
+        let mut pool = Pool::open(b, &root, 6).unwrap();
+        let l = pool
+            .borrow_all(
+                b,
+                &[(key_of(&build, &decl, &[]), decl.clone())],
+                d.path(),
+                ("w", &build.name, "compiled"),
+                &[],
+            )
+            .unwrap()
+            .remove(0);
+        let id = l.id.clone();
+        pool.release_with(b, l, "w", &[], None).unwrap();
+        hello(b, &mut s);
+        pool.owe_writable(b, &id).unwrap();
+        out.take();
+        let offer = |spec: &forseti::JobSpec| Frame::Job {
+            r: jr(),
+            est: crate::serve::warm_est(spec.mem_mib.min),
+            spec: Box::new(spec.clone()),
+            priority: forseti::Priority::P3,
+            expected: None,
+            input_key: String::new(),
+            head: None,
+        };
+        s.handle(b, offer(&suite));
+        let frames = out.take();
+        assert!(
+            matches!(
+                frames.first(),
+                Some(Frame::Refuse { reason: Some(forseti::WaitReason::MergeWaiting { output }), .. })
+                    if output == "target"
+            ),
+            "the job waits for the folder: {frames:?}"
+        );
+        assert!(s.settle_folders(b) == Next::Go);
+        let mut sent = vec![];
+        while !sent.iter().any(|f| matches!(f, Frame::OutputsFree { .. })) {
+            match saman::recv_timeout(b, &rx, Duration::from_secs(10)) {
+                Ok(Event::Done(id, done)) => {
+                    assert!(s.call_done(b, id, done) == Next::Go);
+                }
+                Ok(_) => {}
+                Err(_) => panic!("no outputs-free after the settle: {sent:?}"),
+            }
+            sent.extend(out.take());
+        }
+        assert!(
+            sent.iter()
+                .any(|f| matches!(f, Frame::OutputsFree { folders } if *folders >= 1)),
+            "{sent:?}"
+        );
+        s.handle(b, offer(&suite));
+        let sent = answers(b, &mut s, &out, &rx, 1);
+        assert!(
+            !sent.iter().any(|f| matches!(
+                f,
+                Frame::Refuse {
+                    reason: Some(
+                        forseti::WaitReason::MergeWaiting { .. }
+                            | forseti::WaitReason::OutputBusy { .. }
+                    ),
+                    ..
+                }
+            )),
+            "the folder is free: {sent:?}"
+        );
+    })
+    .unwrap();
+}

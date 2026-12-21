@@ -293,6 +293,8 @@ mod seed;
 mod share_tests;
 pub mod stack;
 #[cfg(test)]
+mod warm_pick_tests;
+#[cfg(test)]
 mod writable_tests;
 mod writers;
 #[cfg(test)]
@@ -522,7 +524,7 @@ impl Pool {
         };
         let decision = match kind {
             LeaseKind::Scratch => Decision::Copy(pick::scratch_seed(&facts)),
-            LeaseKind::Keep => pick::decide(staged, room, &facts),
+            LeaseKind::Keep => pick::decide(staged, room, false, &facts),
         };
         let seed = match decision {
             Decision::Take(i, pick) if overlay => {
@@ -619,7 +621,7 @@ impl Pool {
     /// Whether a job of STAGE (none: no stage) borrowing in K's partition would wait: every folder it could take is held
     /// and it may not make a new one. A stage may take a free folder of its own or one no stage claimed, and make a new
     /// folder while it holds fewer than `max`; a job with no stage counts the whole partition.
-    pub fn busy(&self, b: &saman::Blocking, k: &PoolSlot, stage: &str) -> bool {
+    pub fn busy(&self, b: &saman::Blocking, k: &PoolSlot, stage: &str, _share: &str) -> bool {
         let part = self.partition(k);
         let Ok(gate) = eitri::open_lock(b, std::path::Path::new(&part.join("lock")), 0o600) else {
             return false;
@@ -1522,8 +1524,11 @@ mod tests {
             let k = key(Role::Author, None);
             let a = staged(b, &mut p, &k, "w1", "compile");
             let c = staged(b, &mut p, &k, "w2", "compile");
-            assert!(p.busy(b, &k, "compile"), "compile holds two of two");
-            assert!(!p.busy(b, &k, "tool"), "tool holds none");
+            assert!(
+                p.busy(b, &k, "compile", "objects"),
+                "compile holds two of two"
+            );
+            assert!(!p.busy(b, &k, "tool", "tool"), "tool holds none");
             let (src, tree) = source(b, &[("a.rs", "1")]);
             let third = p
                 .borrow_all(
@@ -2584,13 +2589,16 @@ mod tests {
             let k = key(Role::Author, None);
             let build = staged(b, &mut p, &k, "w", "compile");
             done(b, &mut p, build, "w");
-            assert!(!p.busy(b, &k, "compile"), "its folder is free");
+            assert!(!p.busy(b, &k, "compile", "objects"), "its folder is free");
             let (_src, tree) = source(b, &[("a.rs", "1")]);
             // a stage with room reads it: one more folder of the share, and its own folder is not free for a writer
             let copy = pick_of((b, &p, &k), "suite", &tree);
-            assert!(p.busy(b, &k, "compile"), "a copy reads its folder");
+            assert!(
+                p.busy(b, &k, "compile", "objects"),
+                "a copy reads its folder"
+            );
             drop(copy);
-            assert!(!p.busy(b, &k, "compile"), "no copy reads it");
+            assert!(!p.busy(b, &k, "compile", "objects"), "no copy reads it");
         })
         .unwrap();
     }

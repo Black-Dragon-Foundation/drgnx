@@ -1219,6 +1219,9 @@ impl Queue {
                 }
                 return;
             }
+            Frame::OutputsFree { .. } => {
+                return;
+            }
             // this machine's disk is the hub's own pass's (`tick_jobs`): the one writer of the register's `local`
             Frame::Disk(_) if runner == LOCAL => {
                 return;
