@@ -475,6 +475,36 @@ fn a_stop_ends_streams_incomplete_and_a_hangup_complete() {
     }
 }
 
+// [D] pure (F2 of the 2026-12-21 review): the pump tells the tree that the inner said `Hello` and that it ended; neither
+// decides an end. A pump that ended before its stream (the inner closed its socket) leaves the stream's members in it: a
+// second install of one is still refused, as by a real listener above the task, and its calls go to no stream
+#[test]
+fn the_pump_tells_its_hello_and_its_end_and_its_members_stay_members() {
+    let mut tr = Tree::default();
+    let p = t(10);
+    born(&mut tr, p, None);
+    let sub = installed(&mut tr, p, 1);
+    assert!(tr.apply(Input::Hello { sub }).is_empty());
+    assert!(tr.subs[&sub].heard);
+    assert_eq!(
+        tr.state(sub),
+        Some(SubState::Installed),
+        "a hello ends nothing"
+    );
+    assert!(tr.apply(Input::PumpEnded { sub }).is_empty());
+    assert_eq!(tr.state(sub), Some(SubState::Ended));
+    assert_eq!(
+        tr.apply(Input::Install { task: p, notif: 2 }),
+        [Output::Busy],
+        "a member of a stream whose pump ended installs again"
+    );
+    assert_eq!(
+        tr.route(p),
+        None,
+        "a call of the member goes to a pump that is gone"
+    );
+}
+
 // the model --------------------------------------------------------------------------------------------------------
 
 /// What the kernel does with the `ADDFD` of an install.

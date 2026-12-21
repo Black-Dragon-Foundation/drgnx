@@ -212,6 +212,8 @@ impl Listener {
             .iter()
             .filter_map(|r| r.nr(arch).map(|n| (n, r)))
             .collect();
+        let tasks = Tasks::default();
+        let pumps = Pumps::new(tasks.notes());
         let shared = Arc::new(Shared {
             fd,
             stop: Arc::new(Stop::new()?),
@@ -221,8 +223,8 @@ impl Listener {
             sink: Mutex::new(Some(sink)),
             live: AtomicUsize::new(usize::from(o.threads.max(1))),
             stopped: AtomicBool::new(false),
-            tasks: Tasks::default(),
-            pumps: Pumps::default(),
+            tasks,
+            pumps,
             installs: Mutex::new(()),
             reading: AtomicBool::new(true),
             ignore: o.ignore_tgid,
@@ -469,9 +471,9 @@ impl Shared {
         }
         self.gone(ids);
         self.carry(self.tasks.nest(Input::Hup));
-        for sub in self.pumps.finish() {
-            self.tasks.nest(Input::PumpEnded { sub });
-        }
+        // each pump thread tells the tree its end itself
+        let joined = self.pumps.finish();
+        tracing::trace!(?joined, "pumps joined");
         saman::lock(&self.sink).take();
     }
 

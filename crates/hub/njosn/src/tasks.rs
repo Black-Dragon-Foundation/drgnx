@@ -13,6 +13,7 @@ use forseti::recorded::{Loss, LossReason};
 use saman::Blocking;
 
 use crate::event::{Event, TaskId};
+use crate::forward::Note;
 use crate::nest::{Input, Output, SubId, Tree};
 
 /// The most of a task's `/proc/<tid>/status` and `stat` that is read.
@@ -84,7 +85,8 @@ struct Learn {
 /// The table.
 #[derive(Default)]
 pub(crate) struct Tasks {
-    inner: Mutex<Inner>,
+    /// Shared with the pump threads' notes ([`Tasks::notes`]).
+    inner: Arc<Mutex<Inner>>,
 }
 
 /// What a notification's tid is.
@@ -553,6 +555,18 @@ impl Tasks {
     /// The subscription whose stream gets `task`'s events.
     pub(crate) fn route(&self, task: TaskId) -> Option<SubId> {
         saman::lock(&self.inner).nest.route(task)
+    }
+
+    /// What the pump threads tell the nesting tree (`Hello`, the end of a pump), given to it under the table's lock.
+    /// These inputs decide nothing, so they have no outputs to carry out.
+    pub(crate) fn notes(&self) -> Note {
+        let inner = self.inner.clone();
+        Arc::new(move |input| {
+            let outs = saman::lock(&inner).nest.apply(input);
+            if !outs.is_empty() {
+                tracing::debug!(?outs, "a pump's note decided something");
+            }
+        })
     }
 
     /// Give the nesting tree an input (its one writer), under the table's lock.

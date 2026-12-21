@@ -14,8 +14,10 @@
 //! - Frames are JSON lines. The inner starts with `Hello` (its call set, with `SCM_CREDENTIALS`, so the outer knows the
 //!   inner supervisor's pid and its pid namespace). The stream ends with `End`; an EOF before `End` is `OuterGone`.
 //! - An inner supervisor must start before its tasks end: a stream whose `Hello` is not in its socket when the outer
-//!   ends is closed with its queued events unsent (the inner reads `OuterGone`). A `Hello` that is there is read, also
-//!   when the pump thread first runs after the end.
+//!   ends is closed with its queued events unsent (the inner reads `OuterGone`). The stop ends only a wait: a `Hello`
+//!   that is there is read, also when the pump thread first runs after the end or its wait sees both.
+//! - A pump tells the tree ([`Note`]) that it read the `Hello` and that its thread ended; the tree owns the stream's
+//!   state, and only its outputs close a queue.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io;
@@ -31,7 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::event::{Call, CallKind, EndError, Ended, Event, Histogram, TaskId};
 use crate::listen::{Sink, Stop};
-use crate::nest::SubId;
+use crate::nest::{Input, SubId};
 use crate::program::CallSet;
 
 /// The events that wait for a slow inner supervisor, per subscription.
@@ -84,21 +86,36 @@ impl Peer {
 
 /// One subscription's queue and stop: what the answering threads reach. The pump thread holds a second handle.
 struct Sub {
+    /// The queue's one sender. Only the tree's outputs close it ([`Pumps::end`] after the end frame, [`Pumps::cancel`]);
+    /// whether the stream is open is the tree's (`SubState`), never read from here.
     tx: Mutex<Option<SyncSender<Frame>>>,
     overflow: AtomicBool,
     /// This pump's own stop: asking it ends this pump and nothing else.
     stop: Stop,
 }
 
+/// What a pump tells the nesting tree, its one writer: the inner said `Hello` ([`Input::Hello`]), the pump thread ended
+/// ([`Input::PumpEnded`]).
+pub(crate) type Note = Arc<dyn Fn(Input) + Send + Sync>;
+
 /// The pumps of one outer listener, by the tree's subscription number. The pump threads are owned here, in a plain list,
 /// the ones of dropped subscriptions too: no handle of a thread is ever dropped on that thread itself.
-#[derive(Default)]
 pub(crate) struct Pumps {
     subs: Mutex<HashMap<SubId, Arc<Sub>>>,
     threads: Mutex<Vec<(SubId, ThreadEnd)>>,
+    note: Note,
 }
 
 impl Pumps {
+    /// No pump yet; each pump tells the tree through `note`.
+    pub(crate) fn new(note: Note) -> Pumps {
+        Pumps {
+            subs: Mutex::new(HashMap::new()),
+            threads: Mutex::new(Vec::new()),
+            note,
+        }
+    }
+
     /// The pump of subscription `id`, and the inner end of its stream.
     pub(crate) fn start(&self, id: SubId) -> io::Result<OwnedFd> {
         let (outer, inner) = socketpair()?;
@@ -124,10 +141,16 @@ impl Pumps {
             stop: Stop::new()?,
         });
         let (ask, run) = (sub.clone(), sub.clone());
+        let note = self.note.clone();
         let thread = ThreadEnd::start(
             "njosn-forward",
             move || ask.cancel(),
-            move |b| pump(b, outer, rx, &run),
+            move |b| {
+                if pump(b, outer, rx, &run, &|| note(Input::Hello { sub: id })) {
+                    tracing::trace!(sub = id, "pump: the inner read its stream");
+                }
+                note(Input::PumpEnded { sub: id });
+            },
         )
         .map_err(io::Error::other)?;
         saman::lock(&self.subs).insert(id, sub);
@@ -224,7 +247,11 @@ impl Sub {
     /// Queue a frame; a full queue drops it and remembers, so that one `Overflow` goes first with the next frame.
     fn send(&self, f: Frame) {
         let g = saman::lock(&self.tx);
-        let Some(tx) = g.as_ref() else { return };
+        let Some(tx) = g.as_ref() else {
+            // the tree routes an event only to a stream that is open: a frame after the end is a fault of the routing
+            tracing::debug!(frame = ?f, "a frame after the end of its stream");
+            return;
+        };
         if self.overflow.load(Ordering::Relaxed) && tx.try_send(Frame::Overflow).is_ok() {
             self.overflow.store(false, Ordering::Relaxed);
         }
@@ -281,12 +308,14 @@ fn socketpair() -> io::Result<(OwnedFd, OwnedFd)> {
     Ok(unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) })
 }
 
-/// The pump thread: read the inner supervisor's `Hello`, then write each queued frame as that peer asked for it.
-fn pump(b: &Blocking, sock: OwnedFd, rx: Receiver<Frame>, sub: &Sub) {
+/// The pump thread: read the inner supervisor's `Hello` (`heard` tells the tree), then write each queued frame as that
+/// peer asked for it. False: no `Hello` came.
+fn pump(b: &Blocking, sock: OwnedFd, rx: Receiver<Frame>, sub: &Sub, heard: &dyn Fn()) -> bool {
     let Some((hello, pid)) = read_hello(&sock, &sub.stop) else {
         tracing::trace!("pump: no hello");
-        return;
+        return false;
     };
+    heard();
     let peer = Peer {
         calls: Some(hello),
         hidden: pid.is_some_and(|p| !same_pid_ns(b, p)),
@@ -300,15 +329,18 @@ fn pump(b: &Blocking, sock: OwnedFd, rx: Receiver<Frame>, sub: &Sub) {
         let failed = write_all(&sock, &line(&f), &sub.stop).is_err();
         tracing::trace!(end, failed, "pump wrote a frame");
         if failed || end {
-            return;
+            return true;
         }
     }
     tracing::trace!("pump: queue closed");
+    true
 }
 
-/// Write `bytes` on the non-blocking socket. A socket that is full waits for room or for the stop, which ends the write
-/// at once: the pump never waits for an inner supervisor that does not read.
+/// Write `bytes` on the non-blocking socket. A socket that is full waits for room or for the stop: the pump never waits
+/// for an inner supervisor that does not read. As in [`read_hello`], the stop ends only a wait: after it, what the socket
+/// takes without a wait is still written.
 fn write_all(fd: &OwnedFd, mut bytes: &[u8], stop: &Stop) -> io::Result<()> {
+    let mut stopped = false;
     while !bytes.is_empty() {
         // SAFETY: a buffer of `bytes.len()` readable bytes and a socket we own.
         let n = unsafe {
@@ -323,10 +355,11 @@ fn write_all(fd: &OwnedFd, mut bytes: &[u8], stop: &Stop) -> io::Result<()> {
             let e = io::Error::last_os_error();
             match e.raw_os_error() {
                 Some(libc::EINTR) => continue,
+                Some(libc::EAGAIN) if !stopped => {
+                    stopped = !wait(fd.as_raw_fd(), libc::POLLOUT, stop);
+                    continue;
+                }
                 Some(libc::EAGAIN) => {
-                    if wait(fd.as_raw_fd(), libc::POLLOUT, stop) {
-                        continue;
-                    }
                     return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
                 }
                 _ => return Err(e),
@@ -374,9 +407,10 @@ fn wait_readable(fd: RawFd, stop: &Stop) -> bool {
     wait(fd, libc::POLLIN, stop)
 }
 
-/// The inner supervisor's `Hello`, and its pid from `SCM_CREDENTIALS`. What is in the socket is read before any wait:
-/// a `Hello` that the inner sent before its tasks went on is read also when the pump thread first runs after the stop
-/// (the end of the listener); the stop ends only the wait for a `Hello` that is not there.
+/// The inner supervisor's `Hello`, and its pid from `SCM_CREDENTIALS`. The stop ends only a wait for a `Hello` that is
+/// not there: what is in the socket is read before any wait, and once more after a wait that the stop ended. A `Hello`
+/// that the inner sent before its tasks went on is in the socket before the stop of the end of the listener, so it is
+/// read whenever the pump thread runs: first after the stop, or in a wait that sees the `Hello` and the stop together.
 fn read_hello(sock: &OwnedFd, stop: &Stop) -> Option<(CallSet, Option<i32>)> {
     read_hello_with(sock, stop, wait_readable)
 }
@@ -390,6 +424,8 @@ fn read_hello_with(
 ) -> Option<(CallSet, Option<i32>)> {
     let mut text = Vec::new();
     let mut pid = None;
+    // the stop ended a wait: the next read that finds nothing ends the read
+    let mut stopped = false;
     while text.last() != Some(&b'\n') {
         let mut buf = [0u8; 1024];
         // SAFETY: the message, its iovec and its control buffer outlive the call; the CMSG macros stay inside it.
@@ -410,7 +446,10 @@ fn read_hello_with(
                 // the socket is non-blocking: nothing to read yet is a wait for data or the stop
                 match io::Error::last_os_error().raw_os_error() {
                     Some(libc::EINTR) => continue,
-                    Some(libc::EAGAIN) if wait_for(sock.as_raw_fd(), stop) => continue,
+                    Some(libc::EAGAIN) if !stopped => {
+                        stopped = !wait_for(sock.as_raw_fd(), stop);
+                        continue;
+                    }
                     _ => return None,
                 }
             }
@@ -661,11 +700,20 @@ mod tests {
         })
     }
 
+    /// A note that tells the tree nothing.
+    fn quiet() -> Note {
+        Arc::new(|_| {})
+    }
+
     /// N8: what the inner asked for (`Hello`) is applied when a frame is written, so a call that was queued before the
-    /// `Hello` is still filtered by it.
+    /// `Hello` is still filtered by it. The pump tells the tree that the inner said `Hello`, then that it ended.
     #[test]
     fn a_call_queued_before_the_hello_is_filtered_by_the_hello() {
-        let pumps = Pumps::default();
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let to = told.clone();
+        let pumps = Pumps::new(Arc::new(move |i: Input| {
+            saman::lock(&to).push(format!("{i:?}"));
+        }));
         let inner = pumps.start(0).expect("a pump");
         pumps.publish(0, &call(CallKind::Open, 0, "/a"));
         pumps.publish(0, &call(CallKind::Change, 1, "/b"));
@@ -677,6 +725,11 @@ mod tests {
         assert_eq!(ended.counts.get(&CallKind::Change), None, "{ended:?}");
         assert!(ended.error.is_none(), "{ended:?}");
         assert_eq!(pumps.finish(), vec![0]);
+        assert_eq!(
+            *saman::lock(&told),
+            ["Hello { sub: 0 }", "PumpEnded { sub: 0 }"],
+            "what the pump told the tree"
+        );
     }
 
     /// N1: a subscription that is cancelled (its install was not answered, or its inner end was dropped) ends its own
@@ -684,7 +737,7 @@ mod tests {
     /// joins both pumps.
     #[test]
     fn a_cancelled_pump_leaves_the_other_pumps_alone() {
-        let pumps = Pumps::default();
+        let pumps = Pumps::new(quiet());
         let gone = pumps.start(0).expect("a pump");
         let kept = pumps.start(1).expect("a pump");
         drop(gone);
@@ -785,7 +838,7 @@ mod tests {
     #[test]
     fn an_inner_that_never_reads_does_not_hold_the_end() {
         saman::entry(|b| {
-            let pumps = Arc::new(Pumps::default());
+            let pumps = Arc::new(Pumps::new(quiet()));
             let inner = pumps.start(0).expect("a pump");
             send_hello(
                 &inner,

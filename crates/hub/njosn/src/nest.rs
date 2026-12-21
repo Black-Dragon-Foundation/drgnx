@@ -72,7 +72,10 @@ pub(crate) enum Input {
     Learned { child: u32, parent: TaskId },
     /// `task` is gone (an exit, a reused tid, a child found ended, the end of the listener).
     Gone { task: TaskId },
-    /// A pump thread ended.
+    /// The pump of `sub` read the inner supervisor's `Hello`. It decides nothing: the pump reads the `Hello` when its
+    /// thread runs, so the tree may learn it after the stream's end, and no end waits for it or is decided by it.
+    Hello { sub: SubId },
+    /// The pump thread of `sub` ended (it tells this itself, whatever ended it).
     PumpEnded { sub: SubId },
     /// The kernel says that no task is left: every open stream ends as complete as the tree knows.
     Hup,
@@ -105,6 +108,8 @@ struct Sub {
     /// another): its stream ends as incomplete (`End { complete: false }`, which the recorder reads as "key the whole
     /// tree"), never as complete.
     uncertain: bool,
+    /// The inner supervisor said `Hello` (its pump read it).
+    heard: bool,
 }
 
 struct Rec {
@@ -127,17 +132,23 @@ pub(crate) struct Tree {
 impl Tree {
     /// The subscription whose stream gets `task`'s events: none for a task that is in none.
     pub(crate) fn route(&self, task: TaskId) -> Option<SubId> {
-        let r = self.tasks.get(&task.tid)?;
-        // an event of another task of this tid (a reused tid's old task) is not this record's
-        if r.task != task && !r.learned {
-            return None;
-        }
-        let s = r.sub?;
+        let s = self.member_of(task)?;
         matches!(
             self.subs.get(&s)?.state,
             SubState::Pending { .. } | SubState::Installed
         )
         .then_some(s)
+    }
+
+    /// The subscription that `task` is a member of, open or not (a stream whose pump ended keeps its members: a second
+    /// install of one is still refused, as by a real listener above the task).
+    fn member_of(&self, task: TaskId) -> Option<SubId> {
+        let r = self.tasks.get(&task.tid)?;
+        // another task of this tid (a reused tid's old task) is not this record's
+        if r.task != task && !r.learned {
+            return None;
+        }
+        r.sub
     }
 
     /// The state of a subscription (none: it never was, or it ended and left).
@@ -169,7 +180,12 @@ impl Tree {
     fn summary(&self) -> String {
         self.subs
             .iter()
-            .map(|(id, s)| format!("{id}:{:?} live={} inflight={}", s.state, s.live, s.inflight))
+            .map(|(id, s)| {
+                format!(
+                    "{id}:{:?} live={} inflight={} heard={}",
+                    s.state, s.live, s.inflight, s.heard
+                )
+            })
             .collect::<Vec<_>>()
             .join("; ")
     }
@@ -194,6 +210,11 @@ impl Tree {
             Input::Born { task, parent } => self.born(task, parent, &mut out),
             Input::Learned { child, parent } => self.learned(child, parent),
             Input::Gone { task } => self.gone(task, &mut out),
+            Input::Hello { sub } => {
+                if let Some(s) = self.subs.get_mut(&sub) {
+                    s.heard = true;
+                }
+            }
             Input::PumpEnded { sub } => {
                 if let Some(s) = self.subs.get_mut(&sub) {
                     s.state = SubState::Ended;
@@ -225,7 +246,7 @@ impl Tree {
     }
 
     fn install(&mut self, task: TaskId, notif: u64, out: &mut Vec<Output>) {
-        if self.route(task).is_some() {
+        if self.member_of(task).is_some() {
             out.push(Output::Busy);
             return;
         }
@@ -241,6 +262,7 @@ impl Tree {
                 live: 0,
                 inflight: 0,
                 uncertain: false,
+                heard: false,
             },
         );
         self.set_member(task, Some(id), false);

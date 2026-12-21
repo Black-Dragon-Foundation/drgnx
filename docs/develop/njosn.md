@@ -128,10 +128,17 @@ How it is built (`nest.rs`, `forward.rs`):
   error (and `Loss(ListenerRefused)`), and only that subscription goes: the listener goes on.
 - **Pumps.** Each subscription has one pump thread, a bounded queue, a non-blocking socket and its own stop. The pump
   applies the `Hello` (call set, pid hiding) when it writes a frame. The end of the listener asks each pump to stop and
-  joins it, so an inner supervisor that does not read never holds it.
+  joins it, so an inner supervisor that does not read never holds it. A pump tells the tree when it read the `Hello`
+  (`Input::Hello`) and when its thread ended (`Input::PumpEnded`), whatever ended it. Neither decides an end: the pump
+  reads the `Hello` when its thread runs, which may be after the stream's end. Only the tree's outputs close a queue
+  (the end frame, a dropped install). A member of a stream whose pump ended stays a member: its second install gets
+  `EBUSY`.
+- **The stop ends only a wait.** A pump reads its socket before it waits, and once more after a wait that the stop
+  ended; it writes the same way. So a `Hello`, or room for a frame, that is there when the stop comes is still used,
+  whether the pump thread first runs after the stop or its wait sees both at once.
 - **An inner supervisor must start before its tasks end.** A stream whose `Hello` is not in its socket when the outer
-  ends is closed with its queued events unsent, and the inner reads `OuterGone`. A `Hello` that is there is read, also
-  when the pump thread first runs after the end. At the end, what the socket takes without waiting is written.
+  ends is closed with its queued events unsent, and the inner reads `OuterGone`. At the end, what the socket takes
+  without waiting is written.
 - **Known limits.** A member that is killed with no notified `exit_group` keeps its stream open until the kernel's
   hangup. A task made before the install, whose parent was not seen make it, is matched by order of the parent's
   calls. A new thread takes the note of what covered the thread that made it; when two threads of one process made tasks and nobody can tell whose the new thread is, it is a member of the candidates' subscription (a record too wide only widens a stream; one too narrow could miss a call). A thread whose creator was never seen joins the subscription of any thread of its process. When the candidates are in more than one subscription, the thread is put in the lowest-numbered one and every one of them is marked: its stream ends with `End { complete: false }`, which the recorder reads as "key the whole tree".
