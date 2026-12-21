@@ -132,7 +132,8 @@ fn closing_the_history_ends_the_index_thread() {
         let h = Home::new(b2);
         h.claude(b2, "5f0c", "count the apples");
         assert_eq!(h.history.scan(b2).unwrap(), 1);
-        let urdr = "urdr".to_string();
+        // the store thread is named for its file (`urdr:<file name>`)
+        let urdr = format!("urdr:{}", crate::past::DB);
         assert!(
             saman::live_threads().contains(&urdr),
             "the scan opened the index's store"
