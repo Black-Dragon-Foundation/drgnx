@@ -9,8 +9,10 @@
 //! edits made meanwhile are kept and replayed when it is installed.  Everything else runs on the host's thread.
 //! The hidden ranges are derived: the owner of the folds (`skjal::View.folds`) tells them after each change.
 
+pub mod compare;
 pub mod derived;
 pub mod index;
+pub mod merge3;
 pub mod search;
 pub mod sections;
 

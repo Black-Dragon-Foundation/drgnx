@@ -1,0 +1,138 @@
+//! The line diff and the three-way merge models: hunks, clean and conflicting regions, the diff3 markers, and the edits
+//! that settle a conflict.
+//!
+//! test-pattern: pure (D) over strings; an edit is applied to a string and the text compared.
+
+use hlidskjalf::compare::{Hunk, compare};
+use hlidskjalf::merge3::{Region, Side, conflicts, merge3, take};
+use vefr::Edit;
+
+/// An ASCII text with the edit applied (a char is a byte).
+fn apply(text: &str, e: &Edit) -> String {
+    let mut s = text.to_string();
+    s.replace_range(e.at..e.at + e.del, &e.ins);
+    s
+}
+
+const BASE: &str = "a\nb\nc\n";
+const CONFLICT: &str = "a\n<<<<<<< ours\nO\n||||||| base\nb\n=======\nT\n>>>>>>> theirs\nc\n";
+
+#[test]
+fn compare_of_equal_texts_has_no_hunk() {
+    assert_eq!(compare(BASE, BASE), Vec::<Hunk>::new());
+    assert_eq!(compare("", ""), Vec::<Hunk>::new());
+}
+
+#[test]
+fn compare_finds_an_inserted_and_a_deleted_line() {
+    let got = compare("a\nb\nc\nd\n", "a\nb\nX\nc\n");
+    assert_eq!(
+        got,
+        vec![Hunk { a: 2..2, b: 2..3 }, Hunk { a: 3..4, b: 4..4 }]
+    );
+}
+
+#[test]
+fn merge3_takes_a_change_on_one_side_cleanly() {
+    let changed = "a\nB\nc\n";
+    let m = merge3(BASE, changed, BASE);
+    assert_eq!(m.result, changed);
+    assert_eq!(
+        m.regions,
+        vec![
+            Region::Same { base: 0..1 },
+            Region::Clean {
+                from: Side::Ours,
+                base: 1..2,
+                ours: 1..2,
+                theirs: 1..2
+            },
+            Region::Same { base: 2..3 },
+        ]
+    );
+    let t = merge3(BASE, BASE, changed);
+    assert_eq!(t.result, changed);
+    assert!(matches!(
+        t.regions[1],
+        Region::Clean {
+            from: Side::Theirs,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn merge3_of_the_same_change_on_both_sides_is_clean() {
+    let changed = "a\nB\nc\n";
+    let m = merge3(BASE, changed, changed);
+    assert_eq!(m.result, changed);
+    assert!(matches!(
+        m.regions[1],
+        Region::Clean {
+            from: Side::Both,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn merge3_of_different_changes_to_one_line_is_one_conflict_with_markers() {
+    let m = merge3(BASE, "a\nO\nc\n", "a\nT\nc\n");
+    assert_eq!(m.result, CONFLICT);
+    let conflicting: Vec<_> = m
+        .regions
+        .iter()
+        .filter(|r| matches!(r, Region::Conflict { .. }))
+        .collect();
+    assert_eq!(
+        conflicting,
+        vec![&Region::Conflict {
+            base: 1..2,
+            ours: 1..2,
+            theirs: 1..2
+        }]
+    );
+}
+
+#[test]
+fn conflicts_finds_each_marker_region_after_an_edit_above_it() {
+    let two = merge3("a\nb\nc\nd\ne\n", "a\nO\nc\nO2\ne\n", "a\nT\nc\nT2\ne\n").result;
+    let before = conflicts(&two);
+    assert_eq!(before.len(), 2);
+    let edited = format!("new\n{two}");
+    let after = conflicts(&edited);
+    assert_eq!(
+        after,
+        before
+            .iter()
+            .map(|r| r.start + 4..r.end + 4)
+            .collect::<Vec<_>>()
+    );
+    for r in after {
+        let s = &edited[r];
+        assert!(s.starts_with("<<<<<<<"), "{s:?}");
+        assert!(s.ends_with(">>>>>>> theirs\n"), "{s:?}");
+    }
+}
+
+#[test]
+fn take_ours_gives_one_edit_that_leaves_only_ours() {
+    let e = take(CONFLICT, 0, Side::Ours).expect("a conflict");
+    let text = apply(CONFLICT, &e);
+    assert_eq!(text, "a\nO\nc\n");
+    assert!(conflicts(&text).is_empty());
+}
+
+#[test]
+fn take_both_keeps_ours_then_theirs() {
+    let e = take(CONFLICT, 0, Side::Both).expect("a conflict");
+    assert_eq!(apply(CONFLICT, &e), "a\nO\nT\nc\n");
+}
+
+#[test]
+fn take_of_a_conflict_whose_markers_are_gone_is_refused() {
+    let err = take("a\nO\nc\n", 0, Side::Ours).expect_err("no markers");
+    assert_eq!(err.kind(), villa::Kind::Refused);
+    let err = take(CONFLICT, 1, Side::Ours).expect_err("no second conflict");
+    assert_eq!(err.kind(), villa::Kind::Refused);
+}
