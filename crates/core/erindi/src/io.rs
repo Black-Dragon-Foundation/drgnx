@@ -109,7 +109,7 @@ impl Io {
                     return;
                 }
                 // only `dial` and `session` hold these, and they leave through `failed`
-                State::Handshake { .. } | State::Ready { .. } => {
+                State::Handshake { .. } | State::Ready { .. } | State::Mismatch { .. } => {
                     self.failed(DialFailure::Eof);
                 }
             }
