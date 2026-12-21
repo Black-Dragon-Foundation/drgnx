@@ -5596,6 +5596,11 @@ check's canary is not one: a link lost during the check drops the check unjudged
 link, `Queue::link_lost`; a new link put in place of a live one, as `runner upgrade` after an install does, closes the
 old one with no `Lost`, so `Queue::set_session_in` drops the check the same way, `Queue::dropped_canary`), and holds a
 benched runner as `RunnerState::Benched`, which `forseti`'s filter keeps every job off; its `hello` doesn't put it back.
+A link lost while the hub restarts the runner's `serve` itself is no strike and no loss of the day: `Registry::connect`
+(every hub-made restart: `runner upgrade`, the update's bundle copy in `retry_stale` and `connect_all`, `check`, `set`,
+`feature`, the redial) marks `Remote::restarting` through `Queue::restart_planned` before it closes the old link, and
+its guard `RestartEnds` ends the mark through `Queue::restart_done` when it returns (c45 install, 2026-12-21: three
+losses in one `runner upgrade` benched the desktop).
 **The check** runs every 300 s per runner (`CHECK_EVERY_S`; `Queue::check_now` makes it due), on a ready or benched one:
 a `probe` frame (its `probe-result`: the contract's missing items, `check_limits`, the free disk), a canary attempt
 offered straight to the runner (job `health<runner><at>`, letters and digits as a runner takes a job id, `true` in
