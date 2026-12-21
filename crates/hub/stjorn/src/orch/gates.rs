@@ -15,8 +15,7 @@ use vordr::evidence::Evidence;
 use vordr::gates::{State, checks, selector_of, state, trailers, waived};
 use vordr::redfirst::{self, Decision};
 
-use crate::exec::unit::Meta;
-use crate::host::Host;
+use crate::host::{Host, JobMeta as Meta};
 use crate::runner::TaskTree;
 
 /// A run a gate started: the task it is for, the tree key and selector it runs (so it starts once), and a detached
@@ -110,7 +109,7 @@ impl Runs {
 pub async fn ended_ids(front: &dyn Host) -> std::collections::HashSet<String> {
     let mut ended = std::collections::HashSet::new();
     for id in front.orch().ids() {
-        if front.exec().done(&id).await.is_some() {
+        if front.jobs().done(&id).await.is_some() {
             ended.insert(id);
         }
     }
@@ -239,17 +238,6 @@ pub async fn start(
     r
 }
 
-/// The first 3 lines of job ID's log, joined with ` / ` (the log is read on a blocking thread).
-pub(super) async fn log_head(exec: &leidangr::exec::Runner, id: &str) -> String {
-    exec.log_bytes_async(id, 0, 4096)
-        .await
-        .text
-        .lines()
-        .take(3)
-        .collect::<Vec<_>>()
-        .join(" / ")
-}
-
 /// [`start`] once CLAIM holds the run's place.
 async fn start_claimed(
     front: &dyn Host,
@@ -275,7 +263,7 @@ async fn start_claimed(
             .and_then(|e| e.note.clone())
         {
             Some(note) => note,
-            None => log_head(front.exec(), &job).await,
+            None => front.jobs().log_head(&job).await,
         };
         let cmd = rerun.argv.join(" ");
         return Ok(Some(match class {
@@ -357,7 +345,7 @@ async fn start_claimed(
         },
     );
     // a job that ended before it was added here was missed by the watcher: settled here
-    if front.exec().done(&id).await.is_some()
+    if front.jobs().done(&id).await.is_some()
         && let Some(run) = front.orch().take(&id)
     {
         crate::orch::evidence::settle(front, &id, run).await;
@@ -448,7 +436,7 @@ pub async fn before_merge(
     data: &Map<String, Value>,
 ) -> villa::Result<Decision> {
     let (j, t) = (job.to_owned(), tid.to_owned());
-    let (busy, (pack, evidence)) = busy_then_read(front.exec().busy_in_tree(&tree.path), async {
+    let (busy, (pack, evidence)) = busy_then_read(front.jobs().busy_in_tree(&tree.path), async {
         front
             .writer()
             .db
@@ -525,7 +513,7 @@ pub async fn before_merge(
     // what each job of the evidence ran, read before the (sync) search for the command to repeat
     let mut metas = HashMap::new();
     for e in &evidence {
-        if let Some(m) = front.exec().meta(&e.job).await {
+        if let Some(m) = front.jobs().meta(&e.job).await {
             metas.insert(e.job.clone(), m);
         }
     }
@@ -563,8 +551,8 @@ pub async fn before_merge(
     // stamp's first read runs the tools, off the worker
     let here = vordr::gates::current(
         &evidence,
-        &crate::exec::env_stamp_ready().await,
-        &crate::exec::local_platform(),
+        &front.jobs().env_stamp().await,
+        &front.jobs().platform(),
     );
     for c in checks(&pack) {
         let sel = selector_of(&c);
@@ -603,7 +591,6 @@ pub async fn before_merge(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::exec::unit::Meta;
     use std::path::Path;
     use vordr::evidence::Evidence;
     use vordr::facts::Facts;
@@ -626,24 +613,12 @@ mod tests {
         }
     }
 
-    fn meta(id: &str, cwd: &str, argv: &[&str]) -> Meta {
+    fn meta(cwd: &str, argv: &[&str]) -> Meta {
         Meta {
-            id: id.into(),
-            session: Some("s".into()),
             kind: "cargo".into(),
             argv: argv.iter().map(|a| a.to_string()).collect(),
             cwd: cwd.into(),
-            started: 1.0,
-            timebox_s: Some(600),
-            deadline: None,
-            unit: None,
-            pid: None,
-            start_time: None,
-            entity: None,
             image: None,
-            name: None,
-            relay: None,
-            keyed: false,
         }
     }
 
@@ -686,13 +661,9 @@ mod tests {
     fn the_command_to_rerun_is_the_tasks_own_preferring_the_named_tree() {
         let top = Path::new("/runs/J/1");
         let metas = |id: &str| match id {
-            "a" => Some(meta(
-                "a",
-                "/runs/J/1/runtime",
-                &["cargo", "test", "-p", "x"],
-            )),
-            "b" => Some(meta("b", "/runs/J/1", &["bin/drgnx", "test"])),
-            "c" => Some(meta("c", "/elsewhere", &["make"])),
+            "a" => Some(meta("/runs/J/1/runtime", &["cargo", "test", "-p", "x"])),
+            "b" => Some(meta("/runs/J/1", &["bin/drgnx", "test"])),
+            "c" => Some(meta("/elsewhere", &["make"])),
             _ => None,
         };
         let e = [

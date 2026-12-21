@@ -104,6 +104,11 @@ impl LinuxPlatform {
         })
     }
 
+    /// The bundle folder this runner's `serve` runs from ([`crate::serve::installed_bundle`]); none outside a bundle.
+    fn installed_bundle(&self) -> Option<PathBuf> {
+        crate::serve::installed_bundle(&self.root, &self.exe)
+    }
+
     /// The platform on the fixture machine PROBE (`admit`'s rows).
     #[cfg(test)]
     pub(crate) fn from_probe(probe: Probe) -> LinuxPlatform {
@@ -363,6 +368,10 @@ impl Platform for LinuxPlatform {
         if self.fs_matrix.is_some() {
             features.push("fs-matrix".into());
         }
+        // the bundle folder it runs from (the installed release's), read-only to a job that asks: the install gate
+        if self.installed_bundle().is_some() {
+            features.push("installed-bundle".into());
+        }
         // its own config keeps image builds off the network: the hub sends it none from the tree (placement decision 2)
         if self.build_net_off {
             features.push("build-net-off".into());
@@ -397,6 +406,7 @@ impl Platform for LinuxPlatform {
             self.build_net_off,
         );
         ra0.fs_matrix = self.fs_matrix.clone();
+        ra0.installed_bundle = self.installed_bundle();
         // a `files` download is the runner's own command, with a proxy of its own: no container, no relay
         let files = super::artifacts::files_job(
             b,
@@ -541,6 +551,7 @@ impl Platform for LinuxPlatform {
             self.build_net_off,
         );
         ra.fs_matrix = self.fs_matrix.clone();
+        ra.installed_bundle = self.installed_bundle();
         ra.render_node = self.probe.render_node(b, Path::new("/dev"));
         // `tmp = "disk"`: /tmp is a folder of the attempt's own, registered with it and gone with it
         if meta.spec.derived.tmp_disk {
@@ -817,6 +828,7 @@ impl Platform for LinuxPlatform {
             self.build_net_off,
         );
         ra.fs_matrix = self.fs_matrix.clone();
+        ra.installed_bundle = self.installed_bundle();
         let plan = super::artifacts::prepare(
             b,
             &self.root,

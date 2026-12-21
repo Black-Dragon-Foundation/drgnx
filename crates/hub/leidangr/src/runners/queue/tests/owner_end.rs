@@ -649,7 +649,9 @@ fn rows_of(b: &saman::Blocking, dir: &std::path::Path, table: &str) -> i64 {
         b,
         &urdr::StoreSpec {
             path: dir.join("jobs.db"),
-            mode: urdr::Mode::ReadOnly,
+            mode: urdr::Mode::ReadOnly {
+                readers: urdr::READERS,
+            },
             schema: Some(&crate::jobs_db::SCHEMA),
         },
     )
@@ -880,6 +882,7 @@ fn check_of(check: &str, job: &str) -> super::super::checks::CheckRec {
         artifacts: vec![],
         submitter: "user".into(),
         pipeline: vec![],
+        refused: None,
     }
 }
 

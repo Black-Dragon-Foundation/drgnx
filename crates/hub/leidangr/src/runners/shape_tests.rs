@@ -25,27 +25,14 @@ fn a_key_audit_row_needs_its_job_key_and_time() {
     );
 }
 
-/// A runner's record in the registry.
+/// A runner's record in the registry: its identity and what the user set; what a probe reads is the queue's (the runner
+/// faults of 2026-12-20).
 #[test]
-fn a_runner_record_needs_only_its_host_and_what_it_measured() {
+fn a_runner_record_needs_only_its_identity_and_what_the_user_set() {
     assert_required::<Record>(
         "runner record",
         &[
-            "accept",
-            "arch",
-            "bundle",
-            "cores",
-            "disk_free_gb",
-            "host",
-            "landlock_abi",
-            "linger",
-            "mem_mib",
-            "name",
-            "os",
-            "podman",
-            "prefix",
-            "role",
-            "root",
+            "accept", "arch", "bundle", "host", "linger", "name", "os", "prefix", "role", "root",
             "trust",
         ],
     );

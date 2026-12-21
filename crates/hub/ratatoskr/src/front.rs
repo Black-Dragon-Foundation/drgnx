@@ -69,7 +69,7 @@ pub struct Front {
     /// The writer of the front's methods ([`crate::coord`]).
     pub writer: Writer,
     /// The coordination tools' shared state, on the same writer (for the MCP hosting).
-    pub tools: Arc<norn::tools::Coord>,
+    pub tools: Arc<verk::Coord>,
     /// The tools' view of the hub; [`ToolHub::bind`] gives it the front once that is in its `Arc`.
     pub tool_hub: Arc<ToolHub>,
     /// The repositories whose refs the merge queue's watcher follows ([`stjorn::refs`]).
@@ -182,7 +182,7 @@ impl Front {
         socket: PathBuf,
         work_db: WorkDb,
         coord_db: norn::store::CoordDb,
-        graph: Option<norn::tools::GraphStore>,
+        graph: Option<verk::GraphStore>,
         bus: straumr::Bus,
         tree: saman::tree::Tree,
     ) -> Front {
@@ -202,11 +202,10 @@ impl Front {
         let uid = rustix::process::geteuid().as_raw();
         // the tools ask the hub's settings, by the task's project folder, whether only the user closes tasks
         let for_tasks = settings.clone();
-        let coord =
-            norn::tools::Coord::new(coord_db.clone(), hub).with_closes(Arc::new(move |folder| {
-                let settings = for_tasks.clone();
-                Box::pin(async move { settings.only_user_closes_in(folder).await })
-            }));
+        let coord = verk::Coord::new(coord_db.clone(), hub).with_closes(Arc::new(move |folder| {
+            let settings = for_tasks.clone();
+            Box::pin(async move { settings.only_user_closes_in(folder).await })
+        }));
         let tools = Arc::new(match graph {
             Some(g) => coord.with_graph(g),
             None => coord,
@@ -999,7 +998,7 @@ impl Front {
                 Err(e) => Err(e),
             },
             // what a caller is served: computed now, from the one owner
-            Params::ToolsSurface(p) => Ok(json!(norn::tools::surface::answer(&p))),
+            Params::ToolsSurface(p) => Ok(json!(verk::surface::answer(&p))),
             // the gateway's
             Params::Spend(p) => arm!(self.gate.spend(&caller, p).await.map(|r| json!(r))),
             Params::GatewayRegister(p) => {
@@ -2230,7 +2229,7 @@ mod tests {
                 f.line(&mut s, &out, attach).await;
                 let a = answers(&out);
                 let id = a[0]["result"]["identity"].as_str().unwrap_or_default();
-                let hash = norn::tools::identity::start_hash(
+                let hash = norn::identity::start_hash(
                     crate::peer::parent_of(peer.id() as i32)
                         .unwrap()
                         .start
@@ -2329,13 +2328,13 @@ mod tests {
             // a connection `mcp/attach` handed on: no longer in the front's registry, served as MCP
             let (hub_side, mut bridge) = tokio::net::UnixStream::pair().unwrap();
             let (r, w) = hub_side.into_split();
-            let who =
-                norn::tools::Identity::outside("claude", std::process::id(), None, None).unwrap();
+            let who = norn::identity::Identity::outside("claude", std::process::id(), None, None)
+                .unwrap();
             let served = {
                 let f = f.clone();
                 crate::clock::spawn_untracked(module_path!(), async move {
                     f.mcp
-                        .serve_outside(who, None, norn::tools::ToolTier::default(), r, w)
+                        .serve_outside(who, None, verk::ToolTier::default(), r, w)
                         .await
                 })
             };

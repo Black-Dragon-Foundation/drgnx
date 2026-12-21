@@ -37,6 +37,7 @@ mod pause_priority;
 mod pin_card;
 mod priority_locks;
 mod priority_order;
+mod probe_facts;
 mod pull;
 mod pure;
 mod refused_hold;
@@ -816,7 +817,9 @@ fn a_started_attempt_is_kept_running_in_jobs_db() {
                 b,
                 &urdr::StoreSpec {
                     path,
-                    mode: urdr::Mode::ReadOnly,
+                    mode: urdr::Mode::ReadOnly {
+                        readers: urdr::READERS,
+                    },
                     schema: Some(&crate::jobs_db::SCHEMA),
                 },
             )

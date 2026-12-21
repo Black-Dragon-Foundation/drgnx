@@ -120,15 +120,18 @@ How it is built (`nest.rs`, `forward.rs`):
 - **The end.** A stream ends (`End { complete: true }`) when its install is answered and no member is left and no
   answered call of a member is still waiting for its events. A listener that is stopped ends every stream with
   `complete: false`; the kernel's hangup ends them as complete as the tree knows.
+- **A call's events go to the stream that counted it.** An answered call's events go out after the answer, so its task
+  may exit on another answering thread first. Those events go to the stream that counted the call at its notification,
+  not to where the tree routes the task when they go out (a task that is gone is in no stream).
 - **One install per task.** A second install of a task that is in a subscription gets `EBUSY`, whichever thread asks
   first. One install runs at a time, from its decision to the result of its answer (the install gate), so a restarted install call (a signal) is decided afresh after the result of the removed one, and a task that the answer woke never sees an install that is half done. An install whose `ADDFD` fails is answered with the
   error (and `Loss(ListenerRefused)`), and only that subscription goes: the listener goes on.
 - **Pumps.** Each subscription has one pump thread, a bounded queue, a non-blocking socket and its own stop. The pump
   applies the `Hello` (call set, pid hiding) when it writes a frame. The end of the listener asks each pump to stop and
   joins it, so an inner supervisor that does not read never holds it.
-- **An inner supervisor must start before its tasks end.** A stream whose `Hello` is not read when the outer ends is
-  closed with its queued events unsent, and the inner reads `OuterGone`. At the end, what the socket takes without
-  waiting is written.
+- **An inner supervisor must start before its tasks end.** A stream whose `Hello` is not in its socket when the outer
+  ends is closed with its queued events unsent, and the inner reads `OuterGone`. A `Hello` that is there is read, also
+  when the pump thread first runs after the end. At the end, what the socket takes without waiting is written.
 - **Known limits.** A member that is killed with no notified `exit_group` keeps its stream open until the kernel's
   hangup. A task made before the install, whose parent was not seen make it, is matched by order of the parent's
   calls. A new thread takes the note of what covered the thread that made it; when two threads of one process made tasks and nobody can tell whose the new thread is, it is a member of the candidates' subscription (a record too wide only widens a stream; one too narrow could miss a call). A thread whose creator was never seen joins the subscription of any thread of its process. When the candidates are in more than one subscription, the thread is put in the lowest-numbered one and every one of them is marked: its stream ends with `End { complete: false }`, which the recorder reads as "key the whole tree".

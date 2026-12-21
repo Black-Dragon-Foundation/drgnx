@@ -44,12 +44,13 @@ impl Hub {
         b: &saman::Blocking,
         dir: &Path,
         bus: straumr::Bus,
+        disks: &urdr::disk::Disks,
         tree: &saman::tree::Tree,
     ) -> villa::Result<Arc<Service>> {
         if let Some(s) = self.service.get() {
             return Ok(s.clone());
         }
-        let s = Arc::new(Service::open(b, dir, bus)?);
+        let s = Arc::new(Service::open_on(b, dir, bus, disks)?);
         let held = s.clone();
         tree.blocking(
             saman::tree::Spec::new("streams", saman::tree::Kind::Store),

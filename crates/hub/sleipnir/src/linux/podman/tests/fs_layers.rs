@@ -24,6 +24,43 @@ fn the_fs_matrix_is_mounted_where_the_runner_names_it_and_refused_where_it_does_
     );
 }
 
+/// [D] pure (the install gate, 2026-12-20): the runner's installed bundle is its own, never a per-project opt-in: a job
+/// that asks gets the folder its `serve` runs from read-only at `/installed-bundle` and the variable that names it; a
+/// runner that runs from no bundle folder refuses it.
+#[test]
+fn the_installed_bundle_is_mounted_read_only_where_the_runner_runs_from_one() {
+    let mut r = req(&["ls"]);
+    r.features = vec![Feature::InstalledBundle];
+    let mut ra = RunnerArgs::local(TAG);
+    assert!(argv(&r, &caps(), &ra).is_err(), "no bundle folder here");
+    ra.installed_bundle = Some("/r/bin/0123456789abcdef".into());
+    let a = strs(argv(&r, &caps(), &ra).unwrap());
+    assert!(
+        a.windows(2)
+            .any(|w| w == ["-v", "/r/bin/0123456789abcdef:/installed-bundle:ro,z"]),
+        "{a:?}"
+    );
+    assert!(
+        a.windows(2)
+            .any(|w| w == ["-e", "DRGNX_TEST_INSTALLED_BUNDLE=/installed-bundle"]),
+        "{a:?}"
+    );
+    assert_eq!(
+        crate::serve::installed_bundle(
+            std::path::Path::new("/r"),
+            std::path::Path::new("/r/bin/0123456789abcdef/sleipnir")
+        ),
+        Some("/r/bin/0123456789abcdef".into())
+    );
+    assert_eq!(
+        crate::serve::installed_bundle(
+            std::path::Path::new("/r"),
+            std::path::Path::new("/usr/bin/sleipnir")
+        ),
+        None
+    );
+}
+
 /// [D] pure: the line reads only as `fs-matrix = "/abs/path"` under `[features]`; a path a mount option cannot carry
 /// is none.
 #[test]

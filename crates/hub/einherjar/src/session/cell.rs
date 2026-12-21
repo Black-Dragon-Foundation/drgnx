@@ -573,7 +573,7 @@ impl SessionCell {
         // the jobs it started that run now, from the exec registry: the one derivation of what it waits on
         let jobs = self
             .front()
-            .map(|f| f.exec().live().ids(&self.id))
+            .map(|f| running_ids(f.jobs(), &self.id))
             .unwrap_or_default();
         let status = life::status_of(&row, &lock(&self.core), !jobs.is_empty());
         let exit = life::exit_of(&row.life);

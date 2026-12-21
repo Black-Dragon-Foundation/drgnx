@@ -341,7 +341,7 @@ fn need_note(text: &str, op: &str) -> Result<(), WriteError> {
 fn check_to(to: &Option<String>) -> Result<(), WriteError> {
     match to.as_deref() {
         None | Some("user") => Ok(()),
-        Some(a) if crate::tools::identity::plain_id(a) => Ok(()),
+        Some(a) if crate::identity::plain_id(a) => Ok(()),
         Some(a) => Err(refused(format!(
             "{a:?} is not an agent's id (letters, digits and . _ : - only)"
         ))),

@@ -1483,6 +1483,7 @@ fn strs(c: &forseti::Canon, key: &str) -> Vec<String> {
 
 /// [D] pure (proof run 2026-12-13: a runner's container refuses the parse worker's sandbox unless the job asked for the
 /// `sandbox` feature): only the `hub-grammars` artifact and the `fsmatrix` stage (with `fs-matrix`) of the pack ask for it.
+/// The `install-gate` stage asks only for the runner's own `installed-bundle` (the runner faults of 2026-12-20).
 #[test]
 fn only_the_hub_grammars_artifact_and_the_fsmatrix_stage_ask_for_the_sandbox() {
     let p = pack();
@@ -1491,6 +1492,7 @@ fn only_the_hub_grammars_artifact_and_the_fsmatrix_stage_ask_for_the_sandbox() {
         let want: &[&str] = match e.name.as_str() {
             "hub-grammars" => &["sandbox"],
             "fsmatrix" => &["sandbox", "fs-matrix"],
+            "install-gate" => &["installed-bundle"],
             _ => &[],
         };
         assert_eq!(asked, want, "`{}`", e.name);

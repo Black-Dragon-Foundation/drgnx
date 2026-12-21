@@ -625,10 +625,25 @@ impl Queue {
         self.tell_owner(move |_, q, st| q.upgrade_done_in(st, &name));
     }
 
-    /// Runner NAME's features as its probe offered them.
-    pub async fn set_features(&self, name: &str, features: Vec<String>) -> villa::Result<()> {
+    /// The probe of runner NAME's `add` (FACTS, when it read them, and FEATURES), taken as its link's `probe-result` is.
+    pub async fn take_probe(
+        &self,
+        name: &str,
+        facts: Option<sleipnir::proto::Facts>,
+        features: Vec<String>,
+    ) -> villa::Result<()> {
         let name = name.to_string();
-        self.ask_owner(move |_, q, st| q.set_features_in(st, &name, features))
+        self.ask_owner(move |_, q, st| {
+            let now = q.now_secs();
+            Queue::take_probe_in(st, &name, facts.as_ref(), features, now);
+        })
+        .await
+    }
+
+    /// What the queue knows now of runner NAME's machine; none: no such runner.
+    pub async fn runner_facts(&self, name: &str) -> villa::Result<Option<RunnerFacts>> {
+        let name = name.to_string();
+        self.ask_owner(move |_, _, st| Queue::runner_facts_in(st, &name))
             .await
     }
 

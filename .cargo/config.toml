@@ -3,12 +3,20 @@ xtask = "run -p xtask --"
 
 # Linux builds carry tokio's unstable cfg, so `ratatoskr debug stacks` can dump the hub's tasks (tokio's `taskdump`
 # feature, on in `ratatoskr`'s Linux-only dependency table: docs/develop/hub.md, "Debug"). Nothing else reads the cfg:
-# no other unstable tokio API is used. macOS builds are unchanged. A `RUSTFLAGS` in the environment replaces this table;
-# the dump then says "task dump: not built in" and everything else builds as before.
+# no other unstable tokio API is used. macOS builds are unchanged. A `RUSTFLAGS` in the environment replaces these
+# tables; the dump then says "task dump: not built in" and everything else builds as before. The table matches only Linux
+# targets, so a wasm build (target_os "wasi") does not take the flag.
 [target.'cfg(target_os = "linux")']
-# Linux builds also compress the debug sections at the link (zlib; std's backtrace reader decodes zlib only): the test
-# programs are smaller on disk. The table matches only Linux targets, so a wasm build (target_os "wasi") takes neither flag.
-# The linker: no setting here. On x86_64-unknown-linux-gnu rustc links with its own LLD (`rust-lld`, the default since
-# Rust 1.90), which takes the flag above; `xtask/tests/build_profile.rs` reads `Linker: LLD` from a test program's
-# `.comment` section. Other targets (aarch64 Linux, the musl bundle, macOS) keep their target's default linker.
-rustflags = ["--cfg", "tokio_unstable", "-C", "link-arg=-Wl,--compress-debug-sections=zlib"]
+rustflags = ["--cfg", "tokio_unstable"]
+
+# The Linux gnu builds also compress the debug sections at the link (zlib; std's backtrace reader decodes zlib only): the
+# test programs are smaller on disk. Cargo joins these flags to the Linux table's above. The linker: no setting here. On
+# x86_64-unknown-linux-gnu rustc links with its own LLD (`rust-lld`, the default since Rust 1.90) through `cc`, which
+# takes the flag; `xtask/tests/build_profile.rs` reads `Linker: LLD` from a test program's `.comment` section.
+# aarch64-unknown-linux-gnu keeps its target's default linker (`cc`), which takes it too. The musl runner bundle is not
+# here: rustc calls its self-contained `rust-lld` without `cc`, and that refuses a `-Wl,` argument.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-Wl,--compress-debug-sections=zlib"]
+
+[target.aarch64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-Wl,--compress-debug-sections=zlib"]

@@ -80,6 +80,7 @@ fn disk(b: &saman::Blocking, commit: bool) -> Disk {
             b,
             &d.path().join("hub").join("streams"),
             f.bus.bus().clone(),
+            &urdr::disk::Disks::default(),
             &f.tree,
         )
         .unwrap();

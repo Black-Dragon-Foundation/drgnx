@@ -43,6 +43,20 @@ pub trait Host: starf::host::Host {
     ) -> Boxed<'a, Result<runstav::methods::gateway::Registration, Error>>;
     /// The gateway registration TOKEN ends.
     fn unregister_gateway<'a>(&'a self, token: &'a str) -> Boxed<'a, Result<bool, Error>>;
+    /// How a session's sandbox runs in a systemd scope of its own (the job runner's unit helpers).
+    fn session_units(&self) -> SessionUnits;
+}
+
+/// The job runner's unit helpers a session's launch uses ([`Host::session_units`]): plain functions, so a launch takes
+/// them onto a blocking thread.
+#[derive(Clone, Copy)]
+pub struct SessionUnits {
+    /// The user's systemd answers here.
+    pub systemd_user: fn(&saman::Blocking) -> bool,
+    /// SPEC run in a scope of its own for session SID with the memory cap MEMORY.
+    pub scope: fn(&saman::Blocking, draugr::Spec, &str, &str) -> draugr::Spec,
+    /// The name of session SID's scope unit.
+    pub unit_name: fn(&str) -> String,
 }
 
 impl<H: Host + ?Sized> Host for Arc<H> {
@@ -88,6 +102,9 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     }
     fn unregister_gateway<'a>(&'a self, token: &'a str) -> Boxed<'a, Result<bool, Error>> {
         (**self).unregister_gateway(token)
+    }
+    fn session_units(&self) -> SessionUnits {
+        (**self).session_units()
     }
 }
 

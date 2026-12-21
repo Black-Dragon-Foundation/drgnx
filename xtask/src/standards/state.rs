@@ -1203,8 +1203,31 @@ impl<'ast> Visit<'ast> for State<'_> {
                         &id,
                         "no-sqlite-open",
                         format!(
-                            "`{}` opens a SQLite file: every store is opened through `{}` (`open_store`, `open_readonly`)",
+                            "`{}` opens a SQLite file: every store is opened through `{}` (`open_store`, `open_probe`)",
                             full.join("::"),
+                            self.ctx.store_owner
+                        ),
+                    );
+                    break;
+                }
+            }
+        }
+        // a one-shot look at a file the process holds no store on is `open_probe`; a test may still use `open_readonly`
+        if !self.ctx.owns_store
+            && self.tests == 0
+            && let Some(id) = self.rule("no-sqlite-open")
+        {
+            for full in self.aliases.resolve(&segments(&e.path)) {
+                if let [first, open] = full.as_slice()
+                    && first == "urdr"
+                    && open == "open_readonly"
+                {
+                    self.hit(
+                        e.path.span(),
+                        &id,
+                        "no-sqlite-open",
+                        format!(
+                            "`urdr::open_readonly` in product code: a store's reads go through its read lane (`Handle::read`, `Reopen`), a one-shot look at a file the process holds no store on is `{}::open_probe`",
                             self.ctx.store_owner
                         ),
                     );

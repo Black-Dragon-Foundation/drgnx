@@ -66,13 +66,7 @@ fn local_default() -> Record {
         bundle: String::new(),
         arch: std::env::consts::ARCH.into(),
         os: std::env::consts::OS.into(),
-        cores: 0,
-        mem_mib: 0,
-        disk_free_gb: 0,
-        podman: String::new(),
         linger: false,
-        landlock_abi: 0,
-        features: vec![],
         speed: None,
         image: None,
         allow_own_account: false,
@@ -80,7 +74,6 @@ fn local_default() -> Record {
         io_pct: None,
         island: None,
         enabled: BTreeSet::new(),
-        mem_available_mib: None,
         host_keys: vec![],
         paused: None,
         local: LocalSwitches::default(),
@@ -107,17 +100,6 @@ impl Registry {
             .await
             .map_err(|e| failed(e.to_string()))?
             .unwrap_or_else(local_default))
-    }
-
-    /// This machine's row: its record's, its opt-ins shown as `PROJECT:FEATURE`.
-    async fn local_view(&self, rec: &Record) -> Result<wire::Runner, RegError> {
-        let mut shown = rec.clone();
-        shown.features = rec
-            .enabled
-            .iter()
-            .map(|(f, p)| format!("{p}:{}", f.name()))
-            .collect();
-        self.view(&shown).await
     }
 
     /// NAME paused by BY: kept in its record (a second pause keeps the first one's who and when), then the queue holds it
@@ -155,11 +137,7 @@ impl Registry {
             .set_paused(name, rec.paused.is_some())
             .await
             .map_err(owner)?;
-        if name == LOCAL {
-            self.local_view(&rec).await
-        } else {
-            self.view(&rec).await
-        }
+        self.view(&rec).await
     }
 
     /// This machine's switches: the ones P gives are kept in its record (BY at NOW: `jobs` off is its pause), the queue
@@ -221,7 +199,7 @@ impl Registry {
                 .set_local_features(rec.enabled.clone())
                 .await
                 .map_err(owner)?;
-            me.local_view(&rec).await
+            me.view(&rec).await
         })
         .await
     }

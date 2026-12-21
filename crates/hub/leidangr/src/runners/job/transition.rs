@@ -24,11 +24,22 @@ pub fn stall_retry(job: &Job, verdict: &Verdict, max: u32) -> bool {
 /// (`infra: setup`, e.g. podman slow under load), which says nothing of the job. Like a lost runner or a preemption it is
 /// no end and no strike for the runner; the job may be sent back MAX times (`jobs.sizing.infra-setup-max`, a count,
 /// never a time; two by default). The one rule that the transition, the store's count and the queue's strike read.
+///
+/// An artifact's build that the runner's side killed (`killed`, `killed from outside: WHO`, `oomd/killed`) goes back on
+/// the same count: a build makes the same files on each run, so a kill says nothing of it (the runner faults of
+/// 2026-12-20: a `hub-grammars` build killed under load failed the check that waited on it). A killed command still
+/// ends: its tests may be what made the kill.
 pub fn infra_retry(job: &Job, verdict: &Verdict, max: u32) -> bool {
+    use forseti::classify::infra;
+    let Verdict::Infra(why) = verdict else {
+        return false;
+    };
+    let killed =
+        why == infra::KILLED || why == infra::OOMD_KILLED || why.starts_with(infra::KILLED_OUTSIDE);
     job.spec.restartable
         && !matches!(job.kind, Kind::Server | Kind::Canary)
         && job.infra_requeues < max
-        && matches!(verdict, Verdict::Infra(why) if why == forseti::classify::infra::SETUP)
+        && (why == infra::SETUP || (killed && job.kind == Kind::Build))
 }
 
 /// Whether VERDICT is the end of an attempt of JOB that runs once more because the runner's controller froze that attempt
@@ -970,7 +981,12 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             | Phase::Offered { .. }
             | Phase::Detached { .. },
             Event::Verdict { verdict, .. },
-        ) if infra_retry(job, verdict, ctx.infra_setup_max) => Ok(requeue(Requeue::Setup)),
+        ) if infra_retry(job, verdict, ctx.infra_setup_max) => Ok(requeue(match verdict {
+            Verdict::Infra(why) if why != forseti::classify::infra::SETUP => {
+                Requeue::Killed(why.clone())
+            }
+            _ => Requeue::Setup,
+        })),
         (
             Phase::Running { site, .. } | Phase::Starting { site, .. } | Phase::Frozen { site, .. },
             Event::Verdict {

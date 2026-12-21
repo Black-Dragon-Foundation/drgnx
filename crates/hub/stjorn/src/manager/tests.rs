@@ -226,7 +226,7 @@ fn a_digest_leaves_out_what_the_manager_wrote_itself() {
 fn agent_start_args_carry_a_role_the_hub_refuses() {
     // the role is the user's: nothing a message says is read as a role
     assert_eq!(
-        serde_json::from_value::<norn::tools::manager::AgentStartArgs>(
+        serde_json::from_value::<verk::manager::AgentStartArgs>(
             json!({"profile": "p", "role": "manager"})
         )
         .unwrap()

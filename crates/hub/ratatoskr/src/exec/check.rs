@@ -11,7 +11,7 @@ use crate::runners::images::{Registry, TagDigests};
 use crate::runners::jobpack::{self, Source};
 use crate::runners::sync;
 use runstav::methods::runners::{
-    CheckParams, CheckPriority, CheckRole, CheckStarted, StageStarted,
+    CheckParams, CheckPriority, CheckRefusedData, CheckRole, CheckStarted, StageStarted,
 };
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -700,6 +700,35 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         .map_err(|e| error(ErrorCode::Internal, e.to_string()))??
     };
     let (found, planned) = planned;
+    // a stage that reads what another stage of this check writes would read the frozen, old file: the check is refused
+    // before any job, its record ends with the typed reason, and the answer carries it
+    if let Some(refused) = graph::conflicts(&planned, files.listing()) {
+        q.open_check(
+            CheckRec {
+                check: check.clone(),
+                project: project.clone(),
+                tree: format!("{}:{}", frozen.tree, tree_key),
+                commit: Some(frozen.commit.clone()),
+                worktree: Some(top.display().to_string()),
+                tag: p.tag.as_ref().map(|t| t.as_str().to_string()),
+                role: role_wire,
+                stages: vec![],
+                artifacts: vec![],
+                submitter: c.sid.clone().unwrap_or_else(|| "user".into()),
+                pipeline: found.pack.stages.iter().map(|e| e.name.clone()).collect(),
+                refused: Some(refused.clone()),
+            },
+            BTreeMap::new(),
+        )
+        .await
+        .map_err(villa_err)?;
+        let data = CheckRefusedData {
+            check: check.clone(),
+            refused: refused.clone(),
+        };
+        let data = serde_json::to_value(&data).map_err(|e| error(ErrorCode::Internal, e))?;
+        return Err(invalid(refused).with_data(data));
+    }
     // a fetch's build is given the files it names, never the whole tree (`Frozen::for_fetch`)
     // (it reads the base commit's `config` files from git: on a git thread)
     let frozen = keep_fetches_of(
@@ -942,6 +971,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             artifacts,
             submitter: c.sid.clone().unwrap_or_else(|| "user".into()),
             pipeline: found.pack.stages.iter().map(|e| e.name.clone()).collect(),
+            refused: None,
         },
         ends,
     )

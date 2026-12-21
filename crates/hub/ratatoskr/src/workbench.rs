@@ -348,8 +348,9 @@ fn same_process(key: &AgentId) -> bool {
         return false;
     }
     match key.hash() {
-        Some(hash) => crate::peer::start_of(pid)
-            .is_ok_and(|start| norn::tools::identity::start_hash(start) == hash),
+        Some(hash) => {
+            crate::peer::start_of(pid).is_ok_and(|start| norn::identity::start_hash(start) == hash)
+        }
         // an identity that is its pid alone cannot tell a reused pid; the hub waits and the session ends with the pid
         None => true,
     }

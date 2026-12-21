@@ -340,8 +340,8 @@ pub fn open(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<(urdr::Store, 
         e => villa::Error::io(format!("cannot open {}: {e}", path.display())),
     };
     let (store, handle) = urdr::Store::spawn(b, spec).map_err(fail)?;
-    // a request of jobs.db that stands still stops the queue: the watchdog counts its stall
-    store.beat().set_critical(true);
+    // a request of jobs.db that stands still stops the queue: the watchdog says `degraded`, it holds no ping
+    store.beat().set_health(saman::beat::Health::Service);
     Ok((store, handle))
 }
 

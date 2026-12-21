@@ -129,6 +129,7 @@ pub fn argv(image: &str, src: &Path, target: &Path) -> villa::Result<Vec<String>
         allowed: vec![],
         render_node: None,
         fs_matrix: None,
+        installed_bundle: None,
         tmp: None,
     };
     podman::argv(&req, &caps, &ra)

@@ -8,8 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use norn::tools::EditorAnswer;
-use runstav::methods::settings::{Explain, Proposed, SettingScope};
+use runstav::methods::settings::{EditorAnswer, Explain, Proposed, SettingScope};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 

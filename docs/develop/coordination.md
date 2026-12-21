@@ -152,8 +152,8 @@ conformance data). Rules:
   (see "Excise" below).
 - **Writers take the transaction.** Each `norn::write::*` writer takes `&mut WTx` (`urdr::graph::Tx`), runs its SQL
   through `tx.sql()` and the entity and link primitives with `&mut tx`; readers take the read connection (`&Tx`,
-  a plain `Connection`) and read the kept tables and the compat views. `CoordDb::read` runs on a read-only connection
-  of its own, outside any transaction.
+  a plain `Connection`) and read the kept tables and the compat views. `CoordDb::read` runs on a reader thread of
+  the file's read lane, outside any transaction.
 - **Hub keys are `meta`.** `write::meta` (`log-version`, `seen:AGENT`, `held:AGENT`, `rate-told:AGENT`,
   `event-pruned`) reads and writes the `meta` table, through the class guard (`setting:` keys are the user's). Since
   schema 23 `meta` is the one table of the keys and the schema number (`kv` and the read-only view are gone).
@@ -174,9 +174,10 @@ conformance data). Rules:
 - **Not ready.** While the graph writer is not ready (the opening rule failed or waits) a
   write is `NotReady` with the opening rule's text, and a read too. There is no read-only mode for a newer schema: a
   file of another schema is made again.
-- **Follows the file.** The hub's 2 s schema tick calls the writer's `tick` and `CoordDb::tick`: the writer runs its
-  rule again while not ready and opens a replaced file (R-T14-2); the read connection opens when not open and again
-  when the file's `(dev, inode)` changed. A read or write that finds the store not open asks the writer to look once
+- **Follows the file.** The hub's 2 s schema tick calls the writer's `tick`: the writer runs its rule again while not
+  ready and opens a replaced file (R-T14-2). The reads follow the file on their own: they run on the file's read lane
+  (`urdr::Reopen`), which opens at the first read and again when the file's `(dev, inode)` changed, checked on each
+  read. A read or write that finds the store not open asks the writer to look once
   itself first, so a `work.db` made or migrated after the hub started is used by the next call, the front's methods
   and the coordination tools alike, not 2 s later.
 - **Excise.** `write::CoordBlanker` (`write::blankers()`, added to every `urdr::graph::excise::excise` call) blanks
@@ -224,7 +225,7 @@ work.db has one writer: the hub (Ratatoskr). Every write below is a transaction 
 |---|---|---|---|
 | a card settled, a message sent or marked, an event, a review mark and its event | the front's `cards/settle`, `messages/send`, `messages/mark`, `events/add`, `review/mark` (`ratatoskr/src/coord.rs` on `norn::write`) | the editor (a user connection) | `user` |
 | jobs, tasks, leases, decisions, agents, cards, held counts, the daily prune | the hub's own runner and timers on `norn::write` (no wire method: the Lisp job runner's `coord/*` seam is gone) | the hub itself | `hub` (class `system`) |
-| what the coordination tools write | `norn::tools` on the same `CoordDb` (`Front.tools`) | agents, through the MCP hosting | `agent:SID` (or the outside agent's `ext:…`) |
+| what the coordination tools write | `verk` on the same `CoordDb` (`Front.tools`) | agents, through the MCP hosting | `agent:SID` (or the outside agent's `ext:…`) |
 
 A service connection's write is the hub's (`hub`, class `system`); an agent socket's is its session's. No other
 process writes these tables: an editor, the CLI and any Lisp reach them only through the hub's methods.
@@ -465,7 +466,7 @@ the user (below), also plans, specs and decision records in its project, as the 
 - Unbound, `work op=claim`, `work op=update`, `work op=complete`, `work op=plan`, `work op=plan_write`, `work op=records`, `work op=records_write` and
   `work op=decide` answer `T needs the user's
   binding for KIND agents in this folder (ratatoskr outside bind --kind KIND --root DIR --role worker); until then
-  report with work op=report_edit and work op=note` (`norn::tools::identity::outside_refusal`; DIR is the bridge's folder).
+  report with work op=report_edit and work op=note` (`norn::identity::outside_refusal`; DIR is the bridge's folder).
 - `escalate` answers `ask the user with work op=ask`.
 - `work op=send` counts against the same limit as the reports.
 - A `task` that names a job's task (`JOB#N`) is refused in `hello` and `work op=ask`.
@@ -486,17 +487,17 @@ of the bridge's own kind wins over it, and no bridge has the kind `any` (`Identi
   bridge in a project goes into the hub's `Bound` table (by id, each bridge with its guard's ticket; its guard leaves
   when the connection ends). A bound bridge is served the plan and record tools as well
   (`Sessions::outside_list_at`); the role read here only picks that list, and the bridge's `--tier core|process|full`
-  (`mcp/attach`'s `tier`, `process` when left out; `norn::tools::tools_for_tier`) picks its size.
+  (`mcp/attach`'s `tier`, `process` when left out; `verk::tools_for_tier`) picks its size.
 - **One list for sessions and outside agents.** A caller of a tool is one string, the actor: a session's `sid` or an
   outside agent's `ext:` id (`tools::plan::actor`). The hub side resolves it with `outside::who_for` (a session's columns,
   or an outside agent's binding read now with the caps) and `manager::gate_in`; `debug::agent::tool` and the
-  record-conflict door (`records::tool_call`) take both. `norn::tools::session_tools(sets, role)` is the one list a hub
+  record-conflict door (`records::tool_call`) take both. `verk::session_tools(sets, role)` is the one list a hub
   session is served (`Sessions::caller_for` makes the caller it is served from); the unit test
   `a_session_list_is_the_outside_full_list_plus_the_hub_only_tools` keeps it equal to `tools_for_tier(Full)` plus
   `HUB_ONLY_TOOLS` and the role's own tools, so a new tool is placed on purpose. The full tier adds the debugger's six
   tools and the conflict tools (`OUTSIDE_FULL_TOOLS`). The debugger's six (`OUTSIDE_DEBUG_TOOLS`) follow the hub
   sessions' rule: a `full` bridge gets them only when `Sessions::debug_wanted` holds for its home folder
-  (`norn::tools::outside_tools_at(tier, debug)`). What a caller is served has one owner, `norn::tools::surface`:
+  (`verk::outside_tools_at(tier, debug)`). What a caller is served has one owner, `verk::surface`:
   `Surface::of(&Caller)` is a pure function of the caller's state (kind, tier, role, tracker, debug, loaded rare tools)
   and the table, computed at each request and never stored. `Surface::resolve` answers a call with its body or a
   `Refusal` (one type, one text, one wire shape: a tool result with `isError`), `facade::render` makes the tool list
@@ -518,7 +519,7 @@ of the bridge's own kind wins over it, and no bridge has the kind `any` (`Identi
   no plan, and whether it acts on its own record ([The matrix in the hub](#the-matrix-in-the-hub-drgnx-ratatoskrsrcmatrix_gaters)).
 - **What it reaches:** through the tools' `exec` only `plans/get`, `plans/write`, `records/read` and
   `records/write` (`outside::outside_methods()`, composed from per-area slices: today `OUTSIDE_RECORD_METHODS`, and
-  the tool names likewise from `norn::tools::outside_tool_names()`; an area adds a slice and one line to each
+  the tool names likewise from `verk::outside_tool_names()`; an area adds a slice and one line to each
   composing function; any other method answers `M is not open to an outside agent`). Its
   scope is its project (`outside::scope_of`): records of that project, records of no project whose file lies under its
   root, and records of no project it wrote itself. The scope is checked before the matrix, so a record outside it
@@ -603,7 +604,7 @@ answers (JSON in the Lisp's key order; an empty list is `null`, as the Lisp's ni
 Lisp's. `tests/tools.rs` replays the cases `gen.el` makes by running the Lisp tools
 (`test/fixtures/coord-parity/tools-*.json`). `report.rs` has `hello`, `work op=report_edit`, `work op=report_test`, `work op=ask` and
 `work op=agents`; `job.rs` and `read.rs` have the rest. The hub's `Front` holds the one `Coord` (`Front.tools`, on the
-front's writer) and the list (`Front.tool_list`, `norn::tools::tools()`); its `Hub` (`coord::ToolHub`) answers
+front's writer) and the list (`Front.tool_list`, `verk::tools()`); its `Hub` (`coord::ToolHub`) answers
 `sessions()` from the front's own session table, at once, and `notify()` with the front's `events`, the record views
 and delivery.
 
@@ -651,7 +652,7 @@ measured by `tools_schema::the_tool_list_fits_the_budget` against the 24,000-byt
 tools and 36,000 bytes (about 9k tokens) for the 21 with the tracker set.
 
 **The tracker and graph tools** (`tools/tracker.rs`, `tools/graph.rs`; storage §6.1, §6.4) are `RichTool`s behind the
-same guard: `norn::tools::tools_for(ToolSets { tracker })` lists 22 tools, or the 16 above with `tracker: false`.
+same guard: `verk::tools_for(ToolSets { tracker })` lists 22 tools, or the 16 above with `tracker: false`.
 - **The caller** comes from the identity (`Caller::from_identity`) with the project of its folder, resolved once and
   kept in `Coord::projects()`. Writes register a new project; reads use only one the store knows. It is never an
   argument.
@@ -920,7 +921,7 @@ proposal).
 
 ### Jobs as tools, waking instead of polling (Ratatoskr)
 
-`norn/src/tools/jobs.rs` has the four job tools. They reach `exec/*` through `norn::tools::Hub::exec` as the calling
+`norn/src/tools/jobs.rs` has the four job tools. They reach `exec/*` through `verk::Hub::exec` as the calling
 session (`ToolHub::exec` in `coord.rs` calls `agent_core::serve` with an agent caller carrying the session id; the hub's
 own `Front` is bound once it is in its `Arc`). `job_result` and `job_log` of a running job of the caller are refused and
 counted (`Hub::wait_refused` → `Session::refuse_wait`); the permission gate refuses `execute` tool calls that wait
@@ -1323,4 +1324,4 @@ every prompt with a 429.
 The Rust tools: `crates/hub/norn/tests/tools.rs` (identity names refused on every tool, `user` never an
 identity, no identity reads only, outside agents kept off the job tools, the report limit and its card, path rules,
 `hello`'s cwd, a planted git hook and fsmonitor that never run, and the frozen cases of the old Lisp tools replayed)
-and the unit tests of `norn::tools::{identity, guard, report}`.
+and the unit tests of `verk::{identity, guard, report}`.

@@ -277,10 +277,10 @@ impl Hub {
     }
 
     /// What an agent's suggestion may name: a package or a plugin the catalog holds (`extensions_suggest`).
-    pub async fn fact(&self, id: &str) -> Option<norn::tools::extensions::ExtensionFact> {
+    pub async fn fact(&self, id: &str) -> Option<verk::extensions::ExtensionFact> {
         let index = self.index().await.ok()?;
         let row = &index.entry(id)?.row;
-        suggestible(row.kind).then(|| norn::tools::extensions::ExtensionFact {
+        suggestible(row.kind).then(|| verk::extensions::ExtensionFact {
             name: row.name.clone(),
             source: row.source.clone(),
         })

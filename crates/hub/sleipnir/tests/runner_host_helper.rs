@@ -453,6 +453,7 @@ mod relay_keys {
             allowed: vec![],
             render_node: None,
             fs_matrix: None,
+            installed_bundle: None,
             tmp: None,
         }
     }

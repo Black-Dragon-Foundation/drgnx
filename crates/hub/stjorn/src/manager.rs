@@ -890,7 +890,7 @@ pub async fn tool(f: &dyn Host, sid: &str, op: &'static str, args: Value) -> vil
             agent_start(f, &me, &who, a, &facts).await
         }
         "agent_message" => {
-            let a: norn::tools::manager::AgentMessageArgs = serde_json::from_value(args)
+            let a: verk::manager::AgentMessageArgs = serde_json::from_value(args)
                 .map_err(bad)
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             let w =
@@ -905,7 +905,7 @@ pub async fn tool(f: &dyn Host, sid: &str, op: &'static str, args: Value) -> vil
             Ok(json!({"sent": true}).to_string())
         }
         "agent_pause" => {
-            let a: norn::tools::manager::SessionArg = serde_json::from_value(args)
+            let a: verk::manager::SessionArg = serde_json::from_value(args)
                 .map_err(bad)
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             owned(f, sid, a.id.as_str()).map_err(|e| villa::Error::invalid(e.to_string()))?;
@@ -917,7 +917,7 @@ pub async fn tool(f: &dyn Host, sid: &str, op: &'static str, args: Value) -> vil
             Ok(json!({"paused": true}).to_string())
         }
         "agent_stop" => {
-            let a: norn::tools::manager::SessionArg = serde_json::from_value(args)
+            let a: verk::manager::SessionArg = serde_json::from_value(args)
                 .map_err(bad)
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             owned(f, sid, a.id.as_str()).map_err(|e| villa::Error::invalid(e.to_string()))?;
@@ -974,13 +974,13 @@ pub async fn tool(f: &dyn Host, sid: &str, op: &'static str, args: Value) -> vil
             Ok(json!(r).to_string())
         }
         "trial_merge" => {
-            let a: norn::tools::manager::TrialMergeArgs = serde_json::from_value(args)
+            let a: verk::manager::TrialMergeArgs = serde_json::from_value(args)
                 .map_err(bad)
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             trial_merge(f, &me, &who, a, &facts).await
         }
         "merge" => {
-            let a: norn::tools::manager::MergeArgs = serde_json::from_value(args)
+            let a: verk::manager::MergeArgs = serde_json::from_value(args)
                 .map_err(bad)
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             merge(f, &me, &who, a, &facts).await
@@ -1003,7 +1003,7 @@ async fn agent_start(
     f: &dyn Host,
     me: &Arc<dyn AgentSession>,
     who: &Who,
-    a: norn::tools::manager::AgentStartArgs,
+    a: verk::manager::AgentStartArgs,
     facts: &Facts,
 ) -> villa::Result<String> {
     let sid = me.id();
@@ -1234,7 +1234,7 @@ async fn trial_merge(
     f: &dyn Host,
     me: &Arc<dyn AgentSession>,
     who: &Who,
-    a: norn::tools::manager::TrialMergeArgs,
+    a: verk::manager::TrialMergeArgs,
     facts: &Facts,
 ) -> villa::Result<String> {
     let sid = me.id();
@@ -1270,7 +1270,7 @@ async fn merge(
     f: &dyn Host,
     me: &Arc<dyn AgentSession>,
     who: &Who,
-    a: norn::tools::manager::MergeArgs,
+    a: verk::manager::MergeArgs,
     facts: &Facts,
 ) -> villa::Result<String> {
     let sid = me.id();

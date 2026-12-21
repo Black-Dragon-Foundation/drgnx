@@ -2,14 +2,10 @@
 //! Each `tests/<name>.rs` is a module below, so the lib links once, not once per file. A file that needs a
 //! process of its own is a `[[test]]` of its own in Cargo.toml, with the reason there, and is named in `APART`.
 
-mod canary;
 mod parity;
 mod parsed;
 mod plugin_hooks;
 mod schema;
-mod tools;
-mod tools_schema;
-mod tracker_tools;
 
 /// The test files that are binaries of their own (Cargo.toml says why).
 const APART: &[&str] = &[];
@@ -86,33 +82,4 @@ pub(crate) fn seeded_work_db(b: &saman::Blocking, file: &std::path::Path, setup:
     }
     conn.execute_batch(&read_file(b, fixtures(b).join("work-db-unseed.sql")))
         .unwrap();
-}
-
-/// PROGRAM run with ARGS in CWD and exactly the environment ENV, to its end (a minute at most): through draugr, on a
-/// thread of its own, since a test that calls this may already run inside a runtime.
-pub(crate) fn run_child(
-    b2: &saman::Blocking,
-    program: impl Into<std::path::PathBuf>,
-    args: &[&str],
-    cwd: &std::path::Path,
-    env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
-) -> draugr::Output {
-    let spec = draugr::Spec {
-        program: program.into(),
-        args: args.iter().map(std::ffi::OsString::from).collect(),
-        env,
-        cwd: Some(cwd.to_path_buf()),
-        stdin_null: true,
-        pass_fds: Vec::new(),
-        new_session: false,
-    };
-    saman::join(
-        b2,
-        saman::spawn_thread("test-child", move |b| {
-            draugr::run(b, spec, std::time::Duration::from_secs(60))
-        })
-        .unwrap(),
-    )
-    .unwrap()
-    .unwrap()
 }

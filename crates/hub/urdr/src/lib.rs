@@ -10,11 +10,14 @@
 
 pub mod disk;
 pub mod graph;
+mod keeper;
 mod migrate;
 mod open;
 pub mod outbox;
+mod owned;
 pub mod pressure;
 pub mod readers;
+mod reopen;
 pub mod req;
 pub mod schema;
 mod sync;
@@ -28,15 +31,17 @@ use std::fmt;
 
 pub use migrate::new_instance;
 pub use open::{
-    Mode, StoreSpec, open_fixture, open_memory, open_readonly, open_scratch, open_store,
-    open_store_within, query_json, run_script, set_meta,
+    Mode, StoreSpec, open_fixture, open_memory, open_probe, open_readonly, open_scratch,
+    open_store, open_store_within, query_json, run_script, set_meta,
 };
+pub use owned::{Owned, ReadLane, open_owned};
+pub use reopen::Reopen;
 pub use rusqlite::types::Value;
 pub use rusqlite::{Connection, Transaction, params_from_iter};
 /// A store thread's stop, asked without the runtime (the hub's forced end): [`saman::owner::Stopper`].
 pub use saman::owner::Stopper;
 pub use schema::Schema;
-pub use thread::{Handle, Lane, Store};
+pub use thread::{Handle, Lane, READERS, Store};
 
 pub type Result<T> = std::result::Result<T, Error>;
 

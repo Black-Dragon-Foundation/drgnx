@@ -15,7 +15,9 @@ fn evictions(b2: &saman::Blocking, dir: &std::path::Path) -> i64 {
             b,
             &urdr::StoreSpec {
                 path,
-                mode: urdr::Mode::ReadOnly,
+                mode: urdr::Mode::ReadOnly {
+                    readers: urdr::READERS,
+                },
                 schema: Some(&crate::jobs_db::SCHEMA),
             },
         )

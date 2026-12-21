@@ -19,7 +19,7 @@ use forseti::passkey::TreeFile;
 use forseti::{
     ArtifactBuild, ArtifactKey, ArtifactUse, Canon, Derived, Expect, Kind, Role, Weight,
 };
-use runstav::methods::runners::Verdict;
+use runstav::methods::runners::{Refusal, Verdict};
 use sleipnir::artifact::image::{ImageEntry, TreeFiles};
 use sleipnir::proto::ManifestEntry;
 use vordr::jobs::{Class, Entry, ImageSrc, JobPack};
@@ -49,6 +49,8 @@ pub struct Planned {
     pub select: Option<String>,
     /// The stages it waits for.
     pub needs: Vec<String>,
+    /// The tree files it reads (its stage's `inputs` globs); empty: the whole tree.
+    pub inputs: Vec<String>,
     /// The command, `{rows}` kept as one item when a selection is made.
     pub argv: Vec<String>,
     /// The toolchain's image by digest (`name@sha256:…`), when it is a reference; an image artifact is a use instead.
@@ -872,6 +874,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         stage: w.stage.clone(),
         select: w.select.clone(),
         needs: e.needs.clone(),
+        inputs: e.inputs.clone(),
         argv,
         image: tc.and_then(|t| t.image),
         host: e.host,
@@ -909,6 +912,34 @@ pub fn graph(
         .collect::<villa::Result<Vec<Planned>>>()?;
     count_dependents(&mut planned);
     Ok(planned)
+}
+
+/// The first pair of stages of PLANNED where one reads a file of LISTING (the frozen tree) that another writes, as the
+/// typed reason to refuse the check; none: no such pair. A check freezes its tree once, and a stage's `writes` come back
+/// to the worktree at its end, never to that frozen tree: the reader would read the file as it was before the writer ran,
+/// and a `needs` edge does not change that. A reader's `inputs` say what it reads (none: the whole tree); a stage that
+/// reads its own writes is no pair.
+pub fn conflicts(planned: &[Planned], listing: &[(String, String)]) -> Option<Refusal> {
+    planned
+        .iter()
+        .filter(|w| !w.job.writes.is_empty())
+        .find_map(|w| {
+            planned.iter().filter(|r| r.stage != w.stage).find_map(|r| {
+                listing
+                    .iter()
+                    .map(|(p, _)| p.as_str())
+                    .find(|p| {
+                        w.job.writes.iter().any(|g| super::returned::glob_ok(g, p))
+                            && (r.inputs.is_empty()
+                                || r.inputs.iter().any(|g| forseti::artifact::glob_match(g, p)))
+                    })
+                    .map(|p| Refusal::ReadsAWrite {
+                        reader: r.stage.clone(),
+                        writer: w.stage.clone(),
+                        path: p.to_string(),
+                    })
+            })
+        })
 }
 
 /// Each planned job learns how many jobs of its check wait for it, through every level of `needs` (a build before
@@ -1422,6 +1453,57 @@ run = ["true"]
             assert_eq!(job("fixer").writes, ["Cargo.lock", "**/*.rs"]);
             assert_eq!(job("fixer").outputs, ["fix-report.json"]);
             assert!(job("lint").writes.is_empty());
+        })
+        .unwrap();
+    }
+
+    /// [D] (runner faults 6: `xtask-bin` ran beside `lock` in one check and built with the old Cargo.lock) a stage that
+    /// reads a file another stage of the same check writes is refused, the pair and the file named: a reader with
+    /// `inputs` that match the file, a reader with no `inputs` (the whole tree), with or without a `needs` edge; a reader
+    /// whose `inputs` miss the written files, and a writer alone, are no pair
+    #[test]
+    fn a_stage_that_reads_what_another_stage_of_the_check_writes_is_refused_by_name() {
+        saman::entry(|b| {
+            let text = pack_text(D).replace(
+                "[pipelines]",
+                "[[stage]]\nname = \"lock\"\ntoolchain = \"gcc\"\nrun = [\"true\"]\nclass = \"light\"\n\
+                 writes = [\"Cargo.lock\", \"**/Cargo.lock\"]\n\n\
+                 [[stage]]\nname = \"xb\"\ntoolchain = \"gcc\"\nrun = [\"true\"]\ninputs = [\"Cargo.lock\", \"src/**\"]\n\n\
+                 [[stage]]\nname = \"xb-after\"\ntoolchain = \"gcc\"\nrun = [\"true\"]\nneeds = [\"lock\"]\n\
+                 inputs = [\"Cargo.*\"]\n\n\
+                 [[stage]]\nname = \"src-only\"\ntoolchain = \"gcc\"\nrun = [\"true\"]\ninputs = [\"src/**\"]\n\n\
+                 [pipelines]",
+            );
+            let f = jobpack::discover(b, Role::Author, &Text(text))
+                .unwrap()
+                .unwrap();
+            let listing = vec![
+                ("src/a.c".to_string(), "b1".to_string()),
+                ("Cargo.lock".to_string(), "b2".to_string()),
+            ];
+            let refused = |w: &[&str]| {
+                let p = plan_with(b, &f, Role::Author, false, "stamp-a", w).unwrap();
+                conflicts(&p, &listing)
+            };
+            let pair = |reader: &str| {
+                Some(Refusal::ReadsAWrite {
+                    reader: reader.into(),
+                    writer: "lock".into(),
+                    path: "Cargo.lock".into(),
+                })
+            };
+            assert_eq!(refused(&["lock", "xb"]), pair("xb"));
+            assert_eq!(refused(&["xb", "lock"]), pair("xb"));
+            assert_eq!(refused(&["lock", "lint"]), pair("lint"), "no inputs: the whole tree");
+            assert_eq!(refused(&["xb-after"]), pair("xb-after"), "needs pulls the writer in");
+            assert_eq!(refused(&["lock", "src-only"]), None);
+            assert_eq!(refused(&["lock"]), None);
+            assert_eq!(refused(&["xb", "lint"]), None);
+            let words = pair("xb").unwrap().to_string();
+            assert!(
+                words.contains("`xb`") && words.contains("`lock`") && words.contains("`Cargo.lock`"),
+                "{words}"
+            );
         })
         .unwrap();
     }

@@ -219,7 +219,7 @@ pub fn run_with(b: &saman::Blocking, env: &Env, command: &StoreCommand, terminal
                 return 1;
             }
             if eitri::fs::present(b, &path) {
-                let copied = urdr::open_readonly(&path)
+                let copied = urdr::open_probe(&path)
                     .and_then(|c| urdr::schema::backup(b, &c, &path, &install));
                 if let Err(e) = copied {
                     return failed(&format!("{name}: the backup failed, nothing changed: {e}"));

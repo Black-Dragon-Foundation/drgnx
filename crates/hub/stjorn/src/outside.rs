@@ -14,9 +14,9 @@ use crate::host::Host;
 use crate::matrix_gate::ActionCtx;
 use crate::runner::effects::Scope;
 use norn::bindings;
+use norn::identity::Identity;
 use norn::matrix::Who;
 use norn::store::{CoordError, Tx};
-use norn::tools::Identity;
 use runstav::methods::Empty;
 use runstav::methods::outside::{BindParams, BindingRow, Bindings, UnbindParams};
 use runstav::registry::Class;
@@ -175,7 +175,7 @@ pub struct Attached {
     pub who: Identity,
     pub guard: Option<BoundGuard>,
     /// How many tools the bridge asked for (`mcp-bridge --tier`; `process` unless the front sets it).
-    pub tier: norn::tools::ToolTier,
+    pub tier: verk::ToolTier,
 }
 
 /// The binding's role for KIND in ROOT, read now.
@@ -241,12 +241,12 @@ impl Attached {
         Attached {
             who,
             guard,
-            tier: norn::tools::ToolTier::default(),
+            tier: verk::ToolTier::default(),
         }
     }
 
     /// This attachment serving TIER's tools (`mcp/attach`'s `tier`; left out: `process`).
-    pub fn at(self, tier: Option<norn::tools::ToolTier>) -> Attached {
+    pub fn at(self, tier: Option<verk::ToolTier>) -> Attached {
         Attached {
             tier: tier.unwrap_or_default(),
             ..self

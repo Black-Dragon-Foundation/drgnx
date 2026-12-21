@@ -263,7 +263,9 @@ impl VectorCache {
             b,
             StoreSpec {
                 path: path.clone(),
-                mode: Mode::ReadOnly,
+                mode: Mode::ReadOnly {
+                    readers: urdr::READERS,
+                },
                 schema: None,
             },
         )?;
@@ -309,7 +311,7 @@ impl VectorCache {
             mode: Mode::ReadWrite { file_mode: 0o600 },
             schema: Some(&CACHE_SCHEMA),
         };
-        let (store, handle) = Store::spawn_on(b, spec(), disks)?;
+        let (store, handle) = Store::spawn_on(b, spec(), disks, saman::beat::Health::Shown)?;
         // a new file's identity is the store thread's first request (the caller needs no runtime): the file has one
         // writer from its first statement
         let (fp, record) = (fp_hex.to_string(), record_json.to_string());
@@ -826,7 +828,7 @@ impl VectorCache {
 
 /// PATH's `meta.fingerprint`, read without a write, must be FP_HEX (a file not stamped yet passes).
 fn check_fingerprint(path: &Path, fp_hex: &str) -> Result<(), StoreError> {
-    let c = urdr::open_readonly(path)?;
+    let c = urdr::open_probe(path)?;
     match urdr::meta(&c, "fingerprint")? {
         Some(f) if f != fp_hex => Err(StoreError::Mismatch(format!(
             "{} holds the vectors of fingerprint {f}, not {fp_hex}",

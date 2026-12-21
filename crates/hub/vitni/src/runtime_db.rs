@@ -136,9 +136,10 @@ pub fn open_on(
     // a file another connection holds past the open's own wait (`stund`'s clock) is `urdr::Error::Busy` (the store and the
     // wait): the hub lock lets one hub run and an ended process holds no lock, so it is a real fault and the start ends
     // with it
-    let (store, handle) = urdr::Store::spawn_on(b, spec(), disks).map_err(fail)?;
-    // a request of runtime.db that stands still stops the hub's work: the watchdog counts its stall
-    store.beat().set_critical(true);
+    // a request of runtime.db (its open too) that stands still stops the hub's work: the watchdog says `degraded`, it
+    // holds no ping
+    let (store, handle) =
+        urdr::Store::spawn_on(b, spec(), disks, saman::beat::Health::Service).map_err(fail)?;
     Ok((store, handle))
 }
 

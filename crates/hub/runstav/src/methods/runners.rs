@@ -1084,6 +1084,49 @@ pub struct CheckEnded {
     /// The artifact keys its stages used.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub artifacts: Vec<String>,
+    /// Why the hub refused the check before it made a job (the check then has no stages and its verdict is fail);
+    /// none for a check that ran. Boxed: a check that ran has none, and an inline reason would make every end large.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<Box<Refusal>>,
+}
+
+/// Why the hub refused a check before it made a job. The check's record keeps it ([`CheckEnded::refused`]), and the
+/// `jobs/check` error (`invalid-params`) carries it in its `data` ([`CheckRefusedData`]).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Refusal {
+    /// Stage `reader` reads `path`, which stage `writer` of the same check writes. A check freezes its tree once, and
+    /// the writer's changes come back to the worktree at its end, never to that tree: the reader would read the file as
+    /// it was before (a `needs` edge does not change that). Run the writer first, then the reader.
+    ReadsAWrite {
+        reader: String,
+        writer: String,
+        path: String,
+    },
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::ReadsAWrite {
+                reader,
+                writer,
+                path,
+            } => write!(
+                f,
+                "stage `{reader}` reads `{path}`, which stage `{writer}` of this check writes: run `{writer}` first \
+                 (its patch is applied to your tree), then `{reader}`"
+            ),
+        }
+    }
+}
+
+/// The `data` of the `jobs/check` error for a refused check: the check's id (its record keeps the reason) and the reason.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CheckRefusedData {
+    pub check: String,
+    pub refused: Refusal,
 }
 
 /// `jobs/check`'s params: the worktree, the stage words (a stage, `STAGE=SELECTOR`, or a pipeline of the project file)

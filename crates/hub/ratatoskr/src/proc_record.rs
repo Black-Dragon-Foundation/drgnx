@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use draugr::groups::Owner;
-use saman::beat::Beat;
+use saman::beat::{Beat, Health};
 use stund::real::timeout;
 use tokio::sync::{oneshot, watch};
 
@@ -237,7 +237,12 @@ async fn write_rows(db: urdr::Handle, delta: Delta) -> villa::Result<()> {
 /// has its row too. Call it after [`reap_recorded`] and before the first child of the hub's own is spawned.
 pub fn start(db: urdr::Handle) -> Recorder {
     let changes = draugr::groups::subscribe();
-    let beat = Beat::new("proc-record", &["write"], Duration::from_secs(10), false);
+    let beat = Beat::new(
+        "proc-record",
+        &["write"],
+        Duration::from_secs(10),
+        Health::Shown,
+    );
     let (tx, synced) = watch::channel(0);
     let (stop, stop_rx) = oneshot::channel();
     let (done_tx, done) = oneshot::channel();

@@ -967,6 +967,52 @@ fn an_attempt_that_could_not_start_runs_again_up_to_the_bound_then_fails_typed()
     .unwrap();
 }
 
+// [D] pure (the check ts-full2, 2026-12-20: the `hub-grammars` build's attempt was killed on the runner, `infra: killed`,
+// and the job that needed it ended "input hub-grammars failed: killed", although the build passed when it ran again): a
+// restartable build whose attempt the runner side killed (`killed`, `killed from outside: …`, `oomd/killed`) goes back to
+// the queue with no end, counted with the attempts that could not start; a job that is no build ends at the kill.
+#[test]
+fn a_killed_builds_attempt_runs_again_and_a_killed_command_ends() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        let killed = [
+            forseti::classify::infra::KILLED.to_string(),
+            format!(
+                "{}: podman kill of c",
+                forseti::classify::infra::KILLED_OUTSIDE
+            ),
+            forseti::classify::infra::OOMD_KILLED.to_string(),
+        ];
+        for (n, why) in killed.iter().enumerate() {
+            let (xb, xc, xd) = (format!("xb{n}"), format!("xc{n}"), format!("xd{n}"));
+            s.submit(build(&xb, &format!("k{n}")), &ctx(100)).unwrap();
+            s.submit(job(&xc, &[xb.as_str()]), &ctx(100)).unwrap();
+            s.submit(job(&xd, &[]), &ctx(100)).unwrap();
+            running_on(&mut s, &xb, "r1", 101);
+            let fx = s
+                .apply(&xb, Event::verdict(Verdict::Infra(why.clone())), &ctx(110))
+                .unwrap();
+            assert!(
+                matches!(phase(&s, &xb), Phase::Ready { .. }),
+                "{why}: {:?}",
+                phase(&s, &xb)
+            );
+            assert!(
+                fx.iter().all(|(_, e)| !matches!(e, Effect::Ended(_))),
+                "{why}: a killed build that runs again is no end: {fx:?}"
+            );
+            assert_eq!(s.get(&xb).unwrap().infra_requeues, 1, "{why}");
+            assert!(s.get(&xc).unwrap().phase.ended().is_none(), "{why}");
+            running_on(&mut s, &xd, "r1", 111);
+            s.apply(&xd, Event::verdict(Verdict::Infra(why.clone())), &ctx(112))
+                .unwrap();
+            assert!(matches!(phase(&s, &xd), Phase::Ended(_)), "{why}");
+        }
+    })
+    .unwrap();
+}
+
 // [D] pure (a file; the switch proof of 2026-12-12: the runner's ladder evicted the toolchain image's build, and every job
 // that needed the image ended "needed job failed"): an attempt its runner's ladder evicted is the machine's, not the
 // job's. A job that may run again goes back to the queue with its reason and no end, so the jobs that need it keep

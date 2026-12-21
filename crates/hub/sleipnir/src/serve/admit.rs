@@ -112,8 +112,13 @@ pub fn admit(here: &Here<'_>, last: LastStart, offer: &Offer) -> Result<Admitted
     let exp = offer.expected.unwrap_or_else(|| unknown(offer.spec));
     // the machine's own checks (pressure is the controller's), the room by the frame's one formula, then the grant
     forseti::admit::machine_checks(&job, &exp, &m, limits).map_err(Refused::wait)?;
-    forseti::control::admit_room(&offer.est, offer.spec.mem_mib.min, frame)
-        .map_err(Refused::wait)?;
+    // a health check's canary (`true`, at most 256 MiB, a minute) proves that the runner runs a job: it passes the room,
+    // which a loaded machine holds for long (the runner faults of 2026-12-20: every canary was turned down under load, so
+    // the check could never tell); the machine's own checks (the battery, the disk) still hold it
+    if offer.spec.kind != forseti::Kind::Canary {
+        forseti::control::admit_room(&offer.est, offer.spec.mem_mib.min, frame)
+            .map_err(Refused::wait)?;
+    }
     let est_mib = offer.est.mem_p95_mib.unwrap_or(offer.spec.mem_mib.min);
     let (grant, jobs) = forseti::grant::grant_for(offer.spec, &offer.est, est_mib, offer.guard_mib);
     Ok(Admitted { grant, jobs })
@@ -306,6 +311,63 @@ mod tests {
                     .next()
                     .is_none(),
                 "an admission wrote a file"
+            );
+        })
+        .unwrap();
+    }
+
+    /// [D] (the runner faults of 2026-12-20: "turned down: needs 0 MiB of memory; -764 MiB is free for jobs") A health
+    /// check's canary passes the room of a loaded machine, so the check tells whether the runner runs a job; a job of
+    /// any other kind with the same need waits for room.
+    #[test]
+    fn a_canary_passes_the_room_of_a_loaded_machine() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let p = probe(b, d.path());
+            let limits = Limits {
+                disk: forseti::disk::DiskRules {
+                    stop_below_gb: 0,
+                    ..forseti::disk::DiskRules::standard()
+                },
+                ..Limits::for_role(MachineRole::Dedicated, 16384, 8)
+            };
+            let frame = StateFrame {
+                free_for_jobs_mib: -764,
+                ..roomy()
+            };
+            let mut canary = spec(64);
+            canary.kind = Kind::Canary;
+            let offer = Offer {
+                id: "health1",
+                attempt: 1,
+                spec: &canary,
+                priority: Priority::P1,
+                expected: None,
+                island: None,
+                disk_unused_gib: 0,
+                est: Default::default(),
+                guard_mib: 7168,
+            };
+            let got = admit(
+                &here(b, &lp(&p), &limits, &frame),
+                LastStart::default(),
+                &offer,
+            );
+            assert!(got.is_ok(), "{got:?}");
+            let test = spec(64);
+            let offer = Offer {
+                spec: &test,
+                ..offer
+            };
+            let refused = admit(
+                &here(b, &lp(&p), &limits, &frame),
+                LastStart::default(),
+                &offer,
+            )
+            .unwrap_err();
+            assert!(
+                matches!(refused.reason, Some(WaitReason::NoRoom { .. })),
+                "{refused:?}"
             );
         })
         .unwrap();

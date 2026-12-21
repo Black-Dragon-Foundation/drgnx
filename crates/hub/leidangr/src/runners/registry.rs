@@ -133,7 +133,11 @@ impl From<LinkError> for RegError {
     }
 }
 
-/// A runner as the hub keeps it. The facts are from the probe at `add` (and each check); the rest is the user's.
+/// A runner as the hub keeps it: its identity (the host, where its folder is, its bundle, the architecture and OS its
+/// bundle is for, linger, which its link needs) and what the user set. What a probe reads of the machine (cores, memory,
+/// free disk, podman, landlock, features) is the queue's alone ([`super::queue::RunnerFacts`]), read fresh for each row
+/// (the runner faults of 2026-12-20: the record's copy from `add` was the list's stale free disk and its missing
+/// `fs-matrix`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     pub name: String,
@@ -149,14 +153,8 @@ pub struct Record {
     pub bundle: String,
     pub arch: String,
     pub os: String,
-    pub cores: u32,
-    pub mem_mib: u64,
-    pub disk_free_gb: u64,
-    pub podman: String,
     pub linger: bool,
-    pub landlock_abi: u32,
-    #[serde(default)]
-    pub features: Vec<String>,
+    /// The bench's speed at `add`.
     #[serde(default)]
     pub speed: Option<f64>,
     /// The image its health check's canary and its bench ran in, by digest.
@@ -178,10 +176,6 @@ pub struct Record {
     /// (feature, project). `serve` gets them at every start; the queue offers them (see `queue::advertised`).
     #[serde(default)]
     pub enabled: BTreeSet<(Feature, ProjectId)>,
-    /// The memory the host had available at its last probe, MiB: the runner list's room for jobs until the runner's
-    /// first ready.
-    #[serde(default)]
-    pub mem_available_mib: Option<u64>,
     /// The host keys the user confirmed at `add` (`algo base64` lines): the one store of the pin. The ssh config's
     /// `known_hosts` file is rendered from them; none means the user's own `known_hosts` decides.
     #[serde(default)]
@@ -198,6 +192,8 @@ pub struct Record {
 #[cfg(test)]
 mod budgeted;
 mod connect;
+#[cfg(test)]
+mod install_gate;
 mod pause;
 mod redial;
 mod reserve;
@@ -496,8 +492,6 @@ struct Probe {
     missing: Vec<Missing>,
     limits: Option<String>,
     features: Vec<String>,
-    /// The memory the host had available, MiB.
-    mem_available_mib: u64,
 }
 
 impl Registry {
@@ -717,8 +711,8 @@ impl Registry {
                         missing,
                         limits,
                         features,
-                        mem_available_mib,
-                    })) => result = Some((facts, missing, limits, features, mem_available_mib)),
+                        ..
+                    })) => result = Some((facts, missing, limits, features)),
                     Ok(Some(_)) => {}
                     Ok(None) => {
                         return Err(failed(format!("{name}: serve ended before it answered")));
@@ -728,7 +722,7 @@ impl Registry {
             }
             Ok((hello.expect("hello-ok"), result.expect("probe-result")))
         };
-        let ((boot_id, linger, mut missing), (facts, more, limits, features, mem_available_mib)) =
+        let ((boot_id, linger, mut missing), (facts, more, limits, features)) =
             crate::clock::timeout(PROBE, read).await.map_err(|_| {
                 failed(format!(
                     "{}: serve didn't answer in {} s",
@@ -755,7 +749,6 @@ impl Registry {
             missing,
             limits,
             features,
-            mem_available_mib,
         })
     }
 
@@ -1172,13 +1165,7 @@ impl Registry {
             bundle,
             arch,
             os: String::new(),
-            cores: 0,
-            mem_mib: 0,
-            disk_free_gb: 0,
-            podman: String::new(),
             linger: true,
-            landlock_abi: 0,
-            features: vec![],
             speed: None,
             image: None,
             allow_own_account: own_account,
@@ -1186,7 +1173,6 @@ impl Registry {
             io_pct: None,
             island: None,
             enabled: BTreeSet::new(),
-            mem_available_mib: None,
             host_keys: keys
                 .iter()
                 .map(|k| format!("{} {}", k.algo, super::cloud::b64(&k.blob)))
@@ -1196,15 +1182,9 @@ impl Registry {
         };
         let probe = self.probe_serve(&rec).await?;
         rec.linger = probe.linger;
-        rec.mem_available_mib = Some(probe.mem_available_mib);
+        // the OS family names its bundle; the machine's other facts go to the queue with the link ([`Self::finish_add`])
         if let Some(f) = &probe.facts {
             rec.os = f.os.clone();
-            rec.cores = f.cores;
-            rec.mem_mib = f.mem_mib;
-            rec.disk_free_gb = f.disk_free_gb;
-            rec.podman = f.podman_version.clone();
-            rec.landlock_abi = f.landlock_abi;
-            rec.features = probe.features.clone();
         }
         Ok((rec, probe))
     }
@@ -1370,6 +1350,12 @@ impl Registry {
             self.take_back(&rec.name, reserve).await;
             return Err(e);
         }
+        // the add's probe is the runner's first: the queue takes it as it takes a link's `probe-result`
+        self.cfg
+            .queue
+            .take_probe(&rec.name, probe.facts.clone(), probe.features.clone())
+            .await
+            .map_err(owner)?;
         Ok(())
     }
 
@@ -1445,12 +1431,6 @@ impl Registry {
             .queue
             .dial(&*self.cfg.transport, &cfg, self.remote(rec, &cfg))
             .await?;
-        // what it offered at its last probe, until its next health check reads them again
-        self.cfg
-            .queue
-            .set_features(&rec.name, rec.features.clone())
-            .await
-            .map_err(owner)?;
         self.cfg
             .queue
             .set_enabled(&rec.name, rec.enabled.clone())
@@ -1514,6 +1494,21 @@ impl Registry {
         let terms = self.cfg.queue.free_terms(&r.name).await.map_err(owner)?;
         let load = self.cfg.queue.load(&r.name).await.map_err(owner)?;
         let reserve = self.reserve_of(&r.name).await?;
+        // the machine's facts are the queue's, read now; a runner not probed yet has none (0 and empty)
+        let facts = self.cfg.queue.runner_facts(&r.name).await.map_err(owner)?;
+        let probe = facts.as_ref().and_then(|f| f.probe.clone());
+        let features = if r.name == super::queue::LOCAL {
+            // this machine's opt-ins as `PROJECT:FEATURE`, from its record (their one store)
+            r.enabled
+                .iter()
+                .map(|(f, p)| format!("{p}:{}", f.name()))
+                .collect()
+        } else {
+            facts
+                .as_ref()
+                .map(|f| f.features.clone())
+                .unwrap_or_default()
+        };
         Ok(wire::Runner {
             name: r.name.clone(),
             host: r.host.clone(),
@@ -1524,13 +1519,13 @@ impl Registry {
             prefix: r.prefix.clone(),
             arch: r.arch.clone(),
             os: r.os.clone(),
-            cores: r.cores,
-            mem_mib: r.mem_mib,
-            disk_free_gb: r.disk_free_gb,
-            podman: r.podman.clone(),
+            cores: probe.as_ref().map_or(0, |p| p.cores),
+            mem_mib: probe.as_ref().map_or(0, |p| p.mem_mib),
+            disk_free_gb: facts.as_ref().and_then(|f| f.disk_free_gb).unwrap_or(0),
+            podman: probe.as_ref().map(|p| p.podman.clone()).unwrap_or_default(),
             linger: r.linger,
-            landlock_abi: r.landlock_abi,
-            features: r.features.clone(),
+            landlock_abi: probe.as_ref().map_or(0, |p| p.landlock_abi),
+            features,
             speed: r.speed,
             state,
             strikes,

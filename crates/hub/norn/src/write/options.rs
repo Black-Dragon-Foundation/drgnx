@@ -173,6 +173,50 @@ pub fn record(tx: &mut Tx<'_>, changes: &[OptionChange]) -> Result<(), WriteErro
     Ok(())
 }
 
+/// An agent's one setting (the `settings_change` tool): VALUE into the option ID (made in PROJECT when new; a
+/// retired one comes back), in TX. The store's rule for kind `option` checks the author's grant on the write.
+pub fn put_value(
+    tx: &mut Tx<'_>,
+    id: &str,
+    project: Option<i64>,
+    value: &str,
+) -> Result<(), WriteError> {
+    match entity::by_id(tx.sql(), id)? {
+        None => {
+            entity::create(
+                tx,
+                EntityNew {
+                    id: id.into(),
+                    kind: "option".into(),
+                    project,
+                    title: None,
+                    status: None,
+                    body: None,
+                    priority: None,
+                    assignee: None,
+                    data: serde_json::json!({ "value": value }),
+                    origin: Origin::Recorded,
+                    source: None,
+                },
+            )?;
+        }
+        Some(cur) if cur.kind != "option" => {
+            return Err(refused(format!("{id} is stored as a {}", cur.kind)));
+        }
+        Some(cur) => {
+            entity::unretire(tx, cur.n)?;
+            let changes = Changes {
+                data_patch: Some(serde_json::json!({ "value": value, "redacted": null })),
+                ..Changes::default()
+            };
+            if let Update::Conflict { .. } = entity::update(tx, cur.n, None, changes)? {
+                return Err(refused(format!("{id} changed meanwhile")));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

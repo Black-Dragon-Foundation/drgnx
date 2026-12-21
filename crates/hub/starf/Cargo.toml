@@ -20,13 +20,13 @@ eykt = { path = "../eykt", version = "0.1.0" }
 vitni = { path = "../vitni", version = "0.1.0" }  # the writer of work.db (coord)
 hattr = { path = "../hattr", version = "0.1.0" }
 kall = { path = "../kall", version = "0.1.0" }
-leidangr = { path = "../leidangr", version = "0.1.0" }  # the machines' queue (runners::queue)
 stjorn = { path = "../stjorn", version = "0.1.0" }
 runstav = { path = "../runstav", version = "0.1.0" }
 urdr = { path = "../urdr", version = "0.1.0" }
 stund = { path = "../stund", version = "0.1.0" }  # a schedule or a lease where a wait is not an event's
 straumr = { path = "../straumr", version = "0.1.0" }  # the machines' changes on the bus (`Machines::publish_to`)
 norn = { path = "../norn", version = "0.1.0" }
+verk = { path = "../verk", version = "0.1.0" }  # the tools' types a plan's effects and conclusions use
 saga = { path = "../saga", version = "0.1.0" }  # the plans' and specs' text (task_effects, comments)
 gleipnir = { path = "../gleipnir", version = "0.1.0" }  # the shell tracer (trace::shell)
 vegvisir = { path = "../vegvisir", version = "0.1.0" }  # a runner's facts (machines)

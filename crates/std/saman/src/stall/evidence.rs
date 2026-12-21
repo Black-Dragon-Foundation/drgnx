@@ -50,6 +50,9 @@ struct Seen {
     at: Instant,
     workers: Vec<(i64, Duration, Duration)>,
     throttled: Option<Duration>,
+    /// The hub's cgroup's `io.pressure` `some total=` so far: the counter's last value, kept here with the look that read
+    /// it (this reader is its one owner), so the growth over a lateness is the difference of two looks.
+    io_total: Option<Duration>,
 }
 
 fn looks() -> &'static Mutex<VecDeque<Seen>> {
@@ -77,6 +80,10 @@ fn own_cgroup() -> Option<String> {
 
 fn throttled_now() -> Option<Duration> {
     judge::parse_throttled(&text(&format!("{}/cpu.stat", own_cgroup()?))?)
+}
+
+fn io_total_now() -> Option<Duration> {
+    judge::parse_pressure_total(&text(&format!("{}/io.pressure", own_cgroup()?))?)
 }
 
 fn pressure_now() -> Option<judge::Pressure> {
@@ -113,6 +120,7 @@ impl Source for Linux {
             at: now,
             workers: workers_now(),
             throttled: throttled_now(),
+            io_total: io_total_now(),
         };
         let mut looks = crate::lock(looks());
         looks.push_back(seen);
@@ -132,7 +140,7 @@ impl Source for Linux {
         }
         let now = stund::real::instant();
         let threads: Vec<ThreadNow> = super::threads_now();
-        let (base_workers, base_throttle) = {
+        let (base_workers, base_throttle, base_io) = {
             let looks = crate::lock(looks());
             let Some(base) = looks
                 .iter()
@@ -142,7 +150,7 @@ impl Source for Linux {
             else {
                 return Evidence::Unavailable;
             };
-            (base.workers.clone(), base.throttled)
+            (base.workers.clone(), base.throttled, base.io_total)
         };
         let current = workers_now();
         if current.is_empty() {
@@ -152,6 +160,7 @@ impl Source for Linux {
             .iter()
             .filter_map(|t| {
                 let (_, cpu, wait) = *current.iter().find(|(tid, _, _)| *tid == t.tid)?;
+                let pc = super::pc_of(t.tid);
                 let (bcpu, bwait) = base_workers
                     .iter()
                     .find(|(tid, _, _)| *tid == t.tid)
@@ -163,6 +172,10 @@ impl Source for Linux {
                     wchan: t.wchan.clone(),
                     on_cpu: cpu.saturating_sub(bcpu),
                     run_wait: wait.saturating_sub(bwait),
+                    // where the worker is now: the readers of a held poll, for a worker that no poll names
+                    call: super::syscall_of(t.tid),
+                    pc,
+                    pc_present: pc.and_then(super::pc_present),
                 })
             })
             .collect();
@@ -170,10 +183,15 @@ impl Source for Linux {
             (Some(n), Some(b)) => Some(n.saturating_sub(b)),
             _ => None,
         };
+        // the cgroup's counter grew by the time some task of it waited for the disk over the lateness
+        let io_stalled = match (io_total_now(), base_io) {
+            (Some(n), Some(b)) => n.saturating_sub(b),
+            _ => Duration::ZERO,
+        };
         Evidence::Read {
             workers,
             throttled,
-            pressure: pressure_now(),
+            pressure: pressure_now().map(|p| judge::Pressure { io_stalled, ..p }),
         }
     }
 }

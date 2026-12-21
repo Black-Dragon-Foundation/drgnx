@@ -1,5 +1,5 @@
 //! MCP hosting (docs/develop/hub.md, "Sessions and their sockets"; design §5.8, K3): the coordination tools
-//! (`norn::tools`) on a socket per session, and on the main socket for an outside agent's bridge.
+//! (`verk`) on a socket per session, and on the main socket for an outside agent's bridge.
 //!
 //! - **The socket is the identity.** `mcp/session` mints `mcp.sock` in the session's directory
 //!   (`runstav::paths::session_dir`, Gleipnir 13b's: one directory per session, beside its agent `hub.sock` when it
@@ -28,8 +28,7 @@ use crate::front::Front;
 use crate::hello::Session;
 use crate::peer;
 use mimir::{Limits, ServerInfo, Tool};
-use norn::tools::surface::{Caller, Loaded};
-use norn::tools::{Coord, Ctx, Identity, ToolTier};
+use norn::identity::Identity;
 use runstav::methods::hub::McpStatus;
 use runstav::methods::mcp::{SessionAnswer, SessionParams};
 use runstav::paths::{self, Env};
@@ -43,6 +42,8 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::UnixListener;
 use tokio_util::sync::CancellationToken;
+use verk::surface::{Caller, Loaded};
+use verk::{Coord, Ctx, ToolTier};
 
 /// The connections one session socket serves at once.
 pub const MAX_CONNECTIONS: usize = 4;
@@ -53,9 +54,9 @@ const SID_HEX: usize = 12;
 /// The coordination tools, shared by every connection.
 pub type ToolList = Arc<[Box<dyn Tool<Ctx>>]>;
 
-/// A tool on a session's socket: before its call, the hub's `before-tool` hooks ([`norn::tools::Hub::before_tool`]:
+/// A tool on a session's socket: before its call, the hub's `before-tool` hooks ([`verk::Hub::before_tool`]:
 /// they may refuse it, or change its arguments, which its schema then checks again); once its call ends, the hub
-/// reads what it wrote ([`norn::tools::Hub::after_tool`]), then it answers.
+/// reads what it wrote ([`verk::Hub::after_tool`]), then it answers.
 struct AfterTool(Box<dyn Tool<Ctx>>);
 
 impl Tool<Ctx> for AfterTool {
@@ -88,7 +89,7 @@ impl Tool<Ctx> for AfterTool {
                 if let (Some(args), Identity::Session { sid, .. }) = (&recorded, &ctx.1) {
                     // recorded as the agent calls it (the tool and its `{op, args}`, the call the replayer's mock sends
                     // as it is), not as the body
-                    let (called, arguments) = match norn::tools::table::row_of(self.0.name()) {
+                    let (called, arguments) = match verk::table::row_of(self.0.name()) {
                         Some(row) if !row.op.is_empty() && row.name != row.tool => (
                             row.tool.to_owned(),
                             serde_json::json!({"op": row.op, "args": args}),
@@ -154,7 +155,7 @@ impl Tool<Ctx> for AfterTool {
 /// writer each: the caller's state (`state`, written by the session table or the bridge's seat, and announced on the
 /// channel itself) and the rare tools the connection loaded ([`Loaded`], written by `tools op=load`). The tools, the
 /// refusals and the notice that the list changed are computed from them at each request by the one owner of what a
-/// caller is served ([`norn::tools::surface`], rendered by [`norn::tools::facade`]).
+/// caller is served ([`verk::surface`], rendered by [`verk::facade`]).
 struct Offer {
     state: tokio::sync::watch::Receiver<Caller>,
     /// Waits for the state to change (one task at a time asks).
@@ -185,7 +186,7 @@ impl Offer {
 impl mimir::Provider<Ctx> for Offer {
     fn tools(&self) -> ToolList {
         let caller = self.state.borrow().clone();
-        norn::tools::facade::list_for(&caller, &self.loaded, |bodies| match &self.session {
+        verk::facade::list_for(&caller, &self.loaded, |bodies| match &self.session {
             None => bodies,
             Some(hooks) => {
                 let mut list: Vec<Box<dyn Tool<Ctx>>> = bodies
@@ -204,7 +205,7 @@ impl mimir::Provider<Ctx> for Offer {
 
     fn refuse(&self, name: &str, args: &serde_json::Value) -> Option<(&'static str, String)> {
         let caller = self.state.borrow().clone();
-        norn::tools::facade::refusal_for(&caller, &self.loaded, name, args)
+        verk::facade::refusal_for(&caller, &self.loaded, name, args)
     }
 
     fn changed(&self) -> mimir::BoxFuture<'_, bool> {
@@ -1030,7 +1031,7 @@ impl Sessions {
     {
         let store = self.store()?;
         let agent = p.agent.as_str().to_owned();
-        if agent.trim().eq_ignore_ascii_case("user") || !norn::tools::identity::plain_id(&agent) {
+        if agent.trim().eq_ignore_ascii_case("user") || !norn::identity::plain_id(&agent) {
             return Err(invalid(
                 "agent",
                 format!(
@@ -1246,7 +1247,7 @@ impl Sessions {
             Some(id) => crate::graph::task_tools(&self.tools, id).await,
             None => None,
         };
-        let sets = norn::tools::ToolSets {
+        let sets = verk::ToolSets {
             debug,
             ..crate::graph::tool_sets(task, row.tracker)
         };
@@ -1473,7 +1474,7 @@ impl Sessions {
             );
         };
         // the tools it lists now, as the one owner of what a caller is served says
-        let listed = norn::tools::surface::Surface::of(&l.caller.borrow())
+        let listed = verk::surface::Surface::of(&l.caller.borrow())
             .listed()
             .len();
         let mut up = vec![("drgnx".to_owned(), Some(listed))];
@@ -1595,7 +1596,7 @@ impl Sessions {
             "a session's mcp.sock is gone: {why}"
         );
         // its extension suggestions lose its quote (a card no session stands behind is withdrawn)
-        norn::tools::extensions::session_ended(&self.tools, sid).await;
+        verk::extensions::session_ended(&self.tools, sid).await;
         // its connections last: a client that sees its connection close finds the socket, directory and row gone
         live.cancel.cancel();
         // the registrations bound to it go: told, not looked for on an interval
@@ -1930,7 +1931,7 @@ mod tests {
     }
 
     fn count(db: &Path, sql: &str) -> i64 {
-        urdr::open_readonly(db)
+        urdr::open_probe(db)
             .unwrap()
             .query_row(sql, [], |r| r.get(0))
             .unwrap()

@@ -923,13 +923,18 @@ pub fn format_list_at(list: &Value, now: u64) -> String {
         );
         out.push_str(&head.chars().take(WIDTH).collect::<String>());
         out.push('\n');
-        let mut line = format!(
-            "  {} cores · {}G · {} running · {}G free",
-            n("cores"),
-            n("mem_mib") / 1024,
-            n("jobs"),
-            n("disk_free_gb")
-        );
+        // a runner's machine facts come from its probe: none yet (0 cores) says so, never "0 cores"
+        let mut line = if n("cores") == 0 && s("name") != "local" {
+            format!("  not probed yet · {} running", n("jobs"))
+        } else {
+            format!(
+                "  {} cores · {}G · {} running · {}G free",
+                n("cores"),
+                n("mem_mib") / 1024,
+                n("jobs"),
+                n("disk_free_gb")
+            )
+        };
         // whether a person works at the machine now (the runner's `ready`); absent until it has reported
         if let Some(p) = r["presence"].as_str() {
             line.push_str(&format!(" · {p}"));

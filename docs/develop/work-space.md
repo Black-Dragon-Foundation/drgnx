@@ -334,7 +334,7 @@ channel, session, message_id?}`) and `asked` links from it to specs, plans, task
   or write a session makes falls behind the mark (a test-hooks hub started with `RATATOSKR_TEST_ASKS_MARK_DELAY_MS=N`
   takes the mark N ms late, as a loaded machine once did).
 - A session's tool call answers only after its writes are linked: every tool on a session's socket is wrapped
-  (`sessions::AfterTool`) to call `norn::tools::Hub::after_tool`, which waits for the shell to read the log. A live
+  (`sessions::AfterTool`) to call `verk::Hub::after_tool`, which waits for the shell to read the log. A live
   spec (`work::specs`) goes in as the scan, so its write is sent to the shell directly.
 - Current asks are kept in memory and **rebuilt when a session is resumed after a hub restart**. `load_cell` tells the
   shell `Restoring` before the session's cell is listed (its socket already serves), and the launch (`attempt`) tells

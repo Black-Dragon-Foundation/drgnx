@@ -4,8 +4,8 @@ use super::*;
 use crate::records::process_gates;
 use mimir::{BoxFuture, ToolResult};
 use norn::deny::DenyList;
+use norn::identity::Identity;
 use norn::project::ProjectRef;
-use norn::tools::{Coord, GraphStore, Hub, Identity, SessionRow};
 use runstav::methods::runners::{CheckRole, TestRow, TestVerdict, Verdict};
 use serde_json::json;
 use std::path::PathBuf;
@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use urdr::graph::entity::{self, EntityNew, Origin};
 use urdr::graph::schema::SENTINEL;
 use urdr::graph::{Class, ReadPool, TxMeta};
+use verk::{Coord, GraphStore, Hub, SessionRow};
 
 struct QuietHub;
 
@@ -155,7 +156,7 @@ impl W {
     }
 
     async fn call(&self, who: &Identity, name: &str, args: Value) -> (bool, String, Value) {
-        let list = norn::tools::tools();
+        let list = verk::tools();
         let tool = list.iter().find(|t| t.name() == name).unwrap();
         match tool.call(&(self.coord.clone(), who.clone()), args).await {
             ToolResult::Ok { text, structured }
@@ -199,6 +200,7 @@ fn end(role: CheckRole) -> CheckEnded {
             stage("nextest", Verdict::Fail, Some((120, 2))),
         ],
         artifacts: vec!["art1".into()],
+        refused: None,
     }
 }
 

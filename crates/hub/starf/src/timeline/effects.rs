@@ -65,7 +65,7 @@ fn read(c: &Tx, t: &Target) -> Result<Read, CoordError> {
     // the ids a query of (sid, start, the settings tool) answers
     let ids = |sql: &str| -> Result<Vec<String>, CoordError> {
         let mut st = c.prepare(sql)?;
-        let tool = norn::tools::settings::PROPOSED_TOOL;
+        let tool = verk::settings::PROPOSED_TOOL;
         let rows = st.query_map((&t.sid, start, tool), |r| r.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     };
@@ -174,11 +174,10 @@ fn remote_refs(b: &saman::Blocking, store: &Path, commit: &str) -> Vec<String> {
 }
 
 /// The session's jobs that run or wait, each once, named with where it is (`queued`, `on RUNNER`, `here`): the job
-/// layer's view of the job store (`Live::places`), no reading of its own.
+/// layer's view of the job store (`Jobs::places`), no reading of its own.
 async fn jobs(front: &dyn Host, sid: &str) -> Vec<String> {
     front
-        .exec()
-        .live()
+        .jobs()
         .places(sid)
         .into_iter()
         .map(|(id, at)| format!("{id} ({at})"))

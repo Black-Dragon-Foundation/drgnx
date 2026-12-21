@@ -20,7 +20,7 @@ use crate::matrix::Role;
 pub const BINDINGS_ARE_THE_USERS: &str = "bindings are the user's";
 
 /// The kind of a binding for every outside agent of its project, whatever kind its bridge says (`--kind any`).  No
-/// bridge has this kind ([`crate::tools::Identity::outside`] refuses it).
+/// bridge has this kind ([`crate::identity::Identity::outside`] refuses it).
 pub const ANY_KIND: &str = "any";
 
 /// One live binding.
@@ -60,7 +60,7 @@ fn role_of(v: &Value) -> Option<Role> {
 /// updated, a retired one comes back.  The guard refuses any class but `User`.
 pub fn bind(tx: &mut Tx<'_>, kind: &str, root: &Path, role: Role) -> Result<Binding, WriteError> {
     guard::check(tx.guard(), tx.meta(), "binding")?;
-    if !crate::tools::identity::valid_kind(kind) {
+    if !crate::identity::valid_kind(kind) {
         return Err(WriteError::Refused(format!(
             "an agent kind is a short lower-case name (claude, codex, zed…), not {kind:?}"
         )));

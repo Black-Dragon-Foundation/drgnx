@@ -125,7 +125,13 @@ pub(crate) async fn streams_on(fx: &Fx) {
     let (f, at) = (fx.front.clone(), fx.dir.path().join("hub").join("streams"));
     crate::clock::blocking(move |b| {
         f.streams
-            .start(b, &at, f.bus.bus().clone(), &f.tree)
+            .start(
+                b,
+                &at,
+                f.bus.bus().clone(),
+                &urdr::disk::Disks::default(),
+                &f.tree,
+            )
             .unwrap();
     })
     .await
@@ -297,7 +303,13 @@ impl Live {
                 "live",
             );
             f.streams
-                .start(b, &p("hub").join("streams"), f.bus.bus().clone(), &f.tree)
+                .start(
+                    b,
+                    &p("hub").join("streams"),
+                    f.bus.bus().clone(),
+                    &urdr::disk::Disks::default(),
+                    &f.tree,
+                )
                 .unwrap();
             f.core.agents.open_store(runtime);
             f

@@ -2382,7 +2382,7 @@ impl Hub {
         }
         let p2 = path.clone();
         let (root, user, files, chunks) = crate::clock::blocking(move |_b| {
-            let c = urdr::open_readonly(&p2).ok()?;
+            let c = urdr::open_probe(&p2).ok()?;
             let root = urdr::meta(&c, super::project::META_BASE_ROOT).ok()??;
             let user = urdr::meta(&c, super::manage::META_STATE).ok().flatten();
             let counts = hrafn::class_counts(&c).unwrap_or_default();

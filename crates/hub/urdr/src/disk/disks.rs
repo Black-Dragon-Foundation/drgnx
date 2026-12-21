@@ -21,6 +21,15 @@ pub(super) struct DisksInner {
     disks: Mutex<HashMap<u64, Known>>,
     /// The deadline thread, to start it with the first disk and to find it for the next ones.
     pub(super) ticker: Mutex<Weak<Ticker>>,
+    /// The fault drill's hold of the sync threads of these disks' stores (test-hooks).
+    #[cfg(feature = "test-hooks")]
+    sync_hold: Arc<super::hold::SyncHold>,
+    /// The drill's hold of a store's open on these disks (test-hooks): a slow open, as a slow disk makes it.
+    #[cfg(feature = "test-hooks")]
+    open_hold: super::hold::SyncHold,
+    /// The beats of the opens that wait in the open hold (test-hooks).
+    #[cfg(feature = "test-hooks")]
+    open_beats: Mutex<Vec<Arc<saman::beat::Beat>>>,
 }
 
 impl Default for Disks {
@@ -41,7 +50,84 @@ impl Disks {
             hold,
             disks: Mutex::new(HashMap::new()),
             ticker: Mutex::new(Weak::new()),
+            #[cfg(feature = "test-hooks")]
+            sync_hold: Arc::default(),
+            #[cfg(feature = "test-hooks")]
+            open_hold: super::hold::SyncHold::default(),
+            #[cfg(feature = "test-hooks")]
+            open_beats: Mutex::new(Vec::new()),
         }))
+    }
+
+    /// The drill (test-hooks): while ON, a store that opens on these disks waits before it opens its file, with its beat
+    /// busy in `open` (a slow open at the hub's start). The end of the hold lets each waiting open go on.
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_open(&self, on: bool) {
+        self.0.open_hold.set(on, false);
+    }
+
+    /// The drill (test-hooks): how many opens wait in the hold now.
+    #[cfg(feature = "test-hooks")]
+    pub fn held_opens(&self) -> usize {
+        self.0.open_hold.waiting()
+    }
+
+    /// The drill (test-hooks): the beats of the opens that wait in the hold now, as read (an open with no beat yet shows
+    /// none).
+    #[cfg(feature = "test-hooks")]
+    pub fn held_open_beats(&self) -> Vec<saman::beat::BeatNow> {
+        saman::lock(&self.0.open_beats)
+            .iter()
+            .map(|b| b.now())
+            .collect()
+    }
+
+    /// On the opener's thread, before a store's file opens: waits while the open hold is on, its BEAT (if it has one
+    /// already) shown meanwhile (test-hooks).
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn wait_open_hold(&self, beat: Option<&Arc<saman::beat::Beat>>) {
+        if let Some(beat) = beat {
+            saman::lock(&self.0.open_beats).push(Arc::clone(beat));
+        }
+        self.0.open_hold.wait_while_held();
+        if let Some(beat) = beat {
+            saman::lock(&self.0.open_beats).retain(|b| !Arc::ptr_eq(b, beat));
+        }
+    }
+
+    /// The fault drill (test-hooks): the sync threads of every store on these disks wait before their next checkpoint
+    /// while ON; with ASK each open one is asked for a checkpoint now (so, with ON, each waits in the hold). Returns how
+    /// many were asked.
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_sync(&self, on: bool, ask: bool) -> usize {
+        self.0.sync_hold.set(on, ask)
+    }
+
+    /// The fault drill (test-hooks): how many sync threads of these disks' stores wait in the hold now.
+    #[cfg(feature = "test-hooks")]
+    pub fn held_syncs(&self) -> usize {
+        self.0.sync_hold.waiting()
+    }
+
+    /// BEFORE (a test's own hold of one sync thread, if any), then the drill's hold of these disks (test-hooks).
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn held_before(
+        &self,
+        before: Option<crate::sync::Before>,
+    ) -> Option<crate::sync::Before> {
+        let hold = Arc::clone(&self.0.sync_hold);
+        Some(Arc::new(move || {
+            if let Some(before) = &before {
+                before();
+            }
+            hold.wait_while_held();
+        }))
+    }
+
+    /// A sync thread's way to be asked for a checkpoint joins the drill's hold (test-hooks).
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn hold_asks(&self, asker: &super::hold::Asker) {
+        self.0.sync_hold.register(asker);
     }
 
     /// A store NAME whose file is in FOLDER joins its disk (the folder's device id).

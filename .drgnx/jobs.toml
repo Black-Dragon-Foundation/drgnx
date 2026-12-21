@@ -352,16 +352,41 @@ cores = [2, 4]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
-# The runner bundle (sleipnir, drgnx-key, drgnx-px) is built for the musl target, as `ratatoskr update --from` and a
-# runner's link need it: a change that breaks that build is red here. The script builds ring's C with zig (in the image)
-# and checks that every binary is static; the crates are `deps-cargo`, so the stage has no network.
+# The runner bundle (sleipnir, drgnx-key, drgnx-njosn, drgnx-px) is built for the musl target of each architecture a
+# release ships, as `ratatoskr update --from` and a runner's link need it: a change that breaks that build is red here.
+# The script builds ring's C with zig (in the image) and checks that every binary is static; the crates are `deps-cargo`,
+# so the stage has no network. It needs nothing that only an install gives: it makes what an install takes.
 [[stage]]
 name = "bundle"
 toolchain = "ci-rust"
 git = "ro"
 preset = "cargo"
 deps = true
-run = ["bash", "xtask/runner-bundle.sh", "--arch", "x86_64"]
+run = ["bash", "xtask/runner-bundle.sh", "--arch", "x86_64,aarch64"]
+parser = "exit"
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+caches = ["sccache"]
+# the musl release build of the runner bundle is the one `install-bundle` makes too: its folder starts from this one
+outputs-share = "release"
+cores = [4, 8]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# The install gate (`test/jobs/install-gate.sh`, test/runner-state/README.md): this machine's bundle, built as `bundle`
+# builds it (it needs `bundle`, so its folder starts from the one `bundle` left in the share `release`), copied by the
+# hub's copy code over the last release's runner state, its `serve` started on it, each helper once; then the last
+# release's `serve` on the folder the new one used. The last release's bundle is the runner's installed one, the runner
+# feature `installed-bundle` (read-only): the stage is placed only on a runner that offers it, so it is in no gate before
+# the install that brings that feature (the manager adds it to [gate] after the c43 install).
+[[stage]]
+name = "install-gate"
+needs = ["bundle"]
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+features = ["installed-bundle"]
+run = ["bash", "test/jobs/install-gate.sh"]
 parser = "exit"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 caches = ["sccache"]
@@ -553,7 +578,7 @@ uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # The pool's rules on one mounted file system of each type (`crates/hub/sleipnir/tests/fs_matrix.rs`). The mounts are the
-# runner's own (`tooling/fs-matrix-setup.sh`; `fs-matrix = "PATH"` under `[features]` of its `runner.conf`): only a runner
+# runner's own (`test/runners/fs-matrix-setup.sh`; `fs-matrix = "PATH"` under `[features]` of its `runner.conf`): only a runner
 # that offers the `fs-matrix` feature takes this stage, and `sandbox` lets the overlay probe mount in a user namespace. In
 # no gate: a machine without the mounts has no matrix to run.
 [[stage]]

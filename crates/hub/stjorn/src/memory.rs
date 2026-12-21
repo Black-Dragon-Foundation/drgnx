@@ -1,11 +1,11 @@
 //! The doors of the memory layer (work tracking §5.12, §5.15): `records/mirror-kind`, `memory/write` and `memory/read`,
-//! which the agent hook and `ratatoskr memory` call as the user. The agents' own doors are the tools (`norn::tools`).
+//! which the agent hook and `ratatoskr memory` call as the user. The agents' own doors are the tools (`verk`).
 //!
 //! - A hooked file write (`HookWrite`) is an agent's Edit or Write of a memory or research mirror. The hook did not
 //!   let it reach the file: the hub parses the text it would have made and writes the record as the agent, under the
 //!   same rules as the tools (the self-contained rule, no secrets, no rewrite of a rule). The file is rendered from the
 //!   record afterwards, so it is never the agent's bytes.
-//! - Recall, the brief and the check with a recall set need Hrafn: they go through [`norn::tools::Hub::memory_op`].
+//! - Recall, the brief and the check with a recall set need Hrafn: they go through [`verk::Hub::memory_op`].
 
 use std::path::{Path, PathBuf};
 

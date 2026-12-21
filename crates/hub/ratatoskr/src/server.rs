@@ -377,25 +377,25 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             return Exit::CannotStart;
         }
     };
-    let work_db = match WorkDb::spawn(paths::data_dir(&env).join(urdr::graph::WORK_DB)) {
-        Ok(w) => w,
-        Err(e) => {
-            tracing::error!("cannot start: no work.db reader: {e}");
-            sweep(&agent_paths, &socket, &cap_path).await;
-            return Exit::CannotStart;
-        }
-    };
+    // work.db's one read lane: the front's reads, the coordination store's, the tools' pool and the backup's all read on it
+    let work_lane = Arc::new(urdr::Reopen::new(
+        paths::data_dir(&env).join(urdr::graph::WORK_DB),
+        norn::store::READ_LANE,
+        disks.clone(),
+    ));
+    let work_db = WorkDb::on(Arc::clone(&work_lane));
     // the graph writer: work.db made at schema 7, or a schema-6 file migrated, before anything is served
     // the hub's one change bus: work.db's writer publishes on it from its first commit, the front serves it
     let bus = straumr::Bus::new(straumr::Limits::default());
-    let (graph_writer, graph, coord_db, home) = match open_store(&env, bus.clone(), &disks).await {
-        Ok(x) => x,
-        Err(e) => {
-            tracing::error!("cannot start: no work.db writer: {e}");
-            sweep(&agent_paths, &socket, &cap_path).await;
-            return Exit::CannotStart;
-        }
-    };
+    let (graph_writer, graph, coord_db, home) =
+        match open_store(&env, bus.clone(), &work_lane).await {
+            Ok(x) => x,
+            Err(e) => {
+                tracing::error!("cannot start: no work.db writer: {e}");
+                sweep(&agent_paths, &socket, &cap_path).await;
+                return Exit::CannotStart;
+            }
+        };
     // the reader's thread is an owner of the hub's tree: the stop ends it, after every task that reads through it
     work_db.register(&tree);
     // what a crashed run left, or an older hub's Lisp backend: killed before anything is served
@@ -483,13 +483,6 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     for (name, stopper) in tree.take_forced() {
         control.add_drain(control::Drain { name, stopper });
     }
-    // the coordination store's read connection: its store thread ends in the stores' sub-tree (asked, then joined), where
-    // the stop waits for the writes to the files too
-    let coord_reader = coord_db.clone();
-    stores.blocking(
-        Spec::new("work.db's read connection thread", Kind::Store),
-        move |_b| coord_reader.close_reader(),
-    );
     let front = Arc::new(
         Front::with_graph(
             cap,
@@ -653,7 +646,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // a job's end wakes the session that started it
     long.spawn(
         "wake:run",
-        crate::agents::wake::run(front.clone(), front.core.exec.subscribe()),
+        crate::agents::wake::run(front.clone(), front.job_ends()),
     );
     // the job store's commits tell the cells of the sessions whose jobs they moved
     long.spawn(
@@ -665,7 +658,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     front.core.exec.settling();
     long.spawn(
         "orch:evidence",
-        crate::orch::evidence::run(front.clone(), front.core.exec.subscribe()),
+        crate::orch::evidence::run(front.clone(), front.job_ends()),
     );
     // `RATATOSKR_SEED_SCENE=1` (test-hooks): one plan run for the look scenes, once, into a fresh store
     #[cfg(feature = "test-hooks")]
@@ -964,9 +957,14 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             None => std::future::pending().await,
         }
     });
-    // the accept loop's beat (critical): its interval ticks inside the loop's `select!`, so a runtime that stops
+    // the accept loop's beat (`Process`): its interval ticks inside the loop's `select!`, so a runtime that stops
     // running this task stops the beat
-    let accept_beat = saman::beat::Beat::new("accept", &["serve"], Duration::from_secs(1), true);
+    let accept_beat = saman::beat::Beat::new(
+        "accept",
+        &["serve"],
+        Duration::from_secs(1),
+        saman::beat::Health::Process,
+    );
     accept_beat.busy(0);
     // a task on the runtime: the hub's own work that holds the runtime (a task dump) makes it late, which is no stall
     accept_beat.set_runtime_bound(true);
@@ -1421,11 +1419,11 @@ async fn accept(listener: UnixListener, front: Arc<Front>, socket: Socket) {
 async fn open_store(
     env: &Env,
     bus: straumr::Bus,
-    disks: &urdr::disk::Disks,
+    lane: &Arc<urdr::Reopen>,
 ) -> Result<
     (
         urdr::graph::Writer,
-        norn::tools::GraphStore,
+        verk::GraphStore,
         norn::store::CoordDb,
         PathBuf,
     ),
@@ -1470,8 +1468,8 @@ async fn open_store(
     .await
     .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())?;
-    // a batch of work.db that stands still stops the hub's work: the watchdog counts its stall
-    writer.beat().set_critical(true);
+    // a batch of work.db that stands still stops the hub's work: the watchdog says `degraded`, it holds no ping
+    writer.beat().set_health(saman::beat::Health::Service);
     // the writer runs the rule before it serves anything: a tick's answer comes after it
     handle.tick().await;
     match handle.status().last_open {
@@ -1487,16 +1485,12 @@ async fn open_store(
         .await
         .map_err(|e| e.to_string())?;
     let deny: norn::deny::SharedDeny = Arc::new(std::sync::RwLock::new(Arc::new(list)));
-    let graph = norn::tools::GraphStore {
+    let graph = verk::GraphStore {
         writer: handle.clone(),
-        pool: urdr::graph::ReadPool::open(&path, 4),
+        pool: urdr::graph::ReadPool::on(Arc::clone(lane)),
         deny,
     };
-    let disks = disks.clone();
-    let db =
-        crate::clock::blocking(move |b| norn::store::CoordDb::with_graph_on(b, handle, &disks))
-            .await
-            .map_err(|e| e.to_string())?;
+    let db = norn::store::CoordDb::with_lane(handle, Arc::clone(lane));
     Ok((writer, graph, db, home))
 }
 
@@ -1553,11 +1547,6 @@ async fn watch_schema(front: Arc<Front>, shots: crate::clock::Shots) {
             Err(e) => tracing::warn!("cannot read work.db's schema: {e}"),
         }
         note_store_marks(&front).await;
-        let db = front.writer.db.clone();
-        annall::done(
-            crate::clock::blocking(move |b| db.tick(b)).await,
-            "crate::clock::blocking",
-        );
         // the personal-notes opt-ins: applied when their file changed (norn::privacy, Task 9b)
         if let (Some(g), Some(d)) = (front.tools.graph(), front.dirs.get())
             && let Some(r) =

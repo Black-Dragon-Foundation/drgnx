@@ -26,7 +26,7 @@ impl Drop for Ends {
 
 pub fn owned_lazy() -> &'static u8 {
     static S: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-    S.get_or_init(|| urdr::open_readonly("a").unwrap())
+    S.get_or_init(|| urdr::open_probe("a").unwrap())
 }
 
 bod::command! { id: "o", title: "O", doc: "", args: x, exposure: y, handler: z }

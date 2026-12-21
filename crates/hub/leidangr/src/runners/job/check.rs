@@ -6,6 +6,9 @@
 //!   last stage job ([`Store::apply`]), together with the effect that tells it (the outbox's `check-ended`, delivered at
 //!   least once, acknowledged by [`Store::told`]).
 //!
+//! A check the hub refused before it made a job (`CheckRec::refused`, a typed reason) has no stages: it is `Ended` from
+//! the transaction that opens it, its verdict fail and its reason in its end.
+//!
 //! The one writer is the store: [`Store::open_check`] and the end of a stage job. Stopping a check is stopping its stage
 //! jobs; it ends when they have. A restart reads the open checks back from the store and ends each whose stages all
 //! ended meanwhile.
@@ -96,6 +99,10 @@ fn job_end_in(c: &urdr::Connection, id: &str) -> Option<JobEnd> {
 
 /// The state of check H as C reads it: its end when every stage ended, else the stages still going on.
 fn state_in(c: &urdr::Connection, h: &Held) -> CheckState {
+    // a refused check made no job: it ends where it opens, with its reason
+    if h.rec.refused.is_some() {
+        return CheckState::Ended(finish(&h.rec, &BTreeMap::new()));
+    }
     match all_ended(&h.rec, &h.reused, &|j| job_end_in(c, j)) {
         Some(ends) => CheckState::Ended(finish(&h.rec, &ends)),
         None => CheckState::Open {
@@ -521,6 +528,7 @@ mod tests {
             artifacts: vec![],
             submitter: "user".into(),
             pipeline: vec![],
+            refused: None,
         }
     }
 
@@ -715,6 +723,41 @@ mod tests {
                 s.open_check(&rec("c2", &["xj0"]), &BTreeMap::new(), &ctx(111))
                     .is_err(),
                 "a check's id is its own"
+            );
+        })
+        .unwrap();
+    }
+
+    // [D] pure (a file; runner faults 6): a check the hub refused before it made a job ends in the transaction that opens
+    // it: verdict fail, the typed reason in its end, its end told once; a restart reads it back ended, never open
+    #[test]
+    fn a_refused_check_ends_at_once_with_its_typed_reason_and_stays_ended_after_a_restart() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let why = runstav::methods::runners::Refusal::ReadsAWrite {
+                reader: "xtask-bin".into(),
+                writer: "lock".into(),
+                path: "Cargo.lock".into(),
+            };
+            {
+                let mut s = store(b, dir.path());
+                let mut r = rec("c1", &[]);
+                r.refused = Some(why.clone());
+                s.open_check(&r, &BTreeMap::new(), &ctx(101)).unwrap();
+                match s.check("c1").unwrap().1 {
+                    CheckState::Ended(e) => {
+                        assert_eq!(e.verdict, Wire::Fail);
+                        assert_eq!(e.refused.as_deref(), Some(&why));
+                        assert!(e.stages.is_empty());
+                    }
+                    CheckState::Open { waiting } => panic!("open, waiting for {waiting:?}"),
+                }
+                assert_eq!(s.untold().len(), 1);
+            }
+            let s = store(b, dir.path());
+            assert!(s.open_checks().is_empty(), "a refused check is never open");
+            assert!(
+                matches!(s.check("c1").unwrap().1, CheckState::Ended(ref e) if e.refused.as_deref() == Some(&why))
             );
         })
         .unwrap();

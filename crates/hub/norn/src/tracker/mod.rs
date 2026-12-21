@@ -550,7 +550,7 @@ pub(crate) fn refused(text: impl Into<String>) -> WriteError {
 }
 
 /// A row, or `None` for no row.
-pub(crate) fn opt<T>(r: Result<T, urdr::SqliteError>) -> Result<Option<T>, urdr::SqliteError> {
+pub fn opt<T>(r: Result<T, urdr::SqliteError>) -> Result<Option<T>, urdr::SqliteError> {
     match r {
         Ok(v) => Ok(Some(v)),
         Err(urdr::SqliteError::QueryReturnedNoRows) => Ok(None),
@@ -605,7 +605,7 @@ pub(crate) fn creator(tx: &Tx<'_>, e: &Ent) -> Result<Option<String>, WriteError
 
 /// Where the hub's `work.only-user-closes` setting is asked: by a project's folder (none: the user's own value), and
 /// never inside a write: the answer reads a file and the project table, so it comes before the write
-/// ([`crate::tools::Coord::closes_for_task`]).
+/// (`verk::Coord::closes_for_task`).
 pub type CloseSource = std::sync::Arc<
     dyn Fn(Option<std::path::PathBuf>) -> mimir::BoxFuture<'static, bool> + Send + Sync,
 >;
@@ -653,7 +653,7 @@ pub(crate) fn live(e: &Ent, now: f64) -> bool {
 /// The entity ID as CALLER may see it (`what` names it in the refusal): missing, retired or out of scope is "no such
 /// WHAT" (never "forbidden", so nothing leaks). The flag is false for a stub (an entity without a project, seen by
 /// an agent).
-pub(crate) fn visible(
+pub fn visible(
     tx: &Tx<'_>,
     caller: &Caller,
     id: &str,
@@ -833,7 +833,7 @@ pub(crate) fn clean_labels(labels: &[String]) -> Result<Vec<String>, WriteError>
 }
 
 /// E's labels (`data.labels`).
-pub(crate) fn labels_of(e: &Ent) -> Vec<String> {
+pub fn labels_of(e: &Ent) -> Vec<String> {
     e.data
         .get("labels")
         .and_then(Value::as_array)

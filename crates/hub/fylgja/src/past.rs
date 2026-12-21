@@ -373,6 +373,7 @@ fn open_db(b: &saman::Blocking, path: &Path, disks: &urdr::disk::Disks) -> villa
             schema: Some(&SCHEMA_CHAIN),
         },
         disks,
+        saman::beat::Health::Shown,
     )
     .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
     Ok(Db {
@@ -833,7 +834,9 @@ impl History {
         }
         let spec = urdr::StoreSpec {
             path: path.clone(),
-            mode: urdr::Mode::ReadOnly,
+            mode: urdr::Mode::ReadOnly {
+                readers: urdr::READERS,
+            },
             schema: None,
         };
         urdr::open_store(b, &spec)
