@@ -189,6 +189,58 @@ pub struct Facts {
     /// recording uses. Empty: none read (a host that cannot trace, a Mac).
     #[serde(default)]
     pub key_facts: std::collections::BTreeMap<String, String>,
+    /// Whether the host can make a per-unit view (a mount namespace for each test process): a probe of `drgnx-view`.
+    /// False: an output-keyed stage uses the tree key only on this runner.
+    #[serde(skip)]
+    pub view: bool,
+    /// The sha256 of the `drgnx-view` program of the runner's bundle: it is in the scheme of every output key, so a
+    /// different wrapper misses every old record. Empty: the runner has none.
+    #[serde(skip)]
+    pub view_digest: String,
+}
+
+/// What the stage tells the runner about its output keys (`units-ask`): the commands and names the runner needs, with no
+/// project logic in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputSpec {
+    /// The stage's `build` argv: phase A of the attempt.
+    pub build: Vec<String>,
+    /// The preset's command that lists the programs of the build as `UNIT<TAB>KIND<TAB>PATH` lines.
+    pub executables: Vec<String>,
+    /// The environment variable that puts the view program in front of each test process (the runner's architecture is
+    /// resolved by the hub), or none.
+    pub view_hook_env: Option<String>,
+    /// The arguments of a test listing: the view program runs the program with no view.
+    pub view_skip_args: Vec<String>,
+}
+
+/// Which answer of the units round trip a `units` frame is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UnitsPhase {
+    /// The listing, before the job (as before).
+    #[default]
+    Listed,
+    /// The programs of the build, after phase A.
+    Built,
+}
+
+/// What a `units-plan` asks the runner to do before it runs the planned command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Then {
+    /// Run the stage's build, list and hash its programs, and answer `units` with `phase: built`.
+    Build,
+}
+
+/// One file of the build with its digest: the runner hashes it, the hub keys it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramDigest {
+    pub unit: String,
+    pub kind: forseti::unitkey::ProgramKind,
+    /// The path relative to the runner's output folder.
+    pub path: String,
+    pub sha256: String,
 }
 
 /// One thing the host lacks, and what the user runs there to fix it.
@@ -580,25 +632,47 @@ pub enum Frame {
     /// ARGV (the stage's `[units]` command) in the attempt's image and mounts and answers with `units`; it then waits
     /// for `units-plan` before it runs the job. A runner that does not know this frame ignores it and runs the job
     /// whole.
-    UnitsAsk { r: JobRef, argv: Vec<String> },
+    ///
+    /// OUTPUT: the stage has output keys (`keys = "output"`): after the plan the runner may be asked to build first
+    /// (`then`), and it lists and hashes the programs of the build (`docs/develop/sleipnir.md`, "The units round trip").
+    /// None: a declared or traced stage, as before.
+    UnitsAsk {
+        r: JobRef,
+        argv: Vec<String>,
+        #[serde(skip)]
+        output: Option<OutputSpec>,
+    },
     /// runner → hub: what the units command printed (TEXT), or why it could not run (ERR): the hub then runs the job
-    /// whole with no cache.
+    /// whole with no cache. PHASE `built`: the second answer of an output-keyed stage, after the build: PROGRAMS are the
+    /// files that the build made, each with its sha256, and NO_KEY the units that have a typed reason for no key.
     Units {
         r: JobRef,
         #[serde(default)]
         text: String,
         #[serde(default)]
         err: Option<String>,
+        #[serde(skip)]
+        phase: UnitsPhase,
+        #[serde(skip)]
+        programs: Vec<ProgramDigest>,
+        #[serde(skip)]
+        no_key: Vec<(String, forseti::unitkey::Unkeyed)>,
     },
     /// hub → runner: the command to run in place of the job's own (the units without a pass record at their keys), or
     /// none: run the job as it is. SKIP: every unit has a record, so nothing runs and the attempt passes, with none of
-    /// the job's row expectations (`min-ran`).
+    /// the job's row expectations (`min-ran`). THEN `build`: no tree key hit for every unit, so the runner runs the
+    /// stage's build first and answers `units` again with `phase: built`; no `argv` runs yet. VIEWS: with `argv` of an
+    /// output-keyed stage, the resolved view of each unit that runs (the runner binds exactly these).
     UnitsPlan {
         r: JobRef,
         #[serde(default)]
         argv: Option<Vec<String>>,
         #[serde(default)]
         skip: bool,
+        #[serde(skip)]
+        then: Option<Then>,
+        #[serde(skip)]
+        views: Vec<forseti::unitkey::UnitView>,
     },
     /// runner → hub: its unit runs.
     Started {

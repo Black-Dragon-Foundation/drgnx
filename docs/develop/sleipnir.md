@@ -1568,6 +1568,28 @@ while the codec writes a frame (a thread-local flag the writer sets); anywhere e
 reach a log or a file by way of `serde_json`. The writer's and the reader's line buffers are zeroed after a key frame,
 and the value is zeroed when the frame drops.
 
+### The units round trip
+
+The three `units` frames, for a stage that keeps pass records per unit, have two phases when the stage has output keys
+(`keys = "output"`, protocol 19; the guide is `docs/guide/job-packs.md`, "Output keys"):
+
+1. **Listed.** `units-ask` carries `argv` (the units command) and `output` (an `OutputSpec`: the stage's `build` argv, the
+   preset's `executables` command, the name of the environment variable that puts the view program in front of each test
+   process, and the arguments of a test listing). The runner answers `units` with `phase: listed` and the text, as
+   before. The hub keys every unit by its tree (the tree key) and answers `units-plan`: `skip` when every unit has a
+   record, `then: build` when one has none, or the command to run.
+2. **Built.** On `then: build` the runner runs the `build` argv as the first phase of the attempt, runs the `executables`
+   command, hashes each listed file and answers `units` again with `phase: built`, `programs` (a `ProgramDigest` each:
+   unit, kind, path relative to its output folder and sha256) and `no_key` (a typed reason for each unit that has no
+   key). The hub keys every unit by its programs (the output key) and answers `units-plan` with the command to run and
+   `views` (the resolved `forseti::unitkey::UnitView` of each unit that runs, which the runner binds as they are), or
+   `skip`.
+
+A frame of an older protocol has none of the new fields: `output` is `None`, `phase` is `listed`, `programs`, `no_key`
+and `views` are empty and `then` is `None`, so an older runner or hub keeps the declared keys. A probe's facts carry
+`view` (the runner can make a per-unit view) and `view_digest` (the sha256 of its `drgnx-view` program); a runner with
+`view = false` gets the tree key only.
+
 ## serve
 
 ```

@@ -1777,6 +1777,9 @@ async fn listed_plan_on(
         r: r.clone(),
         text: text.into(),
         err: err.map(String::from),
+        phase: sleipnir::proto::UnitsPhase::Listed,
+        programs: vec![],
+        no_key: vec![],
     };
     frame(q, runner, f, 101);
     let plans = plans_heard(b, q, runner, heard, mark).await;

@@ -1140,7 +1140,7 @@ impl Queue {
                     r,
                 }
             }
-            Frame::Units { r, text, err } => {
+            Frame::Units { r, text, err, .. } => {
                 self.units_listed(st, runner, &r, &text, err.as_deref(), now);
                 return;
             }
@@ -1723,7 +1723,11 @@ impl Queue {
                 .filter(|u| !u.filtered)
                 .map(|u| u.list.clone());
             if let Some(argv) = list {
-                rr.session.send(Frame::UnitsAsk { r: r.clone(), argv });
+                rr.session.send(Frame::UnitsAsk {
+                    r: r.clone(),
+                    argv,
+                    output: None,
+                });
             }
             rr.session.send(Self::start_frame(st, runner, r));
         }
@@ -1826,6 +1830,8 @@ impl Queue {
                 r: r.clone(),
                 argv: ans.argv,
                 skip: ans.skip,
+                then: None,
+                views: vec![],
             });
         }
     }

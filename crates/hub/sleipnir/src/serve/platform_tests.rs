@@ -1184,7 +1184,14 @@ fn offered_with_units(
     );
     out.take();
     if let Some(argv) = argv {
-        s.handle(b, Frame::UnitsAsk { r: jr(), argv });
+        s.handle(
+            b,
+            Frame::UnitsAsk {
+                r: jr(),
+                argv,
+                output: None,
+            },
+        );
     }
     s.handle(
         b,
@@ -1223,6 +1230,8 @@ fn a_units_plan_replaces_the_command_and_launches() {
         r: jr(),
         argv: Some(vec!["only".into(), "a".into()]),
         skip: false,
+        then: None,
+        views: vec![],
     });
     let frames = out.take();
     assert!(
@@ -1251,6 +1260,8 @@ fn a_skipped_plan_passes_without_running() {
                 r: jr(),
                 argv: None,
                 skip: true,
+                then: None,
+                views: vec![],
             },
         );
         assert!(saman::lock(&calls).launched.is_empty());
@@ -1283,6 +1294,8 @@ fn a_failed_listing_or_no_plan_runs_the_job_whole() {
                 r: jr(),
                 argv: None,
                 skip: false,
+                then: None,
+                views: vec![],
             },
         );
         assert!(matches!(out.take().first(), Some(Frame::Started { .. })));

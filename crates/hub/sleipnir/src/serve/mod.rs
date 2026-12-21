@@ -1008,11 +1008,11 @@ impl<W: Write + 'static> Serve<W> {
                     parser,
                 },
             ),
-            Frame::UnitsAsk { r, argv } => {
+            Frame::UnitsAsk { r, argv, .. } => {
                 self.units_ask.insert((r.job, r.attempt), argv);
                 Next::Go
             }
-            Frame::UnitsPlan { r, argv, skip } => self.units_plan(&r, argv, skip),
+            Frame::UnitsPlan { r, argv, skip, .. } => self.units_plan(&r, argv, skip),
             Frame::Attach { r, log_offset } => self.attach(&r, log_offset),
             Frame::Cancel { r } => self.cancel(&r),
             // `jobs resume` of a job the user paused (a thaw for an attempt that is not the live one, or not paused by the

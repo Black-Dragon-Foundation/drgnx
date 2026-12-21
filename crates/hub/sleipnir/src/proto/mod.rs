@@ -14,7 +14,7 @@ mod testprogress;
 pub use codec::{CodecError, FrameReader, FrameWriter, MAX_CHUNK, MAX_LINE};
 pub use frame::{
     AttemptInfo, AttemptState, Facts, Frame, FrozenInfo, Held, JobRef, Key, KeyValue,
-    ManifestEntry, Missing, Nonce, Sha256, SlowCall,
+    ManifestEntry, Missing, Nonce, OutputSpec, ProgramDigest, Sha256, SlowCall, Then, UnitsPhase,
 };
 pub use testprogress::{RunningTest, TestProgress};
 
@@ -47,7 +47,10 @@ pub use testprogress::{RunningTest, TestProgress};
 /// that folder's merge or walk ends (an event, no timer).
 /// 17: the `disk-policy` frame's kind rules carry `idle_s`, the age at which the runner's report reads an item as
 /// evictable (a policy with none reads it as never aging).
-pub const PROTO_VERSION: u32 = 17;
+/// 19: unit keys. `units-ask` has `output` (the stage's output-key commands), `units` has `phase`, `programs` and
+/// `no_key` (the second answer, after the build, with the digest of each program), `units-plan` has `then` (build
+/// first) and `views` (the resolved view of each unit that runs), and the probe's facts have `view` and `view_digest`.
+pub const PROTO_VERSION: u32 = 19;
 
 #[cfg(test)]
 mod shape;
@@ -277,6 +280,19 @@ mod tests {
                 features: vec!["podman".into()],
                 mem_available_mib: 5376,
             },
+            Frame::ProbeResult {
+                facts: Some(Facts {
+                    arch: "x86_64".into(),
+                    cores: 16,
+                    view: true,
+                    view_digest: "ab".repeat(32),
+                    ..Facts::default()
+                }),
+                missing: vec![],
+                limits: Some("no controllers".into()),
+                features: vec!["podman".into()],
+                mem_available_mib: 5376,
+            },
             Frame::NetChanged {
                 net: vec![net::NetFact {
                     iface: "wg0".into(),
@@ -466,26 +482,83 @@ mod tests {
             Frame::UnitsAsk {
                 r: r(),
                 argv: vec!["cargo".into(), "metadata".into()],
+                output: None,
+            },
+            Frame::UnitsAsk {
+                r: r(),
+                argv: vec!["cargo".into(), "metadata".into()],
+                output: Some(OutputSpec {
+                    build: vec!["sh".into(), "build.sh".into()],
+                    executables: vec!["sh".into(), "-c".into(), "list".into()],
+                    view_hook_env: Some("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER".into()),
+                    view_skip_args: vec!["--list".into()],
+                }),
             },
             Frame::Units {
                 r: r(),
                 text: "{\"packages\":[]}".into(),
                 err: None,
+                phase: UnitsPhase::Listed,
+                programs: vec![],
+                no_key: vec![],
             },
             Frame::Units {
                 r: r(),
                 text: String::new(),
                 err: Some("cargo: not found".into()),
+                phase: UnitsPhase::Listed,
+                programs: vec![],
+                no_key: vec![],
+            },
+            Frame::Units {
+                r: r(),
+                text: String::new(),
+                err: None,
+                phase: UnitsPhase::Built,
+                programs: vec![ProgramDigest {
+                    unit: "a".into(),
+                    kind: forseti::unitkey::ProgramKind::Test,
+                    path: "target/debug/deps/a-1".into(),
+                    sha256: "cd".repeat(32),
+                }],
+                no_key: vec![(
+                    "b".into(),
+                    forseti::unitkey::Unkeyed::ProgramUnknown("target/debug/b".into()),
+                )],
             },
             Frame::UnitsPlan {
                 r: r(),
                 argv: Some(vec!["cargo".into(), "test".into(), "-p".into(), "a".into()]),
                 skip: false,
+                then: None,
+                views: vec![],
             },
             Frame::UnitsPlan {
                 r: r(),
                 argv: None,
                 skip: true,
+                then: None,
+                views: vec![],
+            },
+            Frame::UnitsPlan {
+                r: r(),
+                argv: None,
+                skip: false,
+                then: Some(Then::Build),
+                views: vec![],
+            },
+            Frame::UnitsPlan {
+                r: r(),
+                argv: Some(vec!["cargo".into(), "nextest".into(), "run".into()]),
+                skip: false,
+                then: None,
+                views: vec![forseti::unitkey::UnitView {
+                    unit: "a".into(),
+                    tree: vec!["crates/a".into(), ".config/nextest.toml".into()],
+                    git: false,
+                    outputs: vec!["target/debug/build/a-1/out".into()],
+                    exes: vec![("target/debug/deps/a-1".into(), "cd".repeat(32))],
+                }],
             },
             Frame::Started {
                 r: r(),
@@ -799,6 +872,56 @@ mod tests {
         for (a, b) in frames.iter().zip(&back) {
             assert_eq!(a, b);
         }
+    }
+
+    /// [D] A frame of protocol 16 or 17 has none of the unit-key fields: they read as `None`, empty and `Listed`, so an
+    /// older runner or hub gives the declared keys; a frame of protocol 18 with them reads them back.
+    #[test]
+    fn a_protocol_16_units_ask_has_no_output() {
+        let r = r#""r":{"job":"a","attempt":1,"nonce":"abababababababababababababababab"}"#;
+        let old = format!(
+            "{{\"t\":\"units-ask\",{r},\"argv\":[\"a\"]}}\n{{\"t\":\"units\",{r},\"text\":\"x\"}}\n\
+             {{\"t\":\"units-plan\",{r},\"skip\":true}}\n"
+        );
+        let frames = read_all(old.as_bytes()).unwrap();
+        assert!(
+            matches!(&frames[0], Frame::UnitsAsk { output: None, .. }),
+            "{:?}",
+            frames[0]
+        );
+        assert!(
+            matches!(&frames[1], Frame::Units { phase: UnitsPhase::Listed, programs, no_key, .. }
+                if programs.is_empty() && no_key.is_empty()),
+            "{:?}",
+            frames[1]
+        );
+        assert!(
+            matches!(&frames[2], Frame::UnitsPlan { then: None, views, .. } if views.is_empty()),
+            "{:?}",
+            frames[2]
+        );
+        let new = format!(
+            "{{\"t\":\"units-ask\",{r},\"argv\":[],\"output\":{{\"build\":[\"b\"],\"executables\":[\"e\"],\
+             \"view_hook_env\":\"V\",\"view_skip_args\":[]}}}}\n\
+             {{\"t\":\"units-plan\",{r},\"then\":\"build\"}}\n"
+        );
+        let frames = read_all(new.as_bytes()).unwrap();
+        assert!(
+            matches!(&frames[0], Frame::UnitsAsk { output: Some(o), .. } if o.build == ["b"]),
+            "{:?}",
+            frames[0]
+        );
+        assert!(
+            matches!(
+                &frames[1],
+                Frame::UnitsPlan {
+                    then: Some(Then::Build),
+                    ..
+                }
+            ),
+            "{:?}",
+            frames[1]
+        );
     }
 
     /// [D] A newer peer's fields are ignored, its frames read as `Unknown` (their bytes skipped, so the next frame
