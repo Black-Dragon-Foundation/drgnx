@@ -10,6 +10,7 @@
 //!   reused one.
 //! - [`reap`]: the orphan reaper, which kills the process groups a crashed hub left behind, and nothing else.
 //! - [`groups`]: the live process groups of the async children, which the hub's forced end kills.
+//! - [`ioclass`]: a thread at the idle I/O class for background disk work, so the jobs' I/O goes first.
 //! - [`cores`]: no core dumps from a test process and its children, for tests that crash a worker on purpose.
 //! - [`git`]: git from a root-owned path, with overrides no repository can undo, and the trusted-repository check.
 //! - [`places`]: the probes of `stig::places` run with a time limit, and the programs of the system's bin folders.
@@ -19,6 +20,7 @@ pub mod env;
 pub mod exit;
 pub mod git;
 pub mod groups;
+pub mod ioclass;
 mod native;
 pub mod places;
 pub mod progress;

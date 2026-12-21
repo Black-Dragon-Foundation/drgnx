@@ -572,7 +572,14 @@ impl Registry {
             })
             .clone();
         let me = self.clone();
-        turns.run(async move { f(me).await }).await.map_err(owner)?
+        // on the control plane in each step (prevention B): a blocking call in a turn is the plane's fault, the async
+        // dial waits off the thread and passes
+        turns
+            .run(saman::plane::marked("runners-registry", async move {
+                f(me).await
+            }))
+            .await
+            .map_err(owner)?
     }
 
     fn base_cfg(&self, name: &str, host: &str) -> RunnerCfg {
@@ -2297,6 +2304,7 @@ mod tests {
                 exec_root: dir.path().join("exec"),
                 local,
                 store: dir.path().join("jobs.db"),
+                disks: urdr::disk::Disks::default(),
             },
         );
         // the registry asks the owner thread, which holds every message until its restore has run

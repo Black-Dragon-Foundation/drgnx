@@ -314,6 +314,97 @@ fn the_last_closed_good_layer_merges_and_the_other_is_removed() {
     .unwrap();
 }
 
+/// The `gone-*` folders under folder F's layers.
+fn gone_of(b: &saman::Blocking, f: &Path) -> Vec<std::path::PathBuf> {
+    super::subdirs(b, &f.join(layer::LAYERS))
+        .into_iter()
+        .filter(|d| {
+            d.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("gone-"))
+        })
+        .collect()
+}
+
+// [D] (desktop, 2026-12-21: merges of 75 to 211 s, the unlinks of GBs of replaced files and of the other layers inside the
+// merge window, while every job of the share waited) The merge only renames: the lower file a layer file replaces moves
+// into the finished layers, the older layer is not removed, and the folder's merge is on record as ended with every byte
+// still on disk. The walk frees the folder; only then does the removal of the finished layers run.
+#[test]
+fn the_merge_only_renames_and_the_removal_runs_after_the_folder_is_free() {
+    use std::os::unix::fs::MetadataExt;
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = layered(b, root.path());
+        let (first, ty) = at(b, &mut p, &[("a.rs", "2")]);
+        let (second, _) = at(b, &mut p, &[("a.rs", "2")]);
+        let f = folder_of(&p, &first);
+        let id = first.id.clone();
+        let old_ino = eitri::fs::metadata(b, f.join("data/built")).unwrap().ino();
+        put(b, &first.layer.clone().unwrap().upper, "one", "1");
+        put(
+            b,
+            &second.layer.clone().unwrap().upper,
+            "built",
+            "object file of tree Y",
+        );
+        p.release_layer(b, first, &ty, (true, None)).unwrap();
+        p.release_layer(b, second, &ty, (true, None)).unwrap();
+        assert_eq!(p.settle_layers(b).len(), 1, "the settle merges one");
+        assert_eq!(text(b, &f.join("data/built")), "object file of tree Y");
+        assert_eq!(
+            phase_of(b, root.path(), &id),
+            Phase::Settling,
+            "the merge has ended"
+        );
+        let gone = gone_of(b, &f);
+        assert_eq!(
+            gone.len(),
+            2,
+            "both finished layers wait for their removal: {gone:?}"
+        );
+        let inos: Vec<u64> = gone.iter().flat_map(|g| inodes_under(b, g)).collect();
+        assert!(
+            inos.contains(&old_ino),
+            "the replaced lower file was moved, not unlinked, in the merge"
+        );
+        p.settle_writable(b);
+        assert_eq!(
+            phase_of(b, root.path(), &id),
+            Phase::Free,
+            "the folder is free"
+        );
+        assert_eq!(
+            p.remove_gone(b),
+            2,
+            "the removal runs after the folder is free"
+        );
+        assert!(gone_of(b, &f).is_empty());
+    })
+    .unwrap();
+}
+
+/// The inode numbers of the files under DIR.
+fn inodes_under(b: &saman::Blocking, dir: &Path) -> Vec<u64> {
+    use std::os::unix::fs::MetadataExt;
+    let mut out = vec![];
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        let Ok(m) = eitri::fs::symlink_metadata(b, &p) else {
+            continue;
+        };
+        if m.is_dir() {
+            out.extend(inodes_under(b, &p));
+        } else {
+            out.push(m.ino());
+        }
+    }
+    out
+}
+
 // [D] A job that did not end well leaves the folder as it was.
 #[test]
 fn a_layer_of_a_job_that_did_not_end_well_is_dropped() {
@@ -423,7 +514,8 @@ fn the_merge_follows_whiteouts_and_opaque_directories_of_a_real_overlay() {
         };
         let t = d.path();
         crate::sync::share::open_work(b, &t.join("work/work"));
-        let moved = layer::merge_into(b, &t.join("lower"), &t.join("upper")).unwrap();
+        let mut old = layer::SetAside::in_folder(t.join("old"));
+        let moved = layer::merge_into(b, &t.join("lower"), &t.join("upper"), &mut old).unwrap();
         assert!(moved >= 4, "{moved}");
         let lower = t.join("lower");
         assert!(!eitri::fs::present(b, lower.join("gone")), "a whiteout deletes");
@@ -1067,6 +1159,92 @@ fn a_view_whose_stack_does_not_mount_keeps_its_layer_until_the_settle() {
             );
         }
         assert_eq!(p.settle_layers(b).len(), 1, "the build's layer merges");
+    })
+    .unwrap();
+}
+
+// [D] (desktop, 2026-12-21: a stopped attempt's layer stayed open, the good layer beside it never merged, and every build
+// of the share waited `merge-waiting` until a restart) A layer whose job ended with no release (a stop, a cancel, a launch
+// that failed, an end given up: its lease dropped) closes as not good at the next settle, and the good layer that waited
+// for it merges.
+#[test]
+fn a_dropped_leases_layer_closes_at_the_settle_and_the_waiting_merge_runs() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = layered(b, root.path());
+        let (stopped, ty) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        let (good, _) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        put(b, &stopped.layer.clone().unwrap().upper, "half", "x");
+        put(b, &good.layer.clone().unwrap().upper, "two", "2");
+        let (id, f) = (good.id.clone(), folder_of(&p, &good));
+        p.release_layer(b, good, &ty, (true, None)).unwrap();
+        // the stopped job's lease goes with no release
+        drop(stopped);
+        assert_eq!(
+            p.settle_layers(b).len(),
+            1,
+            "the gone job's layer closes and the good one merges"
+        );
+        assert_eq!(text(b, &f.join("data/two")), "2", "the good layer merged");
+        assert!(
+            !eitri::fs::present(b, f.join("data/half")),
+            "the gone job's layer did not"
+        );
+        p.settle_writable(b);
+        assert_eq!(phase_of(b, root.path(), &id), Phase::Free);
+    })
+    .unwrap();
+}
+
+// [D] (the same, for an attempt a restarted `serve` took back: it has no lease, and its `job-exec` holds the layer's lock) A
+// layer stays open while any process holds its lock, and closes at the settle after the last holder let it go.
+#[test]
+fn a_layer_held_by_its_job_stays_open_and_closes_at_the_settle_after_the_job_ends() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = layered(b, root.path());
+        let (taken_back, _) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        let id = taken_back.id.clone();
+        let job = tempfile::tempdir().unwrap();
+        super::write_hold(b, job.path(), std::slice::from_ref(&taken_back)).unwrap();
+        let job_exec = super::hold_for_job(b, job.path()).unwrap();
+        // the `serve` that lent it restarted: the lease is gone, the job runs on
+        drop(taken_back);
+        assert!(p.settle_layers(b).is_empty());
+        assert_eq!(
+            layers_of(b, root.path(), &id),
+            [("l1".to_string(), true)],
+            "the running job's layer stays open"
+        );
+        drop(job_exec);
+        assert!(p.settle_layers(b).is_empty(), "nothing good to merge");
+        assert_eq!(
+            phase_of(b, root.path(), &id),
+            Phase::Free,
+            "the job ended: its layer closed and was dropped"
+        );
+    })
+    .unwrap();
+}
+
+// [D] (the type rule of the layer's owner) A layer's lock is held before its layer is on record: a settle that runs while a
+// job opens a layer never reads it as gone, so the layer of a job that has just started stays open.
+#[test]
+fn a_layer_just_opened_is_held_before_it_is_on_record() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = layered(b, root.path());
+        let (l, _) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        let id = l.id.clone();
+        let rec = Register::open(b, root.path()).unwrap().folder(&id).unwrap();
+        assert_eq!(
+            layer::live_layers(b, root.path(), &id, &rec),
+            ["l1".to_string()],
+            "the lease holds the lock of the layer on record"
+        );
+        assert!(p.settle_layers(b).is_empty());
+        assert_eq!(layers_of(b, root.path(), &id), [("l1".to_string(), true)]);
+        drop(l);
     })
     .unwrap();
 }

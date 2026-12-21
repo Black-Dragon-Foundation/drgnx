@@ -198,6 +198,8 @@ fn open<'a>(b: &saman::Blocking, f: &'a Front, local: LocalRecord) -> Result<&'a
             // the in-process runner's `serve` is installed from the hub's built bundles
             bundles: Some(crate::runners::methods::bundles(b)),
             log_watch: Some(Arc::new(log_watch::watch)),
+            // the job store's urdr store joins the hub's disks, so a disk's pressure is one state for every store on it
+            disks: f.search.disks(),
             ..Hooks::new(b)
         };
         if let Some((serde_json::Value::String(m), _)) =
@@ -526,7 +528,8 @@ async fn decide_session_job(
 }
 
 pub async fn start(f: &Front, c: &Caller, p: StartParams) -> Result<Started, Error> {
-    start_as(f, c, p, None).await
+    // boxed: the start holds a whole job spec across its awaits, over the dispatch arm's bound (`agent_core::ARM_MAX`)
+    Box::pin(start_as(f, c, p, None)).await
 }
 
 // a job the hub starts for a command it doesn't trust: in `stjorn::host` (the orchestration gates make it)

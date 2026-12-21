@@ -157,6 +157,61 @@ fn a_settle_asked_while_one_runs_runs_when_that_one_ends() {
     .unwrap();
 }
 
+/// [D] (desktop, 2026-12-21) A settle that its class refuses (the class is full) is never lost: it is owed, it waits for a
+/// call's end (an event: no spin while the class is full), and it runs then.
+#[test]
+fn a_refused_settle_is_owed_and_runs_when_a_call_ends() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(Duration::from_secs(3600));
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        let held = s.hold_call("probe");
+        assert!(s.settled(b, Err(villa::Error::refused("the class is full"))) == Next::Go);
+        assert!(s.settle_due, "a refused settle is owed, not lost");
+        assert_ne!(
+            s.next_wait(),
+            Duration::ZERO,
+            "no spin while the class is full"
+        );
+        assert!(s.call_done(b, held, Ok(Box::new(()))) == Next::Go);
+        assert_eq!(
+            s.next_wait(),
+            Duration::ZERO,
+            "a call's end lets the owed settle go"
+        );
+        assert!(s.tick(b) == Next::Go);
+        assert!(!s.settle_due, "the owed settle ran");
+    })
+    .unwrap();
+}
+
+/// [D] (desktop, 2026-12-21) The `pong`'s slow call says how long the call waited in its class's queue and how long it has
+/// run on its thread, apart: a settle behind the disk guard's pass shows as queue time, not as a slow settle.
+#[test]
+fn the_slow_call_says_its_queue_time_apart_from_its_run_time() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(Duration::from_secs(3600));
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        s.end_held_calls();
+        let id = s.hold_call("settle");
+        clock.advance(Duration::from_secs(70));
+        let waiting = s.slow().unwrap();
+        assert_eq!((waiting.age_ms, waiting.queued_ms), (0, 70_000));
+        s.start_held(id);
+        clock.advance(Duration::from_secs(2));
+        let running = s.slow().unwrap();
+        assert_eq!((running.age_ms, running.queued_ms), (2_000, 70_000));
+    })
+    .unwrap();
+}
+
 /// [D] The reserve the hub passes (`--reserve-mib`, `--reserve-threads`) holds on a light `serve` too: the light rules
 /// keep 2 GiB without one, and the passed value takes their place, in the limits and in the room a `ready` says.
 #[test]

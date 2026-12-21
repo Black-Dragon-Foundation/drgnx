@@ -1,7 +1,7 @@
 //! `<state>/hub/jobs.db`: the runners' own store (the queue's, apart from the hub's recovery state in `runtime.db`), through
-//! urdr (0600, WAL, `synchronous=NORMAL`: the one commit an outward effect follows is made durable by the job store before
-//! the effect, `leidangr::runners::job::store`). It has its own file so the commits of a busy queue never wait for the
-//! sessions' and the gateway's, and the other way round (docs/develop/store-map.md).
+//! urdr (0600, WAL, `Commit::Durable`: `synchronous=FULL`, so every commit the job store's urdr store acknowledges is on
+//! the disk before an outward effect follows it, `leidangr::runners::job::store`). It has its own file so the commits of a
+//! busy queue never wait for the sessions' and the gateway's, and the other way round (docs/develop/store-map.md).
 //!
 //! This module is the file's schema and its opener: the store is the runners' (`leidangr` owns it, with the job store's
 //! writer), and `vitni::runtime_db` keeps the hub's other recovery state. Its tables came from `runtime.db`; a hub makes
@@ -91,6 +91,12 @@ update runner_health set fitness = json_object('health', json(fitness), 'strikes
 /// ended jobs left (1.3 GB on the installed hub, one of 0.6 MB for each job) go. The update compacts a migrated file.
 const STEP_12: &str =
     "delete from job_units where job in (select id from job where phase = 'ended');";
+
+/// 12 to 13 (2026-12-21, the one estimator): `rq_history.predicted` and `rq_history.warm_figure_mib` go. The estimate
+/// reads a row's warm mode from what the run measured (`warm`), and no reader was left for the offer's guess or its
+/// figure. Every other value of a row stays.
+const STEP_13: &str = "alter table rq_history drop column predicted; \
+alter table rq_history drop column warm_figure_mib;";
 
 /// The rewrite of [`step_8`]: the JSON columns that can hold a verdict, a requeue, a frozen reason or a wait reason.
 pub(crate) mod renamed {
@@ -213,8 +219,7 @@ create table rq_history(key text not null, machine text not null, warm integer n
  wall real not null, cpu real not null, peak_mib integer, verdict text not null, at real not null, \
  io_mib integer not null default 0, censored_mem integer not null default 0, cap_mib integer, \
  reserve_mib integer, cores integer, jobs integer not null default 0, reuse text not null default 'same-epoch', \
- predicted text, warm_figure_mib integer not null default 0, censored_cpu integer not null default 0, \
- units text not null default '[]'); \
+ censored_cpu integer not null default 0, units text not null default '[]'); \
 create index rq_history_key on rq_history(key, machine, at); \
 create table rq_rows(job text not null, attempt integer not null, row text not null, \
  verdict text not null, machine text not null, primary key(job, attempt, row)); \
@@ -335,6 +340,11 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
             up: urdr::schema::Up::Sql(STEP_12),
             foreign_keys_off: false,
         },
+        urdr::schema::Step {
+            to: 13,
+            up: urdr::schema::Up::Sql(STEP_13),
+            foreign_keys_off: false,
+        },
     ],
     refill: urdr::schema::Refill::None,
     commit: Some(urdr::schema::Commit::Durable),
@@ -342,8 +352,8 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
 
 inventory::submit!(urdr::schema::Registered(&SCHEMA));
 
-/// The spec of the file in HUB_DIR: 0600, WAL, `synchronous=NORMAL`. This spec only makes the file (`make`) and opens it
-/// for a test; the runners' job store opens it with `synchronous=FULL` (`leidangr::runners::job::store`).
+/// The spec of the file in HUB_DIR: 0600, WAL, `Commit::Durable` (`synchronous=FULL`). This spec only makes the file
+/// (`make`) and opens it for a test; the runners' job store opens it on its urdr store (`leidangr::runners::job::store`).
 pub fn spec(hub_dir: &Path) -> urdr::StoreSpec {
     urdr::StoreSpec {
         path: hub_dir.join("jobs.db"),

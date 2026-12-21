@@ -766,24 +766,18 @@ impl Queue {
             .phase
             .site()
             .map_or_else(|| LOCAL.to_string(), |s| s.name().to_string());
+        // the one estimate: the figure an offer to that machine carries, so the need line is the grant's reserve
         let basis = st.basis_on(&q.spec, q.place.sizing.as_ref(), &machine, q.evictions);
-        let rows: Vec<forseti::HistRow> = st
-            .history_of(&forseti::history_key(&q.spec))
-            .into_iter()
-            .filter(|r| r.machine == machine)
-            .collect();
-        // the `{jobs}` of its newest run here: what the need is shown at besides one job
-        let jobs = rows
-            .iter()
-            .max_by_key(|r| r.at)
-            .map_or(1, |r| r.sz.jobs.max(1));
-        let unit_mib = basis.unit_mib();
+        let run = match basis.mode {
+            forseti::WarmMode::Warm => forseti::estimate::RunMode::Warm,
+            forseti::WarmMode::Cold { .. } => forseti::estimate::RunMode::Cold,
+        };
         let mut lines = vec![
-            why::estimate_line(&basis.estimate),
-            why::need_line(&basis.estimate, jobs, unit_mib),
+            why::estimate_line(&basis.estimate, run),
+            why::need_line(&basis.estimate, q.spec.mem_mib.min),
         ];
         lines.extend(why::no_rows_line(&basis.estimate).map(String::from));
-        lines.extend(why::warm_lines(&basis.mode, &forseti::warm::record(&rows)));
+        lines.extend(why::warm_lines(&basis.mode));
         let end = match &q.phase {
             Phase::Ended(e) => match &e.how {
                 jb::How::Oom(end) => Some(end),

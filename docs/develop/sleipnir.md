@@ -219,7 +219,8 @@ the runner slice's `cpu.weight` and its jobserver tokens (the allocator design, 
 `{jobs}` (the installed c42 gave every job `--cpus 1`),
 `--memory-swap` equal to `--memory`, `--oom-score-adj=1000`, `--cgroup-conf=memory.oom.group=1`, `--network=none`, a
 digest-pinned image from the allow-list, and the command after the image, where podman reads no options. Every job container
-carries its owner's labels (`drgnx.owner=<tag>` on a hub, `drgnx.runner=<hub id>` on a runner, and `drgnx.job=<id>`), so
+carries its owner's labels (`drgnx.owner=<tag>` on a hub, `drgnx.runner=<hub id>` on a runner, and `drgnx.job=<id>`:
+on a runner the attempt's run id `<job>_<n>`, which also names its container and its sidecar), so
 a sweep finds exactly its own; `RunnerArgs.job_labels` turns them off. A granted network (`Caps.proxy`, a `JobNet`
 naming the job's sidecar) replaces `--network=none` with `--network=container:<sidecar>`: the job shares the relay
 sidecar's loopback-only network namespace, and gets the proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`,
@@ -300,14 +301,15 @@ job only on a `mine` runner that has them enabled for the job's project (`queue:
 ```text
 <root>.slice                 MemoryHigh / MemoryMax (the cap); shared: CPUWeight=20 IOWeight=20
   <root>-work.slice          AllowedCPUs
-    <root>-work-<id>.slice   one job: accounting, stop, kill
+    <root>-work-<id>.slice   one attempt (ID: its run id `<job>_<n>`): accounting, stop, kill
       <unit>.service         job-exec (OOM score 900), with the podman client and conmon
       libpod-<ctr>.scope     its containers (OOM score 1000, memory.oom.group=1)
 ```
 
 `ensure_tree(root, profile)` starts the tree (`drgnx-runner` on runners; jobq uses its own root);
 `set(unit, props)` changes properties with `set-property --runtime` only, so nothing outlives a reboot;
-`job_slice(root, id)` names a job's slice; `stop(slice)` stops a job with everything in it.
+`job_slice(root, id)` names an attempt's slice (ID: its run id, `JobRef::run_id`; a `-` would make a child slice, so
+the run id joins the job and the attempt with `_`); `stop(slice)` stops an attempt with everything in it.
 
 `set_cpus(manager, slice, cpus, by_systemd)` pins a slice's CPUs; every running and new container under it follows at
 once. Where the probe found that systemd doesn't write cpusets, it also writes the delegated files directly: `+cpuset`
@@ -478,8 +480,8 @@ with it. Nothing outlives the job, so no daemon is left behind, and `serve` may 
   entry naming `metadata.google.internal`, `169.254.169.254`, `fd00:ec2::254` or any address that isn't public is
   refused, no name is pinned, and the proxy connects only to public addresses, so a listed name that resolves to
   `169.254.x` gets `403` too. (The agent browser's `METADATA_NEVER` replaces this list once both are on one line.)
-- watches the runner folder's disk every 10 s (`linux::disk`, which a Mac's job-exec runs itself). Below the stop floor (20 GB free,
-  `forseti::disk::DiskRules::stop_below_gb`) the job that grew most since its start is stopped: its helper writes
+- watches the runner folder's disk every 10 s (`linux::disk`, which a Mac's job-exec runs itself). Below the stop floor (the policy's
+  `forseti::disk::policy::DiskPolicy::stop_floor`) the job that grew most since its start is stopped: its helper writes
   `kill_reason("infra: disk")` and kills its container. A job's growth is its attempt folder's size less its size
   when its helper started (`disk-start`); every helper sums the same running attempts, so only one acts per reading
   and they agree which. In a test build the floor reads the folder's `test-machine.json` too.
@@ -863,8 +865,8 @@ The alternates name `/gitobjects` (`slot::GIT_OBJECTS_INSIDE`), where the contai
 folder read-only: a host path is not in the container (`slot::GitRo` carries both paths to the mount). What keeps those
 objects valid while a job reads them: the runner never prunes or repacks a mirror, only fetches and receives into it
 (git's own gc keeps every object a ref reaches, and a reader re-reads the pack list); the disk guard may remove a mirror
-only after 3 days unused (`DiskRules::other_idle_s`), and a checkout stamps its use (`mirror::used`) when it makes the
-dir. Every job gets `GIT_NO_LAZY_FETCH=1`, a switch. No job's environment carries `GIT_DIR`, `GIT_WORK_TREE` or any other
+only after 3 days unused (the mirror kind's `KindPolicy::idle_s`), and a mirror is in the register from the moment `Mirror::ensure` makes it (`mirror::used`, so a mirror that a sync
+made and no job used yet is no `unknown` folder), and a checkout stamps its use the same way when it makes the dir. Every job gets `GIT_NO_LAZY_FETCH=1`, a switch. No job's environment carries `GIT_DIR`, `GIT_WORK_TREE` or any other
 variable that names a repository (they reach every child: a test's `git init` in a temp folder wrote into the read-only
 dir, 375 tests of the proof run of 2026-12-13): the git dir is mounted read-only at `/work/.git`, where git finds it from
 any folder of the source. Its mountpoint is made in the attempt's own layer (the overlay, or the private copy), so a
@@ -944,10 +946,21 @@ All are `[D]`: temp repositories and real git, no clock, no waits.
 ### Mirrors (`sync::mirror`)
 
 `Mirror::ensure(root, repo_id)` is the runner's bare mirror of one repository, `<root>/git/<id>/`. It is made with no
-template (so it has no sample hooks) and its config gets `core.hooksPath=/dev/null` every time, besides the hardened
-git's own `-c`. A repository id is letters, digits, `.`, `_` and `-`, at most 64, and never starts with `.` or `-`.
-Jobs never see a mirror; slots borrow its objects through `objects/info/alternates`. Refs land under `refs/origin/`
-(the origin's branches and tags) and `refs/hub/` (what the hub sent).
+template (so it has no sample hooks) and its config gets `core.hooksPath=/dev/null` when it is made and whenever the
+value differs, besides the hardened git's own `-c`. A repository id is letters, digits, `.`, `_` and `-`, at most 64,
+and never starts with `.` or `-`. Jobs never see a mirror; slots borrow its objects through `objects/info/alternates`.
+Refs land under `refs/origin/` (the origin's branches and tags) and `refs/hub/` (what the hub sent).
+
+**One writer.** A mirror has one writer at a time: `Mirror::writer(root, id)` waits for the exclusive `flock` on the maker's
+lock of the register item `mirror:<id>` (`locks/mirror%3A<id>`, `guard::lock_rel`; `eitri::claim::hold`), and
+`try_writer` takes it only when it is free. Every write of the mirror takes the `Writer` as its argument: the init and
+the config of `ensure_with` (`ensure` reads, and takes the writer only when it must write), `fetch_bundle`,
+`fetch_origin`, and
+`git-receive`, which takes it before its exec, so `git receive-pack` holds it to its end. Attempts of other trees sync
+at once (the `serve-sync` class has two workers), and every bundle carries the one ref `refs/hub/job`: without the
+writer, two fetches raced on `refs/hub/<hub>/job` and the second ended `infra: setup` ("cannot lock ref", gate
+c47-all2 of 2026-12-21). The disk engine sees a mirror that a writer holds as live (`guard::claim_live` probes
+`locks/<item>`).
 
 A mirror gets its objects three ways (design 6.2):
 
@@ -977,7 +990,8 @@ A mirror gets its objects three ways (design 6.2):
 When the mirror lacks more than 8 MiB, the hub sends one git bundle in 1 MiB chunks. `bundle::Receiver::open(root,
 repo, BundleRef { sha256, size })` appends them to `<root>/bundles/<repo>.<sha256>.part`, under an exclusive lock, so a
 leftover process from a dropped link and the reconnect's receiver never write at once. The file survives a drop, and
-`offset()` (its size) is where the hub resumes. A partial of another bundle of the same repository is stale and goes.
+`offset()` (its size) is where the hub resumes. A partial of another bundle of the same repository goes when no
+receiver holds its lock (a stale one); one that a receiver holds is another attempt's bundle and stays.
 `append` refuses bytes past the declared size. `finish()` checks the size and the sha256, then fetches the bundle's
 refs into `refs/hub/` with every object checked. A bundle that fails either check never reaches the mirror, and its
 file is removed.
@@ -1230,21 +1244,30 @@ attempt ends.
     list) and the source record. When no layer is open: the **newest good closed layer** (by close order) is merged
     (`MergeBegin`, renames only: a whiteout deletes the lower entry, an opaque directory replaces it, a directory that is not
     in the folder moves whole, a directory that is merges into it, a file or link replaces; `MergeEnd` with the job's source
-    record as one unit), the other layers are removed with no copy, and the folder owes its walk (`Settling`: the files keep the
-    modes the job's tool gave them). With none good, `LayersDropped`: the layers are removed and the lower stays as it was. A
-    failed merge trashes the folder. **The merge is never in a job's release time** (P6 step A, 2026-12-20,
+    record as one unit), the other layers are finished with no copy, and the folder owes its walk (`Settling`: the files keep
+    the modes the job's tool gave them). With none good, `LayersDropped`: the layers are finished and the lower stays as it
+    was. A failed merge trashes the folder. **The merge unlinks nothing** (desktop, 2026-12-21: the unlinks of GBs of replaced
+    test binaries and of the other layers held the folder in `Changing(Merge)` for 75 to 211 s while every job of its share
+    waited): a lower entry that the layer replaces or deletes is renamed into the merged layer's `old/`, and at the end, under
+    the partition's lock, every layer folder is renamed to `layers/gone-<name>-<k>`. Their files are deleted after the
+    folders are free, by the call `gone` on the guard's class (`Pool::remove_gone`, at the idle I/O class of
+    `draugr::ioclass`, which has no effect under the block scheduler `none`), started at the settle's end after
+    `outputs-free`. A crash leaves `gone-*` folders that no record names; the restart's `sweep_layers` removes them.
+    **The merge is never in a job's release time** (P6 step A, 2026-12-20,
     `docs/specs/drgnx/2026-12-20-p6-early-layer-design.md` in the org folder): the release only closes the layer, and the
-    job's result goes to the hub at once. `Pool::settle_layers` runs every merge that waits, after the result, on the guard
-    class (`Serve::settle_folders`, before `settle_writable`; the hello calls it too, for what a restart left), and the serve's
-    log names each merge's time (`outputs-merge`). A settle asked while one runs is owed (`settle_due`) and starts when that
-    one ends (an event, no timer). The attempt's `lend` names how its own layer ended at the release (`layer_end`: `closed`,
-    or `discarded` with `layer_why` `not-finished` or `no-evidence`).
+    job's result goes to the hub at once. `Pool::settle_layers` runs every merge that waits, after the result, on the class
+    `serve-settle` of its own (`Serve::settle_folders`, before `settle_writable`; the hello calls it too, for what a restart
+    left), never behind the guard's removals, and the serve's log names each merge's time (`outputs-merge`). A settle asked
+    while one runs is owed (`settle_due`) and starts when that one ends (an event, no timer); a settle its class refuses is
+    owed again and starts at the next call's end (`settle_refused`), never lost. A `pong`'s slow call says its time in its
+    class's queue (`queued_ms`) apart from its time on its thread (`age_ms`), and the hub's WARN says both. The attempt's
+    `lend` names how its own layer ended at the release (`layer_end`: `closed`, or `discarded` with `layer_why`
+    `not-finished` or `no-evidence`).
   - *Locks hold record steps only* (desktop, 2026-12-21: a 62 s merge held the partition's lock, an offer's check waited on
     it, and the runner pulled nothing for minutes). The partition's lock is held for record steps, never across files:
-    `finish_layers` takes it for `MergeBegin` (or `LayersDropped`) and lets it go; the renames and the removal of the layers
-    run with no lock, because the record (`Changing(Merge)`) keeps every borrower and every new layer off the folder; it takes
-    the lock again for `MergeEnd` and the owed walk, as one unit. A dropped folder's layers are removed after the lock, each by
-    its recorded name (a layer that opens meanwhile takes a name not in use). A release walks its own upper for the evidence
+    `finish_layers` takes it for `MergeBegin` (or `LayersDropped`) and lets it go; the renames run with no lock, because the
+    record (`Changing(Merge)`) keeps every borrower and every new layer off the folder; it takes the lock again for
+    `MergeEnd`, the owed walk and the renames to `gone-*`, as one unit. A release walks its own upper for the evidence
     before it takes the lock. An offer's check (`Pool::busy`) takes no partition lock at all: it reads the register, and the
     borrow decides again under the lock. Tests: `sync::outputs::lock_hold_tests`.
   - *Merge waiting.* A folder with a good layer closed takes **no new layer** (`Folder::merge_waiting`), so overlapping jobs
@@ -1254,6 +1277,29 @@ attempt ends.
     the same reason while a folder of its share runs its merge or owes its walk, or waits for its merge while a writer waits
     too (`Pool::view_waits`, asked at the offer): a view taken then would read the folder without the build it follows, or an
     older folder. The settle's end reads the offers again, so the follower starts when the merge and the walk are done.
+  - *A layer's owner is its lock; one step ends it* (desktop, 2026-12-21: a stopped attempt's layer stayed `Open`, the good
+    layer beside it never merged, and every build of the share waited `merge-waiting` until the runner restarted). The lease
+    holds the layer's `lock` and the job's `job-exec` holds it too; `Pool::layered` takes it before `LayerOpen`, under the
+    partition's lock. The kernel lets it go at every end of the attempt: a release, a stop or a cancel, a launch that
+    failed, an end given up, a `serve` that restarted (the attempt it takes back has no lease). The release writes only the
+    good close (with its evidence, while it holds the lock). Every other close is the one step `Pool::close_gone_layers`,
+    in each settle (`Pool::end_layers`): under the partition's lock, every open layer whose lock no process holds (the test
+    of `live_layers`, which the restart uses too) closes as not good, and the folder's layers then merge or drop as above.
+    A drop also makes the folder lendable, so the settle's end says `outputs-free` for it too. The settle is owed whenever
+    an attempt leaves the live map (`Serve::forget`, the one way out of it) and whenever a job is refused for
+    `merge-waiting`; a settle with nothing to end says nothing, so this never loops. Tests:
+    `a_dropped_leases_layer_closes_at_the_settle_and_the_waiting_merge_runs`,
+    `a_layer_held_by_its_job_stays_open_and_closes_at_the_settle_after_the_job_ends`,
+    `a_layer_just_opened_is_held_before_it_is_on_record`.
+  - *A start that meets a settling folder waits.* The offer's check and the start's borrow are apart in time: a folder
+    may come to merge or owe its walk between them. The start then gets `MergeWaiting` from the borrow (`Ctx::lend`
+    answers `MergeWaits`): it records no lend, builds nothing in a folder of its own, and waits (`Serve::waiting_starts`,
+    its slot held by the attempt, so a cancel lets it go). Each settle that ends with a folder merged, walked or dropped
+    tries its borrow again (`Serve::settled_starts`); the `outputs-borrow` phase runs from the first try. A start that
+    waited `MERGE_WAIT_S` (900 s; the longest merge seen took 211 s) ends `infra: setup`, never in a folder of its own.
+    Test: `a_start_that_meets_a_folder_waiting_for_its_settle_waits_then_borrows_it`.
+  - *The parts of a merge are timed*: the serve's log line of each merge names its renames, its wait for the partition's
+    lock and its end steps apart, so a slow merge says which part was slow.
   - *A view over a build before its merge* (P6 B, `sync::outputs::stack`). A follower does not wait for the build's merge:
     its view **stacks on the build's closed good layer** (`Folder::view_stack`: the newest good one, while the folder waits
     for its merge and no writer waits). podman's overlay volume takes one lower, so the pool mounts a read-only overlay of the
@@ -1316,8 +1362,11 @@ attempt ends.
   it (`Pool::release_unfinished`): the manifest stays unknown, the folder counts as used by its stage and worktree. Nothing
   resets a folder.
 - **Waiting.** At the offer, a pooled job whose output's partition has every folder held is refused with
-  `WaitReason::OutputBusy` (`jobs why` names the output). An output tied to lock files is not asked then (the lock files
-  are not read yet); a job that finds one busy at its start builds in folders of its own.
+  `WaitReason::OutputBusy` (`jobs why` names the output). An output tied to lock files is asked too: the job carries the
+  blob ids of its lock files (`Derived::lock_blobs`, from the tree the hub froze; protocol 19), and
+  `sync::outputs::keys_of(spec)` is the one source of the keys that the admission asks and that the launch borrows, so
+  the two never name different folders (the desktop, 2026-12-21: the admission asked with no lock files and the launch
+  with the checkout's, so a busy folder went unseen and the start built a private cold folder).
 - **Stale mtimes.** For an output whose preset says `mtime = true`, each source file whose blob id differs from the
   folder's manifest (or is new) gets mtime now at borrow, so a tool that trusts mtimes never takes old output for
   current. The converse holds too (the probes of 2026-12-15: a seeded folder, run on a checkout that git or a new slot
@@ -1448,7 +1497,11 @@ Free space comes from `statvfs` (`guard::df`), never from adding up sizes.
   folder), and a probe (a non-blocking exclusive lock, let go at once) says live, dead or gone: the kernel ends a lock
   with its process, so "this serve started" never means "the maker is dead". `restart` reads each item by its state and
   its claim: `Making` with no live claim goes to the trash (`MakeFailed`), with a live one it stays; `Held` with a live
-  claim stays, else it is released; `Doomed` is `Kept` again; `Trashed` is finished; then the blobs are swept. A
+  claim stays, else it is released; `Doomed` is `Kept` again; `Trashed` is finished; then the blobs are swept. Last, a
+  folder under `jobs/` that no entry names joins the register as a job folder, last used at its mtime, and the guard
+  removes it by the job folder's rules (`adopt_job_folders`; the admission records a job folder before it makes it, so
+  such a folder is never a live job's; desktop, 2026-12-20: a copy of the runner root while a serve ran left 9). Test:
+  `a_job_folder_the_register_does_not_name_joins_it_at_the_restart`. A
   removal of an item whose claim is live is refused. A folder that holds a part also sweeps the blobs when it goes, and a
   job folder that built an image names it (`Change::Image`, from the iidfile) before it moves, so `drop_image` (the
   `image:<id>` item first, then `podman image rm`) never leaves an image with no owner. `serve` takes an exclusive lock
@@ -1494,6 +1547,8 @@ Version 15: the frames `fetch` and `draining` are gone (neither had both ends); 
 machine's `max-job-mib` key is the one store); the `machine` frame's sizing has no `probes` and no `heavy_share_pct`.
 Version 16: the new frame `outputs-free` (runner to hub, `folders`): a settle of the output pool ended, and the hub gives
 back the jobs it held off the runner for an output folder.
+Version 17: the `disk-policy` frame's kind rules carry `idle_s`, the age at which the runner's report reads an item of
+that kind as evictable (none: the kind never ages). A policy without it reads as none.
 
 **The host's network facts** (`proto::net`, `linux::netfacts`; runner networking design §4.3). `probe-result`'s `Facts`
 has `net`: one `NetFact` per interface that is no loopback: its name, kind (`ethernet`, `wireguard`, `tun`, `bridge`,
@@ -1865,6 +1920,14 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   §7.3). `live_ids` reads the active set the same way.
 
 A pass runs on a thread of its own (`sleipnir-disk-guard`), so pings go on; orders that arrive meanwhile wait for it.
+A trash name (`Register::next_trash`) is past both the counter and the highest `trash/<n>` on disk, so a register older
+than its trash folder (a copy of the runner root while a serve ran: desktop, 2026-12-20) never gives a name twice. A
+removal whose trash folder holds another removal's `<i>` moves its path to `<i>-<k>` (`move_into`; desktop, 2026-12-21:
+`trash/4107` given twice, and the restart's rename failed with "Directory not empty"). Test: `a_taken_trash_name_is_not_given_and_a_restart_into_one_ends_the_removal`.
+When the hub collects an attempt (`done`), the private folders of its declared outputs (`outputs/NAME` of its job folder)
+are removed on the guard's class (`Serve::drop_private_outputs`); its log, result and records stay for their `keep`
+(desktop, 2026-12-21: such folders of collected jobs held 75 GiB for a day). Test:
+`a_collected_attempt_loses_its_private_output_folders_and_keeps_its_records`.
 An admitted attempt joins the register as a job folder; a checkout as its slot and build dir. `finish` adds
 `disk_gib` (the folder and its build dir, measured) to the result. Admission counts the running jobs' declared need
 they have not used yet (`Offer.disk_unused_gib`).
@@ -2011,10 +2074,10 @@ the slot's update lock: the mirror's commit, then the overlay from the blob stor
 inputs ends the attempt `infra: setup`) and runs the job on the slot, or on `slot::private_copy` in
 `tree/` when it writes the tree; it records the slot's id in `attempt.json`. Then it writes `job.json` (the shared
 podman argv, `RunnerArgs::runner(prefix, hub id, slice)`, in the job's
-slice `drgnx-runner-work-<id>.slice`, which gets `MemoryMax` at its cap and no `MemoryHigh` (`infinity`),
+slice `drgnx-runner-work-<run id>.slice` (the attempt's own), which gets `MemoryMax` at its cap and no `MemoryHigh` (`infinity`),
 `slices::job_props`: a job is never throttled below its cap, where a job with anon memory only and no swap would stay for
 good (proof run 10j2); at its cap it ends by the kernel's OOM kill (`oom`, a larger requeue); job-exec reverts them at the job's end; no build tool's
-variable is set: a job's parallelism is `{jobs}` = `forseti::admit::jobs_for(cores, cap, unit_mib)` in its command, and
+variable is set: a job's parallelism is `{jobs}` = the grant's cores (`forseti::grant::grant_for`) in its command, and
 the jobserver's tokens) and starts the unit `<prefix>-<id>-<attempt>` running `sleipnir job-exec` with
 `RuntimeMaxSec` = the timeout + 60 s (job-exec's own timeout writes the verdict first). Then `started`. Every attempt gets its job helper (the disk watch); a keyed
 one also its key mounts and `drgnx-key exec` (its spec's key names, each into the variable of that name), and one
@@ -2124,22 +2187,32 @@ record's phase counts (`forseti::attempt::Attempt::counts`: admitted, started, h
 unit; the pass reads the records as they are written (`attempts::scan` settles nothing: only the `serve` that holds the
 attempts does, at its hello). What it removes:
 
+Every name of an attempt carries its run id `<job>_<n>` (`JobRef::run_id`): its slice, its container, its sidecar
+and its `drgnx.job` label. Two attempts of one job never share one, so a pass that ends attempt 1 can't touch attempt 2
+(gate c47-all2, 2026-12-21: one slice per job let attempt 1's cleanup stop attempt 2's slice while it ran). The reads
+of one pass are seconds apart, so the plan keeps two rules: it stops only what it read as ended, never an attempt
+whose folder it did not read; and it never stops what the serve's live map holds (`Owner::held`, the run ids of the
+attempts whose record counts), whatever the reads say. `SystemHost` reads the containers before the slices.
+
 - containers of its prefix labelled `drgnx.runner=<hub id>` whose `drgnx.job` attempt doesn't run, the job's
-  container (`<prefix>-<id>`) before its relay sidecar (`<prefix>-px-<id>`): `linux::sweep::leftovers`, the sweep the
-  hub shares, over `podman ps -a --format json` (a running job's sidecar stays). An attempt counts as running only
-  while its job slice `drgnx-runner-work-<id>.slice` is up (`cleanup::slices`, from `systemctl --user list-units`;
-  when that can't be asked, the folders alone decide): a labelled container whose slice is gone is an orphan and goes.
-  A container without the label is never touched (the user's own `nidhogg-build-*`);
+  container (`<prefix>-<run id>`) before its relay sidecar (`<prefix>-px-<run id>`): `linux::sweep::leftovers`, the
+  sweep the hub shares, over `podman ps -a --format json` (a running job's sidecar stays). An attempt keeps its
+  containers while it is held; while its folder of this hub is read alive and its slice `drgnx-runner-work-<run
+  id>.slice` is up (`cleanup::slices`, from `systemctl --user list-units`; when that can't be asked, the folders alone
+  decide); and, with no folder of this hub read, while its slice is up or the slices couldn't be listed. A labelled
+  container whose slice is gone is an orphan and goes. A container without the label is never touched (the user's own
+  `nidhogg-build-*`);
 - this hub's ended units (named in its own attempt records) still loaded;
-- the job slice `drgnx-runner-work-<id>.slice` (and the timing slice `drgnx-runner-timing-<id>.slice`) of a job of this
-  hub whose attempts all ended (finished or lost): systemd keeps an empty slice up until it is stopped (`systemctl
-  --user stop`). A job that any hub's attempt still runs keeps its slice, and so does a slice that no folder names;
-- a failed `libpod-conmon-<id>.scope` (it keeps its slice loaded) whose `Slice` is a job slice of ours, whose job no
-  attempt holds, and whose container `podman container exists` says is gone (`systemctl --user reset-failed`);
-- the cgroup folders under the slice of such a job, deepest first, after the slice is down (the pass reads again once a
-  slice was stopped): podman makes them and systemd does not remove them. Each goes by `rmdir`, so the kernel refuses
-  one that holds a process. A job with no folder and no slice loses its empty cgroups too. Nothing here is decided while
-  the slice list could not be read.
+- the slice `drgnx-runner-work-<run id>.slice` (and the timing slice `drgnx-runner-timing-<run id>.slice`) of an
+  attempt of this hub that the pass read as ended (finished or lost): systemd keeps an empty slice up until it is
+  stopped (`systemctl --user stop`). A held attempt, one any hub's record shows alive and one whose unit
+  `<prefix>-<job>-<n>` is active keep their slice, and so does a slice whose folder the pass did not read;
+- a failed `libpod-conmon-<id>.scope` (it keeps its slice loaded) whose `Slice` is a slice of ours, whose attempt
+  nothing holds, and whose container `podman container exists` says is gone (`systemctl --user reset-failed`);
+- the cgroup folders under the slice of such an attempt, deepest first, after the slice is down (the pass reads again
+  once a slice was stopped): podman makes them and systemd does not remove them. Each goes by `rmdir`, so the kernel
+  refuses one that holds a process. An attempt with no folder and no slice loses its empty cgroups too. Nothing here is
+  decided while the slice list could not be read.
 
 Job folders and old bundles are disk items: the disk guard (above) removes them through the register, by its policy.
 

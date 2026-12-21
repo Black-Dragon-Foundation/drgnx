@@ -304,12 +304,11 @@ impl Core {
     }
 
     /// Learns from ROW, then keeps it among the rows of its key on its machine that [`forseti::estimate::keep`] keeps
-    /// (two sets: the newest warm rows, and the newest cold ones). The `at` of every row it dropped is returned: the
+    /// (the rows the estimate, the warm mode and the CPU limit read). The `at` of every row it dropped is returned: the
     /// table drops them with the same call ([`Queue::record_run`]).
     pub(super) fn learn(&mut self, row: HistRow, settings: &forseti::SizingSettings) -> Vec<u64> {
         let all = self.history_of(&row.key);
         self.learned.observe_run(&row, &all);
-        let now = row.at;
         let runs = self
             .history
             .entry(row.key.clone())
@@ -317,7 +316,7 @@ impl Core {
             .entry(row.machine.clone())
             .or_default();
         runs.push(row);
-        let keep = forseti::estimate::keep(runs, now, settings);
+        let keep = forseti::estimate::keep(runs, settings);
         let mut dropped = vec![];
         let mut kept = keep.into_iter();
         runs.retain(|r| {
@@ -497,7 +496,8 @@ impl Core {
                 runstav::methods::runners::SlowCall {
                     label: s.label.clone(),
                     attempt: s.attempt.clone(),
-                    age_ms: s.age_ms,
+                    // the list shows the whole wait, the queue's part too; the WARN says them apart
+                    age_ms: s.age_ms.saturating_add(s.queued_ms),
                 }
             }),
             watch: r.watch.clone(),
@@ -737,9 +737,9 @@ impl Core {
         }
     }
 
-    /// What the hub knows of SPEC's key for its sizing on MACHINE ([`forseti::Basis`]): the estimate from the key's rows
-    /// there (the other machines' rows when there are none), the warm mode, and the key's settings. A pure read of
-    /// the history: nothing is kept.
+    /// What the hub knows of SPEC's key for its sizing on MACHINE ([`forseti::Basis`]): the estimate an offer there
+    /// carries ([`Core::estimate_on`], the one estimate: `jobs why` and the grant read the same figure), the warm mode,
+    /// and the key's settings. A pure read of the history: nothing is kept.
     pub(super) fn basis_on(
         &self,
         spec: &JobSpec,
@@ -748,51 +748,43 @@ impl Core {
         evictions: u32,
     ) -> forseti::Basis {
         let settings = self.settings_of(machine, project);
-        let (here, elsewhere): (Vec<HistRow>, Vec<HistRow>) = self
+        let here: Vec<HistRow> = self
             .history_of(&forseti::history_key(spec))
             .into_iter()
-            .partition(|r| r.machine == machine);
-        // the stage's rows on other trees (another size bucket, another selection) and on this machine: a stage on a new
-        // tree finds its own past, and a probe never starts blind while the key next door knows the need
-        let own_key = forseti::history_key(spec);
-        let neighbour: Vec<(u8, Vec<HistRow>)> =
-            forseti::sibling_keys(&own_key, self.history.keys())
-                .into_iter()
-                .map(|(bucket, key)| {
-                    let rows = self
-                        .history
-                        .get(key)
-                        .and_then(|m| m.get(machine))
-                        .cloned()
-                        .unwrap_or_default();
-                    (bucket, rows)
-                })
-                .collect();
-        let estimate = forseti::estimate::window_of(
-            &forseti::Rows {
-                here: &here,
-                neighbour: &neighbour,
-                elsewhere: &elsewhere,
-            },
-            &settings,
-        );
-        let mode = forseti::warm::mode(&here, &settings);
+            .filter(|r| r.machine == machine)
+            .collect();
         forseti::Basis {
-            estimate,
-            mode,
-            // no output folder is borrowed yet and no rebuild set is known when a job is offered: it runs cold
-            predicted: forseti::Predicted::Cold,
-            unit_mib: spec.derived.unit_mib,
-            has_jobs: spec.command.iter().any(|a| a.contains("{jobs}")),
-            oom_jobs: None,
+            estimate: self.estimate_on(spec, project, machine, evictions),
+            mode: forseti::warm::mode(&here, &settings),
             evictions,
             settings,
         }
     }
 
-    /// The estimate of SPEC's key that an offer to MACHINE carries ([`forseti::estimate::of`]): the key's rows (every
-    /// machine's: a mode with no row of its own reads the others), its warm or cold mode there, and what the runners shed of
-    /// it (EVICTIONS times; the need at the last shed is not kept). A pure read of the history: nothing is kept.
+    /// The rows SPEC's estimate reads: its key's rows on every machine (a mode with no row of its own reads the others);
+    /// a key with none reads the rows of the nearest tree-size bucket's key on MACHINE (a stage on a new tree finds its
+    /// own past: proof ipf13, xtask-bin with 13 runs asked 24312 MiB).
+    fn estimate_rows(&self, spec: &JobSpec, machine: &str) -> Vec<HistRow> {
+        let own_key = forseti::history_key(spec);
+        let rows = self.history_of(&own_key);
+        if !rows.is_empty() {
+            return rows;
+        }
+        forseti::sibling_keys(&own_key, self.history.keys())
+            .into_iter()
+            .find_map(|(_, key)| {
+                self.history
+                    .get(key)
+                    .and_then(|m| m.get(machine))
+                    .filter(|r| !r.is_empty())
+                    .cloned()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The estimate of SPEC's key that an offer to MACHINE carries ([`forseti::estimate::of`]): the key's rows
+    /// ([`Core::estimate_rows`]), its warm or cold mode there, and what the runners shed of it (EVICTIONS times; the need
+    /// at the last shed is not kept). A pure read of the history: nothing is kept.
     pub(super) fn estimate_on(
         &self,
         spec: &JobSpec,
@@ -801,7 +793,7 @@ impl Core {
         evictions: u32,
     ) -> forseti::estimate::KeyEstimate {
         let settings = self.settings_of(machine, project);
-        let rows = self.history_of(&forseti::history_key(spec));
+        let rows = self.estimate_rows(spec, machine);
         let here: Vec<HistRow> = rows
             .iter()
             .filter(|r| r.machine == machine)

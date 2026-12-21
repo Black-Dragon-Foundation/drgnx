@@ -1235,7 +1235,9 @@ fn hub_and_runner_names_never_collide() {
 fn the_name_is_the_prefix_and_a_plain_id() {
     assert_eq!(name_of(LOCAL_PREFIX, "x1a2").unwrap(), "drgnx-job-x1a2");
     assert_eq!(name_of("bld-run-", "x1").unwrap(), "bld-run-x1");
-    for bad in ["", "a b", "a/b", "-rm", "a,b"] {
+    // a runner's attempt: its run id
+    assert_eq!(name_of("bld-run-", "x1_2").unwrap(), "bld-run-x1_2");
+    for bad in ["", "a b", "a/b", "-rm", "a,b", "a_", "a_b", "_1"] {
         assert!(name_of(LOCAL_PREFIX, bad).is_err(), "{bad:?}");
     }
     assert!(name_of("-x", "a").is_err());
@@ -1769,6 +1771,14 @@ fn a_nested_containers_job_is_root_of_its_own_namespace_with_the_owned_set() {
     for arg in nested::NESTED_ARGS.iter().chain(SANDBOX_ARGS.iter()) {
         assert_eq!(a.iter().filter(|s| s == arg).count(), 1, "{arg}: {a:?}");
     }
+    // the job's own podman unpacks an image's layers in a child that chroots into the layer folder (b14-fleet4:
+    // "chroot ".": operation not permitted"); the user's grant of 2026-12-21
+    assert!(
+        a.iter().any(|s| s
+            .strip_prefix("--cap-add=")
+            .is_some_and(|caps| caps.split(',').any(|c| c == "SYS_CHROOT"))),
+        "{a:?}"
+    );
     for arg in [
         "--cap-drop=all",
         "--security-opt=no-new-privileges",
@@ -1794,5 +1804,6 @@ fn a_nested_containers_job_is_root_of_its_own_namespace_with_the_owned_set() {
         let a = with_feature(f, &[f]).unwrap();
         assert!(a.iter().any(|s| s == "--userns=keep-id"), "{f:?}: {a:?}");
         assert!(!a.iter().any(|s| s == nested::NESTED_USER), "{f:?}: {a:?}");
+        assert!(!a.iter().any(|s| s.contains("SYS_CHROOT")), "{f:?}: {a:?}");
     }
 }

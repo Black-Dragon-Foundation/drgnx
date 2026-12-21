@@ -1,8 +1,8 @@
 //! The job store: every job's one truth. The queue's owner thread decides from this state in memory ([`Store`]: the jobs
 //! with their revs, the store's version and epoch, the outcomes kept for duplicate commands, the runners' fitness, the
-//! artifact tables), and what each owner turn writes is one [`Batch`] of row operations that the writer thread
-//! `jobs-writer` commits ([`super::writer`], hub supervisor design "S3b-2 stage 2"). The owner reads no file: what is not
-//! in memory is read by the writer after the commit of the batch before it ([`Store::later`]).
+//! artifact tables), and what each owner turn writes is one [`Batch`] of row operations that the file's urdr store commits
+//! on its thread ([`super::writer`], store batch 6c). The owner reads no file: what is not in memory is read on the store
+//! thread after the commit of the batch before it ([`Store::later`]).
 //!
 //! [`Store::apply`] runs [`super::transition`] and keeps its result, with what it causes to the jobs that need it, in the
 //! open batch: one transaction on the disk, one version for the whole batch. A [`Store::open`] store (the tests of the store
@@ -17,7 +17,7 @@ use super::publish::{Cmd, Outcome, STORE};
 use super::transition::{self, Ctx, Effect, Event};
 #[cfg(any(test, feature = "test-support"))]
 use super::writer::Pause;
-use super::writer::{Batch, Post, RowOp, Shared, Sink, Writer, WriterState};
+use super::writer::{Batch, Post, RowOp, Sent, Shared, Sink, Writer};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -45,17 +45,22 @@ pub struct Ended {
     path: PathBuf,
 }
 
-/// How far the writer is behind the owner: batches sent and not acknowledged, and the age of the oldest of them.
+/// How far the store is behind the owner: batches sent and not acknowledged, the age of the oldest of them, and how many
+/// requests wait in the store's queue.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Behind {
     pub depth: u64,
     pub age_ms: u64,
+    pub queued: usize,
 }
 
 impl Behind {
-    /// Whether the owner holds new starts back ([`WRITER_DEPTH_MAX`], [`WRITER_AGE_MAX`]).
+    /// Whether the owner holds new starts back ([`WRITER_DEPTH_MAX`], [`WRITER_AGE_MAX`], or the store's queue half
+    /// full: one bound, so a full queue is `StoreBehind`, never a blocked owner).
     pub fn holds_starts(&self) -> bool {
-        self.depth > WRITER_DEPTH_MAX || u128::from(self.age_ms) > WRITER_AGE_MAX.as_millis()
+        self.depth > WRITER_DEPTH_MAX
+            || u128::from(self.age_ms) > WRITER_AGE_MAX.as_millis()
+            || self.queued * 2 >= urdr::QUEUE
     }
 
     /// Whether the writer stalls: a batch waits past [`WRITER_ACK_BOUND`].
@@ -340,11 +345,13 @@ pub struct Store {
 }
 
 /// What [`Store::open`] makes a store of.
+#[cfg(any(test, feature = "test-support"))]
 pub(super) struct Opened {
     pub c: urdr::Connection,
     pub found: urdr::outbox::Start,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn open_connection(b: &saman::Blocking, path: &Path) -> villa::Result<Opened> {
     let c = urdr::open_store(
         b,
@@ -360,27 +367,38 @@ fn open_connection(b: &saman::Blocking, path: &Path) -> villa::Result<Opened> {
 }
 
 impl Store {
-    /// The store on the `jobs.db` at PATH (made and migrated when needed), committed by the writer thread. Every commit is
-    /// WAL with `synchronous = FULL`: what the writer acknowledged is on the disk. The epoch is one more, written at once.
-    /// Refused while another writer of the file lives (its lease, [`super::writer::Lease`]): one writer per file.
+    /// The store on the `jobs.db` at PATH (made and migrated when needed) on a disks register of its own: for the tests,
+    /// which have no hub. The hub opens it on its own disks ([`Store::open_writer_on`]).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn open_writer(b: &saman::Blocking, path: &Path) -> villa::Result<Store> {
-        let lease = super::writer::Lease::take(b, path)?;
-        let Opened { c, found } = open_connection(b, path)?;
-        let (mem, epoch) = Self::start_from(&c)?;
-        let writer = Writer::start(c, lease)?;
+        Store::open_writer_on(b, path, &urdr::disk::Disks::default())
+    }
+
+    /// The store on the `jobs.db` at PATH (made and migrated when needed), committed by the file's urdr store on DISKS (the
+    /// hub's: its pressure is the disk's one state). Every commit is WAL with `synchronous = FULL` (`Commit::Durable`):
+    /// what the store acknowledged is on the disk. The epoch is one more, written in the store's first write. Refused
+    /// (`Conflict`) while another writer of the file lives (the store's lease): one writer per file.
+    pub fn open_writer_on(
+        b: &saman::Blocking,
+        path: &Path,
+        disks: &urdr::disk::Disks,
+    ) -> villa::Result<Store> {
+        let (writer, started) = Writer::start(b, path, disks)?;
+        let super::writer::Started { mem, epoch, found } = started;
         let mut s = Store::from_parts(Sink::Thread(writer), mem, epoch, found, false);
         s.path = Some(path.to_path_buf());
         Ok(s)
     }
 
-    /// The store at PATH, opened after the writer that ENDED held its file: the lease rule in the types. A file's next
-    /// writer opens only with the end of the one before (`Ended`, given by [`Store::ended`] after the writer's join), so
-    /// no code path can open one beside a writer that has not ended; the lease ([`super::writer::Lease`]) stays as the
-    /// last guard. Refused (`Conflict`) when ENDED is of another file.
+    /// The store at PATH on DISKS, opened after the store that ENDED held its file: the lease rule in the types. A file's
+    /// next writer opens only with the end of the one before (`Ended`, given by [`Store::ended`] after the store's join),
+    /// so no code path can open one beside a writer that has not ended; the lease stays as the last guard. Refused
+    /// (`Conflict`) when ENDED is of another file.
     pub fn open_writer_after(
         b2: &saman::Blocking,
         path: &Path,
         ended: &Ended,
+        disks: &urdr::disk::Disks,
     ) -> villa::Result<Store> {
         let (a, b) = (
             std::path::absolute(path).map_err(villa::Error::from)?,
@@ -396,44 +414,52 @@ impl Store {
                 ),
             ));
         }
-        Store::open_writer(b2, path)
+        Store::open_writer_on(b2, path, disks)
     }
 
-    /// The end of this store's writer: only once its thread has ended and is joined (`Ended` after [`Store::close`] or
-    /// [`Store::join_writer`]); none while it runs, is closing or is stuck, and none for a store with no file.
+    /// The end of this store's urdr store: only once its thread has ended and is joined (`Ended` after [`Store::close`]
+    /// or [`Store::join_writer`], or a failed group or a panic, which end it at once); none while it runs or is stuck, and
+    /// none for a store with no file.
     pub fn ended(&self) -> Option<Ended> {
         match (self.sink.state(), &self.path) {
-            (WriterState::Ended { .. }, Some(path)) => Some(Ended { path: path.clone() }),
+            (urdr::StoreState::Ended(_), Some(path)) => Some(Ended { path: path.clone() }),
             _ => None,
         }
     }
 
-    /// The store opened again on its file, with a new writer: what a restart reads. Refused while this store's writer
-    /// has not ended ([`WriterState::Ended`]): the old and the new writer never live side by side.
+    /// The store opened again on its file, with a new urdr store on the same disks: what a restart reads. Refused while
+    /// this store's urdr store has not ended: the old and the new writer never live side by side.
     pub fn reopen(&mut self, b: &saman::Blocking) -> villa::Result<()> {
         let path = self.path.clone().ok_or_else(|| {
             villa::Error::invalid("a store with no writer thread does not open again")
         })?;
-        if !matches!(self.sink.state(), WriterState::Ended { .. }) {
+        let state = self.sink.state();
+        if !state.is_end() {
             return Err(villa::Error::new(
                 villa::Kind::Conflict,
-                format!(
-                    "the store's writer has not ended ({:?}): it does not open again",
-                    self.sink.state()
-                ),
+                format!("the store's writer has not ended ({state:?}): it does not open again"),
             ));
         }
-        *self = Store::open_writer(b, &path)?;
+        let disks =
+            self.sink.disks().cloned().ok_or_else(|| {
+                villa::Error::invalid("a store with no disks does not open again")
+            })?;
+        *self = Store::open_writer_on(b, &path, &disks)?;
         Ok(())
     }
 
-    /// Its writer's state now.
-    pub fn writer_state(&self) -> WriterState {
+    /// The hub's disks its urdr store is on (none for a store with no file): the next store of the file opens on them.
+    pub fn disks(&self) -> Option<urdr::disk::Disks> {
+        self.sink.disks().cloned()
+    }
+
+    /// The state of the urdr store that commits its batches: the commit path's one state.
+    pub fn store_state(&self) -> urdr::StoreState {
         self.sink.state()
     }
 
     /// The state of the file and the epoch of this start, written.
-    fn start_from(c: &urdr::Connection) -> villa::Result<(super::load::Loaded, u64)> {
+    pub(super) fn start_from(c: &urdr::Connection) -> villa::Result<(super::load::Loaded, u64)> {
         let mem = super::load::load(c)?;
         let epoch = mem.epoch + 1;
         urdr::set_meta(c, "epoch", &epoch.to_string()).map_err(db)?;
@@ -516,17 +542,17 @@ impl Store {
         self.seq
     }
 
-    /// The last batch the writer acknowledged.
+    /// The last batch the store acknowledged.
     pub fn acked(&self) -> u64 {
-        self.shared.acked.load(std::sync::atomic::Ordering::Acquire)
+        self.sink.acked()
     }
 
-    /// Why the writer ended, when a group failed to commit.
+    /// Why no batch commits any more: a group that failed (the store's `Ended(Failed)`), or its thread's panic.
     pub fn failure(&self) -> Option<String> {
-        self.shared.failure()
+        self.sink.failure()
     }
 
-    /// What runs when the writer acknowledges a batch or fails: it wakes the owner.
+    /// What runs when the store acknowledges a batch or ends: it wakes the owner.
     pub fn on_ack(&self, wake: Arc<dyn Fn() + Send + Sync>) {
         self.shared.on_ack(wake);
     }
@@ -615,7 +641,10 @@ impl Store {
         self.done();
     }
 
-    /// The turn ends: the open batch is numbered and sent to the writer. An empty batch is not sent.
+    /// The turn ends: the open batch is numbered and handed to the store. An empty batch is not sent. A full store queue
+    /// takes no number: the batch stays open, whole, and goes with the next seal (the owner's next turn, which the store's
+    /// next ack starts: an event, never a timer, and the owner never blocks). The batch's reads go with it, and run after
+    /// its commit and before its ack.
     pub fn seal(&mut self) {
         if self.poison {
             self.poison = false;
@@ -625,8 +654,24 @@ impl Store {
             return;
         }
         let mut b = std::mem::take(&mut self.batch);
+        b.seq = self.seq + 1;
+        match self.sink.send(b) {
+            Sent::Full(back) => {
+                tracing::debug!(
+                    "runners: the job store's queue is full: batch {} waits for the next seal",
+                    back.seq
+                );
+                self.batch = back;
+                return;
+            }
+            Sent::Ended => {
+                // the store has ended: its state says why, and the owner learns it at its wake ([`Store::failure`])
+                tracing::error!("runners: the job store has ended: a batch is not committed");
+                return;
+            }
+            Sent::Taken => {}
+        }
         self.seq += 1;
-        b.seq = self.seq;
         if self.dirty {
             self.dirty = false;
             let snap = self.jobs.clone();
@@ -634,17 +679,11 @@ impl Store {
             self.snaps.push_back((self.seq, snap));
         }
         self.sent.push_back((self.seq, clock_ms()));
-        match self.sink.send(b) {
-            Ok(true) => {}
-            Ok(false) => self
-                .shared
-                .fail_with("the job store's writer has ended".into()),
-            Err(e) => self.shared.fail_with(e),
-        }
         self.publish_acked();
     }
 
-    /// How far the writer is behind now: the batches sent and not acknowledged, and how long the oldest of them waits.
+    /// How far the store is behind now: the batches sent and not acknowledged, how long the oldest of them waits, and how
+    /// many requests wait in the store's queue.
     pub fn behind(&mut self) -> Behind {
         let acked = self.acked();
         while self.sent.front().is_some_and(|(n, _)| *n <= acked) {
@@ -656,6 +695,7 @@ impl Store {
                 .sent
                 .front()
                 .map_or(0, |(_, at)| clock_ms().saturating_sub(*at)),
+            queued: self.sink.queued(),
         }
     }
 
@@ -686,42 +726,53 @@ impl Store {
         }
     }
 
-    /// The turn ends and this waits until the writer has acknowledged every batch (or ended).
+    /// The turn ends and this waits, at most [`ASK_ACK_BOUND`] on the hub's clock, until the store has acknowledged every
+    /// batch, the open one too (a batch that a full queue kept goes at a seal after the next ack), or has ended. Each
+    /// look follows the store's wake (its ack or its end).
     pub fn flush(&mut self, b: &saman::Blocking) {
-        self.seal();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let post: Post = Box::new(move |_| {
-            saman::delivered(tx.send(()), "a flush of the job store");
-        });
-        self.sink.post(post);
-        // a writer that ended answers nothing: the owner learns it from the failure, not from this wait
-        if super::writer::recv_within(b, &rx, ASK_ACK_BOUND).is_none() {
-            tracing::debug!("runners: the job store's writer did not answer a flush");
+        let until = crate::clock::now() + ASK_ACK_BOUND;
+        loop {
+            // the wake is asked for before the look, so an ack between the two is not lost
+            let woken = self.shared.next_wake();
+            self.seal();
+            if (!self.batch_open() && self.acked() >= self.seq) || self.sink.state().is_end() {
+                break;
+            }
+            let now = crate::clock::now();
+            if now >= until {
+                // a store that ended answers nothing: the owner learns it from the failure, not from this wait
+                tracing::debug!("runners: the job store did not acknowledge a flush");
+                break;
+            }
+            if super::writer::recv_within(b, &woken, until - now).is_none() {
+                tracing::debug!("runners: the job store did not acknowledge a flush");
+                break;
+            }
         }
         self.publish_acked();
     }
 
-    /// The writer is told to end after every batch sent so far, and waited for within BOUND: `Ended` or `Stuck`
-    /// ([`super::writer::Writer::close`]). The open batch is dropped.
-    pub fn close(&mut self, b: &saman::Blocking, bound: std::time::Duration) -> WriterState {
+    /// The store is told to end after every batch sent so far, and waited for within BOUND on the hub's clock: `Ended` or
+    /// `Stuck` ([`super::writer::Writer::close`]). The open batch is dropped.
+    pub fn close(&mut self, b: &saman::Blocking, bound: std::time::Duration) -> urdr::StoreState {
         self.batch = Batch::default();
         let state = self.sink.close(b, bound);
         self.publish_acked();
         state
     }
 
-    /// A stuck writer waited for with no bound, after the forced end was asked for (the process ends first when the
-    /// writer does not): `Ended`.
-    pub fn join_writer(&mut self, b: &saman::Blocking) -> WriterState {
-        let state = self.sink.join(b);
+    /// A stuck store waited for with no bound, after the forced end was asked for (the process ends first when the
+    /// thread does not): `Ended`, with the thread's own end (`StuckClose` when it gave none; never read as a panic).
+    pub fn join_writer(&mut self) -> urdr::StoreState {
+        let state = self.sink.join();
         self.publish_acked();
         state
     }
 
-    /// The writer takes no batch until the guard is dropped.
+    /// The store thread takes no batch until the guard is dropped.
     #[cfg(any(test, feature = "test-support"))]
     pub fn pause_writer(&self, b: &saman::Blocking) -> Pause {
-        self.sink.pause(b)
+        self.sink.pause(b, self.seq)
     }
 
     /// The next batch fails in the writer (a test of the commit's failure).
@@ -1703,19 +1754,26 @@ impl Store {
             c,
             changes: Default::default(),
             shared,
+            acked: 0,
+            failed: None,
         };
         Ok(Store::from_parts(sink, mem, epoch, found, true))
     }
 
-    /// F run by the writer over its connection after every batch sent so far, and its answer.
+    /// F run on the store thread over the owner connection after every batch sent so far, and its answer.
     pub fn read_sync<R: Send + 'static>(
         &self,
         f: impl FnOnce(&urdr::Connection) -> R + Send + 'static,
     ) -> R {
         let (tx, rx) = std::sync::mpsc::channel();
-        self.sink.post(Box::new(move |c| {
-            saman::delivered(tx.send(f(c)), "a read of the job store");
-        }));
+        if let Err(e) = self.sink.post(
+            self.seq,
+            Box::new(move |c| {
+                saman::delivered(tx.send(f(c)), "a read of the job store");
+            }),
+        ) {
+            panic!("the job store took no read: {e}");
+        }
         // a test's reader runs on a plain thread (a test body or an owner thread), which makes its own token
         match saman::entry(|b| saman::recv_timeout(b, &rx, std::time::Duration::from_secs(30))) {
             Ok(Ok(r)) => r,

@@ -129,6 +129,9 @@ use: a running job's folder, its checkout and build folder, what a queued job wi
 - **Below 80 GB free** the runner removes what has gone unused longest: finished job folders and outputs, then build
   folders unused for a day, then checkouts and caches unused for three days (recordings: 30 days), then images older
   than the newest two of each name.
+- **A finished job's own build folders go when the hub collects its result.** A job that could not use a shared build
+  folder built in folders of its own (`outputs/NAME` in its job folder); no later job reads them, so they are removed at
+  once. The job's log, result and records stay for their keep time.
 - **Below 20 GB free** no new job starts there, and a running job that keeps filling the disk is stopped as
   `infra: disk`, never a red test. It runs again elsewhere or later.
 - **Your quota.** To cap what drgnx keeps on a machine, put this in its `runner.conf` (in the runner's folder):
@@ -318,7 +321,8 @@ whether it is there).
 **Containers inside a job: `nested-containers`.** A stage that names it (`features = ["nested-containers"]`) runs its own
 podman containers, for example a fleet of fake runners. Its job is id 0 of its own user namespace, which is your user on
 the machine: `--user=0:0` in place of `--userns=keep-id`, the capabilities CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID,
-SETFCAP, SYS_ADMIN, NET_ADMIN and KILL inside that namespace only, and the `sandbox` arguments. `no-new-privileges`, the
+SETFCAP, SYS_ADMIN, NET_ADMIN, KILL and SYS_CHROOT (its podman unpacks image layers in a chroot) inside that namespace
+only, and the `sandbox` arguments. `no-new-privileges`, the
 default seccomp profile and "no network" stay. Everything it starts is in its own cgroup, so its memory and CPU caps
 cover it. It is off by default:
 - the machine offers it only when its podman is rootless, it has cgroup v2, unprivileged user namespaces (and no AppArmor
@@ -327,7 +331,8 @@ cover it. It is off by default:
   `userns`, `apparmor`, `subuid`, `kernel`). drgnx never changes a setting of the machine to get it;
 - a machine's owner turns it off with `nested-containers = "off"` under `[features]` of its `runner.conf`;
 - you allow it for one project on one `mine` runner: `ratatoskr runner feature NAME nested-containers on --project P`.
-  A shared or my-cloud runner refuses it.
+  A shared or my-cloud runner refuses it. As with `jobs allow`, P is the project's name or its id (`jobs project
+  list`); the hub keeps the id, which is what a job carries. A text that names no registered project is refused.
 
 The risk: root in a user namespace reaches kernel code (mounts, network devices) that a plain job does not, and a bug
 there can let a job become root on the machine. Allow it only for a project you trust. An artifact never gets it.

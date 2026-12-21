@@ -155,7 +155,7 @@ impl Ctx {
     fn pump_one(&self, b: &saman::Blocking, mut p: PumpIn) -> PumpOut {
         let (dir, meta) = (&p.dir, &p.meta);
         let cgroup = (meta.started().is_some() && !p.unit_watched)
-            .then(|| self.platform.job_cgroup(b, &meta.r.job))
+            .then(|| self.platform.job_cgroup(b, &meta.r.run_id()))
             .flatten();
         let mut look_failed = p.look_failed;
         if p.check_unit && meta.started().is_some() && !eitri::fs::present(b, dir.join(RESULT)) {
@@ -790,7 +790,7 @@ impl<W: Write + 'static> Serve<W> {
                 k,
                 forseti::attempt::Event::Close(forseti::attempt::Release::Swept),
             );
-            self.live.remove(k);
+            self.forget(k);
             return next;
         }
         self.retest
@@ -894,25 +894,74 @@ impl<W: Write + 'static> Serve<W> {
         self.settle_due = false;
         let ctx = self.ctx();
         self.call(
-            &calls::GUARD,
+            &calls::SETTLE,
             "settle",
             None,
             move |b| ctx.settle_folders(b),
-            |s, b, done| {
-                let walks = done.unwrap_or_default();
-                for (phase, id, secs) in &walks {
-                    annall::eline!("sleipnir serve: {phase}: {id} took {secs:.1} s");
+            |s, b, done| s.settled(b, done),
+        )
+    }
+
+    /// A settle's end DONE (its merges and walks, or its class's refusal). A refused settle is owed again and waits for a
+    /// call's end (`settle_refused`), so it is never lost. After `outputs-free`, the files of the finished layers go
+    /// ([`Serve::remove_gone`]): the folders are free before any of them is deleted.
+    pub(super) fn settled(
+        &mut self,
+        b: &saman::Blocking,
+        done: villa::Result<Vec<(&'static str, String, f64)>>,
+    ) -> Next {
+        let walks = match done {
+            Ok(walks) => walks,
+            Err(e) => {
+                annall::eline!("sleipnir serve: the settle is owed again: {e}");
+                self.settle_due = true;
+                self.settle_refused = true;
+                return Next::Go;
+            }
+        };
+        for (phase, id, secs) in &walks {
+            annall::eline!("sleipnir serve: {phase}: {id} took {secs:.1} s");
+        }
+        if !walks.is_empty() {
+            // the hub gives back the jobs refused for an output folder: a job that waits for its share's folder
+            // starts now, with no timer and no other job's end
+            let folders = u32::try_from(walks.len()).unwrap_or(u32::MAX);
+            if self.send(&Frame::OutputsFree { folders }) == Next::Stop {
+                return Next::Stop;
+            }
+            if self.ready(b) == Next::Stop {
+                return Next::Stop;
+            }
+            // a start that waits for a folder that settled borrows it now
+            if self.settled_starts() == Next::Stop {
+                return Next::Stop;
+            }
+        }
+        self.remove_gone()
+    }
+
+    /// The files of the output pool's finished layers removed, on the guard's class (the disk's one remover, at the idle
+    /// I/O class). One at a time; a refused or skipped one loses nothing: the files stay, and the next settle's end
+    /// removes them.
+    fn remove_gone(&mut self) -> Next {
+        if self.running("gone") {
+            return Next::Go;
+        }
+        let ctx = self.ctx();
+        self.call(
+            &calls::GUARD,
+            "gone",
+            None,
+            move |b| ctx.remove_gone(b),
+            |_, _, done| {
+                match done {
+                    Ok(0) => {}
+                    Ok(n) => {
+                        annall::eline!("sleipnir serve: outputs-gone: {n} finished layers removed")
+                    }
+                    Err(e) => annall::eline!("sleipnir serve: the finished layers wait: {e}"),
                 }
-                if walks.is_empty() {
-                    return Next::Go;
-                }
-                // the hub gives back the jobs refused for an output folder: a job that waits for its share's folder
-                // starts now, with no timer and no other job's end
-                let folders = u32::try_from(walks.len()).unwrap_or(u32::MAX);
-                if s.send(&Frame::OutputsFree { folders }) == Next::Stop {
-                    return Next::Stop;
-                }
-                s.ready(b)
+                Next::Go
             },
         )
     }
@@ -971,7 +1020,7 @@ impl<W: Write + 'static> Serve<W> {
         if self.attempt_step(key, forseti::attempt::Event::Given) == Next::Stop {
             return Next::Stop;
         }
-        self.live.remove(key);
+        self.forget(key);
         self.end_tries.remove(key);
         if self.send(&Frame::Finished {
             r,

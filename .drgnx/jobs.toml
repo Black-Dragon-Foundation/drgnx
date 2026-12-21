@@ -617,7 +617,8 @@ toolchain = "ci-fleet"
 # skopeo copies by digest and checks every blob against it: the image cannot change the data
 key-toolchain = false
 pins = ["test/runners/images.pin", "test/runners/fleet-base.sh"]
-hosts = ["registry.fedoraproject.org:443"]
+# the registry sends each blob from its CDN host (a redirect): both are reached
+hosts = ["registry.fedoraproject.org:443", "cdn.registry.fedoraproject.org:443"]
 steps = [["bash", "test/runners/fleet-base.sh", "{out}"]]
 
 [[artifact]]

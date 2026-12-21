@@ -33,8 +33,9 @@ fn an_urgent_head_on_a_full_machine_freezes_starts_and_thaws() {
             // the freeze's reclaim truly frees part of `j1`'s memory: the room sees the rise and keeps its freeze
             // (choice A: a freeze that frees nothing thaws one window later)
             c.reclaim_frees_mib = 1000;
+            // keyed by the attempt's run id, as the platform reads its slice
             c.job_reads.insert(
-                "j1".into(),
+                "j1_1".into(),
                 JobRead {
                     need_mib: 8000,
                     current_mib: 8000,
@@ -55,7 +56,7 @@ fn an_urgent_head_on_a_full_machine_freezes_starts_and_thaws() {
         told.extend(window(b, (&mut s, &out), &clock, &calls, |_| {}));
         assert!(s.slowed("j1"), "the first window slows the lower job");
         told.extend(window(b, (&mut s, &out), &clock, &calls, |_| {}));
-        assert_eq!(saman::lock(&calls).paused, vec!["j1".to_string()]);
+        assert_eq!(saman::lock(&calls).paused, vec!["j1_1".to_string()]);
         let rec = Control::read(b, &dir);
         assert_eq!(rec.for_prio, Some(forseti::Priority::P1), "{rec:?}");
         assert!(
@@ -111,7 +112,7 @@ fn an_urgent_head_on_a_full_machine_freezes_starts_and_thaws() {
             },
         );
         window(b, (&mut s, &out), &clock, &calls, |_| {});
-        assert_eq!(saman::lock(&calls).unpaused, vec!["j1".to_string()]);
+        assert_eq!(saman::lock(&calls).unpaused, vec!["j1_1".to_string()]);
     })
     .unwrap();
 }

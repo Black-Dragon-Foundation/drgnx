@@ -15,7 +15,8 @@ pub fn read(_m: &Mount, _path: &Path, _ctx: &Ctx, r: &mut FsReading) {
 mod tests {
     use super::super::fixture::*;
     use super::*;
-    use forseti::disk::{DiskRules, FsLevel};
+    use forseti::disk::FsLevel;
+    use forseti::disk::policy::builtin;
 
     /// [D] a tmpfs is memory: flagged, its use is `total - free`, and the disk levels never judge it.
     #[test]
@@ -30,7 +31,8 @@ mod tests {
                 let r = super::super::read(b, Path::new("/dev/shm/x"), &mounts, ctx).unwrap();
                 assert!(r.memory && r.adapter);
                 // nearly full, yet not a disk alarm
-                assert_eq!(r.level(&DiskRules::standard()), FsLevel::Ok);
+                let policy = builtin(r.total.max(1), forseti::MachineRole::Dedicated);
+                assert_eq!(r.level(&policy), FsLevel::Ok);
             });
         })
         .unwrap();

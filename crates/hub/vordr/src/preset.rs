@@ -77,9 +77,6 @@ pub struct Preset {
     /// How `peaks` names the unit a process works on: a regex over its joined argv, whose non-empty groups joined by
     /// `:` are the unit (`--crate-name (\S+)`); none: its first path argument.
     pub unit_from_argv: Option<String>,
-    /// The memory one unit of this toolchain's work takes, MiB, before a peak is measured (`unit-mib`); a stage's own
-    /// `unit-mib` wins. Scheduling only: not in the key.
-    pub unit_mib: Option<u64>,
     /// `jobserver`: the stages of this preset take part in the machine's jobserver (their `Derived::jobserver`): the
     /// runner gives them its fifo and `MAKEFLAGS`, and leaves out the `-j {jobs}` that would make the tool ignore it.
     /// Scheduling only: not in the key.
@@ -159,7 +156,6 @@ const TOP: &[&str] = &[
     "units",
     "results",
     "unit-from-argv",
-    "unit-mib",
     "jobserver",
     "used-report",
     "fetch",
@@ -260,10 +256,6 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
             .get("unit-from-argv")
             .and_then(|i| i.as_str())
             .map(String::from),
-        unit_mib: root
-            .get("unit-mib")
-            .and_then(|i| i.as_integer())
-            .and_then(|n| u64::try_from(n).ok()),
         jobserver: root
             .get("jobserver")
             .and_then(|i| i.as_bool())

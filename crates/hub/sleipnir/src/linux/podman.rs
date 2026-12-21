@@ -370,10 +370,13 @@ fn plain(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
-/// The container name of job ID under PREFIX (an id of `[a-z0-9]`, as the runner makes them).
+/// The container name of ID under PREFIX: an id of `[a-z0-9]` (a hub's job), or an attempt's run id `<job>_<n>` (a
+/// runner's: each attempt its own container, [`super::slices::run_word`]).
 pub fn name_of(prefix: &str, id: &str) -> Result<String, Refusal> {
-    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return Err(refuse("a container job's id is letters and digits"));
+    if !super::slices::run_word(id) {
+        return Err(refuse(
+            "a container job's id is letters and digits, or a run id `<job>_<n>`",
+        ));
     }
     if !plain(prefix) {
         return Err(refuse(format!(

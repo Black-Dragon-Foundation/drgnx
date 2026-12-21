@@ -349,9 +349,6 @@ pub struct Derived {
     /// parallelism follows the controller's token total while it runs. The pack declares it.
     #[serde(default)]
     pub jobserver: bool,
-    /// The memory one unit of the job's work takes, MiB ([`crate::grant::need`]); none: the default.
-    #[serde(default)]
-    pub unit_mib: Option<u64>,
     /// The jobs of its check that wait for this one, transitively (a build before nextest and conformance): the
     /// jobserver's order of spare tokens ([`crate::alloc`]) puts the job on the critical path first.
     #[serde(default)]
@@ -367,6 +364,11 @@ pub struct Derived {
     /// with none gets no build folder and mounts none.
     #[serde(default)]
     pub outputs: Vec<crate::outputs::OutputDecl>,
+    /// `(path, git blob id)` of the lock files that `outputs` reuse by ([`crate::Reuse::Lock`]), from the tree the hub
+    /// froze ([`crate::outputs::lock_blobs`]): the runner's admission and its launch key a pool folder by these, so the two
+    /// never ask for different folders (the manager's call, 2026-12-21).
+    #[serde(default)]
+    pub lock_blobs: Vec<(String, String)>,
     /// The preset's report, relative to the stage's folder (`junit.xml`, `target/nextest/ci/junit.xml`): the runner's
     /// parser reads it where the stage wrote it, and a report the stage did not write is its red.
     #[serde(default)]
@@ -876,6 +878,13 @@ pub const LIGHT_RESERVE_MIB: u64 = 2048;
 /// The smallest reserve a shared machine keeps for its user ([`Limits::with_reserve`]).
 pub const MIN_RESERVE_MIB: u64 = 1024;
 
+/// The stop floor of a machine whose disk policy is not read, GB (§4.8).
+pub const DEFAULT_STOP_FLOOR_GB: u64 = 20;
+
+fn default_stop_floor_gb() -> u64 {
+    DEFAULT_STOP_FLOOR_GB
+}
+
 /// A machine's thresholds. [`Limits::for_role`] gives the design's.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Limits {
@@ -895,9 +904,10 @@ pub struct Limits {
     /// control table's value for the role and mode (the allocator design, 5.3.2).
     #[serde(default)]
     pub io_full_pct: Option<f64>,
-    /// The disk rules (§4.8): admission keeps `stop_below_gb` free after the job's need.
-    #[serde(default)]
-    pub disk: crate::disk::DiskRules,
+    /// The stop floor, GB (§4.8): admission keeps it free after the job's need. A runner sets it from its disk policy's
+    /// `stop_floor` for each offer; this value stands where no policy is read ([`DEFAULT_STOP_FLOOR_GB`]).
+    #[serde(default = "default_stop_floor_gb")]
+    pub disk_stop_gb: u64,
     /// Only light jobs start here (the laptop as a runner).
     #[serde(default)]
     pub light_only: bool,
@@ -915,7 +925,7 @@ impl Limits {
     /// - `shared`: floor 1.5 GiB, the user's 4 GiB and 4 threads (taken by the controller only while the user is
     ///   present), no jobs on battery.
     ///
-    /// Both count every core, take §4.8's disk rules ([`crate::disk::DiskRules::standard`]) and every job.
+    /// Both count every core, take §4.8's stop floor ([`DEFAULT_STOP_FLOOR_GB`]) and every job.
     /// `mem_total_mib` isn't read by these values.
     pub fn for_role(role: MachineRole, _mem_total_mib: u64, cores: u32) -> Limits {
         match role {
@@ -926,7 +936,7 @@ impl Limits {
                 reserve_user_threads: 0,
                 cores_usable: cores.max(1),
                 io_full_pct: None,
-                disk: crate::disk::DiskRules::standard(),
+                disk_stop_gb: DEFAULT_STOP_FLOOR_GB,
                 light_only: false,
                 no_jobs_on_battery: false,
                 heavy_until: None,
@@ -938,7 +948,7 @@ impl Limits {
                 reserve_user_threads: 4.min(cores.saturating_sub(1)),
                 cores_usable: cores.max(1),
                 io_full_pct: None,
-                disk: crate::disk::DiskRules::standard(),
+                disk_stop_gb: DEFAULT_STOP_FLOOR_GB,
                 light_only: false,
                 no_jobs_on_battery: true,
                 heavy_until: None,
@@ -1030,7 +1040,7 @@ mod tests {
         assert_eq!(d.reserve_user_threads, 0);
         assert_eq!(d.cores_usable, 24);
         assert!(!d.no_jobs_on_battery);
-        assert_eq!(d.disk, crate::disk::DiskRules::standard());
+        assert_eq!(d.disk_stop_gb, 20);
         assert!(!d.light_only);
 
         // a shared machine counts every core: its reserve threads are the controller's to take, while present (M3)

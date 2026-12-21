@@ -2075,6 +2075,7 @@ fn left_starting(
             exec_root: exec.clone(),
             local: LocalRunner::new(b, Admission::Fixed(1), &exec),
             store: root.join("jobs.db"),
+            disks: urdr::disk::Disks::default(),
         },
     );
     let mut s = spec(

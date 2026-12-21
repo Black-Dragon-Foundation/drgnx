@@ -53,8 +53,9 @@ impl<W: std::io::Write + 'static> Serve<W> {
         if self.ready_due && !self.running("ready") {
             return Duration::ZERO;
         }
-        // an owed settle of the pool folders starts when the one in flight ends (an event)
-        if self.settle_due && !self.running("settle") {
+        // an owed settle of the pool folders starts when the one in flight ends (an event); one its class refused waits for
+        // a call's end
+        if self.settle_due && !self.settle_refused && !self.running("settle") {
             return Duration::ZERO;
         }
         let now = super::now_s();
@@ -68,6 +69,12 @@ impl<W: std::io::Write + 'static> Serve<W> {
         }
         for (_, since) in self.parked.values() {
             let s = (since + UNITS_WAIT_S + 1).saturating_sub(now);
+            wait = wait.min(Duration::from_secs(s).max(TICK));
+        }
+        // a start that waits for a pool folder's settle wakes at the settle's end (an event); this deadline is only for a
+        // settle that never ends
+        for (_, since) in self.waiting_starts.values() {
+            let s = (since + super::launch::MERGE_WAIT_S).saturating_sub(now);
             wait = wait.min(Duration::from_secs(s).max(TICK));
         }
         // Each beat below is a DEBT row of `platform_tests/idle.rs` (its owner plan, and a test that it still beats).

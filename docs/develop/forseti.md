@@ -53,7 +53,7 @@ total, the running jobs' declared disk need not yet written (`disk_unused_gib`),
 | the user's reserve | none (0 MiB, 0 threads) | 4 GiB and 4 threads (out of `cores_usable`) |
 
 | on battery | runs | no jobs |
-| disk (`Limits::disk`) | §4.8's `DiskRules::standard()`, below | the same |
+| disk stop floor (`Limits::disk_stop_gb`) | 20 GB, until a runner sets it from its policy, below | the same |
 | light only | no | no (the laptop as a runner sets `light_only`) |
 
 `Limits::with_reserve(mib, threads)` replaces the reserve for any role (the machine's `jobs.sizing` keys of that role;
@@ -75,31 +75,32 @@ missing tool ends the job with 127 and `toolcheck: the image has no NAME`
 
 ## The disk (`disk`)
 
-The editing-model design's §4.8, as rules the runner's guard (`sleipnir::sync::guard`) and the hub's register
-(`ratatoskr::runners::disk`) both read. `DiskRules::standard()`:
+The editing-model design's §4.8, as the one `DiskPolicy` (`forseti::disk::policy`) the runner's guard
+(`sleipnir::sync::guard`) and the hub's register (`ratatoskr::runners::disk`) both read. The floors scale with the
+disk's size (`policy::resolve`; `policy::builtin(total, role)` is the policy with no setting and no cap); on a large
+disk they are about the values of §4.8:
 
-| rule | value |
+| rule | where |
 |---|---|
-| `evict_below_gb`: the guard evicts below this much free | 80 GB |
-| `stop_below_gb`: running jobs stop below it (`infra: disk`, the job that grew most first); admission keeps it free after a job's need | 20 GB |
-| `build_idle_s`: build output (build dirs, a job's outputs) may go after | 24 h unused |
-| `other_idle_s`: everything else may go after | 3 days unused |
-| `recording_idle_s`: a recording may go after | 30 days unused |
-| `keep_images_per_name` | the newest 2 |
-| `quota_gb`: the owner's cap on what drgnx keeps on the machine | none unless set |
-| `pace_io_full_pct`, `pace_max_s`: a removal waits while IO `full` is above 20 %, at most 60 s | |
+| a machine cleans below this much free | `DiskPolicy::clean_below` (`FsReading::level` warns under it; about 80 GB on a large disk) |
+| running jobs stop below it (`infra: disk`, the job that grew most first); admission keeps it free after a job's need | `DiskPolicy::stop_floor` (`FsReading::level` alarms under it; about 20 GB on a large disk) |
+| an item reads as evictable once unused this long | `KindPolicy::idle_s`: build output 24 h, a recording 30 days, every other kind 3 days, none for a kind that never ages |
+| the newest images per name are kept | `KindPolicy::keep_newest` (2 for images) |
+| the owner's cap on what drgnx keeps on the machine | `DiskPolicy::quota` |
+| a removal waits while IO `full` is above a bar, at most a time | `DiskPolicy::pace_io_pct`, `pace_max_s` |
 
-`COMPILER_CACHE_GB` is 15. Every kind of item any line keeps is reserved in `ItemKind` (the runners' `job-folder`,
+`KindPolicy::idle_s` only decides what the report calls `evictable`; `max_age_s` is what removes an item at any free
+space. `COMPILER_CACHE_GB` is 15. Every kind of item any line keeps is reserved in `ItemKind` (the runners' `job-folder`,
 `output`, `artifact`, `build-dir`, `slot`, `cache`, `image`; the streams' `stream-worktree`, `stream-log`; the
 records' `records-backup`, `store-backup`, `recording`; and `unknown`, a folder nothing registered); the disk engine adds `version`, `telemetry`, `mirror` and `model` when its
-callers move. `rule_of(kind)` gives each its age rule: build dirs and outputs the build age, a stream log none
-(pinned), a recording the recording age, every other kind the other age.
+callers move. The kind's `idle_s` in the policy is its age: build dirs and outputs 24 h, a stream log none (pinned),
+a recording 30 days, every other kind 3 days.
 
-- **`state_of(item, now, active, pinned, rules)`**: `Active` (in use) beats `Pinned` beats the age: `Evictable` once
-  unused for its rule's time, else `Idle`. An active item is never evictable (`state_of_never_calls_an_active_item_evictable`).
+- **`state_of(item, now, active, pinned, policy)`**: `Active` (in use) beats `Pinned` beats the age: `Evictable` once
+  unused for its kind's `idle_s`, else `Idle`. An active item is never evictable (`state_of_never_calls_an_active_item_evictable`).
 - **`disk_fits(need, free, running_unused, warm_reuse, rules)`**: `free − running_unused − (need − warm_reuse)⁺ ≥
-  stop_below_gb`. The running jobs' unused need counts as taken, and the warm build dir the job would reuse as held.
-- **`classes(items, now, pins, rules)`**: per kind, the items, bytes and evictable bytes: the disk report's lines.
+  stop floor`. The running jobs' unused need counts as taken, and the warm build dir the job would reuse as held.
+- **`classes(items, now, pins, policy)`**: per kind, the items, bytes and evictable bytes: the disk report's lines.
 - The wire's shapes live here too, pure: `DiskItem`, `Pins` (the hub's `active` and `pinned` ids, `learned_at`),
   `Why` (`floor`, `quota`, `cache-budget`, `ordered: …`), `Evict`, `Evicted` (with `refused` when the guard kept it)
   and `ClassUse`.
@@ -207,7 +208,7 @@ one admission path). `admit` keeps only the checks that are the machine's own ru
   battery; the work disk's health (`DiskReadOnly`; for an `io_heavy` job also `DiskNetwork` and a btrfs disk short of
   unallocated space); the disk's stop floor: `disk::hold::disk_hold(free, need, reserved, stop)` after the job's need
   and the running jobs' unused need (`DiskFloorStop`, `DiskNeed`). It reads the measured free space only: no disk pass
-  holds a job. The runner's policy sets the floor (`limits.disk.stop_below_gb` from `DiskPolicy::stop_floor`).
+  holds a job. The runner's policy sets the floor (`limits.disk_stop_gb` from `DiskPolicy::stop_floor`).
 - **`on_battery_run`** and **`heavy_by_leave`** say whether a start ran only because `battery_ok` or `heavy_until`
   allowed it (its record and `jobs why` say so).
 
@@ -224,39 +225,46 @@ a timer or a count of runs.
   `censored_mem` (the true need is above the peak: an `oom` at its cap, or an eviction above the reservation), `jobs`,
   `reuse` (`none`, `other-epoch`, `same-epoch`; `same-epoch` only for a warm start of a job that borrows a kept output
   folder: a job with no output folder, or a scratch one, reused nothing, so its rows are cold, one run makes its key
-  known, and it is sized by its use, not as a probe; held-inputs findings, P3), `predicted` (`cold` or `warm`), `warm_figure_mib`, `censored_cpu` and
+  known, and it is sized by its use, not as a probe; held-inputs findings, P3), `censored_cpu` and
   `units` (the 20 biggest unit peaks). `queue::record_run` is the one writer; it prunes with `estimate::keep` in the same
-  call, so the table and the queue's list agree.
+  call, so the table and the queue's list agree. `keep(rows, settings)` keeps exactly the rows that a reader reads: the
+  memory rows and the passes that `of` reads for each mode (a censored row only inside the window), the newest
+  `warm-hits` rows (the warm mode), the newest 20 undisturbed cold passes (`history::CPU_COLD_KEPT`, the CPU limit) and
+  the rows of the expected time and the disk need. So a prune never changes an estimate, the warm mode, the CPU limit
+  or the expected time (a property test asserts it). The offer's guess (`predicted`) and its warm figure
+  (`warm_figure_mib`) left the row and the table with the one estimator (jobs.db step 13): no reader was left.
 - **The key estimate** (`estimate::of(rows, RunMode, &ShedHistory, evict_max) -> KeyEstimate`, pure; allocator design
   5.2): the one formula for each figure, read from the newest `WINDOW` (20) rows of the run mode (warm: a folder at the
   same epoch, not censored; else cold). `mem_p95_mib` is the nearest-rank p95 of the `need` peak, so with fewer than 20
-  rows it is the maximum; a censored row (a real OOM) is a lower bound (`max(p95, highest censored)`); a warm run with
-  no warm row reads the cold rows; a cold run with no cold row is `1.5 × max(all rows)`; rows of an older `mem_basis`
+  rows it is the maximum; a censored row is a lower bound only while it is among the newest 20 rows of the key over all
+  modes: a run that died of memory (`oom`, `contention-oom`) counts as `peak × OOM_BUMP` (1.5), any other censored run
+  (shed by the runner) as its peak (`max(p95, highest bound)`); a warm run with
+  no warm row reads the cold rows; a cold run with no cold row reads the other rows by the same rules (their p95, a
+  censored row only inside the window; manager's call, 2026-12-21: a stale censored row sized every nextest at 21942
+  MiB for runs that peaked at 11003); rows of an older `mem_basis`
   give `1.5 × max` as a lower bound until a row of the new basis in that mode replaces them. `wall_p50_s`, `wall_p95_s`
-  and `cpu_p50` (median of `cpu_s / wall_s`) read the undisturbed passes of the mode; `par_peak` is the peak
+  and `cpu_p50` (median of `cpu_s / wall_s`) read the undisturbed passes of the mode (a mode with no pass reads the
+  passes of all rows); `par_peak` is the peak
   parallelism of the passes it did not reach its grant's cores in (a pass that reached them was bound by them, as under
   the c42 one-core cap; a key with only such passes has no `par_peak`, so it takes the whole core range). A key shed `evict-max` times is `protected` and `mem_p95_mib = max(p95, need at the last shed)`.
-  `mem_p95_mib` is none only for a key with no rows. The figures are inputs of the controller, never grants. The
-  window estimate below is `estimate::window_of`; Task 10 of the allocator plan removes it.
-- **The window estimate** (`estimate::window_of(&Rows, &SizingSettings)`, pure): `Known` (a cold window and its envelope, the warm
-  figure, the units, the parallelism, the source: this machine, a neighbour key, another machine), `Partial` (warm rows
-  only) or `Unknown` (no rows, or only disturbed ones). A *cold* row borrowed no folder at the same epoch, or is
-  censored, or measured a heavy unit at 80 % of its known peak. Known peaks come only from cold rows that are not
-  censored (a censored run stopped early), so a class does not change when the prune drops a censored row. The envelope is the biggest sample of the last
-  `cold-runs` cold rows; it never falls with age.
-- **The need** (`grant::need(est, n, unit_mib)`): `max(256 MiB + sum of the n biggest unit peaks, the biggest cold
-  sample at jobs ≤ n)`; `unit_mib` is the pack's unit figure (`Basis::unit_mib`), else `grant::UNIT_MIB` (2048 MiB).
-  The `oom` re-run reads it for the attempt's `{jobs}`. There is no grant function, no probe and no hold (the
+  `mem_p95_mib` is none only for a key with no rows. The figures are inputs of the controller, never grants. It is the
+  one estimate (the manager's call, 2026-12-21, after the second estimator's need line named 2304 MiB for a key whose
+  grant reserved 4000): the admission, the grant, the local runner and `jobs why` all read it.
+- **The rows it reads** (`queue::Core::estimate_on`): the key's rows on the machine; a key with no rows of its own
+  there reads the rows of its nearest sibling on that machine (`forseti::sibling_keys`: the same stage on another
+  tree-size bucket or selection; proof ipf13), so a tree that grew across a power of two does not start blind. That
+  figure binds: the grant reserves it.
+- **The need** (`grant::reserve_mib(est, min_mib)`): the key's `mem_p95_mib`, else the job's declared minimum. The
+  `jobs why` need line and the grant read the same `KeyEstimate`. There is no grant function, no probe and no hold (the
   allocator design, 5.7): the machine's controller admits a job against its one free figure and reads what each running
   job uses (`work::running_of`: its measured use, never a learned figure). A stage writes no memory number (a `mem`
   line is refused when it is planned): its spec's `mem_mib.max` is `ceiling::AUTO`, and `ceiling::hard(spec_max,
-  machine_mib)` is the one ceiling, the machine's room. A key with no rows of its own reads its siblings first
-  (`forseti::sibling_keys`: the same stage on another tree-size bucket or selection; `Rows::neighbour`), so a tree that
-  grew across a power of two does not start blind. An `oom` row counts as `peak × estimate::OOM_BUMP` (1.5) until a
-  clean cold run ends the guess. A disturbed run (paused, squeezed, evicted) never enters the cold window; a censored one
-  stays, as the lower bound it is.
-- **The warm mode** (`warm::mode`, `predict`): a key earns the warm figure when its last `warm-hits` warm predictions were
-  all hits; the mode is a function of the rows.
+  machine_mib)` is the one ceiling, the machine's room. A disturbed run (paused, squeezed, evicted) never moves a figure;
+  a censored one stays inside the window, as the lower bound it is.
+- **The warm mode** (`warm::mode`): a key is warm when its newest `warm-hits` rows on the machine were all warm runs
+  (a folder of the same epoch, not censored: the rule of the estimate's mode rows), else cold with how many of the
+  newest rows in a row were warm. It is read from what the rows measured, never from what an offer predicted (every
+  offer predicted cold, so no key earned the warm mode).
 - **The `oom` re-run** (`rerun::next(mode, max, prior, ceiling_mib)`, pure; the allocator design 5.3.7): a count only.
   Every job slice has the same static `memory.max` (5.4), so a re-run runs as the first attempt did. `smart` runs
   again up to `oom-rerun-max`, then ends `NeedsMoreThanTheMachine`; the user's `off` and `once` end
@@ -265,13 +273,14 @@ a timer or a count of runs.
   counter, apart from `Job::attempt`.
 - **The settings** are `sizing::SizingSettings` (`jobs.sizing.*`), with `only_safer` for a repository's file. The
   controller's targets are `control::Targets` (`jobs.sizing.control`). The hub reads the user's table (and the machine's keys under it) and puts the
-  project's own table, kept in the job's `Placement::sizing`, over it through `only_safer`: more `cold-runs`, fewer
-  `probes`, a higher `owed-share` and a shorter `freeze-max` hold; any other change is refused by name in the hub's log
+  project's own table, kept in the job's `Placement::sizing`, over it through `only_safer`: fewer retries, a higher
+  `owed-share`, a larger `cache-margin-mib` and a shorter `freeze-max` hold; any other change is refused by name in the hub's log
   (`leidangr::runners::sizing_table::resolve`). The keys of the old admission (`cap-margin`, `reserve-margin`,
   `warm-reserve`, `hold-margin`, `hold-floor`, `probe-start`, `unit-mib`, `light-cap`, `oom-bump`, `free-share`,
   `settle`, `danger-settle`) are refused by name (`sizing_table::DEAD_KEYS`; the allocator design, step 9): the
-  machine's controller replaced them, and `SizingSettings` has no field of them (the design's §5.7). The fixed figures
-  that remain are constants: `grant::UNIT_MIB` and `estimate::OOM_BUMP`.
+  machine's controller replaced them, and `SizingSettings` has no field of them (the design's §5.7). The fixed figure
+  that remains is a constant: `estimate::OOM_BUMP`. The keys of the second estimator's prune (`cold-runs`,
+  `heavy-units`, `keep-warm`, `keep-for`) went with it (2026-12-21): the settings layer refuses them as unknown keys.
 - **A frozen job keeps its freeze when a `serve` starts**: the attempt's `control` record says the freeze stands, and
   the new controller thaws it by its own rule. An attempt whose `disturbed` mark says `paused` with no freeze in its
   record and no user's mark is unpaused at the start.
@@ -284,9 +293,10 @@ a timer or a count of runs.
   ceiling and sends it in `hello-ok` (`ceiling_mib`); the hub keeps it as it is and computes none. The `oom` ceiling of
   a re-run is `ceiling::hard(mem.max, that figure)`: a job's own explicit maximum (a user's `mem_mib`) when that is
   lower; with no figure, an automatic job has no ceiling and the re-run asks what the estimate wants.
-- **`why`** (`forseti::why`) words the sizing for `jobs why`: the estimate's state and source, the need at one job and
-  at the run's `{jobs}`, the warm mode with its record (each prediction a hit or a miss), and each `oom` attempt with its
-  end.
+- **`why`** (`forseti::why`) words the sizing for `jobs why` from the same `KeyEstimate` and warm mode as the grant:
+  the estimate of the run's mode (memory p95, wall p95, parallelism), the need (`grant::reserve_mib`), the no-rows rule
+  of a key with no memory figure, the warm mode (earned, or how many of the newest runs in a row were warm), and each
+  `oom` attempt with its end.
 - **The allocation** (`alloc`, pure): `share(&[PoolJob], total)` says how many parallel processes each pool job holds
   out of the controller's token total (5.3.4: the free cores): work-conserving, each job bounded by `ceil(parallel)`
   (else the whole total), by priority, then dependents (`Derived::dependents`), then the time one more token saves;

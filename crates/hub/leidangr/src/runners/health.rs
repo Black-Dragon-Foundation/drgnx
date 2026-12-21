@@ -28,9 +28,10 @@ pub const CLOCK_JUDGE_MAX_MS: u64 = 5_000;
 /// WARN per call, and `runner list` shows it. Not a strike: the runner answers.
 pub const SLOW_CALL_S: u64 = 60;
 
-/// SLOW, the oldest call RUNNER's `serve` had in flight at its last `pong`, when it has run past [`SLOW_CALL_S`].
+/// SLOW, the oldest call RUNNER's `serve` had in flight at its last `pong`, when its time in its class's queue and on its
+/// thread together are past [`SLOW_CALL_S`].
 pub fn past_bound(slow: Option<&sleipnir::proto::SlowCall>) -> Option<&sleipnir::proto::SlowCall> {
-    slow.filter(|s| s.age_ms >= SLOW_CALL_S * 1000)
+    slow.filter(|s| s.age_ms.saturating_add(s.queued_ms) >= SLOW_CALL_S * 1000)
 }
 
 /// The WARN for SLOW on RUNNER, once per call: TOLD is the call last warned of, and becomes this one.
@@ -48,11 +49,26 @@ pub fn slow_warning(
         .as_deref()
         .map(|a| format!(" ({a})"))
         .unwrap_or_default();
-    Some(format!(
-        "runners: {runner}: serve's `{}`{attempt} runs for {} s",
-        slow.label,
-        slow.age_ms / 1000
-    ))
+    // the run time and the queue time apart: a call behind another in its class is no slow call itself
+    let queued = slow.queued_ms / 1000;
+    Some(if slow.age_ms == 0 {
+        format!(
+            "runners: {runner}: serve's `{}`{attempt} waits {queued} s in its class's queue",
+            slow.label
+        )
+    } else if queued > 0 {
+        format!(
+            "runners: {runner}: serve's `{}`{attempt} runs for {} s, after {queued} s in its class's queue",
+            slow.label,
+            slow.age_ms / 1000
+        )
+    } else {
+        format!(
+            "runners: {runner}: serve's `{}`{attempt} runs for {} s",
+            slow.label,
+            slow.age_ms / 1000
+        )
+    })
 }
 
 /// The runner's clock against the hub's, read NTP-style from one `ping`/`pong`: MS the runner's minus the hub's, and
@@ -269,6 +285,36 @@ mod tests {
 
     fn infra(why: &str) -> Verdict {
         Verdict::Infra(why.into())
+    }
+
+    // [D] pure (desktop, 2026-12-21: "serve's `settle` runs for 6x s" was a settle that waited behind the disk guard in
+    // its class's queue): the WARN says the run time and the queue time apart, a call not started yet says that it waits,
+    // and the bound counts both
+    #[test]
+    fn a_slow_call_names_its_queue_time_apart_from_its_run_time() {
+        let call = |age_ms, queued_ms, call| sleipnir::proto::SlowCall {
+            label: "settle".into(),
+            attempt: None,
+            age_ms,
+            queued_ms,
+            call,
+        };
+        let ran = call(2_000, 70_000, 1);
+        assert!(
+            past_bound(Some(&ran)).is_some(),
+            "72 s in all is past the bound"
+        );
+        let text = slow_warning("desktop", &ran, &mut None).unwrap();
+        assert!(
+            text.contains("runs for 2 s") && text.contains("70 s in its class's queue"),
+            "{text}"
+        );
+        let queued = call(0, 65_000, 2);
+        let text = slow_warning("desktop", &queued, &mut None).unwrap();
+        assert!(
+            text.contains("waits 65 s in its class's queue") && !text.contains("runs for"),
+            "{text}"
+        );
     }
 
     // [D] pure: §6.9's strikes, and what never is one
