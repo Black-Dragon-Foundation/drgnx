@@ -34,7 +34,7 @@ fn a_setup_end_that_runs_again_is_no_strike_and_the_last_one_is() {
             ready(&q, "r1", 8000, &[], &[], 100);
             q.core(|st| st.runners.get_mut("r1").unwrap().next_check = 0);
             q.submit_on_owner(job("x1", Priority::P3, 64), 100);
-            let strikes = |q: &Queue| q.core(|st| st.runners["r1"].strikes.count());
+            let strikes = |q: &Queue| q.core(|st| st.store.fitness("r1").count());
             let mut now = 100;
             for sent in 1..=forseti::SizingSettings::default().infra_setup_max {
                 assert_eq!(placed(&q, now).as_deref(), Some("r1"), "offer {sent}");

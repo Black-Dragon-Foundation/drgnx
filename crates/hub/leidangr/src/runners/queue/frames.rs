@@ -11,17 +11,18 @@ impl Queue {
         // (`Queue::set_paused_in` makes it due again)
         let jobs_off = self.paused_in(st, name);
         // the runner's own limits as the settings say now (`unknown-checks`, `strikes-to-bench`)
-        let limits = st.settings_of(name, None);
+        let up = matches!(
+            st.state_of(name),
+            Some(
+                RunnerState::Ready
+                    | RunnerState::Benched(_)
+                    | RunnerState::Unproven { .. }
+                    | RunnerState::Unanswered { .. }
+            )
+        );
         let Some(r) = st.runners.get_mut(name) else {
             return;
         };
-        let up = matches!(
-            r.state,
-            RunnerState::Ready
-                | RunnerState::Benched(_)
-                | RunnerState::Unproven { .. }
-                | RunnerState::Unanswered { .. }
-        );
         if r.check.is_none() && up && !jobs_off && r.next_check != 0 && now >= r.next_check {
             r.session.send(Frame::Probe);
             r.check = Some(Check {
@@ -112,7 +113,7 @@ impl Queue {
         let Some(c) = r.check.take() else {
             return;
         };
-        let proven = matches!(st.store.health(name), Health::Healthy { .. });
+        let proven = matches!(st.store.fitness(name).health(), Health::Healthy { .. });
         let judged = health::judge(&c.facts);
         // a command that waits for this runner's check (`ratatoskr update`) waits on this event, never on a clock
         let (verdict, reason) = match &judged {
@@ -129,80 +130,24 @@ impl Queue {
             Judged::Pass => 0,
             _ => now + health::RETRY_S,
         };
-        // a proven runner's failure is a strike, never a new health: its bundle passed once; a check that could not
-        // tell (a part gave no answer) changes no health at all
-        let now_health = match &judged {
-            Judged::Pass => Some(Health::Healthy { at: now }),
-            Judged::Unknown(_) => None,
-            Judged::Fail(_) if proven => None,
-            Judged::Fail(why) => Some(Health::Failed(why.clone())),
-        };
-        if let Some(h) = now_health
-            && let Err(e) = st.store.set_health(name, Some(&h))
-        {
-            tracing::warn!("runners: {name}: its health in jobs.db: {}", e.message());
-        }
-        let Some(r) = st.runners.get_mut(name) else {
-            return;
-        };
-        match judged {
+        match &judged {
             Judged::Pass => {
-                r.strikes.clear();
-                if matches!(
-                    r.state,
-                    RunnerState::Benched(_)
-                        | RunnerState::Unproven { .. }
-                        | RunnerState::Unanswered { .. }
-                ) {
-                    r.state = RunnerState::Ready;
-                }
                 tracing::info!("runners: {name}: the health check passed");
                 if let Some(note) = health::clock_note(&c.facts) {
                     tracing::info!("runners: {name}: {note}");
                 }
             }
-            // no answer is no fact: no strike, no new health, never a bench. A runner that stays so for
-            // `jobs.sizing.unknown-checks` checks in a row is held with that reason until a check answers.
             Judged::Unknown(why) => {
-                tracing::info!("runners: {name}: its health check could not tell: {why}");
-                if !proven {
-                    if matches!(r.state, RunnerState::Unproven { .. }) {
-                        r.state = RunnerState::Unproven {
-                            failed: Some(format!("not known yet: {why}")),
-                        };
-                    }
-                } else {
-                    r.strikes.unknown(now, &why, limits.unknown_checks);
-                    if matches!(r.state, RunnerState::Ready | RunnerState::Unanswered { .. })
-                        && let Some((since, last)) = r.strikes.unanswered(limits.unknown_checks)
-                    {
-                        r.state = RunnerState::Unanswered {
-                            since,
-                            why: last.to_string(),
-                        };
-                    }
-                }
+                tracing::info!("runners: {name}: its health check could not tell: {why}")
             }
             Judged::Fail(why) if !proven => {
-                tracing::info!("runners: {name}: its first health check failed: {why}");
-                r.strikes.answered();
-                if matches!(r.state, RunnerState::Unproven { .. }) {
-                    r.state = RunnerState::Unproven { failed: Some(why) };
-                }
+                tracing::info!("runners: {name}: its first health check failed: {why}")
             }
-            Judged::Fail(why) => {
-                tracing::info!("runners: {name}: the health check failed: {why}");
-                // it answered: the runner's health is known again, and it failed
-                r.strikes.answered();
-                if matches!(r.state, RunnerState::Unanswered { .. }) {
-                    r.state = RunnerState::Ready;
-                }
-                let reason = format!("{}: {why}", health::CHECK);
-                if r.strikes.strike(now, &reason, limits.strikes_to_bench) {
-                    Self::bench(r, name, reason);
-                }
-            }
+            Judged::Fail(why) => tracing::info!("runners: {name}: the health check failed: {why}"),
         }
+        // the one writer of its health, strikes and bench ([`fitness::step`]): a pass clears them; no answer is no fact
+        // (no strike, never a bench; `unknown-checks` of them in a row hold it); a proven bundle's failure is a strike
+        st.fitness_event(name, &FitEvent::Check(&judged), now);
         if let Some(job) = c.canary {
             // a canary the check gave up waiting for ends cancelled (a no-op when it ended with its verdict)
             self.canary_event(
@@ -320,25 +265,13 @@ impl Queue {
     }
 
     /// The strike a verdict of RUNNER's is, if any: counted, and the runner benched at its second.
+    /// A strike is an event of the runner's health: a check is due, which proves it still works or confirms the bench.
     pub(super) fn strike_of(st: &mut Core, runner: &str, v: &forseti::Verdict, now: u64) {
-        let to_bench = st.settings_of(runner, None).strikes_to_bench;
-        let Some(r) = st.runners.get_mut(runner) else {
+        let Some(r) = st.runners.get(runner) else {
             return;
         };
-        let ctx = StrikeCtx {
-            link_lost_today: 0,
-            link_stayed_up: !matches!(r.state, RunnerState::Unreachable { .. }),
-        };
-        // a strike is an event of the runner's health: a check is due, which proves it still works or confirms the bench
-        if health::is_strike(v, &ctx) {
-            Self::check_due(st, runner, now);
-        }
-        let Some(r) = st.runners.get_mut(runner) else {
-            return;
-        };
-        if r.strikes.record(now, v, &ctx, to_bench) {
-            Self::bench(r, runner, v.to_string());
-        }
+        let link_up = !matches!(r.link.link(), fitness::Link::Down { .. });
+        st.fitness_event(runner, &FitEvent::Verdict { v, link_up }, now);
     }
 
     /// RUNNER's health check is due at NOW unless one is: an event of the runner's health, never a wait on a clock.
@@ -348,14 +281,6 @@ impl Queue {
         {
             r.next_check = now.max(1);
         }
-    }
-
-    /// Runner NAME benched for REASON: the one writer of a new bench (a job's strike and a failed health check both
-    /// come here), so every bench has its typed reason in the state and one WARN line in the log. Its exits are a passing
-    /// health check and the user's `runner unbench`.
-    fn bench(r: &mut Remote, name: &str, reason: String) {
-        tracing::warn!("runners: {name} is benched: {reason}");
-        r.state = RunnerState::Benched(reason);
     }
 
     /// The link event EV of [`Msg::Link`] over ST at NOW: what it ended is the outcomes.
@@ -468,8 +393,7 @@ impl Queue {
                 let waiting = self
                     .setup_ask(move |_, _, st| {
                         st.runners.get(&name).is_some_and(|r| {
-                            matches!(r.state, RunnerState::Unreachable { since: 0 })
-                                && !r.session.ended()
+                            r.link.link() == fitness::Link::Down { since: 0 } && !r.session.ended()
                         })
                     })
                     .await;
@@ -631,7 +555,6 @@ impl Queue {
         Self::busy_may_end(st, runner);
         Self::never_may_end(st, runner);
         Self::link_ended(st, runner);
-        let to_bench = st.settings_of(runner, None).strikes_to_bench;
         // a copy from it ends; one to it waits for its next link
         self.relays_lost(b, st, runner, now);
         // a health check the loss cut short is no verdict on the runner: its canary's attempt is no job that ran
@@ -657,28 +580,23 @@ impl Queue {
             let asleep = r.r.os == Os::Macos && r.ready.as_ref().is_some_and(|n| n.on_battery);
             // a loss in the hub's own restart of its `serve` (an upgrade, the update's bundle copy, a changed flag) is
             // planned: no strike, and no loss of the day
-            if ran && r.restarting {
+            let planned = r.restarting;
+            if ran && planned {
                 tracing::info!(
                     "runners: {runner}: the link was lost in a planned restart; no strike"
                 );
             }
-            if ran && !asleep && !r.restarting {
-                let ctx = StrikeCtx {
-                    link_lost_today: r.strikes.lost_link(now),
-                    link_stayed_up: false,
-                };
-                let lost = forseti::Verdict::Infra(forseti::classify::infra::RUNNER_LOST.into());
-                if r.strikes.record(now, &lost, &ctx, to_bench) {
-                    tracing::warn!("runners: {runner} is benched: its link was lost twice today");
-                }
-            }
-            r.state = match (r.strikes.benched(), &r.state) {
-                (Some(why), _) => RunnerState::Benched(why.to_string()),
-                // a login the user must do stays the reason until the runner's next hello
-                (None, RunnerState::NeedsLogin(cmd)) => RunnerState::NeedsLogin(cmd.clone()),
-                (None, _) if asleep => RunnerState::Sleeping { since: now },
-                (None, _) => RunnerState::Unreachable { since: now },
-            };
+            // a login the user must do stays the reason until the runner's next hello
+            r.link.lost(asleep, now);
+            st.fitness_event(
+                runner,
+                &FitEvent::LinkLost {
+                    ran,
+                    planned,
+                    asleep,
+                },
+                now,
+            );
         }
         let effects = st.attempts.step(
             now,
@@ -724,25 +642,19 @@ impl Queue {
                 ceiling_mib,
                 ..
             } => {
-                let health = st.store.health(runner);
-                let unknown_checks = st.settings_of(runner, None).unknown_checks;
                 Self::busy_may_end(st, runner);
                 Self::never_may_end(st, runner);
                 // a new link: the runner's state, its pull and what it was told are the old link's
                 Self::link_ended(st, runner);
                 if let Some(r) = st.runners.get_mut(runner) {
-                    // a benched runner stays out of rotation until a check passes or the user unbenches it; an
-                    // unproven one until its check passes. A new link is an event of the runner's health: its check is
-                    // due at once, on every link
-                    r.state = linked_state(&r.strikes, &health, unknown_checks);
+                    // up: a benched runner stays out of rotation until a check passes or the user unbenches it, an
+                    // unproven one until its check passes (its fitness, read at each look). A new link is an event of
+                    // the runner's health: its check is due at once, on every link
+                    r.link.hello(version, PROTO_VERSION);
                     r.next_check = 1;
                     // another runner protocol: no job, no health check (its frames are not ours to read), until
                     // `runner upgrade` gives it a bundle of ours and the next link says hello again
                     if version != PROTO_VERSION {
-                        r.state = RunnerState::OldProtocol {
-                            theirs: version,
-                            ours: PROTO_VERSION,
-                        };
                         r.next_check = u64::MAX;
                     }
                     // linger is read again at every hello: without it the jobs there end with the login, so their
@@ -811,8 +723,9 @@ impl Queue {
                     && !state_refusal(held)
                     && current
                     && !is_canary(&job)
+                    && let Some(state) = st.state_of(runner)
+                    && !matches!(class_of(held, runner, Some(&state)), Class::Never)
                     && let Some(rr) = st.runners.get_mut(runner)
-                    && !matches!(class_of(held, runner, Some(&rr.state)), Class::Never)
                 {
                     rr.busy_held.insert(job.clone(), held.clone());
                 }
@@ -822,8 +735,8 @@ impl Queue {
                 if let Some(why) = &reason
                     && current
                     && !is_canary(&job)
-                    && let Some(rr) = st.runners.get(runner)
-                    && (matches!(class_of(why, runner, Some(&rr.state)), Class::Never)
+                    && let Some(state) = st.state_of(runner)
+                    && (matches!(class_of(why, runner, Some(&state)), Class::Never)
                         || state_refusal(why))
                     && let Some(rr) = st.runners.get_mut(runner)
                 {
@@ -1228,7 +1141,7 @@ impl Queue {
             }
             Frame::Preempting { .. } => {
                 if let Some(r) = st.runners.get_mut(runner) {
-                    r.state = RunnerState::Preempting;
+                    r.link.preempting();
                 }
                 AEvent::Preempting {
                     runner: runner.into(),

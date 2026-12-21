@@ -908,7 +908,7 @@ impl Queue {
                 version: PROTO_VERSION,
                 hub_id: self.hub_id.clone(),
             });
-            r.state = RunnerState::Unreachable { since: 0 };
+            r.link = LinkFacts::new_link();
             r.next_check = 0;
             r.check = None;
             r.skew = None;

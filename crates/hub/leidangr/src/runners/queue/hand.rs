@@ -669,8 +669,21 @@ impl Queue {
         self.sync_clock(at);
         let name = name.to_string();
         self.hand(move |_, _, st| {
-            let h = Health::Healthy { at };
-            st.store.set_health(&name, Some(&h)).unwrap();
+            let f = fitness::Fitness::with_health(Health::Healthy { at });
+            st.store.set_fitness(&name, Some(&f)).unwrap();
+        })
+    }
+
+    /// Runner NAME's bundle passed a check before the test, unless its fitness row is proven already (a restart's row,
+    /// with its strikes and bench, stays as it is).
+    #[cfg(test)]
+    pub(crate) fn proven_once(&self, name: &str) {
+        let name = name.to_string();
+        self.hand(move |_, _, st| {
+            if !matches!(st.store.fitness(&name).health(), Health::Healthy { .. }) {
+                let f = fitness::Fitness::with_health(Health::Healthy { at: 1 });
+                st.store.set_fitness(&name, Some(&f)).unwrap();
+            }
         })
     }
 

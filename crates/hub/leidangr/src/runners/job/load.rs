@@ -3,7 +3,7 @@
 //! file no more; the writer reads it for the owner when something outside the memory is asked ([`super::store::Store::later`]).
 
 use super::super::attempts::Attempt;
-use super::super::health::Health;
+use super::super::fitness::Fitness;
 use super::super::sync::Frozen;
 use super::passes::Listed;
 use super::phase::{Job, Phase};
@@ -21,7 +21,7 @@ pub(super) struct Loaded {
     pub jobs: BTreeMap<String, Entry>,
     pub cmds: HashMap<(String, String), Kept>,
     pub waiting_on: BTreeMap<String, BTreeSet<String>>,
-    pub health: BTreeMap<String, Health>,
+    pub fitness: BTreeMap<String, Fitness>,
     pub units: HashMap<String, Arc<Vec<forseti::passkey::TreeFile>>>,
     pub plans: HashMap<String, Listed>,
     pub frozen: HashMap<String, Arc<Frozen>>,
@@ -106,9 +106,9 @@ pub(super) fn load(c: &urdr::Connection) -> villa::Result<Loaded> {
             },
         );
     }
-    let mut health = BTreeMap::new();
-    for (name, body) in pairs(c, "select name, body from runner_health")? {
-        health.insert(name, decode::<Health>(&body)?);
+    let mut fitness = BTreeMap::new();
+    for (name, body) in pairs(c, "select name, fitness from runner_health")? {
+        fitness.insert(name, decode::<Fitness>(&body)?);
     }
     let mut units = HashMap::new();
     for (job, body) in pairs(c, "select job, body from job_units")? {
@@ -148,7 +148,7 @@ pub(super) fn load(c: &urdr::Connection) -> villa::Result<Loaded> {
         jobs,
         cmds,
         waiting_on,
-        health,
+        fitness,
         units,
         plans,
         frozen,

@@ -11,7 +11,8 @@
 
 use super::artifact::store as astore;
 use super::attempts::{self, Effect, Event as AEvent, Listed, Rows};
-use super::health::{self, Facts, Health, Judged, StrikeCtx, Strikes};
+use super::fitness::{self, FitEffect, FitEvent, LinkFacts};
+use super::health::{self, Facts, Health, Judged};
 use super::job::{self as jb, Class, End, Held, How, Job as QJob, Phase, Refusal, Site, Why};
 use super::keys::{self, Keys};
 use super::link::{LinkEvent, Route, Session};
@@ -647,8 +648,9 @@ struct SyncSt {
 struct Remote {
     r: RemoteRunner,
     session: Session,
-    state: RunnerState,
-    strikes: Strikes,
+    /// What the queue knows of its link now (a restart or a new link ends them). Its state is never kept: it is
+    /// computed from these and its fitness in jobs.db at each read ([`Core::state_of`], audit D2/M5).
+    link: LinkFacts,
     /// When a health check is due: 0 is none due. Only an event makes one due (a new link, a new bundle, a strike, the
     /// user's `check now`, a check the link cut short, jobs switched on), and a check that passes leaves none due; one
     /// that did not pass (no answer, or a fail) is due again after [`health::RETRY_S`].
@@ -721,11 +723,7 @@ struct Remote {
 impl Remote {
     /// Whether it said hello on its current link and is heard: what it holds is known, and it may take work.
     fn up(&self) -> bool {
-        self.hello_link == self.session.id()
-            && !matches!(
-                self.state,
-                RunnerState::Unreachable { .. } | RunnerState::Sleeping { .. }
-            )
+        self.hello_link == self.session.id() && self.link.up()
     }
 }
 
@@ -735,23 +733,6 @@ impl Remote {
 struct UpgradeDrain {
     since: Option<u64>,
     told: Option<tokio::sync::oneshot::Sender<Result<(), Vec<String>>>>,
-}
-
-/// A linked runner's state from its STRIKES and its HEALTH: benched while a bench holds, unproven until a check
-/// passes on its bundle, unanswered while UNKNOWN_CHECKS (`jobs.sizing.unknown-checks`) in a row get no answer, else ready.
-fn linked_state(strikes: &Strikes, health: &Health, n: u32) -> RunnerState {
-    match (strikes.benched(), strikes.unanswered(n), health) {
-        (Some(why), _, _) => RunnerState::Benched(why.to_string()),
-        (None, Some((since, why)), Health::Healthy { .. }) => RunnerState::Unanswered {
-            since,
-            why: why.to_string(),
-        },
-        (None, _, Health::Healthy { .. }) => RunnerState::Ready,
-        (None, _, Health::Unproven) => RunnerState::Unproven { failed: None },
-        (None, _, Health::Failed(why)) => RunnerState::Unproven {
-            failed: Some(why.clone()),
-        },
-    }
 }
 
 impl Remote {
@@ -1796,8 +1777,9 @@ impl Queue {
     /// Runner NAME's row.
     pub(super) fn runner_in(&self, st: &mut Core, name: &str) -> Option<RunnerRow> {
         let r = st.runners.get(name)?;
+        let fit = st.store.fitness(name);
         use runstav::methods::runners::RunnerStatus as S;
-        let state = match &r.state {
+        let state = match &st.state_of(name)? {
             _ if r.upgrade.is_some() => S::DrainingForUpgrade,
             RunnerState::Unproven { failed } => S::Unproven {
                 failed: failed.clone(),
@@ -1809,7 +1791,7 @@ impl Queue {
             },
             RunnerState::Benched(why) => S::Benched {
                 reason: why.clone(),
-                strikes_at: r.strikes.last_two(),
+                strikes_at: fit.last_two(),
             },
             RunnerState::NeedsLogin(cmd) => S::NeedsLogin {
                 command: cmd.clone(),
@@ -1827,33 +1809,28 @@ impl Queue {
         };
         Some(RunnerRow {
             state,
-            strikes: r.strikes.count(),
-            last: r.strikes.last().map(String::from),
-            checked: match st.store.health(name) {
-                Health::Healthy { at } => Some(at),
+            strikes: fit.count(),
+            last: fit.last().map(String::from),
+            checked: match fit.health() {
+                Health::Healthy { at } => Some(*at),
                 _ => None,
             },
         })
     }
 
-    /// Runner NAME's bundle is new (it was added, or upgraded): unproven in the store, offered no job until its health
+    /// Runner NAME's bundle is new (it was added, or upgraded): unproven in its fitness, offered no job until its health
     /// check, due now, passes.
     pub(super) fn set_unproven_in(&self, st: &mut Core, name: &str) {
-        if let Err(e) = st.store.set_health(name, Some(&Health::Unproven)) {
-            tracing::warn!("runners: {name}: its health in runtime.db: {}", e.message());
-        }
+        st.fitness_event(name, &FitEvent::NewBundle, crate::clock::wall_secs() as u64);
         if let Some(r) = st.runners.get_mut(name) {
-            if matches!(r.state, RunnerState::Ready | RunnerState::Unproven { .. }) {
-                r.state = RunnerState::Unproven { failed: None };
-            }
             r.next_check = 1;
         }
     }
 
-    /// Runner NAME is gone: its health row goes with it.
+    /// Runner NAME is gone: its fitness row goes with it.
     pub(super) fn forget_health_in(&self, st: &mut Core, name: &str) {
-        if let Err(e) = st.store.set_health(name, None) {
-            tracing::warn!("runners: {name}: its health in runtime.db: {}", e.message());
+        if let Err(e) = st.store.set_fitness(name, None) {
+            tracing::warn!("runners: {name}: its fitness in jobs.db: {}", e.message());
         }
     }
 
@@ -1915,12 +1892,14 @@ impl Queue {
     pub(super) fn needs_redial_in(&self, st: &mut Core, name: &str) -> bool {
         st.runners.get(name).is_some_and(|r| {
             matches!(
-                r.state,
-                RunnerState::Unreachable { .. }
-                    | RunnerState::Sleeping { .. }
-                    | RunnerState::Benched(_)
-                    | RunnerState::Unproven { .. }
-                    | RunnerState::Ready
+                st.state_of(name),
+                Some(
+                    RunnerState::Unreachable { .. }
+                        | RunnerState::Sleeping { .. }
+                        | RunnerState::Benched(_)
+                        | RunnerState::Unproven { .. }
+                        | RunnerState::Ready
+                )
             ) && r.session.ended()
         })
     }
@@ -2021,8 +2000,8 @@ impl Queue {
             Remote {
                 r,
                 session,
-                state: RunnerState::Unreachable { since: 0 },
-                strikes: Strikes::default(),
+                // its fitness (a bench, its strikes) is jobs.db's and holds; only the link starts again
+                link: LinkFacts::new_link(),
                 next_check: 0,
                 check: None,
                 skew: None,
@@ -2244,7 +2223,7 @@ impl Queue {
                     let told = self
                         .ask_owner(move |_, _, st| {
                             if let Some(r) = st.runners.get_mut(&name) {
-                                r.state = RunnerState::NeedsLogin(command);
+                                r.link.needs_login(command);
                             }
                         })
                         .await;
@@ -2280,15 +2259,10 @@ impl Queue {
     }
 
     /// The user's `runners/unbench`: NAME back in rotation, with no strikes.
+    /// An unproven bundle stays out until its check passes: the bench is the only thing the user lifts.
     pub(super) fn unbench_in(&self, st: &mut Core, name: &str) {
-        let health = st.store.health(name);
-        let unknown_checks = st.settings_of(name, None).unknown_checks;
-        if let Some(r) = st.runners.get_mut(name) {
-            r.strikes.clear();
-            // an unproven bundle stays out until its check passes: the bench was the only thing the user lifts
-            if matches!(r.state, RunnerState::Benched(_)) {
-                r.state = linked_state(&r.strikes, &health, unknown_checks);
-            }
+        if st.runners.contains_key(name) {
+            st.fitness_event(name, &FitEvent::Unbench, crate::clock::wall_secs() as u64);
         }
     }
 
@@ -2336,7 +2310,7 @@ impl Queue {
             hub_id: self.hub_id.clone(),
         });
         r.session = session;
-        r.state = RunnerState::Unreachable { since: 0 };
+        r.link = LinkFacts::new_link();
         let canary = r.check.take().and_then(|c| {
             r.next_check = 1;
             tracing::info!(

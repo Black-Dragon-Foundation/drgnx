@@ -151,6 +151,7 @@ pub(super) fn allow_rows_in(c: &urdr::Connection) -> villa::Result<Vec<AllowRow>
 #[cfg(test)]
 mod tests {
     use super::super::testkit::*;
+    use crate::runners::fitness::Fitness;
     use crate::runners::health::Health;
 
     // [D] pure (a file): what the runner side keeps is in the store's tables, read back after a restart, and `kv` holds
@@ -161,7 +162,8 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             {
                 let mut s = store(b, dir.path());
-                s.set_health("r1", Some(&Health::Unproven)).unwrap();
+                s.set_fitness("r1", Some(&Fitness::with_health(Health::Healthy { at: 5 })))
+                    .unwrap();
                 s.put_allow("p1", "image", &["sha256:aa".into(), "sha256:bb".into()])
                     .unwrap();
                 s.put_allow("p1", "host", &["h".into()]).unwrap();
@@ -169,7 +171,7 @@ mod tests {
                 assert_eq!(s.kv_count(), 0, "no kv row of the runners' state");
             }
             let mut s = reload(b, dir.path());
-            assert_eq!(s.health("r1"), Health::Unproven);
+            assert_eq!(s.fitness("r1").health(), &Health::Healthy { at: 5 });
             assert_eq!(
                 s.allow_rows(),
                 vec![
@@ -188,7 +190,7 @@ mod tests {
             );
             // an emptied list and a runner gone leave no row
             s.put_allow("p2", "image", &[]).unwrap();
-            s.set_health("r1", None).unwrap();
+            s.set_fitness("r1", None).unwrap();
             assert_eq!(s.allow_rows().len(), 2);
             assert_eq!(s.kv_count(), 0);
         })

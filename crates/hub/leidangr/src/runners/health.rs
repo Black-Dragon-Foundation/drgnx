@@ -2,7 +2,7 @@
 //!
 //! A **strike** is an infrastructure failure that is the runner's ([`is_strike`]); reds, crashes, a job's own OOM,
 //! timeouts, preemptions, evictions and the pack's own refusals (`infra: pack`) never are. Two consecutive strikes, or two within an hour, take the runner out
-//! of rotation (benched: [`Strikes`]). The hub checks a runner on an event ([`judge`] over [`Facts`]: the probe
+//! of rotation (benched: [`super::fitness`], the one record of a runner's strikes and bench). The hub checks a runner on an event ([`judge`] over [`Facts`]: the probe
 //! and the contract, a canary `true` in its image under the caps, disk above the guard, its clock within 2 s); a pass
 //! returns it with zero strikes. A check runs on an event, never on a clock: see [`RETRY_S`].
 
@@ -119,7 +119,7 @@ pub fn is_strike(v: &Verdict, ctx: &StrikeCtx) -> bool {
 }
 
 /// A verdict that shows the runner ran a job: it ends a run of strikes.
-fn ran(v: &Verdict) -> bool {
+pub fn ran(v: &Verdict) -> bool {
     matches!(
         v,
         Verdict::Pass
@@ -133,113 +133,7 @@ fn ran(v: &Verdict) -> bool {
     )
 }
 
-/// One runner's strikes since its last passing check, and its bench.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Strikes {
-    /// Each strike: when, and why.
-    at: Vec<(u64, String)>,
-    in_a_row: u32,
-    benched: Option<String>,
-    /// Checks in a row that could not tell, the first one's time and the last one's words.
-    unknown: (u32, u64, String),
-    /// The day (since the epoch) and how many links were lost with jobs running on it.
-    lost: (u64, u32),
-}
-
-impl Strikes {
-    /// A verdict of one of the runner's jobs at NOW; true when it benches the runner now (TO_BENCH strikes).
-    pub fn record(&mut self, now: u64, v: &Verdict, ctx: &StrikeCtx, to_bench: u32) -> bool {
-        if is_strike(v, ctx) {
-            return self.strike(now, &v.to_string(), to_bench);
-        }
-        if ran(v) {
-            self.in_a_row = 0;
-        }
-        false
-    }
-
-    /// A strike at NOW for REASON; true when it benches the runner now: TO_BENCH strikes in a row, or within
-    /// [`BENCH_WINDOW_S`] (`jobs.sizing.strikes-to-bench`).
-    pub fn strike(&mut self, now: u64, reason: &str, to_bench: u32) -> bool {
-        self.in_a_row += 1;
-        self.at.push((now, reason.to_string()));
-        let recent = self
-            .at
-            .iter()
-            .filter(|(t, _)| now.saturating_sub(*t) <= BENCH_WINDOW_S)
-            .count();
-        if (self.in_a_row >= to_bench || recent as u32 >= to_bench) && self.benched.is_none() {
-            self.benched = Some(reason.to_string());
-            return true;
-        }
-        false
-    }
-
-    /// A check at NOW that could not tell (the probe, a tool of it or a reading did not answer): WHY, in words. True
-    /// when it is the LIMITth in a row (`jobs.sizing.unknown-checks`), which holds the runner ([`Strikes::unanswered`]).
-    /// Never a strike.
-    pub fn unknown(&mut self, now: u64, why: &str, limit: u32) -> bool {
-        if self.unknown.0 == 0 {
-            self.unknown.1 = now;
-        }
-        self.unknown.0 += 1;
-        self.unknown.2 = why.to_string();
-        self.unknown.0 == limit
-    }
-
-    /// Since when the checks got no answer, and why (the last one's words), while LIMIT checks in a row got none and no
-    /// check has answered since.
-    pub fn unanswered(&self, limit: u32) -> Option<(u64, &str)> {
-        (self.unknown.0 >= limit).then_some((self.unknown.1, self.unknown.2.as_str()))
-    }
-
-    /// A check that answered (a pass or a failure): the checks that could not tell are forgotten.
-    pub fn answered(&mut self) {
-        self.unknown = (0, 0, String::new());
-    }
-
-    /// The runner's link was lost with jobs running at NOW: how many times today, this one included.
-    pub fn lost_link(&mut self, now: u64) -> u32 {
-        let day = now / 86_400;
-        if self.lost.0 != day {
-            self.lost = (day, 0);
-        }
-        self.lost.1 += 1;
-        self.lost.1
-    }
-
-    /// A passing check, or the user's `unbench`: no strikes, back in rotation.
-    pub fn clear(&mut self) {
-        *self = Strikes {
-            lost: self.lost,
-            ..Strikes::default()
-        };
-    }
-
-    /// The reason of the strike that benched the runner, while it is benched.
-    pub fn benched(&self) -> Option<&str> {
-        self.benched.as_deref()
-    }
-
-    /// Strikes since the last clear.
-    pub fn count(&self) -> u32 {
-        self.at.len() as u32
-    }
-
-    /// The last strike's reason.
-    pub fn last(&self) -> Option<&str> {
-        self.at.last().map(|(_, r)| r.as_str())
-    }
-
-    /// The wall seconds of its last two strikes, oldest first: what the runner list shows of a bench.
-    pub fn last_two(&self) -> Vec<u64> {
-        let mut t: Vec<u64> = self.at.iter().rev().take(2).map(|(t, _)| *t).collect();
-        t.reverse();
-        t
-    }
-}
-
-/// Whether a runner's bundle has passed a health check, as the job store keeps it ([`super::job::Store::health`]): a
+/// Whether a runner's bundle has passed a health check, inside the runner's fitness record ([`super::fitness::Fitness`]): a
 /// runner added, or given a new bundle, is unproven and is offered no job until its canary passes. A restart keeps it:
 /// an unproven runner's check runs again at its next link.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -439,41 +333,6 @@ mod tests {
         }
     }
 
-    // [D] pure: two consecutive strikes, or two within 3600 s, bench; a passing job between them breaks the run only
-    #[test]
-    fn two_in_an_hour_benches() {
-        let c = StrikeCtx::default();
-        let bad = infra(infra::SETUP);
-        // two in a row, hours apart: benched
-        let mut s = Strikes::default();
-        assert!(!s.record(0, &bad, &c, 2));
-        assert!(s.record(7200, &bad, &c, 2));
-        assert_eq!(s.benched(), Some("infra: setup"));
-        // a pass between, within the hour: benched
-        let mut s = Strikes::default();
-        assert!(!s.record(0, &bad, &c, 2));
-        assert!(!s.record(100, &Verdict::Pass, &c, 2));
-        assert!(s.record(3600, &bad, &c, 2));
-        // a pass between, past the hour: not benched
-        let mut s = Strikes::default();
-        assert!(!s.record(0, &bad, &c, 2));
-        assert!(!s.record(100, &Verdict::Pass, &c, 2));
-        assert!(!s.record(3601, &bad, &c, 2));
-        assert_eq!(s.benched(), None);
-        // a preemption between is no pass: still in a row
-        let mut s = Strikes::default();
-        assert!(!s.record(0, &bad, &c, 2));
-        assert!(!s.record(100, &infra(infra::PREEMPTED), &c, 2));
-        assert!(s.record(7200, &bad, &c, 2));
-        // the list's words, and a pass of the check clears it all
-        assert_eq!(s.last_two(), vec![0, 7200]);
-        s.clear();
-        assert_eq!(
-            (s.benched(), s.count(), s.last_two()),
-            (None, 0, Vec::<u64>::new())
-        );
-    }
-
     // [D] pure: the check passes only with every part, and names each that failed
     #[test]
     fn the_check_judges_each_part() {
@@ -661,27 +520,6 @@ mod tests {
             Judged::Fail(why) => assert!(why.contains("5 GB of disk free"), "{why}"),
             other => panic!("a low disk: {other:?}"),
         }
-    }
-
-    // [D] pure: checks that could not tell hold the runner at the third one in a row, with the last one's words and the
-    // first one's time; no check of them is a strike; one check that answers (a pass or a failure) ends it
-    #[test]
-    fn three_unknown_checks_in_a_row_hold_the_runner_and_an_answer_clears_it() {
-        let mut s = Strikes::default();
-        assert!(!s.unknown(1_000, "podman took longer than 30s", 3));
-        assert!(!s.unknown(1_300, "podman took longer than 30s", 3));
-        assert_eq!(s.unanswered(3), None, "two are not enough");
-        assert!(s.unknown(1_600, "no disk reading", 3));
-        assert_eq!(s.unanswered(3), Some((1_000, "no disk reading")));
-        assert_eq!(s.unanswered(4), None, "a higher limit holds it no more");
-        assert_eq!(s.count(), 0, "no strike");
-        assert_eq!(s.benched(), None, "never a bench");
-        s.answered();
-        assert_eq!(s.unanswered(3), None);
-        // after the answer the count starts again
-        assert!(!s.unknown(2_000, "x", 3));
-        assert!(!s.unknown(2_300, "x", 3));
-        assert_eq!(s.unanswered(3), None);
     }
 
     fn with_clock(skew: Skew) -> Facts {

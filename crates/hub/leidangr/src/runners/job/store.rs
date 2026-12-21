@@ -1,5 +1,5 @@
 //! The job store: every job's one truth. The queue's owner thread decides from this state in memory ([`Store`]: the jobs
-//! with their revs, the store's version and epoch, the outcomes kept for duplicate commands, the runners' health, the
+//! with their revs, the store's version and epoch, the outcomes kept for duplicate commands, the runners' fitness, the
 //! artifact tables), and what each owner turn writes is one [`Batch`] of row operations that the writer thread
 //! `jobs-writer` commits ([`super::writer`], hub supervisor design "S3b-2 stage 2"). The owner reads no file: what is not
 //! in memory is read by the writer after the commit of the batch before it ([`Store::later`]).
@@ -9,7 +9,7 @@
 //! itself) commits each call at once, on the caller's thread.
 
 use super::super::attempts::Attempt;
-use super::super::health::Health;
+use super::super::fitness::Fitness;
 use super::super::sync::Frozen;
 use super::passes::Listed;
 use super::phase::{End, Held, How, Job, Kind, Phase};
@@ -307,7 +307,8 @@ pub struct Store {
     pub(super) cmds: HashMap<(String, String), Kept>,
     /// The held jobs that wait for each job.
     waiting_on: BTreeMap<String, BTreeSet<String>>,
-    health: BTreeMap<String, Health>,
+    /// Each runner's fitness ([`Fitness`]: its health, strikes and bench), as its `runner_health` row holds it.
+    fitness: BTreeMap<String, Fitness>,
     /// The frozen file listings, plans and inputs of the live jobs.
     pub(super) units: HashMap<String, Arc<Vec<forseti::passkey::TreeFile>>>,
     pub(super) plans: HashMap<String, Listed>,
@@ -473,7 +474,7 @@ impl Store {
             ended,
             cmds: mem.cmds,
             waiting_on: mem.waiting_on,
-            health: mem.health,
+            fitness: mem.fitness,
             units: mem.units,
             plans: mem.plans,
             frozen: mem.frozen,
@@ -901,9 +902,9 @@ impl Store {
         })
     }
 
-    /// Runner NAME's health: unproven when no row says otherwise.
-    pub fn health(&self, name: &str) -> Health {
-        self.health.get(name).cloned().unwrap_or(Health::Unproven)
+    /// Runner NAME's fitness: unproven with no strike when no row says otherwise.
+    pub fn fitness(&self, name: &str) -> Fitness {
+        self.fitness.get(name).cloned().unwrap_or_default()
     }
 
     /// Job ID's frozen inputs.
@@ -1606,23 +1607,25 @@ impl Store {
         Ok(rx.try_iter().collect())
     }
 
-    /// Runner NAME's health is H now (none: the runner is gone, and its row with it).
-    pub fn set_health(&mut self, name: &str, h: Option<&Health>) -> villa::Result<()> {
+    /// Runner NAME's fitness is F now (none: the runner is gone, and its row with it), in the open batch: the turn that
+    /// stepped it commits it before any effect of that turn goes out. Its one caller is the queue's
+    /// `Core::fitness_event`, after [`super::super::fitness::step`].
+    pub fn set_fitness(&mut self, name: &str, f: Option<&Fitness>) -> villa::Result<()> {
         let name = name.to_string();
-        match h {
-            Some(h) => {
-                let body = encode(h)?;
+        match f {
+            Some(f) => {
+                let body = encode(f)?;
                 let n = name.clone();
                 self.stage(row_op(move |tx| {
                     tx.execute(
-                        "insert into runner_health(name, body) values (?1, ?2) \
-                         on conflict(name) do update set body = excluded.body",
+                        "insert into runner_health(name, fitness) values (?1, ?2) \
+                         on conflict(name) do update set fitness = excluded.fitness",
                         (&n, &body),
                     )
                     .map_err(db)?;
                     Ok(())
                 }));
-                self.health.insert(name, h.clone());
+                self.fitness.insert(name, f.clone());
             }
             None => {
                 let n = name.clone();
@@ -1631,7 +1634,7 @@ impl Store {
                         .map_err(db)?;
                     Ok(())
                 }));
-                self.health.remove(&name);
+                self.fitness.remove(&name);
             }
         }
         self.done();

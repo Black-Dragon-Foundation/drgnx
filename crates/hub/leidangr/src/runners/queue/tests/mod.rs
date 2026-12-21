@@ -185,14 +185,9 @@ fn end_of(t: &Ticked, id: &str) -> Option<String> {
     })
 }
 
-/// Runner NAME's bundle proven by a health check before (the store's health row), for a test that adds it itself.
+/// Runner NAME's bundle proven by a check before (its fitness row); a row proven already (a restart's) stays.
 fn prove(q: &Queue, name: &str) {
-    let name = name.to_string();
-    q.core(move |st| {
-        st.store
-            .set_health(&name, Some(&Health::Healthy { at: 1 }))
-            .unwrap();
-    });
+    q.proven_once(name);
 }
 
 /// [`add`] for a runner whose bundle no check has proven (none passed since its add or its upgrade).
@@ -591,7 +586,7 @@ fn an_added_runner_gets_no_job_before_its_canary_passes() {
             check_answered(&q, "r1", "Pass", 101);
             assert_eq!(placed(&q, 102).as_deref(), Some("r1"));
             assert_eq!(
-                q.core(|st| st.store.health("r1")),
+                q.core(|st| st.store.fitness("r1").health().clone()),
                 Health::Healthy { at: 101 },
                 "kept in the store"
             );

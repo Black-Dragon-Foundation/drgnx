@@ -30,6 +30,7 @@ pub mod checks;
 pub mod cloud;
 pub mod disk;
 pub mod disk_policy;
+pub mod fitness;
 pub mod frozen;
 pub mod graph;
 pub mod green;

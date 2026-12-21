@@ -342,7 +342,7 @@ impl Queue {
             .filter(|(n, r)| {
                 r.r.trust == RunnerTrust::Mine
                     && Self::is_up(st, n)
-                    && matches!(r.state, RunnerState::Ready)
+                    && st.state_of(n) == Some(RunnerState::Ready)
                     // no build or copy is made on a machine the user paused
                     && !self.paused_in(st, n)
             })

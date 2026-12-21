@@ -14,7 +14,7 @@
 
 use super::super::artifact::state::CopyState;
 use super::super::attempts::Attempt;
-use super::super::health::Health;
+use super::super::fitness::Fitness;
 use super::super::sync::Frozen;
 use super::check::Held;
 use super::passes::Listed;
@@ -146,10 +146,24 @@ fn the_attempt_row_needs_only_its_runner_and_state() {
     );
 }
 
-/// `runner_health.body`.
+/// `runner_health.fitness`: the health of the bundle and the strikes, bench, unknown checks and link losses beside it.
+/// jobs.db's step 11 writes every field into the rows of the build before, so each field is required.
 #[test]
-fn the_health_row_needs_only_its_kind() {
-    assert_required::<Health>("runner_health.body", &["Healthy.at"]);
+fn the_fitness_row_needs_each_of_its_fields() {
+    assert_required::<Fitness>(
+        "runner_health.fitness",
+        &[
+            "health",
+            "health.Healthy.at",
+            "in_a_row",
+            "lost",
+            "strikes",
+            "unknown",
+            "unknown.count",
+            "unknown.since",
+            "unknown.words",
+        ],
+    );
 }
 
 /// `job_input.body`: what a stage froze of its tree.

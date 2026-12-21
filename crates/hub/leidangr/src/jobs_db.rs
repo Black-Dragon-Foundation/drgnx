@@ -79,6 +79,14 @@ const STEP_10: &str = TOKENS_COLUMN;
 const TOKENS_COLUMN: &str =
     "alter table rq_history add column tokens_max integer not null default 0;";
 
+/// 10 to 11 (audit D2/M5: a runner's fitness is one record): `runner_health.body` (the bundle's health) becomes
+/// `runner_health.fitness` (`leidangr::runners::fitness::Fitness`: the health inside it, with the strikes, the bench,
+/// the checks that could not tell and the day's link losses, which before lived only in the queue's memory and ended
+/// with a hub restart). Each row keeps its health and starts with no strike.
+const STEP_11: &str = "alter table runner_health rename column body to fitness; \
+update runner_health set fitness = json_object('health', json(fitness), 'strikes', json('[]'), 'in_a_row', 0, \
+ 'bench', null, 'unknown', json_object('count', 0, 'since', 0, 'words', ''), 'lost', json('[0,0]'));";
+
 /// The rewrite of [`step_8`]: the JSON columns that can hold a verdict, a requeue, a frozen reason or a wait reason.
 pub(crate) mod renamed {
     use serde_json::{Value, json};
@@ -245,7 +253,7 @@ create table job_tests(job text primary key, ran integer not null, failed intege
  rows text not null default '[]'); \
 create table job_check(id text primary key, seq integer not null, rec text not null, \
  ended text); \
-create table runner_health(name text primary key, body text not null); \
+create table runner_health(name text primary key, fitness text not null); \
 create table runner_allow(project text not null, class text not null, body text not null, \
  primary key (project, class));";
 
@@ -310,6 +318,11 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
         urdr::schema::Step {
             to: 10,
             up: urdr::schema::Up::Sql(STEP_10),
+            foreign_keys_off: false,
+        },
+        urdr::schema::Step {
+            to: 11,
+            up: urdr::schema::Up::Sql(STEP_11),
             foreign_keys_off: false,
         },
     ],
@@ -408,7 +421,7 @@ mod tests {
                     r.get(0)
                 })
                 .unwrap();
-            assert_eq!(n, "10", "at the newest number");
+            assert_eq!(n, "11", "at the newest number");
             let body: String = c
                 .query_row("select body from job where id = 'j1'", [], |r| r.get(0))
                 .unwrap();
@@ -465,7 +478,7 @@ mod tests {
                     r.get(0)
                 })
                 .unwrap();
-            assert_eq!(n, "10", "at the newest number");
+            assert_eq!(n, "11", "at the newest number");
             let tables: i64 = c
                 .query_row(
                     "select count(*) from sqlite_schema where type = 'table' \
@@ -479,6 +492,55 @@ mod tests {
                 .query_row("select count(*) from runner_health", [], |r| r.get(0))
                 .unwrap();
             assert_eq!(health, 1, "the other rows stay");
+        })
+    }
+
+    /// [D] (audit D2/M5: a bench ended with a hub restart) A jobs.db at 10 opens at 11 with each runner's health inside
+    /// its fitness record, which this build reads: the health kept, no strike, no bench.
+    #[test]
+    fn a_jobs_db_at_10_opens_with_the_health_inside_the_fitness() {
+        urdr::schema::testing::with_token(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("jobs.db");
+            eitri::create_new(b, &path, 0o600).unwrap();
+            {
+                let c = urdr::open_scratch(&path).unwrap();
+                c.execute_batch(
+                    "create table if not exists meta(key text primary key, value text not null)",
+                )
+                .unwrap();
+                c.execute_batch(include_str!("../schema/jobs.db/10.sql"))
+                    .unwrap();
+                c.execute("insert into meta(key, value) values ('schema', '10')", [])
+                    .unwrap();
+                c.execute_batch(
+                    "insert into runner_health(name, body) values ('r1', '{\"Healthy\":{\"at\":7}}'); \
+                     insert into runner_health(name, body) values ('r2', '\"Unproven\"');",
+                )
+                .unwrap();
+            }
+            super::make(b, dir.path()).unwrap();
+            let c = urdr::open_scratch(&path).unwrap();
+            let read = |name: &str| -> crate::runners::fitness::Fitness {
+                let text: String = c
+                    .query_row(
+                        "select fitness from runner_health where name = ?1",
+                        [name],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                serde_json::from_str(&text).unwrap()
+            };
+            let r1 = read("r1");
+            assert_eq!(
+                r1.health(),
+                &crate::runners::health::Health::Healthy { at: 7 }
+            );
+            assert_eq!((r1.bench(), r1.count()), (None, 0));
+            assert_eq!(
+                read("r2").health(),
+                &crate::runners::health::Health::Unproven
+            );
         })
     }
 }

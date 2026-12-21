@@ -96,9 +96,8 @@ impl Run {
         self.until("the runner to be ready", |q| {
             let name = name.to_string();
             q.core(move |st| {
-                st.runners
-                    .get(&name)
-                    .is_some_and(|r| r.ready.is_some() && matches!(r.state, RunnerState::Ready))
+                st.runners.get(&name).is_some_and(|r| r.ready.is_some())
+                    && st.state_of(&name) == Some(RunnerState::Ready)
             })
         })
         .await;

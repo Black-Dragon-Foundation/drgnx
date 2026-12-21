@@ -168,7 +168,7 @@ impl Core {
         self.prefs.len().hash(&mut h);
         for (name, r) in &self.runners {
             name.hash(&mut h);
-            format!("{:?}", r.state).hash(&mut h);
+            format!("{:?}", self.state_of(name)).hash(&mut h);
             r.session.id().hash(&mut h);
             r.hello_link.hash(&mut h);
             r.next_check.hash(&mut h);
@@ -247,11 +247,13 @@ impl Queue {
         for (name, r) in &st.runners {
             let jobs_off = self.paused_in(st, name);
             let up = matches!(
-                r.state,
-                RunnerState::Ready
-                    | RunnerState::Benched(_)
-                    | RunnerState::Unproven { .. }
-                    | RunnerState::Unanswered { .. }
+                st.state_of(name),
+                Some(
+                    RunnerState::Ready
+                        | RunnerState::Benched(_)
+                        | RunnerState::Unproven { .. }
+                        | RunnerState::Unanswered { .. }
+                )
             );
             match &r.check {
                 None if up && !jobs_off && r.next_check != 0 && r.next_check != u64::MAX => {

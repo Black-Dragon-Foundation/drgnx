@@ -624,9 +624,10 @@ fn hello_before_restore_waits() {
         rt.block_on(async { add(&q, "r1", 600) });
         let unsettled = |q: &Queue| {
             q.core(|st| {
-                st.runners.get("r1").is_some_and(|r| {
-                    matches!(r.state, forseti::RunnerState::Unreachable { since: 0 })
-                })
+                matches!(
+                    st.state_of("r1"),
+                    Some(forseti::RunnerState::Unreachable { since: 0 })
+                )
             })
         };
         assert!(unsettled(&q), "a new link is unreachable until its hello");

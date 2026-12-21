@@ -5596,17 +5596,32 @@ the output unpacked).
 
 `runners/health.rs` (design §6.9). `is_strike(verdict, StrikeCtx {link_lost_today, link_stayed_up})` is the strike
 table: `infra: setup`, `sync`, `image`, `disk`, `killed` and `health check` always; `runner lost` the second time in a day
-(`Strikes::lost_link`); `key not delivered` only on a link that stayed up; nothing else (reds, crashes, `oom`, `oomd/killed`, `killed from outside`,
-timeouts, `preempted`, evictions, cancels). `Strikes` keeps a runner's strikes since its last passing check: `record(now,
-verdict, ctx)` (a job that ran ends a run of strikes, a non-strike infra end doesn't), `strike(now, reason)`; two in a row
-or two within 3600 s (`BENCH_WINDOW_S`) bench it; `clear` (a pass, the user's `unbench`), `text` for the runner list
-(`benched: REASON (HH:MM, HH:MM)`, UTC).
+(the day's count in the runner's fitness); `key not delivered` only on a link that stayed up; nothing else (reds, crashes, `oom`, `oomd/killed`, `killed from outside`,
+timeouts, `preempted`, evictions, cancels).
+
+**The fitness record** (`runners/fitness.rs`, audit D2/M5: a bench ended with a hub restart, and the runner's state
+had 16 writers). A runner's `Fitness` is one record in jobs.db (`runner_health.fitness`, schema step 11): the health of
+its bundle, its strikes since the last clear (when and why), the strikes in a row, the bench (reason and time), the
+checks in a row that could not tell (count, first time, last words) and the day's link losses. Its fields are private;
+`fitness::step(Fitness, FitEvent, Limits, now) -> (Fitness, Vec<FitEffect>)` is its one writer. `FitEvent`: `Verdict
+{v, link_up}` (a job that ran ends a run of strikes, a non-strike infra end doesn't), `LinkLost {ran, planned,
+asleep}`, `Check(Judged)`, `Unbench`, `NewBundle`; `FitEffect`: `Benched(reason)` (one WARN line, `runners: NAME is
+benched: REASON`) and `CheckDue`. Two strikes in a row or two within 3600 s (`BENCH_WINDOW_S`) bench it; a pass and
+`unbench` clear the strikes. The queue owner is the one caller (`Core::fitness_event`), and it writes the new record
+in the turn's own store batch (`Store::set_fitness`). A hub restart reads it back whole: a bench and its strikes hold.
+
+**The runner's state is computed, never stored.** `Remote` keeps only link facts that a restart or a new link ends
+(`fitness::LinkFacts`: the link `Down {since}`, `Asleep {since}` or `Up`, a login the user must do, another protocol,
+a preemption; each changed by its one method: `new_link`, `hello`, `lost`, `needs_login`, `preempting`).
+`fitness::runner_state(LinkFacts, Fitness, unknown_limit)` gives the `RunnerState` at each read (`Core::state_of`), in
+this order: another protocol, a login, no link, a preemption, a bench, an unproven bundle, unanswered checks, ready. The
+runner list shows a bench as `benched: REASON (HH:MM, HH:MM)`, UTC.
 
 The queue counts a strike at each runner verdict (`Queue::strike_of`) and at a link lost with attempts open (a health
 check's canary is not one: a link lost during the check drops the check unjudged and makes a fresh one due on the next
 link, `Queue::link_lost`; a new link put in place of a live one, as `runner upgrade` after an install does, closes the
-old one with no `Lost`, so `Queue::set_session_in` drops the check the same way, `Queue::dropped_canary`), and holds a
-benched runner as `RunnerState::Benched`, which `forseti`'s filter keeps every job off; its `hello` doesn't put it back.
+old one with no `Lost`, so `Queue::set_session_in` drops the check the same way, `Queue::dropped_canary`). A benched
+runner reads as `RunnerState::Benched`, which `forseti`'s filter keeps every job off; its `hello` doesn't put it back.
 A link lost while the hub restarts the runner's `serve` itself is no strike and no loss of the day: `Registry::connect`
 (every hub-made restart: `runner upgrade`, the update's bundle copy in `retry_stale` and `connect_all`, `check`, `set`,
 `feature`, the redial) marks `Remote::restarting` through `Queue::restart_planned` before it closes the old link, and
@@ -5637,14 +5652,14 @@ caps check), no disk reading (`Facts::disk_free_gb` is none when the probe had n
 not finish, a clock not read, a canary the runner turned down for its own state (`Facts::turned_down`: on battery; the
 canary never ran, so it tells nothing of the runner's health, and a battery is never a fault: proof run ipf5 benched `local` for it). A
 check whose probe answered and whose canary was turned down is parked (`Facts::parked`): it has no time limit and ends by the event its refusal waits for (`Check::may_offer`: a refusal on battery waits for the runner's `state` to say another battery; any other typed refusal waits for the runner's next `state`, of a newer version; the canary is then offered again), by a lost link or by a pass. The runner admits a canary past the memory room (`serve::admit`: it is `true` in at most 256 MiB); its battery and disk checks still hold it. A `Fail` beats an `Unknown` (the check names only what failed). Every bench
-has one writer (`Queue::bench`: the typed reason in `RunnerState::Benched` and one WARN line, `runners: NAME is benched: REASON`); its exits are a passing check
+has one writer (`fitness::step`: the typed reason in the record and one WARN line, `runners: NAME is benched: REASON`); its exits are a passing check
 and `runner unbench`. A pass clears the strikes
 and returns a benched runner to rotation; a failure of a proven runner is a strike (`health check: …`). An `Unknown`
-is no strike, no bench and no new health. `Strikes::unknown` counts the checks in a row that could not tell: at the
+is no strike, no bench and no new health. The fitness counts the checks in a row that could not tell: at the
 `unknown-checks`th (`jobs.sizing`, 3) a proven runner is `RunnerState::Unanswered {since, why}` (the runner list says "health not
 known: …", a job's wait says `WaitReason::Unanswered`, "its runner's health checks got no answer, so its health is
 not known: WHY"; the wait is transient, so a job pinned to it waits and never ends at once), and the checks go on every 300 s (`RETRY_S`) until one answers; the first check that answers (a pass or a failure) ends
-it (`Strikes::answered`).
+it. An unproven bundle whose last checks could not tell reads `unproven: not known yet: WHY`.
 
 **A check runs on an event, never on the clock** (the user, 2026-12-13: events, not timers; the hub offered 637 canaries
 a day). `Remote::next_check` is 0 when no check is due. These make one due: a runner's `hello-ok` (every new link, a new

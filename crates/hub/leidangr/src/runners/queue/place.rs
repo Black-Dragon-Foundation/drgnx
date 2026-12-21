@@ -692,6 +692,10 @@ impl Queue {
                 off.push(refusal(name, why, class, None));
                 continue;
             }
+            // its state now, computed from its link and its fitness (never a kept copy)
+            let Some(state) = st.state_of(name) else {
+                continue;
+            };
             if r.r.trust == RunnerTrust::Shared
                 && let Some(why) = &q.shared_why
             {
@@ -729,7 +733,7 @@ impl Queue {
             if let Some(why) = r.never_held.get(&job.id.0)
                 && !(forced && state_refusal(why))
             {
-                let class = class_of(why, name, Some(&r.state));
+                let class = class_of(why, name, Some(&state));
                 off.push(refusal(name, why.clone(), class, None));
                 continue;
             }
@@ -740,7 +744,7 @@ impl Queue {
             if at.is_some()
                 && !is_canary(&job.id.0)
                 && !matches!(
-                    r.state,
+                    state,
                     RunnerState::Unreachable { .. } | RunnerState::Sleeping { .. }
                 )
                 && let Some(why) = Self::pull_refusal(st, name, r, job, q)
@@ -766,7 +770,7 @@ impl Queue {
                 state: if r.upgrade.is_some() {
                     RunnerState::Draining
                 } else {
-                    r.state.clone()
+                    state
                 },
                 accept: r.r.accept,
                 link_bps: None,
@@ -856,7 +860,7 @@ impl Queue {
             return true;
         };
         let (battery_ok, _) = self.local.switches();
-        matches!(r.state, RunnerState::Ready)
+        st.state_of(LOCAL) == Some(RunnerState::Ready)
             && (battery_ok || !r.ready.as_ref().is_some_and(|n| n.on_battery))
     }
 
@@ -948,7 +952,7 @@ impl Queue {
             };
             each.push(refusal(LOCAL, why, class, None));
         }
-        for (name, r) in &st.runners {
+        for name in st.runners.keys() {
             // this machine's runner is the first entry (above): one row for the machine
             if name == LOCAL {
                 continue;
@@ -958,7 +962,10 @@ impl Queue {
                 continue;
             }
             // one not heard from yet (or away) has no features to judge: it is away, for now
-            if let RunnerState::Unreachable { since } | RunnerState::Sleeping { since } = r.state {
+            let state = st.state_of(name);
+            if let Some(RunnerState::Unreachable { since } | RunnerState::Sleeping { since }) =
+                state
+            {
                 let at = (since > 0).then_some(since);
                 each.push(refusal(
                     name,
@@ -971,7 +978,7 @@ impl Queue {
             let why = filter(name)
                 .or_else(|| seen.get(name).cloned())
                 .unwrap_or_else(|| picked.clone());
-            let class = class_of(&why, name, Some(&r.state));
+            let class = class_of(&why, name, state.as_ref());
             each.push(refusal(name, why, class, None));
         }
         // the runner its artifact is on, gone, and any other machine kept off

@@ -414,6 +414,48 @@ impl Core {
         self.store.get(id).filter(|j| j.phase.ended().is_none())
     }
 
+    /// Runner NAME's state now: its link facts and its fitness in jobs.db, read at this call ([`fitness::runner_state`];
+    /// audit D2/M5: no stored copy). None: no runner of that name.
+    pub(super) fn state_of(&self, name: &str) -> Option<RunnerState> {
+        let r = self.runners.get(name)?;
+        let limit = self.settings_of(name, None).unknown_checks;
+        Some(fitness::runner_state(
+            &r.link,
+            &self.store.fitness(name),
+            limit,
+        ))
+    }
+
+    /// Runner NAME's fitness after EV at NOW: the one call of [`fitness::step`]. The new record goes into this turn's
+    /// store batch, so nothing that the turn sends can go out before it; then its effects: one WARN for a new bench, and
+    /// a health check due for a strike.
+    pub(super) fn fitness_event(&mut self, name: &str, ev: &FitEvent<'_>, now: u64) {
+        let lim = fitness::Limits {
+            strikes_to_bench: self.settings_of(name, None).strikes_to_bench,
+        };
+        let was = self.store.fitness(name);
+        let (next, effects) = fitness::step(&was, ev, &lim, now);
+        if next != was
+            && let Err(e) = self.store.set_fitness(name, Some(&next))
+        {
+            tracing::warn!("runners: {name}: its fitness in jobs.db: {}", e.message());
+        }
+        for e in effects {
+            match e {
+                FitEffect::Benched(reason) => {
+                    tracing::warn!("runners: {name} is benched: {reason}")
+                }
+                FitEffect::CheckDue => {
+                    if let Some(r) = self.runners.get_mut(name)
+                        && r.next_check == 0
+                    {
+                        r.next_check = now.max(1);
+                    }
+                }
+            }
+        }
+    }
+
     /// The runner job ID is placed on, as the store's phase says (the one truth of where a job is); none: on no runner.
     pub(super) fn runner_of(&self, id: &str) -> Option<String> {
         self.job(id)?.phase.runner().map(String::from)
