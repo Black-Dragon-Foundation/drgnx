@@ -76,7 +76,14 @@ pub(super) fn recv_within<T>(
 ) -> Option<T> {
     match recv_until(b, rx, bound) {
         Waited::Got(v) => Some(v),
-        Waited::Gone | Waited::Late(_) => None,
+        Waited::Gone => None,
+        Waited::Late(deadline) => {
+            tracing::debug!(
+                ?deadline,
+                "runners: a bounded wait on the job store ended at its deadline"
+            );
+            None
+        }
     }
 }
 
