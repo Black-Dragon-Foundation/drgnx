@@ -4788,6 +4788,8 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
   frame of it) for `OFFER_WAIT_S` (600 s) is taken back at the next tick: its runner gets `cancel`, and the job goes back
   to the queue as a refusal (`refused`), or ends cancelled when it was stopped. Its time is the clock's deadline
   `Due::Offer` (a peer that may vanish: no event can say a dropped offer).
+- **A cancel is its attempt's** (audit D4): `Cancel {job}` notes the attempt it was owed to (the job's current one), and
+  only that attempt ends cancelled by it; a later attempt of the same job starts with no cancel.
 - **`detached`** is exactly the design's (§6.9): no verdict, and the runner's control link is down (`LinkLost`), or the
   hub restarted (`HubRestarted`) and the runner's `hello` hasn't listed it yet. It is a state, never a verdict. It ends
   `running` when the `hello` lists it running or finished (the log resumes from the hub's offset, and a finished one

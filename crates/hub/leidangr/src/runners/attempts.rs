@@ -227,7 +227,16 @@ pub struct Attempt {
 struct JobRow {
     current: u32,
     restartable: bool,
-    cancelled: bool,
+    /// The attempt a cancel was owed to (audit D4: a cancel is the attempt's, never the job's next attempt's); none: no
+    /// cancel.
+    cancelled: Option<u32>,
+}
+
+impl JobRow {
+    /// Whether a cancel is owed to ATTEMPT.
+    fn cancels(&self, attempt: u32) -> bool {
+        self.cancelled == Some(attempt)
+    }
 }
 
 /// The attempts of every job placed on a runner.
@@ -303,7 +312,8 @@ impl Core {
                         asked: None,
                     },
                 );
-                let cancelled = self.jobs.get(&job).is_some_and(|j| j.cancelled);
+                // a cancel owed to an earlier attempt stays that attempt's: the new one starts with none
+                let cancelled = self.jobs.get(&job).and_then(|j| j.cancelled);
                 self.jobs.insert(
                     job,
                     JobRow {
@@ -340,7 +350,7 @@ impl Core {
                 // never ran, so never lost: back to the queue whatever the job is, unless it was stopped (then the
                 // refusal is its end)
                 Some(late) => {
-                    let stopped = self.jobs.get(&r.job).is_some_and(|j| j.cancelled);
+                    let stopped = self.jobs.get(&r.job).is_some_and(|j| j.cancels(r.attempt));
                     if let Some(a) = self.get_mut(&r)
                         && a.state == AttemptState::Offered
                     {
@@ -477,7 +487,7 @@ impl Core {
                     .map(|(k, _)| k.clone())
                     .collect();
                 for key in offers {
-                    let stopped = self.jobs.get(&key.0).is_some_and(|j| j.cancelled);
+                    let stopped = self.jobs.get(&key.0).is_some_and(|j| j.cancels(key.1));
                     let a = self.attempts.get_mut(&key).expect("an attempt");
                     out.push(Effect::SendCancel {
                         runner: a.runner.clone(),
@@ -507,7 +517,7 @@ impl Core {
                 let Some(row) = self.jobs.get_mut(&job) else {
                     return out;
                 };
-                row.cancelled = true;
+                row.cancelled = Some(row.current);
                 let key = (job, row.current);
                 let Some(a) = self.attempts.get(&key) else {
                     return out;
@@ -617,7 +627,7 @@ impl Core {
         a.why = why;
         let current = row.as_ref().is_some_and(|j| j.current == key.1);
         match row {
-            Some(j) if current && j.cancelled => {
+            Some(j) if current && j.cancels(key.1) => {
                 a.state = AttemptState::Finished;
                 out.push(Effect::Verdict {
                     job: key.0.clone(),
@@ -666,7 +676,7 @@ impl Core {
             s.open() || matches!(s, AttemptState::Requeued | AttemptState::Finished)
         });
         for key in mine {
-            let cancelled = self.jobs.get(&key.0).is_some_and(|j| j.cancelled);
+            let cancelled = self.jobs.get(&key.0).is_some_and(|j| j.cancels(key.1));
             let a = self.attempts.get_mut(&key).expect("an attempt");
             let listed_alive = alive.contains(&key);
             match a.state {
@@ -849,7 +859,7 @@ impl Core {
                 JobRow {
                     current: attempt,
                     restartable,
-                    cancelled,
+                    cancelled: cancelled.then_some(attempt),
                 },
             );
         }
