@@ -1,9 +1,9 @@
 //! The editor's runtime settings (unified-settings design §11.1; docs/develop/hub.md, "Settings"):
 //!
-//! - `config/settings`: the values of the runtime settings the editor holds (its Lisp's, a workspace's), per project
-//!   or global.  The hub keeps each set as the last good one and, with `settings.el`, works out what is in effect.
+//! - `config/settings`: the values of the runtime settings a client holds (a workspace's), per project
+//!   or global.  The hub keeps each set as the last good one and, with `settings.toml`, works out what is in effect.
 //!   It replaces `config/providers` (the provider table is now the settings').
-//! - `config/changed`: `settings.el` may have changed; the hub looks at its stamp now.
+//! - `config/changed`: `settings.toml` may have changed; the hub looks at its stamp now.
 
 use super::tasks::ProjectName;
 use super::{Empty, method};

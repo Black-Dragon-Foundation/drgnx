@@ -34,7 +34,7 @@ pub struct Room<'a> {
 }
 
 /// The font roles of ROW's chars: an index into the returned list per char (0, the buffer's default `ui`). Runs
-/// overlap, an earlier one above a later one, and Emacs merges their faces: a char is in the font of the topmost run
+/// overlap, an earlier one above a later one, and the host merges their faces: a char is in the font of the topmost run
 /// whose face sets one (its role is not `ui`; a face that sets only colours draws in the font of the faces under it).
 fn inks(row: &Row, n: usize, m: &dyn Measure) -> (Vec<usize>, Vec<Ink>) {
     let mut list = vec![Ink {

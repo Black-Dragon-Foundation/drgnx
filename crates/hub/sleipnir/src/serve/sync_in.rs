@@ -318,8 +318,11 @@ impl<W: Write + 'static> Serve<W> {
             "origin-fetch",
             None,
             move |b| {
-                Mirror::ensure(b, &root, &repo)
-                    .and_then(|m| m.fetch_origin(b, &url, cred))
+                Mirror::writer(b, &root, &repo)
+                    .and_then(|w| {
+                        Mirror::ensure_with(b, &w, &root, &repo)
+                            .and_then(|m| m.fetch_origin(b, &w, &url, cred))
+                    })
                     .map_err(|e| e.to_string())
             },
             move |s, _b, done| s.fetched(&r, done.map_err(|e| e.to_string()).and_then(|f| f)),

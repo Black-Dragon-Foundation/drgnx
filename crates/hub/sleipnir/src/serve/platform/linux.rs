@@ -167,7 +167,8 @@ impl LinuxPlatform {
         }
     }
 
-    /// Job ID's slice: under the timing slice for a timing job (its slice is there), else under the work slice.
+    /// The slice of the attempt with run id ID: under the timing slice for a timing job (its slice is there), else under
+    /// the work slice.
     fn slice_of(&self, b: &saman::Blocking, id: &str) -> villa::Result<String> {
         let timing = slices::timing_job_slice(SLICE_ROOT, id)?;
         if eitri::fs::is_dir(b, self.probe.slice_dir(&timing)) {
@@ -176,7 +177,7 @@ impl LinuxPlatform {
         slices::job_slice(SLICE_ROOT, id)
     }
 
-    /// Job ID's container.
+    /// The container of the attempt with run id ID.
     fn container(&self, id: &str) -> String {
         format!("{}-{id}", self.prefix)
     }
@@ -428,6 +429,8 @@ impl Platform for LinuxPlatform {
     fn launch(&self, b: &saman::Blocking, req: &LaunchReq) -> villa::Result<(String, u32)> {
         let (dir, meta) = (req.dir.as_path(), &req.meta);
         let id = &meta.r.job;
+        // the attempt's slice, container, sidecar and label carry its run id: never shared by two attempts of the job
+        let run = meta.r.run_id();
         if !req.env.is_empty() {
             return Err(villa::Error::unavailable(
                 "variables for the container aren't carried yet",
@@ -566,9 +569,9 @@ impl Platform for LinuxPlatform {
         slices::ensure_tree(b, SLICE_ROOT)?;
         // a timing job runs on the island: its slice is under the timing slice, out of the work slice's CPUs
         let slice = if matches!(meta.spec.lane, forseti::Lane::Timing { pinned: Some(_) }) {
-            slices::timing_job_slice(SLICE_ROOT, id)?
+            slices::timing_job_slice(SLICE_ROOT, &run)?
         } else {
-            slices::job_slice(SLICE_ROOT, id)?
+            slices::job_slice(SLICE_ROOT, &run)?
         };
         // the job's slice is guarded at its limits before it starts, from the pool's one list (the pool is the only place that
         // names a property), and never throttled below them
@@ -602,7 +605,7 @@ impl Platform for LinuxPlatform {
         let relay = if hub_allow.is_none() && keys.is_none() {
             None
         } else {
-            Some(net_helper(&ra, id, &self.px_image(b)?, keys.is_some())?)
+            Some(net_helper(&ra, &run, &self.px_image(b)?, keys.is_some())?)
         };
         let proxy = relay.as_ref().map(|r| r.0.clone());
         let caps = Caps {
@@ -661,7 +664,7 @@ impl Platform for LinuxPlatform {
             },
             worktree: req.src.to_path_buf(),
             subdir,
-            job: id.clone(),
+            job: run.clone(),
             net: hub_allow.is_some(),
             keys,
             runner: Some(RunnerMounts {
@@ -755,7 +758,7 @@ impl Platform for LinuxPlatform {
             record = Some(rs);
         }
         let container =
-            podman::name_of(&ra.name_prefix, id).map_err(|r| villa::Error::invalid(r.message))?;
+            podman::name_of(&ra.name_prefix, &run).map_err(|r| villa::Error::invalid(r.message))?;
         let mut argv = vec!["podman".to_string()];
         // a host stage (or an image build) runs its own command line; only a host stage has a folder and variables
         let (host_env, host_cwd, is_host) = match &plan {
@@ -855,6 +858,8 @@ impl Platform for LinuxPlatform {
     ) -> villa::Result<String> {
         let (dir, meta) = (req.dir.as_path(), &req.meta);
         let id = &meta.r.job;
+        // the listing's container is the attempt's (its run id): never another attempt's of the job
+        let run = meta.r.run_id();
         let mut m = meta.clone();
         m.spec.command = argv.to_vec();
         m.spec.keys = vec![];
@@ -923,7 +928,7 @@ impl Platform for LinuxPlatform {
                     } else {
                         meta.spec.cwd.clone()
                     },
-                    job: id.clone(),
+                    job: run.clone(),
                     net: false,
                     keys: None,
                     runner: Some(RunnerMounts {
@@ -948,7 +953,7 @@ impl Platform for LinuxPlatform {
                             .map_err(|_| villa::Error::invalid("a podman argument is not UTF-8"))?,
                     );
                 }
-                let name = podman::name_of(&ra.name_prefix, id)
+                let name = podman::name_of(&ra.name_prefix, &run)
                     .map_err(|r| villa::Error::invalid(r.message))?;
                 let out = run::limited(b, Path::new("podman"), &args, &[], UNITS_LIMIT);
                 // the listing's container is gone before the job's own starts under the same name

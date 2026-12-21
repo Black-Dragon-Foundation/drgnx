@@ -19,7 +19,7 @@
 //! - [`client`]: the blocking client those commands use (a raw ping, a proven user connection).
 //! - [`idle`]: restart-when-idle: the binary on disk changed, restart between turns.
 //! - [`doctor`]: `status`, `doctor --json` and `restart`.
-//! - [`lock`]: one hub per data dir (an exclusive `flock`; a Lisp hub's lock directory respected).
+//! - [`lock`]: one hub per data dir (an exclusive `flock`).
 //! - [`server`]: the start order (the store opened, or made, or migrated, before anything is served), the accept loops, signals, the parent watch, the schema tick and the stop.
 //! - [`clock`]: the hub's timers and time readings; with `test-hooks`, the virtual clock `__test_advance` moves.
 //! - `sequencer` (test-hooks): requests served one at a time in the client's `__seq` order, `__test_barrier`.
@@ -197,7 +197,7 @@ pub enum Exit {
     CannotStart = 1,
     /// A command line that does not parse.
     Usage = 2,
-    /// Another hub serves this data dir (a Ratatoskr holding the lock, or a Lisp hub from before).
+    /// Another hub serves this data dir (a Ratatoskr holding the lock).
     AnotherHub = 3,
     /// A restart was asked for (an update, restart-when-idle).
     Restart = 75,

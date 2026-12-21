@@ -45,15 +45,6 @@ impl Reuse {
     }
 }
 
-/// What a run was predicted to be at its start: a cold build (all of its work) or a warm one (a reused folder at the
-/// same epoch with no heavy unit to rebuild).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Predicted {
-    Cold,
-    Warm,
-}
-
 /// What `HistRow::mem_peak_mib` means, as a number the row carries. Basis 2 is the job's `need`: `anon + shmem + (kernel −
 /// slab_reclaimable)` (see [`HistRow::mem_peak_mib`]); basis 1 left the reclaimable slab in; a row without the field (basis
 /// 0) counted the job's page cache too (Linux's `memory.peak`), which a build's written files inflated to many GiB, so an
@@ -80,13 +71,6 @@ pub struct RowSizing {
     pub jobs: u32,
     #[serde(default)]
     pub reuse: Reuse,
-    /// The prediction at the run's start; none: made before the prediction existed.
-    #[serde(default)]
-    pub predicted: Option<Predicted>,
-    /// The reservation the run would have had as a warm run (`warm × reserve-margin`), MiB; 0: it had no warm figure.
-    /// A warm prediction is a hit when the peak is at or under it.
-    #[serde(default)]
-    pub warm_figure_mib: u64,
     /// `cpu_s ≥ 0.9 × cores × wall_s`: the run used all its cores.
     #[serde(default)]
     pub censored_cpu: bool,
@@ -112,8 +96,6 @@ impl Default for RowSizing {
             censored_mem: false,
             jobs: 0,
             reuse: Reuse::default(),
-            predicted: None,
-            warm_figure_mib: 0,
             censored_cpu: false,
             units: vec![],
             peak_par: 0,
@@ -287,6 +269,12 @@ fn normalise(arg: &str, tree: &str) -> String {
 
 /// The last N undisturbed rows that ran to a pass or a red, newest first: an `oom`, a timeout or an eviction ended the
 /// run early, so its time, CPU and memory say little of a full run (they teach the estimate, [`crate::estimate`]).
+/// The rows of ROWS that the expected time ([`expected`]) and the disk need ([`disk_need_gib`]) read: the prune keeps
+/// them ([`crate::estimate::keep`]).
+pub(crate) fn expected_rows(rows: &[HistRow]) -> Vec<&HistRow> {
+    last_undisturbed(rows, EXPECTED_RUNS.max(LAST_RUNS))
+}
+
 fn last_undisturbed(rows: &[HistRow], n: usize) -> Vec<&HistRow> {
     let mut good: Vec<&HistRow> = rows
         .iter()
@@ -388,11 +376,16 @@ pub fn expected(
 
 /// The fewest cold passes a learned CPU limit is read from: fewer, and the pack's maximum stands.
 pub const CPU_LIMIT_MIN_RUNS: usize = 10;
-/// How many cold rows of a key and machine the prune keeps ([`crate::estimate::keep`]): the CPU limit needs more than
-/// the estimate's `cold-runs` window.
+/// How many cold passes of a key and machine the prune keeps for the CPU limit ([`crate::estimate::keep`]).
 pub const CPU_COLD_KEPT: usize = 20;
 /// The least a learned CPU limit is, in CPU seconds.
 pub const CPU_LIMIT_FLOOR_S: u64 = 120;
+
+/// Whether R is a row the CPU limit reads ([`cpu_limit_s`]; the prune keeps the newest [`CPU_COLD_KEPT`] of them): an
+/// undisturbed cold pass.
+pub(crate) fn cpu_row(r: &HistRow) -> bool {
+    r.verdict == Verdict::Pass && !r.disturbed && (!r.warm || r.sz.reuse != Reuse::SameEpoch)
+}
 
 /// The CPU limit of a job, in CPU seconds, from the history of its key: the larger of 3 times the p95 and 2
 /// times the largest `cpu_s` of the undisturbed cold passes of the runners SAME_CLASS names (the same CPU model and
@@ -401,12 +394,7 @@ pub const CPU_LIMIT_FLOOR_S: u64 = 120;
 pub fn cpu_limit_s(rows: &[HistRow], same_class: &dyn Fn(&HistRow) -> bool) -> Option<u64> {
     let mut cpu: Vec<f64> = rows
         .iter()
-        .filter(|r| {
-            r.verdict == Verdict::Pass
-                && !r.disturbed
-                && (!r.warm || r.sz.reuse != Reuse::SameEpoch)
-                && same_class(r)
-        })
+        .filter(|r| cpu_row(r) && same_class(r))
         .map(|r| r.cpu_s)
         .collect();
     if cpu.len() < CPU_LIMIT_MIN_RUNS {

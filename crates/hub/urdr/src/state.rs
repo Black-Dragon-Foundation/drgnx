@@ -26,6 +26,9 @@ pub enum End {
     Failed(String),
     /// Its thread panicked outside a request.
     Panicked,
+    /// Its close was `Stuck`, and its thread ended later with no end of its own (no `Closed`, no panic): the join after
+    /// the forced end gives this. It is not a panic.
+    StuckClose,
 }
 
 /// A store's state. Every state but `Ready` carries its reason.
@@ -57,6 +60,7 @@ impl StoreState {
             StoreState::Ended(End::Closed) => "closed",
             StoreState::Ended(End::Failed(_)) => "failed",
             StoreState::Ended(End::Panicked) => "panicked",
+            StoreState::Ended(End::StuckClose) => "stuck-close",
         }
     }
 
@@ -83,6 +87,8 @@ pub(crate) enum Input {
     Stuck { since_ms: u64, call: String },
     /// The thread panicked outside a request.
     Panicked,
+    /// The join after a stuck close found the thread ended with no end of its own.
+    JoinedStuck,
 }
 
 /// The state's one transition: the store's thread holds it, and the store's close holds a clone for the two inputs that
@@ -118,6 +124,7 @@ pub(crate) fn next(s: &StoreState, input: Input) -> StoreState {
         (StoreState::Ended(e), _) => StoreState::Ended(e.clone()),
         (_, Input::Panicked) => StoreState::Ended(End::Panicked),
         (_, Input::Closed) => StoreState::Ended(End::Closed),
+        (_, Input::JoinedStuck) => StoreState::Ended(End::StuckClose),
         (StoreState::Stuck { since_ms, call }, _) => StoreState::Stuck {
             since_ms: *since_ms,
             call: call.clone(),
@@ -152,6 +159,7 @@ mod tests {
                 call: "here".into()
             }),
             Just(Input::Panicked),
+            Just(Input::JoinedStuck),
         ]
     }
 

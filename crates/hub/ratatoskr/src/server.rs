@@ -182,7 +182,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     };
     let held_at = lock_path.clone();
     let acquired = crate::clock::blocking(move |b| {
-        lock::acquire_retrying(b, &held_at, &lock::System, tries, || {
+        lock::acquire_retrying(b, &held_at, tries, || {
             stund::real::sleep_blocking(Duration::from_millis(50));
         })
     })
@@ -191,10 +191,6 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         .unwrap_or_else(|e| Err(LockError::Io(std::io::Error::other(e.to_string()))))
     {
         Ok(l) => l,
-        Err(LockError::LispHub { pid }) => {
-            tracing::error!(pid, "{}", lock::LISP_HUB_SERVES);
-            return Exit::AnotherHub;
-        }
         Err(LockError::Held) => {
             tracing::error!("another hub serves here ({})", socket.display());
             return Exit::AnotherHub;
@@ -943,7 +939,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         socket.display()
     );
 
-    // `--parent-pid`, else `DRGNX_HUB_PARENT_PID` (the Lisp hub's name for it): tests end a hub with their process
+    // `--parent-pid`, else `DRGNX_HUB_PARENT_PID` (the harness sets it): tests end a hub with their process
     let parent_pid = args.parent_pid.or_else(|| {
         env.vars
             .get("DRGNX_HUB_PARENT_PID")

@@ -39,6 +39,19 @@ fn names_file(b: &saman::Blocking, path: &Path, file: &fs::File) -> io::Result<b
     Ok(named.dev() == held.dev() && named.ino() == held.ino())
 }
 
+/// Removes the stale partial file at PATH: only under its own lock, taken alone, so one that a receiver holds stays (a
+/// lock that can't be taken is held). A receiver that opens the name meanwhile locks it after the removal and finds
+/// that the name holds another file ([`names_file`]).
+fn remove_stale(b: &saman::Blocking, path: &Path) -> io::Result<()> {
+    let Ok(_alone) = eitri::claim::take_alone(b, path) else {
+        return Ok(());
+    };
+    match eitri::fs::remove_file(b, path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// One bundle being received. It holds an exclusive lock on its partial file, so a receiver for a dropped link's
 /// leftover process and one for the reconnect never write at once.
 pub struct Receiver {
@@ -52,7 +65,8 @@ pub struct Receiver {
 
 impl Receiver {
     /// The receiver for bundle `want` of repository `repo`, resuming its partial file. A partial of another bundle
-    /// of the same repository is stale (the hub sends one at a time) and is removed.
+    /// of the same repository is removed when no receiver holds it (a stale one); one that a receiver holds is another
+    /// attempt's bundle (attempts of other trees sync at once) and stays.
     pub fn open(b: &saman::Blocking, root: &Path, repo: &str, want: BundleRef) -> Result<Receiver> {
         check_id(repo)?;
         let dir = root.join("bundles");
@@ -69,10 +83,7 @@ impl Receiver {
                 && f.ends_with(".part")
                 && f.len() == prefix.len() + 64 + 5
             {
-                match eitri::fs::remove_file(b, e.path()) {
-                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
-                    _ => {}
-                }
+                remove_stale(b, &e.path())?;
             }
         }
         let path = dir.join(&name);
@@ -140,7 +151,10 @@ impl Receiver {
         let r = if h.finalize()[..] != self.want.sha256[..] {
             Err(refused(name, "the bundle's bytes don't hash to its sha256"))
         } else {
-            Mirror::ensure(b, &self.root, &self.repo).and_then(|m| m.fetch_bundle(b, &self.path))
+            Mirror::writer(b, &self.root, &self.repo).and_then(|w| {
+                Mirror::ensure_with(b, &w, &self.root, &self.repo)
+                    .and_then(|m| m.fetch_bundle(b, &w, &self.path))
+            })
         };
         match eitri::fs::remove_file(b, &self.path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
@@ -255,6 +269,43 @@ mod tests {
             let again = eitri::open_append(b2, &path, Some(0o644)).unwrap();
             assert!(!names_file(b2, &path, &file).unwrap(), "another file");
             assert!(names_file(b2, &path, &again).unwrap());
+        })
+        .unwrap();
+    }
+
+    // [D] pure (real git; gate c47-all2 of 2026-12-21: attempts of two trees of one repository received their bundles at
+    // once). A partial file that a live receiver holds is another attempt's bundle, not a stale one: a receiver of
+    // another bundle leaves it, and both bundles reach the mirror.
+    #[test]
+    fn a_partial_that_a_receiver_holds_stays_when_another_bundle_starts() {
+        saman::entry(|b2| {
+            let t = tempfile::tempdir().unwrap();
+            let one = t.path().join("one");
+            let two = t.path().join("two");
+            eitri::fs::create_dir_all(b2, &one).unwrap();
+            eitri::fs::create_dir_all(b2, &two).unwrap();
+            let (a, commit_a) = bundle(b2, &one, CHUNK);
+            let (c, commit_c) = bundle(b2, &two, CHUNK + 7);
+            let root = t.path().join("runner");
+
+            let mut ra = Receiver::open(b2, &root, "r", want(&a)).unwrap();
+            ra.append(&a[..10]).unwrap();
+            let mut rc = Receiver::open(b2, &root, "r", want(&c)).unwrap();
+            assert_eq!(
+                eitri::fs::read_dir(b2, root.join("bundles"))
+                    .unwrap()
+                    .count(),
+                2,
+                "the held partial of the first bundle stays"
+            );
+            rc.append(&c).unwrap();
+            rc.finish(b2).unwrap();
+            ra.append(&a[10..]).unwrap();
+            ra.finish(b2).unwrap();
+
+            let m = Mirror::ensure(b2, &root, "r").unwrap();
+            assert!(m.has_commit(b2, &commit_a).unwrap());
+            assert!(m.has_commit(b2, &commit_c).unwrap());
         })
         .unwrap();
     }

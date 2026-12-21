@@ -21,7 +21,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use forseti::JobTrust;
-use forseti::disk::{DiskItem, DiskRules, ItemKind, state_of};
+use forseti::disk::policy::DiskPolicy;
+use forseti::disk::{DiskItem, ItemKind, state_of};
 use serde_json::Value;
 
 use crate::runners::disk::{DiskSource, state_word};
@@ -327,7 +328,8 @@ impl RecordingsSource {
     /// The recordings with their state, for `recording list`.
     pub fn list(&self, b: &saman::Blocking, now: u64) -> villa::Result<Vec<Listing>> {
         let pins = self.pinned(b);
-        let rules = DiskRules::standard();
+        // a recording's age is its kind's built-in one: the list reads no machine's floors
+        let policy = DiskPolicy::default();
         let text = |doc: &Value, k: &str| {
             doc.get(k)
                 .and_then(Value::as_str)
@@ -354,7 +356,7 @@ impl RecordingsSource {
                     now,
                     &BTreeSet::new(),
                     &BTreeSet::new(),
-                    &rules,
+                    &policy,
                 ))
             };
             out.push(Listing {

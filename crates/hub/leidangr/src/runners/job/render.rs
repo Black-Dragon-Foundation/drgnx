@@ -149,6 +149,12 @@ pub fn phase(p: &Phase) -> String {
             ),
             How::Lost(r) => format!("infra: runner {r} lost"),
             How::HubRestarted => "infra: the hub restarted".into(),
+            How::ProcessLost(super::phase::Lost::ProcessGone) => {
+                "infra: the hub restarted and the job's process was gone".into()
+            }
+            How::ProcessLost(super::phase::Lost::Rebooted) => {
+                "infra: the machine started again; the job's process went with it".into()
+            }
             How::Oom(forseti::OomEnd::NeedsMoreThanTheMachine {
                 need_mib,
                 ceiling_mib,

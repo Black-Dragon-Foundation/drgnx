@@ -163,6 +163,28 @@ pub fn rename(_b: &Blocking, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io
     done.map_err(io_of)
 }
 
+/// [`rename`] with no directory sync (a socket is synced still): for a caller that makes its many renames durable with
+/// one [`crate::sync_fs`] after them.
+pub fn rename_unsynced(
+    _b: &Blocking,
+    from: impl AsRef<Path>,
+    to: impl AsRef<Path>,
+) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(to.as_ref());
+    use std::os::unix::fs::FileTypeExt;
+    let (from, to) = (absolute(from.as_ref())?, absolute(to.as_ref())?);
+    let kind = std::fs::symlink_metadata(&from)?.file_type();
+    let done = if kind.is_dir() {
+        crate::write::rename_dir_unsynced(&from, &to)
+    } else if kind.is_socket() {
+        crate::write::rename_socket(&from, &to)
+    } else {
+        crate::write::rename_file_unsynced(&from, &to)
+    };
+    done.map_err(io_of)
+}
+
 /// BYTES as the whole content of the existing file at PATH, written where it stands (its inode, and a lock held on it,
 /// stay).
 pub fn write_in_place(

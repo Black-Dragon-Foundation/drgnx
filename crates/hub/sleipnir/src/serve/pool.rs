@@ -347,6 +347,20 @@ impl<W: Write + 'static> Serve<W> {
                 Some((id, f.pool.clone(), f.turn.clone(), n))
             })
             .collect();
+        // each job's compilers are counted in its live attempt's own cgroup (its run id)
+        let look: Vec<(String, String)> = look
+            .into_iter()
+            .filter_map(|id| {
+                let run = self
+                    .live
+                    .values()
+                    .find(|l| l.meta.r.job == id && !l.ended())?
+                    .meta
+                    .r
+                    .run_id();
+                Some((id, run))
+            })
+            .collect();
         let platform = self.platform.clone();
         self.call(
             &calls::CONTROL,
@@ -364,8 +378,8 @@ impl<W: Write + 'static> Serve<W> {
                     .collect();
                 let rustc: Vec<(String, u32)> = look
                     .into_iter()
-                    .map(|id| {
-                        let n = platform.job_procs(b, &id, "rustc");
+                    .map(|(id, run)| {
+                        let n = platform.job_procs(b, &run, "rustc");
                         (id, n)
                     })
                     .collect();
@@ -444,7 +458,7 @@ impl<W: Write + 'static> Serve<W> {
         });
     }
 
-    /// Asks the kernel to reclaim MIB of frozen job ID's memory (`memory.reclaim` of its container's cgroup; the
+    /// Asks the kernel to reclaim MIB of the frozen attempt ID's memory (ID: its run id) (`memory.reclaim` of its container's cgroup; the
     /// allocator design, 5.3.5), on the control class. A reclaim that fails is said; the freeze stands.
     pub(super) fn pool_reclaim(&mut self, id: &str, mib: u64) {
         let (platform, job) = (self.platform.clone(), id.to_string());

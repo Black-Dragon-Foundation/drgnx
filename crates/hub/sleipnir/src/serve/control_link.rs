@@ -139,10 +139,14 @@ impl Windows {
             Signal::IoFullSystem,
             pct(base.io_full_system_us, r.io_full_system_us, dt),
         );
+        // the read is keyed by the attempts' run ids (their slices); the controller knows a job by its id
         for (id, now) in &r.jobs {
             if let Some(was) = base.jobs.get(id) {
-                p.per_job_mem_some
-                    .insert(JobId(id.clone()), pct(was.mem_some_us, now.mem_some_us, dt));
+                let job = crate::proto::run_id_parts(id).map_or(id.as_str(), |(j, _)| j);
+                p.per_job_mem_some.insert(
+                    JobId(job.to_string()),
+                    pct(was.mem_some_us, now.mem_some_us, dt),
+                );
             }
         }
         self.last = p.clone();
@@ -356,7 +360,7 @@ impl<W: Write + 'static> Serve<W> {
             .filter(|l| !l.ended())
             .map(|l| {
                 let started = l.meta.started();
-                let read = last.jobs.get(&l.meta.r.job);
+                let read = last.jobs.get(&l.meta.r.run_id());
                 Running {
                     job: JobId(l.meta.r.job.clone()),
                     priority: l.meta.priority,

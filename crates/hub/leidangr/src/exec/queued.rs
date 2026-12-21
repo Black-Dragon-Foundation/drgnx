@@ -629,31 +629,27 @@ impl Inner {
 
     /// The queue's restart story, read from the job store (`jobs.db`'s `job` table): the jobs that waited wait
     /// again, those on runners keep their attempts, detached until their runner's `hello`, and those that ran here
-    /// end unless their unit was adopted (RUNNING).
-    pub(super) async fn restore(self: Arc<Self>, running: HashSet<String>) {
+    /// end unless the kernel still has their process (the job store's restart asks it). The jobs here it adopted.
+    pub(super) async fn restore(self: Arc<Self>) -> HashSet<String> {
         let kept = queue::kept(&self.queue, self.hooks.runtime.as_ref()).await;
         // the owner holds every other message until this has run; its effects come back through the queue's output
-        if let Err(e) = self.queue.restore_owned(kept, running).await {
+        self.queue.restore(kept).await.unwrap_or_else(|e| {
             tracing::warn!("runners: the queue was not restored: {}", e.message());
-        }
+            HashSet::new()
+        })
     }
 
-    /// The queue's owner built its state again from the job store (it panicked): its restart story runs again, with the
-    /// jobs whose units live as `alive`, so no running job ends. The owner holds every other message until it has run.
+    /// The queue's owner built its state again from the job store (it panicked): its restart story runs again, and the
+    /// kernel says again which processes here live, so no running job ends. The owner holds every other message until
+    /// it has run; the adopted jobs' watches go on as they were.
     fn rebuilt(self: &Arc<Self>) {
         let me = self.clone();
         self.tasks.spawn("exec:queue-rebuilt", async move {
             // the writes the old state decided reach `jobs.db` first: the restart reads rows from there
             me.queue.flush().await;
-            // a launch in flight has not stored its process yet: the units that live are read when none is
+            // a launch in flight has not stored its process yet: the restart reads the processes when none is
             me.queue.launches_settled().await;
-            let me2 = me.clone();
-            match crate::clock::blocking(move |b| me2.live_units(b)).await {
-                Ok(alive) => me.clone().restore(alive).await,
-                Err(e) => {
-                    tracing::error!("runners: the queue is not restored after its rebuild: {e}")
-                }
-            }
+            let _adopted = me.clone().restore().await;
             // the ends the store settled before the panic and that no folder records: carried out now
             let me2 = me.clone();
             match crate::clock::blocking(move |b| me2.unrecorded_ends(b)).await {
@@ -1143,7 +1139,8 @@ pub(super) fn status_of(end: &crate::runners::job::End) -> ExecStatus {
         | How::WaitedPast { .. }
         | How::Denied(_)
         | How::Oom(_)
-        | How::HubRestarted => ExecStatus::Infra,
+        | How::HubRestarted
+        | How::ProcessLost(_) => ExecStatus::Infra,
     }
 }
 

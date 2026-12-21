@@ -130,6 +130,10 @@ pub struct KindPolicy {
     pub half_life_s: u64,
     /// CPU-seconds per gigabyte, until a cost is measured.
     pub cost_prior: f64,
+    /// A report reads an item of this kind as evictable once it was unused this long ([`super::state_of`]). It removes
+    /// nothing: `max_age_s` does that. None: the kind never ages and reads as pinned.
+    #[serde(default)]
+    pub idle_s: Option<u64>,
 }
 
 /// The built-in rules of kind K (spec §5.2, §5.3, §11 answer 1).
@@ -164,6 +168,18 @@ pub fn defaults_kind(k: ItemKind) -> KindPolicy {
         ItemKind::Version | ItemKind::Model => Some(1),
         _ => None,
     };
+    // what a report calls evictable (§4.8): build output after 24 h, a recording after 30 days, every other kind after
+    // 3 days; a kind that is reported only or never goes by age has none (it reads as pinned)
+    let idle_s = match k {
+        ItemKind::BuildDir | ItemKind::Output => Some(DAY_S),
+        ItemKind::Recording => Some(30 * DAY_S),
+        ItemKind::StreamLog
+        | ItemKind::Version
+        | ItemKind::ShadowRepo
+        | ItemKind::VectorCache
+        | ItemKind::Blobs => None,
+        _ => Some(3 * DAY_S),
+    };
     KindPolicy {
         share,
         max: None,
@@ -174,7 +190,13 @@ pub fn defaults_kind(k: ItemKind) -> KindPolicy {
         min_age_s: 15 * 60,
         half_life_s: 3 * DAY_S,
         cost_prior: 600.0,
+        idle_s,
     }
+}
+
+/// The built-in policy of a disk of TOTAL bytes and a ROLE: no setting and no owner cap.
+pub fn builtin(total: u64, role: MachineRole) -> DiskPolicy {
+    resolve(total, role, &RawPolicy::default(), OwnerCaps::default()).0
 }
 
 /// The kind that stands for K's budget class: a job folder, a slot and a build dir share the `work` budget, held

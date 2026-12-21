@@ -127,6 +127,10 @@ pub(super) fn owned(
     let out = q.take_out();
     let restored = rt.drive(q.restore_owned(Kept::default(), Default::default()));
     assert!(restored.is_ok(), "the restore ran: {restored:?}");
+    // the restore's disk sources pass ends on its own thread and comes back as a message and a batch of its own: taken
+    // here, so a test that counts the mailbox or holds a tick starts from a quiet owner
+    q.disk_idle(b);
+    q.settle_owner(false);
     (q, out)
 }
 

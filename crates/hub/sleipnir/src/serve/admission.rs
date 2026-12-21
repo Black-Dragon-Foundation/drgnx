@@ -67,7 +67,7 @@ enum OfferOut {
     Admitted {
         dir: PathBuf,
         meta: Box<Meta>,
-        /// The key's measured parallelism (`Estimate::Known::parallel`): the most tokens its job can use.
+        /// The key's measured parallelism (`KeyEstimate::par_peak`): the most tokens its job can use.
         parallel: Option<f64>,
     },
 }
@@ -186,7 +186,7 @@ impl Ctx {
             limits.no_jobs_on_battery = false;
         }
         if let Ok(df) = self.platform.df(b, &self.cfg.root) {
-            limits.disk.stop_below_gb = self
+            limits.disk_stop_gb = self
                 .disk_policy_for(b, df.total)
                 .stop_floor
                 .div_ceil(crate::sync::guard::GB);
@@ -375,6 +375,17 @@ impl<W: Write + 'static> Serve<W> {
             Some(key),
             move |b| ctx.offer(b, o),
             move |s, _b, done| {
+                // a job refused for a merge that waits owes the settle: the layers of gone jobs end there, and the merge
+                // after them, whose end says `outputs-free` (a settle with nothing to end says nothing, so this never loops)
+                if matches!(
+                    &done,
+                    Ok(OfferOut::Answer(Frame::Refuse {
+                        reason: Some(forseti::WaitReason::MergeWaiting { .. }),
+                        ..
+                    }))
+                ) {
+                    s.settle_due = true;
+                }
                 let answered = match done {
                     Ok(out) => s.offered(out),
                     // the class is full (an admission holds its places): the hub hears so, and offers it again when this runner

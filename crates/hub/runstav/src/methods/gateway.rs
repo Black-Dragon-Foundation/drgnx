@@ -83,7 +83,7 @@ pub struct RegisterParams {
     pub openrouter: Option<OpenrouterRestrictions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keys: Option<ProviderKeys>,
-    /// The pid of the Emacs whose agent it is: its registrations go when it does (absent: the caller's pid).
+    /// The pid of the host whose agent it is: its registrations go when it does (absent: the caller's pid).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<u64>,
     /// A live session (`mcp/session`): the token is issued for its own `gateway.sock`, and good only there.

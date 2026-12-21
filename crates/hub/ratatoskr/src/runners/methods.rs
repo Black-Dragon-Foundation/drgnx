@@ -610,7 +610,15 @@ pub async fn resume(f: &Front, c: &Caller, p: ByName) -> Result<Runner, Error> {
 }
 
 #[cfg(all(unix, not(target_os = "android")))]
-pub async fn feature(f: &Front, _: &Caller, p: FeatureParams) -> Result<Runner, Error> {
+pub async fn feature(f: &Front, _: &Caller, mut p: FeatureParams) -> Result<Runner, Error> {
+    // a job carries its project's id, and the placer and the runner match the opt-in against it: the name the user knows
+    // is turned into the id here, as `jobs/allow` does, and a text no project has is refused
+    let projects = crate::exec::projects(f).await?;
+    let id = projects
+        .find(p.project.as_str())
+        .await
+        .map_err(|e| invalid_at(e, "project"))?;
+    p.project = runstav::types::Bounded(id.0);
     let r = reg!(f).feature(p).await.map_err(on::map)?;
     changed(f).await;
     Ok(r)
@@ -636,10 +644,23 @@ fn disk_error(e: villa::Error) -> Error {
     error(code, e.message())
 }
 
-/// One filesystem reading as the wire shows it, judged by the standard floors. STILL_S: how long btrfs's reclaim
-/// counters have stood still.
-fn disk_fs(r: &forseti::disk::FsReading, still_s: Option<u64>) -> DiskFs {
-    use forseti::disk::{BtrfsLevel, DiskRules, btrfs_level, btrfs_slack};
+/// One filesystem reading as the wire shows it, judged by the machine's POLICY floors. STILL_S: how long btrfs's
+/// reclaim counters have stood still.
+fn disk_fs(
+    r: &forseti::disk::FsReading,
+    still_s: Option<u64>,
+    policy: Option<&forseti::disk::policy::DiskPolicy>,
+) -> DiskFs {
+    use forseti::disk::{BtrfsLevel, btrfs_level, btrfs_slack};
+    // a hub with no source of policies judges by the built-in floors of a disk this big
+    let built_in;
+    let policy = match policy {
+        Some(p) => p,
+        None => {
+            built_in = forseti::disk::policy::builtin(r.total, forseti::MachineRole::Dedicated);
+            &built_in
+        }
+    };
     let word = |l: forseti::disk::FsLevel| match l {
         forseti::disk::FsLevel::Ok => "ok",
         forseti::disk::FsLevel::Warn => "warn",
@@ -651,7 +672,7 @@ fn disk_fs(r: &forseti::disk::FsReading, still_s: Option<u64>) -> DiskFs {
         free: r.free,
         total: r.total,
         effective_free: r.effective_free(),
-        level: word(r.level(&DiskRules::standard())).into(),
+        level: word(r.level(policy)).into(),
         adapter: r.adapter,
         read_only: r.read_only,
         network: r.network,
@@ -734,7 +755,11 @@ pub async fn disk(f: &Front, _: &Caller, p: DiskParams) -> Result<Disks, Error> 
                 pool: q.pool.as_ref().map(|f| f.id.clone()),
                 pool_bytes: q.pool.as_ref().map(|f| f.bytes),
             }),
-            fs: v.fs.iter().map(|r| disk_fs(r, v.reclaim_still_s)).collect(),
+            fs: v
+                .fs
+                .iter()
+                .map(|r| disk_fs(r, v.reclaim_still_s, v.policy.as_ref()))
+                .collect(),
             ephemeral: v.ephemeral,
             stop_floor: v.policy.as_ref().map(|p| p.stop_floor),
             clean_below: v.policy.as_ref().map(|p| p.clean_below),

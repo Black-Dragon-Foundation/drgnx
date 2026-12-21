@@ -313,6 +313,7 @@ fn a_queue_whose_last_handle_drops_on_its_owner_thread_frees_the_lease_before_th
                 dir.path(),
             ),
             store: dir.path().join("jobs.db"),
+            disks: urdr::disk::Disks::default(),
         };
         // every shared handle dropped while the owner is in its batch: the owner thread holds the queue
         let weak = Arc::downgrade(&q);
@@ -350,6 +351,7 @@ fn a_queue_owner_dropped_without_end_panics() {
                     dir.path(),
                 ),
                 store: dir.path().join("jobs.db"),
+                disks: urdr::disk::Disks::default(),
             },
         )
         .unwrap();
@@ -367,9 +369,12 @@ fn an_end_of_another_file_does_not_open_this_one() {
         assert!(first.ended().is_none(), "a writer that runs has no end");
         first.close(b2, jb::CLOSE_BOUND);
         let ended = first.ended().expect("a joined writer has its end");
-        let refused = jb::Store::open_writer_after(b2, &b.path().join("jobs.db"), &ended);
+        let disks = urdr::disk::Disks::default();
+        let refused = jb::Store::open_writer_after(b2, &b.path().join("jobs.db"), &ended, &disks);
         assert_eq!(refused.err().map(|e| e.kind()), Some(villa::Kind::Conflict));
-        assert!(jb::Store::open_writer_after(b2, &a.path().join("jobs.db"), &ended).is_ok());
+        assert!(
+            jb::Store::open_writer_after(b2, &a.path().join("jobs.db"), &ended, &disks).is_ok()
+        );
     })
     .unwrap();
 }
@@ -630,6 +635,11 @@ fn a_rebuild_keeps_the_disk_sources_the_watchers_and_the_upgrade_drain() {
     .unwrap();
 }
 
+/// The connections that may write `jobs.db` while its urdr store is open: the store thread's owner connection, which
+/// writes every row, and its sync thread's, which only checkpoints (store batch 6c). No other one may hold the file.
+#[cfg(target_os = "linux")]
+const STORE_WRITERS: usize = 2;
+
 /// How many open file descriptors of this process hold the file PATH with a write mode: each SQLite connection that may
 /// write it holds one.
 #[cfg(target_os = "linux")]
@@ -692,7 +702,11 @@ fn jobs_db_has_one_writing_connection() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("jobs.db");
         let (q, mut out) = busy_queue(b, &rt, dir.path());
-        assert_eq!(writers_of(b, &file), 1, "the job store's connection only");
+        assert_eq!(
+            writers_of(b, &file),
+            STORE_WRITERS,
+            "the job store's connections only"
+        );
         // a run the queue learns from is kept in `rq_history`, through that connection
         let mut spec = blank_spec("x1");
         spec.command = vec!["make".into(), "check".into()];
@@ -703,7 +717,7 @@ fn jobs_db_has_one_writing_connection() {
         assert_eq!(rows_of(b, dir.path(), "rq_history"), 1, "the run is kept");
         assert_eq!(
             writers_of(b, &file),
-            1,
+            STORE_WRITERS,
             "after a write of the queue's own rows"
         );
         // a panic builds the state again: the old connection ends first, then the fresh one opens
@@ -712,7 +726,7 @@ fn jobs_db_has_one_writing_connection() {
             reached("the owner says it rebuilt", || rebuilt_told(&mut out)),
             "the owner rebuilt"
         );
-        assert_eq!(writers_of(b, &file), 1, "after a rebuild");
+        assert_eq!(writers_of(b, &file), STORE_WRITERS, "after a rebuild");
         assert_eq!(
             rows_of(b, dir.path(), "rq_history"),
             1,
@@ -778,12 +792,10 @@ fn a_closed_store_holds_no_connection_to_its_file() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("jobs.db");
         let mut store = jb::Store::open_writer(b, &file).unwrap();
-        assert_eq!(writers_of(b, &file), 1, "open");
+        assert_eq!(writers_of(b, &file), STORE_WRITERS, "open");
         assert_eq!(
             store.close(b, jb::CLOSE_BOUND),
-            jb::WriterState::Ended {
-                reason: jb::WriterEnd::Closed
-            },
+            urdr::StoreState::Ended(urdr::state::End::Closed),
             "the writer ended in time"
         );
         assert_eq!(writers_of(b, &file), 0, "closed");

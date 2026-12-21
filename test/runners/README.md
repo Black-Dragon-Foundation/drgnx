@@ -202,9 +202,12 @@ The job has no network, so its images come as artifacts, never a pull or a build
 | `ci-fleet-image` | the job's own image (`test/container/Containerfile.fleet`): the Rust image and podman, crun, netavark, skopeo |
 
 `fleet-stage.sh BASE_DIR ROOTFS [ROW...]` points the job's podman at the job's `/tmp` (the root file system is
-read-only), loads the base archive, builds the rows' binaries, runs the job's own rows (`nested`: sleipnir's
+read-only), loads the base
+archive, builds the rows' binaries (each row runs the test binary that cargo's JSON message names, never a path
+guessed under `target/`), runs the job's own rows (`nested`: sleipnir's
 `nested_job`), then brings the fleet up offline and runs the runner and harness rows (`host:BIN::FILTER`,
-`BIN::FILTER`), and always takes it down. With no row named it runs its default list (the job's rows, the fake runner's
+`BIN::FILTER`; the runner's root file system is copied to the job's `/tmp` first, because an overlay over the
+artifact's folder passes the kernel's stacking depth), and always takes it down. With no row named it runs its default list (the job's rows, the fake runner's
 own checks, the jump-host row of `fleet_link` and the five projects of `fleet_fixtures`). `fleet.sh up` takes the
 offline mode from three options:
 
@@ -217,7 +220,10 @@ fleet.sh up --runners N --base-tar FILE --runner-rootfs DIR --hub-rootfs DIR
   folder); nothing is built.
 - `--hub-rootfs DIR`: the harness is `podman run --rootfs DIR:O` (in the stage, the job's own root: it has the ssh
   client and the toolchain).
-- The fleet's network is `--internal` then: no uplink, no forwarding; names still resolve.
+- The fleet's network is `--internal --disable-dns` then: no uplink, no forwarding, and no name server. The job's root
+  has no `/etc/resolv.conf` and is read-only, and the name server (aardvark-dns) does not start without one. Each
+  container gets a fixed address on `10.91.0.0/24` (the hub `.2`, runner N `.(10+N)`) and every fleet name in its
+  `/etc/hosts` (`--add-host`). `--cloud` needs a name server, so it is refused in this mode.
 - `/dev/fuse` and `/dev/net/tun` are given to a runner only where they exist. A job has neither: the runners then keep
   their podman storage on a volume of the fleet's own folder with the kernel's overlay (no fuse-overlayfs).
 

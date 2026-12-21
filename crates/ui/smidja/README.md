@@ -2,7 +2,7 @@
 
 Smiðja ("the smithy") is the workbench model behind drgnx's native workbench: the state of every OS window's regions
 (rail, left, center, right, bottom), the center's groups and tabs, the selection, focus, overlays and folding, and the
-intents that change them. It knows nothing of drawing or of Emacs: the realiser asks it what to show
+intents that change them. It knows nothing of drawing or of the host: the realiser asks it what to show
 (`realisation`), tells it what was shown (`set_edges`), and sends it intents; everything else follows from the rules.
 
 - **Declarations** (`decl.rs`): tab kinds, page kinds, places, selection kinds and bottom kinds, declared by drgnx at
@@ -18,7 +18,7 @@ intents that change them. It knows nothing of drawing or of Emacs: the realiser 
 - **Queries** (`query.rs`, `realise.rs`): the realisation in device pixels, the roles tree for accessibility and
   tests, and `query(window, path)` as tokens.
 - **Persistence** (`persist.rs`): `save` writes the layout as text ("smidja-layout 1"), `load` reads it, and the
-  restore state machine resolves its refs as Emacs and the hub find them. Smidja does no I/O: drgnx writes the files.
+  restore state machine resolves its refs as the host and the hub find them. Smidja does no I/O: drgnx writes the files.
 - **The rules** (`rules.rs`): W1–W10 (the design's §4.5) as checks over a state and over one step; `sim.rs` steps
   random intents of both origins over 1–3 OS windows, pixel and cell sizes.
 

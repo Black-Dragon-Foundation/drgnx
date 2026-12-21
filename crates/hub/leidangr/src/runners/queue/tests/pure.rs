@@ -183,6 +183,7 @@ async fn a_rows_job_on_r1(
             exec_root: dir.to_path_buf(),
             local: one_slot_runner(b, dir),
             store: dir.join("jobs.db"),
+            disks: urdr::disk::Disks::default(),
         },
     );
     if restore {
@@ -344,6 +345,7 @@ fn learned_placement_comes_back_after_a_restart() {
                 exec_root: dir.path().to_path_buf(),
                 local: one_slot_runner(b, dir.path()),
                 store: dir.path().join("jobs.db"),
+                disks: urdr::disk::Disks::default(),
             })
             .0
         };
@@ -747,6 +749,7 @@ fn whole_machine_drains_and_waits_for_p1_p2() {
                         dir.path(),
                     ),
                     store: dir.path().join("jobs.db"),
+                    disks: urdr::disk::Disks::default(),
                 },
             );
             let ran = |q: &Queue, id: &str, at: u64| {
@@ -806,6 +809,7 @@ fn drain_queue(b: &saman::Blocking, dir: &std::path::Path) -> TestQueue {
             exec_root: dir.to_path_buf(),
             local: LocalRunner::new(b, crate::runners::local::Admission::Fixed(4), dir),
             store: dir.join("jobs.db"),
+            disks: urdr::disk::Disks::default(),
         },
     )
     .0

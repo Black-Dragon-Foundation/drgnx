@@ -540,6 +540,10 @@ pub struct Serve<W: Write + 'static> {
     units_ask: BTreeMap<(String, u32), Vec<String>>,
     /// Attempts whose units were listed and that wait for the hub's plan, with when they began waiting.
     parked: BTreeMap<(String, u32), (Prepared, u64)>,
+    /// Attempts whose start met a pool folder waiting for its merge or its walk, with when they began waiting: each tries
+    /// its borrow again at a settle's end ([`Serve::settled_starts`]), until [`launch::MERGE_WAIT_S`]. In memory only: a
+    /// restarted `serve` has no such start (the attempt's record says it was admitted, and the hub's list ends it).
+    waiting_starts: BTreeMap<(String, u32), (Box<launch::Checked>, u64)>,
     /// The hub's attaches that got no answer (a blocking class was full, or the read failed), by attempt: asked again at
     /// each tick until one is answered. Never kept past this `serve`: the hub attaches again at its next hello.
     owed_attach: BTreeMap<(String, u32), (JobRef, u64)>,
@@ -556,9 +560,6 @@ pub struct Serve<W: Write + 'static> {
     /// The offers that wait for the one being admitted, oldest first: each is weighed against what runs here when its turn
     /// comes ([`Serve::offers_go`]), so a burst never counts one old copy of the running jobs.
     offers_wait: std::collections::VecDeque<admission::OfferAsk>,
-    /// The jobs the user's `jobs pause` froze (the hub's `freeze`): only the hub's `thaw` lets such a job go. The
-    /// controller's own freezes are in each attempt's record ([`jobexec::Control`]).
-    paused: Vec<String>,
     last_ready: Instant,
     /// The log said that `ready` runs on a timer (no pressure trigger): once per runner ([`Serve::ready_wake`]).
     fallback_said: bool,
@@ -583,6 +584,8 @@ pub struct Serve<W: Write + 'static> {
     /// A settle of the pool folders (the merges and the walks they owe) is due: a job ended while one ran, so the one in
     /// flight may not hold that job's folder. The end of the one in flight starts it (an event, no timer).
     settle_due: bool,
+    /// The owed settle's class refused it (full): it waits for a call's end, an event, and is never lost.
+    settle_refused: bool,
     /// An offer was refused for the work disk's health (read-only, btrfs with no space to allocate) and no offer was admitted
     /// since: every disk event reports the disk, so the hub hears when the disk is fine again (an event, never a timer).
     health_owed: bool,
@@ -725,6 +728,7 @@ impl<W: Write + 'static> Serve<W> {
             live: BTreeMap::new(),
             units_ask: BTreeMap::new(),
             parked: BTreeMap::new(),
+            waiting_starts: BTreeMap::new(),
             owed_attach: BTreeMap::new(),
             hello: false,
             sizing,
@@ -732,7 +736,6 @@ impl<W: Write + 'static> Serve<W> {
             runner_weights: None,
             pool_jobs: BTreeMap::new(),
             offers_wait: std::collections::VecDeque::new(),
-            paused: Vec::new(),
             last_ready: now,
             fallback_said: false,
             end_tries: BTreeMap::new(),
@@ -745,6 +748,7 @@ impl<W: Write + 'static> Serve<W> {
             link,
             ready_due: false,
             settle_due: false,
+            settle_refused: false,
             health_owed: false,
             dirty: BTreeSet::new(),
             unit_dirty: BTreeSet::new(),
@@ -814,13 +818,9 @@ impl<W: Write + 'static> Serve<W> {
             if f.state == AttemptState::Running || owes_commit {
                 let key = (f.meta.r.job.clone(), f.meta.r.attempt);
                 // a hold stands across this restart with its deadline: it is in the record the scan settled
-                // an attempt the user's `jobs pause` froze is frozen still: only the hub's `thaw` lets it go on. The hub
-                // learns it from the hello's list ([`attempts::Found::frozen`], the folder's marks), never from a frame again
-                if f.frozen.as_ref().is_some_and(|z| z.by.is_some())
-                    && !self.paused.contains(&f.meta.r.job)
-                {
-                    self.paused.push(f.meta.r.job.clone());
-                }
+                // an attempt the user's `jobs pause` froze is frozen still (its record's `by_user`): only the hub's `thaw`
+                // lets it go on. The hub learns it from the hello's list ([`attempts::Found::frozen`], the record), never
+                // from a frame again
                 // what the controller did to it (slowed, frozen) stands across the restart: the record says it, and the
                 // controller's start rebuilds its state from the facts that carry it
                 let control = act::HeldControl::restored(f.control);
@@ -1018,16 +1018,19 @@ impl<W: Write + 'static> Serve<W> {
             // `jobs resume` of a job the user paused (a thaw for an attempt that is not the live one, or not paused by the
             // user, changes nothing: the controller's freezes are its own)
             Frame::Thaw { r } => {
-                if self.live.values().any(|l| l.meta.r == r) && self.paused.contains(&r.job) {
-                    self.paused.retain(|j| *j != r.job);
-                    self.unpause(b2, &r.job);
+                if self
+                    .live
+                    .values()
+                    .any(|l| l.meta.r == r && l.control.by_user.is_some())
+                {
+                    self.user_resume(&r);
                 }
                 Next::Go
             }
             // `jobs pause` of a running job: the hub's freeze, held until the hub's `thaw`
             Frame::Freeze { r, by } => {
                 if self.live.values().any(|l| l.meta.r == r) {
-                    self.pause(&r.job, by);
+                    self.user_pause(&r, by);
                 }
                 Next::Go
             }
@@ -1242,132 +1245,20 @@ impl<W: Write + 'static> Serve<W> {
         self.offers_go()
     }
 
-    /// Lets job ID go on after a pause.
-    fn unpause(&mut self, b: &saman::Blocking, id: &str) {
-        match self.platform.unpause(b, id) {
-            Ok(()) => {
-                self.unfreeze_mark(b, id);
-                self.mark(id, "resumed", "")
-            }
-            Err(e) => annall::eline!("sleipnir serve: {e}"),
-        }
-    }
-
-    /// At the start: a job an earlier `serve` left paused (its attempt's `disturbed` mark says so) goes on, unless the
-    /// controller's record says it froze it (this controller takes the freeze up) or the user paused it (only the hub's
-    /// `thaw` lets it go).
-    fn resume_left(&mut self, b: &saman::Blocking) {
-        let ids: Vec<String> = self
-            .live
-            .values()
-            .filter(|l| {
-                eitri::read_string(
-                    b,
-                    std::path::Path::new(&l.dir.join(jobexec::DISTURBED)),
-                    eitri::SMALL_FILE,
-                )
-                .is_ok_and(|s| s.trim() == "paused")
-                    && jobexec::Control::read(b, &l.dir).frozen_since_ms.is_none()
-            })
-            .map(|l| l.meta.r.job.clone())
-            .filter(|id| !self.by_user(b, id))
-            .collect();
-        for id in ids {
-            self.unpause(b, &id);
-        }
-    }
-
-    /// Whether the user's `jobs pause` froze job ID's live attempt ([`jobexec::FROZEN_BY_USER`]).
-    fn by_user(&self, b: &saman::Blocking, id: &str) -> bool {
-        self.live
-            .values()
-            .find(|l| l.meta.r.job == id)
-            .is_some_and(|l| eitri::fs::present(b, l.dir.join(jobexec::FROZEN_BY_USER)))
-    }
-
-    /// A job the user let go on (`jobs resume`) is no longer paused: its mark ([`jobexec::FROZEN_BY_USER`]) goes.
-    fn unfreeze_mark(&self, b: &saman::Blocking, id: &str) {
-        if let Some(l) = self.live.values().find(|l| l.meta.r.job == id) {
-            let mark = l.dir.join(jobexec::FROZEN_BY_USER);
-            if eitri::fs::present(b, &mark) {
-                note("frozen mark", eitri::fs::remove_file(b, &mark));
-            }
-        }
-    }
-
-    /// The user's `jobs pause` (the hub's `freeze` frame) of job ID: marks its attempt disturbed and paused by BY, then
-    /// freezes it (on the control class; it counts as paused from now, and not when the freeze fails). The hub is told
-    /// with `froze` and BY once the freeze took; only the hub's `thaw` lets it go.
-    fn pause(&mut self, id: &str, by: String) {
-        let Some(l) = self.live.values().find(|l| l.meta.r.job == id) else {
-            return;
-        };
-        if self.paused.iter().any(|p| p == id) {
-            return;
-        }
-        let (dir, platform, job) = (l.dir.clone(), self.platform.clone(), id.to_string());
-        let (r, box_left_s) = (
-            l.meta.r.clone(),
-            l.meta
-                .spec
-                .timeout_s
-                .saturating_sub(now_s().saturating_sub(l.meta.started().unwrap_or_else(now_s)))
-                .max(1),
-        );
-        let by_mark = by.clone();
-        self.paused.push(id.to_string());
-        let id = id.to_string();
-        self.call(
-            &calls::CONTROL,
-            "pause",
-            None,
-            move |b| {
-                note("paused mark", jobexec::disturbed(b, &dir, "paused"));
-                note(
-                    "frozen by the user",
-                    jobexec::frozen_by_user(b, &dir, &by_mark),
-                );
-                platform.pause(b, &job)
-            },
-            move |s, _b, done| {
-                match done.and_then(|p| p) {
-                    Ok(()) => {
-                        s.mark(&id, "paused", &by);
-                        return s.send(&Frame::Froze {
-                            r,
-                            need_mib: 0,
-                            signal: None,
-                            pct: 0,
-                            since_ms: 0,
-                            box_left_s,
-                            by: Some(by),
-                            for_prio: None,
-                        });
-                    }
-                    Err(e) => {
-                        annall::eline!("sleipnir serve: {e}");
-                        s.paused.retain(|p| *p != id);
-                    }
-                }
-                Next::Go
-            },
-        );
-    }
-
-    /// Writes REASON in DIR, then kills job ID's command (on the control class, holding attempt KEY when one is
+    /// Writes REASON in DIR, then kills attempt R's command (on the control class, holding attempt KEY when one is
     /// named; FIRST, when one is given, writes in DIR before: the controller's record of a shed): job-exec sees it end
-    /// and writes the verdict the reason names.
+    /// and writes the verdict the reason names. The platform kills the attempt's own container (its run id).
     fn kill(
         &mut self,
         key: Option<calls::AttemptKey>,
         first: Option<BeforeKill>,
         dir: &Path,
-        id: &str,
+        r: &JobRef,
         reason: &str,
     ) {
         let ctx = self.ctx();
-        let (dir, job, why) = (dir.to_path_buf(), id.to_string(), reason.to_string());
-        let (id, reason) = (id.to_string(), reason.to_string());
+        let (dir, job, why) = (dir.to_path_buf(), r.run_id(), reason.to_string());
+        let (id, reason) = (r.job.clone(), reason.to_string());
         self.call(
             &calls::CONTROL,
             "kill",
@@ -1608,8 +1499,8 @@ impl<W: Write + 'static> Serve<W> {
         let Some(l) = self.live.get(key) else {
             return;
         };
-        let (dir, job) = (l.dir.clone(), l.meta.r.job.clone());
-        self.kill(Some(key.clone()), None, &dir, &job, "cancelled");
+        let (dir, r) = (l.dir.clone(), l.meta.r.clone());
+        self.kill(Some(key.clone()), None, &dir, &r, "cancelled");
     }
 
     /// The attaches that got no answer, asked again now (one tick's try each; a refusal puts it back).
@@ -1655,6 +1546,7 @@ impl<W: Write + 'static> Serve<W> {
         let (dir, meta) = (l.dir.clone(), l.meta.clone());
         self.units_ask.remove(&key);
         self.parked.remove(&key);
+        self.waiting_starts.remove(&key);
         let started = meta.started().is_some();
         let cancel = forseti::attempt::Event::Cancel { at: now_s() };
         if self.attempt_step(&key, cancel) == Next::Stop {
@@ -1685,15 +1577,26 @@ impl<W: Write + 'static> Serve<W> {
         )
     }
 
+    /// Attempt KEY is no longer live here (its end was sent, it was collected, or its end was given up): the one way out of
+    /// the live map. A settle is owed with it: whatever pool layer its lease held (a cancel, a launch that failed, an end
+    /// given up, an attempt taken back at a restart with no lease) is let go with the lease's lock, and the settle closes
+    /// it and merges or drops what waits on it ([`crate::sync::outputs::Pool::end_layers`]).
+    pub(super) fn forget(&mut self, key: &calls::AttemptKey) {
+        self.live.remove(key);
+        self.settle_due = true;
+    }
+
     /// The hub collected attempt R: its record is closed in its folder (on the control class, the same
     /// [`forseti::attempt::Attempt::step`] as [`Serve::attempt_step`]: a kept attempt is no longer live), then it goes
-    /// from here and the cleanup runs. A record that is closed already (a reaped attempt) takes no second close.
+    /// from here, the cleanup runs, and the private folders of its declared outputs go ([`Serve::drop_private_outputs`]).
+    /// A record that is closed already (a reaped attempt) takes no second close.
     fn done(&mut self, r: &JobRef) -> Next {
         use forseti::attempt::Event;
         let dir = attempts::dir(&self.cfg.root, &r.job, r.attempt);
         let hub_id = self.cfg.hub_id.clone();
         let r = r.clone();
         let key = (r.job.clone(), r.attempt);
+        let at = dir.clone();
         self.call(
             &calls::CONTROL,
             "done",
@@ -1702,23 +1605,30 @@ impl<W: Write + 'static> Serve<W> {
                 let r = r.clone();
                 move |b: &saman::Blocking| match attempts::read_meta(b, &dir) {
                     Ok(mut meta) if meta.hub_id == hub_id && meta.r == r => {
+                        let outputs: Vec<String> = meta
+                            .spec
+                            .derived
+                            .outputs
+                            .iter()
+                            .map(|d| d.name.clone())
+                            .collect();
                         if meta.record.over() {
-                            return Some(Ok(()));
+                            return Some(Ok(outputs));
                         }
                         let closed = meta.record.step(Event::Collect).map_err(|e| e.to_string());
                         let written = closed.and_then(|()| {
                             attempts::write_record(b, &dir, &meta.record).map_err(|e| e.to_string())
                         });
-                        Some(written)
+                        Some(written.map(|()| outputs))
                     }
                     _ => None,
                 }
             },
             move |s, b, done| match done {
-                Ok(Some(Ok(()))) => {
-                    s.live.remove(&key);
+                Ok(Some(Ok(outputs))) => {
+                    s.forget(&key);
                     s.cleanup(b);
-                    Next::Go
+                    s.drop_private_outputs(at, outputs)
                 }
                 Ok(Some(Err(why))) => {
                     annall::eline!("sleipnir serve: done for {r:?}: {why}");
@@ -1734,6 +1644,48 @@ impl<W: Write + 'static> Serve<W> {
                     annall::eline!("sleipnir serve: done for {r:?}: {e}");
                     Next::Go
                 }
+            },
+        )
+    }
+
+    /// The private folders (`outputs/NAME` of the attempt's folder DIR) of the declared OUTPUTS of a collected attempt
+    /// removed, on the guard's class (the disk's one remover): the hub has its result, and no later job reads a private
+    /// folder (a pooled one is the pool's). Its log, its result and its records stay for their `keep` (desktop,
+    /// 2026-12-21: the private `target` folders of collected jobs held 75 GiB for a day).
+    fn drop_private_outputs(&mut self, dir: PathBuf, outputs: Vec<String>) -> Next {
+        if outputs.is_empty() {
+            return Next::Go;
+        }
+        self.call(
+            &calls::GUARD,
+            "private outputs",
+            None,
+            move |b| {
+                for name in outputs {
+                    // a declared name is one plain folder name; any other is no folder of ours
+                    let mut parts = Path::new(&name).components();
+                    if !matches!(
+                        (parts.next(), parts.next()),
+                        (Some(std::path::Component::Normal(_)), None)
+                    ) {
+                        continue;
+                    }
+                    let rel = Path::new(platform::OUTPUTS_DIR).join(&name);
+                    match crate::sync::guard::remove_beneath(b, &dir, &rel) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => annall::eline!(
+                            "sleipnir serve: {}: its private `{name}` folder: {e}",
+                            dir.display()
+                        ),
+                    }
+                }
+            },
+            |_, _, done| {
+                if let Err(e) = done {
+                    annall::eline!("sleipnir serve: the private output folders: {e}");
+                }
+                Next::Go
             },
         )
     }
@@ -1823,9 +1775,17 @@ impl<W: Write + 'static> Serve<W> {
             self.clean_again = true;
             return;
         }
+        // the live map owns whether an attempt is alive: what it holds (its record still counts) is never stopped
+        let held: Vec<String> = self
+            .live
+            .values()
+            .filter(|l| l.meta.record.counts())
+            .map(|l| l.meta.r.run_id())
+            .collect();
         let owner = cleanup::Owner {
             hub_id: &self.cfg.hub_id,
             prefix: &self.cfg.prefix,
+            held: &held,
         };
         let pass = self.platform.cleanup_pass(b, &self.cfg.root, &owner);
         match self.events.clone() {
@@ -1967,6 +1927,10 @@ impl<W: Write + 'static> Serve<W> {
         if self.units_unparked() == Next::Stop {
             return Next::Stop;
         }
+        // a start whose pool folder never settled ends (its deadline, in the loop's wait)
+        if self.starts_given_up() == Next::Stop {
+            return Next::Stop;
+        }
         if self.last_ping.elapsed() >= PING_EVERY {
             self.last_ping = Instant::now();
             if self.send(&Frame::Ping {
@@ -2000,7 +1964,11 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Stop;
         }
         // an owed settle of the pool folders (a job ended while one ran): the one in flight ended, so it starts now
-        if self.settle_due && !self.running("settle") && self.settle_folders(b) == Next::Stop {
+        if self.settle_due
+            && !self.settle_refused
+            && !self.running("settle")
+            && self.settle_folders(b) == Next::Stop
+        {
             return Next::Stop;
         }
         // timer: no kernel event says that the measured use of a started attempt changed (`memory.current` does not

@@ -270,15 +270,17 @@ fn origin_fetch_with_a_token_leaves_no_file() {
         assert!(eitri::fs::is_dir(b, &origin));
 
         let root = home.join(format!("sync-cred-{}", std::process::id()));
-        let mut m = Mirror::ensure(b, &root, "o").unwrap();
+        let w = Mirror::writer(b, &root, "o").unwrap();
+        let mut m = Mirror::ensure_with(b, &w, &root, "o").unwrap();
         m.helper = sleipnir_bin();
         assert!(
-            m.fetch_origin(b, &url, None).is_err(),
+            m.fetch_origin(b, &w, &url, None).is_err(),
             "the origin refuses a fetch without the token"
         );
         assert_eq!(hits.load(Ordering::SeqCst), 0);
         m.fetch_origin(
             b,
+            &w,
             &url,
             Some(OriginCred::Https(SecretString::from(token.clone()))),
         )

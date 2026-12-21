@@ -121,7 +121,7 @@ pub fn sleep_block(why: &str, display_may_sleep: bool) -> String {
     if !display_may_sleep {
         options |= NSActivityOptions::IdleDisplaySleepDisabled;
     }
-    let reason = NSString::from_str(if why.is_empty() { "Emacs" } else { why });
+    let reason = NSString::from_str(if why.is_empty() { "drgnx" } else { why });
     let activity = NSProcessInfo::processInfo().beginActivityWithOptions_reason(options, &reason);
     SLEEP.with(|s| {
         let mut s = s.borrow_mut();

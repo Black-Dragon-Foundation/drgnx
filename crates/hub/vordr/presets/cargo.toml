@@ -3,9 +3,6 @@ tools = ["cargo", "rustc", "jq"]
 # the memory peaks name a rustc by its crate and kind: `hrafn:lib`
 unit-from-argv = '--crate-name (\S+)(?:.* --crate-type (\S+))?'
 jobs-env = "CARGO_BUILD_JOBS"
-# one rustc peaks near this (the cold build of a large crate: 2.3 to 4.7 GiB; the typical one lower), MiB, until a
-# job of the key measured its own units
-unit-mib = 2560
 # the stages take part in the machine's jobserver: cargo follows its pool, so the parallelism follows the budget while the
 # job runs. The runner leaves the stage's `-j {jobs}` out (cargo with a count of its own ignores the pool); `{jobs}` still
 # sizes the job's memory.

@@ -18,7 +18,7 @@ is the built-in `GITHUB_TOKEN`.
 
 Removed in this change: `CI`, `Runtime`, `Test images` and `Reduced tier VM` (their Linux jobs run locally; the macOS
 jobs of `Runtime` come back as a workflow of their own), the `sccache` action, and every reference to the retired
-Nidhogg editor's integration line and its GitHub App (`NIDHOGG_LINE_APP_ID`, `NIDHOGG_LINE_APP_KEY`). The scripts that
+retired editor's integration line and its GitHub App. The scripts that
 only those workflows used stay under `.github/ci/` until the local replacements are in.
 
 ## The dev profile

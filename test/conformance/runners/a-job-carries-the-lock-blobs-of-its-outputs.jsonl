@@ -1,0 +1,12 @@
+{"scenario": "runners/a-job-carries-the-lock-blobs-of-its-outputs", "requires": ["v1", "test-hooks"], "doc": "[B] A job whose output folder is reused only for the same lock files (the `npm` preset: `node_modules`, by `package-lock.json`, `pnpm-lock.yaml` and `yarn.lock`) carries in its spec `derived.lock_blobs`: the path and git blob id of each lock file the frozen tree holds (`package-lock.json` here; the two the tree lacks are left out). The runner's admission and its launch key the pool folder from these ids, so the two never ask for different folders (protocol 19)."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo/.drgnx && cd $ROOT/repo && git init -q && printf '{}\\n' > package-lock.json"], "expect_code": 0}
+{"do": "write_file", "path": "$ROOT/repo/.drgnx/jobs.toml", "text": "jobs = 1\nproject = \"fx\"\n\n[toolchains.node]\nimage = \"registry.example/node:22@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n\n[[stage]]\nname = \"deps\"\ntoolchain = \"node\"\npreset = \"npm\"\nrun = [\"true\"]\nparser = \"exit\"\n"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/repo && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -q -m first"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/project-add", "params": {"path": "$ROOT/repo", "name": "fx"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:pid", "name": "fx"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "jobs/check", "params": {"worktree": "$ROOT/repo", "stages": ["deps"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"check": "$capture:check", "stages": [{"stage": "deps", "job": "$capture:job"}]}}, "within_ms": 60000}
+{"do": "sql_expect", "path": "$STATE/hub/jobs.db", "sql": "select json_extract(body, '$.spec.derived.lock_blobs') from job where id = '$job'", "rows": [["[[\"package-lock.json\",\"0967ef424bce6791893e9a57bb952f80fd536e93\"]]"]]}

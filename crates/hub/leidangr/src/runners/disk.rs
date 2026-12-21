@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use forseti::disk::{
-    ClassUse, DiskItem, DiskRules, Evicted, FsReading, ItemKind, ItemState, NoticeMemory,
-    NoticeStep, Pins, classes, state_of,
+    ClassUse, DiskItem, Evicted, FsReading, ItemKind, ItemState, NoticeMemory, NoticeStep, Pins,
+    classes, state_of,
 };
 use sleipnir::sync::guard::{self, Df};
 
@@ -456,18 +456,13 @@ impl DiskRegister {
             }
             history = Some(b);
         }
+        let policy = policy_of(self.policy.as_ref(), machine, f.total, f.role);
         let m = self.machines.entry(machine.to_string()).or_default();
         let rows: Vec<ItemRow> = f
             .items
             .iter()
             .map(|i| {
-                let state = state_of(
-                    i,
-                    now,
-                    &m.pins.active,
-                    &m.pins.pinned,
-                    &DiskRules::standard(),
-                );
+                let state = state_of(i, now, &m.pins.active, &m.pins.pinned, &policy);
                 let pinned_by = m
                     .user_pins
                     .contains(&i.id)
@@ -710,6 +705,25 @@ impl DiskRegister {
 
 /// The policy of the hub's own machine for a disk of TOTAL bytes: POLICY (the hub's source of policies, the settings)
 /// when there is one, else the built-in values of the hub; QUOTA_GB lowers `total` either way.
+/// The policy MACHINE's items are judged by: the hub's source of policies when it has one, else the built-in one for
+/// its disk's TOTAL bytes. ROLE is what the machine reported (none: the hub is shared, any other machine dedicated).
+fn policy_of(
+    src: Option<&PolicyFn>,
+    machine: &str,
+    total: u64,
+    role: Option<forseti::MachineRole>,
+) -> forseti::disk::policy::DiskPolicy {
+    let role = role.unwrap_or(if machine == HUB_MACHINE {
+        forseti::MachineRole::Shared
+    } else {
+        forseti::MachineRole::Dedicated
+    });
+    match src {
+        Some(f) => f(machine, total, role),
+        None => forseti::disk::policy::builtin(total, role),
+    }
+}
+
 fn hub_policy_of(
     policy: Option<&PolicyFn>,
     total: u64,
@@ -860,12 +874,12 @@ impl DiskRegister {
 
     /// MACHINE's disk (every machine with none named) as `runners/disk` shows it, at NOW.
     pub fn view(&self, machine: Option<&str>, now: u64) -> Vec<DiskView> {
-        let r = DiskRules::standard();
         self.machines
             .iter()
             .filter(|(name, _)| machine.is_none_or(|m| m == name.as_str()))
             .filter_map(|(name, m)| {
                 let rep = m.report.as_ref()?;
+                let policy = policy_of(self.policy.as_ref(), name, rep.total, rep.role);
                 let items: Vec<DiskItem> = m.items.values().cloned().collect();
                 Some(DiskView {
                     machine: name.clone(),
@@ -878,26 +892,16 @@ impl DiskRegister {
                     fs: rep.fs.clone(),
                     ephemeral: rep.ephemeral,
                     reclaim_still_s: m.reclaim_still_s,
-                    classes: classes(&items, now, &m.pins, &r),
+                    classes: classes(&items, now, &m.pins, &policy),
                     items: items
                         .into_iter()
                         .map(|i| {
-                            let s = state_of(&i, now, &m.pins.active, &m.pins.pinned, &r);
+                            let s = state_of(&i, now, &m.pins.active, &m.pins.pinned, &policy);
                             (i, s)
                         })
                         .collect(),
                     refused: m.refused.clone(),
-                    policy: self.policy.as_ref().map(|f| {
-                        f(
-                            name,
-                            rep.total,
-                            rep.role.unwrap_or(if name == HUB_MACHINE {
-                                forseti::MachineRole::Shared
-                            } else {
-                                forseti::MachineRole::Dedicated
-                            }),
-                        )
-                    }),
+                    policy: self.policy.as_ref().map(|_| policy.clone()),
                     values: rep.values.clone(),
                     reasons: rep
                         .states

@@ -142,7 +142,7 @@ fn hold_hub_lock(b: &saman::Blocking, env: &Env, what: &str) -> Result<crate::lo
     if let Some(dir) = lock.parent() {
         paths::private_dir(b, dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    match crate::lock::acquire(b, &lock, &crate::lock::System) {
+    match crate::lock::acquire(b, &lock) {
         Ok(held) => Ok(held),
         Err(crate::lock::LockError::Io(e)) => Err(format!("cannot tell whether a hub runs: {e}")),
         Err(_) => Err(format!("a hub runs: `ratatoskr stop` first, then {what}")),
@@ -451,9 +451,8 @@ mod tests {
                 std::os::unix::fs::PermissionsExt::from_mode(0o700),
             )
             .unwrap();
-            let _hub =
-                crate::lock::acquire(b, &runstav::paths::lock_path(&socket), &crate::lock::System)
-                    .expect("the lock of a running hub");
+            let _hub = crate::lock::acquire(b, &runstav::paths::lock_path(&socket))
+                .expect("the lock of a running hub");
             let before = eitri::fs::read(b, &file).unwrap();
             let code = run_with(
                 b,
@@ -493,9 +492,8 @@ mod tests {
                 std::os::unix::fs::PermissionsExt::from_mode(0o700),
             )
             .unwrap();
-            let hub =
-                crate::lock::acquire(b, &runstav::paths::lock_path(&socket), &crate::lock::System)
-                    .expect("the lock of a running hub");
+            let hub = crate::lock::acquire(b, &runstav::paths::lock_path(&socket))
+                .expect("the lock of a running hub");
             let before = eitri::fs::read(b, &file).unwrap();
             let code = run_with(
                 b,
@@ -528,7 +526,7 @@ mod tests {
                 ),
                 0
             );
-            crate::lock::acquire(b, &runstav::paths::lock_path(&socket), &crate::lock::System)
+            crate::lock::acquire(b, &runstav::paths::lock_path(&socket))
                 .expect("the lock is free after the command");
         })
         .unwrap();
@@ -568,8 +566,7 @@ mod tests {
             let file = work_db_at_19(b, &env);
             let path = lock_dir(b, &env);
             // the update's lock, held by the parent; the child gets a copy of the descriptor
-            let update =
-                crate::lock::acquire(b, &path, &crate::lock::System).expect("the update's lock");
+            let update = crate::lock::acquire(b, &path).expect("the update's lock");
             let fd = update.share().unwrap().into_raw_fd();
             assert_eq!(
                 apply_with_fd(b, &env, fd),
@@ -585,14 +582,14 @@ mod tests {
             assert_ne!(schema, "19", "the file went forward");
             assert!(
                 matches!(
-                    crate::lock::holder(b, &path, &crate::lock::System).unwrap(),
+                    crate::lock::holder(b, &path).unwrap(),
                     crate::lock::Holder::Ratatoskr { .. }
                 ),
                 "the command let the update's lock stay"
             );
             drop(update);
             assert_eq!(
-                crate::lock::holder(b, &path, &crate::lock::System).unwrap(),
+                crate::lock::holder(b, &path).unwrap(),
                 crate::lock::Holder::Nobody
             );
         })
@@ -609,7 +606,7 @@ mod tests {
             let path = lock_dir(b, &env);
             let before = eitri::fs::read(b, &file).unwrap();
             // a hub holds the lock; the descriptor is another file (nobody holds that one's lock: only the file check refuses)
-            let hub = crate::lock::acquire(b, &path, &crate::lock::System).unwrap();
+            let hub = crate::lock::acquire(b, &path).unwrap();
             let other = eitri::fs::open(b, &file).unwrap().into_raw_fd();
             assert_eq!(apply_with_fd(b, &env, other), 1, "not the lock file");
             // the lock file, open, while a hub holds it through another open file

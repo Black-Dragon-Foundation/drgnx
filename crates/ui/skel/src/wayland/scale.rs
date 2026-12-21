@@ -1,6 +1,6 @@
 //! Scale: the buffer-size arithmetic and the per-surface scale state (`SurfaceScale`).
 //!
-//! The frame's pixel is the device pixel: Emacs draws at the output's real resolution.  The protocol sees logical sizes only: the buffer is
+//! The frame's pixel is the device pixel: the host draws at the output's real resolution.  The protocol sees logical sizes only: the buffer is
 //! `round(logical x s)` device pixels, `wp_viewport`'s destination is the logical size the buffer maps onto exactly
 //! (`viewport_size`: a buffer no logical size fits is cut to the largest that does) and `buffer_scale` stays 1.
 //! A surface's scale comes from `wp_fractional_scale_v1` when the compositor has it (the integer hints are not used

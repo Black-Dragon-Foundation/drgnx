@@ -130,6 +130,7 @@ async fn registry(
             exec_root: dir.join("exec"),
             local,
             store: dir.join("jobs.db"),
+            disks: urdr::disk::Disks::default(),
         },
     );
     drop(links);

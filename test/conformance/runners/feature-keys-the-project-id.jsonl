@@ -1,0 +1,15 @@
+{"scenario": "runners/feature-keys-the-project-id", "requires": ["v1", "test-hooks"], "doc": "[B] a runner's opt-in is kept under the project's id, which is what a job carries and what the placer and the runner match it against: the user's connection switches `sandbox` on for this machine (`local`) under the project's name, and the record says it under the id; the id itself is the same opt-in; a PROJECT that is no registered project is refused (invalid-params), never stored under that text (the fleet proof of 2026-12-21 waited on a grant kept under the name)."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo && cd $ROOT/repo && git init -q && git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m first"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/project-add", "params": {"path": "$ROOT/repo", "name": "fx"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:pid", "name": "fx"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "runners/feature", "params": {"name": "local", "project": "fx", "feature": "sandbox", "on": true}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"name": "local", "features": ["$pid:sandbox"]}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "runners/feature", "params": {"name": "local", "project": "$pid", "feature": "sandbox", "on": true}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"name": "local", "features": ["$pid:sandbox"]}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "runners/feature", "params": {"name": "local", "project": "nosuch", "feature": "sandbox", "on": true}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "error": {"code": "invalid-params"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "runners/feature", "params": {"name": "local", "project": "fx", "feature": "sandbox", "on": false}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"name": "local", "features": []}}, "within_ms": 30000}

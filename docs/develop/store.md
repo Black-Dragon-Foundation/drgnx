@@ -22,7 +22,7 @@ triggers and no foreign keys; the primitives write versions, FTS rows and stats 
   never reused.
 - `entity_fts` is `fts5(title, body, content='', contentless_delete=1)`. The DDL ends with
   `insert into entity_fts(entity_fts, rank) values('secure-delete', 1)` (FTS5 before 3.42.0 cannot read the table
-  afterwards; no Lisp reader opens it), and the writer runs with `secure_delete=ON`, so deleted cells and freed
+  afterwards), and the writer runs with `secure_delete=ON`, so deleted cells and freed
   pages are zeroed. FTS5's `secure-delete` alone does not remove a deleted row's tokens here: a contentless-delete
   table only tombstones the rowid (removing terms in place needs the old values, which such a table refuses). So
   `search::fts_delete` follows the delete with `optimize`, which rewrites the index without tombstoned entries;
@@ -214,14 +214,13 @@ one `ReadPool::with` call (one connection, given back before the next level), ne
   (`retired_tx is null`). Hits are ranked by `bm25(entity_fts, 5, 1)` (a title match counts five body matches;
   lower is better). A contentless table cannot make snippets, so they come from `entity.body` (about 160 characters
   around the first matching word; the title when there is no body).
-- **Vectors.** `vec::quantize` is the quantizer the Lisp search had, kept to its fixtures: sign bits (bit `i % 8` of byte `i / 8`), int8 values
+- **Vectors.** `vec::quantize` is the quantizer, kept to its fixtures: sign bits (bit `i % 8` of byte `i / 8`), int8 values
   `round(v / scale)` (halves to even) and `scale = max|v| / 127`. `entity_vec(n, model, bits, vec, scale)` holds them,
   keyed `(n, model)` so each embedder keeps its own vector of an entity (a server's and the built-in model's side by
   side; switching between them embeds nothing again); `model` is a departure from the design's §5.2 table, needed by
   `vec_stale`. `hamming_scan` ranks fingerprints by
   Hamming distance (u64 popcount, a bounded heap) and `rerank` orders the candidates by the integer dot product
-  of the int8 vectors times both scales. Fixtures: `test/fixtures/quantize/cases.json`, made once by the Lisp quantizer
-  (deleted with the Lisp search); the Rust test `quantize_matches_the_lisp_fixtures` holds the Rust one to it.
+  of the int8 vectors times both scales. Fixtures: `test/fixtures/quantize/cases.json`, made once by an earlier quantizer; the Rust test `quantize_matches_the_lisp_fixtures` holds the Rust one to it.
 - **Fusion.** `rrf(lists, 60)` sums `1 / (k + rank)` over the lists (rank from 1), best first.
 - **Staleness.** `vec_put` replaces an entity's vector of that model; `vec_stale(conn, model, limit)` lists live entities with
   text and no vector of that model (the indexer's work list; Task 12b supplies the `Embedder`). A vector is always
@@ -472,14 +471,14 @@ one exception is exactly `HOME/org/board.org` (`Verdict::Board`; `board.org.bak`
   Export asks again at each run, so a path the user denied after it came in does not leave.
 - **The canary** (Task 19): `norn/tests/canary.rs` drives the Rust-only doors (crafted `graph/put-parsed` payloads,
   the 6 → 7 migration of `test/fixtures/work-db-6-canary.sql`, a tampered import, export after a new deny entry) and
-  `test/conformance/privacy/personal-notes-canary.jsonl` the whole path through the Lisp scan and Hrafn; random
+  `test/conformance/privacy/personal-notes-canary.jsonl` the whole path through the scan and Hrafn; random
   bytes planted in fixture notes must reach no store, WAL, export, provider request or log, and no file under
   `HOME/org` may change. The entity embedder's door (Task 12b) joins them there.
 
 ## The opt-in (Task 9b)
 
 `norn::privacy` applies the two files of the deny-list (`personal-notes-allow.json`, `personal-notes-deny.json`) to
-the store; `core/drgnx-store-privacy.el` holds the user's commands that write them (call 8; question 5).
+the store; the user's commands write them (call 8; question 5).
 
 - **`apply(writer, deny: Arc<DenyList>) -> PrivacyReport`** compares DENY (just loaded, and already in force in the
   hub's `SharedDeny`, so no door lets back in what goes) with the **applied state**, `meta` `privacy:applied`
@@ -511,7 +510,7 @@ the store; `core/drgnx-store-privacy.el` holds the user's commands that write th
 - **`graph/privacy {reload, delete_copies?}`** does the same at once for the commands: load, swap, apply, then
   delete the named copies; the answer is the report plus `backups_removed`.
 - **The commands** (`drgnx-store-{allow,revoke}-personal-file`, `drgnx-store-{deny,undeny}-personal-path`) refuse
-  a folder, a path outside `~/org`, the board and the hard tier (the built-in names, mirrored in Lisp, and the
+  a folder, a path outside `~/org`, the board and the hard tier (the built-in names, and the
   user's entries) before asking; confirm with the resolved path; write the file with `drgnx-file-write-text
   :private t` (a temp file renamed, `0600`); refuse to overwrite a file with a mistake; then call `graph/privacy`
   through `drgnx-hub-call-sync` (30 s). A hub that does not answer leaves the file written: the tick applies it.
@@ -586,9 +585,9 @@ stays the truth for a setting; the store records its history as entities of kind
 
 - **Ids** (`options::parse_id(&str) -> Result<OptionId, BadId>`; `OptionId { scope, dir, mode, var }` prints back
   as its id):
-  - `option:global:<var>` and `option:global:mode/<mode>:<var>` (`settings.el`);
+  - `option:global:<var>` and `option:global:mode/<mode>:<var>` (`settings.toml`);
   - `option:private/<project>:[dir/<sub>/:][mode/<mode>:]<var>` (your private workspace file) and the same with
-    `shared/` (the repository's `.drgnx/settings.el`).
+    `shared/` (the repository's `.drgnx/settings.toml`).
   - `<project>` is the Urdr project id without `project:` (`[a-z0-9-]`), or `root-<12 hex of sha256(true root)>` for
     a folder with no Urdr project. `OptionId::project()` gives `project:<project>`, or `None` for a global id and a
     `root-` folder.
@@ -608,7 +607,7 @@ stays the truth for a setting; the store records its history as entities of kind
     project, profile or session, whose `what` is the id's scope (`options:project` covers the agent's own project's
     private and shared ids, never a `root-` folder) and whose `names` match (`NO_GRANT` otherwise);
   - the tracker scan (class `system`, tool `scan`: `graph/put-parsed`; `options::scan_may_write`, unified-settings
-    Task 24): a repository's `.drgnx/settings.el` describes the repository, never your global or private settings,
+    Task 24): a repository's `.drgnx/settings.toml` describes the repository, never your global or private settings,
     so only a shared id ("settings are the user's" otherwise), made `parsed` by a create (a write to a stored one
     keeps its origin: a shared setting's history holds your Settings changes and the repository's alike), in the
     project the id names, live (`NOT_THE_REPOSITORYS`; a `root-` folder: no project). What it records applies
@@ -622,15 +621,15 @@ stays the truth for a setting; the store records its history as entities of kind
     project for private and shared; `NO_READ_GRANT` otherwise). `options::option_id(scope, project, name)` is the
     id of an agent's plain setting (never a dir or mode section; `NO_PROJECT` for a project scope with none).
 - **The deny-list's name half** (`options::deny::is_denied(name)`, call 9): the names, prefixes and suffixes of
-  `test/fixtures/settings-deny.json` (drgnx's and Emacs's security settings, `eval` and `mode`, `drgnx-trust-*`,
-  `safe-local-variable-*`, Emacs's risky endings and design §4.4's program endings, case folded), and every name
+  `test/fixtures/settings-deny.json` (the security settings, `eval` and `mode`, `drgnx-trust-*`,
+  `safe-local-variable-*`, the risky endings (an Emacs-era rule kept as a real one) and design §4.4's program endings, case folded), and every name
   no variable has (`options::deny::is_not_a_name`: a keyword such as `:eval`, `nil`, `t`, whitespace, a control
   character or one of the file's `characters`, which the editor refuses too; `work op=setting_change` and `work op=setting`
   refuse such a name before any grant or card). The test `options::tests::deny_table` keeps the Rust lists equal
   to the file and runs its cases, and the editor's `drgnx-settings-agents/the-shared-deny-table` runs them against
-  its check, which adds what only Lisp knows (`:agents never`, `:workspace code`).
+  its check, which adds what the setting table knows.
 - **`graph/put-parsed`** (Task 24) takes `option` entities from a `file` source whose path ends in
-  `/.drgnx/settings.el` only: each id a well-formed shared id, `data` only `value` (a text), `file` (the source's
+  `/.drgnx/settings.toml` only: each id a well-formed shared id, `data` only `value` (a text), `file` (the source's
   path) and `line` (a number). Anything else refuses the source, which stores nothing (`norn::parsed`). The entity's
   project is the repository's (the source's folder, resolved as for every parsed entity); the guard checks it again.
 - **`settings/record`** (Task 24; `norn::write::options::{project_of, meta, record}`; the method:
@@ -957,7 +956,7 @@ after) is never undone by a write that checked the older list.
   flags only (`gone`, `stale`, `range-stale`, `merged`, `branch`, `worktree`, `repo`). An update of an entity sent
   in the same request is folded into it; any other must name a live `parsed` entity. Other fields are refused.
 - **`gone`** retires a source's entities and links and forgets its file time (a gone file also its `spec` source).
-- **Cleanups**, as the Lisp scan did: commits no live link reaches are retired, and so is a spec no live plan
+- **Cleanups**: commits no live link reaches are retired, and so is a spec no live plan
   `derives` from (unless it sits under a `specs` folder). Entities sent in the request are exempt: a plan, its spec
   and its ledger's commits go in one request.
 - **`collected`** keys (`job <id>`) are set to `collected` in `meta`.
@@ -1033,26 +1032,3 @@ open) and `reject` (`resolved` too: nothing changes, the proposing agent gets a 
 The list is fixed when the socket opens, and again when a session comes back after a restart.
 
 `status.store` adds `batches` and `replays` (the writer's counters) and `readers` (read connections in use).
-
-## The one-writer gate (Task 18)
-
-The hub is the one writer of `work.db` (schema 7). Lisp reads it; nothing in Lisp opens it read-write except the
-tests of the read layer that stand in for the hub (`drgnx-work-db-writer-deftest`). The gate proves that.
-
-- **Gate mode:** `DRGNX_WORK_DB_GATE=1`. The unit-test runner (`harness/run-ert.el`) loads
-  `test/support/work-db-gate.el`, which advises `sqlite-open` to signal `drgnx-work-db-gate` when the file is named
-  `work.db` and is not opened read-only. (`drgnx-work-db` already signals `drgnx-work-db-not-the-writer` outside the
-  hub's stand-in; the gate also catches an `sqlite-open` that bypasses it.)
-- **The exemption is narrow.** A test that writes `work.db` as the hub's stand-in is defined with
-  `drgnx-work-db-writer-deftest`: it carries the ERT tag `:work-db-writer`, binds `drgnx-work-db-gate-hub-standin`, and
-  the runner leaves it out in gate mode (it is listed as skipped). Every other test runs in gate mode, so an editor
-  path that still opens `work.db` read-write fails the gate.
-- **The lint** `drgnx-lint/work-db-writer-tags-only-in-local-mode` (`test/unit/lint-work-db-writers-test.el`) keeps
-  the tag to the test files of the read layer (a fixed list in the lint), so the tag cannot hide an editor writer.
-- **CI:** the job `no-lisp-writes` (`.github/workflows/drgnx-tiers.yml`) runs the whole unit suite once in gate mode
-  on Linux (`docs/develop/ci.md`).
-- **Readers' conformance:** `drgnx-work-db/every-reader-reads-schema-7` (`test/unit/work-db-readers-test.el`) loads
-  `test/fixtures/work-db-7.sql` (a database the hub made: `test/fixtures/work-db-7-gen.el` migrates a small synthetic
-  schema-6 database with `ratatoskr store migrate-check` and dumps it) and calls every reader of `drgnx-work-db.el`,
-  through the compatibility views, with Nidhogg's linked SQLite (the
-  oldest reader, 3.51.3 or later). When the container has a `sqlite3` binary, `sqlite3 -readonly` reads the views too.

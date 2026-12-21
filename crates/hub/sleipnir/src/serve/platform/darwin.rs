@@ -42,17 +42,23 @@ impl DarwinPlatform {
         })
     }
 
-    /// The attempt folders of job ID.
+    /// The attempt folders of ID: an attempt's run id (`<job>_<n>`) names its one folder `<job>.<n>`; a plain job id
+    /// names every attempt's.
     fn dirs_of(&self, b: &saman::Blocking, id: &str) -> Vec<PathBuf> {
         let Ok(rd) = eitri::fs::read_dir(b, attempts::jobs(&self.root)) else {
             return vec![];
         };
+        let want = crate::proto::run_id_parts(id);
         rd.flatten()
             .filter(|e| {
                 e.file_name()
                     .to_string_lossy()
                     .rsplit_once('.')
-                    .is_some_and(|(j, n)| j == id && n.parse::<u32>().is_ok())
+                    .and_then(|(j, n)| Some((j.to_string(), n.parse::<u32>().ok()?)))
+                    .is_some_and(|(j, n)| match want {
+                        Some((job, attempt)) => j == job && n == attempt,
+                        None => j == id,
+                    })
             })
             .map(|e| e.path())
             .collect()

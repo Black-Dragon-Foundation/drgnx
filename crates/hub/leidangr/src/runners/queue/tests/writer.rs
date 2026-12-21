@@ -177,12 +177,7 @@ fn a_crash_between_queue_and_ack_sends_no_frame_and_stores_the_old_state() {
             hold.crash();
             // the process's end closed the file: the writer has ended (the next hub's writer opens only then)
             let ended = q.hand(|b, _, st| st.store.close(b, jb::CLOSE_BOUND));
-            assert_eq!(
-                ended,
-                jb::WriterState::Ended {
-                    reason: jb::WriterEnd::Crashed
-                }
-            );
+            assert_eq!(ended, urdr::StoreState::Ended(urdr::state::End::Panicked));
             assert!(
                 q.end(b2).is_some(),
                 "the queue ended and gave its file's end"
@@ -675,9 +670,9 @@ fn moving_clock(
 }
 
 /// The queue's forced end, as a test's: each state it is asked for with comes on the returned receiver.
-fn forced_end_heard(q: &Queue) -> std::sync::mpsc::Receiver<jb::WriterState> {
+fn forced_end_heard(q: &Queue) -> std::sync::mpsc::Receiver<urdr::StoreState> {
     let (tx, rx) = std::sync::mpsc::channel();
-    q.set_forced_end(Arc::new(move |s: &jb::WriterState| {
+    q.set_forced_end(Arc::new(move |s: &urdr::StoreState| {
         saman::delivered(tx.send(s.clone()), "the test's forced end");
     }));
     rx
@@ -704,16 +699,7 @@ fn a_stop_with_a_stuck_writer_takes_the_forced_end() {
         .unwrap();
         let state = saman::recv_timeout(b, &forced, std::time::Duration::from_secs(10))
             .expect("the forced end is asked for");
-        assert!(
-            matches!(
-                state,
-                jb::WriterState::Stuck {
-                    call: jb::WriterCall::Held,
-                    ..
-                }
-            ),
-            "{state:?}"
-        );
+        assert!(matches!(state, urdr::StoreState::Stuck { .. }), "{state:?}");
         assert!(done.try_recv().is_err(), "the owner waits for its writer");
         assert!(
             jb::Store::open_writer(b, &dir.path().join("jobs.db")).is_err(),
@@ -751,16 +737,7 @@ fn a_rebuild_with_a_stuck_writer_takes_the_forced_end() {
             assert!(asked.is_err(), "the panic's asker gets an error");
             let state = saman::recv_timeout(b, &forced, std::time::Duration::from_secs(10))
                 .expect("the forced end is asked for");
-            assert!(
-                matches!(
-                    state,
-                    jb::WriterState::Stuck {
-                        call: jb::WriterCall::Held,
-                        ..
-                    }
-                ),
-                "{state:?}"
-            );
+            assert!(matches!(state, urdr::StoreState::Stuck { .. }), "{state:?}");
             hold.release();
             drop(stop);
             assert!(saman::join(b, moving).is_ok());

@@ -37,7 +37,7 @@ pub fn within_limit(len: usize) -> bool {
     len <= MAX_BYTES
 }
 
-/// The position (Emacs's: 1-based, in characters) each line of TEXT starts at; one entry more than the text has line
+/// The position (the host's: 1-based, in characters) each line of TEXT starts at; one entry more than the text has line
 /// breaks, so the empty last line after a final break has its own.
 pub fn line_starts(text: &str) -> Vec<i64> {
     let mut out = vec![1];
@@ -196,7 +196,7 @@ pub fn eol_fit(text: &str, column: usize, width: usize) -> String {
     rodd::fit_tty::fit(text, room, &[])
 }
 
-/// The display column of the end of the line each position of POSITIONS (Emacs's, in characters) is on in TEXT, a tab
+/// The display column of the end of the line each position of POSITIONS (the host's, in characters) is on in TEXT, a tab
 /// taking it to the next multiple of TAB columns; none when TEXT is over the limit.
 pub fn eol_columns(text: &str, positions: &[i64], tab: u32) -> Option<Vec<usize>> {
     if !within_limit(text.len()) {
@@ -248,7 +248,7 @@ pub fn ago(seconds: i64, now: f64) -> String {
     }
 }
 
-/// The number (1-based) of the line the position POS (Emacs's) is on in TEXT; the empty line after the last line break
+/// The number (1-based) of the line the position POS (the host's) is on in TEXT; the empty line after the last line break
 /// for a position past the end.
 pub fn line_number_at(text: &str, pos: i64) -> usize {
     let upto = usize::try_from(pos - 1).unwrap_or(0);

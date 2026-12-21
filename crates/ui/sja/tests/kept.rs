@@ -1,4 +1,4 @@
-//! What sja keeps after the Emacs row path and its C ABI went (the Living Document UI's Task 7): the hub-fed model, its
+//! What sja keeps after the host row path and its C ABI went (the Living Document UI's Task 7): the hub-fed model, its
 //! names and its wire patch (`model`, `names`, `wire`), which `tafl::wire` reads. The rows, the C ABI, the view's
 //! instance state, the queue, the guard, the classes, the pick, the typed decode, the minimap's copy of the hub's layers
 //! and the bar fit (now `mynd::layout::bar`) are gone.

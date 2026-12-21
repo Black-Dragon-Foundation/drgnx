@@ -25,7 +25,7 @@ pub struct CardSet {
     pub data: Option<Value>,
 }
 
-/// Emacs prints a missing string as `nil` under `%s`.
+/// A missing string is written as `nil` (the card text the editor client expects).
 fn lisp(s: &Option<String>) -> &str {
     s.as_deref().unwrap_or("nil")
 }

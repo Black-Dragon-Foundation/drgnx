@@ -224,7 +224,7 @@ struct Records {
 
 pub struct Shared {
     records: Mutex<Records>,
-    /// The host's wake descriptor (a keyboard wait descriptor in Emacs).
+    /// The host's wake descriptor (a keyboard wait descriptor in the host).
     pub wake: Wake,
     /// Wakes the reader from its poll: a flush to retry, or `stop`.
     pub reader_wake: Wake,

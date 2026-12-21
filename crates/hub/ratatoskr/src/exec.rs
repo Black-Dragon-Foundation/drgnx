@@ -198,6 +198,8 @@ fn open<'a>(b: &saman::Blocking, f: &'a Front, local: LocalRecord) -> Result<&'a
             // the in-process runner's `serve` is installed from the hub's built bundles
             bundles: Some(crate::runners::methods::bundles(b)),
             log_watch: Some(Arc::new(log_watch::watch)),
+            // the job store's urdr store joins the hub's disks, so a disk's pressure is one state for every store on it
+            disks: f.search.disks(),
             ..Hooks::new(b)
         };
         if let Some((serde_json::Value::String(m), _)) =
@@ -257,28 +259,8 @@ fn open<'a>(b: &saman::Blocking, f: &'a Front, local: LocalRecord) -> Result<&'a
         if let Some(n) = stig::var("DRGNX_TEST_JOB_SLOTS").and_then(|n| n.parse().ok()) {
             hooks.admission = crate::runners::local::Admission::Fixed(n);
         }
+        // the open's restore asks the kernel about each job's process in jobs.db: it adopts or ends each (store batch 6d)
         r.open(b, dirs.hub.join("exec"), hooks);
-        // the open adopted the jobs it could (each is registered again as the job store's group): a job row left by the
-        // last hub that no live group of the job store matches is a process nobody will reap, and it ends now. A job
-        // started since the open is a live group too, so its row is left alone
-        if let Some(db) = f.core.agents.db().cloned() {
-            let shots = crate::clock::Shots::new(&f.tree, "exec:end-unadopted");
-            shots.spawn("exec:end-unadopted", async move {
-                // asked per row, after the rows are read: a job started in between is live in the table by then
-                if let Err(e) = crate::proc_record::end_unadopted_jobs(
-                    &db,
-                    std::sync::Arc::new(|b, p, s| {
-                        draugr::groups::live_of(b, draugr::groups::Owner::JobStore)
-                            .iter()
-                            .any(|r| r.pid == Some(p) && r.start_time == Some(s))
-                    }),
-                )
-                .await
-                {
-                    tracing::warn!("{e}");
-                }
-            });
-        }
         // the job keys' events go to the user's connections, their audit to the graph
         if let Some(q) = r.queue() {
             let editors = f.editors.clone();
@@ -526,7 +508,8 @@ async fn decide_session_job(
 }
 
 pub async fn start(f: &Front, c: &Caller, p: StartParams) -> Result<Started, Error> {
-    start_as(f, c, p, None).await
+    // boxed: the start holds a whole job spec across its awaits, over the dispatch arm's bound (`agent_core::ARM_MAX`)
+    Box::pin(start_as(f, c, p, None)).await
 }
 
 // a job the hub starts for a command it doesn't trust: in `stjorn::host` (the orchestration gates make it)

@@ -288,7 +288,7 @@ fn a_frozen_job_whose_link_is_lost_is_detached_and_frozen_again_by_the_runners_l
 #[test]
 fn a_restart_keeps_a_frozen_job_here_frozen_and_freezes_again() {
     let j = frozen_on(Site::Local, 900);
-    let once = transition(&j, &Event::HubRestarted { alive: true }, &ctx(500));
+    let once = transition(&j, &Event::HubRestarted { found: ALIVE }, &ctx(500));
     assert!(once.is_ok(), "{once:?}");
     let (p, fx) = once.unwrap();
     assert_eq!(p, j.phase);
@@ -300,7 +300,7 @@ fn a_restart_keeps_a_frozen_job_here_frozen_and_freezes_again() {
 #[test]
 fn a_reboot_sends_a_frozen_job_back_to_the_queue() {
     let j = frozen_on(Site::Local, 900);
-    let r = transition(&j, &Event::HubRestarted { alive: false }, &ctx(500));
+    let r = transition(&j, &Event::HubRestarted { found: GONE }, &ctx(500));
     assert!(r.is_ok(), "{r:?}");
     let (p, _) = r.unwrap();
     assert!(j.spec.restartable);
@@ -316,7 +316,7 @@ fn a_reboot_sends_a_frozen_job_back_to_the_queue() {
     );
     let mut once_only = frozen_on(Site::Local, 900);
     once_only.spec.restartable = false;
-    let (p, _) = transition(&once_only, &Event::HubRestarted { alive: false }, &ctx(500)).unwrap();
+    let (p, _) = transition(&once_only, &Event::HubRestarted { found: GONE }, &ctx(500)).unwrap();
     assert!(ended(&p).is_some(), "{p:?}");
 }
 

@@ -1,4 +1,4 @@
-//! Fitting text to a pixel width (docs/develop/hub.md, "Rows: fitting"): the advances of the font file Emacs uses,
+//! Fitting text to a pixel width (docs/develop/hub.md, "Rows: fitting"): the advances of the font file the host uses,
 //! read with skrifa, summed per grapheme cluster (its first char's) and trimmed with an ellipsis to the width minus
 //! [`SLACK`]. The sum is an estimate (no shaping, kerning or hinting): the editor's fit guard measures each changed line once and reports a string it found
 //! wider ([`FontSet::measured`]), and that measurement wins from then on. Every char is asked of the editor once per
@@ -107,7 +107,7 @@ pub fn fit_in(m: &dyn Measure, face: Option<&str>, text: &str, width_px: f32) ->
     fit(m, &ink.role, text, width_px)
 }
 
-/// How advances are summed (decided by the measurement against Emacs: docs/develop/hub.md, "Rows: fitting").
+/// How advances are summed (decided by the measurement against the host: docs/develop/hub.md, "Rows: fitting").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rounding {
     /// The unhinted fractional advances, summed.
@@ -116,7 +116,7 @@ pub enum Rounding {
     PerGlyph,
 }
 
-/// The rounding the fitter uses: per glyph, as Emacs lays glyphs out on whole pixels. Measured against Emacs 31
+/// The rounding the fitter uses: per glyph, as the host lays glyphs out on whole pixels. Measured against the host 31
 /// (Nidhogg, GUI test image) on 40-char strings in Inter and JetBrains Mono at 11-16 px: largest error 4.0 px per
 /// glyph, 16.4 px fractional.
 pub const ROUNDING: Rounding = Rounding::PerGlyph;
@@ -175,7 +175,7 @@ impl Font {
     }
 }
 
-/// One role's font: a face (none when Emacs named no file) and the env's average width.
+/// One role's font: a face (none when the host named no file) and the env's average width.
 pub struct Role {
     pub font: Option<Font>,
     pub avg: f32,

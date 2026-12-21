@@ -218,26 +218,6 @@ pub fn ping(b: &saman::Blocking, socket: &Path, within: Duration) -> Ping {
     Ping::Silent
 }
 
-/// A v0 line to a Lisp hub, which serves it without a hello: METHOD with no params.  Whether it answered.  The
-/// connection stays until the answer is read: a Lisp hub that finds its client gone does not carry out a `shutdown`.
-pub fn v0_call(b: &saman::Blocking, socket: &Path, method: &str) -> bool {
-    let deadline = eykt::clock::real_now() + Duration::from_secs(2);
-    let Ok(mut s) = connect(b, socket, Duration::from_secs(2)) else {
-        return false;
-    };
-    let line = json!({"id": 1, "method": method}).to_string();
-    if s.write_all(format!("{line}\n").as_bytes()).is_err() {
-        return false;
-    }
-    let mut r = BufReader::new(s);
-    while let Ok(text) = read_line(&mut r, deadline) {
-        if serde_json::from_str::<Value>(&text).is_ok_and(|v| v["id"] == 1) {
-            return true;
-        }
-    }
-    false
-}
-
 /// The running hub's answer to which browser agent sessions get (`browser/found`), within WITHIN. The hub is the one
 /// owner of that answer: only it has the login shell's `PATH`. No connection to a hub is [`kanna::resolve::Hub::None`]
 /// (the caller looks in its own environment and says so); a hub that was reached and did not answer is `Silent`, never
@@ -808,7 +788,6 @@ mod tests {
             let (socket, taken) = stub(b, &dir, None);
             // a private directory: served
             assert_eq!(ping(b, &socket, Duration::from_secs(2)), Ping::Answered(7));
-            assert!(v0_call(b, &socket, "ping"));
             let mut c = Client::user_at(b, &socket, Duration::from_secs(2)).unwrap();
             assert_eq!(
                 c.call("status", json!({}), Duration::from_secs(2)).unwrap()["pid"],
@@ -820,7 +799,6 @@ mod tests {
             // open to others: each path refuses and nothing connects
             eitri::fs::set_permissions(b, &dir, std::fs::Permissions::from_mode(0o755)).unwrap();
             assert_eq!(ping(b, &socket, Duration::from_secs(2)), Ping::Absent);
-            assert!(!v0_call(b, &socket, "shutdown"));
             let e = Client::user_at(b, &socket, Duration::from_secs(2))
                 .err()
                 .unwrap();

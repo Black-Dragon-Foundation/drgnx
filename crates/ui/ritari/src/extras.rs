@@ -373,7 +373,7 @@ impl Dispatch<XdgSessionManagerV1, ()> for State {
                 return;
             }
         };
-        // the client's pid: a row reads its own Emacs's sessions, not another client's on the same display
+        // the client's pid: a row reads its own host's sessions, not another client's on the same display
         let pid = client.get_credentials(dh).ok().map(|c| c.pid);
         state.log_session(
             "get_session",

@@ -1,4 +1,4 @@
-//! The main wait's primitives on macOS (`crate::wait`): one kqueue for Emacs's fds, watched through a
+//! The main wait's primitives on macOS (`crate::wait`): one kqueue for the host's fds, watched through a
 //! `CFFileDescriptor` run-loop source; a kick source any thread signals; the sleep, which runs the run loop until an
 //! `NSEvent`; and the helper thread that `select`s on the fds kqueue refuses (`EINVAL`: some `/dev` files).
 //!
@@ -456,7 +456,7 @@ fn helper_loop(shared: &(Mutex<HState>, Condvar), ctl: i32) {
 }
 
 /// `select` on `regs` with no timeout; the ready ones into `out` (none on an error).  A signal caught on this thread
-/// (Emacs's SIGCHLD can land on any thread that does not block it) is no error: the `select` starts again, so the
+/// (the host's SIGCHLD can land on any thread that does not block it) is no error: the `select` starts again, so the
 /// sleep it serves still ends on a ready fd.
 fn blocking_select(regs: &[Reg], out: &mut Vec<Reg>) {
     let fits = |fd: i32| (0..libc::FD_SETSIZE as i32).contains(&fd);

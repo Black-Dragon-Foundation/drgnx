@@ -48,7 +48,7 @@ The macOS row (`aarch64-apple-darwin`, a cross-compile from Linux and the real l
 `drgnx-term` (crate `crates/hub/glugg`) runs one terminal: the PTY master, the program on it, the engine's
 `Terminal` and `RenderState`, and the key and mouse encoders. The engine's objects are not thread-safe, so the worker
 has **one thread**: a poll loop over the PTY, its socket and the socket's listener (`src/run.rs`). libghostty stays out
-of the hub's binary, and an engine crash ends one terminal, never the hub or Emacs.
+of the hub's binary, and an engine crash ends one terminal, never the hub or the editor.
 
 ```
 drgnx-term --socket PATH [--cols N] [--rows N] [--cell W,H] [--window N] [--dir DIR] -- PROGRAM [ARGS...]
@@ -190,7 +190,7 @@ The editor talks to its terminals through the hub (`runstav/src/methods/term.rs`
 | `term/text-range` | `id`, `from_key?`, `to_key?` | `{text}`; with no `from_key` from the oldest row the engine holds |
 | `term/close` | `id`, `signal?` | `true`, then `term/exit` |
 | `term/list` | | `[{id, pid, running, cwd, title, old, mine, orphaned, detached_at?, command, place?}…]`; 200 ms per worker, a silent one counts as running, one that ends before it answers is not waited for (its question goes with it); `mine`: it draws for this connection's session |
-| `term/session-end` | `keep?` (ids) | how many terminals of this connection's session were closed (a clean Emacs exit); those in `keep` detach and run on |
+| `term/session-end` | `keep?` (ids) | how many terminals of this connection's session were closed (a clean editor exit); those in `keep` detach and run on |
 | `term/attach` | `id`, `cols`, `rows`, `cell_px?` | `{id, view}`: an orphaned or detached terminal now draws for this session, from a reset; refused for one another live session has |
 
 **Events**, to the connection of the editor session that opened the terminal: `term/exit {id, code, signal}`,
@@ -247,10 +247,10 @@ again; a dead one's record and socket go. The worker's hello carries its `term` 
 marks the terminal "from before the update" (its program keeps running; the hub sends it nothing but `close`, and
 `term/list` shows it as old). A newer minor version is adopted as it is.
 
-**Session end:** an editor's `hello` names its Emacs session. When the last connection carrying a session closes, its
+**Session end:** an editor's `hello` names its editor session. When the last connection carrying a session closes, its
 terminals are **orphaned** at once (the worker is told `detach`: it draws nothing) and wait 60 seconds for a hello with
 that session (a dropped socket, a hub restart); then they are **detached**: `detached_at` goes into the record and
-every live session hears `term/detached {ids}`. Neither ends the program. A clean Emacs exit (`term/session-end`) ends
+every live session hears `term/detached {ids}`. Neither ends the program. A clean editor exit (`term/session-end`) ends
 the session's terminals at once, but those it names in `keep`, which detach at once (their record keeps no session).
 A terminal draws on the subscribed connection of its session (the editor's `drgnx-hub-session`): until one subscribes
 again, an adopted terminal or one whose editor dropped its socket draws nowhere; the subscription re-attaches it
@@ -258,13 +258,13 @@ again, an adopted terminal or one whose editor dropped its socket draws nowhere;
 hub restart while terminals are detached changes nothing: the records say so, and the grace does not start again.
 
 **Reattach:** `term/attach` takes an orphaned or detached terminal into the asking connection's session (never one
-whose session has a live connection: no stealing between two Emacs instances), writes the record, and sends the worker
+whose session has a live connection: no stealing between two editor instances), writes the record, and sends the worker
 `resize` with `redraw` (when the size is unchanged the worker sends the program's group SIGWINCH itself, so a
 full-screen program draws its screen again) and `attach` (a reset: the screen, then the backfill).
 
 **Lifetime alone:** the worker ends its program (SIGHUP) after `detached-keep` (from `term/config`, hours; default 24,
 0 never) with no editor attached, counted by the worker itself from the first moment it was told `detach` or lost its
-hub, so no hub or Emacs needs to run. A new worker counts from its start until its first attach.
+hub, so no hub or editor needs to run. A new worker counts from its start until its first attach.
 
 **Program running:** the worker answers `status` from the shell's OSC 133 marks (C: a command's output started, D: it
 ended), else from whether the shell has a child: Linux `/proc/<pid>/task/<pid>/children`, macOS `proc_listchildpids`.
@@ -277,65 +277,10 @@ the test container) and `tests/worker.rs` (`detached_keep_ends_a_worker_with_no_
 
 ## Remote terminals
 
-New Terminal in a remote folder (a TRAMP name) runs the user's login shell on that host, in that folder: the PTY, the
-worker and the engine stay local, the terminal's program is one command, and nothing is installed on the host
-(`modules/tools/drgnx-term-remote.el`).
-
-- **The command** (`drgnx-term-remote-command`, pure, from `tramp-dissect-file-name` and `tramp-compute-multi-hops`, so
-  `tramp-default-proxies-alist` counts): for the ssh-like methods (`ssh`, `sshx`, `scp`, `scpx`, `rsync`) `ssh -t [-p
-  PORT] [-l USER] [-J HOP,…] HOST 'exec /bin/sh -c SCRIPT'`, earlier ssh hops as `-J`; a last `sudo`/`doas`/`su` hop on
-  the same host runs there (`sudo -u USER -H --`, `doas -u USER`, `su -l USER -s /bin/sh -c`); a container method as
-  the only hop (`docker`, `podman`, `kubernetes`, `toolbox`, `distrobox`, `flatpak`) its own exec. Any other method
-  (`ftp`, `smb`, `adb`, a local `sudo`, …) gets eshell and a notice naming the method (`drgnx-terminal-new`).
-- **Its own connection, never TRAMP's**: TRAMP's ControlMaster is a child of Emacs (`ControlPersist=no`), so a
-  terminal multiplexed through it would end with Emacs and could not be reattached. The terminal's ssh gets no control
-  options: the user's ssh config decides (a persistent master of the user's own is joined), and a password, OTP or
-  host-key question shows in the terminal. Host-key checking is never weakened.
-- **The script** (`drgnx-term-remote-script`) is POSIX sh whatever the login shell (fish, csh) that parses ssh's
-  command line: it holds no quote, `!`, newline or backslash of its own, and the folder goes as `\0NNN` escapes for
-  `printf %b`, so every byte of a folder's name arrives. It goes to the folder (nothing when it is gone) and becomes the
-  passwd entry's shell, else `$SHELL`, else `/bin/sh`, as a login shell.
-- **Environment** (`drgnx-term--remote-env`): the local terminal's, without the local-only `DRGNX_SERVER_NAME`,
-  `EDITOR`, `VISUAL`, `GIT_EDITOR`; `TERM=xterm-256color` and no `TERMINFO` with `drgnx-term-ssh-terminfo` `fallback`.
-  With `install` the command is `/bin/sh etc/shell/drgnx-ssh-terminfo.sh SCRIPT ARGS…`, in the terminal's PTY: the
-  first time for a host it sends Ghostty's entry to the host's `tic -x -` (both ssh's prompts show in the terminal)
-  and records the outcome in `<state>/terminal-ssh-hosts`, the file the shell integration's `ssh` keeps.
-- **The worker** runs locally in the home folder; `term/open`'s `remote` (TRAMP's prefix, `/ssh:host:`) goes into
-  the registry and `term/list`, so a reattach knows its host.
-- **Folders** (`drgnx-term--remote-cwd`): an OSC 7 `file://HOST/PATH` (or `kitty-shell-cwd://`) sets
-  `default-directory` to the prefix plus PATH, unchecked (no wait on the connection). The first host named is learned
-  as the terminal's own; another host's (an ssh typed inside) is not followed. A bare path is never the host's.
-- **Links**: a `file://` link opens the file on the host through TRAMP, never a local one.
-- **Clipboard**: an OSC 52 write from a remote terminal follows `drgnx-term-remote-clipboard-write` (`ask`, the
-  default: a notice "HOST wants to set the clipboard" whose command, Answer Clipboard Request, offers Allow, Always for
-  HOST (written to `drgnx-term-remote-clipboard-hosts` in your settings) and Deny; the text is never shown). Reads stay
-  refused.
-- **Running program**: the local program is ssh, always running, so only OSC 133 marks say a remote shell is at its
-  prompt; without them a remote terminal counts as running.
-- **Lost connection**: ssh's exit 255 keeps the buffer with "Connection lost (exit 255)" and **Reconnect**
-  (`terminal-reconnect`: the same command in a new terminal in that buffer).
-- **Title**: a remote terminal's buffer, and so its tab, is named after its host (`*terminal: HOST*`, then `HOST:
-  TITLE`); its tab shows the server icon (the buffer-local `drgnx-chrome-tab-icon`, which any buffer may set to name
-  its tab's icon instead of its file kind's).
-
-**Tests:** `test/unit/term-remote-test.el` (the command per method, hops, sudo/doas/su, containers, refused methods;
-the folder through sh, bash, zsh and fish; the environment; `install`'s script; folders, links, the clipboard,
-Reconnect, a reattached remote terminal) and the ssh row, `test/ssh/term-ssh-test.el`, which runs only through
-`test/container/ssh-row.sh`:
-
-```
-DRGNX_TEST_IMAGE=<the line's drgnx-test image> DRGNX_RATATOSKR_BIN=target/debug/ratatoskr test/container/ssh-row.sh
-```
-
-It builds `drgnx-test-ssh:<hash>` on the test image (`Containerfile.ssh`: sshd, ssh, tcsh, sudo, tic; tagged by a hash
-of that file and the base's image id, so a new base rebuilds it) and runs the batch tier on `test/ssh/`. The first
-test starts sshd on 127.0.0.1:2222 inside the container with keys and users (fish, tcsh, a password user, sudo) made
-there; the terminals' ssh reads a config from the run's folder (a wrapper first on PATH adds `-F`). Rows: fish and
-csh users reach a folder with a quote and a space; a sudo hop reaches root; OSC 7 follows the host, not a foreign
-one; an OSC 52 write asks; a dropped connection shows Reconnect and reconnects; `install` sends the terminfo after two
-password prompts in the terminal; a remote terminal kept at quit is reattached by the next Emacs, the same shell. With
-no image to be had the script exits 75, "image refused", never skipping. CI runs it as the tiers workflow's `ssh` job,
-on every push (`docs/develop/ci.md`).
+A terminal opened for a remote folder has its worker local and its program one `ssh` command. `term/open`'s `remote`
+(a host prefix such as `/ssh:host:`) goes into the registry (`registry.rs`) and `term/list`, so a reattach knows its
+host, and the worker sends direct image data only (see Images). The client builds the command; the hub keeps no ssh
+state of its own.
 
 ## Images
 
@@ -372,11 +317,8 @@ into it (`crates/hub/glugg/src/image.rs`, `gallery.rs`):
   nothing; a refused canvas shows its alt.
 - **Rows.** A row a placement covers carries a text property `drgnx-term-image` `[FILE X Y W H ALT]` on the cells it
   covers (the row padded to them; kitty placeholder cells, U+10EEEE, are blank): its rectangle of the canvas, one cell
-  row tall. Where placements overlap, the higher z wins. Lisp (`drgnx-term--draw-images`, from the view's PATCHED)
-  gives those cells `display ((slice X Y W H) IMAGE)`, IMAGE from `create-image FILE 'png nil :scale 1 :ascent 100`,
-  kept per buffer (an LRU of 64, `image-flush` on eviction), so no line grows and the canvas is sharp at any scale (the
-  cell size already counts the frame's scale). Where PNGs cannot be drawn (a text terminal, no PNG support) or FILE is
-  `""`, the first row shows ALT, `[image 640×480]`, in `drgnx-term-image-alt`.
+  row tall. Where placements overlap, the higher z wins. The client draws those cells as a slice of the canvas; where
+  it cannot draw a PNG or FILE is `""`, the first row shows ALT, `[image 640×480]`.
 - **File lifetime.** A file lives while a row the editor holds names it: when the last such row is replaced, trimmed or
   removed and the editor acked that patch, it goes. Over `image-disk-max` the oldest file no screen row shows goes and
   the rows above the screen that named it are sent again showing the alt. The directory goes with the worker.
@@ -386,159 +328,17 @@ into it (`crates/hub/glugg/src/image.rs`, `gallery.rs`):
 - **Animation.** Each frame calls `ghostty_kitty_graphics_animation_tick`; the next frame is due when it says, at most
   `image-fps` a second, and only while a window shows the terminal: the editor sends `term/visible` from the same
   window-change hook as the resize.
-- **Layers.** Emacs draws a slice instead of the cells' text, so an image under the text (`z < 0`) shows as if on top.
+- **Layers.** A slice is drawn instead of the cells' text, so an image under the text (`z < 0`) shows as if on top.
 
 The worker's tests (`tests/images.rs`) draw a kitty PNG, a sixel (the text after it in order) and a sized iTerm2 image
 and read the canvases back; DECRQSS still answers and `inline=0` is refused; a remote terminal's temporary file is
 refused and the file medium is off; a canvas goes after the ack that dropped its last row and the directory with the
 worker; over `image-disk-max` a row above the screen shows its alt; an animation's next frame is due only while
-visible; a row that scrolled past unseen comes back by the backfill with its image. The editor's rows (`test/unit/term-test.el`) show
-a sixel's alt in batch Emacs and its slice where PNGs can be drawn, and send `term/visible`. The GUI rows
-(`test/ui/term-gui-test.el`) read the frame's pixels: a sixel, a kitty PNG placed on two cells by two and an iTerm2
-image sized two cells by two are each red in their first cell row, blue in their second, nothing past their cells,
-the text after them on the next row; a kitty animation shows both its frames in turn; an image under the text
-(`z=-1`) covers the text's cells; and a terminal kept at quit (coloured text and that
-image) is drawn by the next Emacs pixel for pixel as before, the cursor's row aside. `image.rs`'s own tests cut sequences split at every byte, bound sixels before decoding and size iTerm2 images.
-
-## The editor's side
-
-`modules/tools/drgnx-term.el` (module `tools/term`; New Terminal calls `drgnx-term-start DIR [COMMAND]` when
-`drgnx-term-usable-p`). Lisp inserts rows, places the cursor, sends input and runs commands; the worker computes.
-
-- **Open:** `term/open` goes on the subscribed connection, the one the rows come back on, with the window's size in
-  cells, the program's whole environment (`drgnx-term-env`; `TERM` and `TERMINFO` from `drgnx-term--term-entries`:
-  `xterm-ghostty` only while `<data>/terminfo/x/xterm-ghostty` exists (`78/` on macOS, whose file system ignores case); `COLORTERM`, `INSIDE_EMACS`; the shell
-  integration's `DRGNX_TERMINAL`, `TERM_PROGRAM`, `GHOSTTY_SHELL_FEATURES`, `DRGNX_TERMINAL_SHELL`,
-  `DRGNX_TERMINAL_SSH`, with Ghostty's other variables unset; then `drgnx-terminal-environment`, then this Emacs's;
-  the shell side is `etc/shell/drgnx.*`, docs/guide/shell.md) and the window `drgnx-term-scrollback-lines`. Its answer attaches the buffer to the view
-  `term:<id>` in the class `term` (one class for every terminal: the worker builds rows for cells, so a text scale or
-  a font change never re-pairs the buffer, and no `view/env` is sent). A reset that came before the answer found no
-  buffer, so the answer sends `view/resync` when nothing was applied yet. With no subscription the buffer waits and
-  `drgnx-hub-connect` runs; the subscription opens it.
-- **What an open reuses** (memos, `core/drgnx-memo.el`, activated by the module's setup): the environment (`term-env`,
-  one per session, built again when `process-environment` is set or bound to another list, a terminal setting it is
-  made of changes, the terminfo entry appears or goes, or the server starts or stops; the epoch `term-env-set` watches
-  `process-environment`, since `setenv` edits it in place), the `colours` of the config (`term-colours`, per frame
-  and weak on it, read again after a theme change or a change of `drgnx-term-palette-generate` / `-harmonious`: the epoch
-  `term-theme`; with the first on it carries 259 entries, the 240 colours above the 16 made in OKLab by
-  `drgnx-term--palette-extended`, which the worker takes whole) and the word syntax table (`term-word-syntax`,
-  one for every terminal buffer, per value of `drgnx-term-selection-word-chars`). Together they were ~38 kB of an
-  open's ~78 kB of allocation.
-- **The view type `drgnx-term-view`:** `:delay 0` (no throttle; the 4 ms slices stay), `:ack t`, `:epoch-reset nil`,
-  `:follow-tail t`. Its PATCHED puts the inserter's overlays back, then point and the cursor on the cursor's row and
-  column (`cursor-type` from the shape: block `box`, hollow `hollow`, bar `(bar . 2)`, underline `(hbar . 2)`; not
-  visible: nil). A cursor past the row's last character (trailing blanks are not sent) is drawn by an overlay's
-  `after-string` of blanks whose last carries `cursor`.
-- **Theme:** a theme enabled or disabled bumps `term-theme` and repaints every terminal from the faces
-  (`drgnx-view-patch-repaint`): rows keep their keys; the workers get the new `colours` in a `term/config`. A face
-  changed without a theme (`set-face-attribute`) reaches a new terminal's worker only after the next theme change.
-- **Scrollback:** `drgnx-term-scrollback-lines`'s `:apply` sends `term/config` `scrollback-lines` to every worker,
-  which removes the oldest rows or backfills; window-start reaching the buffer's top sends `term/fetch` with the first
-  row's key (one at a time; not again for the same top row once the worker said nothing is missing).
-- **Input:** `term/key` from `drgnx-term-send-event` (`drgnx-term--event-key`: the event's base key, its modifiers
-  and the text a printable key types) and `term/text` (`drgnx-term-send-string`). `drgnx-term-mode-map` binds every
-  raw key (control, meta, the named keys) to `drgnx-term-send-event`; `drgnx-term-apply-keys` takes out the keys the
-  active profile keeps for drgnx (`drgnx-terminal-key-split`, with `drgnx-term-reserved-keys`), on every key-stack
-  change. The split lists the profile's keys in `drgnx-term-mode-map` itself too (`drgnx-terminal--map-bindings`: Find
-  on C-f, Paste on C-y in the Emacs profile), whatever their first key: they reach drgnx, not the program, and the key
-  sheet's "In the terminal" section names them. Those keys sit in the map's key layer (docs/develop/key-layers.md), so
-  the raw binding of their first event has to go, or it would shadow the layer. `term/paste` sends the kill ring's newest entry (bracketed by the engine when the program asked).
-- **Key repeats and releases** (Nidhogg only): a key read with `nidhogg-last-key-repeat` set goes as `action`
-  `repeat`. While the selected window shows a terminal whose `term` says `key_events`, or a key pressed in one is
-  held, `drgnx-term--key-gate` sets `nidhogg-key-events`, so releases arrive as `key-release` special events
-  (`special-event-map`, bound by the module's setup and taken out by its teardown). A press sent to such a terminal is
-  remembered in `drgnx-term--held` (by `event-basic-type`, 32 at most), and `drgnx-term-key-release` sends its release
-  to that terminal, with the modifiers held at the release, wherever the keyboard is now. A terminal that loses the
-  selection (`drgnx-term--selected`), or Emacs losing the focus (`after-focus-change-function`), releases what it holds.
-- **Mouse:** the mouse bindings are menu-item filters that answer only while the patch's `term` says
-  `mouse_tracking`; then `term/mouse` carries the cell (`drgnx-term--mouse-cell`: the screen row counts from the
-  buffer's last `rows` lines). Focus changes (`window-selection-change-functions`, buffer-local) send `term/focus`.
-- **Copy mode** (`drgnx-term-copy-mode`) pauses the view (`drgnx-view-patch-pause`) and swaps in a map with only
-  `C-g`; leaving draws the kept patches. `drgnx-term-find` sends `term/search` up from the cursor; the worker sends the
-  matches in the buffer's rows as the view's model (a `view-model` reset: list `matches`) before it answers. The
-  event and the answer come on different paths, in either order: the first match is shown once both are here (the
-  answer names the model's version; `drgnx-view-model-functions` says when a model is queued, and
-  `drgnx-view-model-apply-queued` applies it at once, since a terminal's rows name no model). It enters copy mode
-  at the first match, marked by the face `drgnx-term-search-selected`. Find again with the same text in copy mode,
-  `drgnx-term-find-next` and `drgnx-term-find-previous` walk the list in Sjá (`drgnx-view-nav`, wrapping) and read the
-  match's `key`, `col` and `len` fields: no hub call; a match whose row the buffer no longer draws is passed over. A
-  `view/resync` with `model` sends the last model again as a reset, rows untouched; an attach starts the model again.
-- **Links:** the worker sends an OSC 8 run as the row prop `drgnx-term-link`, on every row it sends: a screen cell's
-  link is read through a viewport point, a row above the screen (scrolled off, a backfill, `term/fetch`) through a
-  history point (row `scrollback rows - N` for viewport row `-N`: the engine's viewport never scrolls); PATCHED gives such runs `mouse-face` and a keymap, and `drgnx-term-open-link` opens a local `file://` URI with
-  `find-file-other-window`, anything else with `browse-url`. With the rows held in Sjá (below) the worker also makes each
-  plain address a `drgnx-term-link` run (`style::link_urls`, setting `link-url`: a scheme `http(s)`, `ftp(s)` or
-  `file`, then up to a space, quote or bracket, without a sentence's last punctuation; text an OSC 8 link covers is left
-  alone), the draw gives every link run its keymap as it inserts it, and after the draw `drgnx-term--match-links` runs
-  only your patterns (`drgnx-term-link`, `(REGEXP TARGET)`), over the text that changed and only when you set some.
-  Without Sjá, `drgnx-term--match-links` gives the same props to text with no OSC 8 link that your patterns or, with
-  `drgnx-term-link-url`, a plain URL matches, per patched row.
-- **Rows held in Sjá** (a Nidhogg with `nidhogg-view-rows`): `term/open`
-  and `term/attach` carry `rows_in_sja`, the patches come to Sjá on the raw `view-model` line, and the buffer draws
-  Sjá's edits (`drgnx-term--attach-view`). Per property the draw puts, an image slice gets its display
-  (`drgnx-term--sja-image`); per stop, a wide cell its fit (`drgnx-term--sja-stop`, the cell guard's memo); after a
-  draw, the cursor is placed by its row's start in Sjá (`drgnx-view-sja-row-start`) and your link patterns run.
-- **Resize:** a window change (`drgnx-state` `windows-changed`) debounces 50 ms per buffer
-  (`drgnx-timer-debounce`), then sends `term/resize` with the selected window's size.
-- **Events:** `term/cwd` sets `default-directory`, `term/title` renames the buffer, `term/progress` sets
-  `mode-line-process`, `term/notify` is a notice of the source `term`, `term/clipboard-write` is a `kill-new` when
-  `drgnx-term-clipboard-write` allows it (sent to the worker as `term/config` `clipboard-write`). Clipboard reads
-  (OSC 52 `?`) are answered with an empty clipboard unless `drgnx-term-clipboard-read` is `ask`: then the worker (its read callback, installed only then: it also turns on kitty paste events) sends `clipboard-read {req, primary}` on its hub socket and waits there (`ask.rs`; the terminal's output stops meanwhile, other lines from the hub are kept for its loop) for the hub's `clipboard-reply {req, text}`, which the hub sends itself with no text 30 s after the read on its own clock (`CLIPBOARD_WAIT`; a test's clock under `--test-clock`) when the editor has not answered, so the worker never times a read on the wall; the hub relays them as the event `term/clipboard-read` and the method `term/clipboard-reply {id, req, text?}` (none: denied). Lisp (`drgnx-term--read-asked`) posts a notice naming the terminal and whether it is remote, its command asks Allow or Deny (Allow: the kill ring's head), 30 s without an answer or a closed terminal deny. While the subscription is down, or before the terminal opened, input queues per buffer,
-  at most `drgnx-term-queue-max` (4096) bytes, and goes on `drgnx-hub-connected-functions`.
-- **Session:** every hello carries `drgnx-hub-session`; the subscription re-attaches this Emacs's terminals after a
-  dropped socket or a hub restart (see [Lifetime](#lifetime)).
-- **End:** `term/exit` runs `drgnx-term-exit-functions` in the buffer (Export Keys forgets the typed keys there), then
-  kills a shell's buffer, and leaves a command's with its status in `mode-line-process`. Killing the buffer sends
-  `term/close`. Turning the module off kills every terminal buffer.
-- **Quitting:** `drgnx-term--running-buffers` asks `term/list` (at most `drgnx-term-list-wait`, 0.2 s, through
-  `drgnx-hub-call-sync`) for the open terminals whose program runs; no answer counts them all. With
-  `drgnx-term-on-quit` `ask` they go to core's `drgnx-session-keepable-functions` (`drgnx-term-keepable`), and the
-  quit question offers Keep Running, Close Them or Cancel (`drgnx-session-quit-keep`); with `close` they go to
-  `drgnx-session-running-functions` (`drgnx-term-running`), asked about as any running program; with `keep` nothing
-  asks. `kill-emacs-hook` sends `term/session-end` with `keep` (`drgnx-term--kept-at-quit`): every open terminal for
-  `keep`, the running ones for Keep Running or a quit that could not ask, none for Close Them or `close`.
-- **Reattach:** when the subscription comes up, and on `term/detached`, `drgnx-term--look` asks `term/list` and
-  offers the rows that are orphaned or detached, not this session's and shown by no buffer here
-  (`drgnx-term--offered-rows`; ids from the hub, never a Lisp cache): `drgnx-term-reattach` `ask` posts one notice
-  that runs Reattach Terminal (Reattach All, Choose… or Close Them), `always` opens them at once, `never` leaves them
-  to the command. `drgnx-term-reattach-one` makes a `drgnx-term-mode` buffer where the terminal was shown (`place`),
-  sends `term/attach` at its window's size, and on the answer attaches the view and sends this Emacs's settings.
-- **Callers:** Export and Import Keys run `drgnx secrets` through `drgnx-term-start` (else `term`); the key sheet's
-  "In the terminal" section is on core's `drgnx-surfaces-cheatsheet-sections`; `drgnx-term-mode` is an input mode for
-  the modal engines and Close Pane, and the panel's Terminal tab takes its buffers.
-
-**Tests:** `test/unit/term-test.el` (`drgnx-term/`, a gated hub with the real worker: the shell in a worker, echo,
-a flood backfilled, the scrollback setting both ways, undo off, input queued while the hub is away, a theme change
-without a reset, a tty frame), `test/unit/term-cells-test.el` (`drgnx-term-cells/`: the cell guard with a fixed
-measure) and the GUI rows `test/ui/term-gui-test.el` (`drgnx-term-gui/`: wide cells align, CJK, emoji and a joined
-emoji among them, cursor shapes).
+visible; a row that scrolled past unseen comes back by the backfill with its image. `image.rs`'s own tests cut sequences split at every byte, bound sixels before decoding and size iTerm2 images.
 
 ## Settings
 
-Every option of Ghostty's configuration has a row in `drgnx-term-settings-options`
-(`modules/tools/drgnx-term-settings.el`): `live` (a `drgnx-term-<option>` setting that applies to open terminals),
-`spawn` (new terminals), `face`, `mapped` (an existing drgnx or Emacs setting), `later` or `none` (with the reason).
-`test/fixtures/ghostty-options.txt` pins Ghostty's list (204 options, read 2026-11-07); a new upstream option is added
-there and given a row, or `drgnx-term-settings/every-ghostty-option-is-classified` fails.
-`docs/reference/terminal-settings.md` is generated from the table (`drgnx-term-settings-write-reference`; the test
-`reference-is-generated-and-current` prints the command).
+The worker takes its options as one `term/config` at `term/open` and again when a setting changes: the rows of
+`WorkerConfig` in `crates/hub/glugg/src/worker.rs` (scrollback lines and bytes, the clipboard, the enquiry answer, the
+image limits and `remote`) are the list. The scope's `memory_max` and `tasks_max` shape `term/open`.
 
-- **The worker's live settings** go as one `term/config` (`drgnx-term--worker-config`): at `term/open`, from each
-  setting's `:apply` (`drgnx-term--apply-config`) and on a theme change. `colours` carries the faces' foreground,
-  background and cursor (`drgnx-term-default`, `drgnx-term-cursor`) and, when all 16 resolve, `drgnx-term-color-0`
-  to 15, as `#rrggbb` through `core/drgnx-color.el`; the worker sets them as the engine's defaults, so OSC 10, 11, 12
-  and 4 read the theme back. `cursor-style` sets the default DECSCUSR style and resets the cursor to it.
-- **drgnx's live settings** are read where they act: the copy filter (`filter-buffer-substring-function`: trailing
-  spaces, the codepoint map), `mouse-drag-copy-region` (copy on select) and the word syntax table, set per buffer
-  by `drgnx-term--set-locals` (`:apply` `drgnx-term--apply-local`); paste protection reads the meta's
-  `bracketed_paste`; the mouse filters read `drgnx-term-mouse-reporting` and `-shift-capture`; OSC 133 C and D time a
-  command for notify-on-command-finish; `drgnx-term--confirm-close` is a buffer-local `kill-buffer-query-functions`
-  that asks only inside a command (turning the module off asks nothing).
-- **Spawn settings** shape `term/open`: `drgnx-term-command`, `-env` (over drgnx's entries), `-term`, `-input` (typed
-  once the terminal opens), `-working-directory` (New Terminal), and the scope's `memory_max` / `tasks_max`.
-- **Not built:** `palette-generate`, `palette-harmonious`, `minimum-contrast`, `clipboard-read`,
-  `cursor-click-to-move`, `link`, `link-url` (rows of class `later`).
-
-**Tests:** `test/unit/term-settings-test.el` (`drgnx-term-settings/`), the gated
-`drgnx-term-settings/live-setting-reaches-worker` in `term-test.el`, the worker's `settings_reach_the_engine`, and the
-fleet row `cgroup_memory_limit_reaches_scope`.

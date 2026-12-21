@@ -28,7 +28,7 @@ At submit the hub records what a job runs on in its folder's `facts.json` (`vord
 
 - **tree key:** the commit's tree id from the hardened capture (`sleipnir::sync::capture`: no hook, fsmonitor or outside
   config runs), plus `+` and the first 16 hex digits of the overlay's input key when anything is uncommitted;
-- **env stamp:** this machine's `emacs`, `rustc` and `cargo` `--version` lines (as `core/drgnx-affected.el`'s stamp),
+- **env stamp:** this machine's `rustc` and `cargo` `--version` lines (`leidangr::exec::env_stamp`),
   with a container job's image; a job a runner took reads `runner NAME`;
 - **platform:** `OS-ARCH/local`, or `runner/NAME`;
 - **selector:** the folder relative to the tree's top, the command, and `DRGNX_TEST_SELECTOR` / `DRGNX_TEST_ONLY` when
@@ -183,7 +183,7 @@ from their merge base and needs a note for:
 A note is a line of the merge commit's message:
 
 ```text
-Merge-note: core/x.el:12-18 ours=1a2b3c4 theirs=5d6e7f8 resolution=both | the new key and the renamed one both stay
+Merge-note: src/x.rs:12-18 ours=1a2b3c4 theirs=5d6e7f8 resolution=both | the new key and the renamed one both stay
 ```
 
 `resolution` is `ours`, `theirs`, `both` or `new`; the reason after `|` is required. Each cited commit (7 characters
@@ -265,9 +265,8 @@ every push of a job recorded with one.
 
 1. The **test commit** is the first commit. It may touch any file: an inline `#[cfg(test)] mod tests` is fine.
 2. A hub job at the test commit's tree (its tree key) failed rows of class `assert`. A `build` row counts only when
-   the pack's `compile_fail_reds` has its language (cargo's `build` rows are Rust, an ERT row Emacs Lisp) and it
-   names a symbol the task's non-test change adds (an item or field of a Rust file above its `#[cfg(test)]`, an Emacs
-   Lisp definition). A `timeout`, `error` or `infra` row is not a red, and a run with no other failing row is no run
+   the pack's `compile_fail_reds` has its language (cargo's `build` rows are Rust) and it
+   names a symbol the task's non-test change adds (an item or field of a Rust file above its `#[cfg(test)]`). A `timeout`, `error` or `infra` row is not a red, and a run with no other failing row is no run
    ("Evidence"). A test commit whose tests pass at it (the implementation came with them) is held.
 3. A job with the same selector and env stamp at the tip passed the same rows (for a build red: failed none).
 4. The test commit's test lines (a test path's added lines, a Rust file's below its `#[cfg(test)]`) are still at the
@@ -298,8 +297,8 @@ judged by. A tip that edits one is a `code.ci-config` change at its merge (`runn
 
 ## The Flow lens
 
-`work/flow/subscribe {view, map, job?}` opens the Work space's fourth lens view (`modules/tools/drgnx-work-flow.el`;
-`F` from any lens view). It is a hub-fed view like the Board (`work::trail`): the hub reads the job (the named one,
+`work/flow/subscribe {view, map, job?}` opens the Work space's fourth lens view
+(`F` from any lens view). It is a hub-fed view like the Board (`work::trail`): the hub reads the job (the named one,
 else the newest running job), its tasks and their evidence, its rule pack, its merge queue (ready and batch) and its
 open `gate` cards, and builds the model and the rows (`work::trail::flow`, pure):
 
@@ -309,8 +308,7 @@ open `gate` cards, and builds the model and the rows (`work::trail::flow`, pure)
   before then the run shows neither;
 - a row per task, a column per gate: Brief, Red first, Build, Author check, Merge batch, Review, each heading with its
   Lucide icon. Each cell is a chip in its state's face (`drgnx-work-flow-chip-ok` passed, `-run` running, `-held`
-  held, with a lock, `-err` failed, `-wait` waiting; drgnx-work-flow.el, the UI font over the theme's chips; under
-  drgnx's themes, where boxes take Nidhogg's `:fit text`, a pill as the mockup's `.g`: padded 6 by 3 px in its own
+  held, with a lock, `-err` failed, `-wait` waiting; the UI font over the theme's chips; a pill as the mockup's `.g`: padded 6 by 3 px in its own
   colour, fully rounded and as tall as its text, the fill confined to it on the 30 px rows), an empty
   ring where a gate has nothing yet, and the label face where the pack has no such gate or a gate waits on another
   ("waits red"). Red first is the oldest red run's failing rows ("N failed · base"; "no red · held" at review
@@ -335,10 +333,10 @@ open `gate` cards, and builds the model and the rows (`work::trail::flow`, pure)
   (the batch's across the table without a push gate), each row of a card filled to its edge in
   `drgnx-work-flow-card`. A machine's line names each check in the code face (`drgnx-work-flow-code`) with its tick
   after it; a member's line has its tip in the code face and what the queue said to it right-aligned; the batch ends
-  with what a red does (each tip reruns alone). The rings and the rows' rules are Glitnir blocks (Nidhogg's `glitnir-blocks`): the hub
+  with what a red does (each tip reruns alone). The rings and the rows' rules are Glitnir blocks: the hub
   marks them on the rows with the text property `drgnx-work-flow-block` (`["ring" ID X0 X1]` on a card's span of each
   of its rows, `["rule" KEY X0 X1]` on the headings and each task row, device px; on a GUI the column heads are 24
-  logical px high and each task row 30, as in the mockup, by a 1 px space that high first on the row), and drgnx-work-flow.el turns the
+  logical px high and each task row 30, as in the mockup, by a 1 px space that high first on the row), and the client turns the
   marks into the window parameter after each patch, only when they changed (ring radius 8 in `drgnx-border` over
   `default`, rules in `drgnx-border-subtle`; faces, so a theme change recolours them). The selected task's row (the
   row `task:ID`, not its chip in the strip) gets the mockup's accent, a `bar` block 2 logical px wide at its left edge

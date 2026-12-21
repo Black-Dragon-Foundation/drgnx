@@ -533,7 +533,8 @@ proptest! {
         build_idle_s in 0u64..200_000,
         other_idle_s in 0u64..400_000,
     ) {
-        use forseti::disk::{DiskItem, DiskRules, ItemKind, ItemState, state_of};
+        use forseti::disk::policy::{DiskPolicy, KindPolicy, defaults_kind};
+        use forseti::disk::{DiskItem, ItemKind, ItemState, state_of};
         use std::collections::BTreeSet;
         let item = DiskItem {
             id: "x".into(),
@@ -550,7 +551,16 @@ proptest! {
             sizing: Default::default(),
             trust: JobTrust::Private,
         };
-        let r = DiskRules { build_idle_s, other_idle_s, recording_idle_s: 0, ..DiskRules::standard() };
+        let idle_s = if matches!(item.kind, ItemKind::BuildDir | ItemKind::Output) {
+            build_idle_s
+        } else {
+            other_idle_s
+        };
+        let mut r = DiskPolicy::default();
+        r.kinds.insert(
+            item.kind,
+            KindPolicy { idle_s: Some(idle_s), ..defaults_kind(item.kind) },
+        );
         let active: BTreeSet<String> = ["x".to_string()].into();
         let pins: BTreeSet<String> = if pinned { active.clone() } else { BTreeSet::new() };
         prop_assert_eq!(state_of(&item, now, &active, &pins, &r), ItemState::Active);

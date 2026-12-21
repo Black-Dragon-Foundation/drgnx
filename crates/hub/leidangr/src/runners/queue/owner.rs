@@ -402,9 +402,31 @@ fn run(
             }
             Msg::Restore { kept, alive, reply } => {
                 q.restore_kept_in(core, *kept);
-                fx.outcomes
-                    .append(&mut q.restart_in(b, core, &|id| alive.contains(id), now));
-                restores.push(reply);
+                let found = alive.found(b);
+                fx.outcomes.append(&mut q.restart_in(b, core, &*found, now));
+                // the jobs here that still run after the restart: their processes were adopted
+                let adopted: HashSet<String> = core
+                    .store
+                    .live_all()
+                    .into_iter()
+                    .filter(|j| {
+                        matches!(
+                            j.phase,
+                            jb::Phase::Running {
+                                site: jb::Site::Local,
+                                ..
+                            } | jb::Phase::Frozen {
+                                site: jb::Site::Local,
+                                ..
+                            } | jb::Phase::Stopping {
+                                site: jb::Site::Local,
+                                ..
+                            }
+                        )
+                    })
+                    .map(|j| j.id.clone())
+                    .collect();
+                restores.push((reply, adopted));
                 core.wake = core.wake.or(Wake::BOTH);
                 driven = true;
             }
@@ -541,10 +563,10 @@ fn run(
     Queue::write_disk_rows(core);
     // the restore is answered when what it decided is on the disk, and after what it gave the job layer (the same file
     // thread, in order): the job layer then runs its restart story over it
-    for r in restores {
+    for (r, adopted) in restores {
         core.gate.push(Box::new(move |_, q, _| {
             q.files.run(Box::new(move |_b| {
-                saman::delivered(r.send(()), "restore reply");
+                saman::delivered(r.send(adopted), "restore reply");
             }));
         }));
     }
@@ -556,8 +578,8 @@ fn run(
         let state = core.store.close(b, jb::CLOSE_BOUND);
         core.end_turn(b, q);
         core.gate.drop_all();
-        if matches!(state, jb::WriterState::Stuck { .. }) {
-            q.writer_stuck(b, core, &state);
+        if matches!(state, urdr::StoreState::Stuck { .. }) {
+            q.writer_stuck(core, &state);
         }
     }
     q.writer_look(core);
@@ -719,16 +741,29 @@ impl Queue {
         .await
     }
 
-    /// The restart story: KEPT put back, the store's restart over the jobs ALIVE says still run here. Until it has run
-    /// the owner holds every other message.
+    /// The restart story: KEPT put back, and the store's restart with the kernel's word on each job's process here. Until
+    /// it has run the owner holds every other message. The jobs here whose processes it adopted.
+    pub async fn restore(&self, kept: Kept) -> villa::Result<HashSet<String>> {
+        self.mail
+            .ask(|reply| Msg::Restore {
+                kept: Box::new(kept),
+                alive: Alive::Kernel,
+                reply,
+            })
+            .await
+    }
+
+    /// [`Queue::restore`] for a test's queue, whose jobs have no real process: the jobs in ALIVE live, the others are gone.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn restore_owned(&self, kept: Kept, alive: HashSet<String>) -> villa::Result<()> {
         self.mail
             .ask(|reply| Msg::Restore {
                 kept: Box::new(kept),
-                alive,
+                alive: Alive::Ids(alive),
                 reply,
             })
             .await
+            .map(|_adopted| ())
     }
 
     /// F run on the owner thread over the state, with its answer. F may use the queue's methods, never `ask` (an error
@@ -862,16 +897,17 @@ impl Queue {
         st.gate.drop_all();
         // a writer stuck past the bound: no rebuild in this process. The forced end ends it, and the next start rebuilds
         // from the store
-        if matches!(state, jb::WriterState::Stuck { .. }) {
-            self.writer_stuck(b, st, &state);
+        if matches!(state, urdr::StoreState::Stuck { .. }) {
+            self.writer_stuck(st, &state);
             return false;
         }
-        // the next writer opens with the end of the old one: no path opens beside a writer that has not ended
-        let Some(ended) = st.store.ended() else {
+        // the next writer opens with the end of the old one, on the same disks (the hub's): no path opens beside a writer
+        // that has not ended
+        let (Some(ended), Some(disks)) = (st.store.ended(), st.store.disks()) else {
             tracing::error!("runners: the old job store's writer has no end: no rebuild");
             return false;
         };
-        let mut store = match jb::Store::open_writer_after(b, &self.store_file, &ended) {
+        let mut store = match jb::Store::open_writer_after(b, &self.store_file, &ended, &disks) {
             Ok(s) => s,
             Err(e) => {
                 tracing::error!(
@@ -946,12 +982,12 @@ impl Queue {
     /// The job store's writer is STATE (`Stuck`): the stall record (the writer, its call, since when), then the forced
     /// end. When the forced end returns (a test's), the owner waits for the writer to end: it never ends before it, so
     /// the hub's lock goes only with the process, and the bound of this wait is the forced end.
-    pub(super) fn writer_stuck(&self, b: &saman::Blocking, st: &mut Core, state: &jb::WriterState) {
-        if let jb::WriterState::Stuck { since, call } = state {
+    pub(super) fn writer_stuck(&self, st: &mut Core, state: &urdr::StoreState) {
+        if let urdr::StoreState::Stuck { since_ms, call } = state {
             tracing::error!(
                 writer = "jobs.db",
-                call = ?call,
-                since_ms = since,
+                call = %call,
+                since_ms = since_ms,
                 "runners: the job store's writer is stuck past its close's bound: the forced end"
             );
         }
@@ -959,7 +995,7 @@ impl Queue {
             Some(f) => f(state),
             None => std::process::exit(FORCED_EXIT),
         }
-        st.store.join_writer(b);
+        st.store.join_writer();
     }
 
     /// How many rebuilds a minute the owner makes before it stops.

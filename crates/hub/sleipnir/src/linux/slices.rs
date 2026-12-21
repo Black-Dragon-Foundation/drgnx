@@ -1,10 +1,11 @@
 //! The slice tree under the user's systemd: `<root>.slice` holds all our work, `<root>-work.slice`
-//! the jobs, and each job its own `<root>-work-<id>.slice` with its job-exec service and its containers side by side.
+//! the jobs, and each attempt its own `<root>-work-<job>_<n>.slice` (its run id) with its job-exec service and its
+//! containers side by side. Two attempts of one job never share a slice: a cleanup that ends one can't stop the other.
 //!
 //! ```text
 //! <root>.slice                 the runner's slice (the pool sets its weights)
 //!   <root>-work.slice          AllowedCPUs; the pool sets its limit (the machine's ceiling)
-//!     <root>-work-<id>.slice   one job: its guard limits (the pool's list), accounting, stop, kill
+//!     <root>-work-<id>.slice   one attempt (ID: its run id): its guard limits (the pool's list), accounting, stop, kill
 //!       <unit>.service         job-exec (OOM score 900), with the podman client and conmon
 //!       libpod-<ctr>.scope     its containers (OOM score 1000, memory.oom.group=1), by --cgroup-parent
 //! ```
@@ -48,11 +49,23 @@ pub fn set(b: &saman::Blocking, unit: &str, props: &[(&str, String)]) -> villa::
     run::systemctl_ok(b, &args).map(|_| ())
 }
 
-/// The slice of job ID under ROOT: `<root>-work-<id>.slice`.
+/// Whether ID is a plain id of letters and digits, or an attempt's run id `<job>_<n>` (a plain job id, `_`, digits): the
+/// one rule of the names of a job's slice and its containers.
+pub fn run_word(id: &str) -> bool {
+    let word = |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric());
+    match id.split_once('_') {
+        Some((job, n)) => word(job) && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()),
+        None => word(id),
+    }
+}
+
+/// The slice of ID under ROOT: `<root>-work-<id>.slice`. ID is an attempt's run id (`<job>_<n>`: one slice per attempt,
+/// never shared by two attempts of a job) or a plain id of letters and digits. Never a `-`: in systemd a `-` makes the
+/// slice a child of another.
 pub fn job_slice(root: &str, id: &str) -> villa::Result<String> {
-    if !plain(root) || id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+    if !plain(root) || !run_word(id) {
         return Err(villa::Error::invalid(format!(
-            "a job slice needs a plain root and an id of letters and digits: {root:?} {id:?}"
+            "a job slice needs a plain root and an id of letters and digits, or a run id `<job>_<n>`: {root:?} {id:?}"
         )));
     }
     Ok(format!("{root}-work-{id}.slice"))
@@ -464,6 +477,10 @@ mod tests {
                 ("-x", "a"),
                 ("x y", "a"),
                 ("x", ""),
+                ("x", "a_"),
+                ("x", "_1"),
+                ("x", "a_1_2"),
+                ("x", "a_b"),
             ] {
                 assert!(job_slice(r, i).is_err(), "{r:?} {i:?}");
             }

@@ -1,7 +1,7 @@
 # Graphical debugging: the internals
 
 drgnx's debugger is a client of the Debug Adapter Protocol (DAP): the hub owns each session through the `vor` crate,
-and Emacs draws the gutter, the toolbar and the views. This page is for contributors; it grows with the feature.
+and a client draws the gutter, the toolbar and the views. This page is for contributors; it grows with the feature.
 
 ## Debug information of drgnx's own builds
 
@@ -169,8 +169,7 @@ build); the first that fails stops the rest and the start, and the error gives i
 output (2,000 bytes of stdout, then stderr's tail). `${defaultBuildTask}` is the label of the task whose `group` is
 `{"kind": "build", "isDefault": true}`.
 
-A start from an editor with a frame (`debug/start` `terminal`, sent by `drgnx-debug-launch--call-start` when
-`drgnx-debug-launch--tab-p`) runs each `preLaunchTask` step in a drgnx terminal tab instead (`tasks::run_in`, spec
+A start from a client with a window (`debug/start` `terminal`) runs each `preLaunchTask` step in a drgnx terminal tab instead (`tasks::run_in`, spec
 §9.3): `sh -c` a wrapper that waits for the hub's go (a line, sent once the hub waits: `Terminals::run_task`), runs the
 step, marks its end with OSC 133 `D;status` and, on a failure, keeps the tab open until Enter. The hub waits for that
 status (`term::Terms::wait_exit`: the first command end with a status, or the program's exit); a failure's error has
@@ -258,8 +257,8 @@ steps and inspects a small Java file.
 
 `debug/configs` marks a configuration whose adapter is not found here with `missing` `{adapter, name, install,
 command?}` (`wire::missing_of`; `install` is `download`, `pip`, `system` with its command, or `none`; a `debugServer`
-configuration and a compound carry none). The picker (`drgnx-debug-launch-read-config`) shows such a row as "not
-installed", and picking it offers the install on one yes (`drgnx-debug-launch--offer-install`, from the command only),
+configuration and a compound carry none). A client shows such a row as "not
+installed", and picking it offers the install on one yes (from the command only),
 then starts; a `system` adapter's error names its command.
 
 The untested entries' command lines come from dape's recipes (credited in the file). Adapters drgnx cannot start are
@@ -379,7 +378,7 @@ roots `debug/trust` called trusted and each root's last started configuration.
   `debugpy_hot_reloads_a_saved_function`.
 - These and `debug/breakpoint-locations` read the session's capabilities: asked before the adapter has given them
   (the session is starting) they are refused, so the editors offer them once `debug-state` shows the capability.
-  In Lisp, `drgnx-debug-can-p (SESSION CAP)` (drgnx-debug-launch.el) reads a `debug-state` session's `caps`: the
+  A client reads a `debug-state` session's `caps`: the
   console completes only on `:supportsCompletionsRequest`, inline candidates are asked only on
   `:supportsBreakpointLocationsRequest`, and View Binary Data / Write Bytes say so instead of asking without
   `:supportsReadMemoryRequest` / `:supportsWriteMemoryRequest`.
@@ -395,153 +394,81 @@ An adapter that goes on its own ends its session with the end of its stderr in t
 
 `runInTerminal` opens a drgnx terminal in the panel (`term::Terms::spawn`, 80×24 until the editor sizes it) with the
 shell's environment and the adapter's `env` over it; `debug-terminal {session, term, view, editor}` tells the starting
-editor, which shows it in the panel (`drgnx-debug-launch-show-terminal`). At the hub's end every session stops, children first, before the store closes.
+editor, which shows it in the panel. At the hub's end every session stops, children first, before the store closes.
 
-## The module: `drgnx-debug.el`
+## What a client does
 
-`extra/debug` needs no package (dape is no longer its client). `drgnx-debug-mode` (its setup; off in its teardown)
-puts the breakpoint column in every file's buffer and `drgnx-debug--event` on `drgnx-hub-event-functions`: each
-`debug-state` replaces `drgnx-debug--sessions` and turns `drgnx-debug-session-mode` (the session keys, such as F11 for
-Step Into) on while there is a session. A command acts on the project's session (its root is the project's), the
-stopped one first, so a stopped child comes before its running parent: Start Debugging continues it (`debug/control
-continue`) or, with none stopped, picks a configuration and starts it; Step Over / Into / Out and Stop send `next`,
-`step-in`, `step-out` and `stop`. Tests: `test/unit/debug-module-test.el`.
+The hub holds every session, breakpoint and view; a client sends commands and draws what the hub sends. The native
+pages are lane V's V13 (the debug base: breakpoint column, stopped line, toolbar, Run and Debug view, console) and V14
+(the extras: data tips, memory, disassembly, inline breakpoints); see `docs/specs/drgnx/2026-12-21-classic-views-v1.md`.
+This page describes the hub's side only.
 
-## The editor's half: `drgnx-debug-launch.el`
-
-`modules/extra/drgnx-debug-launch.el` holds what a start needs in the editor, all from commands you invoke:
-
-- `drgnx-debug-launch-configs` / `-read-config`: `debug/configs` for the project root (`project-current`, else the
-  folder) with the buffer's language (its major mode's stem: `python-ts-mode` → `python`), your configurations
-  (`drgnx-debug-configurations`, plists of launch.json's fields) and adapters (`drgnx-debug-adapters`, plists of the
-  table's fields; `-` in a key becomes `_`, lists become arrays). The picker offers the root's last start first and
-  marks untrusted rows; a launch.json that does not read opens at its line and column.
-- `drgnx-debug-launch-start`: `debug/start` until it answers a session. `needs: "trust"` asks once (Trust This
-  Folder, then `debug/trust`); inputs are asked in the minibuffer (`pickString` from its options, `promptString` with
-  its default, a password unechoed, `pickProcess` from this user's processes) and sent back as `inputs`.
-- Trust: before each call a trusted root is told to the hub (`debug/trust`, which keeps it in memory only);
-  `drgnx-trust-changed-functions` (run by Trust This Folder and Untrust This Folder) gives the hub every change, and
-  taking trust back stops the folder's sessions.
-- `drgnx-debug-convert-dape-configs`: once, with dape installed, each of `dape-configs` is evaluated here (a function
-  value is called once), dape's own keys (`command`, `port`, `modes`, `fn` …) are dropped, and the plain result is
-  added to `drgnx-debug-configurations` in settings.el; one without `:type` is named and left out. It is the
-  palette's **Convert dape Configurations…** (`debug-convert-dape`), on no key in any profile.
+- Each `debug-state` event replaces the client's list of sessions. A command acts on the project's session, the
+  stopped one first, so a stopped child comes before its running parent: Start Debugging continues it (`debug/control
+  continue`) or, with none stopped, picks a configuration and starts it; Step Over, Into, Out and Stop send `next`,
+  `step-in`, `step-out` and `stop`.
+- Start: `debug/configs` for the project root with the file's language gives the launch.json configurations and the
+  adapters of the table (`-` in a key becomes `_`, lists become arrays); the client offers the root's last start first
+  and marks untrusted rows. A launch.json that does not read is reported with its line and column. `debug/start` answers
+  a session; `needs: "trust"` asks once, then `debug/trust`; inputs (`pickString`, `promptString`, a password,
+  `pickProcess`) are asked by the client and sent back as `inputs`.
+- Trust: before each call a trusted root is told to the hub (`debug/trust`, which keeps it in memory only); every
+  change of trust goes to the hub, and taking trust back stops the folder's sessions.
+- `debug/install` installs a built-in adapter that has an `install` entry in the table; the answer or the error is shown
+  to the user.
 
 `drgnx doctor`'s `debug-adapters` line (group Tools) reads `etc/debug-adapters.toml` as data and says which built-in
 adapters are found (`path` on `PATH`, `python_module` importable by `python3`, `tools` under
-`<data>/debug-adapters/`) and how to get the others (a system package's command, else Debug: Install Adapter).
+`<data>/debug-adapters/`) and how to get the others (a system package's command, else the install command).
 
-`drgnx-debug-install-adapter` is the palette's **Install Adapter…** (`debug-install-adapter`, on no key in any
-profile): it offers the table's built-in adapters with an `install` entry and calls `debug/install` with your
-`drgnx-debug-adapters`; the answer or the error is shown in the echo area.
+### The breakpoint column
 
-Its tests (`test/unit/debug-launch-test.el`) script the hub's answers.
+The hub holds the breakpoints. A client asks `debug/breakpoints` for a file, sends each change as an op by id and
+draws the answer, and redraws on the hub's `debug-breakpoints` event (a newer `version` only). Each breakpoint of that
+view and event carries `pos` and `end` (offload step E, hub.md "Editor marks"): the buffer positions where its line
+(the adapter's, when it bound it elsewhere) starts and just after it, counted by the hub in the text of the tracked
+buffer (`editor::marks::place_breakpoints`; none when no buffer of the file is tracked or its text is over the marks'
+limit). A client lays a mark at them when the buffer has no unsaved changes and they bound a whole line of its text. A
+buffer with unsaved changes asks the hub instead (`history/line-positions {path, worktree_root, lines}`, after the
+buffer's changes were handed over, so the hub's text is the buffer's), one question for all the marks that need placing;
+an answer for text typed since is dropped and the marks are asked for again. Lines are counted only when the hub cannot
+say.
 
-## The breakpoint column: `drgnx-debug-gutter.el`
-
-`drgnx-debug-gutter-mode` draws a file's breakpoints in the left margin, in a column claimed through
-`core/drgnx-margins.el` (owner `debug`, order 0: outermost, 18 px rounded up to whole columns; one column in a
-terminal). The hub holds the breakpoints; the mode asks `debug/breakpoints` for the file when it turns on, sends each
-change as an op by id and draws the answer, and redraws on the hub's `debug-breakpoints` event (a newer `version`
-only). Each breakpoint of that view and event carries `pos` and `end` (offload step E, hub.md "Editor marks"): the buffer
-positions where its line (the adapter's, when it bound it elsewhere) starts and just after it, counted by the hub in
-the text of the editor's tracked buffer (`editor::marks::place_breakpoints`; none when no buffer of the file is
-tracked or its text is over the marks' limit). The editor lays a mark at them, counting no line, when the buffer has no
-unsaved changes and they bound a whole line of its text. A buffer with unsaved changes asks the hub instead
-(`history/line-positions {path, worktree_root, lines}` through `drgnx-history-ask`, which hands the buffer's changes
-over first, so the hub's text is the buffer's), one question for all the marks that need placing; an answer for text
-typed since is dropped and the marks are asked for again. Lines are counted only when the hub cannot say: it is down,
-the buffer is not tracked, or its text is over the limit.
-
-- Glyphs follow the mockup's legend (`docs/specs/drgnx/the-look/debugging.html`): ten kinds (`bp`, `unverified`,
-  `cond`, `log`, `off`, `hover`, `stop`, `stop-bp`, `frame`, `exception`) as SVGs coloured from the role faces
-  (`drgnx-debug-breakpoint`, `-unverified`, `-hover`, `-stopped`, `-frame`, `-exception`) through `drgnx-color`, cached
-  per kind, size and colours; a terminal shows `● ◐ ◆ ○ ▶ ▷` (ASCII `B C L o > -` where it is not UTF-8) in the face.
-- Each mark is an overlay over its line. While the buffer has unsaved changes a moved mark is a draft and a hub event
-  leaves it where the text put it; on save each moved mark sends `move` (the store's line plus how far it moved), each
-  mark whose line was deleted sends `remove`; a revert puts the marks back on the store's lines. A breakpoint the
-  adapter bound elsewhere (`bound_line`) sits on that line.
-- The overview ruler (`core/drgnx-ruler.el`): the column is a producer
-  (`drgnx-debug-gutter--ruler-marks`): each mark's line from its overlay (so a draft move shows), breakpoints in the
-  middle lane (`drgnx-debug-ruler-breakpoint`, `-unverified` when disabled or unbound), the top stop across
-  (`drgnx-debug-ruler-stop`); it asks the ruler again after each draw and each stop mark or clear.
-  Only with `drgnx-debug-overview-ruler` (off): the ruler's margin costs a scroll 0.7–1.1 ms, over the column's
-  0.3 ms rule, so it stays out of `debug-gutter-scroll` until its drawing is chosen again.
-- `drgnx-debug-gutter-show`: `auto` (while the file has breakpoints or a session runs in its project, from
-  `debug-state`), `always` or `never`.
-- A new major mode (`normal-mode` in a revert that does not keep the modes), or killing the buffer, would drop the
-  column's locals and leave its margin claim's window hooks and its global hooks behind: `change-major-mode-hook`
-  and `kill-buffer-hook` turn the column off first, and the module's `find-file-hook` (which a revert runs) turns it
-  on again. The tests visit `a.py` with no mode lookup, so
-  python-mode's first use does not leave `after-load` forms in the leak census.
-- Mouse: `mouse-1` in the column toggles (`drgnx-debug-gutter-toggle`), a drag from a mark moves it
-  (`drgnx-debug-gutter-drag`: `move` to its saved line plus the lines dragged; `down-mouse-1` there selects no
-  text), `S-mouse-1` adds a logpoint, `mouse-3`
-  opens the line's menu (`drgnx-debug-gutter--menu-items`): Add Breakpoint / Conditional / Logpoint on an empty line;
-  Remove, Edit Condition / Hit Count / Log Message and Enable or Disable on a breakpoint; Run to Cursor while a session
-  runs in the project (`debug/run-to-cursor`).
-- Inline breakpoints: a breakpoint with a `column` (1-based characters; the hub converts for the adapter) is its
-  own breakpoint beside the line's. `drgnx-debug-inline-breakpoint` (Shift+F9) adds or removes one at point's
-  column. Its mark is a zero-length overlay before that character (`drgnx-debug-column`) whose `before-string` is a
-  dot (`drgnx-debug-breakpoint-inline`), not a margin glyph; `--mark-at` (the line's toggle, the drag, the stop
-  arrow) skips it; a save that moved it sends `move` with its column. A click on the dot removes it.
-- Candidates (`drgnx-debug-inline-breakpoint-candidates`, on): while this project's session is stopped, each line
-  with a breakpoint asks `debug/breakpoint-locations {session, path, line}` → `{locations: [{line, column, …}]}`
-  (again at each `debug-state` and redraw; an older answer is dropped by a generation count) and, when there are two
-  or more, puts a faint `○` (`drgnx-debug-breakpoint-candidate`) at each column without an inline breakpoint, and
-  not at the first when the line has a line breakpoint (it stops at the line's first statement: the same place); a
-  click adds one there. `test/unit/debug-hub-test.el` runs this, and the console's groups, against the real hub and its
-  `debug-mock` adapter (a test-hooks build in `DRGNX_RATATOSKR_BIN`).
-- The prompt (`drgnx-debug-gutter-edit`) starts from the field's text; an empty answer clears it (an `edit` op with
-  `""`), and on a line without a breakpoint a non-empty answer adds one with that field.
-- The hover dot: with the pointer over the column, a line without a mark shows a faint dot ("Click to add a
-  breakpoint"), with no Lisp on mouse motion. Each shown line carries a margin string, `●` in the column's middle
-  character in the UI font (its `●` is the mockup's 10 px; the code font's is 8), in the margin's own background (`default` as the buffer remaps it) with a `mouse-face` of
-  `drgnx-debug-hover` at 38 % over it, both through `drgnx-color`. The strings sit on a pool of overlays per window (the
-  overlay's `window`), laid out from `pre-redisplay-functions` and `window-scroll-functions` when the window's start or
-  height, the text or the marks changed; folded lines and lines with a mark are skipped. Typing walks no line: the
-  dots stay where the text carried them and are laid again once the typing has rested 0.1 s (a debounce through
-  `drgnx-timer`, one timer per window). A window that only scrolled
-  or was resized drops its dots and lays them again once it has rested 0.1 s (`drgnx-debug-gutter--settle`): drawn on
-  every scroll frame they cost ~10 % of it. Only on a graphical frame of a
-  Nidhogg that lights a margin's `mouse-face` (feature `glitnir-margin-mouse-face`); elsewhere there is no pool.
-
-The module's global `drgnx-debug-mode` (turned on by `extra/debug`'s setup, off by its teardown) turns the column on
-in every file's buffer (`find-file-hook`) and holds `drgnx-debug-mode-map`, where the Emacs profile's `C-x C-a` keys
-go: a loaded gud binds `C-x C-a` in `global-map`, and a minor mode's map comes first. The breakpoint commands
-(`debug-breakpoint`, `-conditional`, `debug-logpoint`, `debug-breakpoint-enable`, `debug-run-to-cursor`) act on
-point's line through the column.
-
-Its tests (`test/unit/debug-gutter-test.el`) script the hub with a small store of their own;
-`test/ui/debug-gutter-gui-test.el` reads the margin's pixels: no dot at rest on a plain, current (hl-line), region or
-banded line, and the pointer noted on a dot lights it.
+- Kinds of mark (the mockup's legend, `docs/specs/drgnx/the-look/debugging.html`): `bp`, `unverified`, `cond`, `log`,
+  `off`, `hover`, `stop`, `stop-bp`, `frame`, `exception`.
+- While the buffer has unsaved changes a moved mark is a draft and a hub event leaves it where the text put it; on save
+  each moved mark sends `move` (the store's line plus how far it moved), each mark whose line was deleted sends
+  `remove`; a revert puts the marks back on the store's lines. A breakpoint the adapter bound elsewhere (`bound_line`)
+  sits on that line.
+- Edits: Add Breakpoint, Conditional, Logpoint on an empty line; Remove, Edit Condition, Hit Count, Log Message and
+  Enable or Disable on a breakpoint; Run to Cursor while a session runs in the project (`debug/run-to-cursor`). An edit
+  with `""` clears the field, and on a line without a breakpoint a non-empty answer adds one with that field.
+- Inline breakpoints: a breakpoint with a `column` (1-based characters; the hub converts for the adapter) is its own
+  breakpoint beside the line's. A save that moved it sends `move` with its column.
+- Candidates: while a session of the project is stopped, `debug/breakpoint-locations {session, path, line}` →
+  `{locations: [{line, column, …}]}` gives the columns where an inline breakpoint may go. A client drops an older answer
+  by a generation count, and shows candidates only when there are two or more and not at the first column when the line
+  has a line breakpoint (it stops at the line's first statement: the same place).
+- Tests: `test/conformance/` rows for the wire; `debug::tests_*` in the hub; the `debug-mock` adapter (a test-hooks
+  build) serves the console's groups and these answers.
 
 ### The stopped line (spec §5)
 
-The module's handler (`drgnx-debug--event`) gives each `debug-frame` to `drgnx-debug-gutter-show-frame`:
+The hub sends each `debug-frame` to every client:
 
-- A top frame is a new stop (or the top picked again): the session's marks go (its inline values stay until the
-  stop's own `debug-inline` replaces them, below), then its line gets the arrow (`stop`;
-  `stop-bp` over a breakpoint, whose own glyph is hidden until the stop goes; `exception` on an exception) and a band
-  (`drgnx-debug-stopped-line`, or `drgnx-debug-exception-line`). A caller frame (`top: false`) replaces only the
-  session's caller mark: the outline arrow and `drgnx-debug-frame-line`. The marks are overlays tagged
-  `drgnx-debug-stop` (`top` / `frame`), kept per session in `drgnx-debug-gutter--stops`; the band ends after the
-  line's newline, so its `:extend` reaches the window's edge and the exception card (its `after-string`: the type,
-  break mode and place, the message, and the active profile's keys for Stop and Continue) starts the next row.
-- `open: true` (the starting editor) visits the file, shows it in the window the session's last stop used (else the
-  selected one), puts point at the line and column (the window scrolls only when the line left it) and, with
-  `drgnx-debug-focus-on-stop`, raises the frame. Without `open` only a buffer already visiting the file is marked.
-- A `ref` (no file) opens the read-only buffer `<source_name> (from the debugger)`, filled by `debug/source`; a frame
-  with neither says `No source: <name>`.
-- `debug-state` with the session running starts a 150 ms timer (`drgnx-debug-gutter-stop-linger`, keyed
-  `(debug-stop . ID)`, owned by the marked buffer) that clears its marks unless a stop comes first, so a step does not
+- A top frame is a new stop (or the top picked again): the session's marks go (its inline values stay until the stop's
+  own `debug-inline` replaces them, below), then its line gets the arrow (`stop`; `stop-bp` over a breakpoint, whose own
+  glyph is hidden until the stop goes; `exception` on an exception) and a band. A caller frame (`top: false`) replaces
+  only the session's caller mark: the outline arrow and the frame band. An exception shows a card: the type, break mode
+  and place, the message, and the keys for Stop and Continue.
+- `open: true` (the starting client) visits the file, puts the cursor at the line and column and shows it in the window
+  the session's last stop used. Without `open` only a buffer already visiting the file is marked.
+- A `ref` (no file) opens a read-only buffer `<source_name> (from the debugger)`, filled by `debug/source`; a frame with
+  neither says `No source: <name>`.
+- `debug-state` with the session running clears the marks 150 ms later unless a stop comes first, so a step does not
   flicker; a session gone from `debug-state`, or `debug-ended`, clears them at once.
 - The bands' colours are theme tokens: `stop-band` (warn at 15 % in dark, the warn tint in light), `ok-tint`,
-  `error-tint`; high contrast has no tints, so there the arrow alone marks the line. The card is the raised surface
-  ringed in the error colour.
-
-Tests: `test/unit/debug-stop-test.el`; perf row `debug-step-line` (120 steps through the fixture, p95 ≤ 16 ms; 3.4 ms
-measured on the desktop).
+  `error-tint`; high contrast has no tints, so there the arrow alone marks the line.
 
 ### Inline values (spec §8)
 
@@ -558,69 +485,43 @@ At each stop the hub sends `debug-inline` (`{session, epoch, path, lines: [{line
 - **Changed:** values that differ from the session's previous stop; `changed` gives each one's character range.
 - **Cost:** one parse per file text, cached by its digest (8 trees), the walk only over the function.
 
-`drgnx-debug-gutter-inline` draws them: one overlay per line at its end (`after-string` two spaces, then the text in
-`drgnx-debug-inline-value`, the changed ranges in `drgnx-debug-inline-value-changed`, the cursor kept before them),
-priority 90 so diagnostics (100) come after them. They are the session's stop marks with the role `inline`: a new
-stop's frame leaves them, its `debug-inline` updates the lines that keep values in the same overlays (a line whose
-string is the same keeps it, so redisplay draws nothing of it again), adds the new and deletes the rest, walking the
-lines in order from one to the next; they go 150 ms after the session runs and at once when it ends. A buffer modified since its save gets
-none (the program runs the saved file) and the echo area says so. The overlays carry `drgnx-blame-yield`: the blame
-overlay on such a line goes, and `drgnx-blame--show` shows none on a line that has one. `drgnx-debug-inline-values`
-(`on`/`off`) turns them off at once.
+A client draws them at the end of each line, replaces only the lines that changed, and drops them 150 ms after the
+session runs and at once when it ends. A buffer modified since its save gets none (the program runs the saved file).
 
-Tests: `debug::tests_inline` and `tests_registry::a_stop_publishes_its_inline_values` (the hub),
-`test/unit/debug-inline-test.el` (the editor); perf rows `debug-inline` (the editor's, p95 ≤ 2 ms) and the bench
+Tests: `debug::tests_inline` and `tests_registry::a_stop_publishes_its_inline_values` (the hub); the bench
 `crates/hub/skyggna/benches/debug_inline.rs` (the hub's, p95 ≤ 8 ms).
 
-## The toolbar: `drgnx-debug-toolbar.el` (spec §6)
+## The session controls (spec §6)
 
-The session's controls, drawn from `drgnx-debug--sessions` at each `debug-state` (`drgnx-debug-toolbar-sync`):
+From each `debug-state` a client draws:
 
-- **Where** (`drgnx-debug-toolbar`): `floating` puts a card in a child frame over each graphical root frame, centred at
-  the top of its editor window under the tab row (over the breadcrumb). The card is made once per root frame
-  (`drgnx-debug-toolbar--children`, weak) and hidden between sessions, never deleted; its text is drawn again only
-  when what it shows changed, and it is sized to it pixelwise, down to its one row (else the frame keeps a default
-  minimum height of empty card under the buttons, test/ui/debug-toolbar-gui-test.el). It never takes the focus: a click runs the command in the parent's editor window, the
-  registry's way. The grip drags it sideways (the mouse is tracked only while the button is down); the offset is kept
-  per frame and the card stays inside the window. `docked` gives the same buttons to the editor window's tab row,
-  before the split and more buttons, through `drgnx-chrome-tab-row-function`. `hidden`, and every terminal frame,
-  have the keys, the palette and the status bar's segment only.
 - **Buttons**: Continue while stopped, Pause while running (disabled while starting), Step Over / Into / Out only while
   stopped, Restart always (the hub stops and starts again when the adapter has no `restart`), and Stop, or Disconnect
-  for an attach session (`debug-state`'s `attach`). Their colours are the roles: accent, muted, ok, error. Hover shows
-  the registry title with the active profile's key. With two or more sessions a chip names the session the controls
-  act on; picking another (Select Debug Session) sets `drgnx-debug--focus`, which every debug command then follows.
-- **Status bar**: the segment `debug` (after `branch`), `<bug> NAME · STATE` in the warn colour while a session runs
-  ("paused on breakpoint", "running"); a click opens Run and Debug. **Title row**: the Paused chip (the warn pill)
-  while the session is stopped, through `drgnx-topline-paused-function`; a click goes to the stopped line.
-
-Tests: `test/unit/debug-toolbar-test.el`; perf row `debug-toolbar-show` (120 shows and hides, p95 ≤ 5 ms).
+  for an attach session (`debug-state`'s `attach`). With two or more sessions a chip names the session the controls act
+  on; Select Debug Session changes it.
+- **Status bar**: a segment `<bug> NAME · STATE` while a session runs ("paused on breakpoint", "running"). **Title
+  row**: a Paused chip while the session is stopped.
 
 ## The Run and Debug view (spec §7)
 
 A sidebar view the hub builds, as the Explorer is (Sjá: the hub sends the model and the rows; keys answer from the
 replica in the key's own frame). Hub: `view/debug.rs` keeps each (connection, view)'s state and builds it; the pure
 parts are `view/debug/model.rs` (the lines, the model, the requests that fill it) and `view/debug/rows.rs` (the rows).
-Editor: `modules/extra/drgnx-debug-view.el`, the section `run-and-debug` of the sidebar view `debug`
-(`drgnx-debug-view`, also the status bar's debug segment's click).
+The native page is lane V's V13.
 
-- **Header (debugging.html `.ph`, `.cfg`):** the sidebar's island header names the view "Run and Debug" with Open
-  launch.json and ⋯ (`drgnx-wb-island-views`, put by extra/debug's setup). The section is `:own-header`, so the
-  buffer's header line shows: Start (the play icon, ringed, `drgnx-debug-view-start`) and the picker
-  (`drgnx-debug-view-picker`: the configuration's name cut to its room, `launch.json` quiet and the chevron at the
-  right edge). It is made when the configuration, the theme or the window's width changes (`--header-cache`).
+- **Header (debugging.html `.ph`, `.cfg`):** the view is named "Run and Debug", with Open launch.json and ⋯, and a
+  header line with Start and the configuration picker (the configuration's name cut to its room, `launch.json` quiet
+  and the chevron at the right edge).
 - **Sections:** VARIABLES (the selected session's scopes: a cheap scope open with the variables its stop fetched, an
   `expensive` one closed and fetched when opened), WATCH, CALL STACK (sessions only when two or more → threads →
   frames), BREAKPOINTS (each adapter type's exception filters as tick boxes, function breakpoints, each file's source
-  breakpoints, the adapter's message as a field). Each header opens and closes; its title is quiet
-  (`drgnx-debug-view-section`, the sidebar's section face).
+  breakpoints, the adapter's message as a field). Each header opens and closes.
 - **Rows (`rows.rs`, debugging.html `.dv`):** a variable is `name: value` with no type, the value cut with `…` to the
   row's room. A breakpoint is its dot as the gutter draws it (the line's `mark`: ● plain, ⊜ condition or hit count,
-  ◆ log, ○ disabled, grey ● not bound yet), its file, its condition or "log message" (`drgnx-debug-view-condition`) and
-  its line at the right edge. A frame's `file line:col` and a thread's state chip stand at the right edge too
-  (`drgnx-debug-view-place`, `-chip`, `-chip-quiet` for RUNNING). The room is the env's `width_px`, measured with the
-  class's fonts (`Room`: the `ui` role for the row, `caption` for the right-edge text; a column a char on a
-  terminal); text with no room at the edge follows after a gap.
+  ◆ log, ○ disabled, grey ● not bound yet), its file, its condition or "log message" and its line at the right edge.
+  A frame's `file line:col` and a thread's state chip stand at the right edge too. The room is the env's `width_px`,
+  measured with the class's fonts (`Room`: the `ui` role for the row, `caption` for the right-edge text; a column a
+  char on a terminal); text with no room at the edge follows after a gap.
 - **Node ids are paths, stable across stops:** `v:SESSION:SCOPE/NAME/…`, chunks `…/[100..199]`, watches `w:EXPR`,
   threads `t:SESSION:THREAD`, frames `f:SESSION:THREAD:N` (their place in the stack), hidden runs `h:…:N`, more frames
   `m:SESSION:THREAD`, filters `x:TYPE:FILTER`, `fn:NAME`, `b:ID`. A `/` or `%` in a name is escaped; a name seen twice
@@ -640,12 +541,12 @@ Editor: `modules/extra/drgnx-debug-view.el`, the section `run-and-debug` of the 
 - **Lazy values** (`presentationHint.lazy`) show `(…)`; opened, the one child's value shows in their place (its own
   children then come from `PATH/(…)`).
 - **Changed values:** the selected session's values at its last stop are kept by `evaluateName` (else path); a value
-  that differs now is drawn in `drgnx-debug-view-changed`. A new value is not marked.
-- **Running again:** the last stop's nodes stay, dim, and fetch nothing (`Line::dim`; the editor refuses to open them)
+  that differs now is drawn as changed. A new value is not marked.
+- **Running again:** the last stop's nodes stay, dim, and fetch nothing (`Line::dim`; a client refuses to open them)
   until the next stop.
 - **Watch:** the project's expressions, saved with its breakpoints (`Store::watches`), evaluated in the selected
   frame (`context: watch`) once per stop and frame and after every change of the list; an error is kept as its
-  message (`drgnx-debug-view-error`).
+  message.
 - **Call Stack:** a thread's chip says why it stopped (`PAUSED ON BREAKPOINT`, `… EXCEPTION`, `… STEP`, `… ENTRY`)
   or `PAUSED` / `RUNNING`; a run of two or more `subtle` (or `deemphasize`d) frames folds into "N frames hidden";
   `label` frames are dim separators; "Load more frames" (`debug/expand` on the `m:` node) fetches the next page
@@ -675,118 +576,85 @@ Methods (runstav `methods::debug`, the user class; served by `view::debug::serve
 - `debug/children {session, reference, epoch?}` → `{variables: [{name, value, type?, reference?}]}`: a value's
   children while its stop (EPOCH, default the current one) lasts; after it, the error says the stop is over.
   (Copy Value uses `clipboard` when the adapter has `supportsClipboardContext`).
-- Data tips (the mouse): quick help's hover already waits for the mouse to rest, drops an older request and gives
-  up after a second. extra/debug puts `drgnx-debug-hover-eldoc` on `eldoc-documentation-functions` (it never
-  answers: the echo area evaluates nothing) and pairs it in `drgnx-quickhelp-fuller-functions` with
-  `drgnx-debug-hover-doc`, which only the card asks: `debug/evaluate` (`hover`) of the expression there in the
-  project's stopped session, answered as `EXPR = VALUE  TYPE` with `:drgnx-data-tip t`: the expression in
-  `drgnx-debug-tip-name`, the value in `drgnx-debug-tip-string` / `-number` / `-value` by its look, the type in
-  `drgnx-debug-tip-type`. Quick help draws docs that are all data tips as their own small card
-  (`drgnx-quickhelp--render-tip`: the value alone, no links or ✕, `drgnx-quickhelp-data-tip`'s small code font on
-  the raised surface, its margins and border too, so it follows the theme; debugging-extras.html `.dtip`).
+- Data tips (the mouse; lane V's V14): a client waits for the mouse to rest, drops an older request and gives up after
+  a second. It asks `debug/evaluate` (`hover`) of the expression under the pointer in the project's stopped session and
+  shows `EXPR = VALUE  TYPE` as a small card (the expression, the value coloured by its look, the type;
+  debugging-extras.html `.dtip`). Nothing is evaluated in the echo area.
 - `debug/breakpoints`' ops `filter {adapter, name, enabled}` (kept per adapter type and sent to its sessions at once),
   `enable-all {enabled}`, `toggle-all` (all off when any is on, else all on: Toggle All Breakpoints) and `remove-all`
   (function breakpoints too).
 - `debug/start`'s `no_debug` (Run Without Debugging) launches the configuration with `noDebug: true`, as VS Code does.
 
-The editor's half asks on the connection the rows come on (`drgnx-hub--events`): the hub keeps the view per
-connection. A key that opens or closes a node waits up to `drgnx-debug-view-await-limit` (12 ms) for the rows, so
-they show in the key's own frame. The header line holds Start (▶) and the configuration picker.
+A client asks on the connection the rows come on: the hub keeps the view per connection. A key that opens or closes a node waits up to 12 ms for the rows, so they show in the key's own frame.
 
 ## The debug console (spec §10)
 
-The panel's **Debug Console** tab. The hub makes the lines; the editor only inserts them.
+The panel's **Debug Console** tab. The hub makes the lines; a client only inserts them (lane V's V13).
 
 - **Hub (`debug/console.rs`):** a session's `output` events (probe hits are taken out first, see Recorded runs) go
   into its `Console`: text split into lines (the end of an event with no newline waits for the rest, or for the
-  session's end), ANSI SGR made into face runs in characters (`drgnx-debug-console-red` …, foregrounds: each
-  inherits its `ansi-color-*` face with the background reset to the default's, since that face's background is its
-  own colour; bold, faint, italic,
+  session's end), ANSI SGR made into face runs in characters (`drgnx-debug-console-red` …; bold, faint, italic,
   underline; 256-colour's first 16; other escapes dropped) for `stdout` / `stderr` or an adapter with
   `supportsANSIStyling`, identical consecutive lines counted (`count`; one that continues the last line of the
   batch before says `more`), `group` start / end indenting the lines between (`depth`), the line that opens one naming it (`group`, numbered per
-  session; `collapsed` for `startCollapsed`) and every line the groups around it, outermost first (`within`), so the
-  editor folds a group with one invisible list per line (an `end` with no group open changes nothing),
+  session; `collapsed` for `startCollapsed`) and every line the groups around it, outermost first (`within`), so a
+  client folds a group (an `end` with no group open changes nothing),
   each line's `time` (ms since the epoch, from the hub's clock when its output event arrived; a counted repeat keeps
   the first's, a `more` line has none),
   a logpoint's `source {path, line}` and an output's structured value (`node {reference}`) kept, `telemetry` left
   out. The lines wait in a batch the session's loop sends 50 ms after the first (`BATCH`) or at once past 64 KiB
   (`BATCH_BYTES`), as the event `debug-output {session, lines: [{text, category, count, time?, runs?, depth?, group?, collapsed?, within?, source?,
-  node?, more?}], skipped?}` to every editor. A batch keeps at most 4 MB (`QUEUE_CAP`); past it the oldest lines
+  node?, more?}], skipped?}` to every client. A batch keeps at most 4 MB (`QUEUE_CAP`); past it the oldest lines
   go and `skipped` counts them. At a session's end its last batch goes with it.
 - A `postDebugTask` that fails says so in the console (`important`), after the session's own lines.
-- **Editor (`drgnx-debug-console.el`):** inserts each line with the hub's runs and its category's face (stderr warn,
-  `important` error, `console` dim, a logpoint's in its own face with its source after it), a count as ` ×N`, keeps
-  the last `drgnx-debug-console-max-lines` (10,000) and scrolls the windows that showed the end. The input at the
-  bottom: RET evaluates it in the selected frame of the console's session (`debug/evaluate`, context `repl`; the
-  session chip on the panel's tab row picks the session, through the toolbar's picker; the bin beside it clears),
-  S-RET adds a line, history on the profile's keys (Up / Down in VS Code keys, M-p / M-n in Emacs keys, C-p / C-n
-  in Vim keys; in the output they move by line). A result or an output with
-  children shows a chevron: RET or TAB opens it in place (`debug/children {session, reference, epoch}` →
+- **Client rules:** each line has the hub's runs and its category's look (stderr warn, `important` error, `console`
+  dim, a logpoint's with its source after it), a count as ` ×N`; the client keeps the last 10,000 lines. The input
+  evaluates in the selected frame of the console's session (`debug/evaluate`, context `repl`). A result or an output
+  with children shows a chevron that opens it in place (`debug/children {session, reference, epoch}` →
   `{variables: [{name, value, type?, reference?}]}`; `debug/evaluate`'s answer names its stop as `epoch`); after a
   resume the stop is over, the hub says so, and the value turns stale (dim, no longer opens).
-- Groups fold: the hub numbers each session's `group: start | startCollapsed` (`:group N` on the line that opens it,
-  `:collapsed` when it starts folded) and gives every line the groups it is in, outermost first (`:within`). The
-  editor keys them (SESSION . N), keeps the folded ones in `drgnx-debug-console--closed` (emptied with the output),
-  draws a chevron on the opening line and hides a line (`invisible`) while any group it is in is folded, also as
-  lines arrive. TAB or RET on the opening line folds or opens it; a group inside stays as it was.
-- Timestamps: the hub stamps each line with `time` (ms since the epoch, from its clock, when the output event came;
-  a counted repeat keeps the first, `more` lines have none). The editor keeps it as the line's
-  `drgnx-debug-console-time` property and, with `drgnx-debug-console-timestamps`, shows it as the line's
-  `line-prefix` (`HH:MM:SS.mmm`, face `drgnx-debug-console-time`; a blank column for a line without one), so the
-  text stays the output and the setting's `:set` re-shows the lines in place without asking the hub.
-- The console stays after its session ends; starting a configuration of the same name again clears it once no
-  session of the last run is left (`drgnx-debug-console-clear-on-restart`, on by default).
-- Completion in the input: `drgnx-debug-console-complete-at-point` is the console's only `completion-at-point`
-  function (C-M-i, or a completion UI). It asks `debug/completions {session, frame?, text, column}` (characters,
-  0-based) → `{targets: [{label, text?, type?, start?, length?}]}` on the call connection (2 s); a target's
-  `start`/`length` name the span of the input it replaces, else the word before point; the type is the annotation.
-  Nothing outside the input, with no session, or when the adapter has no `completions`.
-- From the editor: `drgnx-debug-console-evaluate (EXPR &optional SELECT)` (Debug: Evaluate in Debug Console)
-  evaluates as if typed (echoed, in the history) while keeping what the input holds; the tab shows without the
-  focus, or selected with SELECT.
+- Groups fold: the client keys them (SESSION . N), keeps the folded ones until the output is emptied, and hides a line
+  while any group it is in is folded, also as lines arrive; a group inside stays as it was.
+- Timestamps: a client may show each line's `time` as `HH:MM:SS.mmm` in front of it, without asking the hub.
+- The console stays after its session ends; starting a configuration of the same name again clears it once no session
+  of the last run is left.
+- Completion in the input asks `debug/completions {session, frame?, text, column}` (characters, 0-based) →
+  `{targets: [{label, text?, type?, start?, length?}]}` on the call connection (2 s); a target's `start`/`length` name
+  the span of the input it replaces, else the word before the cursor; the type is the annotation. Nothing outside the
+  input, with no session, or when the adapter has no `completions`.
 
-## The memory view: `drgnx-debug-memory.el`
+## The memory view
 
 - A variable or watch whose adapter gives a `memoryReference` carries it as the field `memory_reference`
-  (view/debug/model.rs). **View Binary Data** (`debug-view-memory`, `m` in the Emacs and Vim profiles) on its row
-  opens `*Memory: NAME*` in the row's session (the `v:SESSION:` of its id; a watch's, the stopped one).
-- `debug/read-memory {session, reference, offset, count}` → `{address, data (base64), unreadable?}` reads a page of
-  `drgnx-debug-memory-page-bytes` (256; the hub refuses more than 64 KiB), drawn 16 bytes a line: the address
-  (`%08x` from `address` when it is hex, else the offset), the bytes in hex in two halves of 8 (`??` for unreadable
-  ones), the text (`.` for the unprintable). A redraw replaces only the lines that changed. The header
-  (`drgnx-debug-memory--header`, made with the page; redisplay only reads it) has the braces icon, names the variable,
-  the address and size, and puts the paging and write keys as keycap images (`drgnx-palette-row-keycaps`) at the
-  right edge. The byte at point is ringed (`drgnx-debug-memory-cursor`, the selection with the focus ring; an overlay
-  moved by a local `post-command-hook`), the byte F2 writes from.
-- Its keys: next and previous page (never before the reference), refresh, and write: hex typed at the byte under
-  point goes as `debug/write-memory {session, reference, offset, data (base64)}`, then the page is read again.
+  (view/debug/model.rs). View Binary Data on its row opens the memory of the row's session (the `v:SESSION:` of its
+  id; a watch's, the stopped one).
+- `debug/read-memory {session, reference, offset, count}` → `{address, data (base64), unreadable?}` reads a page (a
+  client asks for 256 bytes; the hub refuses more than 64 KiB), drawn 16 bytes a line: the address (`%08x` from
+  `address` when it is hex, else the offset), the bytes in hex in two halves of 8 (`??` for unreadable ones), the text
+  (`.` for the unprintable). A redraw replaces only the lines that changed.
+- Keys: next and previous page (never before the reference), refresh, and write: hex typed at the byte under the cursor
+  goes as `debug/write-memory {session, reference, offset, data (base64)}`, then the page is read again.
 
-## The disassembly view: `drgnx-debug-disassembly.el`
+## The disassembly view
 
-- `debug-frame` events that carry `instruction_pointer` are remembered per session
-  (`drgnx-debug-disassembly--frames`). **Open Disassembly View** (`debug-open-disassembly`) opens `*Disassembly*` at
-  the stopped session's last frame. It is offered only when the session's `caps` has `supportsDisassembleRequest`
-  (`drgnx-debug-can-p`). A stop the editor opens with no path and no source reference opens the view instead of
-  "No source" (`drgnx-debug-disassembly-show`, from the gutter's `drgnx-debug-gutter-show-frame`).
+- `debug-frame` events that carry `instruction_pointer` are remembered per session. Open Disassembly View opens at the
+  stopped session's last frame. It is offered only when the session's `caps` has `supportsDisassembleRequest`. A stop
+  that a client opens with no path and no source reference opens the view instead of "No source".
 - `debug/disassemble {session, reference, instruction_offset, count}` →
-  `{instructions: [{address, bytes?, instruction, symbol?, path?, line?, end_line?}]}` reads
-  `drgnx-debug-disassembly-count` (200; the hub caps it at 500) around the instruction, a quarter of them before
-  it. A source row (the file's line, trimmed and italic, and `file:line` at the right edge) goes above each change of
-  place. An instruction's mnemonic, registers and symbols are coloured (`drgnx-debug-disassembly-mnemonic`,
-  `-register`, `-symbol`; numbers stay plain). The instruction rows carry their address as the text property `drgnx-debug-disassembly-address`. Earlier and later page by a whole count.
-  A page is redrawn only on open, paging, or a stop off the page. A stop on the page only moves the marks.
-- The debug column (`drgnx-margins` owner `debug`, the gutter's glyphs) marks the current instruction (the stop, or a
-  caller's frame) and the session's instruction breakpoints. The view asks
-  `debug/breakpoints {root, session, kind: "instruction"}`, which answers the session's instruction view
+  `{instructions: [{address, bytes?, instruction, symbol?, path?, line?, end_line?}]}` reads `count` instructions (a
+  client asks for 200; the hub caps it at 500) around the instruction, a quarter of them before it. A source row (the
+  file's line, and `file:line` at the right edge) goes above each change of place. Earlier and later page by a whole
+  count. A page is redrawn only on open, paging, or a stop off the page. A stop on the page only moves the marks.
+- The debug column marks the current instruction (the stop, or a caller's frame) and the session's instruction
+  breakpoints. The client asks `debug/breakpoints {root, session, kind: "instruction"}`, which answers the session's
+  instruction view
   `{session, version, breakpoints: [{id: "i:S:N", n, instruction, offset?, verified, enabled, condition?, hit?}]}`.
   With `op` (`add-instruction {instruction}`, `remove-instruction {id: N}`, N the entry's `n`) the same call answers
   the same view; instruction breakpoints are never saved and go with the session. The
   hub's `debug-breakpoints` event with a `session` and no `path` redraws it; a newer `version` wins. Toggling needs
   `supportsInstructionBreakpoints`.
-- With the view focused, `drgnx-debug-control` sends `granularity: "instruction"` on `next`, `step-in` and `step-out`.
-  The header line (the terminal icon, the frame and session) shows an "instruction step" chip
-  (`drgnx-debug-disassembly-step`) at its right edge while the view's window is selected.
+- With the view focused, a client sends `granularity: "instruction"` on `next`, `step-in` and `step-out`, and shows an
+  "instruction step" chip.
 
 ## Live adapters: the image
 
@@ -964,11 +832,10 @@ unsaved at the start); `debug/run/pin {run, pinned}`; `debug/run/export {run, pa
 `debug/run/import {root, path, code}` → `{run}` (sending a run, below). Events: `debug-run {run, n, root, session, name, state, stops, hits,
 thinned, dropped, stops_to_probe, outcome, stop}` at the start, each stop and the end; `debug-probe-hits {run, hits}`, batched every 50 ms.
 
-The editor's half, `drgnx-debug-timeline.el`: the probe column (`drgnx-margins-claim 'debug-probe … :order 1`, after
-the breakpoint column; an SVG ring with a dot, `◉` or `o` on a terminal), the values at a line's end (throttled to 10
-a second), the strip buffer (it only inserts the hub's rows: a face or property the editor does not know is dropped),
-and past stops (`drgnx-debug-past-mode`'s keys, the past buffer with the snapshot's text and the banner, the variables
-buffer). Tests: `debug::tests_probes`, `debug::tests_record`, `test/unit/debug-timeline-test.el`.
+A client draws the probe column (after the breakpoint column; a ring with a dot), the values at a line's end
+(throttled to 10 a second), the strip (it only inserts the hub's rows) and past stops (the snapshot's text with the
+banner, and the variables); this is lane V's V14 with the Timeline of V6. Tests: `debug::tests_probes`,
+`debug::tests_record`.
 
 ### Sending a run (spec §19.7 D9)
 
@@ -985,25 +852,12 @@ keyring key. The run's record has `imported {at, n}`; it is kept 14 days from th
 runs it. Tests: `debug::tests_record_sealed` (sent and opened), `debug::record::share` (codes, paths),
 `debug::tests_fork` (refused).
 
-The editor's half is `modules/extra/drgnx-debug-share.el`. The card is a modal child frame (the palette's chrome:
-radius 12, the modal elevation; the-look/send-run.html), 480 px wide, and it takes the focus until it closes (a window
-of its own on a terminal). Its border is the modal frame's (`drgnx-palette-frame-modal-chrome`, shared with the
-palette: the high-contrast 2 px ring shows on every modal card); its 16 px padding is the left and right fringes in
-the card's surface and gap rows above and below (a newline whose font is small, raised by `line-height`). The
-warning tint and the code are Glitnir blocks (`glitnir-blocks`: rounded rings at the text area's width, the code's in
-the border colour), the footer's hairline a rule block; the warning's wrap is indented under its text by a
-`wrap-prefix`. The default button has the focus ring (`drgnx-ui-button`'s `:focus`, `drgnx-ui-button-focus-box`).
-Send Run… shows the card first and calls
-`debug/run/export` only on Write File; the answer's code is held only in the card's state and text
-(`drgnx-debug-share-mode`: undo off, `buffer-auto-save-file-name` and `desktop-save-buffer` nil,
-`filter-buffer-substring-function` gives nothing, the region commands remapped to a refusal), and both are wiped by
-`kill-buffer-hook` as the card closes. Copy Code sets only the CLIPBOARD selection and starts a core-owned timer that
-clears it after 60 s when the selection's sha256 is still the code's. Open Sent Run… reads the code with
-`read-passwd` and calls `debug/run/import`, then shows the strip. The strip keeps its run's record
-(`drgnx-debug-timeline--meta`); `drgnx-debug-timeline-sent-p` reads its `imported`, which draws the strip's Sent
-header line and the past stop's "Sent run" banner, and makes Fork from Here refuse in the editor before it asks
-anything. Tests: `test/unit/debug-share-test.el` (the card before any write, cancel, a refusal, the code left in no
-buffer, history or ring, closing before noting, the clipboard's 60 s, import, no fork of a sent run).
+A client shows the card (it takes the focus until it closes) and calls `debug/run/export` only on Write File; the
+answer's code is held only in the card's state and wiped as the card closes (no undo, no auto-save, no history or
+ring). Copy Code sets only the clipboard and clears it after 60 s when its sha256 is still the code's. Open Sent Run
+reads the code as a password and calls `debug/run/import`, then shows the strip. A sent run's strip says "Sent" (the
+run's record has `imported`), the past stop says "Sent run", and Fork from Here is refused before it asks the hub. The
+card is lane V's V14. Tests: `debug::tests_fork` (refused) and the conformance rows of the export and import.
 
 ## What-if forks (spec §19.3)
 
@@ -1067,13 +921,13 @@ What-if tab shows it beside the run. Linux (Gleipnir's full tier: the shim over 
   the shim starts on the namespace's loopback; `Drgnx-Close: N` says one ended. It is written into the fork's temp.
 - **The methods** (runstav `methods::debug_fork`): `debug/fork` (the fork, or `ask` for a slow point, or `needs` for
   an input whose value was not kept), `debug/fork/run`, `debug/fork/drop`, `debug/compare`.
-- **The editor** (`drgnx-debug-fork.el`): Fork from Here asks what changes and where the fork ends, the What-if tab
-  draws each `debug-fork` event (values that differ in the `warning` face), Open Fork finds the file in the tree, and
-  Take Fork's Change shows each changed file's diff and puts the fork's text into the buffer (undoable, not saved).
+- **A client:** Fork from Here asks what changes and where the fork ends, the What-if tab draws each `debug-fork`
+  event (values that differ marked as a warning), Open Fork finds the file in the tree, and Take Fork's Change shows
+  each changed file's diff and puts the fork's text into the buffer (undoable, not saved). Lane V's V14.
 - **Tests:** `debug::tests_fork` (the engine on mock adapters), `debug::tests_fork_hub` (refusals, the event from
   preparing to done, a code what-if, drop; no environment value in any event; a trace's env and files, plain runs'
   exception, probe values and time box, the slot check), `debug::tests_fork_seal` (the
-  manifest, the `.env` binds, the spec validates), the mux test, `test/unit/debug-fork-test.el`, and the
+  manifest, the `.env` binds, the spec validates), the mux test, and the
   live rows in `debug::tests_fork_live` (ignored by default; the adapter image, `--sandbox`): Python and JS forks
   that match 20 of 20, a clock fixture whose first difference is found, a program that cannot connect out or write
   outside its tree, a `.env` the program reads that is never in the tree, a trace whose program sees its injected
@@ -1106,17 +960,16 @@ its reason), then dispatches:
   tree. The fix is offered (`debug-investigation` `{root, fix}`) only when the predicate passes: a clean exit with no
   stop on the failure's `watch` text (`Predicate`).
 
-The editor's half is `drgnx-debug-investigation.el`: it keeps the hypotheses (200) and fixes (20) the events bring,
-draws the **Investigation** buffer, asks the agent to explain itself (`agents/send`), shows a fix as diffs against the
-user's buffers and accepts it through `drgnx-history-with-origin "agent:SID#fix-H"`, so the history and undo record it
-as the agent's step. The gutter and the probe column ring an agent's marks in `drgnx-debug-agent-ring` (inheriting
-`drgnx-agent-1`) and name the agent in the tooltip.
+A client asks the agent to explain itself (`agents/send`), shows a fix as diffs against the user's buffers and accepts
+it as the agent's step (the history and undo record it with the origin `agent:SID#fix-H`), and rings an agent's marks
+in the gutter and the probe column, naming the agent in the tooltip. It keeps the hypotheses (200) and fixes (20) the
+events bring.
 
 Tests: `debug::tests_agent` (each row gates its tool, the user's step wins, an agent removes only its own marks
 (`may_remove`), a fix passes only a clean exit without the failure, and one that still fails is not offered
 (`offer`)), the fork hub's `a_fix_is_run_in_a_fresh_tree_with_its_files` and `a_forks_view_names_the_agent_that_made_it`,
 norn's `each_debugger_tool_reaches_the_hub_as_its_session`, `a_hypothesis_is_recorded_changed_by_its_agent_only` and
-`debug_rows_per_preset`, `test/unit/debug-investigation-test.el`, and the conformance scenarios
+`debug_rows_per_preset`, and the conformance scenarios
 `debug/partner-agent-under-cautious` (Never: a reason, no card), `debug/partner-agent-under-balanced` (Ask: a card)
 and `debug/partner-agent-investigates` (the mock adapter, Autonomous: the agent reads the stop, cannot remove the
 user's breakpoint, sets its own, which the editors get with its agent, and its step read before the user's step is
@@ -1170,12 +1023,11 @@ hunks?, rows}`, `state` one of `checking-good`, `running`, `found`, `needs-good`
 `narrowed`, `narrow-failed`; `result` is `{first_bad, last_good, skipped, flaky, runs, diff}` (the diff at most 256
 KB). `rows` is the card (`bisect_card::rows` over the bisect's events merged).
 
-The editor's half, `drgnx-debug-bisect.el`: **Find the Change That Broke It…** reads a good state and a command,
-the card inserts the hub's rows, and its actions are Show Step (the diff), Revert Step (`history/revert`'s card of
-the step before, for an agent's step), Ask the Agent (`agents/send` to the session that made it), Narrow and Cancel.
+A client reads a good state and a command; the card inserts the hub's rows, and its actions are Show Step (the diff),
+Revert Step (`history/revert`'s card of the step before, for an agent's step), Ask the Agent (`agents/send` to the
+session that made it), Narrow and Cancel.
 Tests: `debug::tests_bisect` (the search, ddmin, slots, flaky, cancel), `debug::tests_bisect_wire` (commits and records
-as trees, a slot moved between them, hunks, the card),
-`test/unit/debug-bisect-test.el`.
+as trees, a slot moved between them, hunks, the card).
 
 ## Where did this come from: the origin trail (spec §19.4)
 
@@ -1216,15 +1068,14 @@ Method (runstav `methods::debug_origin`, the user class only): `debug/origin {ru
 note?, why?, rows}`, `state` one of `tracing`, `done`, `failed`; a link is `{level, question, target, value?, path,
 line, func, operands, inside?, traced}`. `rows` is the card (`origin::rows`).
 
-The editor's half, `drgnx-debug-origin.el`: **Where Did This Come From?** (`debug-origin`, Alt-click on a name in a
-past stop's buffer) asks for the name at point, the card inserts the hub's rows, and `RET` on a link
-(`debug-origin-open`) opens it as a past stop. Tests: `debug::tests_origin` (golden trails on
+A client asks for the name under the cursor in a past stop and the card inserts the hub's rows; a link opens as a past
+stop.
+Tests: `debug::tests_origin` (golden trails on
 `tests/fixtures/origin/stock.py` run by python3 under the tracer: three levels with attribute stores, a change inside
 `list.append`, the 3.11 candidates, lenient parsing, the card), `debug::tests_fork_live`'s
 `a_python_trail_is_traced_in_sealed_replays` (live: debugpy in Gleipnir, three levels through real traces) and
 `a_js_trail_is_traced_by_logpoints_in_sealed_replays` (live: js-debug, `tests/fixtures/origin/stock.js`), the
-stores' unit tests (JavaScript, Go),
-`test/unit/debug-origin-test.el`.
+stores' unit tests (JavaScript, Go).
 
 ## The heap graph (spec §19.7 D7)
 
@@ -1261,8 +1112,7 @@ The design is `docs/specs/drgnx/2026-11-13-heap-graph-design.md` in the org fold
   - given the last read's layout, the cards still there keep their cells;
   - a left field ends at a stub, "+N not shown" (`Stub`, one row right of its card, moved down to free cells), by
     an edge marked `cut` with no target, which the editor draws dashed.
-  The editor turns cells into buffer positions plus pixel offsets for Glitnir's edge primitive
-  (`docs/specs/nidhogg/2026-11-13-glitnir-edges-case.md` in the org folder).
+  A client turns cells into positions plus pixel offsets for its edge primitive.
 - **Open graphs** (`heap_wire::Heaps`, on `Debug`) are kept by id with the editor connection that opened them and
   the stop they were read at. A graph read again (`debug/heap {graph}`) keeps its cells and returns `heap::diff`: the
   objects added, changed and gone. At each new stop of its session (`Update::Stopped`), an open graph not yet read
@@ -1291,29 +1141,14 @@ Tests:
 - `js_debug_detach_leaves_no_hidden_map`: after a detach, the program's own `Object.getOwnPropertySymbols(globalThis)`
   no longer has the map.
 
-The editor half (`drgnx-debug-heap.el`): **Show as Graph** (`debug-show-as-graph`) on a Variables row asks
-`debug/heap {session, expr}` on the events connection, the one the hub sends `debug-heap` to, and shows the panel's
-**Graph** tab (`debug-graph`, buffer `*Debug Graph*`; one graph at a time, so opening another closes the last). On a
-local (a row under a scope named `Local…`, id `v:SESSION:Locals/NAME`) it asks `debug/heap {session, locals: true}`
-instead, and the first answer selects that local's card (the frame's field NAME's `to`). The buffer's first line is
-the header strip (a panel's header line is its tabs): the `workflow` icon, `Graph:` and the expression or the local,
-then the stopped frame's function and stop (kept per session from `debug-frame`) and the objects (a frame's locals'
-frame not counted), and against the right edge chips for the changed and new ones, `+N not shown` for `cut`, and a
-push's error, which keeps the last cards. Then one line per row of cells. Cells are columns of the code font, and the
-cards mix fonts as the mockup does: a title (the path that reached it in `drgnx-debug-heap-title`, the UI heading
-font, then its type in `drgnx-debug-heap-type`, UI and subtle), then ` name … value` (code font; a reference's value
-is its target's type in `drgnx-debug-heap-reference`, the UI caption font), then `+N more`. So every piece is placed
-by a stretch (`(space :align-to COL)`, the padding `(+ COL (PX))`, a value against the right edge `(- END (PX))`), and
-the `drgnx-debug-heap-card` property names the card. The cards are `glitnir-blocks` rings over their lines (`:x0` and
-`:x1` from the columns; radius 6,
-`drgnx-border`, the selected card's `drgnx-focus-line`: a ring takes a face's foreground, and `drgnx-focus` has only a box), and the references are `glitnir-edges` from the field's row to the
-target's title row through the hub's points, each a line's start plus the cell's pixels across and half a line down,
-with an arrowhead, in `drgnx-text-subtle`, or in
-`drgnx-accent` when they touch the selected card. A field the limit cut (`cut: N`, no target) shows its value as a
-reference; its stub (`cuts[{from, field, count, col, row, width}]`) is one row, `+N not shown` in
-`drgnx-debug-heap-cut` (the quiet chip), at the cells the hub gave it, and its edge (`cut: true`, `to: ""`) ends there,
-dashed, with no arrowhead. RET or a click selects a card (`debug-heap-select`). At a
-`debug-heap` push, the fields whose value changed since the last read take `drgnx-debug-heap-changed` (the warn tint),
-an added card's title says `new`, and a gone card is written once more at its old cells (where no card is now) in
-`drgnx-debug-heap-gone` (the disabled text) with a subtle ring and no edges; the next push drops it. Killing the
-buffer sends `debug/heap/close`. Tests: `test/unit/debug-heap-test.el`; scenes `heap-graph` and `heap-graph-light`.
+A client asks `debug/heap {session, expr}` on the events connection, the one the hub sends `debug-heap` to, and shows
+one graph at a time in the panel's Graph tab; on a local (a row under a scope named `Local…`, id
+`v:SESSION:Locals/NAME`) it asks `debug/heap {session, locals: true}` instead, and the first answer selects that
+local's card (the frame's field NAME's `to`). Cells are columns of the code font; each card has a title (the path that
+reached it, then its type), then ` name … value` lines (a reference's value is its target's type), then `+N more`.
+The references are edges from the field's row to the target's title row through the hub's points. A field the limit cut
+(`cut: N`, no target) shows its value as a reference; its stub (`cuts[{from, field, count, col, row, width}]`) is one
+row, `+N not shown`, at the cells the hub gave it, and its edge (`cut: true`, `to: ""`) ends there, dashed, with no
+arrowhead. At a `debug-heap` push, the fields whose value changed since the last read are marked changed, an added
+card's title says `new`, and a gone card is written once more at its old cells with a subtle ring and no edges; the
+next push drops it. Closing the graph sends `debug/heap/close`. Lane V's V14.

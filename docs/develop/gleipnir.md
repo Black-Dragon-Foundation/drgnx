@@ -4,7 +4,7 @@ Gleipnir is the Rust sandbox in `crates/hub/gleipnir` ([runtime.md](runtime.md#c
 inside a boundary the kernel enforces: bubblewrap with Landlock and seccomp on Linux (the full tier), Landlock and
 seccomp alone (the reduced tier), or Seatbelt on macOS. It is self-contained: the caller passes every path, name and
 port, and nothing in gleipnir names a drgnx directory or reads a drgnx variable. The hub runs every agent session in
-it ([hub.md](hub.md#session-start-lock-sandbox-and-matrix)); what is left of the old Lisp libraries is in
+it ([hub.md](hub.md#session-start-lock-sandbox-and-matrix)); the sandbox's wider design is in
 [sandbox.md](sandbox.md).
 
 Each section below is written by the task named in it.
@@ -241,8 +241,7 @@ of `/` (no home known: its secret dirs would be `/.ssh` and so on, never the use
 
 ## What is refused
 
-The rules apply in this order, each over the whole spec, and the first that applies wins (`validate::Rule`). They
-port the parked Lisp rules (`drgnx-sandbox-validate`). On macOS, path comparisons ignore case (APFS does), which can
+The rules apply in this order, each over the whole spec, and the first that applies wins (`validate::Rule`). On macOS, path comparisons ignore case (APFS does), which can
 only refuse more. On a case-insensitive volume, macOS's `realpath` gives an existing path's stored case, so a path
 spelled in another case than its existing part is refused by rule 1 (a context path: `Malformed`); the fold catches
 the parts that do not exist yet. macOS's own links count like any other: `/tmp` is `/private/tmp` and `/home` is
@@ -886,7 +885,7 @@ the program may touch is the profile's allow list.
   absolute and in canonical form; a developer dir that is `/` or holds `users_dir` is refused. `build` is a Mac
   runner's job only (below); a session's profile never has it.
 - **The build addition** (`MacContext::build`, `sbpl::MacBuild`): what a build or test job on a Mac runner needs beyond
-  a session's profile, measured by the spike under it (a Nidhogg build with Naglfar, drgnx's ERT selectors): every
+  a session's profile, measured by the spike under it (a build and test run of drgnx on a Mac runner): every
   `sysctl-read` (the compilers' and cargo's hardware queries go beyond the base's list); the whole Xcode app read-only
   when the developer dir is in one (`…/X.app/Contents/Developer`: xcodebuild, which make's shim runs, loads the app's
   SharedFrameworks); the account's per-user folder (`getconf DARWIN_USER_DIR`'s parent, by true name) read and written

@@ -61,6 +61,11 @@ pub enum OpenOutcome {
 pub type OpenRule =
     Arc<dyn Fn(&saman::Blocking, &mut Connection, &std::path::Path) -> OpenOutcome + Send + Sync>;
 
+/// The owner's wake on the store thread: called after each move of the [`Acks`], and once when a group ends the store
+/// ([`OnFail::EndStore`]). A queue owner on its own thread (no runtime, so no wait on the watch) is woken by it, then
+/// reads the acks and the state. It only wakes: it does no I/O and takes no lock that a write holds.
+pub type OnAcks = Arc<dyn Fn() + Send + Sync>;
+
 /// A test's hook on the store thread right before a group's `COMMIT`, with the group's request count.
 #[cfg(any(test, feature = "test-hooks"))]
 pub type BeforeCommit = Arc<dyn Fn(usize) + Send + Sync>;
@@ -74,6 +79,8 @@ pub struct Writes {
     pub publish: Option<Publish>,
     /// The owner's opening rule (none: the spec's schema opens the file, as `urdr::schema` keeps it).
     pub open: Option<OpenRule>,
+    /// The owner's wake after the acks ([`OnAcks`]).
+    pub on_acks: Option<OnAcks>,
     /// A test's hook before each `COMMIT`.
     #[cfg(any(test, feature = "test-hooks"))]
     pub before_commit: Option<BeforeCommit>,
@@ -86,6 +93,7 @@ impl Default for Writes {
             group: GROUP_DEFAULT,
             publish: None,
             open: None,
+            on_acks: None,
             #[cfg(any(test, feature = "test-hooks"))]
             before_commit: None,
         }
@@ -99,6 +107,7 @@ impl std::fmt::Debug for Writes {
             .field("group", &self.group)
             .field("publish", &self.publish.is_some())
             .field("open", &self.open.is_some())
+            .field("on_acks", &self.on_acks.is_some())
             .finish()
     }
 }

@@ -189,6 +189,6 @@ if [ -d vendor ]; then
 else
   echo "check.sh: no vendor/ here, the crates came from crates.io: vendor drift not checked"
 fi
-# the release build (an rlib; the archive Emacs links, with this crate's exports, is nidhogg/glue's: its check.sh --full)
+# the release build (an rlib; the app links it)
 cargo build --release --locked                                      || fail build
 echo "check.sh: ok"

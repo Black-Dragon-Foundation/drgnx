@@ -10,25 +10,22 @@ working from the old one. So the shared state is explicit, versioned, and **enfo
 ## The store (`work.db`)
 
 The tables below are those of schema 6, the shape the compat views keep for the readers ([The writer](#the-writer-runtimecratesnorn-runtimecratesurdr)
-has the schema 7 mapping). Only the hub writes them. The operations are named after the Lisp functions the hub's
-writers (`norn::write`) were ported from (`drgnx-coord-claim`, `-heartbeat`, `-release-stale`, `-decisions-since`, …):
-those functions are gone, and each name below is the rule, which `norn::write::{tasks,decisions,messages,cards,agents,
+has the schema 7 mapping). Only the hub writes them. The operations keep the names they had (`claim`, `heartbeat`, `release-stale`, `decisions-since`, …):
+each name below is the rule, which `norn::write::{tasks,decisions,messages,cards,agents,
 review,event,prune}` implements.
 
-The editor has no Lisp reader of these tables: the Work and Job views that used them are gone, and what is shown of
-coordination comes from the hub.
+No client reads these tables: what is shown of coordination comes from the hub.
 
 Schema 6 (Ratatoskr): every `data` column (`node`, `job`, `jtask`, `card`, `event`) is JSON text, checked by the
 database (`check (data is null or json_valid(data))`), written and read through the record schemas of
-`core/drgnx-records.el` (`drgnx-records-node-data`, `-job-data`, `-card-data`, `-event-data`). A nil value leaves its
-key out, so a missing key and a nil are the same. Three facts that used to be matched in printed text are columns now:
+`norn`. A null value leaves its
+key out, so a missing key and a null are the same. Three facts that used to be matched in printed text are columns now:
 `event.turn` (1 for a turn's `start` and `stop`), `message.answers` (the id of the question message it answers) and
-`card.ref` (an `ask` card's question event). No SQL matches printed Lisp any more (`drgnx-work-db/no-sql-matches-printed-lisp`).
-`meta` `compat-read` is `6`: the level a reader understands (`drgnx-work-db-compat-read`).
+`card.ref` (an `ask` card's question event). No SQL matches printed text.
+`meta` `compat-read` is `6`: the level a reader understands.
 
 **No migration.** There is one schema (`norn::schema`); a `work.db` of another schema is deleted and made again by
 the hub, and its records are imported again from the docs ([store.md](store.md#one-schema-no-migrations-before-launch)).
-The Emacs-era migration of schema 5 to 6 is gone with the Lisp that ran it.
 
 | Table | What |
 |---|---|
@@ -62,26 +59,13 @@ The Emacs-era migration of schema 5 to 6 is gone with the Lisp that ran it.
 - **Messages:** states only move forward. A reply (the recipient writing back to the sender) marks what it answers
   `acted`. Limits against chatty loops: an agent's undelivered queue holds `drgnx-coord-queue-limit` (20); one
   agent sends another at most `drgnx-coord-pair-rate` (6) a minute. Beyond either a message is `held` with its
-  reason (`queue full`, `too many between these two`); the user's own Emacs, which sends with no sender, counts as the sender
+  reason (`queue full`, `too many between these two`); the user's own editor, which sends with no sender, counts as the sender
   `user` for both that limit and the replies it makes. Escalations to `user` are never held as a full queue.
 
 ### Reading work.db
 
-Every function of the editor that reads the store reads through `(drgnx-work-db-read)`: a
-read-only handle (`sqlite-open` with the read-only flag, `busy_timeout` 5000), cached per file, that never migrates
-and never writes. Closing it never checkpoints, so a reader that outlives the writer leaves the WAL as it is.
-`drgnx-work-db-close-all` closes the readers first, then the writers.
-
-- A missing file, or a schema below `drgnx-work-db-schema-version`, reads as an empty database: the hub makes and
-  migrates work.db, and no Lisp opens it read-write ("Who opens work.db" below).
-- A newer schema is read when its `meta` `compat-read` is at most `drgnx-work-db-compat-read`; otherwise
-  `drgnx-work-db-too-new` is signalled ("work.db is schema N, which this drgnx cannot read: update drgnx").
-- A select inside a transaction keeps the transaction's handle. A function that reads and then writes may read on the
-  writer: it is named, with the reason, in `drgnx-work-db--writer-reads`. The test
-  `drgnx-work-db/readers-use-the-read-only-path` walks the sources and fails on any other `sqlite-select` on
-  `(drgnx-work-db)`, direct or through a `let`-bound handle.
-- The Work space's change stamps (`data_version`, `total_changes()`) run on the read handle: `data_version` moves when
-  the writer in the same Emacs commits.
+Clients do not open work.db: they read through the hub's methods ("Who opens work.db" below). A newer schema is
+read when its `meta` `compat-read` is at most the level a reader understands.
 
 ### Events, the registry and review marks
 
@@ -127,8 +111,8 @@ and never writes. Closing it never checkpoints, so a reader that outlives the wr
 
 ## The writer (`crates/hub/norn`, `crates/hub/urdr`)
 
-Ratatoskr writes the coordination tables through `norn`, on schema 7, and is their only writer (the Lisp writers
-were deleted with the Lisp runtime; `crates/hub/norn/tests/parity.rs` keeps their frozen results as the
+Ratatoskr writes the coordination tables through `norn`, on schema 7, and is their only writer
+(`crates/hub/norn/tests/parity.rs` keeps the frozen results of the writers it replaced as the
 conformance data). Rules:
 
 - **One writer, the graph writer.** `norn::store::CoordDb` is a thin wrapper over `urdr::graph::WriterHandle`: every
@@ -193,7 +177,7 @@ conformance data). Rules:
   `events/add`); every `event` row goes through `write::event::event` (`urdr/tests/one_write_path.rs` checks it).
   `write::meta` keeps `log-version`, `seen:AGENT` and `held:AGENT`.
 - **Messages, cards, review marks and agents.** `write::messages` (`send`, `mark`, `message_prompt`, `notice`),
-  `write::cards`, `write::review` and `write::agents` implement the rules of the old Lisp writers of the same names: `send`
+  `write::cards`, `write::review` and `write::agents` implement the rules below: `send`
   is held by the log version (an answer with the versions, never a write; a version from the future is an error),
   holds a message for a full queue (20, never for `user`) or a chatty pair (6 a minute), closes what the other side
   sent, and writes its `question` or `message` event in the same transaction; `mark` goes forward only and never from
@@ -206,11 +190,11 @@ conformance data). Rules:
   `running` claims go stale, so `needs-input` and `in-review` keep theirs), `write::decisions` (`held_check`,
   `decide`: the version check, 6 decisions a minute per agent, `current` versus `proposed`, `replaces`, the author's
   own `seen`) and `write::prune` (30 days and 100,000 rows; questions, answers and decisions are kept; the
-  `event-pruned` meta key) keep the old Lisp rules. Each takes the time as an argument. The readers are
+  `event-pruned` meta key) keep their rules. Each takes the time as an argument. The readers are
   `read::{jobs,tasks,decisions}`.
 - **Parity.** `test/fixtures/coord-parity/CASE.input.json` (`setup`, `clock`, `calls`, optionally `tables`, the tables
-  to compare besides `event` and `meta`) and `CASE.expect.json` (results and tables) are frozen: the Lisp writers
-  that produced them are deleted, and the files are edited by hand only when a rule changes on purpose.
+  to compare besides `event` and `meta`) and `CASE.expect.json` (results and tables) are frozen: the writers
+  that produced them are gone, and the files are edited by hand only when a rule changes on purpose.
   `norn/tests/parity.rs` replays each input against the Rust writers with the same clock, on a schema-7 database: a
   schema-6 file made from `test/fixtures/work-db-6.sql` and the case's `setup`, opened by the graph writer's opening
   rule, every call one write of it, the tables compared **through the compat views and the kept tables** (the new `tx`
@@ -226,39 +210,28 @@ work.db has one writer: the hub (Ratatoskr). Every write below is a transaction 
 | Writes | Through | Who calls | `tx` actor |
 |---|---|---|---|
 | a card settled, a message sent or marked, an event, a review mark and its event | the front's `cards/settle`, `messages/send`, `messages/mark`, `events/add`, `review/mark` (`ratatoskr/src/coord.rs` on `norn::write`) | the editor (a user connection) | `user` |
-| jobs, tasks, leases, decisions, agents, cards, held counts, the daily prune | the hub's own runner and timers on `norn::write` (no wire method: the Lisp job runner's `coord/*` seam is gone) | the hub itself | `hub` (class `system`) |
+| jobs, tasks, leases, decisions, agents, cards, held counts, the daily prune | the hub's own runner and timers on `norn::write` (no wire method) | the hub itself | `hub` (class `system`) |
 | what the coordination tools write | `verk` on the same `CoordDb` (`Front.tools`) | agents, through the MCP hosting | `agent:SID` (or the outside agent's `ext:…`) |
 
 A service connection's write is the hub's (`hub`, class `system`); an agent socket's is its session's. No other
-process writes these tables: an editor, the CLI and any Lisp reach them only through the hub's methods.
+process writes these tables: an editor, the CLI and any client reach them only through the hub's methods.
 
-The front's methods take the Lisp keywords as params (`messages/send` `{recipient, text, job?, seen?, answers?,
+The front's methods take the operations' keywords as params (`messages/send` `{recipient, text, job?, seen?, answers?,
 question?}`; a `sender` is refused from every caller, `invalid-params` with path `sender`: a message's sender is its
-connection's) and answer the Lisp results typed: `messages/send` is `{ok, id, state}` or `{held, version, changes}`
+connection's) and answer the results typed: `messages/send` is `{ok, id, state}` or `{held, version, changes}`
 (the decisions after `seen`, newest first, as `decisions_since` reads them). Each is one transaction; each committed one is counted in `status`'s `store.writes`, sends its new events to subscribers and wakes
 delivery.
 
 ### Who opens work.db
 
 The hub (Ratatoskr) makes work.db (or makes it again, when it has another schema) before it serves; from then on its writer
-thread is the file's one writer. No Lisp opens it read-write:
-
-- `(drgnx-work-db)`, the read-write, migrating handle, signals `drgnx-work-db-not-the-writer` ("work.db is written by
-  the drgnx hub") unless `drgnx-work-db-gate-hub-standin` is bound, which only a test's seeding does
-  (`drgnx-work-fixture-as-hub`, `test/fixtures/work-fixture.el`): it stands in for the hub, work.db's one writer.
-  The editor, the CLI and the test runner get the error, so a write that slipped in fails instead of taking the write
-  lock.
-- Everything the editor reads goes through `(drgnx-work-db-read)`, which reads schema 7 through the compat views
-  (`core/drgnx-work-db.el`).
-- No Lisp write to `work.db` is left: the Lisp coordination writers, the coordination server's and the gateway's
-  direct writes were deleted with the Lisp runtime.
-- `drgnx-work-db/the-writer-refuses-outside-local-mode` is the guard's test.
+thread is the file's one writer. No client opens it read-write: the editor, the CLI and the tests read schema 7
+through the hub's methods and the compat views, and write through the hub's calls only.
 
 ### The editor writes through the hub
 
-The Work space (`modules/tools/drgnx-work-*.el`) writes nothing to `work.db`; its writes are hub calls
-(`drgnx-hub-call`, asynchronous: a path the user did not wait on never waits). The Work space that made these calls
-before it is gone; the review view makes the last two:
+A client writes nothing to `work.db`; its writes are hub calls (asynchronous: a path the user did not wait on never
+waits). The review view makes these:
 
 | Where | Call |
 |---|---|
@@ -381,7 +354,7 @@ counts them for an actor; the tool calls the hub's `notify()` after `COMMIT`.
 ## The tools (`crates/hub/norn/src/tools`)
 
 The coordination tools are an MCP server (stdio through the bridge, protocol 2025-06-18: initialize, ping,
-tools/list, tools/call) that runs inside the hub on `mimir`; there is no server process per agent and none in Emacs.
+tools/list, tools/call) that runs inside the hub on `mimir`; there is no server process per agent.
 A tool's errors are `isError` results.
 
 ### How an agent reaches the tools
@@ -609,10 +582,9 @@ execs `ratatoskr mcp-bridge --outside --kind KIND`.
 ### The tools in Ratatoskr (`crates/hub/norn/src/tools`)
 
 Ratatoskr serves the same tools in its own process, on `mimir`, one `Coord` per hub (the store, the hub, the report
-limit, the clock). Each tool is the Lisp tool of the same name, ported with the Lisp as the oracle: the rules, the
-answers (JSON in the Lisp's key order; an empty list is `null`, as the Lisp's nil) and the error texts are the
-Lisp's. `tests/tools.rs` replays the cases `gen.el` makes by running the Lisp tools
-(`test/fixtures/coord-parity/tools-*.json`). `report.rs` has `hello`, `work op=report_edit`, `work op=report_test`, `work op=ask` and
+limit, the clock). The rules, the
+answers (JSON in a fixed key order; an empty list is `null`) and the error texts of each tool are frozen in
+`test/fixtures/coord-parity/tools-*.json`, which `tests/tools.rs` replays. `report.rs` has `hello`, `work op=report_edit`, `work op=report_test`, `work op=ask` and
 `work op=agents`; `job.rs` and `read.rs` have the rest. The hub's `Front` holds the one `Coord` (`Front.tools`, on the
 front's writer) and the list (`Front.tool_list`, `verk::tools()`); its `Hub` (`coord::ToolHub`) answers
 `sessions()` from the front's own session table, at once, and `notify()` with the front's `events`, the record views
@@ -621,12 +593,11 @@ and delivery.
 **Who an agent is.** A call's context is `(Arc<Coord>, Identity)`, and the identity comes from the connection, never
 from an argument or an environment variable (`DRGNX_AGENT` is never read):
 - `Identity::Session {agent, job, task, home}`: a session's own `mcp.sock` (hub.md, "Sessions and their sockets"). Its
-  job and task are what `DRGNX_JOB` and `DRGNX_TASK` were; `home` is the folder the session started in, the Lisp
-  server's `default-directory`.
+  job and task are what `DRGNX_JOB` and `DRGNX_TASK` were; `home` is the folder the session started in.
 - `Identity::Outside {id, kind, home, role}`: an outside bridge; `role` is the user's binding as `mcp/attach` read it
   (`None`: unbound; `with_role`, `outside_role`), and the hub reads the binding again at every call that needs it.
   `Identity::outside(KIND, PID, START, HOME)` makes
-  `ext:KIND:PID-HASH` from the bridge's peer process, as the Lisp did for itself: PID the agent's process, HASH 6 hex
+  `ext:KIND:PID-HASH` from the bridge's peer process: PID the agent's process, HASH 6 hex
   of sha1 over its start time to the second (`ext:KIND:PID` without one; `hello` then says so in `note`). An outside
   agent has no job and no task. With no `home` (a bridge that named no folder), `hello` and `work op=report_edit` answer "No
   folder is known for you".
@@ -636,17 +607,16 @@ from an argument or an environment variable (`DRGNX_AGENT` is never read):
 - the identity is checked on every call: `user` in any case, or an id that is not plain, refuses every tool;
 - an argument named `agent`, `from`, `sender`, `as`, `identity`, `session` or `sid` is refused twice: by the tool's check (`agent:
   tools never take an identity`, a tool error with its path, before the typed check that would also refuse it as an
-  unknown key) and again in the call, with the Lisp text (`No tool takes `agent': you are …`).
+  unknown key) and again in the call, with the text (`No tool takes `agent': you are …`).
 
 **The report limit** (`guard::REPORT_RATE`, 20 a minute per identity) counts in the hub's memory across all of an
 agent's connections; a held report writes nothing. The `rate` card and the store's `rate-told:ID` stamp are written in
-one transaction, at most once an hour per identity, also across a hub restart. A failed write tells nobody, as in
-the Lisp.
+one transaction, at most once an hour per identity, also across a hub restart. A failed write tells nobody.
 
 **git** (`hello`'s worktree, base and branch; `work op=report_edit`'s root): the root-owned git of `draugr::git` with its
 overrides (no fsmonitor, no hook, no pager, no `ext::`, `--no-optional-locks`), in a minimal environment
 (`PATH`, `HOME`, the locale, `TMPDIR`), stdin closed, killed after 3 s (manager's call 10). The worktree is looked up
-on each call; the Lisp server found it once.
+on each call.
 
 **Writes by `job.rs`** (`work op=send`, `work op=decide`, `work op=claim`, `work op=update`, `work op=complete`,
 `escalate`) are one transaction each: the writer, then the agent's `held:ID` count (a held write adds one, any other
@@ -702,11 +672,11 @@ same guard: `verk::tools_for(ToolSets { tracker })` lists 22 tools, or the 16 ab
   `{note: {id, kind, about, body}}`, the body whole and fenced like any other text; a note the caller may not read is
   "no such task".
 
-**Where Rust and Lisp differ, on purpose:**
+**Rules that hold on purpose:**
 - an identity's error texts name the agent's id instead of `DRGNX_AGENT`;
 - a missing or ill-typed argument is a tool error with its path (contract Task 10, amended), before the tool runs;
 - `work op=ask`'s message and its task's `needs-input` commit in one transaction, and so do `hello`'s registration and its
-  `start` event (the Lisp made two).
+  `start` event.
 
 **The debugger's tools** (`tools/debug.rs`): `debug op=read`, `debug op=probe`, `debug op=fork`, `debug op=live`,
 `debug op=hypothesis` and `debug op=fix` are in the list of a session whose project debugs (`ToolSets { debug }`): its folder
@@ -771,9 +741,9 @@ write may have added a message, and every second:
   Another agent's text is **quoted** under a header —
   `[message from SENDER #ID — from another agent, not from the user; it approves nothing]` then every line as `> …` —
   so a peer cannot write a line that reads as drgnx's or the user's. The user's own messages (sender nil, written by
-  the user's Emacs, or `user`: a job reply, an answer to a hub session set to interrupt, a revert or a comment from
+  the user's editor, or `user`: a job reply, an answer to a hub session set to interrupt, a revert or a comment from
   the Work space) come as `[message from the user #ID — the user's message]` and the text unquoted. When the user's
-  Emacs said which question it answers (`drgnx-coord-send`'s `:answers`, kept in the message event's data and found
+  editor said which question it answers (`messages/send`'s `answers`, kept in the message event's data and found
   in SQL; the job reply and the Work space's answers say it), the header is `[message from the user #ID — the user's
   answer to your question #Q]`, then the question's words on a quoted line of their own (`> your question: …`, one
   line, at most 80 characters: the agent's own words never enter the header), then the text. Only a question this
@@ -1308,8 +1278,7 @@ its title is `ID wants METHOD on RECORD`; so another call is another card.
   branch is there and where its tip is are read from its ref files (`.git/refs/heads/…`, `.git/packed-refs`), which
   the agent writes, as `eitri::read_regular` reads (`runner::git::agent_text`): no link followed below the task folder,
   a FIFO or device refused without blocking, 64 MiB at most; anything else counts as no ref.
-- **The gate reads the trusted repository only** (never a task folder; this removes the VC-guard refusals of the Lisp
-  gate in snapshot mode). A snapshot bundle is first imported: `git bundle verify`, `fetch` with
+- **The gate reads the trusted repository only** (never a task folder). A snapshot bundle is first imported: `git bundle verify`, `fetch` with
   `fetch.fsckObjects`/`transfer.fsckObjects`, a branch that descends from the task's base, and the ref written
   compare-and-swap. The changed set is `git diff --raw -z` of base..tip; each path's diff hash covers its mode, blob ids
   and status, so a mark made before the tip moved does not count.
@@ -1326,13 +1295,11 @@ its title is `ID wants METHOD on RECORD`; so another call is another card.
 ## Tests
 
 The store, the tools, delivery and the runner are tested in Rust and by the conformance rows against a real hub
-(`test/conformance/{coord,mcp,messages,delivery,agents,…}`, [runtime.md](runtime.md)); the editor's side by
-`agents-mirror-test.el` and `agents-mirror-permission-test.el` (mirrors,
-reattaching). The mock agent's `coord TOOL JSON` prompt calls a tool of the server it was given;
+(`test/conformance/{coord,mcp,messages,delivery,agents,…}`, [runtime.md](runtime.md)). The mock agent's `coord TOOL JSON` prompt calls a tool of the server it was given;
 `[drgnx task ID]` does a task, `[drgnx review ID]` reviews one (`MOCK_ACP_VERDICT=fail`), `MOCK_ACP_RATE_LIMIT` answers
 every prompt with a 429.
 
 The Rust tools: `crates/hub/norn/tests/tools.rs` (identity names refused on every tool, `user` never an
 identity, no identity reads only, outside agents kept off the job tools, the report limit and its card, path rules,
-`hello`'s cwd, a planted git hook and fsmonitor that never run, and the frozen cases of the old Lisp tools replayed)
+`hello`'s cwd, a planted git hook and fsmonitor that never run, and the frozen cases replayed)
 and the unit tests of `verk::{identity, guard, report}`.

@@ -23,8 +23,7 @@
 //! does not release it is SIGTERM sent, and only to the process listening on the hub's socket
 //! ([`peer::listener_of`]; through a pidfd on Linux and Android) when it is the pid the lock names with the start
 //! time it recorded ([`lock::signal_target`]).  Anything else is refused with "signal it yourself"; a command line or
-//! an executable's path is never evidence.  A Lisp hub from before Ratatoskr (a lock directory) gets the v0
-//! `shutdown`, and SIGTERM only for a pid whose command line names `drgnx-hub-main`.
+//! an executable's path is never evidence.
 
 use crate::client::{self, Client};
 use crate::lock::{self, Holder, Procs};
@@ -716,7 +715,7 @@ pub fn unit_exe(b: &saman::Blocking, env: &Env, exe: &Path) -> PathBuf {
     }
 }
 
-/// `ensure`: the exit code (0 running, 1 not started, 3 a Lisp hub serves).
+/// `ensure`: the exit code (0 running, 1 not started).
 pub fn ensure(b: &saman::Blocking, env: &Env, timeout: Duration) -> i32 {
     ensure_say(b, env, timeout, true)
 }
@@ -733,16 +732,7 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
         annall::err_line(&format!("ratatoskr ensure: {why}"));
         return 1;
     }
-    // a Lisp hub from before Ratatoskr serves here, answering a ping or not: said as `serve` says it (review M1)
     let lock_path = paths::lock_path(&socket);
-    if let Some((pid, lock::LispLock::Respect)) = lock::lisp_dir(b, &lock_path, &lock::System) {
-        annall::err_line(&format!(
-            "ratatoskr ensure: {} (pid {})",
-            lock::LISP_HUB_SERVES,
-            pid.map_or_else(|| "unknown".to_string(), |p| p.to_string())
-        ));
-        return 3;
-    }
     if client::ping(b, &socket, Duration::from_secs(1))
         .pid()
         .is_some()
@@ -777,7 +767,7 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
     };
     let _gate = loop {
         if let Err(pid) = wait_update(
-            &mut || lock::holder(b, &update_lock, &lock::System),
+            &mut || lock::holder(b, &update_lock),
             own,
             deadline,
             &mut wake,
@@ -815,7 +805,7 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
     // until it has ended (a killed one releases the lock at once)
     let pid_text = |pid: Option<u32>| pid.map_or_else(|| "unknown".to_string(), |p| p.to_string());
     let clear = ending(
-        &mut || lock::holder(b, &lock_path, &lock::System),
+        &mut || lock::holder(b, &lock_path),
         &mut || {
             client::ping(b, &socket, Duration::from_secs(1))
                 .pid()
@@ -1012,7 +1002,7 @@ fn ending(
                     return Err(Held::Unreadable(e.kind()));
                 }
             }
-            Ok(Holder::Nobody | Holder::Lisp { .. }) => {
+            Ok(Holder::Nobody) => {
                 return match seen {
                     Some(pid) => wait_exit(procs, pid, deadline, wake)
                         .map(|()| Clear::Free)
@@ -1054,32 +1044,6 @@ fn wait_update(
     }
 }
 
-/// Wait up to WITHIN for the Lisp lock directory to be gone: `Elapsed` when the time came first. LOOK is none once it is
-/// gone, else the pid its file names (WAKE watches that process).
-fn wait_gone(
-    look: &mut dyn FnMut() -> Option<Option<u32>>,
-    within: Duration,
-    wake: &mut dyn Wake,
-) -> Result<(), stund::Elapsed> {
-    let deadline = clock::real_now() + within;
-    while let Some(pid) = look() {
-        if clock::real_now() >= deadline {
-            return Err(stund::Elapsed);
-        }
-        wake.wake(pid, left(deadline));
-    }
-    Ok(())
-}
-
-fn term(pid: u32) {
-    if let Ok(p) = i32::try_from(pid)
-        && p > 1
-    {
-        // SAFETY: a plain kill(2) of one positive pid that the caller has checked is ours to stop
-        unsafe { libc::kill(p, libc::SIGTERM) };
-    }
-}
-
 fn start_time_of(b: &saman::Blocking, pid: u32) -> Option<u64> {
     i32::try_from(pid)
         .ok()
@@ -1090,7 +1054,7 @@ fn start_time_of(b: &saman::Blocking, pid: u32) -> Option<u64> {
 pub fn stop(b: &saman::Blocking, env: &Env, timeout: Duration) -> i32 {
     let socket = paths::socket_path(b, env);
     let lock_path = paths::lock_path(&socket);
-    match lock::holder(b, &lock_path, &lock::System) {
+    match lock::holder(b, &lock_path) {
         // a refused directory says why itself
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
             annall::err_line(&format!("ratatoskr stop: {e}"));
@@ -1108,7 +1072,6 @@ pub fn stop(b: &saman::Blocking, env: &Env, timeout: Duration) -> i32 {
             annall::out_line("not running");
             0
         }
-        Ok(Holder::Lisp { pid }) => stop_lisp(b, &socket, &lock_path, pid, timeout),
         Ok(Holder::Ratatoskr { pid, start, .. }) => {
             stop_ratatoskr(b, &socket, &lock_path, pid, start, timeout)
         }
@@ -1138,7 +1101,7 @@ fn stop_ratatoskr(
         }
     }
     let mut wake = OsWake::new(b, socket.parent().unwrap_or(Path::new("/")));
-    let mut look = || lock::holder(b, lock_path, &lock::System);
+    let mut look = || lock::holder(b, lock_path);
     if wait_stopped(&mut look, timeout, &mut wake).is_ok() {
         annall::out_line(&format!("stopped Ratatoskr{}", named(pid)));
         return 0;
@@ -1168,65 +1131,6 @@ fn stop_ratatoskr(
             annall::err_line(&format!(
                 "ratatoskr stop: the hub did not stop and {why}; signal it yourself{}",
                 pid.map_or_else(String::new, |p| format!(": pid {p}"))
-            ));
-            1
-        }
-    }
-}
-
-fn stop_lisp(
-    b: &saman::Blocking,
-    socket: &Path,
-    lock_dir: &Path,
-    pid: Option<u32>,
-    timeout: Duration,
-) -> i32 {
-    // a Lisp hub serves a v0 `shutdown` without a hello
-    client::v0_call(b, socket, "shutdown");
-    let mut wake = OsWake::new(b, socket.parent().unwrap_or(Path::new("/")));
-    let mut look = || {
-        eitri::fs::symlink_metadata(b, lock_dir)
-            .is_ok()
-            .then(|| lock::lisp_dir(b, lock_dir, &lock::System).and_then(|(p, _)| p))
-    };
-    if wait_gone(&mut look, timeout, &mut wake).is_ok() {
-        annall::out_line(&format!("stopped the Lisp hub{}", named(pid)));
-        return 0;
-    }
-    // it stays: SIGTERM only a live process whose command line names the hub
-    let current = lock::lisp_dir(b, lock_dir, &lock::System)
-        .and_then(|(p, _)| p)
-        .or(pid);
-    match current {
-        Some(p) if lock::alive(p) && lock::System.is_lisp_hub(b, p) => {
-            term(p);
-            if wait_gone(&mut look, timeout, &mut wake).is_ok() {
-                annall::out_line(&format!("stopped the Lisp hub (pid {p}, by SIGTERM)"));
-                0
-            } else {
-                annall::err_line(&format!(
-                    "ratatoskr stop: the Lisp hub (pid {p}) did not stop within {} s",
-                    timeout.as_secs()
-                ));
-                1
-            }
-        }
-        Some(p) => {
-            let what = if lock::alive(p) {
-                "is not a drgnx hub"
-            } else {
-                "is gone"
-            };
-            annall::err_line(&format!(
-                "ratatoskr stop: the lock names pid {p}, which {what}: remove {}",
-                lock_dir.display()
-            ));
-            1
-        }
-        None => {
-            annall::err_line(&format!(
-                "ratatoskr stop: the lock names no process: remove {}",
-                lock_dir.display()
             ));
             1
         }
@@ -1707,10 +1611,6 @@ mod tests {
             *n = n.saturating_sub(1);
             *n > 0
         }
-
-        fn is_lisp_hub(&self, _b: &saman::Blocking, _pid: u32) -> bool {
-            false
-        }
     }
 
     /// A wake that waits for nothing and says which process each wake was asked to watch.
@@ -1943,21 +1843,6 @@ mod tests {
             )
             .is_err()
         );
-    }
-
-    // [D] pure: the same for a Lisp hub's lock folder: the wake watches the pid its file names while the folder is there
-    #[test]
-    fn stop_wakes_on_the_lisp_hubs_process_until_its_lock_folder_is_gone() {
-        let mut rec = Rec::default();
-        let mut seq = vec![Some(Some(5)), Some(None), None].into_iter();
-        let r = wait_gone(
-            &mut || seq.next().unwrap(),
-            Duration::from_secs(600),
-            &mut rec,
-        );
-        assert_eq!(r, Ok(()));
-        assert_eq!(rec.0, [Some(5), None]);
-        assert!(wait_gone(&mut || Some(None), Duration::ZERO, &mut Rec::default()).is_err());
     }
 
     /// A `/bin/sh -c SCRIPT ARG` of ours, its output on `/dev/null`: the process a wake watches.

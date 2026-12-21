@@ -193,13 +193,13 @@ impl Queue {
 
     /// The hub started again at NOW (its restart story, read from the store): the attempt protocol gets back the
     /// attempts the store kept, every one still open detached until its runner's `hello`; every live job takes the
-    /// store's restart (ALIVE says which jobs here still run, adopted by their units: the rest end). What ended goes to
-    /// the job layer. A second call changes nothing.
+    /// store's restart (FOUND says what the kernel has of each job's process here: the adopted run on, the rest end). What
+    /// ended goes to the job layer. A second call changes nothing.
     pub(super) fn restart_in(
         &self,
         b: &saman::Blocking,
         st: &mut Core,
-        alive: &dyn Fn(&str) -> bool,
+        found: &dyn Fn(&jb::Job) -> jb::Found,
         now: u64,
     ) -> Vec<Outcome> {
         let mut out = vec![];
@@ -230,7 +230,7 @@ impl Queue {
         }
         self.carry(b, st, replay.effects, None, now, &mut out);
         let ctx = st.ctx_local(now);
-        match st.store.restart(alive, &ctx) {
+        match st.store.restart(found, &ctx) {
             Ok(fx) => self.carry(b, st, fx, None, now, &mut out),
             Err(e) => tracing::warn!("runners: the job store's restart: {}", e.message()),
         }

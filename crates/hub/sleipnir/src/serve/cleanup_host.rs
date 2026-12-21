@@ -70,7 +70,7 @@ fn container_gone(b: &saman::Blocking, id: &str) -> bool {
     .is_ok_and(|o| o.status.code() == Some(1))
 }
 
-/// The cgroup folders under DIR's job slices named `<DIR's stem>-<job>.slice`, each tree deepest first. A link is not
+/// The cgroup folders under DIR's attempt slices named `<DIR's stem>-<run id>.slice`, each tree deepest first. A link is not
 /// followed.
 pub fn trees(b: &saman::Blocking, dir: &Path, stem: &str) -> Vec<SliceTree> {
     let Ok(rd) = eitri::fs::read_dir(b, dir) else {
@@ -115,6 +115,9 @@ impl Host for SystemHost {
         let root = crate::serve::SLICE_ROOT;
         let mut cgroups = trees(b, &self.work_dir, &format!("{root}-work"));
         cgroups.extend(trees(b, &self.timing_dir, &format!("{root}-timing")));
+        // the order counts (fields are read as written): the containers before the slices, so a slice read as down was
+        // down after its container was seen (the plan's orphan rule). An attempt that starts during the reads has a
+        // folder this read may miss: the plan never stops what it did not read ended
         Seen {
             containers: cleanup::containers(b, &self.prefix, &self.hub_id),
             units: cleanup::units(b, &self.prefix),

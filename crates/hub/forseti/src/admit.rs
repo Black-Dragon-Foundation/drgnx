@@ -63,13 +63,13 @@ fn disk(job: &Job, m: &MachineState, limits: &Limits) -> Result<(), WaitReason> 
         }
     }
     // the stop floor stays free after the job's need and the need of the jobs admitted before it that have not written
-    // yet; the floor is the runner's policy (`limits.disk`), a pass that runs holds nothing
+    // yet; the floor is the runner's policy (`limits.disk_stop_gb`), a pass that runs holds nothing
     let mib = |gib: u64| gib.saturating_mul(1024);
     match disk_hold(
         mib(m.disk_free_gb),
         mib(u64::from(job.spec.disk_gib)),
         mib(m.disk_unused_gib),
-        mib(limits.disk.stop_below_gb),
+        mib(limits.disk_stop_gb),
     ) {
         Some(why) => Err(why),
         None => Ok(()),

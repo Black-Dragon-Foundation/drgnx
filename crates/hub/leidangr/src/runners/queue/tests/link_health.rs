@@ -124,6 +124,7 @@ fn a_slow_call_past_the_bound_is_one_warn_and_shown() {
                     label: "disk-report".into(),
                     attempt: None,
                     age_ms,
+                    queued_ms: 0,
                     call: 7,
                 }),
                 watch: None,

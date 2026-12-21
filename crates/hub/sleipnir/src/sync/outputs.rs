@@ -275,6 +275,10 @@ pub struct Pool {
     /// A test's look at a step that holds no partition lock (a merge's copy, a release's walk), with its folder.
     #[cfg(test)]
     on_unlocked: Option<CopyProbe>,
+    /// A test's look at a merge's sync, with the pool folder: it runs right before the sync, and its `Err` is the sync's
+    /// failure.
+    #[cfg(test)]
+    on_sync: Option<CopyProbe>,
 }
 
 /// A test's seam in [`Pool`]: called with the new folder before its clone starts.
@@ -286,6 +290,8 @@ mod evidence_tests;
 mod folders;
 #[cfg(test)]
 mod folders_tests;
+#[cfg(test)]
+mod keys_tests;
 mod layer;
 #[cfg(test)]
 mod layer_tests;
@@ -315,7 +321,8 @@ mod writers;
 mod writers_tests;
 
 pub use folders::*;
-pub use layer::{End, Layer, Pooled, Why, live_layers, sweep_layers, trash_whole};
+pub use layer::{End, Ended, Layer, Pooled, Why, live_layers, sweep_layers, trash_whole};
+pub use offer::keys_of;
 pub use scratch::{LeaseKind, trash_unfinished};
 
 /// A folder `select` chose and holds.
@@ -356,6 +363,8 @@ impl Pool {
             on_copy: None,
             #[cfg(test)]
             on_unlocked: None,
+            #[cfg(test)]
+            on_sync: None,
         })
     }
 
@@ -1343,7 +1352,8 @@ mod tests {
     use super::share_tests::pick_of;
     use super::*;
     use crate::sync::register::epoch_s;
-    use forseti::disk::{DiskRules, ItemKind, ItemState, state_of};
+    use forseti::disk::policy::DiskPolicy;
+    use forseti::disk::{ItemKind, ItemState, state_of};
     use forseti::{Point, Reuse};
     use rustix::fs::{AtFlags, CWD, Timestamps, utimensat};
     use std::collections::BTreeSet;
@@ -2853,7 +2863,7 @@ mod tests {
             assert_eq!(rel, Path::new("slots-target/abc-0"));
             let none = BTreeSet::new();
             assert_eq!(
-                state_of(&item, now, &none, &none, &DiskRules::standard()),
+                state_of(&item, now, &none, &none, &DiskPolicy::default()),
                 ItemState::Evictable,
                 "idle: evictable at once"
             );

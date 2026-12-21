@@ -475,6 +475,11 @@ pub fn rename_file_unsynced(_b: &Blocking, from: &Path, to: &Path) -> Result<(),
     write::rename_file_unsynced(from, to)
 }
 
+/// [`rename_dir`] with no directory sync, for the same callers as [`rename_file_unsynced`].
+pub fn rename_dir_unsynced(_b: &Blocking, from: &Path, to: &Path) -> Result<(), FsError> {
+    write::rename_dir_unsynced(from, to)
+}
+
 /// Everything written so far on the file system that holds the directory DIR is on disk when this returns: one `syncfs`
 /// (an `fsync` of DIR where the system has none).
 pub fn sync_fs(_b: &Blocking, dir: &Path) -> Result<(), FsError> {

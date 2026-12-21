@@ -335,10 +335,12 @@ impl<M: Send + 'static> Mailbox<M> {
 
     /// [`Mailbox::ask`] for a thread with no runtime, which blocks: MAKE's message goes with no permit (a blocked thread
     /// cannot wait for one), and its reply is waited for at most BOUND on the clock this thread reads (`stund`'s: a
-    /// test's virtual one moves it). The thread parks until the reply comes (its sender wakes it) or the bound's deadline
-    /// passes (the virtual clock's timer wakes it, else the park ends at the real deadline): no look at a fixed interval.
-    /// A `timeout` error once BOUND has passed, `Cancelled` when the owner thread ended first, and an error at once on
-    /// the owner thread.
+    /// test's virtual one moves it), and at most BOUND of real time: under a virtual clock that stands still, a lost
+    /// answer still ends the wait in real seconds. The thread parks until the reply comes (its sender wakes it) or the
+    /// earlier deadline passes (the virtual clock's timer wakes it, else the park ends at the real deadline): no look at
+    /// a fixed interval. A `timeout` error once BOUND has passed (its text says "a lost answer" when the real deadline
+    /// ended it under a virtual clock), `Cancelled` when the owner thread ended first, and an error at once on the
+    /// owner thread.
     pub fn ask_within<R: Send + 'static>(
         &self,
         make: impl FnOnce(oneshot::Sender<R>) -> M,
@@ -374,21 +376,34 @@ impl<M: Send + 'static> Mailbox<M> {
                 "The owner thread did not answer within {bound:?}."
             )))
         };
+        // the real deadline ends the wait too, under a virtual clock that stands still: the answer was lost, and the
+        // error says so, so it never reads as the bound of the clock the thread reads
+        let lost = || {
+            Err(villa::Error::timeout(format!(
+                "The owner thread did not answer within {bound:?} of real time: a lost answer (the clock this thread \
+                 reads had not reached its deadline)."
+            )))
+        };
         loop {
             match answer.as_mut().poll(&mut cx) {
                 Poll::Ready(Ok(v)) => return Ok(v),
                 Poll::Ready(Err(_)) => return Err(closed()),
                 Poll::Pending => {}
             }
+            let left = until.saturating_duration_since(stund::real::Instant::now());
             match late.as_mut() {
                 Some(s) => {
                     if s.as_mut().poll(&mut cx).is_ready() {
                         return timeout();
                     }
-                    std::thread::park();
+                    if left.is_zero() {
+                        return lost();
+                    }
+                    // timer: deadline — a lost answer gives no event; one park to the real deadline, woken earlier by
+                    // the reply or the virtual timer
+                    std::thread::park_timeout(left);
                 }
                 None => {
-                    let left = until.saturating_duration_since(stund::real::Instant::now());
                     if left.is_zero() {
                         return timeout();
                     }
@@ -598,6 +613,36 @@ mod tests {
         let late = mb.ask_within(M::Ask, bound).expect_err("past its bound");
         assert_eq!(late.kind(), villa::Kind::Timeout, "{late}");
         assert_eq!(owner.join().expect("the owner ran").len(), 1);
+    }
+
+    // [D] pure (the c46 gate's 300 s hang) a blocking ask whose answer is lost ends at the real deadline too, also when the
+    // asker's clock is a `stund::Manual` that never moves: the error says it was the real one (a lost answer, not a
+    // protocol's time)
+    #[test]
+    fn a_lost_answer_ends_at_the_real_deadline_under_a_virtual_clock() {
+        let clock = stund::Manual::default();
+        let _on = clock.on_this_thread();
+        let (mb, mut inbox) = Mailbox::<M>::new("t", 4);
+        // the owner keeps every reply until its mailbox ends: none is ever sent
+        let _owner = crate::spawn_thread("t-owner", move |_b| {
+            let mut held = vec![];
+            while let Some(b) = inbox.batch(8) {
+                held.extend(b.msgs);
+            }
+            held.len()
+        })
+        .expect("a thread");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _asker = crate::spawn_thread("t-asker", move |_b| {
+            let got = mb.ask_within(M::Ask, std::time::Duration::from_millis(200));
+            crate::delivered(tx.send(got.map_err(|e| e.to_string())), "the ask's end");
+        })
+        .expect("a thread");
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the ask ended within real seconds");
+        let e = got.expect_err("no answer came");
+        assert!(e.contains("lost answer"), "{e}");
     }
 
     // a blocking ask that the owner answers at once returns on the reply itself: at most one wake (the reply's), never a

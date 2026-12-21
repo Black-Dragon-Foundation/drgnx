@@ -1,8 +1,7 @@
 //! The settings of job sizing (`jobs.sizing.*`, the design `2026-12-06-job-sizing` §5.9): one value type for the
 //! estimate ([`crate::estimate`]), the controller ([`crate::control`]) and the `oom` re-run ([`crate::rerun`]). Every
 //! figure here is a default that the first month of rows calibrates. The keys of the old grant are gone (allocator
-//! design 5.7); the figures that stay are fixed in their owner: [`crate::grant::UNIT_MIB`],
-//! [`crate::estimate::OOM_BUMP`].
+//! design 5.7); the figure that stays is fixed in its owner: [`crate::estimate::OOM_BUMP`].
 
 use serde::{Deserialize, Serialize};
 
@@ -10,14 +9,10 @@ use crate::control::Targets;
 
 /// The keys of the `jobs.sizing` table, as the user writes them (§5.9), besides `machine` (a table of a machine's own
 /// keys). The settings layer refuses any other key at set time with its name; the hub's decoder reads each of these.
-pub const SIZING_KEYS: [&str; 26] = [
+pub const SIZING_KEYS: [&str; 22] = [
     "warm-hits",
     "oom-rerun",
     "oom-rerun-max",
-    "cold-runs",
-    "heavy-units",
-    "keep-warm",
-    "keep-for",
     "evict-max",
     "infra-setup-max",
     "stall-max",
@@ -53,19 +48,11 @@ pub enum RerunMode {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SizingSettings {
-    /// The last this many warm predictions must all be hits for a key to be warm.
+    /// The newest this many runs of a key on a machine must all be warm for the key to be warm ([`crate::warm::mode`]).
     pub warm_hits: usize,
     pub oom_rerun: RerunMode,
     /// `smart`: at most this many `oom` re-runs of one job.
     pub oom_rerun_max: u32,
-    /// The cold window: the envelope falls only when this many newer cold rows pass lower.
-    pub cold_runs: usize,
-    /// A row that measured one of this many biggest units at 80 % of its peak is cold.
-    pub heavy_units: usize,
-    /// Warm rows kept per key and machine.
-    pub keep_warm: usize,
-    /// Warm rows older than this are pruned, seconds; the cold window is never pruned by age.
-    pub keep_for_s: u64,
     /// Sheds of one job by its runners' controllers and its contention OOMs: past it the job is protected (never shed
     /// again; its `oom` needs more than the machine), and one more eviction ends it `evicted` (the store counts them,
     /// [`Basis::evictions`](crate::grant::Basis)).
@@ -119,10 +106,6 @@ impl Default for SizingSettings {
             warm_hits: 5,
             oom_rerun: RerunMode::Smart,
             oom_rerun_max: 3,
-            cold_runs: 3,
-            heavy_units: 3,
-            keep_warm: 20,
-            keep_for_s: 30 * 86_400,
             evict_max: 2,
             infra_setup_max: 2,
             stall_max: 1,
@@ -148,8 +131,8 @@ impl Default for SizingSettings {
 
 impl SizingSettings {
     /// The settings a repository's `.drgnx/settings.toml` may set: only what makes the rules safer. Each field of
-    /// REPO that is less safe than SELF's is ignored (fewer `cold_runs`, more retries, a lower `owed_share`, a longer
-    /// `freeze_max`); the rest is the safer of the two. The returned list names each field it refused.
+    /// REPO that is less safe than SELF's is ignored (more retries, a lower `owed_share`, a longer `freeze_max`); the rest
+    /// is the safer of the two. The returned list names each field it refused.
     pub fn only_safer(&self, repo: &SizingSettings) -> (SizingSettings, Vec<&'static str>) {
         let mut out = self.clone();
         let mut refused = vec![];
@@ -161,10 +144,6 @@ impl SizingSettings {
                     refused.push(name);
                 }
             };
-        let cold_runs = repo.cold_runs;
-        take("cold-runs", cold_runs >= self.cold_runs, &mut |o| {
-            o.cold_runs = cold_runs
-        });
         // a retry count: fewer retries is safer, so a project may lower one and never raise it
         let (setup, stall, strikes, unknown, bundle) = (
             repo.infra_setup_max,

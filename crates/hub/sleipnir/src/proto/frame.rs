@@ -96,6 +96,20 @@ pub struct JobRef {
     pub nonce: Nonce,
 }
 
+impl JobRef {
+    /// The attempt's run id, `<job>_<attempt>`: the one name of its slice and its container, apart from every other
+    /// attempt of its job.
+    pub fn run_id(&self) -> String {
+        format!("{}_{}", self.job, self.attempt)
+    }
+}
+
+/// The job and the attempt of run id ID ([`JobRef::run_id`]); none for a name that is not one.
+pub fn run_id_parts(id: &str) -> Option<(&str, u32)> {
+    let (job, n) = id.rsplit_once('_')?;
+    Some((job, n.parse().ok()?))
+}
+
 /// An attempt as the runner finds it in its folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -286,7 +300,8 @@ impl<'de> Deserialize<'de> for KeyValue {
 
 /// A blocking call of `serve` that runs now (serve frame loop design, item 5), as a `pong` names its oldest: what it
 /// is (LABEL: `contract`, `launch`, `disk-report`...), the attempt it is for (`<job>.<attempt>`; none: the runner's
-/// own), how long it has run (AGE_MS), and its number in this `serve` (CALL: the hub warns once per call).
+/// own), how long it has run on its class's thread (AGE_MS; 0: not started yet), how long it waited in its class's queue
+/// before that (QUEUED_MS; so far, when not started), and its number in this `serve` (CALL: the hub warns once per call).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlowCall {
     pub label: String,
@@ -294,6 +309,8 @@ pub struct SlowCall {
     pub attempt: Option<String>,
     #[serde(default)]
     pub age_ms: u64,
+    #[serde(default)]
+    pub queued_ms: u64,
     #[serde(default)]
     pub call: u64,
 }

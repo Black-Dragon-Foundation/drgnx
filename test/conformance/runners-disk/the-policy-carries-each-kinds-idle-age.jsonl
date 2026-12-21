@@ -1,0 +1,9 @@
+{"scenario": "runners-disk/the-policy-carries-each-kinds-idle-age", "requires": ["v1", "test-hooks"], "doc": "[B] The `disk-policy` frame the hub sends carries each kind's `idle_s`, the age at which the runner's report reads an item as evictable: build output 24 h, a recording 30 days, every other kind 3 days, and null for a kind that never ages (the blob store). A policy of an older hub has no `idle_s` and reads as null (the codec test `a_policy_of_an_older_hub_reads_a_kind_with_no_idle_age`)."}
+{"do": "root"}
+{"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "role": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
+{"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
+{"do": "runner_accept", "runner": "r1", "within_ms": 15000}
+{"do": "expect", "conn": "r1", "json": {"t": "hello", "version": "$capture:proto", "hub_id": "hub"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": "$proto", "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
+{"do": "send", "conn": "r1", "json": {"t": "disk", "free": 900000000000, "total": 1000000000000, "ours": 0, "round": 1, "policy_hash": "", "role": "dedicated"}}
+{"do": "expect", "conn": "r1", "json": {"t": "disk-policy", "policy": {"kinds": {"output": {"idle_s": 86400}, "build-dir": {"idle_s": 86400}, "recording": {"idle_s": 2592000}, "cache": {"idle_s": 259200}, "blobs": {"idle_s": null}}}}, "within_ms": 10000}

@@ -23,7 +23,7 @@ pub(crate) fn delete_archived(tx: &WTx<'_>, id: i64, before: f64) -> Result<usiz
     )?)
 }
 
-/// What `drgnx-coord-send` takes.  `sender` `None` is the user's own Emacs.
+/// What `drgnx-coord-send` takes.  `sender` `None` is the user's own editor.
 #[derive(Debug, Clone, Default)]
 pub struct Send {
     pub job: Option<String>,

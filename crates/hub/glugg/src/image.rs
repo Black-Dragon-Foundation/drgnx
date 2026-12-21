@@ -73,7 +73,7 @@ pub fn rgba_from(px: &[u8], channels: usize) -> Option<Vec<u8>> {
     })
 }
 
-/// RGBA PNG bytes of PIXELS, fast compression (a canvas is written once and read by Emacs once).
+/// RGBA PNG bytes of PIXELS, fast compression (a canvas is written once and read by the host once).
 pub fn encode_png(p: &Pixels) -> villa::Result<Vec<u8>> {
     let mut out = Vec::new();
     {

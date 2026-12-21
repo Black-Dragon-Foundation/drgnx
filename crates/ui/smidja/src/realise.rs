@@ -1,6 +1,6 @@
 //! What the realiser builds (§5.1): the skeleton per OS window in device px, and the actual edges it sends back.
 //!
-//! Chrome and hit tests use the edges Emacs reported, never the requested sizes, once they are there; edges for an
+//! Chrome and hit tests use the edges the host reported, never the requested sizes, once they are there; edges for an
 //! older version are ignored.
 
 use crate::model::{
@@ -134,7 +134,7 @@ impl Draft {
         })
     }
 
-    /// Emacs's actual device-px edges after realising `version`; ignored (false) when the model has moved on.
+    /// The host's actual device-px edges after realising `version`; ignored (false) when the model has moved on.
     pub fn set_edges(
         &mut self,
         w: WinId,
@@ -183,7 +183,7 @@ impl Draft {
     }
 
     /// The rectangle chrome and hit tests use, in device px: the reported edge, else the requested one.
-    /// The edges Emacs last reported for OS window `w` (empty: none, or no such window): what the chrome's rects
+    /// The edges the host last reported for OS window `w` (empty: none, or no such window): what the chrome's rects
     /// follow besides the version, which a report does not change.
     pub fn reported_edges(&self, w: WinId) -> &[(WindowEdge, Rect)] {
         self.windows

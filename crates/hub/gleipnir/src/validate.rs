@@ -911,7 +911,7 @@ mod tests {
     /// A tree under /tmp/glp-XXXXXX that stands for a user's machine:
     ///
     /// - `home/u`: the user's home, with `proj` (a task folder), `.ssh`, `.config/gh`, `go/bin` (on PATH);
-    /// - `state` (closed): `sandbox/J1` is this job's dir (open), `sandbox/J2` another job's, `sandbox/folders.eld`;
+    /// - `state` (closed): `sandbox/J1` is this job's dir (open), `sandbox/J2` another job's, `sandbox/folders.toml`;
     /// - `rt` (closed, the runtime dir): `drgnx/s` is a run parent inside it, `S1` this session's dir;
     /// - `x/sess`: a run parent in no closed dir (so the session rule is seen on its own), with `S2`, `S3`;
     /// - `agent/agent.1`: the ssh agent's socket; `other`: a folder of nobody's.
@@ -944,7 +944,7 @@ mod tests {
             for f in [
                 "home/u/proj/.env",
                 "home/u/.ssh/id_ed25519",
-                "state/sandbox/folders.eld",
+                "state/sandbox/folders.toml",
                 "rt/drgnx/s/S1/proxy.sock",
                 "x/sess/S3/proxy.sock",
                 "agent/agent.1",
@@ -1472,7 +1472,7 @@ mod tests {
                     ),
                     (
                         "the registry beside the jobs",
-                        fx.p("state/sandbox/folders.eld"),
+                        fx.p("state/sandbox/folders.toml"),
                         Rule::Closed,
                     ),
                     ("the sandbox dir", fx.p("state/sandbox"), Rule::Closed),

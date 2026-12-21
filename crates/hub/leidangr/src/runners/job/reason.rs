@@ -110,7 +110,8 @@ pub fn end_reason(e: &End) -> EndReason {
         How::Lost(runner) => EndReason::RunnerLost {
             runner: runner.clone(),
         },
-        How::HubRestarted => EndReason::HubRestarted,
+        // the wire's reason is the restart; the typed cause (gone, rebooted) is in the store and in the end's words
+        How::HubRestarted | How::ProcessLost(_) => EndReason::HubRestarted,
         How::Oom(_) => EndReason::Oom,
     }
 }

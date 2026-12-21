@@ -9,6 +9,7 @@ mod ceiling;
 mod control_props;
 mod estimate;
 mod fetch_keep;
+mod lock_blobs;
 mod mem_basis;
 mod props;
 mod sizing;

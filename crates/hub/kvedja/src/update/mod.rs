@@ -488,7 +488,7 @@ fn run_with(
         return refused(Step::Lock, 1, format!("{}: {e}", layout.root.display()));
     }
     // step 1: one update at a time; the kernel drops the lock with the process
-    let _lock = match crate::lock::acquire(b, &layout.lock(), &crate::lock::System) {
+    let _lock = match crate::lock::acquire(b, &layout.lock()) {
         Ok(l) => l,
         Err(crate::lock::LockError::Held) => {
             return refused(

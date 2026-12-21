@@ -119,7 +119,7 @@ fn a_unit_the_controller_killed_ends_shed_not_killed() {
                 r.mem_full_work_us += 600_000
             });
         }
-        assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
+        assert_eq!(saman::lock(&calls).killed, vec!["j1_1".to_string()]);
         // the unit is gone, and job-exec wrote no result
         saman::lock(&up).clear();
         s.pump(b, true);
@@ -147,7 +147,7 @@ fn a_slow_grower_away_is_shed_before_a_kernel_oom() {
                 r.mem_full_work_us += 600_000
             });
         }
-        assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
+        assert_eq!(saman::lock(&calls).killed, vec!["j1_1".to_string()]);
         assert_eq!(
             jobexec::read_kill_reason(b, &dir).as_deref(),
             Some(jobexec::EVICTED)
@@ -214,8 +214,8 @@ fn present_never_sheds() {
         }
         {
             let c = saman::lock(&calls);
-            assert_eq!(c.paused, vec!["j1".to_string()]);
-            assert_eq!(c.reclaimed, vec![("j1".to_string(), 10)]);
+            assert_eq!(c.paused, vec!["j1_1".to_string()]);
+            assert_eq!(c.reclaimed, vec![("j1_1".to_string(), 10)]);
             assert!(c.killed.is_empty(), "never shed: {:?}", c.killed);
         }
         assert_eq!(jobexec::read_kill_reason(b, &dir), None);
@@ -249,7 +249,7 @@ fn a_freeze_the_platform_refuses_is_undone() {
             }));
         }
         assert!(
-            saman::lock(&calls).paused.contains(&"j1".to_string()),
+            saman::lock(&calls).paused.contains(&"j1_1".to_string()),
             "the freeze was asked"
         );
         let rec = Control::read(b, &dir);
@@ -285,7 +285,7 @@ fn a_refused_freeze_counts_no_freeze() {
                 r.mem_some_user_us[0] += 100_000
             });
         }
-        assert!(saman::lock(&calls).paused.contains(&"j1".to_string()));
+        assert!(saman::lock(&calls).paused.contains(&"j1_1".to_string()));
         let rec = Control::read(b, &dir);
         // the ladder goes on past the refused freeze (its slow before, its shed after): those acts count, the freeze not
         let others = u32::from(rec.slowed) + u32::from(rec.killed);
@@ -308,14 +308,14 @@ fn a_refused_thaw_sends_no_thawed_and_keeps_the_record_frozen() {
                 r.mem_some_user_us[0] += 100_000
             });
         }
-        assert_eq!(saman::lock(&calls).paused, vec!["j1".to_string()]);
+        assert_eq!(saman::lock(&calls).paused, vec!["j1_1".to_string()]);
         saman::lock(&calls).unpause_fails = true;
         let mut told = vec![];
         for _ in 0..3 {
             told.extend(window(b, (&mut s, &out), &clock, &calls, |_| {}));
         }
         assert!(
-            saman::lock(&calls).unpaused.contains(&"j1".to_string()),
+            saman::lock(&calls).unpaused.contains(&"j1_1".to_string()),
             "the thaw was asked"
         );
         let rec = Control::read(b, &dir);
@@ -345,7 +345,7 @@ fn a_thaw_records_the_cooldown() {
         for _ in 0..3 {
             window(b, (&mut s, &out), &clock, &calls, |_| {});
         }
-        assert_eq!(saman::lock(&calls).unpaused, vec!["j1".to_string()]);
+        assert_eq!(saman::lock(&calls).unpaused, vec!["j1_1".to_string()]);
         let rec = Control::read(b, &dir);
         assert!(
             rec.frozen_since_ms.is_none() && rec.cool_until_ms > 0,
@@ -394,7 +394,7 @@ fn present_without_swap_kills_one_lowest_youngest() {
             });
         }
         let c = saman::lock(&calls);
-        assert_eq!(c.killed, vec!["j1".to_string()]);
+        assert_eq!(c.killed, vec!["j1_1".to_string()]);
         assert!(c.paused.is_empty(), "no swap: no freeze");
         drop(c);
         assert_eq!(
@@ -419,13 +419,13 @@ fn a_frozen_job_thaws_itself_when_the_pressure_falls() {
                 r.mem_some_user_us[0] += 100_000
             });
         }
-        assert_eq!(saman::lock(&calls).paused, vec!["j1".to_string()]);
+        assert_eq!(saman::lock(&calls).paused, vec!["j1_1".to_string()]);
         // the pressure falls: the counters stop growing
         let mut told = vec![];
         for _ in 0..3 {
             told.extend(window(b, (&mut s, &out), &clock, &calls, |_| {}));
         }
-        assert_eq!(saman::lock(&calls).unpaused, vec!["j1".to_string()]);
+        assert_eq!(saman::lock(&calls).unpaused, vec!["j1_1".to_string()]);
         let rec = Control::read(b, &dir);
         assert!(
             rec.frozen_since_ms.is_none() && rec.frozen_ms > 0,
@@ -457,7 +457,7 @@ fn a_serve_restart_keeps_a_frozen_job_frozen() {
                 r.mem_some_user_us[0] += 100_000
             });
         }
-        assert_eq!(saman::lock(&calls).paused, vec!["j1".to_string()]);
+        assert_eq!(saman::lock(&calls).paused, vec!["j1_1".to_string()]);
         s.end(b);
         assert!(saman::lock(&calls).unpaused.is_empty(), "the end lets nothing go");
         let (mut s2, out2, calls2, _) = serve_up(
@@ -515,7 +515,7 @@ fn a_shed_job_is_never_shed_again_while_it_ends() {
                 r.mem_full_work_us += 600_000
             });
         }
-        assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
+        assert_eq!(saman::lock(&calls).killed, vec!["j1_1".to_string()]);
         let rec = Control::read(b, &dir);
         assert!(rec.killed && rec.acted == 1, "{rec:?}");
     })

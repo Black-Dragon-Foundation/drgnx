@@ -122,18 +122,17 @@ it is swapping its own pages, and more time would not help. Nothing to configure
 Do not size a stage by hand: the runner sizes it from what the stage used before.
 
 - A stage has **no memory line**. A `mem` line is refused by name when the stage is planned: the limits are automatic.
-  The ceiling of a job is the machine's room, and its figure comes from the stage's measured runs (the biggest need the
-  cold runs showed, times a margin of 1.2; an `oom` run counts as its peak times 1.5, and a run that was disturbed counts
-  for nothing). A stage with no run yet has no figure: on a machine that is away or dedicated its estimate is the cache
+  The ceiling of a job is the machine's room, and its figure comes from the stage's measured runs (the p95 of the need of
+  its newest 20 runs of the same kind, warm or cold; while it is among the stage's newest 20 runs, an `oom` run counts as
+  its peak times 1.5 and a shed run as its peak; a run that was disturbed counts for nothing). A stage with no run yet has no figure: on a machine that is away or dedicated its estimate is the cache
   margin (`cache-margin-mib`), and on a present machine half the machine's ceiling. These rules are fixed: the machine's controller replaced their
   `jobs.sizing` keys. The same stage on another tree size lends its runs first. An `oom` re-runs at once, larger, up to the
   machine's room.
 - `cores` is left out for a stage that compiles: the default is one core up to the cores the machine can give, learned down
   from what the stage's runs used. A pack that names a range keeps it. An artifact's build is sized the same way: with no
   `cores` it may use the cores the machine can give, not one.
-- `{jobs}` goes where the tool takes its parallelism (`-j {jobs}`, `--build-jobs {jobs}`). It is the most units that fit
-  in the grant: the stage's measured unit peaks (`ratatoskr jobs peaks`) say how much each unit takes, and `unit-mib` (a
-  stage field, or the preset's: `cargo` has `2560`) says it before any peak is measured. A literal `-j 6`, `--jobs 6`
+- `{jobs}` goes where the tool takes its parallelism (`-j {jobs}`, `--build-jobs {jobs}`). It is the grant's cores. A
+  literal `-j 6`, `--jobs 6`
   or `--build-jobs 6` on a stage whose preset places `{jobs}` (`jobs-flag` or `jobs-env`) is refused by the pack lint:
   the number is the grant's, not the pack's.
 - A preset with `jobserver = true` (`cargo` has it) puts its stages in the machine's jobserver: the runner gives the job

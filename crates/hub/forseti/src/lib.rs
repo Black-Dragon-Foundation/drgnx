@@ -46,7 +46,6 @@ pub mod why;
 #[cfg(test)]
 mod testkit;
 
-pub use estimate::{Estimate, Rows};
 pub use grant::Basis;
 // `history::Reuse` stays in its module: at the root `outputs::Reuse` is the name.
 pub use artifact::{
@@ -58,15 +57,15 @@ pub use classify::{ExitEvidence, classify};
 pub use dialect::{Dialect, DialectSpec};
 pub use drain::{drain_abandon, drain_may_evict_p5, drain_may_start, drain_paused};
 pub use fair::{Drr, FairOwner};
+pub use history::RowSizing;
 pub use history::{HistRow, expected, history_key, sibling_keys};
-pub use history::{Predicted, RowSizing};
 pub use learn::{Ewma, Learned, Warmth};
 pub use model::*;
 pub use outputs::{OutputDecl, OutputsMode, Point, PruneDecl, Reuse, TrimDecl};
 pub use rerun::{OomEnd, OomGrant, Rerun};
 pub use row::{Row, RowClass, RowVerdict};
 pub use sizing::{RerunMode, SizingSettings};
-pub use warm::{WarmMode, predict};
+pub use warm::WarmMode;
 // `place::Send` stays in its module: at the root, a glob import would shadow the `Send` trait.
 pub use place::{
     Accept, Candidate, CloudTerms, FinishEstimate, NeedSeen, NeedState, Pick, PlaceCtx,

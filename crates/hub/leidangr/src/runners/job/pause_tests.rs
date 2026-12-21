@@ -248,7 +248,7 @@ fn a_paused_job_can_be_stopped() {
 fn a_restart_keeps_a_paused_job_paused() {
     let mut j = paused_job();
     for now in [500, 600] {
-        let (p, fx) = transition(&j, &Event::HubRestarted { alive: false }, &ctx(now)).unwrap();
+        let (p, fx) = transition(&j, &Event::HubRestarted { found: GONE }, &ctx(now)).unwrap();
         assert_eq!(p, paused_job().phase);
         assert_eq!(fx, vec![]);
         j.phase = p;
@@ -270,7 +270,7 @@ fn a_user_freeze_on_a_runner_comes_back_after_a_hub_restart() {
     let step = |j: &mut Job, ev: Event, now: u64| {
         j.phase = transition(j, &ev, &ctx(now)).unwrap().0;
     };
-    step(&mut j, Event::HubRestarted { alive: true }, 500);
+    step(&mut j, Event::HubRestarted { found: ALIVE }, 500);
     step(
         &mut j,
         Event::LinkLost {

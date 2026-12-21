@@ -105,6 +105,7 @@ fn test_queue_unrestored(
             exec_root: dir.to_path_buf(),
             local: one_slot_runner(b, dir),
             store: dir.join("jobs.db"),
+            disks: urdr::disk::Disks::default(),
         },
     );
     if busy {
@@ -130,6 +131,7 @@ fn live_queue(
             exec_root: dir.to_path_buf(),
             local,
             store: dir.join("jobs.db"),
+            disks: urdr::disk::Disks::default(),
         },
     );
     let restored =

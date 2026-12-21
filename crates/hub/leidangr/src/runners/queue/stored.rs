@@ -20,8 +20,6 @@ pub(super) struct StoredRun {
     pub(super) cores: Option<i64>,
     pub(super) jobs: i64,
     pub(super) reuse: String,
-    pub(super) predicted: Option<String>,
-    pub(super) warm_figure_mib: i64,
     pub(super) censored_cpu: bool,
     pub(super) units: String,
     /// What `peak` counts (`forseti::history::MEM_BASIS`); 0: a row of the older definition, the page cache included.
@@ -57,12 +55,6 @@ impl StoredRun {
                 censored_mem: self.censored_mem,
                 jobs: self.jobs.max(0) as u32,
                 reuse: forseti::history::Reuse::from_word(&self.reuse),
-                predicted: self.predicted.as_deref().and_then(|p| match p {
-                    "cold" => Some(forseti::Predicted::Cold),
-                    "warm" => Some(forseti::Predicted::Warm),
-                    _ => None,
-                }),
-                warm_figure_mib: self.warm_figure_mib.max(0) as u64,
                 censored_cpu: self.censored_cpu,
                 units: serde_json::from_str(&self.units).unwrap_or_default(),
                 peak_par: self.peak_par.max(0) as u32,

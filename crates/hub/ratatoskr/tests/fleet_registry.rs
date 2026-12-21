@@ -101,6 +101,7 @@ fn hub(b: &saman::Blocking, hub_boot: &str, images: Vec<String>) -> Hub {
             exec_root: dir.path().to_path_buf(),
             local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
             store: dir.path().join("runtime.db"),
+            disks: urdr::disk::Disks::default(),
         },
     );
     let run = dir.path().join("run");

@@ -49,7 +49,7 @@ pub fn manifest(
     json!({
         "format": FORMAT, "version": VERSION, "normalize": NORMALIZE, "scrub": SCRUB,
         "status": "incomplete", "provenance": provenance, "started": started, "ended": null,
-        "drgnx_commit": commit, "nidhogg_version": null, "build": build,
+        "drgnx_commit": commit, "build": build,
         "adapters": [], "providers": [], "profiles": [], "worktree": null, "connections": [],
         "caps": {}, "spend": null, "lint": null, "roots": roots.to_json(),
     })

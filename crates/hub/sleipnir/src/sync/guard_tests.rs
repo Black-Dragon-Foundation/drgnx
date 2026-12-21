@@ -622,6 +622,75 @@ fn a_crash_between_record_and_rename_renames_again() {
     .unwrap();
 }
 
+// [D] tmpfs root (desktop restart, 2026-12-21: "an item's restart step failed", jobs/x1a292cfc2fa18.1, "Directory not
+// empty (os error 39)": its trash name `trash/4107` was given twice, and the other removal's `0` was in it) A trash name
+// whose folder is on disk is never given, and a restart that finishes a removal into a trash folder another removal
+// holds still moves the item there and empties it.
+#[test]
+fn a_taken_trash_name_is_not_given_and_a_restart_into_one_ends_the_removal() {
+    saman::entry(|b| {
+        use forseti::disk::state::Event;
+        let items = [item("jobs/a.1", ItemKind::JobFolder, 4 * DAY)];
+        let (t, mut reg) = folder(b, &items);
+        // a trash folder of another removal that did not end, at the name the counter gives next
+        let first = reg.next_trash(b).unwrap();
+        let n: u64 = first.trim_start_matches("trash/").parse().unwrap();
+        let taken = format!("trash/{}", n + 1);
+        eitri::fs::create_dir_all(b, t.path().join(&taken).join("0/y")).unwrap();
+        let next = reg.next_trash(b).unwrap();
+        assert_ne!(next, taken, "a name whose folder is on disk is not given");
+        assert!(!eitri::fs::present(b, t.path().join(&next)));
+        // a removal recorded into the taken name (a register from before the fix), then a crash before its rename
+        let e = evict("jobs/a.1", 3);
+        reg.transition(b, "jobs/a.1", Change::State(Event::Plan(e)), NOW)
+            .unwrap();
+        reg.transition(
+            b,
+            "jobs/a.1",
+            Change::State(Event::Renamed(taken.clone())),
+            NOW,
+        )
+        .unwrap();
+        let mut again = Register::open(b, t.path()).unwrap();
+        restart(b, &mut again);
+        assert!(
+            again.get("jobs/a.1").is_none(),
+            "the removal ended: {:?}",
+            again.state("jobs/a.1")
+        );
+        assert!(!eitri::fs::present(b, t.path().join(rel_of("jobs/a.1"))));
+    })
+    .unwrap();
+}
+
+// [D] tmpfs root (desktop, 2026-12-21: 9 `jobs/healthdesktop*` folders on disk with no register entry, left by a copy of
+// the runner root while a `serve` ran) A job folder that no register entry names joins the register at the reconcile (the
+// guard's read at the start and at each free-space check: `Register::reconcile`, the one writer of what the folder holds
+// unregistered), as a job folder last used at its own time, so the guard removes it by its kind's rules like any job
+// folder; a second pass adds nothing.
+#[test]
+fn a_job_folder_the_register_does_not_name_joins_it_at_the_reconcile() {
+    saman::entry(|b| {
+        let (t, _) = folder(b, &[item("jobs/a.1", ItemKind::JobFolder, 4 * DAY)]);
+        eitri::fs::create_dir_all(b, t.path().join("jobs/lost.1/log")).unwrap();
+        let mut reg = Register::open(b, t.path()).unwrap();
+        reg.reconcile(b);
+        let reg = Register::open(b, t.path()).unwrap();
+        let (lost, rel) = reg
+            .get("jobs/lost.1")
+            .expect("the unnamed job folder is in the register");
+        assert_eq!(lost.kind, ItemKind::JobFolder);
+        assert_eq!(rel, Path::new("jobs/lost.1"));
+        assert!(lost.last_used > 0, "its last use is its own time");
+        assert!(reg.get("jobs/a.1").is_some(), "a named one stays as it was");
+        let mut again = Register::open(b, t.path()).unwrap();
+        let before = again.items().len();
+        again.reconcile(b);
+        assert_eq!(again.items().len(), before, "a second pass adds nothing");
+    })
+    .unwrap();
+}
+
 // [D] tmpfs root (spec §6.1): an image goes by podman's `image rm`, never through the trash
 #[test]
 fn an_image_goes_by_podman_and_never_through_trash() {
@@ -1652,13 +1721,14 @@ fn a_tree_larger_than_a_slice_is_removed_in_slices_with_the_io_wait_between_them
 fn an_unknown_item_is_never_removed_even_when_ordered() {
     saman::entry(|b| {
         let t = tempfile::tempdir().unwrap();
-        eitri::fs::create_dir_all(b, t.path().join("jobs/stray/x")).unwrap();
+        // under `exports/`: a folder under `jobs/` is a job folder, never unknown (the reconcile's rule)
+        eitri::fs::create_dir_all(b, t.path().join("exports/stray/x")).unwrap();
         let mut reg = Register::open(b, t.path()).unwrap();
         assert_eq!(reg.reconcile(b).len(), 1);
         let done = carry_out(
             b,
             &mut reg,
-            &[ordered("unknown:jobs/stray")],
+            &[ordered("unknown:exports/stray")],
             &|_| false,
             &mut Means {
                 b,
@@ -1669,7 +1739,7 @@ fn an_unknown_item_is_never_removed_even_when_ordered() {
             },
         );
         assert!(done[0].refused.is_some());
-        assert!(eitri::fs::present(b, t.path().join("jobs/stray/x")));
+        assert!(eitri::fs::present(b, t.path().join("exports/stray/x")));
         // no free space, a zero quota, every age past: still never planned
         let quota = DiskPolicy {
             quota: Some(0),

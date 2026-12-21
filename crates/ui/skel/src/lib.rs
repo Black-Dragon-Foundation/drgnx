@@ -62,7 +62,7 @@ pub fn is_reader_thread() -> bool {
 }
 
 /// Run `f` inside an autorelease pool on macOS, so the objects AppKit autoreleases during a glue call go at its end.
-/// On every thread: Emacs's main thread runs no `NSApplication` run loop of its own, so it has no outer pool either.
+/// On every thread: the host's main thread runs no `NSApplication` run loop of its own, so it has no outer pool either.
 #[cfg(all(feature = "macos", target_os = "macos"))]
 pub fn with_pool<R>(f: impl FnOnce() -> R) -> R {
     objc2::rc::autoreleasepool(|_| f())

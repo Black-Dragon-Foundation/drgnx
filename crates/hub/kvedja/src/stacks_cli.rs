@@ -131,7 +131,7 @@ pub fn run(b: &saman::Blocking, env: &Env) -> i32 {
     }
     let lock_path = paths::lock_path(&socket);
     let log_dir = paths::state_dir(env).join("hub").join("log");
-    let (pid, start) = match lock::holder(b, &lock_path, &lock::System) {
+    let (pid, start) = match lock::holder(b, &lock_path) {
         Err(e) => {
             annall::err_line(&format!(
                 "ratatoskr debug stacks: cannot look at {}: {e}",
@@ -141,10 +141,6 @@ pub fn run(b: &saman::Blocking, env: &Env) -> i32 {
         }
         Ok(Holder::Nobody) => {
             annall::err_line("ratatoskr debug stacks: no hub runs here");
-            return 1;
-        }
-        Ok(Holder::Lisp { .. }) => {
-            annall::err_line("ratatoskr debug stacks: a Lisp hub serves here; it has no dump");
             return 1;
         }
         Ok(Holder::Ratatoskr {

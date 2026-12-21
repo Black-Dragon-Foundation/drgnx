@@ -492,8 +492,8 @@ mod sync {
 
     pub fn git_receive(b: &saman::Blocking, root: &str, repo: &str) -> ExitCode {
         match mirror::git_receive(b, Path::new(root), repo) {
-            // exec only returns on failure
-            Ok(spec) => {
+            // exec only returns on failure; the mirror's writer, kept on exec, goes with it into `git receive-pack`
+            Ok((spec, _writer)) => {
                 let e = draugr::exec(&spec);
                 annall::eline!("sleipnir git-receive: {e}");
                 ExitCode::from(2)
@@ -565,8 +565,10 @@ mod sync {
             return ExitCode::from(2);
         }
         let key = OriginCred::SshKey(SecretString::from(key));
-        let r = mirror::Mirror::ensure(b, Path::new(root), repo)
-            .and_then(|m| m.fetch_origin(b, url, Some(key)));
+        let r = mirror::Mirror::writer(b, Path::new(root), repo).and_then(|w| {
+            mirror::Mirror::ensure_with(b, &w, Path::new(root), repo)
+                .and_then(|m| m.fetch_origin(b, &w, url, Some(key)))
+        });
         match r {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {

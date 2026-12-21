@@ -18,8 +18,8 @@ use std::time::Duration;
 use stund::Instant;
 use tokio::sync::{mpsc, oneshot, watch};
 
-/// The bound of a store's queue.
-pub(crate) const QUEUE: usize = 256;
+/// The bound of a store's queue (an owner that hands over writes reads [`Handle::queued`] against it).
+pub const QUEUE: usize = 256;
 
 /// How many background requests wait for the thread at most, the one that runs not counted: a background caller that
 /// finds the room taken waits for it (its own backpressure), an interactive caller never does.
@@ -347,6 +347,28 @@ impl Drop for Ends {
         if thread.end_unbounded() == End::Panicked {
             tracing::warn!("the urdr store thread panicked outside a request");
             self.track.transition(Input::Panicked);
+        }
+    }
+}
+
+/// Held by the store thread's body: when the thread unwinds from a panic, the store's state is `Ended(Panicked)` through
+/// its one transition, and the owner is woken to read it. A quiet end writes nothing here (the thread wrote `Closed`).
+struct PanicEnd {
+    track: Track,
+    wake: Option<crate::writes::OnAcks>,
+}
+
+impl Drop for PanicEnd {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        tracing::error!("the urdr store thread panicked: the store has ended");
+        self.track.transition(Input::Panicked);
+        if let Some(wake) = &self.wake
+            && std::panic::catch_unwind(std::panic::AssertUnwindSafe(wake.as_ref())).is_err()
+        {
+            tracing::warn!("a store's owner wake panicked");
         }
     }
 }
@@ -712,6 +734,10 @@ impl Store {
             None => track.transition(crate::serve::input_of(outcome.as_ref())),
         }
         let (acks_tx, acks) = watch::channel(0);
+        let on_panic = PanicEnd {
+            track: track.clone(),
+            wake: writes.on_acks.clone(),
+        };
         let serve = Serve::new(crate::serve::Parts {
             spec,
             writes,
@@ -739,6 +765,8 @@ impl Store {
             move |b| {
                 // a panic of a request reads as `Dead`, a quiet end as `Idle`
                 let _alive = mine.guard();
+                // a panic of the thread itself is its end, written as it unwinds (never found out later by a close)
+                let _on_panic = on_panic;
                 mark_own_thread();
                 // the pressure, the frames that wait for a checkpoint and the sync thread: this thread is their one writer,
                 // and a restart starts the pressure `Normal` again
@@ -816,7 +844,7 @@ impl Store {
     /// Stop the thread and wait for its end at most BOUND (real time; a protocol deadline: the hub's stop gives it). The
     /// end, `Ended(Closed)` (or `Ended(Panicked)`), or `Stuck` with what the thread runs: such a thread is left, and the
     /// hub's stop forces its end. Blocking: not for an async worker. What is queued before the stop is written first.
-    pub fn close(self, bound: Duration) -> StoreState {
+    pub fn close(&self, bound: Duration) -> StoreState {
         if self.tx.try_send(Job::Stop).is_err() {
             // a full queue: the thread's own ask (the end below) asks again; a gone thread needs none
             tracing::debug!("the urdr store's queue is full: the close asks again");
@@ -836,6 +864,23 @@ impl Store {
             End::Panicked => self.ends.track.transition(Input::Panicked),
             // the thread's own end gave `Closed` (or an end before it)
             _ => {}
+        }
+        self.ends.track.now()
+    }
+
+    /// The end of a store whose close was `Stuck`, waited for with no bound: `Ended`. Only the forced end's wait calls
+    /// it (the process ends first when the thread does not). Blocking: not for an async worker.
+    pub fn join(&self) -> StoreState {
+        // the thread writes its own end as it ends (`Closed`, or `Panicked` as it unwinds): nothing is read in here
+        if saman::lock(&self.ends.thread).end_unbounded() == End::Panicked {
+            self.ends.track.transition(Input::Panicked);
+        }
+        // a thread that ended with neither (it never reached its own end): its own typed end, never read as a panic
+        if !self.ends.track.now().is_end() {
+            tracing::warn!(
+                "the urdr store thread ended after a stuck close with no end of its own"
+            );
+            self.ends.track.transition(Input::JoinedStuck);
         }
         self.ends.track.now()
     }
@@ -1163,6 +1208,44 @@ impl Handle {
             )
             .await
         }
+    }
+
+    /// [`after_commit`](Self::after_commit) with no answer, for a caller that cannot wait (a queue owner on its own
+    /// thread): F runs on the store thread after the group that holds the write SEQ has committed, and sends its result
+    /// where it wants. It never waits for the queue: a full queue refuses it ([`Error::Full`]). An F that does not run
+    /// (the store ended first) is dropped.
+    #[track_caller]
+    pub fn after_commit_post(
+        &self,
+        seq: Seq,
+        f: impl FnOnce(&Connection) + Send + 'static,
+    ) -> Result<()> {
+        let at = std::panic::Location::caller();
+        let permit = self.tx.try_reserve().map_err(|e| match e {
+            mpsc::error::TrySendError::Full(()) => Error::Full,
+            mpsc::error::TrySendError::Closed(()) => Error::Closed,
+        })?;
+        let ask = Ask::<()> {
+            f: Some(Box::new(move |c: &mut Connection, _| {
+                f(c);
+                Ok(())
+            })),
+            out: None,
+            then: None,
+            reply: None,
+            room: None,
+        };
+        permit.send(Job::Run(
+            self.lane,
+            Req {
+                at,
+                kind: Kind::After(seq),
+                ask: Box::new(ask),
+                queued: stund::Pace::sent_at(Instant::now()),
+                report: None,
+            },
+        ));
+        Ok(())
     }
 
     /// A `TRUNCATE` checkpoint, run by the store's sync thread on its own connection: it copies the whole log back and

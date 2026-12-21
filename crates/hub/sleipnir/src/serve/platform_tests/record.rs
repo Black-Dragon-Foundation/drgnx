@@ -124,7 +124,7 @@ fn a_held_attempt_past_its_grace_is_reaped_and_its_record_closed() {
             l.meta.record.phase = Phase::Held { launched, until: 0 };
         }
         assert!(s.reap_held() == Next::Go);
-        assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
+        assert_eq!(saman::lock(&calls).killed, vec!["j1_1".to_string()]);
         assert_eq!(
             phase(&s),
             Some(Phase::Cancelling {
@@ -155,7 +155,7 @@ fn a_cancelled_attempt_is_kept_for_the_hub_and_closed_by_its_done() {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, calls, up) = running_j1(b, d.path());
         s.handle(b, Frame::Cancel { r: jr() });
-        assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
+        assert_eq!(saman::lock(&calls).killed, vec!["j1_1".to_string()]);
         assert!(matches!(
             phase(&s),
             Some(Phase::Cancelling {

@@ -15,6 +15,8 @@ fn x1_running_here(q: &Queue) {
         crate::runners::job::Proc {
             pid: 1,
             start_time: 1,
+            pgid: 1,
+            boot_id: String::new(),
             unit: None,
             relay: None,
             keyed: false,

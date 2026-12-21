@@ -1,6 +1,5 @@
-//! The AI runtime settings (`ai.*` in settings.toml): provider entries, role chains, and the provider table
-//! the gateway takes (design §11.1's table), as core/drgnx-ai.el and
-//! `drgnx-hub--provider-json` (core/drgnx-hub-client.el) have them.
+//! The AI runtime settings (`ai.*` in settings.toml): provider entries, role chains, and the provider table the
+//! gateway takes (design §11.1's table).
 
 use runstav::methods::gateway::{ProviderConfig, ProviderKind};
 use serde::{Deserialize, Serialize};

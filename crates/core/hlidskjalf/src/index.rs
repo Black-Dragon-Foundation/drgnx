@@ -17,7 +17,7 @@ pub struct Line {
     pub cols: u32,
 }
 
-/// A snapshot of the host's character widths (Emacs's `char-width-table`): sorted, disjoint ranges `(first, last,
+/// A snapshot of the host's character widths (the host's `char-width-table`): sorted, disjoint ranges `(first, last,
 /// width)` of the characters whose width is not 1; GENERATION tells snapshots apart.  ASCII never looks here.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Widths {

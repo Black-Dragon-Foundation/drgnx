@@ -32,7 +32,8 @@ eitri::replace_file(&stig::state().join("session.json"), &bytes)?;
   `flock` on a file or a folder (made with `0600` when a file is missing) and checks that the path still names the locked
   inode (`ClaimError::Replaced`); `probe(path)` is a non-blocking exclusive lock let go at once: `Live`, `Dead` or `Gone`.
   The kernel ends a lock with its process, so no pid, no heartbeat and no timer. The claim paths of the runner's items are
-  `sleipnir::sync::guard::claim_path`.
+  `sleipnir::sync::guard::claim_path`. `hold(path)` is the exclusive lock that waits until every other holder lets go:
+  the one writer of what the path names (a runner's mirror, `sleipnir::sync::mirror::Mirror::writer`).
 - `eitri::replace_file_mode(abs, bytes, mode)` is `replace_file` for a private file (a token, a key): the new file has
   `mode`, whatever the old one had. `eitri::create_exclusive(abs, mode)` makes a new file and opens it for the caller
   to stream into (an existing name, a link included, is `AlreadyExists` and not touched).

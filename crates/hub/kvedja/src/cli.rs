@@ -117,7 +117,7 @@ pub enum Command {
     Ensure {
         timeout: Duration,
     },
-    /// End the hub (a Lisp hub from before Ratatoskr too).
+    /// End the hub.
     Stop {
         timeout: Duration,
     },

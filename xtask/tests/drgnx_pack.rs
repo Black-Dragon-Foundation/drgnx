@@ -1680,7 +1680,14 @@ fn the_fleet_stage_runs_offline_in_its_own_toolchain_and_in_no_gate() {
         "Some(Bool(false))"
     );
     assert!(strs(&base, "pins").contains(&"test/runners/images.pin".to_string()));
-    assert_eq!(strs(&base, "hosts"), ["registry.fedoraproject.org:443"]);
+    // the registry and the CDN host it redirects each blob to (the fleet proof of 2026-12-21: "Forbidden" on the CDN)
+    assert_eq!(
+        strs(&base, "hosts"),
+        [
+            "registry.fedoraproject.org:443",
+            "cdn.registry.fedoraproject.org:443"
+        ]
+    );
     let runner = p.entry("fleet-runner-image").unwrap();
     assert_eq!(runner.kind.as_deref(), Some("image"));
     // the plain job's row (design test 10) runs in a stage of its own without the feature
