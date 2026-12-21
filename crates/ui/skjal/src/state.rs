@@ -135,8 +135,130 @@ impl DocState {
         }
     }
 
-    /// The state after EV, or `Refused` when this state takes no such event.
-    pub fn next(&self, _ev: &DocEvent) -> villa::Result<DocState> {
-        Ok(self.clone())
+    /// The state of a document that was read: editable, or read-only for the reason.
+    pub fn loaded(ro: Option<ReadOnlyWhy>) -> DocState {
+        match ro {
+            Some(why) => DocState::ReadOnly { why },
+            None => DocState::Clean { v: None },
+        }
+    }
+
+    /// Whether an edit may be made now: `Refused` (and why) when not.
+    pub fn editable(&self) -> villa::Result<()> {
+        match self {
+            DocState::ReadOnly { .. } => Err(villa::Error::refused("This document is read-only.")),
+            DocState::Opening { .. } | DocState::Closed { .. } => Err(villa::Error::refused(
+                format!("This document takes no edit: it is {}.", self.name()),
+            )),
+            DocState::Clean { .. }
+            | DocState::Dirty { .. }
+            | DocState::Saving { .. }
+            | DocState::Conflicted { .. } => Ok(()),
+        }
+    }
+
+    /// The state after EV, or `Refused` when this state takes no such event (the state stays what it was).
+    pub fn next(&self, ev: &DocEvent) -> villa::Result<DocState> {
+        use DocEvent as E;
+        use DocState as S;
+        let refused = || {
+            villa::Error::refused(format!(
+                "A {} document takes no {} event.",
+                self.name(),
+                ev.name()
+            ))
+        };
+        Ok(match (self, ev) {
+            (S::Closed { .. }, _) => return Err(refused()),
+            (_, E::Close(why)) => S::Closed { why: why.clone() },
+            (S::Opening { .. }, E::Loaded { ro }) => S::loaded(ro.clone()),
+            (S::Opening { .. }, E::Restored { unsaved, outside }) => match (unsaved, outside) {
+                (Some(s), Some(hash)) => S::Conflicted {
+                    why: Conflict::OutsideChange { hash: *hash },
+                    since: Some(*s),
+                },
+                (Some(s), None) => S::Dirty { since: *s },
+                (None, _) => S::Clean { v: None },
+            },
+            (S::Clean { .. }, E::Edited { id }) => S::Dirty { since: *id },
+            (S::Clean { .. }, E::SaveStarted { upto }) => S::Saving {
+                since: None,
+                upto: *upto,
+                edited: None,
+            },
+            (S::Clean { v }, E::DiskChanged { hash: Some(_) }) => S::Clean { v: *v },
+            (S::Clean { .. }, E::DiskChanged { hash: None }) => S::Conflicted {
+                why: Conflict::OutsideChange { hash: None },
+                since: None,
+            },
+            (S::Clean { .. }, E::Reloaded { v }) => S::Clean { v: *v },
+            (S::Dirty { since }, E::Edited { .. }) => S::Dirty { since: *since },
+            (S::Dirty { since }, E::SaveStarted { upto }) => S::Saving {
+                since: Some(*since),
+                upto: *upto,
+                edited: None,
+            },
+            (S::Dirty { since }, E::DiskChanged { hash }) => S::Conflicted {
+                why: Conflict::OutsideChange { hash: *hash },
+                since: Some(*since),
+            },
+            (
+                S::Saving {
+                    since,
+                    upto,
+                    edited,
+                },
+                E::Edited { id },
+            ) => S::Saving {
+                since: *since,
+                upto: *upto,
+                edited: edited.or(Some(*id)),
+            },
+            (S::Saving { upto, edited, .. }, E::Saved) => match edited {
+                Some(first) => S::Dirty { since: *first },
+                None => S::Clean { v: *upto },
+            },
+            (S::Saving { since, edited, .. }, E::SaveFailed { kind }) => S::Conflicted {
+                why: Conflict::SaveFailed { kind: *kind },
+                since: since.or(*edited),
+            },
+            // the save's own write moves the file: it is not an outside change
+            (S::Saving { .. }, E::DiskChanged { .. }) => self.clone(),
+            (S::Conflicted { why, since }, E::Edited { id }) => S::Conflicted {
+                why: why.clone(),
+                since: since.or(Some(*id)),
+            },
+            (S::Conflicted { since, .. }, E::SaveStarted { upto }) => S::Saving {
+                since: *since,
+                upto: *upto,
+                edited: None,
+            },
+            (S::Conflicted { .. }, E::Reloaded { v }) => S::Clean { v: *v },
+            (S::Conflicted { since: Some(s), .. }, E::KeepMine) => S::Dirty { since: *s },
+            (S::Conflicted { since, .. }, E::DiskChanged { hash }) => S::Conflicted {
+                why: Conflict::OutsideChange { hash: *hash },
+                since: *since,
+            },
+            (S::ReadOnly { .. }, E::DiskChanged { .. } | E::Reloaded { .. }) => self.clone(),
+            _ => return Err(refused()),
+        })
+    }
+}
+
+impl DocEvent {
+    /// The event's name, for a refusal.
+    pub fn name(&self) -> &'static str {
+        match self {
+            DocEvent::Loaded { .. } => "loaded",
+            DocEvent::Restored { .. } => "restored",
+            DocEvent::Edited { .. } => "edited",
+            DocEvent::SaveStarted { .. } => "save-started",
+            DocEvent::Saved => "saved",
+            DocEvent::SaveFailed { .. } => "save-failed",
+            DocEvent::DiskChanged { .. } => "disk-changed",
+            DocEvent::Reloaded { .. } => "reloaded",
+            DocEvent::KeepMine => "keep-mine",
+            DocEvent::Close(_) => "close",
+        }
     }
 }

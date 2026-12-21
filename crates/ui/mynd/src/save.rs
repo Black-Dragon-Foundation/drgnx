@@ -77,10 +77,18 @@ pub fn run(
     let (slot, wake) = (done.clone(), docs.text.save_wake.clone());
     let task = pool.spawn("mynd-file-save", async move {
         let res: villa::Result<()> = async {
-            let receipt = saman::blocking::FS
+            let written = saman::blocking::FS
                 .run("mynd-file-save", move |b| job.run(b))
-                .await??;
-            store.saved(doc, receipt)
+                .await
+                .and_then(|r| r);
+            match written {
+                Ok(receipt) => store.saved(doc, receipt),
+                Err(err) => {
+                    // the state ends the save (`Conflicted`, with the kind); the failure is the one notice
+                    store.save_failed(doc, err.kind())?;
+                    Err(err)
+                }
+            }
         }
         .await;
         // the result is in place before the wake, so a loop that wakes finds it

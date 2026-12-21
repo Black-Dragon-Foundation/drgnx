@@ -190,7 +190,7 @@ fn folding_calls_no_hub_method() {
         };
         // a read-only document: its text cannot change, and folding still works
         let mut doc = Document::open_file(b2, &path, true).expect("open");
-        assert!(doc.read_only);
+        assert!(doc.read_only());
         let reg = bod::Registry::linked().expect("registry");
         let mut view = View::new(doc.id);
         let mut model = folds::model(doc.buffer(), 8).expect("a model");
