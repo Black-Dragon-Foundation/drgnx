@@ -26,6 +26,8 @@ use std::sync::{Arc, Mutex};
 
 /// The first port of macOS's ephemeral range: blocks stay below it.
 pub const MAC_EPHEMERAL: u16 = 49152;
+/// The first port of Linux's default ephemeral range (`ip_local_port_range`): blocks stay below it too.
+pub const LINUX_EPHEMERAL: u16 = 32768;
 /// The ports blocks are cut from.
 pub const RANGE: Range<u16> = 47000..49000;
 /// Ports per block: the adapter, the program and up to six children.
