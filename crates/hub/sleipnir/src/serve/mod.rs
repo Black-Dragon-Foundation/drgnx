@@ -354,8 +354,9 @@ struct Live {
     look_failed: bool,
     /// What it had of parallelism while it ran, for its result (a job in the jobserver); in memory only.
     parallel: parallel::Parallel,
-    /// The controller's record of it: a write-through copy of the file [`jobexec::CONTROL`] in its folder, which
-    /// [`Serve::control_record`] writes first (the one writer); a `serve` that starts again reads the file.
+    /// The controller's record of it: a write-through copy of the file [`jobexec::CONTROL`] in its folder. Its one
+    /// writer is `act.rs`'s `set_control`, called only by `acted` once the act took (act, check, then record); a
+    /// `serve` that starts again reads the file.
     control: jobexec::Control,
 }
 

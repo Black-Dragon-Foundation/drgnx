@@ -103,6 +103,9 @@ struct Live {
     slowed: bool,
     frozen_since: Option<u64>,
     frozen_for: Option<Priority>,
+    /// The record's freeze count and cooldown (`serve` keeps them in the job's record).
+    freezes: u32,
+    cool_until: u64,
 }
 
 impl Live {
@@ -228,8 +231,8 @@ impl World {
                     frozen_since_ms: l.frozen_since,
                     frozen_for: l.frozen_for,
                     tokens: u32::from(l.frozen_since.is_none()),
-                    freezes: 0,
-                    cool_until_ms: 0,
+                    freezes: l.freezes,
+                    cool_until_ms: l.cool_until,
                 })
                 .collect(),
             next: self.queue.first().map(|p| Next {
@@ -273,12 +276,17 @@ impl World {
                     self.set(job, |l| {
                         l.frozen_since = Some(now);
                         l.frozen_for = why;
+                        l.freezes += 1;
                     });
                 }
                 Action::Thaw { job } => self.set(job, |l| {
                     l.frozen_since = None;
                     l.frozen_for = None;
                 }),
+                Action::Cool { job, until_ms } => {
+                    let until = *until_ms;
+                    self.set(job, |l| l.cool_until = until);
+                }
                 Action::Shed { job } | Action::KillPresent { job } => {
                     self.running.retain(|l| l.id != *job);
                 }
@@ -312,6 +320,8 @@ impl World {
                 slowed: false,
                 frozen_since: None,
                 frozen_for: None,
+                freezes: 0,
+                cool_until: 0,
             });
         }
     }
@@ -651,7 +661,7 @@ fn check(
                     && r.frozen_since_ms
                         .is_some_and(|s| f.now_ms.saturating_sub(s) >= FREEZE_MAX_MS)
             });
-            let in_cd = c.cooldown.values().any(|cd| cd.until_ms > f.now_ms);
+            let in_cd = f.running.iter().any(|r| r.cool_until_ms > f.now_ms);
             let after_freeze = matches!(c.state, State::Freeze { .. });
             prop_assert!(
                 past || (stage_over(&tg.freeze, f, false) && (!f.swap || in_cd || after_freeze)),
@@ -903,15 +913,30 @@ fn check(
             );
         }
     }
-    for (j, cd) in &n.cooldown {
-        let before = c.cooldown.get(j).map_or(0, |x| x.freezes);
-        let froze = acts
-            .iter()
-            .any(|a| matches!(a, Action::Freeze { job, .. } if job == j));
-        prop_assert_eq!(
-            cd.freezes,
-            before + u32::from(froze),
-            "invariant 12: the count rises at each freeze"
+    // the cooldown is the job's record's: each thaw (and each refused freeze) gives one, for `serve` to write, and no
+    // freeze takes a job whose record is in its cooldown
+    for a in acts {
+        if let Action::Thaw { job } = a {
+            prop_assert!(
+                acts.iter()
+                    .any(|x| matches!(x, Action::Cool { job: j, until_ms } if j == job && *until_ms > f.now_ms)),
+                "invariant 12: a thaw starts the job's cooldown"
+            );
+        }
+        if let Action::Freeze { job, .. } = a {
+            prop_assert!(
+                !f.running
+                    .iter()
+                    .any(|r| r.job == *job && r.cool_until_ms > f.now_ms),
+                "invariant 12: no freeze in a cooldown"
+            );
+        }
+    }
+    if let Event::FreezeFailed(job) = e {
+        prop_assert!(
+            acts.iter()
+                .any(|x| matches!(x, Action::Cool { job: j, .. } if j == job)),
+            "invariant 12: a refused freeze cools its job down"
         );
     }
 
@@ -1005,6 +1030,8 @@ proptest! {
                 slowed: false,
                 frozen_since: None,
                 frozen_for: None,
+                freezes: 0,
+                cool_until: 0,
             });
         }
         let mut f = w.facts();

@@ -482,7 +482,6 @@ fn no_freeze_without_swap_kills_one_present() {
     );
     assert!(!a.iter().any(|x| matches!(x, Action::KillPresent { .. })));
     assert!(matches!(n.state, State::Freeze { .. }), "{:?}", n.state);
-    assert_eq!(n.cooldown[&id("c")].freezes, 1);
 }
 
 #[test]
@@ -527,8 +526,10 @@ fn the_freeze_cooldown_doubles() {
     assert_eq!(freeze::cooldown_windows(3), 8);
     let mut f = facts(MachineRole::Shared, Mode::Present);
     f.swap = true;
-    f.running = vec![frozen(job("c", Priority::P5, 500, 100, 600, 30.0), 50_000)];
-    let mut c = ctl_in(
+    let mut c = frozen(job("c", Priority::P5, 500, 100, 600, 30.0), 50_000);
+    c.freezes = 2;
+    f.running = vec![c];
+    let c = ctl_in(
         &f,
         State::Freeze {
             reason: over(Signal::MemSomeUser),
@@ -536,36 +537,23 @@ fn the_freeze_cooldown_doubles() {
             windows: 3,
         },
     );
-    c.cooldown.insert(
-        id("c"),
-        Cooldown {
-            freezes: 2,
-            until_ms: 0,
-        },
-    );
-    let (n, a) = run(&c, &f, Event::Window);
+    let (_, a) = run(&c, &f, Event::Window);
     assert!(a.contains(&Action::Thaw { job: id("c") }), "{a:?}");
-    assert_eq!(
-        n.cooldown[&id("c")].until_ms,
-        100_000 + 4 * 2 * 1000,
-        "2 x 2^(2-1) windows"
+    assert!(
+        a.contains(&Action::Cool {
+            job: id("c"),
+            until_ms: 100_000 + 4 * 2 * 1000,
+        }),
+        "2 x 2^(2-1) windows: {a:?}"
     );
-    // inside the cooldown the job is not frozen again: the next one in the rank is
+    // inside the cooldown (the record's) the job is not frozen again: the next one in the rank is
     let mut g = facts(MachineRole::Shared, Mode::Present);
     g.swap = true;
-    g.running = vec![
-        job("b", Priority::P4, 500, 500, 600, 20.0),
-        job("c", Priority::P5, 500, 500, 600, 10.0),
-    ];
+    let mut c = job("c", Priority::P5, 500, 500, 600, 10.0);
+    c.cool_until_ms = 101_000;
+    g.running = vec![job("b", Priority::P4, 500, 500, 600, 20.0), c];
     press(&mut g, Signal::MemSomeUser, 3.0);
-    let mut cd = ctl_in(&g, State::Fill);
-    cd.cooldown.insert(
-        id("c"),
-        Cooldown {
-            freezes: 1,
-            until_ms: 101_000,
-        },
-    );
+    let cd = ctl_in(&g, State::Fill);
     let (_, a) = run(&cd, &g, Event::Window);
     assert!(
         a.iter()
@@ -573,13 +561,7 @@ fn the_freeze_cooldown_doubles() {
         "{a:?}"
     );
     // all in cooldown: the stall of the user's session goes to the one-job kill
-    cd.cooldown.insert(
-        id("b"),
-        Cooldown {
-            freezes: 1,
-            until_ms: 101_000,
-        },
-    );
+    g.running[0].cool_until_ms = 101_000;
     let (_, a) = run(&cd, &g, Event::Window);
     assert!(a.contains(&Action::KillPresent { job: id("c") }), "{a:?}");
 }
@@ -1372,8 +1354,8 @@ fn a_room_whose_freeze_frees_nothing_thaws_and_ends_one_window_later() {
         n2.state
     );
     assert!(
-        n2.cooldown[&id("a")].until_ms > f.now_ms,
-        "a thaw starts its cooldown"
+        cool_of(&a, "a").is_some_and(|t| t > f.now_ms),
+        "a thaw starts its cooldown: {a:?}"
     );
 }
 
@@ -1395,12 +1377,16 @@ fn a_refused_freeze_puts_its_job_in_cooldown_and_the_room_moves_on() {
     f.now_ms += WINDOW_MS;
     let (n, _) = run(&n, &f, Event::Window);
     // `a` is not frozen: the facts say it runs
-    let (n2, _) = run(&n, &f, Event::FreezeFailed(id("a")));
+    let (n2, a) = run(&n, &f, Event::FreezeFailed(id("a")));
+    let until = cool_of(&a, "a").expect("a cooldown");
+    assert!(until > f.now_ms, "{a:?}");
     assert!(
-        n2.cooldown[&id("a")].until_ms > f.now_ms,
-        "{:?}",
-        n2.cooldown
+        !a.iter()
+            .any(|x| matches!(x, Action::Freeze { job, .. } if *job == id("a"))),
+        "not again in the same step: {a:?}"
     );
+    // `serve` wrote it in the record: the facts carry it
+    f.running[0].cool_until_ms = until;
     assert!(
         !matches!(&n2.state, State::Freeze { job, .. } if *job == id("a")),
         "{:?}",
@@ -1486,22 +1472,23 @@ fn freeze_max_thaws_a_priority_freeze_and_starts_its_cooldown() {
     // frozen past freeze-max (600 s), and the memory is short: it thaws all the same, and nothing kills it
     f.now_ms = 700_000;
     f.avail_mib = 3000;
-    let mut c = ctl_in(&f, State::Fill);
-    c.cooldown.insert(
-        id("a"),
-        Cooldown {
-            freezes: 1,
-            until_ms: 0,
-        },
-    );
-    let (n, a) = run(&c, &f, Event::Window);
+    f.running[0].freezes = 1;
+    let (_, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
     assert!(a.contains(&Action::Thaw { job: id("a") }), "{a:?}");
     assert!(
         !a.iter()
             .any(|x| matches!(x, Action::Shed { .. } | Action::KillPresent { .. })),
         "{a:?}"
     );
-    assert!(n.cooldown[&id("a")].until_ms > f.now_ms);
+    assert!(cool_of(&a, "a").is_some_and(|t| t > f.now_ms), "{a:?}");
+}
+
+/// The cooldown that actions A give job J (`serve` writes it in the job's record).
+fn cool_of(a: &[Action], j: &str) -> Option<u64> {
+    a.iter().find_map(|x| match x {
+        Action::Cool { job, until_ms } if *job == id(j) => Some(*until_ms),
+        _ => None,
+    })
 }
 
 #[test]

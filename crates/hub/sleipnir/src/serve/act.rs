@@ -1,13 +1,22 @@
 //! The controller's acts on jobs in `serve` (the allocator design, 5.3.5): slow, shed, freeze, thaw and the one-job
-//! kill. Each attempt's record of what was done to it ([`jobexec::Control`], a file in its folder) is written first,
-//! then the act is done: a `serve` that starts again reads the record, never the cgroups, and job-exec reads the frozen
-//! time from it (frozen time is not run time).
+//! kill. Each attempt's record of what was done to it ([`jobexec::Control`], a file in its folder) is its one store: a
+//! `serve` that starts again reads the record, never the cgroups, and job-exec reads the frozen time from it (frozen
+//! time is not run time).
+//!
+//! **Act, check, then record** (audit D9, prevention C): every act goes through [`Serve::acted`]. The act runs on the
+//! control class and says whether it took; only then does the owner change the record, through `set_control` (its one
+//! writer, called only by `acted`), and write it. An act that failed writes nothing, and the controller hears the
+//! failure (`FreezeFailed`, `ThawFailed`, `SlowFailed`, `UnslowFailed`), so the record never says what the kernel did
+//! not do.
 //!
 //! - **Slow:** the job slice's `MemoryHigh` at its use and its CPU weight at 1 (one pool order); unslow lifts both.
 //! - **Shed** and the **one-job kill:** the record (`killed`: not acted on again while it ends, also after a restart),
 //!   then the kill with the reason `evicted` (job-exec's verdict: `shed`), and the hub requeues it against `evict-max`.
 //! - **Freeze:** the cgroup freezer, then a reclaim of the job's need (to swap); the hub hears `froze` with the pressure
 //!   it was for. **Thaw:** the freezer let go; the hub hears `thawed` with the time it was frozen, and the box grows.
+//!   A thaw the platform refused keeps the record frozen and tells the hub nothing.
+//! - **Cool:** the controller's cooldown of a job (after a thaw or a refused freeze) goes into its record (the wall
+//!   clock), the one store of it, so a restart of `serve` keeps it.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -53,6 +62,9 @@ impl FreezeWhy {
     }
 }
 
+/// The act of [`Serve::acted`]: the platform's call, on the control class; Ok: it took.
+type Work = Box<dyn FnOnce(&saman::Blocking) -> villa::Result<()> + Send>;
+
 impl<W: Write + 'static> Serve<W> {
     /// The live attempt of JOB that has not ended: its reference and folder.
     fn acted_on(&self, job: &JobId) -> Option<(JobRef, PathBuf)> {
@@ -62,9 +74,17 @@ impl<W: Write + 'static> Serve<W> {
             .map(|l| (l.meta.r.clone(), l.dir.clone()))
     }
 
-    /// The one change of JOB's record ([`jobexec::Control`]): CHANGE applied to the copy in its `Live` (write-through),
-    /// and the new record to write in its folder before the act.
-    fn control_record(
+    /// The record of JOB's live attempt as it stands.
+    fn control_of(&self, job: &JobId) -> Option<jobexec::Control> {
+        self.live
+            .values()
+            .find(|l| l.meta.r.job == job.0 && !l.ended())
+            .map(|l| l.control)
+    }
+
+    /// The one writer of JOB's record ([`jobexec::Control`]): CHANGE applied to the copy in its `Live` (write-through),
+    /// and the new record to write in its folder. Called only by [`Serve::acted`].
+    fn set_control(
         &mut self,
         job: &JobId,
         change: impl FnOnce(&mut jobexec::Control),
@@ -75,6 +95,42 @@ impl<W: Write + 'static> Serve<W> {
             .find(|l| l.meta.r.job == job.0 && !l.ended())?;
         change(&mut l.control);
         Some(l.control)
+    }
+
+    /// Act, check, then record: ACT (none: a record with no act, the cooldown) runs on the control class as LABEL; once
+    /// it took, RECORD changes JOB's record and the record is written in the attempt's folder. An act that failed changes
+    /// nothing. THEN gets the act's result on the owner. A job with no live attempt is not acted on.
+    fn acted(
+        &mut self,
+        label: &'static str,
+        job: &JobId,
+        act: Option<Work>,
+        record: impl FnOnce(&mut jobexec::Control) + 'static,
+        then: impl FnOnce(&mut Serve<W>, villa::Result<()>) -> Next + 'static,
+    ) -> Next {
+        let Some((_, dir)) = self.acted_on(job) else {
+            return Next::Go;
+        };
+        let job = job.clone();
+        let done = move |s: &mut Serve<W>, b: &saman::Blocking, r: villa::Result<()>| {
+            if r.is_ok()
+                && let Some(rec) = s.set_control(&job, record)
+            {
+                note_err("the control record", rec.write(b, &dir));
+            }
+            then(s, r)
+        };
+        match act {
+            Some(act) => self.call(&calls::CONTROL, label, None, act, move |s, b, r| {
+                done(s, b, r.and_then(|d| d))
+            }),
+            None => saman::entry(|b| done(self, b, Ok(()))).unwrap_or_else(|e| {
+                annall::eline!(
+                    "sleipnir serve: the record of `{label}` cannot be written here: {e}"
+                );
+                Next::Go
+            }),
+        }
     }
 
     /// Does the controller's action A (the frame and the settle are done by the link): WHY is what a freeze is for, and
@@ -95,7 +151,7 @@ impl<W: Write + 'static> Serve<W> {
                 self.freeze(job, *reclaim_mib, why, *for_prio, need_of(job));
             }
             Action::Thaw { job } => self.thaw(job),
-            Action::Cool { .. } => {}
+            Action::Cool { job, until_ms } => self.cool(job, *until_ms),
             // the runner slice's weights: one CPU and IO weight, the pool's to write
             Action::RunnerWeights { cpu, .. } => self.pool_runner_weight(*cpu),
             // the tokens, the re-read and the settle are the controller's state (`Ctl`, their one store): the pool reads
@@ -109,34 +165,38 @@ impl<W: Write + 'static> Serve<W> {
         }
     }
 
-    /// Slows JOB (MIB: its `MemoryHigh`) or, with none, lifts its slow: the record first, then the pool's order on its
-    /// slice.
+    /// Slows JOB (MIB: its `MemoryHigh`) or, with none, lifts its slow: the pool's order on its slice, in one call, then
+    /// the record. A slice not found or an order not written: the controller hears that it was not done.
     fn slow_job(&mut self, job: &JobId, mib: Option<u64>) {
-        let Some((_, dir)) = self.acted_on(job) else {
-            return;
-        };
-        let Some(rec) = self.control_record(job, |c| {
-            c.slowed = mib.is_some();
-            if mib.is_some() {
-                c.acted += 1;
-            }
-        }) else {
-            return;
-        };
         let (platform, id) = (self.platform.clone(), job.0.clone());
-        self.call(
-            &calls::CONTROL,
+        let act: Work = Box::new(move |b| {
+            let slice = platform.weight_unit(b, &id).ok_or_else(|| {
+                villa::Error::not_found(format!("the slice of job {id} is not found"))
+            })?;
+            let (unit, props) = pool::Order::JobSlow { slice, mib }.order();
+            platform.set_properties(b, &unit, &props)
+        });
+        let failed = job.clone();
+        self.acted(
             "slow",
-            None,
-            move |b| {
-                note_err("the control record", rec.write(b, &dir));
-                platform.weight_unit(b, &id)
-            },
-            move |s, _b, done| {
-                if let Ok(Some(slice)) = done {
-                    s.pool_write(pool::Order::JobSlow { slice, mib }, |_| {});
+            job,
+            Some(act),
+            move |c| {
+                c.slowed = mib.is_some();
+                if mib.is_some() {
+                    c.acted += 1;
                 }
-                Next::Go
+            },
+            move |s, r| match r {
+                Ok(()) => Next::Go,
+                Err(e) => {
+                    annall::eline!("sleipnir serve: the slow of {}: {e}", failed.0);
+                    let e = match mib {
+                        Some(_) => Event::SlowFailed(failed),
+                        None => Event::UnslowFailed(failed),
+                    };
+                    s.ctl_step(e, None).map_or(Next::Go, |(_, n)| n)
+                }
             },
         );
     }
@@ -148,25 +208,30 @@ impl<W: Write + 'static> Serve<W> {
         let Some((_, dir)) = self.acted_on(job) else {
             return;
         };
-        let Some(rec) = self.control_record(job, |c| {
-            c.acted += 1;
-            c.killed = true;
-        }) else {
-            return;
-        };
         annall::eline!(
             "sleipnir serve: the controller sheds job {}: {}",
             job.0,
             why.words()
         );
-        let first: super::BeforeKill =
-            Box::new(move |b, dir| note_err("the control record", rec.write(b, dir)));
-        self.kill(None, Some(first), &dir, &job.0, jobexec::EVICTED);
+        let id = job.0.clone();
+        self.acted(
+            "shed",
+            job,
+            None,
+            |c| {
+                c.acted += 1;
+                c.killed = true;
+            },
+            move |s, _| {
+                s.kill(None, None, &dir, &id, jobexec::EVICTED);
+                Next::Go
+            },
+        );
     }
 
-    /// Freezes JOB for WHY (FOR_PRIO: a priority freeze, for a waiting head of that priority): the record first (its
-    /// freeze from now, its need NEED_MIB, what it is for), then the freezer; once the freeze took, the pool's reclaim of
-    /// RECLAIM_MIB and the hub's `froze`.
+    /// Freezes JOB for WHY (FOR_PRIO: a priority freeze, for a waiting head of that priority): the freezer, then (once
+    /// it took) the record (its freeze from now, its need NEED_MIB, what it is for), the pool's reclaim of RECLAIM_MIB
+    /// and the hub's `froze`. A freeze the platform refused writes nothing, and the controller hears it.
     fn freeze(
         &mut self,
         job: &JobId,
@@ -175,21 +240,10 @@ impl<W: Write + 'static> Serve<W> {
         for_prio: Option<forseti::Priority>,
         need_mib: u64,
     ) {
-        let Some((r, dir)) = self.acted_on(job) else {
+        let (Some((r, dir)), Some(rec)) = (self.acted_on(job), self.control_of(job)) else {
             return;
         };
         let since_ms = jobexec::wall_ms();
-        let Some(rec) = self.control_record(job, |c| {
-            c.freezes += 1;
-            c.acted += 1;
-            c.frozen_since_ms = Some(since_ms);
-            c.signal = why.signal;
-            c.pct = why.pct;
-            c.need_mib = need_mib;
-            c.for_prio = for_prio;
-        }) else {
-            return;
-        };
         let box_left_s = self.box_left_s(job, &rec, since_ms);
         match for_prio {
             Some(p) => annall::eline!(
@@ -204,18 +258,26 @@ impl<W: Write + 'static> Serve<W> {
             ),
         }
         let (platform, id) = (self.platform.clone(), job.0.clone());
-        let (job, undo_dir) = (job.clone(), dir.clone());
-        self.call(
-            &calls::CONTROL,
+        // the mark first: a `serve` killed between the freeze and its record lets the job go at its start
+        let act: Work = Box::new(move |b| {
+            note_err("the freeze mark", jobexec::disturbed(b, &dir, "paused"));
+            platform.pause(b, &id)
+        });
+        let failed = job.clone();
+        self.acted(
             "freeze",
-            None,
-            move |b| {
-                rec.write(b, &dir)?;
-                note_err("the freeze mark", jobexec::disturbed(b, &dir, "paused"));
-                platform.pause(b, &id)?;
-                villa::Result::Ok(())
+            job,
+            Some(act),
+            move |c| {
+                c.freezes += 1;
+                c.acted += 1;
+                c.frozen_since_ms = Some(since_ms);
+                c.signal = why.signal;
+                c.pct = why.pct;
+                c.need_mib = need_mib;
+                c.for_prio = for_prio;
             },
-            move |s, b, done| match done.and_then(|d| d) {
+            move |s, done| match done {
                 Ok(()) => {
                     s.mark(&r.job, "paused", "the controller's freeze");
                     s.pool_reclaim(&r.job, reclaim_mib);
@@ -231,56 +293,53 @@ impl<W: Write + 'static> Serve<W> {
                     })
                 }
                 Err(e) => {
-                    // the freeze did not happen: the record (its one store) says the job runs again, and the controller
-                    // hears it, so no state waits for a freeze that never was
+                    // the freeze did not happen: the record (its one store) was not touched, and the controller hears
+                    // it, so no state waits for a freeze that never was
                     annall::eline!(
-                        "sleipnir serve: the freeze of {} failed ({e}): undone; the job runs",
+                        "sleipnir serve: the freeze of {} failed ({e}): the job runs",
                         r.job
                     );
-                    if let Some(rec) = s.control_record(&job, |c| {
-                        c.frozen_since_ms = None;
-                        c.for_prio = None;
-                    }) {
-                        note_err("the control record", rec.write(b, &undo_dir));
-                    }
-                    s.ctl_step(Event::FreezeFailed(job), None)
+                    s.ctl_step(Event::FreezeFailed(failed), None)
                         .map_or(Next::Go, |(_, n)| n)
                 }
             },
         );
     }
 
-    /// Lets frozen JOB go on: the freezer let go, then the record (the freeze's time added to its frozen time); the hub
-    /// hears `thawed` with the time, and the controller its event.
+    /// Lets frozen JOB go on: the freezer let go, then (once it took) the record (the freeze's time added to its frozen
+    /// time); the hub hears `thawed` with the time, and the controller its event. A thaw the platform refused keeps the
+    /// record frozen, tells the hub nothing, and the controller hears it.
     fn thaw(&mut self, job: &JobId) {
-        let Some((r, dir)) = self.acted_on(job) else {
+        let Some((r, _)) = self.acted_on(job) else {
             return;
         };
         let now = jobexec::wall_ms();
-        let mut frozen_ms = 0;
-        let Some(rec) = self.control_record(job, |c| {
-            if let Some(since) = c.frozen_since_ms.take() {
-                frozen_ms = now.saturating_sub(since);
-                c.frozen_ms += frozen_ms;
-            }
-            c.for_prio = None;
-        }) else {
-            return;
-        };
+        let frozen_ms = self
+            .control_of(job)
+            .and_then(|c| c.frozen_since_ms)
+            .map_or(0, |since| now.saturating_sub(since));
         let (platform, id) = (self.platform.clone(), job.0.clone());
+        let act: Work = Box::new(move |b| platform.unpause(b, &id));
         let job = job.clone();
-        self.call(
-            &calls::CONTROL,
+        self.acted(
             "thaw",
-            None,
-            move |b| {
-                let thawed = platform.unpause(b, &id);
-                note_err("the control record", rec.write(b, &dir));
-                thawed
+            &job.clone(),
+            Some(act),
+            move |c| {
+                if c.frozen_since_ms.take().is_some() {
+                    c.frozen_ms += frozen_ms;
+                }
+                c.for_prio = None;
             },
-            move |s, _b, done| {
-                if let Err(e) = done.and_then(|d| d) {
-                    annall::eline!("sleipnir serve: the thaw of {}: {e}", r.job);
+            move |s, done| {
+                if let Err(e) = done {
+                    annall::eline!(
+                        "sleipnir serve: the thaw of {} failed ({e}): the job stays frozen",
+                        r.job
+                    );
+                    return s
+                        .ctl_step(Event::ThawFailed(job), None)
+                        .map_or(Next::Go, |(_, n)| n);
                 }
                 s.mark(&r.job, "resumed", "");
                 if s.send(&Frame::Thawed { r, frozen_ms }) == Next::Stop {
@@ -289,6 +348,18 @@ impl<W: Write + 'static> Serve<W> {
                 s.ctl_step(Event::Thawed(job), None)
                     .map_or(Next::Go, |(_, n)| n)
             },
+        );
+    }
+
+    /// JOB's cooldown to UNTIL_MS (the controller's clock): into its record, on the wall clock.
+    fn cool(&mut self, job: &JobId, until_ms: u64) {
+        let wall = jobexec::wall_ms() + until_ms.saturating_sub(super::control_link::ctl_ms());
+        self.acted(
+            "cool",
+            job,
+            None,
+            move |c| c.cool_until_ms = wall,
+            |_, _| Next::Go,
         );
     }
 

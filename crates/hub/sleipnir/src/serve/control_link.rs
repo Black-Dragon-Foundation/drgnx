@@ -395,8 +395,12 @@ impl<W: Write + 'static> Serve<W> {
                     // a priority freeze: the record says for which head (the priority-room design, 6)
                     frozen_for: l.control.frozen_since_ms.and(l.control.for_prio),
                     tokens: 1,
-                    freezes: 0,
-                    cool_until_ms: 0,
+                    freezes: l.control.freezes,
+                    // the record's cooldown is on the wall clock too
+                    cool_until_ms: match l.control.cool_until_ms {
+                        0 => 0,
+                        until => now + until.saturating_sub(wall),
+                    },
                 }
             })
             .collect();
@@ -484,7 +488,10 @@ impl<W: Write + 'static> Serve<W> {
         };
         let mut out = Next::Go;
         let mut sent = false;
-        for a in &acts {
+        // the cooldowns first: they are records only, and a thaw's own event (a step of its own) reads them back
+        let cools = acts.iter().filter(|a| matches!(a, Action::Cool { .. }));
+        let rest = acts.iter().filter(|a| !matches!(a, Action::Cool { .. }));
+        for a in cools.chain(rest) {
             match a {
                 Action::Send(frame) => {
                     sent = true;

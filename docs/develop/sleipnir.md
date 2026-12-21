@@ -1908,8 +1908,9 @@ emptied. The hub stores btrfs readings in `disk_fs` (30 days) and `disk_eviction
   the acts and `serve` does them: a slow (`Order::JobSlow`), a shed (the kill with the reason `evicted`, verdict
   `shed`), a freeze (the cgroup freezer, then `memory.reclaim` of the job's need) and its thaw, and the one-job kill
   of a present runner with no swap. Each attempt's record of what was done to it is the file `control` in its folder
-  (`jobexec::Control`: the freezes, the acts, the slow, the freeze that stands and the frozen time), written before the
-  act; `serve` keeps a write-through copy, and its one writer is `serve`. The hub's health canary is never acted on
+  (`jobexec::Control`: the freezes, the acts, the slow, the freeze that stands, the frozen time and the cooldown),
+  written once the act took (act, check, then record: `act::acted`, whose `set_control` is the record's one writer); an
+  act that failed writes nothing. `serve` keeps a write-through copy. The hub's health canary is never acted on
   (`the_controller_never_sheds_a_health_canary`).
 - **A restart keeps the acts.** A `serve` that stops lets nothing go; one that starts reads each running attempt's
   `control` record, so the controller's start rebuilds the slowed and frozen jobs from it, never from the cgroups. An
@@ -2052,10 +2053,16 @@ priority, youngest, acted on least; never a protected job, the health canary or 
 - **Freeze** (present, with swap): the cgroup freezer (`podman pause`), then `memory.reclaim` of the job's need, and a
   `froze` frame (`need_mib`, `signal`, `pct`, `since_ms`, `box_left_s`). The thaw needs every pressure under its hold
   target and the memory available over the job's need and the cache margin (`cache-margin-mib`); the cooldown before a
-  job may freeze again doubles with each freeze. The runner thaws the job itself and sends `thawed` (`frozen_ms`). A
-  freeze longer than `freeze-max` gets the one-job kill. A freeze the platform refuses (`podman pause` fails) is undone:
-  the `control` record says the job runs again, the hub hears no `froze`, and the controller hears
-  `Event::FreezeFailed`: the job goes into its cooldown and no state names it frozen.
+  job may freeze again doubles with each freeze (`2 × 2^(freezes−1)` windows, from the record's freeze count). The
+  cooldown is the record's (`cool_until_ms`, the wall clock): the controller says it in `Action::Cool` after each thaw
+  and each refused freeze, `serve` writes it, and the facts carry it back (`Running::cool_until_ms`), so a restart of
+  `serve` keeps it. The runner thaws the job itself and sends `thawed` (`frozen_ms`). A freeze longer than
+  `freeze-max` gets the one-job kill. A freeze the platform refuses (`podman pause` fails) writes nothing: the
+  `control` record says the job runs, the hub hears no `froze`, and the controller hears `Event::FreezeFailed`: the
+  job goes into its cooldown and no state names it frozen. A thaw the platform refuses keeps the record frozen (the
+  frozen time stays out of the run time), the hub hears no `thawed`, and the controller hears `Event::ThawFailed`: the
+  state names the job frozen again. A slow or unslow that cannot be done (no slice, or its properties not written)
+  leaves the record as it was, and the controller hears `Event::SlowFailed` or `Event::UnslowFailed`.
 - **The one-job kill** (present, no swap): the kill with the reason `evicted`, of the rank's first.
 
 **The priority room** (`docs/specs/drgnx/2026-12-20-priority-room-design.md`). `job-waiting` carries the runner's room
@@ -2077,8 +2084,8 @@ frees nothing holds the machine one window, not until `freeze-max` (choice A, th
 job thaws, in the reverse of the rank while the thaw rule holds, when no head of its freeze's priority or higher waits; at `freeze-max` it thaws whatever the memory, and its
 cooldown starts. The hub shows it as `FrozenWhy::Priority` ("frozen by its runner for a waiting P1 job").
 
-Each act is written first in the attempt's `control` record (`jobexec::Control`), then done, and a paused or killed job
-is marked `disturbed`. No slice has `MemoryLow` (the kernel reclaims a job's page cache first, and a cap is a fixed
+Each act is done first and written in the attempt's `control` record (`jobexec::Control`) once it took (a shed's
+`killed` is written before its kill: it says the kill was asked), and a paused or killed job is marked `disturbed`. No slice has `MemoryLow` (the kernel reclaims a job's page cache first, and a cap is a fixed
 guard). While it acts, the controller arms one bounded re-read (`Link::reread_at`): the calm that lets it thaw is no
 event. Every `state` carries `need_mib` (our jobs' need); the hub shows them with the jobs its store holds frozen as
 `load` in `runners/list`.

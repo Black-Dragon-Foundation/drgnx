@@ -8,8 +8,8 @@ use crate::model::JobId;
 use crate::sizing::SizingSettings;
 
 use super::{
-    Action, Cooldown, Ctl, Event, Facts, KeyEstimate, Knobs, Reason, RoomAct, Signal, StageTargets,
-    State, StateFrame, Targets, WINDOW_MS, est_mib, free_for_jobs, freeze, mode_of, rank,
+    Action, Ctl, Event, Facts, KeyEstimate, Knobs, Reason, RoomAct, Signal, StageTargets, State,
+    StateFrame, Targets, WINDOW_MS, est_mib, free_for_jobs, freeze, mode_of, rank,
 };
 use crate::ceiling::Mode;
 
@@ -29,8 +29,6 @@ pub fn step(c: &Ctl, f: &Facts, e: &Event, t: &Targets, s: &SizingSettings) -> (
     let mut acts = Vec::new();
     let window = matches!(e, Event::Window | Event::ReRead);
     n.slowed.retain(|j| f.running.iter().any(|r| r.job == *j));
-    n.cooldown
-        .retain(|j, _| f.running.iter().any(|r| r.job == *j));
     if matches!(e, Event::ReRead) {
         n.reread_at_ms = None;
     }
@@ -46,11 +44,34 @@ pub fn step(c: &Ctl, f: &Facts, e: &Event, t: &Targets, s: &SizingSettings) -> (
             }
         }
         Event::FreezeFailed(j) => {
-            // the platform refused the freeze (`serve` undid the record): the job cools down as after a thaw, so the
-            // room's next stage takes another candidate, and no state names it frozen (`keep_freeze_state`)
-            let cd = n.cooldown.entry(j.clone()).or_default();
-            cd.until_ms = freeze::cooldown_until(cd.freezes.max(1), f.now_ms);
+            // the platform refused the freeze (`serve` wrote no record of it): the job cools down as after a thaw (its
+            // record's, written by `serve` on the `Cool`), so the room's next stage takes another candidate, and no
+            // state names it frozen (`keep_freeze_state`)
+            acts.push(freeze::cool(f, j));
             cx.evaluate(c, &mut n, &mut acts, window);
+        }
+        Event::ThawFailed(j) => {
+            // the platform refused the thaw (`serve` kept the record frozen): the job is frozen, and no new thaw is
+            // asked in this event (the next window judges it again)
+            n.state = State::Freeze {
+                reason: reason_of(&n.state),
+                job: j.clone(),
+                windows: 0,
+            };
+        }
+        Event::SlowFailed(j) => {
+            // the slow was not done: the job is not slowed (its record says so), and a state of slows with none left
+            // ends as after an unslow
+            n.slowed.retain(|x| x != j);
+            if matches!(n.state, State::Slow { .. }) {
+                n.state = after(&n, reason_of(&n.state));
+            }
+        }
+        Event::UnslowFailed(j) => {
+            // the lift was not done: the job is still slowed (its record says so)
+            if !n.slowed.contains(j) {
+                n.slowed.push(j.clone());
+            }
         }
         Event::Head(h) => {
             // the hub's head that waits for room here: its one writer (the priority-room design, 6)
@@ -223,9 +244,7 @@ impl Cx<'_> {
             return false;
         };
         acts.push(Action::Thaw { job: j.job.clone() });
-        if let Some(cd) = n.cooldown.get_mut(&j.job) {
-            cd.until_ms = freeze::cooldown_until(cd.freezes, f.now_ms);
-        }
+        acts.push(freeze::cool(f, &j.job));
         let reason = reason_of(&n.state);
         n.state = match f
             .running
@@ -277,8 +296,7 @@ impl Cx<'_> {
         }
         for j in &thawed {
             acts.push(Action::Thaw { job: j.clone() });
-            let cd = n.cooldown.entry(j.clone()).or_default();
-            cd.until_ms = freeze::cooldown_until(cd.freezes, f.now_ms);
+            acts.push(freeze::cool(f, j));
         }
         if let State::Freeze { reason, job, .. } = n.state.clone()
             && thawed.contains(&job)
@@ -384,12 +402,7 @@ impl Cx<'_> {
             end_room(n, acts);
             return false;
         }
-        let skip: Vec<JobId> = n
-            .cooldown
-            .keys()
-            .filter(|j| freeze::in_cooldown(n, j, f.now_ms))
-            .cloned()
-            .collect();
+        let skip = freeze::cooling(f, acts);
         let cands = rank::room(f, &self.k, h.prio, &skip);
         let sum: u64 = cands.iter().map(|r| r.need_mib).sum();
         let lack = lack.unsigned_abs();
@@ -434,8 +447,7 @@ impl Cx<'_> {
         if !frozen.is_empty() && free <= act.free_mib {
             for j in frozen {
                 acts.push(Action::Thaw { job: j.clone() });
-                let cd = n.cooldown.entry(j).or_default();
-                cd.until_ms = freeze::cooldown_until(cd.freezes.max(1), f.now_ms);
+                acts.push(freeze::cool(f, &j));
             }
             end_room(n, acts);
             return false;
@@ -463,7 +475,6 @@ impl Cx<'_> {
                 reclaim_mib: r.need_mib,
                 for_prio: Some(prio),
             });
-            n.cooldown.entry(r.job.clone()).or_default().freezes += 1;
             got += r.need_mib;
             first.get_or_insert_with(|| r.job.clone());
         }
@@ -637,25 +648,13 @@ impl Cx<'_> {
             }
             Mode::Present => {
                 if f.swap {
-                    let skip: Vec<JobId> = n
-                        .cooldown
-                        .keys()
-                        .filter(|j| freeze::in_cooldown(n, j, f.now_ms))
-                        .cloned()
-                        .collect();
+                    let skip = freeze::cooling(f, acts);
                     if let Some(r) = rank::order(f, &self.k, &skip, true).first() {
                         acts.push(Action::Freeze {
                             job: r.job.clone(),
                             reclaim_mib: r.need_mib,
                             for_prio: None,
                         });
-                        n.cooldown
-                            .entry(r.job.clone())
-                            .or_insert(Cooldown {
-                                freezes: 0,
-                                until_ms: 0,
-                            })
-                            .freezes += 1;
                         n.state = State::Freeze {
                             reason,
                             job: r.job.clone(),

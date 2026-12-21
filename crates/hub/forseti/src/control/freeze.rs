@@ -2,21 +2,44 @@
 
 use crate::model::JobId;
 
-use super::{Ctl, Knobs, Running, WINDOW_MS};
+use super::{Action, Facts, Knobs, Running, WINDOW_MS};
 
 /// The cooldown after a thaw, in windows: 2 for the first freeze of a job, doubled at each one after.
 pub(super) fn cooldown_windows(freezes: u32) -> u64 {
     2u64 << freezes.saturating_sub(1).min(32)
 }
 
-/// Whether JOB may not be frozen at NOW_MS.
-pub(super) fn in_cooldown(c: &Ctl, job: &JobId, now_ms: u64) -> bool {
-    c.cooldown.get(job).is_some_and(|cd| cd.until_ms > now_ms)
-}
-
 /// The end of the cooldown of a job frozen FREEZES times and thawed at NOW_MS.
 pub(super) fn cooldown_until(freezes: u32, now_ms: u64) -> u64 {
     now_ms + cooldown_windows(freezes) * WINDOW_MS
+}
+
+/// The jobs of F that may not be frozen now: their record's cooldown has not ended (the one store of it), or this step
+/// already gave them one in ACTS (`serve` writes it after the step).
+pub(super) fn cooling(f: &Facts, acts: &[Action]) -> Vec<JobId> {
+    f.running
+        .iter()
+        .filter(|r| r.cool_until_ms > f.now_ms)
+        .map(|r| r.job.clone())
+        .chain(acts.iter().filter_map(|a| match a {
+            Action::Cool { job, .. } => Some(job.clone()),
+            _ => None,
+        }))
+        .collect()
+}
+
+/// The cooldown of JOB from NOW_MS (after a thaw, or a freeze the platform refused), for `serve` to write in its record:
+/// its length follows the record's freeze count in F (at least one).
+pub(super) fn cool(f: &Facts, job: &JobId) -> Action {
+    let freezes = f
+        .running
+        .iter()
+        .find(|r| r.job == *job)
+        .map_or(0, |r| r.freezes);
+    Action::Cool {
+        job: job.clone(),
+        until_ms: cooldown_until(freezes.max(1), f.now_ms),
+    }
 }
 
 /// Whether the frozen job J may thaw: the user's pressure is under its hold targets AND the memory left is more than

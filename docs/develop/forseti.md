@@ -376,6 +376,10 @@ head), calls `step` on each event and does the `Action`s through the pool. Times
   than `free for jobs`. After two windows with no claimant, the last slow is undone (reverse order), whatever the hold
   targets and the slowed job's own stall say (`Ctl::under_windows` counts them). A frozen job thaws when the pressure
   is under the hold targets and `avail > need + cache_margin`; its cooldown is `2 × 2^(freezes−1)` windows; one frozen longer than `freeze-max` is killed once.
+  The freeze count and the cooldown are the job's record's, never the controller's (`Running::freezes`,
+  `Running::cool_until_ms`): each thaw and each refused freeze (`Event::FreezeFailed`) gives `Action::Cool`, which
+  `serve` writes in the record. A refused thaw (`Event::ThawFailed`) names the job frozen again; a slow or unslow that
+  was not done (`Event::SlowFailed`, `Event::UnslowFailed`) leaves `Ctl::slowed` as the record says.
 - **Tokens** (5.3.4, approved by the user 2026-12-21): the token total is the free cores, `cores − reserve threads`
   of the mode (the user's need in present mode), at least 1, where `cores` is the work slice's cpuset (a timing island's
   cores are not ours). Our own CPU contention never halves it. `step` sends `Action::Tokens` on any event whose

@@ -192,8 +192,10 @@ pub fn kill_reason(b: &saman::Blocking, dir: &Path, reason: &str) -> io::Result<
 }
 
 /// The record of what the runner's controller did to the attempt (the allocator design, 5.3.5), in its folder: the one
-/// store of the attempt's slow and freeze state. `serve` is its one writer, and writes it before the act (a slow, a
-/// freeze) and after a thaw; a `serve` that starts again reads it back, and job-exec reads the frozen time from it.
+/// store of the attempt's slow and freeze state. `serve` is its one writer, and writes it after the act took (a slow, a
+/// freeze, a thaw: act, check, then record; an act that failed writes nothing); a `serve` that starts again reads it
+/// back, and job-exec reads the frozen time from it. A `serve` killed between a freeze and its record finds the job by
+/// its `disturbed` mark (`paused`) at its start and lets it go.
 pub const CONTROL: &str = "control";
 
 /// The controller's record of one attempt ([`CONTROL`]).
@@ -220,8 +222,8 @@ pub struct Control {
     pub for_prio: Option<forseti::Priority>,
     /// The controller killed it (a shed or the one-job kill): it is never acted on again while it ends.
     pub killed: bool,
-    /// No new freeze of it before this time (the controller's clock, ms; 0: none): its cooldown after a thaw or a
-    /// refused freeze, kept here so a restart of `serve` keeps it.
+    /// No new freeze of it before this time (the wall clock, ms; 0: none): its cooldown after a thaw or a refused
+    /// freeze, kept here so a restart of `serve` keeps it.
     pub cool_until_ms: u64,
 }
 

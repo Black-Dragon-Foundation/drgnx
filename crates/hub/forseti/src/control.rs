@@ -2,8 +2,6 @@
 //! allocator design, 5.3). `sleipnir serve` builds the facts, runs `step` on each event and does the actions through
 //! the pool; nothing here reads a clock, a file or a cgroup. Times are `u64` ms from the caller.
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 
 use crate::ceiling::{self, Mode};
@@ -120,15 +118,6 @@ impl State {
     }
 }
 
-/// The cooldown of one job after a freeze.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Cooldown {
-    /// How many times the job was frozen.
-    pub freezes: u32,
-    /// No new freeze before this time.
-    pub until_ms: u64,
-}
-
 /// The controller's state: everything `step` keeps between events.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ctl {
@@ -141,7 +130,6 @@ pub struct Ctl {
     pub reread_at_ms: Option<u64>,
     /// The jobs slowed, in the order they were slowed.
     pub slowed: Vec<JobId>,
-    pub cooldown: BTreeMap<JobId, Cooldown>,
     /// The jobserver token total: the free cores (5.3.4).
     pub tokens: u32,
     /// The last frame sent: a frame goes out only when it differs.
@@ -608,26 +596,13 @@ impl Ctl {
         } else {
             State::Hold(reason)
         };
-        // a frozen job was frozen at least once; the cgroup does not keep the count, the job's `acted` does
-        let cooldown = frozen
-            .iter()
-            .map(|j| {
-                (
-                    j.job.clone(),
-                    Cooldown {
-                        freezes: j.acted.max(1),
-                        until_ms: 0,
-                    },
-                )
-            })
-            .collect();
+        // a job's freeze count and cooldown are its record's (`Running::freezes`, `cool_until_ms`): nothing to rebuild
         Ctl {
             state,
             settle_until_ms: None,
             under_windows: 0,
             reread_at_ms: None,
             slowed,
-            cooldown,
             tokens: f.cores,
             sent: None,
             room_head: None,
