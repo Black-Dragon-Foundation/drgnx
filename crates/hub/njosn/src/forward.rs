@@ -378,6 +378,16 @@ fn wait_readable(fd: RawFd, stop: &Stop) -> bool {
 /// a `Hello` that the inner sent before its tasks went on is read also when the pump thread first runs after the stop
 /// (the end of the listener); the stop ends only the wait for a `Hello` that is not there.
 fn read_hello(sock: &OwnedFd, stop: &Stop) -> Option<(CallSet, Option<i32>)> {
+    read_hello_with(sock, stop, wait_readable)
+}
+
+/// [`read_hello`] with its wait for data or the stop (`false`: the stop) given: a test gives one that makes the `Hello`
+/// and the stop come while the pump waits.
+fn read_hello_with(
+    sock: &OwnedFd,
+    stop: &Stop,
+    mut wait_for: impl FnMut(RawFd, &Stop) -> bool,
+) -> Option<(CallSet, Option<i32>)> {
     let mut text = Vec::new();
     let mut pid = None;
     while text.last() != Some(&b'\n') {
@@ -400,7 +410,7 @@ fn read_hello(sock: &OwnedFd, stop: &Stop) -> Option<(CallSet, Option<i32>)> {
                 // the socket is non-blocking: nothing to read yet is a wait for data or the stop
                 match io::Error::last_os_error().raw_os_error() {
                     Some(libc::EINTR) => continue,
-                    Some(libc::EAGAIN) if wait_readable(sock.as_raw_fd(), stop) => continue,
+                    Some(libc::EAGAIN) if wait_for(sock.as_raw_fd(), stop) => continue,
                     _ => return None,
                 }
             }
@@ -696,20 +706,7 @@ mod tests {
     /// go out and the inner does not read `OuterGone`.
     #[test]
     fn a_hello_sent_before_the_stop_is_read() {
-        let (outer, inner) = socketpair().expect("a socket pair");
-        let on: libc::c_int = 1;
-        // SAFETY: setsockopt on a socket we own, with an int that outlives the call.
-        let r = unsafe {
-            libc::setsockopt(
-                outer.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_PASSCRED,
-                (&raw const on).cast(),
-                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-            )
-        };
-        assert_eq!(r, 0);
-        set_nonblocking(&outer).expect("non-blocking");
+        let (outer, inner) = pump_pair();
         send_hello(
             &inner,
             &Frame::Hello {
@@ -725,6 +722,62 @@ mod tests {
             Some(CallSet::Opens),
             "a hello that is in the socket is lost to the stop"
         );
+    }
+
+    /// Red r06 (run c43-pre1): the pump thread read its empty socket and waited; the inner's `Hello` and then the stop
+    /// of the end of the listener came before the pump thread ran again, so its wait saw both. The `Hello` is in the
+    /// socket before the stop and is read: the stop ends only a wait for a `Hello` that is not there.
+    #[test]
+    fn a_hello_that_comes_during_the_wait_with_the_stop_is_read() {
+        let (outer, inner) = pump_pair();
+        let stop = Stop::new().expect("a stop");
+        let mut waits = 0;
+        let got = read_hello_with(&outer, &stop, |_, stop| {
+            waits += 1;
+            if waits == 1 {
+                send_hello(
+                    &inner,
+                    &Frame::Hello {
+                        calls: CallSet::Opens,
+                    },
+                )
+                .expect("the hello");
+                stop.ask();
+            }
+            // the wait sees the stop (it is asked): `wait` says so whether or not the socket is readable too
+            false
+        });
+        assert_eq!(
+            got.map(|(calls, _)| calls),
+            Some(CallSet::Opens),
+            "a hello that came with the stop is lost"
+        );
+        assert_eq!(waits, 1, "the read after the stop waited again");
+        // with nothing in the socket the stop still ends the read
+        let (outer, _inner) = pump_pair();
+        let stopped = Stop::new().expect("a stop");
+        stopped.ask();
+        assert_eq!(read_hello_with(&outer, &stopped, |_, _| false), None);
+    }
+
+    /// The outer end of a pump's socket pair as [`Pumps::start`] makes it (credentials passed, non-blocking), and the
+    /// inner end.
+    fn pump_pair() -> (OwnedFd, OwnedFd) {
+        let (outer, inner) = socketpair().expect("a socket pair");
+        let on: libc::c_int = 1;
+        // SAFETY: setsockopt on a socket we own, with an int that outlives the call.
+        let r = unsafe {
+            libc::setsockopt(
+                outer.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PASSCRED,
+                (&raw const on).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        assert_eq!(r, 0);
+        set_nonblocking(&outer).expect("non-blocking");
+        (outer, inner)
     }
 
     /// N10: an inner supervisor that never reads does not hold the end of the listener: the pump waits for room on its

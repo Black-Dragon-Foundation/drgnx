@@ -525,6 +525,17 @@ struct Exec {
     busy: bool,
 }
 
+impl Exec {
+    /// The kernel has the answer: the step that answers is done (step 1 of a plain call, step 2, the `ADDFD`, of an
+    /// install; a refused install jumps past it).
+    fn answered(&self) -> bool {
+        match self.kind {
+            Kind::Install => self.step > 2,
+            _ => self.step > 1,
+        }
+    }
+}
+
 #[derive(Default)]
 struct World {
     ks: Vec<K>,
@@ -539,8 +550,12 @@ struct World {
 }
 
 impl World {
+    /// The task waits in a call that is not answered yet. Once its call is answered the kernel runs the task again, so
+    /// its next call (an exit too) may be notified and handled before the answered call's events go out.
     fn busy(&self, i: usize) -> bool {
-        self.execs.iter().any(|e| e.who == i && !e.removed)
+        self.execs
+            .iter()
+            .any(|e| e.who == i && !e.removed && !e.answered())
     }
 
     fn unseen_children(&self, i: usize) -> bool {
@@ -882,6 +897,25 @@ fn run(ops: &[(u8, u8, u8)], picks: &[u8]) {
             "a pending subscription is left"
         );
     }
+}
+
+// [D] pure (r06, run cd-c2), one fixed order of the model: task 100 installs, its open is answered, and then its exit
+// runs on another answering thread up to the tree's `Gone` before the open's events go out. The open's event goes to
+// the stream that covered the task when the open was answered.
+#[test]
+fn an_answered_open_whose_task_exits_first_still_reaches_its_stream() {
+    // install, open, exit, all by task 100 (the install's `ADDFD` succeeds)
+    let ops = [(2, 0, 0), (1, 0, 0), (3, 0, 0)];
+    let picks = [
+        0, // start the install
+        0, 0, 0, 0, // its notification, decision, answer, end
+        0, // start the open
+        0, 0, // its notification and answer: task 100 runs again
+        1, // start the exit
+        1, 1, 1, 1, 1, // its notification, answer, events, children, `Gone`
+        0, 0, 0, 0, 0, 0, // then the open's events, and the rest
+    ];
+    run(&ops, &picks);
 }
 
 proptest! {
