@@ -207,6 +207,20 @@ its dependency closure (never of a unit outside it), the output folders of its c
 of any entry changes the key; a change of a file outside the view does not. A part that cannot be known (an output entry
 with no digest, `git` with no commit id) gives no key, and the unit gets a typed `Unkeyed` reason.
 
+The hub's side (`runners/unitcache.rs`) is two answers to a runner's `units`:
+- `answer_listed` (level 1): the runner's scheme comes from its key facts (`unit-view-digest`, put there from its probe
+  result; no digest: no views). Every unit with a record at its tree key: `skip`, no build. Else `units-plan` says
+  `then: build`; a runner with no views gets level 1 only and runs as a declared stage over the tree keys.
+- `answer_built` (level 2, `phase: built`): each unit that missed gets its view (`resolve_view` over the closure from
+  the unit list) and its output key. A unit with a record at that key does not run, and only its tree row is written at
+  the job's end. The units that run get their view in `views`. A unit with no key runs and writes no row of any kind; a
+  run with such a unit has no views at all (the job runs as it is).
+
+The job's end writes, for each unit that ran and passed, the row at its output key and the row at its tree key; the
+parts of each output key are kept in the job's listing, and `forseti::why::miss_part` names the part that differs
+(fixed, view or the programs by path). `jobs green` finds an output stage's unit by its tree key under the key facts of
+each of the user's runners.
+
 ## Live notebook kernels
 
 `notebook::kernel::tests_live` (ignored rows) start a real ipykernel, over ipc and over loopback tcp: ready, `print`,

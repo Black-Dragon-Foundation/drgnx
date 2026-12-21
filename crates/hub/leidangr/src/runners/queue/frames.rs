@@ -1985,6 +1985,29 @@ impl Queue {
         let rows = super::unitcache::rows_of(result);
         let passed = verdict == forseti::Verdict::Pass;
         let ran = super::unitcache::recordable(&run, &rows, passed, &ok_exits);
+        // an output-keyed stage that passed and keyed no unit says why, once: its units ran whole and recorded nothing
+        if passed
+            && pack.stage_id.output.is_some()
+            && ran.is_empty()
+            && tree_only.is_empty()
+            && tree_keys.is_empty()
+            && !run.units.is_empty()
+        {
+            let why: Vec<String> = listed
+                .no_key
+                .iter()
+                .map(|(u, w)| format!("{u}: {w:?}"))
+                .collect();
+            tracing::warn!(
+                "runners: job {job}: the output keys of `{}` made no record ({})",
+                pack.stage_id.stage,
+                if why.is_empty() {
+                    "no unit had a key: the runner made no plan, or no view".to_string()
+                } else {
+                    why.join(", ")
+                }
+            );
+        }
         let passed_tests: Vec<(String, u32)> =
             ran.iter().map(|(u, _, n)| (u.clone(), *n)).collect();
         let units: Vec<jb::UnitResult> = if traced {

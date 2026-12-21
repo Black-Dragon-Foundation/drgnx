@@ -379,6 +379,12 @@ run is limited to some units, and how a result row names its unit).
   artifact's `inputs` stay. A `[gate] max-age` that names a traced stage is refused too: a traced stage's record holds
   until a file that it read changes. `key-paths` and `key-whole-tree` stay on untraced stages, until the first traced
   gate passes.
+- On an output-keyed stage (`keys = "output"`) a unit has two records. The first is at its tree (a hit skips the whole
+  build). If it misses, the build runs once and the unit's key is made from what its tests can see: its folder, the
+  stage files, its own test program and the programs it uses, and the files you add with `view-extra`,
+  `view-extra-all` and `view-git`. The unit runs only if that second record misses. A unit that cannot be keyed (its
+  program cannot be listed or hashed, the view cannot be made, the runner makes no views) runs and records nothing; a
+  runner that makes no views uses the tree record only.
 - Only units without a record run. A stage whose preset has no selection `dialect`, or that sets `split-select = "all"`
   (cargo's clippy and build: feature unification), runs whole and records every unit that had none when it passes.
   The preset's `pass-exits` count as a pass, and a red run still records the units whose tests all passed.
