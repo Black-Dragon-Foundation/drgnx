@@ -151,3 +151,32 @@ fn runner_feature_local_switches_this_machines_build_net_per_project() {
     })
     .unwrap();
 }
+
+// [D] the rig (audit M2: one turn for every runner, so the dial of a host that does not answer held each change of every
+// other runner): while r1's link at the hub's start stands still in its bundle copy, a pause of this machine answers at
+// once. The copy cannot end here (its gate has no place until the test adds one); the bound is real time, for a failure
+#[test]
+fn a_pause_answers_while_another_runners_dial_stands_still() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let gate = Arc::new(tokio::sync::Semaphore::new(0));
+            let r = rig_copying(b, gate.clone()).await;
+            let mut start = Box::pin(r.reg.connect_all());
+            until_copy_command(&mut start, &r, 1).await;
+            let pause = r.reg.pause(LOCAL, "user");
+            tokio::pin!(pause);
+            let bound = stund::real::sleep(Duration::from_secs(30));
+            tokio::pin!(bound);
+            let row = tokio::select! {
+                biased;
+                row = &mut pause => row,
+                () = &mut start => panic!("the start ended with its copy held"),
+                () = &mut bound => panic!("the pause waited for r1's dial"),
+            };
+            assert!(row.is_ok(), "{row:?}");
+            assert!(r.q.paused_on_owner(LOCAL), "the queue holds it off");
+            gate.add_permits(100);
+        })
+    })
+    .unwrap();
+}

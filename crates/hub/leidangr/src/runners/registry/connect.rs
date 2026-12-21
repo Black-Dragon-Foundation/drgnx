@@ -31,36 +31,53 @@ impl Registry {
     /// Every record linked, as the hub starts. A runner that can't be reached stays recorded (and `unreachable` in
     /// the list); `runners/check` links it again.
     pub async fn connect_all(self: &Arc<Self>) {
-        // what the user set on each runner reaches the queue's copy first, as one change: a pause stays a pause
-        if let Err(e) = self
-            .turn(move |me| async move { me.seed_queue().await })
-            .await
-        {
-            tracing::warn!("runners: the records' pauses and opt-ins did not reach the queue: {e}");
-        }
-        // this machine's record is never linked
-        let recs = match self.runners().await {
+        let all = match self.cfg.store.list().await {
             Ok(r) => r,
             Err(e) => {
                 tracing::warn!("runners: the registry is unreadable: {e}");
                 return;
             }
         };
-        for rec in recs {
-            // one change at a time, as every other link is: a `check` or `upgrade` that comes meanwhile waits for this
-            // one (bounded by the copy's own limit, [`LONG`], and the dial's bound), never refused for the sessions it holds
-            let name = rec.name.clone();
-            let linked = self
-                .turn(move |me| async move {
-                    if let Err(e) = me.connect(&rec).await {
-                        tracing::warn!("runners: {} isn't connected: {e}", rec.name);
-                    }
-                    Ok(())
-                })
-                .await;
-            if let Err(e) = linked {
-                tracing::warn!("runners: {name} was not connected: {e}");
+        // each runner in its own turn, all at once (audit M2): a host that does not answer holds only its own link
+        let links: Vec<_> = all
+            .into_iter()
+            .map(|rec| {
+                let me = self.clone();
+                saman::spawn("runners-connect", async move { me.connect_one(rec).await })
+            })
+            .collect();
+        for link in links {
+            if let Err(e) = link.await {
+                tracing::warn!("runners: a link at the hub's start ended early: {e}");
             }
+        }
+    }
+
+    /// Runner REC at the hub's start, in its turn: what the user set on it reaches the queue's copy first (a pause stays
+    /// a pause), then it is linked; this machine's record is never linked. A `check` or `upgrade` of it that comes
+    /// meanwhile waits for this one (bounded by the copy's own limit, [`LONG`], and the dial's bound), never refused for
+    /// the sessions it holds.
+    async fn connect_one(self: Arc<Self>, rec: Record) {
+        let name = rec.name.clone();
+        let linked = self
+            .turn(&name, move |me| async move {
+                if let Err(e) = me.seed_queue(&rec.name).await {
+                    tracing::warn!(
+                        "runners: {}: the record's pause and opt-ins did not reach the queue: {e}",
+                        rec.name
+                    );
+                }
+                if rec.name == LOCAL {
+                    return Ok(());
+                }
+                if let Err(e) = me.connect(&rec).await {
+                    tracing::warn!("runners: {} isn't connected: {e}", rec.name);
+                }
+                Ok(())
+            })
+            .await;
+        if let Err(e) = linked {
+            tracing::warn!("runners: {name} was not connected: {e}");
         }
     }
 }

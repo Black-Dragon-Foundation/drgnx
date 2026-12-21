@@ -103,15 +103,19 @@ impl Registry {
     pub async fn pause(self: &Arc<Self>, name: &str, by: &str) -> Result<wire::Runner, RegError> {
         let (name, by) = (name.to_string(), by.to_string());
         let at = crate::clock::wall_secs() as u64;
-        self.turn(move |me| async move { me.paused_to(&name, Some(Paused { by, at })).await })
-            .await
+        self.turn(&name.clone(), move |me| async move {
+            me.paused_to(&name, Some(Paused { by, at })).await
+        })
+        .await
     }
 
     /// NAME takes jobs again, and its health check is due at once.
     pub async fn resume(self: &Arc<Self>, name: &str) -> Result<wire::Runner, RegError> {
         let name = name.to_string();
-        self.turn(move |me| async move { me.paused_to(&name, None).await })
-            .await
+        self.turn(&name.clone(), move |me| async move {
+            me.paused_to(&name, None).await
+        })
+        .await
     }
 
     async fn paused_to(
@@ -162,7 +166,7 @@ impl Registry {
         now: u64,
     ) -> Result<Switches, RegError> {
         let by = by.to_string();
-        self.turn(move |me| async move {
+        self.turn(LOCAL, move |me| async move {
             let sets = p.battery_ok.is_some() || p.heavy_for_min.is_some() || p.jobs.is_some();
             if sets {
                 let mut rec = me.local_stored().await?;
@@ -191,7 +195,7 @@ impl Registry {
         self: &Arc<Self>,
         p: wire::FeatureParams,
     ) -> Result<wire::Runner, RegError> {
-        self.turn(move |me| async move {
+        self.turn(LOCAL, move |me| async move {
             let mut rec = me.local_stored().await?;
             let before = rec.clone();
             set_feature(
@@ -209,21 +213,25 @@ impl Registry {
         .await
     }
 
-    /// What the user set on each runner, from the records to the queue's copy, as the hub starts: each paused runner,
-    /// and this machine's opt-ins (its switches were given before the queue opened, [`seed_local`]).
-    pub(super) async fn seed_queue(&self) -> Result<(), RegError> {
+    /// What the user set on runner NAME, from its record to the queue's copy, as the hub starts (in NAME's turn, so a
+    /// `pause` or `resume` that comes meanwhile is never undone by an older read): its pause, and for this machine its
+    /// opt-ins (its switches were given before the queue opened, [`seed_local`]).
+    pub(super) async fn seed_queue(&self, name: &str) -> Result<(), RegError> {
         let all = self.cfg.store.list().await.map_err(failed)?;
-        for rec in all.iter().filter(|r| r.paused.is_some()) {
+        let Some(rec) = all.iter().find(|r| r.name == name) else {
+            return Ok(());
+        };
+        if rec.paused.is_some() {
             self.cfg
                 .queue
                 .set_paused(&rec.name, true)
                 .await
                 .map_err(owner)?;
         }
-        if let Some(local) = all.iter().find(|r| r.name == LOCAL) {
+        if rec.name == LOCAL {
             self.cfg
                 .queue
-                .set_local_features(local.enabled.clone())
+                .set_local_features(rec.enabled.clone())
                 .await
                 .map_err(owner)?;
         }

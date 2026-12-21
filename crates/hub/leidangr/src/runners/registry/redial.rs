@@ -117,6 +117,7 @@ impl Registry {
         round
             .clocks
             .retain(|n, _| recs.iter().any(|r| &r.name == n));
+        let mut due = vec![];
         for rec in recs {
             let out = self
                 .cfg
@@ -124,28 +125,31 @@ impl Registry {
                 .needs_redial(&rec.name)
                 .await
                 .unwrap_or(false);
-            if !round
+            if round
                 .clocks
                 .entry(rec.name.clone())
                 .or_default()
                 .tick(out, now)
             {
-                continue;
+                due.push(rec);
             }
-            let name = rec.name.clone();
-            let dialled = self
-                .turn(move |me| async move {
-                    match me.connect(&rec).await {
-                        Ok(_) => tracing::info!("runners: {} is dialled again", rec.name),
-                        Err(e) => {
-                            tracing::info!("runners: {} is still out of reach: {e}", rec.name)
-                        }
-                    }
-                    Ok(())
-                })
-                .await;
-            if let Err(e) = dialled {
-                tracing::info!("runners: {name} was not dialled again: {e}");
+        }
+        // each dial in its runner's own turn, all at once (audit M2): a host that does not answer holds neither the
+        // other dials nor a change of another runner
+        let dials: Vec<_> = due
+            .into_iter()
+            .map(|rec| {
+                let me = self.clone();
+                let name = rec.name.clone();
+                (
+                    name,
+                    saman::spawn("runners-redial", async move { me.redial_one(rec).await }),
+                )
+            })
+            .collect();
+        for (name, dial) in dials {
+            if let Err(e) = dial.await {
+                tracing::info!("runners: {name}: the dial ended early: {e}");
             }
             // the dial changed what the runner is: its next deadline counts from now (a dial may take a minute), and a
             // runner that came back has none
@@ -153,6 +157,25 @@ impl Registry {
             if let Some(c) = round.clocks.get_mut(&name) {
                 c.tick(still, crate::clock::wall_secs() as u64);
             }
+        }
+    }
+
+    /// Runner REC dialled again, in its turn.
+    async fn redial_one(self: Arc<Self>, rec: super::Record) {
+        let name = rec.name.clone();
+        let dialled = self
+            .turn(&name, move |me| async move {
+                match me.connect(&rec).await {
+                    Ok(_) => tracing::info!("runners: {} is dialled again", rec.name),
+                    Err(e) => {
+                        tracing::info!("runners: {} is still out of reach: {e}", rec.name)
+                    }
+                }
+                Ok(())
+            })
+            .await;
+        if let Err(e) = dialled {
+            tracing::info!("runners: {name} was not dialled again: {e}");
         }
     }
 }
