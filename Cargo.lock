@@ -4383,6 +4383,7 @@ dependencies = [
  "hefill",
  "hlaup",
  "hulda",
+ "jsonc-parser",
  "kanna",
  "leidangr",
  "lexopt",

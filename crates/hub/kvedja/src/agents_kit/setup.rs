@@ -92,6 +92,9 @@ pub struct Change {
     pub what: Vec<String>,
     /// The file's new text; none: the file goes (it held only drgnx's entries).
     pub text: Option<String>,
+    /// The file holds comments or trailing commas (JSONC, as Zed's settings): a rewrite would lose them, so the change
+    /// is the user's to make by hand and [`apply`] writes nothing.
+    pub by_hand: bool,
 }
 
 /// What a hook's command runs: the mark of drgnx's own hook entry, whatever binary it names or event it answers.
@@ -402,7 +405,7 @@ pub fn kinds_set_up(
 /// Whether S's kind is set up in its scope: drgnx's server is in the kind's servers file.
 fn serves(b: &saman::Blocking, s: &Setup) -> villa::Result<bool> {
     let w = s.wanted();
-    let (_, m) = read_json(b, &w.servers_file)?;
+    let (_, m, _) = read_json(b, &w.servers_file)?;
     Ok(m.get(w.servers_key).and_then(|v| v.get(SERVER)).is_some())
 }
 
@@ -503,10 +506,15 @@ fn read(b: &saman::Blocking, p: &Path) -> villa::Result<Option<String>> {
     }
 }
 
-/// The JSON object at P (an empty one when the file is not there).
-fn read_json(b: &saman::Blocking, p: &Path) -> villa::Result<(Option<String>, Map<String, Value>)> {
+/// The JSON object at P (an empty one when the file is not there), and whether the file is JSONC: comments or trailing
+/// commas, as Zed's settings and VS Code's files allow. Such a file reads, but a rewrite would lose its comments, so
+/// its changes are the user's ([`Change::by_hand`]).
+fn read_json(
+    b: &saman::Blocking,
+    p: &Path,
+) -> villa::Result<(Option<String>, Map<String, Value>, bool)> {
     let Some(text) = read(b, p)? else {
-        return Ok((None, Map::new()));
+        return Ok((None, Map::new(), false));
     };
     let not = |why: String| {
         villa::Error::invalid(format!(
@@ -514,11 +522,61 @@ fn read_json(b: &saman::Blocking, p: &Path) -> villa::Result<(Option<String>, Ma
             p.display()
         ))
     };
-    match serde_json::from_str::<Value>(&text) {
-        Ok(Value::Object(m)) => Ok((Some(text), m)),
-        Ok(_) => Err(not("not an object".into())),
-        Err(e) => Err(not(e.to_string())),
+    if let Ok(v) = serde_json::from_str::<Value>(&text) {
+        return match v {
+            Value::Object(m) => Ok((Some(text), m, false)),
+            _ => Err(not("not an object".into())),
+        };
     }
+    // comments and trailing commas, nothing looser (the JSONC that Zed and VS Code read)
+    let opts = jsonc_parser::ParseOptions {
+        allow_comments: true,
+        allow_trailing_commas: true,
+        allow_loose_object_property_names: false,
+        allow_missing_commas: false,
+        allow_single_quoted_strings: false,
+        allow_hexadecimal_numbers: false,
+        allow_unary_plus_numbers: false,
+        allow_bare_decimal_point_numbers: false,
+        allow_extended_string_escapes: false,
+        allow_non_finite_numbers: false,
+    };
+    match jsonc_parser::parse_to_serde_value(&text, &opts) {
+        Ok(Value::Object(m)) => Ok((Some(text), m, true)),
+        Ok(_) => Err(not("not an object".into())),
+        Err(e) => Err(not(format!(
+            "line {} column {}: {}",
+            e.line_display(),
+            e.column_display(),
+            e.kind()
+        ))),
+    }
+}
+
+/// The JSON files of W that read as JSONC: its servers file when SERVERS, its hook file when HOOK.
+fn jsonc_files(w: &Wanted, servers: bool, hook: bool) -> Vec<&Path> {
+    let mut out = vec![];
+    if servers {
+        out.push(w.servers_file.as_path());
+    }
+    if let (true, Some((p, _))) = (hook, &w.hook) {
+        out.push(p.as_path());
+    }
+    out
+}
+
+/// CHANGES with those of the JSONC files JSONC marked as the user's to make by hand, each saying why.
+fn by_hand(mut changes: Vec<Change>, jsonc: &[&Path]) -> Vec<Change> {
+    for c in &mut changes {
+        if jsonc.contains(&c.path.as_path()) {
+            c.by_hand = true;
+            c.what.push(
+                "make this change by hand: the file holds comments or trailing commas, which a rewrite would lose"
+                    .into(),
+            );
+        }
+    }
+    changes
 }
 
 fn json_text(m: &Map<String, Value>) -> String {
@@ -613,6 +671,7 @@ fn change(p: &Path, old: Option<&str>, new: Option<String>, what: Vec<String>) -
         path: p.to_path_buf(),
         what,
         text: new,
+        by_hand: false,
     })
 }
 
@@ -632,7 +691,7 @@ pub fn plan_with(
     let mut out = Vec::new();
     // every file is read before any change is planned: one that does not read stops the setup
     let first = s.wanted();
-    let (old, mut m) = read_json(b2, &first.servers_file)?;
+    let (old, mut m, servers_jsonc) = read_json(b2, &first.servers_file)?;
     // the tier the user set on drgnx's entry is theirs: a rewrite keeps it
     let kept = tier.or_else(|| {
         m.get(first.servers_key)
@@ -644,6 +703,7 @@ pub fn plan_with(
         Some((p, _)) => Some(read_json(b2, p)?),
         None => None,
     };
+    let jsonc = jsonc_files(&w, servers_jsonc, hook.as_ref().is_some_and(|h| h.2));
     let block_old = match &w.block {
         Some((p, _)) => read(b2, p)?,
         None => None,
@@ -684,7 +744,7 @@ pub fn plan_with(
         ));
     }
 
-    if let (Some((p, entries)), Some((old, mut st))) = (&w.hook, hook) {
+    if let (Some((p, entries)), Some((old, mut st, _))) = (&w.hook, hook) {
         let hooks = object(&mut st, "hooks");
         let mut what = Vec::new();
         let mut events: Vec<&str> = Vec::new();
@@ -758,18 +818,19 @@ pub fn plan_with(
             vec![what.into()],
         ));
     }
-    Ok(out)
+    Ok(by_hand(out, &jsonc))
 }
 
 /// The changes `--remove` makes: drgnx's entries out, the user's own kept.
 pub fn plan_remove(b: &saman::Blocking, s: &Setup) -> villa::Result<Vec<Change>> {
     let w = s.wanted();
     let mut out = Vec::new();
-    let (old, mut m) = read_json(b, &w.servers_file)?;
+    let (old, mut m, servers_jsonc) = read_json(b, &w.servers_file)?;
     let hook = match &w.hook {
         Some((p, _)) => Some(read_json(b, p)?),
         None => None,
     };
+    let jsonc = jsonc_files(&w, servers_jsonc, hook.as_ref().is_some_and(|h| h.2));
     let block_old = match &w.block {
         Some((p, _)) => read(b, p)?,
         None => None,
@@ -801,7 +862,7 @@ pub fn plan_remove(b: &saman::Blocking, s: &Setup) -> villa::Result<Vec<Change>>
         }
     }
 
-    if let (Some((p, _)), Some((Some(old), mut st))) = (&w.hook, hook) {
+    if let (Some((p, _)), Some((Some(old), mut st, _))) = (&w.hook, hook) {
         let mut changed = false;
         if let Some(hooks) = st.get_mut("hooks").and_then(Value::as_object_mut) {
             let events: Vec<String> = hooks.keys().cloned().collect();
@@ -857,11 +918,24 @@ pub fn plan_remove(b: &saman::Blocking, s: &Setup) -> villa::Result<Vec<Change>>
             vec!["remove drgnx's block".into()],
         ));
     }
-    Ok(out)
+    Ok(by_hand(out, &jsonc))
 }
 
 /// Writes CHANGES (each file replaced whole, through a rename; a file with no text removed).
 pub fn apply(b: &saman::Blocking, changes: &[Change]) -> villa::Result<()> {
+    // a JSONC file is never rewritten: nothing is written at all, so a setup is never half done
+    if let Some(c) = changes.iter().find(|c| c.by_hand) {
+        return Err(villa::Error::invalid(format!(
+            "{} holds comments or trailing commas, which a rewrite would lose: make its changes by hand ({}); nothing was written",
+            c.path.display(),
+            c.what
+                .iter()
+                .filter(|w| !w.starts_with("make this change by hand"))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
     for c in changes {
         match &c.text {
             Some(t) => {

@@ -52,6 +52,7 @@ vitni = { path = "../vitni", version = "0.1.0" }
 spurn = { path = "../../std/spurn", version = "0.1.0" }  # the terminal's yes or no
 villa.workspace = true
 serde_json.workspace = true
+jsonc-parser.workspace = true  # an agent's settings file that holds comments or trailing commas (Zed's)
 rustix.workspace = true
 tracing.workspace = true
 

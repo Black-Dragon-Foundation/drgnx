@@ -675,6 +675,46 @@ fn a_rewrite_keeps_the_tier_the_user_set_on_the_entry() {
     .unwrap();
 }
 
+/// Zed's settings file is JSONC (comments, trailing commas): the plan and the check read it; a setup never rewrites
+/// it (a rewrite would lose the user's comments) and writes nothing at all, naming the file; an entry added by hand
+/// leaves the plan nothing to do for it.
+#[test]
+fn a_settings_file_with_comments_reads_and_a_setup_never_rewrites_it() {
+    saman::entry(|b| {
+        let p = place(b);
+        let conf = p.proj.join(".zed/settings.json");
+        let jsonc = "// the user's own note\n{\n  \"theme\": \"One Dark\", // why this theme\n  \"vim_mode\": true,\n}\n";
+        write(b, &conf, jsonc);
+        let s = project(&p, Kind::Zed, BIN);
+        let changes = setup::plan(b, &s).unwrap();
+        let c = changes
+            .iter()
+            .find(|c| c.path == conf)
+            .expect("a change for the settings file");
+        assert!(c.by_hand, "{c:?}");
+        let e = setup::apply(b, &changes).unwrap_err().to_string();
+        assert!(e.contains("settings.json") && e.contains("comments"), "{e}");
+        assert_eq!(read(b, &conf), jsonc);
+        assert!(!eitri::fs::present(b, p.proj.join("AGENTS.md")));
+        // the user adds the entry by hand, comments kept: nothing left to do for the file, and it counts as set up
+        let entry = format!(
+            "\"context_servers\": {{ \"drgnx\": {{ \"source\": \"custom\", \"command\": \"{BIN}\", \"args\": [\"mcp-bridge\", \"--outside\", \"--kind\", \"zed\"] }} }}, // drgnx\n"
+        );
+        let by_hand = jsonc.replace("  \"vim_mode\": true,\n", &format!("  \"vim_mode\": true,\n  {entry}"));
+        write(b, &conf, &by_hand);
+        assert!(
+            setup::plan(b, &s).unwrap().iter().all(|c| c.path != conf),
+            "set up by hand"
+        );
+        // a removal is the user's to make too
+        let rm = setup::plan_remove(b, &s).unwrap();
+        assert!(rm.iter().any(|c| c.path == conf && c.by_hand), "{rm:?}");
+        assert!(setup::apply(b, &rm).is_err());
+        assert_eq!(read(b, &conf), by_hand);
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_file_that_does_not_read_stops_the_setup_before_anything_is_written() {
     saman::entry(|b| {
