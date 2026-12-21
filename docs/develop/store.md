@@ -621,8 +621,8 @@ stays the truth for a setting; the store records its history as entities of kind
     project for private and shared; `NO_READ_GRANT` otherwise). `options::option_id(scope, project, name)` is the
     id of an agent's plain setting (never a dir or mode section; `NO_PROJECT` for a project scope with none).
 - **The deny-list's name half** (`options::deny::is_denied(name)`, call 9): the names, prefixes and suffixes of
-  `test/fixtures/settings-deny.json` (drgnx's and Emacs's security settings, `eval` and `mode`, `drgnx-trust-*`,
-  `safe-local-variable-*`, Emacs's risky endings and design §4.4's program endings, case folded), and every name
+  `test/fixtures/settings-deny.json` (the security settings, `eval` and `mode`, `drgnx-trust-*`,
+  `safe-local-variable-*`, the risky endings (an Emacs-era rule kept as a real one) and design §4.4's program endings, case folded), and every name
   no variable has (`options::deny::is_not_a_name`: a keyword such as `:eval`, `nil`, `t`, whitespace, a control
   character or one of the file's `characters`, which the editor refuses too; `work op=setting_change` and `work op=setting`
   refuse such a name before any grant or card). The test `options::tests::deny_table` keeps the Rust lists equal

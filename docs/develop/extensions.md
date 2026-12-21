@@ -2,14 +2,12 @@
 
 What the hub reads for the Extensions list. The hub's side (`extensions/*`) is in [the hub](hub.md#extensions).
 
-The hub reads only `catalog.json` and the language packs of the lock (`drgnx.lock.toml`, its `[[packs]]`). The Emacs
-package files (`packages.eld`, `packages-wanted.eld` and the lock's Emacs package rows) are gone, and no package is
-installed through the lock. The refresh job below is the Emacs-era writer of `catalog.json`.
+The hub reads only `catalog.json` and the language packs of the lock (`drgnx.lock.toml`, its `[[packs]]`). No package
+is installed through the lock, and nothing in the tree writes `catalog.json` yet.
 
 ## The catalog file
 
-`safn` reads `<cache>/extensions/catalog.json`. Nothing in the tree writes it now: the refresh job was a batch
-command of the Emacs client and is gone, and a native refresh is not built yet. The reader's format:
+`safn` reads `<cache>/extensions/catalog.json`. Nothing in the tree writes it now: a native refresh is not built yet. The reader's format:
 
 ### Format (`version` 1)
 
