@@ -204,7 +204,7 @@ fn a_write_root_holding_a_target_is_refused() {
 fn pins_only_existing_files() {
     saman::entry(|b| {
         let fx = Fx::new(b);
-        // Emacs's folder settings are not drgnx's: never pinned.
+        // The host's folder settings are not drgnx's: never pinned.
         fx.file(b, "w/.dir-locals.el");
         eitri::fs::create_dir(b, fx.p("w/.drgnx")).unwrap();
         fx.file(b, "w/target.el");

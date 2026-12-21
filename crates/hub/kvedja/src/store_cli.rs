@@ -451,9 +451,8 @@ mod tests {
                 std::os::unix::fs::PermissionsExt::from_mode(0o700),
             )
             .unwrap();
-            let _hub =
-                crate::lock::acquire(b, &runstav::paths::lock_path(&socket))
-                    .expect("the lock of a running hub");
+            let _hub = crate::lock::acquire(b, &runstav::paths::lock_path(&socket))
+                .expect("the lock of a running hub");
             let before = eitri::fs::read(b, &file).unwrap();
             let code = run_with(
                 b,
@@ -493,9 +492,8 @@ mod tests {
                 std::os::unix::fs::PermissionsExt::from_mode(0o700),
             )
             .unwrap();
-            let hub =
-                crate::lock::acquire(b, &runstav::paths::lock_path(&socket))
-                    .expect("the lock of a running hub");
+            let hub = crate::lock::acquire(b, &runstav::paths::lock_path(&socket))
+                .expect("the lock of a running hub");
             let before = eitri::fs::read(b, &file).unwrap();
             let code = run_with(
                 b,
@@ -568,8 +566,7 @@ mod tests {
             let file = work_db_at_19(b, &env);
             let path = lock_dir(b, &env);
             // the update's lock, held by the parent; the child gets a copy of the descriptor
-            let update =
-                crate::lock::acquire(b, &path).expect("the update's lock");
+            let update = crate::lock::acquire(b, &path).expect("the update's lock");
             let fd = update.share().unwrap().into_raw_fd();
             assert_eq!(
                 apply_with_fd(b, &env, fd),
