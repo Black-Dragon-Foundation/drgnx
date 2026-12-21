@@ -1489,12 +1489,11 @@ async fn open_store(
     .await
     .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())?;
-    match handle.status().last_open {
-        Some(urdr::graph::OpenOutcome::Ready { schema }) => {
-            tracing::info!(schema, "work.db is open")
+    match handle.state() {
+        urdr::StoreState::Ready => {
+            tracing::info!(schema = handle.status().schema, "work.db is open")
         }
-        Some(other) => tracing::warn!("work.db is not open for writing: {other:?}"),
-        None => {}
+        other => tracing::warn!("work.db is not open for writing: {other:?}"),
     }
     // the list reads the personal-notes entries: on a blocking thread
     let at_home = home.clone();
@@ -1558,7 +1557,7 @@ async fn watch_schema(front: Arc<Front>, shots: crate::clock::Shots) {
         // the graph writer first: a store that is not open runs its opening rule again (a replaced file is opened again by
         // the store itself, at the start of its next group)
         if let Some(w) = front.writer.db.graph_writer()
-            && !w.status().open
+            && w.state() != urdr::StoreState::Ready
             && !w.open_again().await
         {
             tracing::debug!("work.db is not open for writing after a change of its folder");
@@ -1646,8 +1645,7 @@ const EMBED_NOTICE: &str = "embed-chain";
 /// (MP-17), a process of the hub's own, starts when the chain asks it for vectors, once its download was consented.
 fn embed_idle(front: &Arc<Front>, shots: &crate::clock::Shots) {
     let Some(g) = front.tools.graph() else { return };
-    let st = g.writer.status();
-    if !matches!(st.last_open, Some(urdr::graph::OpenOutcome::Ready { .. })) {
+    if g.writer.state() != urdr::StoreState::Ready {
         return;
     }
     let shared = front.search.embed.clone();
@@ -1774,10 +1772,7 @@ fn nightly_backup(
     done: &Arc<tokio::sync::Notify>,
 ) -> Option<u64> {
     let g = front.tools.graph()?;
-    let ready = matches!(
-        g.writer.status().last_open,
-        Some(urdr::graph::OpenOutcome::Ready { .. })
-    );
+    let ready = g.writer.state() == urdr::StoreState::Ready;
     let now = crate::clock::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());

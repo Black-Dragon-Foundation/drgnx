@@ -157,11 +157,11 @@ pub struct ScrubReport {
     pub blocked_by: Option<Blocker>,
 }
 
-/// The writer as `status.store` shows it.
+/// The writer's counts as `status.store` shows them. Whether the file is open, and why not, is the store's state
+/// ([`WriterHandle::state`]), never a copy here.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WriterStatus {
-    pub open: bool,
-    /// `0` while nothing is open.
+    /// The schema of the file the opening rule last opened; `0` while nothing is open.
     pub schema: u32,
     pub batches: u64,
     pub writes: u64,
@@ -171,8 +171,6 @@ pub struct WriterStatus {
     pub replays: u64,
     /// How long the last batch's `COMMIT` took, in milliseconds.
     pub last_commit_ms: Option<f64>,
-    /// The opening rule's last answer (`failed` and `not_ready` texts come from here).
-    pub last_open: Option<OpenOutcome>,
     /// What the start's give-back of free space did (none: it had nothing to give back, or it failed).
     pub gave_back: Option<GaveBack>,
 }
@@ -307,14 +305,12 @@ fn spawn(
 ) -> crate::Result<(Writer, WriterHandle)> {
     let shared = Arc::new(Shared {
         status: Mutex::new(WriterStatus {
-            open: false,
             schema: 0,
             batches: 0,
             writes: 0,
             texts: 0,
             replays: 0,
             last_commit_ms: None,
-            last_open: None,
             gave_back: None,
         }),
         notes: Mutex::new(BTreeMap::new()),
@@ -419,10 +415,8 @@ fn graph_rule(
                 OpenOutcome::Ready { schema } => schema,
                 _ => 0,
             };
-            let mut s = saman::lock(&shared.status);
-            s.open = matches!(out, OpenOutcome::Ready { .. });
-            s.schema = schema;
-            s.last_open = Some(out.clone());
+            // the answer itself goes to the store's state (its one writer, `Track::transition`)
+            saman::lock(&shared.status).schema = schema;
             out
         },
     )
@@ -663,7 +657,7 @@ impl WriterHandle {
         if let Err(e) = self.store.write_body(at, empty).await {
             tracing::debug!(error = %e, "work.db: the look at the file found it not ready");
         }
-        self.status().open && self.state() == crate::StoreState::Ready
+        self.state() == crate::StoreState::Ready
     }
 
     /// The database file the writer owns.
@@ -1953,19 +1947,14 @@ pub(crate) mod tests {
                     ));
                 }
                 assert_eq!(calls.load(Ordering::SeqCst), 1, "Failed is never re-tried");
-                assert!(matches!(
-                    h.state(),
-                    crate::StoreState::Ended(crate::state::End::Failed(_))
-                ));
-                assert!(matches!(h.checkpoint().await, Err(WriteError::NotReady(_))));
-                let st = h.status();
-                assert!(!st.open);
                 assert_eq!(
-                    st.last_open,
-                    Some(OpenOutcome::Failed(
+                    h.state(),
+                    crate::StoreState::Ended(crate::state::End::Failed(
                         "the migration failed: disk full".into()
                     ))
                 );
+                assert!(matches!(h.checkpoint().await, Err(WriteError::NotReady(_))));
+                assert_eq!(h.status().schema, 0);
                 stop(w).await;
             })
         })
@@ -1992,14 +1981,17 @@ pub(crate) mod tests {
                 let (w, h) =
                     Writer::spawn(b2, dir.path().join("work.db"), opts(256), rule).unwrap();
                 // the open ran the rule once; each group while not ready runs it again
-                assert!(!h.status().open);
+                assert_eq!(
+                    h.state(),
+                    crate::StoreState::NotReady(crate::state::NotReady::Refused("not yet".into()))
+                );
                 assert_eq!(
                     h.write(meta(), put(1)).await,
                     Err(WriteError::NotReady("not yet".into()))
                 );
                 assert_eq!(calls.load(Ordering::SeqCst), 2);
                 assert_eq!(h.write(meta(), put(1)).await.unwrap().value, 1);
-                assert!(h.status().open);
+                assert_eq!(h.state(), crate::StoreState::Ready);
                 assert_eq!(h.status().schema, 7);
                 assert_eq!(calls.load(Ordering::SeqCst), 3);
                 // Ready and unchanged: a group runs no rule.
@@ -2052,7 +2044,7 @@ pub(crate) mod tests {
                     h.write(meta(), put(9)).await,
                     Err(WriteError::Retryable(_))
                 ));
-                assert!(h.status().open);
+                assert_eq!(h.state(), crate::StoreState::Ready);
                 h.write(meta(), put(2)).await.unwrap();
                 assert_eq!(
                     values(&path),

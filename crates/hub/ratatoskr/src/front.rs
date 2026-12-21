@@ -35,7 +35,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use urdr::graph::OpenOutcome;
 
 mod hosts;
 
@@ -839,14 +838,17 @@ impl Front {
                 bytes: g.bytes,
                 ms: g.ms,
             });
-            let open = ws.last_open;
-            st.writer = match &open {
-                Some(OpenOutcome::Ready { .. }) => WriterState::Ready,
+            // the store's state is the one record of whether the file is open, and why not
+            let state = w.state();
+            st.writer = match &state {
+                urdr::StoreState::Ready => WriterState::Ready,
                 _ => WriterState::NotReady,
             };
-            match open {
-                Some(OpenOutcome::Failed(why)) => st.failed = Some(why),
-                Some(OpenOutcome::NotReady(why)) => st.not_ready = Some(why),
+            match state {
+                urdr::StoreState::Ended(urdr::state::End::Failed(why)) => st.failed = Some(why),
+                urdr::StoreState::NotReady(urdr::state::NotReady::Refused(why)) => {
+                    st.not_ready = Some(why)
+                }
                 _ => {}
             }
             st.wal_bytes = wal_bytes;
@@ -1918,11 +1920,11 @@ mod tests {
         .unwrap();
     }
 
-    /// Waits until the front's store writer has answered its opening rule (it runs on the writer's thread).
+    /// Waits until the front's store has left `Opening` (its open, or its opening rule, has answered).
     fn opened(f: &Front) {
         let w = f.writer.db.graph_writer().unwrap();
-        skuld::wait_until("the writer's opening rule has answered", 30, || {
-            w.status().last_open.map(|_| ())
+        skuld::wait_until("the store has left Opening", 30, || {
+            (w.state() != urdr::StoreState::Opening).then_some(())
         });
     }
 

@@ -59,8 +59,10 @@ and runs each request as a body of one group.
     the hub restarts.
   - A group also re-opens when the file at the path is another file (its `(dev, inode)` changed): that group's
     writes answer `Retryable`, and the next group writes to the new file.
-  - `status()` shows the rule's last answer (`last_open`), whether the store is open, its schema, and counts of
-    batches, writes and replays, with the last `COMMIT`'s time in milliseconds. `texts` counts the writes that put
+  - Whether the store is open, and why not, is the store's state (`state()`: the rule's "not ready" text is in
+    `NotReady(Refused)`, a failed open in `Ended(Failed)`); it is the one record, and norn's gate and the hub's status
+    read it. `status()` shows the last opened file's schema and counts of batches, writes and replays, with the
+    last `COMMIT`'s time in milliseconds. `texts` counts the writes that put
     an entity's text (`search::fts_put`: a new entity, a changed title or body, a restored version, an import).
 - **Group commit.** Requests arrive over a queue bounded at 256 (a write waits for room). The store thread takes the
   first one and the writes already queued behind it, up to `max_batch` (the setting `store.work-db-group-limit`,

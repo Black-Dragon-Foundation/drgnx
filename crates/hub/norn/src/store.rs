@@ -19,8 +19,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use urdr::Handle;
 use urdr::Reopen;
-use urdr::graph::{OpenOutcome, PostError, Writer, WriterHandle, WriterOpts};
+use urdr::StoreState;
+use urdr::graph::{PostError, Writer, WriterHandle, WriterOpts};
 use urdr::graph::{TxMeta, WriteError};
+use urdr::state::{End, NotReady};
 
 /// The schema the store writes.
 pub const SCHEMA: u32 = crate::schema::SCHEMA;
@@ -186,20 +188,16 @@ impl CoordDb {
 
     /// Why the store is not open: the writer's rule says (a migration that failed or waits).
     fn closed(&self) -> CoordError {
-        match self.graph.status().last_open {
-            Some(OpenOutcome::NotReady(text) | OpenOutcome::Failed(text)) => {
-                CoordError::NotReady(text)
-            }
-            Some(OpenOutcome::Ready { .. }) | None => {
-                CoordError::NotReady("work.db is not open yet".into())
-            }
+        match self.graph.state() {
+            StoreState::NotReady(NotReady::Refused(text))
+            | StoreState::Ended(End::Failed(text)) => CoordError::NotReady(text),
+            _ => CoordError::NotReady("work.db is not open yet".into()),
         }
     }
 
-    /// Whether the writer has opened the file.
+    /// Whether the writer has opened the file (the store's state, its one record).
     fn open_for(&self) -> bool {
-        let s = self.graph.status();
-        matches!(s.last_open, Some(OpenOutcome::Ready { .. })) && s.open
+        self.graph.state() == StoreState::Ready
     }
 
     /// The store is open for FOR_WRITE, else the writer's look at the file (its opening rule again) and a look once
@@ -423,7 +421,7 @@ pub(crate) mod tests {
                 let rule = hop(move |b| crate::schema::open_rule_with(b, &f2, &install)).await;
                 let (writer, handle) =
                     Writer::spawn(b2, &file, WriterOpts::default(), rule).unwrap();
-                assert!(handle.status().open, "the open ran the rule");
+                assert_eq!(handle.state(), StoreState::Ready, "the open ran the rule");
                 let h2 = handle.clone();
                 let db = CoordDb::with_graph(h2);
                 assert!(jtasks(&db).await.is_empty(), "the old rows are gone");
@@ -629,10 +627,8 @@ pub(crate) mod tests {
                     rule,
                 )
                 .unwrap();
-                assert!(matches!(
-                    handle.status().last_open,
-                    Some(OpenOutcome::Ready { schema: SCHEMA })
-                ));
+                assert_eq!(handle.state(), StoreState::Ready);
+                assert_eq!(handle.status().schema, SCHEMA);
                 let db = CoordDb::with_graph(handle.clone());
                 // the tools' pool reads on the store's one lane
                 let pool = ReadPool::on(db.lane().clone());
