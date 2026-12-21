@@ -354,6 +354,7 @@ pub async fn remove_dir_async(path: impl AsRef<Path>) -> io::Result<()> {
 /// The folder at PATH and all it holds removed (`std`'s own walk; [`crate::remove_tree`] is the one that follows no link
 /// on the way down).
 pub fn remove_dir_all(_b: &Blocking, path: impl AsRef<Path>) -> io::Result<()> {
+    saman::plane::check("eitri::fs::remove_dir_all");
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(path.as_ref());
     std::fs::remove_dir_all(path)

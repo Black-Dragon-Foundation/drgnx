@@ -354,10 +354,10 @@ struct Live {
     look_failed: bool,
     /// What it had of parallelism while it ran, for its result (a job in the jobserver); in memory only.
     parallel: parallel::Parallel,
-    /// The controller's record of it: a write-through copy of the file [`jobexec::CONTROL`] in its folder. Its one
-    /// writer is `act.rs`'s `set_control`, called only by `acted` once the act took (act, check, then record); a
-    /// `serve` that starts again reads the file.
-    control: jobexec::Control,
+    /// The controller's record of it: a write-through copy of the file [`jobexec::CONTROL`] in its folder. Only
+    /// `act.rs` changes it (`HeldControl`'s field is private there), through `set_control`, called only by `acted` once
+    /// the act took (act, check, then record); a `serve` that starts again reads the file.
+    control: act::HeldControl,
 }
 
 /// Says `Cleaned` to the loop when a cleanup thread ends, by return or by unwind (the audit, C20).
@@ -440,7 +440,7 @@ impl Live {
             seen: (None, 0, false, 0),
             look_failed: false,
             parallel: Default::default(),
-            control: jobexec::Control::default(),
+            control: act::HeldControl::default(),
         }
     }
 }
@@ -823,7 +823,7 @@ impl<W: Write + 'static> Serve<W> {
                 }
                 // what the controller did to it (slowed, frozen) stands across the restart: the record says it, and the
                 // controller's start rebuilds its state from the facts that carry it
-                let control = f.control;
+                let control = act::HeldControl::restored(f.control);
                 self.live
                     .entry(key)
                     .or_insert(Live::new(f.dir, f.meta))

@@ -21,9 +21,11 @@ mod data;
 mod deps;
 mod feature_off;
 mod locks;
+mod plane;
 mod scan;
 mod schema;
 mod state;
+mod state_types;
 mod stores;
 mod table;
 #[cfg(test)]
@@ -167,6 +169,19 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
         }
         findings.extend(deps::check(b, &a.root, &table, &members));
         findings.extend(locks::check(b, &a.root, &separate));
+    }
+    // a declared state type's shape and the control plane's files: when the table changes, or one of their files
+    let named = |file: &str| {
+        a.changed
+            .as_deref()
+            .is_some_and(|c| c.iter().any(|p| p == Path::new(file)))
+    };
+    let row_changed = table.state_type.iter().any(|r| named(&r.file))
+        || table.control_plane.entries.iter().any(|e| named(e));
+    if scope.tables || row_changed {
+        let mut read = |f: &str| eitri::fs::read_to_string(b, a.root.join(f)).ok();
+        findings.extend(state_types::check(&table.state_type, &mut read));
+        findings.extend(plane::check(&table.control_plane, &mut read));
     }
     // no Lisp data file in the tree: a walk of every file, so the gate's full run only
     if a.changed.is_none() {

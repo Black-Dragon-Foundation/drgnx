@@ -49,6 +49,7 @@ pub fn run_supervised_with_input(
     input: Vec<u8>,
     window: Duration,
 ) -> io::Result<Output> {
+    saman::plane::check("draugr::run_supervised");
     saman::apart(b, "draugr-run", run_supervised_async(spec, input, window))
         .map_err(io::Error::other)?
 }
@@ -126,6 +127,7 @@ pub fn run_with_input(
     input: Vec<u8>,
     deadline: Duration,
 ) -> io::Result<Output> {
+    saman::plane::check("draugr::run");
     saman::apart(b, "draugr-run", run_with_input_async(spec, input, deadline))
         .map_err(io::Error::other)?
 }

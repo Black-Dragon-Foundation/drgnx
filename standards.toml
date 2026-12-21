@@ -443,6 +443,9 @@ scan = [
     "sync-transition",
     "publish-in-transition",
     "no-content-length-framing",
+    "state-owner",
+    "act-then-record",
+    "no-blocking-on-plane",
 ]
 conformance = "crates/std/saman/tests/conformance.rs"
 
@@ -974,6 +977,47 @@ restart = "read from the file"
 # Raw graph writes (`entity::create`, `link::add`, `EntityNew`): only the graph and norn's typed writers make them
 [raw_graph]
 writers = ["crates/hub/urdr/", "crates/hub/norn/"]
+
+# State types with one owner module (rule `state-owner`, docs/develop/standards/state.md "State types"): the type is a
+# struct with private fields at the top of `file`, which has no child module but its tests; a public method that changes
+# it is one of `writers`. Rust's privacy then holds every write in the module. `only_from` names a function of the file
+# that only one other may call (rule `act-then-record`). A type with a lifecycle gets its row in the commit that adds it.
+[[state_type]]
+type = "Fitness"
+file = "crates/hub/leidangr/src/runners/fitness.rs"
+writers = ["step"]
+
+[[state_type]]
+type = "LinkFacts"
+file = "crates/hub/leidangr/src/runners/fitness.rs"
+writers = ["hello", "lost", "needs_login", "preempting"]
+
+[[state_type]]
+type = "HeldControl"
+file = "crates/hub/sleipnir/src/serve/act.rs"
+only_from = { set_control = "acted", set = "set_control" }
+
+# The control plane (rule `no-blocking-on-plane`, docs/develop/standards/concurrency.md "The control plane"): the files of
+# the threads that answer the runners and the user call none of `apis` but in a closure given to one of `classes`. The
+# runtime half: each thread marks itself (`saman::plane::enter`) and the primitives ask `saman::plane::check`.
+[control_plane]
+entries = [
+    "crates/hub/leidangr/src/runners/queue/owner.rs",
+    "crates/hub/sleipnir/src/serve/frame_loop.rs",
+]
+apis = [
+    "draugr::run",
+    "draugr::run_supervised",
+    "draugr::run_with_input",
+    "draugr::run_supervised_with_input",
+    "eitri::fs::remove_dir_all",
+    "eitri::tree_blocks",
+    "eitri::tree_blocks_links",
+    "flock",
+    "stund::sleep_blocking",
+    "thread::sleep",
+]
+classes = ["off", "file_effect", "call", "control", "spawn_thread", "spawn_blocking"]
 
 # The layers: a crate may not depend on these, directly or through other workspace crates (cargo metadata).
 # Settings files are read through skipan and key profiles through lykill: the UI crates do not edit TOML files

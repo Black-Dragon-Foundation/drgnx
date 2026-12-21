@@ -296,6 +296,7 @@ pub fn tree_blocks(
     root: &Path,
     out_of_time: &dyn Fn() -> bool,
 ) -> io::Result<TreeSize> {
+    saman::plane::check("eitri::tree_blocks");
     tree::tree_blocks(root, out_of_time)
 }
 
@@ -328,6 +329,7 @@ pub fn tree_blocks_links(
     out_of_time: &dyn Fn() -> bool,
     links: Links,
 ) -> io::Result<TreeSize> {
+    saman::plane::check("eitri::tree_blocks_links");
     tree::tree_blocks_links(root, out_of_time, links)
 }
 

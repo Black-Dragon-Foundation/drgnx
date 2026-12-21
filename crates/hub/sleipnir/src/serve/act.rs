@@ -65,6 +65,35 @@ impl FreezeWhy {
 /// The act of [`Serve::acted`]: the platform's call, on the control class; Ok: it took.
 type Work = Box<dyn FnOnce(&saman::Blocking) -> villa::Result<()> + Send>;
 
+/// An attempt's controller record as its `Live` holds it ([`jobexec::Control`], a write-through copy of the file): every
+/// reader reads it as the record (`Deref`), and only this module changes it, through `set`, which `Serve::set_control`
+/// calls only from [`Serve::acted`] (prevention A and C: a `[[state_type]]` row in standards.toml).
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct HeldControl {
+    record: jobexec::Control,
+}
+
+impl HeldControl {
+    /// The record a restart read back from the attempt's folder (its one store).
+    pub(super) fn restored(record: jobexec::Control) -> HeldControl {
+        HeldControl { record }
+    }
+
+    /// CHANGE applied; the record as it is now.
+    fn set(&mut self, change: impl FnOnce(&mut jobexec::Control)) -> jobexec::Control {
+        change(&mut self.record);
+        self.record
+    }
+}
+
+impl std::ops::Deref for HeldControl {
+    type Target = jobexec::Control;
+
+    fn deref(&self) -> &jobexec::Control {
+        &self.record
+    }
+}
+
 impl<W: Write + 'static> Serve<W> {
     /// The live attempt of JOB that has not ended: its reference and folder.
     fn acted_on(&self, job: &JobId) -> Option<(JobRef, PathBuf)> {
@@ -79,7 +108,7 @@ impl<W: Write + 'static> Serve<W> {
         self.live
             .values()
             .find(|l| l.meta.r.job == job.0 && !l.ended())
-            .map(|l| l.control)
+            .map(|l| *l.control)
     }
 
     /// The one writer of JOB's record ([`jobexec::Control`]): CHANGE applied to the copy in its `Live` (write-through),
@@ -93,8 +122,7 @@ impl<W: Write + 'static> Serve<W> {
             .live
             .values_mut()
             .find(|l| l.meta.r.job == job.0 && !l.ended())?;
-        change(&mut l.control);
-        Some(l.control)
+        Some(l.control.set(change))
     }
 
     /// Act, check, then record: ACT (none: a record with no act, the cooldown) runs on the control class as LABEL; once

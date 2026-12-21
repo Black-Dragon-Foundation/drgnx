@@ -1,3 +1,4 @@
+use super::state_hold::bench;
 use super::*;
 use forseti::Verdict;
 
@@ -1364,10 +1365,7 @@ fn a_job_only_a_grant_or_an_unbench_can_place_ends_at_once_saying_how() {
             ready(&q, "r1", 8000, &[], &[], 100);
             // r1 has its own build-net grant: what keeps it from the build is the bench alone
             enable(&q, &[(Feature::BuildNet, "p")]);
-            q.core(|st| {
-                st.runners.get_mut("r1").unwrap().state =
-                    RunnerState::Benched("infra: setup".into())
-            });
+            bench(&q, "r1", "infra: setup");
             let (s, _) = image_consumer("use", 'm');
             q.submit_on_owner(s, 101);
             let end = end_of(&q.tick(101), "use").unwrap_or_default();
@@ -1475,10 +1473,7 @@ fn a_job_pinned_to_a_benched_runner_ends_at_once() {
             add(&q, "r1", 600);
             hello(&q, "r1", true, 100);
             ready(&q, "r1", 8000, &[], &[], 100);
-            q.core(|st| {
-                st.runners.get_mut("r1").unwrap().state =
-                    RunnerState::Benched("infra: setup".into())
-            });
+            bench(&q, "r1", "infra: setup");
             let mut s = job("xpin", Priority::P3, 64);
             s.place.machine = Machine::Runner("r1".into());
             s.place.by_user = true;

@@ -347,7 +347,7 @@ impl Queue {
                     .filter(|k| *k != whole && upkeep(st, k))
                     .collect()
             } else {
-                st.on_runner(&on)
+                st.on_runner_figures(&on)
                     .into_iter()
                     .filter(|(k, _)| **k != whole && upkeep(st, k))
                     .map(|(k, _)| k.clone())
@@ -1246,7 +1246,7 @@ impl Queue {
                 .iter()
                 .any(|r| r.id.0 != *id)
         } else {
-            st.on_runner(on).iter().any(|(k, _)| *k != id)
+            st.on_runner_figures(on).iter().any(|(k, _)| *k != id)
         };
         busy.then(|| Why::Drain(on.clone()))
     }

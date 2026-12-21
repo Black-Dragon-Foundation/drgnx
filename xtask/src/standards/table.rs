@@ -55,6 +55,11 @@ pub const SCAN_RULES: &[&str] = &[
     "no-checkpoint-outside-sync",
     "no-content-length-framing",
     "no-listener-outside-owner",
+    // the state types' rule (`state_types.rs`): the `[[state_type]]` rows, always enforced
+    "state-owner",
+    "act-then-record",
+    // the control plane's rule (`plane.rs`): the `[control_plane]` entries, always enforced
+    "no-blocking-on-plane",
 ];
 
 #[derive(Debug, Default, Deserialize)]
@@ -71,6 +76,12 @@ pub struct Table {
     pub store: Vec<Store>,
     #[serde(default)]
     pub raw_graph: RawGraph,
+    /// The state types with one owner module (`state_types.rs`, rule `state-owner`).
+    #[serde(default)]
+    pub state_type: Vec<super::state_types::StateType>,
+    /// The control plane's threads and the calls that wait (`plane.rs`, rule `no-blocking-on-plane`).
+    #[serde(default)]
+    pub control_plane: super::plane::ControlPlane,
     /// The concurrency standard's tables.
     #[serde(default)]
     pub concurrency: Concurrency,

@@ -137,6 +137,8 @@ fn run_with<R: Read + Send + 'static>(
     }
     beat.busy(3);
     s.cleanup(b2);
+    // the loop answers the hub: no call that waits runs on it (prevention B; the waits go to the call classes)
+    let plane = saman::plane::enter("serve-loop");
     // the loop's every exit is a return of the closure: the serve then ends, and the jobs it paused go on
     let rc = (|| loop {
         beat.idle();
@@ -194,6 +196,8 @@ fn run_with<R: Read + Send + 'static>(
             return 0;
         }
     })();
+    // the end may wait (the attempts it paused, the writer): it comes after the last answer
+    drop(plane);
     s.end(b2);
     rc
 }

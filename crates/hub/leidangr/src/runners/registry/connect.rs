@@ -67,7 +67,7 @@ impl Registry {
                         rec.name
                     );
                 }
-                if rec.name == LOCAL {
+                if rec.name == super::super::queue::LOCAL {
                     return Ok(());
                 }
                 if let Err(e) = me.connect(&rec).await {

@@ -472,7 +472,7 @@ impl Core {
     }
 
     /// The jobs [`Core::on_runners`] counts on runner MACHINE.
-    pub(super) fn on_runner(&self, machine: &str) -> Vec<(&String, &OnMachine)> {
+    pub(super) fn on_runner_figures(&self, machine: &str) -> Vec<(&String, &OnMachine)> {
         self.on_runners()
             .into_iter()
             .filter(|(m, _, _)| m == machine)

@@ -104,7 +104,12 @@ pub(super) fn serve(
     out: mpsc::UnboundedSender<Out>,
     mut core: Core,
 ) -> Option<jb::Ended> {
-    batches(b, &q, inbox, out, &mut core);
+    {
+        // the owner answers the runners and the user: no call that waits runs on it (prevention B; the file work goes to
+        // the queue's file thread). The close below may wait: it is the thread's end, after the last answer
+        let _plane = saman::plane::enter("runners-queue");
+        batches(b, &q, inbox, out, &mut core);
+    }
     // a no-op for a writer that ended in the stop's batch
     core.store.close(b, jb::CLOSE_BOUND);
     core.store.ended()

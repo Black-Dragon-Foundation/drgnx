@@ -921,7 +921,7 @@ impl Queue {
         // one line per machine from its last `state` frame: free for jobs is the frame's figure, never one of the hub's
         // own (the allocator design, 5.6, F9)
         let line_of = |name: &str, r: Option<&Remote>| -> MachineLine {
-            let on: Vec<(&String, &OnMachine)> = st.on_runner(name);
+            let on: Vec<(&String, &OnMachine)> = st.on_runner_figures(name);
             let rd = r.and_then(|r| r.ready.as_ref());
             MachineLine {
                 name: name.to_string(),

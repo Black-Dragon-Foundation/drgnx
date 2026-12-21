@@ -1672,10 +1672,9 @@ impl Registry {
     /// NAME's trust, role, accept or reserves changed. A new role or reserve goes to the linked runner in a `machine`
     /// frame: no restart. A new island or IO limit starts `serve` again (they are its flags).
     pub async fn set(self: &Arc<Self>, p: wire::SetParams) -> Result<wire::Runner, RegError> {
-        self.turn(&p.name.as_str().to_string(), move |me| async move {
-            me.changed(p).await
-        })
-        .await
+        let name = p.name.as_str().to_owned();
+        self.turn(&name, move |me| async move { me.changed(p).await })
+            .await
     }
 
     async fn changed(&self, p: wire::SetParams) -> Result<wire::Runner, RegError> {
@@ -1742,7 +1741,8 @@ impl Registry {
         if p.name.as_str() == super::queue::LOCAL {
             return self.local_feature(p).await;
         }
-        self.turn(&p.name.as_str().to_string(), move |me| async move {
+        let name = p.name.as_str().to_owned();
+        self.turn(&name, move |me| async move {
             let mut rec = me.record(p.name.as_str()).await?;
             set_feature(
                 &mut rec.enabled,

@@ -231,6 +231,18 @@ async task has none:
   swaps it in and reads what it displaced on a blocking class, one call per step. A session's `gateway.sock` is bound and
   served outside the session table's lock (`Sessions::gateway_socket`, one bind for each session).
 
+**The control plane** (`saman::plane`, prevention B, 2026-12-21). A thread that answers the runners and the user (the
+hub's queue owner `runners-queue`, `serve`'s loop `serve-loop`) marks itself with `saman::plane::enter(NAME)` for the
+time it answers. The owner crates' primitives that wait ask `saman::plane::check(WHAT)` first: `draugr::run` and its
+kin, `eitri::fs::remove_dir_all`, `eitri::tree_blocks`. On a marked thread the check panics under raun's sandbox
+(`saman::plane::strict`) and says one warning per call site elsewhere. The work goes to a blocking class or a file
+thread (`Blocking::off`, the queue's `file_effect`, `serve`'s calls), which runs unmarked. The static half is the rule
+`no-blocking-on-plane` over `standards.toml [control_plane]`: a file in `entries` calls none of `apis` but in a closure
+given to one of `classes`. The tests that prove each thread answers while slow work stands still:
+`queue::tests::findings::a_slow_disk_pass_holds_no_message_of_the_queue`,
+`registry::tests::pause::a_pause_answers_while_another_runners_dial_stands_still` and
+`sync::outputs::lock_hold_tests::a_borrow_probes_and_mounts_with_the_partition_lock_free`.
+
 **Supervision** (`saman::supervise`). A child process the hub keeps (the local runner, the embedding engine, the embed
 worker, a pack's parse worker) has one state, `ChildState` (`Starting`, `Running`, `Backoff { until, restarts }`,
 `Down { reason }`), and one writer, the pure `transition(state, event, policy, history, now)`. The rules are OTP's:

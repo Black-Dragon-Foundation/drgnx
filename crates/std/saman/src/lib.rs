@@ -41,6 +41,7 @@ mod block;
 pub mod blocking;
 pub mod ordered;
 pub mod owner;
+pub mod plane;
 mod serial;
 pub mod stall;
 pub mod supervise;

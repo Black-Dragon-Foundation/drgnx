@@ -7,6 +7,15 @@ use super::canary_hold::{checking, offers, ready_battery};
 use super::*;
 use runstav::methods::runners::SwitchParams;
 
+/// Runner NAME benched for REASON: its fitness in jobs.db says so (the runner's state is read from it, never stored).
+pub(super) fn bench(q: &Queue, name: &str, reason: &str) {
+    let (name, reason) = (name.to_owned(), reason.to_owned());
+    q.core(move |st| {
+        let f = st.store.fitness(&name).with_bench(&reason);
+        st.store.set_fitness(&name, Some(&f)).unwrap();
+    });
+}
+
 /// Job x1 offered to r1 (on battery), which refuses it with `OnBattery`; each tick after makes no offer.
 fn refused_on_battery(q: &Queue) {
     ready_battery(q, "r1", true, 100);
@@ -206,9 +215,7 @@ fn a_light_stage_goes_to_the_runner_while_this_machines_runner_is_benched() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let q = two_machines(b, dir.path());
-            q.core(|st| {
-                st.runners.get_mut(LOCAL).unwrap().state = RunnerState::Benched("a test".into())
-            });
+            bench(&q, LOCAL, "a test");
             light_stage(&q);
             q.tick(100);
             let row = q.row_on_owner("x1").unwrap();
@@ -262,9 +269,7 @@ fn a_job_no_machine_can_take_names_each_machines_cause() {
             local_runner(&q, &[]);
             // r1 never linked: away
             add(&q, "r1", 600);
-            q.core(|st| {
-                st.runners.get_mut(LOCAL).unwrap().state = RunnerState::Benched("a test".into())
-            });
+            bench(&q, LOCAL, "a test");
             light_stage(&q);
             q.tick(100);
             let waiting = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();

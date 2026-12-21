@@ -206,6 +206,18 @@ impl Fitness {
         }
     }
 
+    /// This record, benched for REASON at time 0: what a test starts a benched runner from.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_bench(self, reason: &str) -> Self {
+        Fitness {
+            bench: Some(Bench {
+                reason: reason.to_string(),
+                at: 0,
+            }),
+            ..self
+        }
+    }
+
     /// Whether its bundle has passed a check.
     pub fn health(&self) -> &Health {
         &self.health
