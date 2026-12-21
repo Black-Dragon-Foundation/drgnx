@@ -2,6 +2,7 @@
 //! check. The rows with real processes are `tests/view.rs`.
 
 use super::*;
+use forseti::unitkey::UnitView;
 use std::cell::RefCell;
 use sys::Real;
 

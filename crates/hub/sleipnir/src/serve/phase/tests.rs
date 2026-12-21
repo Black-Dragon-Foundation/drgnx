@@ -16,6 +16,15 @@ fn listed(output: Option<OutputSpec>) -> Phase<()> {
     }
 }
 
+fn built() -> Phase<()> {
+    Phase::ParkedBuilt {
+        prep: (),
+        since: 1,
+        output: spec(),
+        programs: vec![],
+    }
+}
+
 fn plan(skip: bool, build: bool, argv: bool, can_build: bool) -> Event {
     Event::Plan {
         skip,
@@ -25,13 +34,21 @@ fn plan(skip: bool, build: bool, argv: bool, can_build: bool) -> Event {
     }
 }
 
+fn launch(argv: bool) -> Act<()> {
+    Act::Launch {
+        argv,
+        prep: (),
+        built: None,
+    }
+}
+
 /// [D] A plan that says skip passes the attempt with no run, in both waiting states.
 #[test]
 fn a_skip_plan_passes_from_each_waiting_state() {
-    for p in [listed(None), Phase::ParkedBuilt { prep: (), since: 1 }] {
+    for p in [listed(None), built()] {
         let (next, acts) = p.transition(plan(true, false, false, true));
         assert!(next.is_none());
-        assert_eq!(acts, vec![Act::Pass]);
+        assert_eq!(acts, vec![Act::Pass { prep: () }]);
     }
 }
 
@@ -40,14 +57,41 @@ fn a_skip_plan_passes_from_each_waiting_state() {
 fn a_plan_launches_with_its_command_or_whole() {
     let (next, acts) = listed(None).transition(plan(false, false, true, true));
     assert!(next.is_none());
-    assert_eq!(acts, vec![Act::Launch { argv: true }]);
+    assert_eq!(acts, vec![launch(true)]);
     let (next, acts) = listed(None).transition(plan(false, false, false, true));
     assert!(next.is_none());
-    assert_eq!(acts, vec![Act::Launch { argv: false }]);
+    assert_eq!(acts, vec![launch(false)]);
+}
+
+/// [D] A plan after the build launches with what the build made, for the view table.
+#[test]
+fn a_plan_after_the_build_launches_with_the_programs() {
+    let programs = vec![ProgramDigest {
+        unit: "a".into(),
+        kind: forseti::unitkey::ProgramKind::Test,
+        path: "x".into(),
+        sha256: "s".into(),
+    }];
+    let p = Phase::ParkedBuilt {
+        prep: (),
+        since: 1,
+        output: spec(),
+        programs: programs.clone(),
+    };
+    let (next, acts) = p.transition(plan(false, false, true, true));
+    assert!(next.is_none());
+    assert_eq!(
+        acts,
+        vec![Act::Launch {
+            argv: true,
+            prep: (),
+            built: Some((spec(), programs)),
+        }]
+    );
 }
 
 /// [D] The build first: the plan asks, the build runs, its exit 0 starts the hashing, the answer parks the attempt
-/// again; a build that exits with a code that is not zero ends red.
+/// again with the programs; a build that exits with a code that is not zero ends red.
 #[test]
 fn the_build_phase_walks_listed_building_hashing_parked() {
     let (next, acts) = listed(Some(spec())).transition(plan(false, true, false, true));
@@ -58,16 +102,19 @@ fn the_build_phase_walks_listed_building_hashing_parked() {
     assert_eq!(acts, vec![Act::Hash]);
     let hashing = next.expect("it hashes");
     assert!(matches!(hashing, Phase::Hashing { .. }));
-    let (next, acts) = hashing.transition(Event::Hashed);
+    let (next, acts) = hashing.transition(Event::Hashed {
+        at: 7,
+        programs: vec![],
+    });
     assert!(acts.is_empty());
-    assert!(matches!(next, Some(Phase::ParkedBuilt { .. })));
+    assert!(matches!(next, Some(Phase::ParkedBuilt { since: 7, .. })));
     let (next, acts) = Phase::Building {
         prep: (),
         output: spec(),
     }
     .transition(Event::BuildEnded { ok: false });
     assert!(next.is_none());
-    assert_eq!(acts, vec![Act::Red]);
+    assert_eq!(acts, vec![Act::Red { prep: () }]);
 }
 
 /// [D] A runner with no views (M5) never builds first: the plan's build is not done, the job runs whole. The same for a
@@ -76,24 +123,30 @@ fn the_build_phase_walks_listed_building_hashing_parked() {
 fn a_build_that_cannot_be_done_runs_whole() {
     let (next, acts) = listed(Some(spec())).transition(plan(false, true, false, false));
     assert!(next.is_none());
-    assert_eq!(acts, vec![Act::Launch { argv: false }]);
+    assert_eq!(acts, vec![launch(false)]);
     let (next, acts) = listed(None).transition(plan(false, true, false, true));
     assert!(next.is_none());
-    assert_eq!(acts, vec![Act::Launch { argv: false }]);
+    assert_eq!(acts, vec![launch(false)]);
 }
 
 /// [D] The deadline of a parked attempt runs it whole; a plan that asks to build again after the build runs whole too.
 #[test]
 fn a_deadline_or_a_second_build_runs_whole() {
-    for p in [listed(None), Phase::ParkedBuilt { prep: (), since: 1 }] {
-        let (next, acts) = p.transition(Event::Deadline);
-        assert!(next.is_none());
-        assert_eq!(acts, vec![Act::Launch { argv: false }]);
-    }
-    let (next, acts) =
-        Phase::ParkedBuilt { prep: (), since: 1 }.transition(plan(false, true, false, true));
+    let (next, acts) = listed(None).transition(Event::Deadline);
     assert!(next.is_none());
-    assert_eq!(acts, vec![Act::Launch { argv: false }]);
+    assert_eq!(acts, vec![launch(false)]);
+    let (next, acts) = built().transition(Event::Deadline);
+    assert!(next.is_none());
+    assert!(
+        matches!(acts.as_slice(), [Act::Launch { argv: false, .. }]),
+        "{acts:?}"
+    );
+    let (next, acts) = built().transition(plan(false, true, false, true));
+    assert!(next.is_none());
+    assert!(
+        matches!(acts.as_slice(), [Act::Launch { argv: false, .. }]),
+        "{acts:?}"
+    );
 }
 
 /// [D] An event that does not belong to the state changes nothing: a plan while it builds, a build's end while it waits.
@@ -118,8 +171,11 @@ fn any_phase() -> impl Strategy<Value = Phase<()>> {
             prep: (),
             output: spec()
         }),
-        Just(Phase::Hashing { prep: () }),
-        Just(Phase::ParkedBuilt { prep: (), since: 1 }),
+        Just(Phase::Hashing {
+            prep: (),
+            output: spec()
+        }),
+        Just(built()),
     ]
 }
 
@@ -128,7 +184,10 @@ fn any_event() -> impl Strategy<Value = Event> {
         (any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>())
             .prop_map(|(s, b, a, c)| plan(s, b, a, c)),
         any::<bool>().prop_map(|ok| Event::BuildEnded { ok }),
-        Just(Event::Hashed),
+        Just(Event::Hashed {
+            at: 3,
+            programs: vec![]
+        }),
         Just(Event::Deadline),
         Just(Event::Stop),
         Just(Event::Restart),
@@ -138,9 +197,9 @@ fn any_event() -> impl Strategy<Value = Event> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
-    // [P] whatever the events: a state that is not an end says what it waits for; the plain end of the round trip (the
-    // build's end, the hashing's end, the deadline) ends every sequence; stop and a restart end every state, each with
-    // its one act, and a restart of an attempt that is gone has nothing to do.
+    // [P] whatever the events: a state that is not an end says what it waits for; stop ends every state with its one
+    // act; a restart ends every state with its one act; and the plain end of the round trip (the build's end, the
+    // hashing's end, the deadline) ends every sequence that began at the build.
     #[test]
     fn attempt_phases_always_end(
         start in any_phase(),
@@ -157,31 +216,29 @@ proptest! {
             state = next;
         }
         if let Some(p) = state {
-            let (stop, acts) = p.transition(Event::Stop);
+            let (stop, acts) = p.clone().transition(Event::Stop);
             prop_assert!(stop.is_none());
-            prop_assert_eq!(acts, vec![Act::Cancelled]);
+            prop_assert_eq!(acts, vec![Act::Cancelled { prep: () }]);
+            let (restart, acts) = p.transition(Event::Restart);
+            prop_assert!(restart.is_none());
+            prop_assert_eq!(acts, vec![Act::Restarted { prep: () }]);
         }
     }
 
     #[test]
-    fn the_round_trip_always_ends_and_a_restart_ends_every_state(
-        start in any_phase(),
+    fn the_round_trip_always_ends(
         events in proptest::collection::vec(any_event(), 0..12),
     ) {
-        let mut state = Some(start);
+        let mut state = Some(Phase::Building { prep: (), output: spec() });
         for ev in events {
             let Some(p) = state.take() else { break };
             state = p.transition(ev).0;
         }
-        // restart: one act, no state; a second restart finds no attempt
-        if let Some(p) = state {
-            let (r, acts) = p.transition(Event::Restart);
-            prop_assert!(r.is_none());
-            prop_assert_eq!(acts, vec![Act::Restarted]);
-        }
-        // the plain end of the round trip
-        let mut state = Some(Phase::Building { prep: (), output: spec() });
-        for ev in [Event::BuildEnded { ok: true }, Event::Hashed, Event::Deadline] {
+        for ev in [
+            Event::BuildEnded { ok: true },
+            Event::Hashed { at: 9, programs: vec![] },
+            Event::Deadline,
+        ] {
             let Some(p) = state.take() else { break };
             state = p.transition(ev).0;
         }
