@@ -1557,9 +1557,13 @@ impl<W: Write + 'static> Serve<W> {
         let (dir, meta) = (l.dir.clone(), l.meta.clone());
         self.units_ask.remove(&key);
         if let Some(phase) = self.parked.remove(&key) {
-            // the machine's end of a wait that the hub stopped: what the wait held goes with its prepared launch (a
-            // build or a hashing that is still running ends alone, and its answer finds no phase)
-            drop(phase.transition(phase::Event::Stop));
+            // the machine's end of a wait that the hub stopped: what the wait held goes with its prepared launch; a build
+            // or a hashing that runs is killed with the attempt's other commands (the one end step, `Serve::kill`), and
+            // its answer finds no phase
+            let (_, acts) = phase.transition(phase::Event::Stop);
+            if acts.iter().any(|a| matches!(a, phase::Act::KillRun)) {
+                self.kill(Some(key.clone()), None, &dir, r, "cancelled");
+            }
         }
         self.waiting_starts.remove(&key);
         let started = meta.started().is_some();

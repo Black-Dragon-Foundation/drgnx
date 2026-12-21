@@ -120,13 +120,13 @@ impl<P> Phase<P> {
     /// do. An event that does not belong to the state changes nothing.
     pub(super) fn transition(self, ev: Event) -> (Option<Phase<P>>, Vec<Act<P>>) {
         match (self, ev) {
-            (
-                Phase::ParkedListed { prep, .. }
-                | Phase::Building { prep, .. }
-                | Phase::Hashing { prep, .. }
-                | Phase::ParkedBuilt { prep, .. },
-                Event::Stop,
-            ) => (None, vec![Act::Cancelled { prep }]),
+            // a phase that runs a command ends it with its owner: the kill comes before the end
+            (Phase::Building { prep, .. } | Phase::Hashing { prep, .. }, Event::Stop) => {
+                (None, vec![Act::KillRun, Act::Cancelled { prep }])
+            }
+            (Phase::ParkedListed { prep, .. } | Phase::ParkedBuilt { prep, .. }, Event::Stop) => {
+                (None, vec![Act::Cancelled { prep }])
+            }
             (
                 Phase::ParkedListed { prep, output, .. },
                 Event::Plan {
