@@ -388,6 +388,8 @@ impl Pool {
         {
             annall::eline!("the output pool: {id}: a test's probe: {e}");
         }
+        // each part of the merge is timed, so a slow merge says which part was slow (the renames, the lock, the record)
+        let lap = stund::Lap::start();
         let mut old = SetAside::in_folder(layer_dir.join("old"));
         let entries = match merge_into(b, &dir.join("data"), &layer_dir.join("upper"), &mut old) {
             Ok(entries) => entries,
@@ -396,10 +398,14 @@ impl Pool {
                 return Some(Finish::Failed);
             }
         };
+        let renames_s = lap.secs();
         // a crash before the end leaves `Changing(Merge)`, which the restart trashes whole, as before
+        let lap = stund::Lap::start();
         let Some(_gate) = partition_lock(b, &dir) else {
             return Some(Finish::Failed);
         };
+        let lock_s = lap.secs();
+        let lap = stund::Lap::start();
         let worktree = worktree.to_string();
         if let Err(e) = reg.folder_event(b, id, None, |_| Event::MergeEnd { worktree, source }) {
             annall::eline!("the output pool: {id}: the merge end is not recorded: {e}");
@@ -411,46 +417,98 @@ impl Pool {
         }
         // every layer is closed and none opens while the lock is held: all are finished, by renames
         self.finish_layer_dirs(b, &dir);
-        annall::eline!("the output pool: {id}: layer {lid} merged ({entries} entries)");
+        annall::eline!(
+            "the output pool: {id}: layer {lid} merged ({entries} entries; renames {renames_s:.1} s, lock {lock_s:.1} s, \
+             end {:.1} s)",
+            lap.secs()
+        );
         Some(Finish::Merged)
     }
 
-    /// The merges that wait: each folder that is `Shared` with no layer open (a restart left it, or a close that no job's
-    /// release finished) gets its merge now, one after the other. Returns the folder ids and the seconds each took.
-    pub fn settle_layers(&mut self, b: &saman::Blocking) -> Vec<(String, f64)> {
-        use forseti::disk::folder::Phase;
-        let Ok(mut reg) = Register::open(b, &self.root) else {
-            return vec![];
+    /// The open layers of folder ID whose job is gone closed as not good, under the partition's lock the caller holds: the
+    /// one end of a layer that its job's release did not close (a cancel, a stop, a launch that failed, an end given up,
+    /// an attempt a restarted `serve` took back with no lease). A layer's owner is its `lock`: the lease holds it, and the
+    /// job's `job-exec` holds it too, and the kernel lets it go at every end, so no end kind is missed. The lock is taken
+    /// before the layer is on record ([`Pool::layered`]), under the same partition lock, so a layer that is opening is
+    /// never read as gone. Returns how many it closed.
+    fn close_gone_layers(&self, b: &saman::Blocking, reg: &mut Register, id: &str) -> usize {
+        let Some(rec) = reg.folder(id) else {
+            return 0;
         };
-        let waiting: Vec<String> = reg
+        if !rec.layer_open() {
+            return 0;
+        }
+        let live = live_layers(b, &self.root, id, &rec);
+        // the stacks of the views it closes go first: no mount stays over a layer the merge moves
+        super::stack::unmount_dead_views(b, &self.root, id, &rec, &live);
+        let gone: Vec<String> = rec
+            .layers
+            .iter()
+            .filter(|l| matches!(l.state, forseti::disk::folder::LayerState::Open { .. }))
+            .map(|l| l.id.clone())
+            .filter(|l| !live.contains(l))
+            .collect();
+        let mut closed = 0;
+        for lid in gone {
+            let name = lid.clone();
+            match reg.folder_event(b, id, None, |_| Event::LayerClose {
+                id: name,
+                source: None,
+                good: false,
+            }) {
+                Ok(()) => {
+                    annall::eline!("the output pool: {id}: layer {lid}: its job is gone: closed");
+                    closed += 1;
+                }
+                Err(e) => annall::eline!("the output pool: {id}: layer {lid}: not closed: {e}"),
+            }
+        }
+        closed
+    }
+
+    /// The layers that end now: in each `Shared` folder, the open layers whose job is gone are closed
+    /// ([`Pool::close_gone_layers`]); then each such folder with no layer open (a release closed its last, a restart left
+    /// it, or a gone job's layer was its last) gets its merge, or its layers are dropped when none is good, one folder
+    /// after the other. Returns the folder ids whose layers merged, with the seconds each took.
+    pub fn settle_layers(&mut self, b: &saman::Blocking) -> Vec<(String, f64)> {
+        self.end_layers(b).merged
+    }
+
+    /// [`Pool::settle_layers`], with the folders whose layers were dropped (no good layer: the folder takes jobs again,
+    /// so the `serve` says `outputs-free` for them too).
+    pub fn end_layers(&mut self, b: &saman::Blocking) -> Ended {
+        use forseti::disk::folder::Phase;
+        let mut done = Ended::default();
+        let Ok(mut reg) = Register::open(b, &self.root) else {
+            return done;
+        };
+        let shared: Vec<String> = reg
             .states()
             .into_iter()
             .map(|(id, _)| id)
             .filter(|id| id.starts_with(super::ID_PREFIX))
-            .filter(|id| {
-                reg.folder(id)
-                    .is_some_and(|f| f.phase == Phase::Shared && !f.layer_open())
-            })
+            .filter(|id| reg.folder(id).is_some_and(|f| f.phase == Phase::Shared))
             .collect();
-        let mut done = vec![];
-        for id in waiting {
+        for id in shared {
             let Some(gate) = partition_lock(b, &self.dir_of(&id)) else {
                 continue;
             };
             let lap = stund::Lap::start();
+            self.close_gone_layers(b, &mut reg, &id);
             let worktree = reg
                 .folder(&id)
                 .map(|f| f.owner.worktree)
                 .unwrap_or_default();
             match self.finish_layers(b, &mut reg, (&id, &worktree), gate) {
-                Some(Finish::Merged) => done.push((id, lap.secs())),
+                Some(Finish::Merged) => done.merged.push((id, lap.secs())),
+                Some(Finish::Dropped) => done.dropped.push(id),
                 Some(Finish::Failed) => {
                     if let Err(e) = reg.folder_event(b, &id, None, |_| Event::MergeFailed) {
                         annall::eline!("the output pool: {id}: the failed merge: {e}");
                     }
                     trash_whole(b, &mut reg, &id);
                 }
-                Some(Finish::Dropped) | None => {}
+                None => {}
             }
         }
         done
@@ -714,6 +772,15 @@ pub fn sweep_layers(
             remove_layer_dir(b, root, &sub);
         }
     }
+}
+
+/// What one settle of the layers ended ([`Pool::end_layers`]).
+#[derive(Debug, Default)]
+pub struct Ended {
+    /// The folders whose newest good layer merged, with the seconds each took.
+    pub merged: Vec<(String, f64)>,
+    /// The folders whose layers were all dropped (none was good).
+    pub dropped: Vec<String>,
 }
 
 /// How the layers of a folder ended once none was open.

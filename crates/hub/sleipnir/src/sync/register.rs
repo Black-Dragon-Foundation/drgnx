@@ -870,11 +870,21 @@ impl Register {
         })
     }
 
-    /// A trash folder name no removal has used: `trash/<n>`.
+    /// A trash folder name no removal has used: `trash/<n>`, past both the counter and the highest `trash/<n>` on disk.
+    /// The counter alone is not enough when the register and the trash folder come from different moments: a copy of
+    /// the runner root while a `serve` ran (desktop, 2026-12-20: rsync copied `register.json` before `trash/`, a guard
+    /// pass trashed items in between, and `trash/4107` was given twice; the second rename met the first's files).
     pub fn next_trash(&mut self, b: &saman::Blocking) -> villa::Result<String> {
         self.change(b, |r| {
-            let n = r.trash_next;
-            r.trash_next += 1;
+            let on_disk = eitri::fs::read_dir(b, r.root.join(TRASH))
+                .map(|rd| {
+                    rd.flatten()
+                        .filter_map(|e| e.file_name().to_str()?.parse::<u64>().ok())
+                        .max()
+                })
+                .unwrap_or(None);
+            let n = on_disk.map_or(r.trash_next, |m| r.trash_next.max(m + 1));
+            r.trash_next = n + 1;
             Ok(format!("{TRASH}/{n}"))
         })
     }

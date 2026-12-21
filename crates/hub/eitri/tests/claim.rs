@@ -128,7 +128,7 @@ fn a_held_path_is_held_alone_and_the_next_holder_waits() {
         })
         .unwrap();
         drop(first);
-        assert_eq!(second.join().unwrap(), Ok(()));
+        assert_eq!(saman::join(b, second).unwrap(), Ok(()));
         assert_eq!(claim::probe(b, &path).unwrap(), Probe::Dead);
     })
     .unwrap();

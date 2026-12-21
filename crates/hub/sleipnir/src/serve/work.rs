@@ -98,6 +98,9 @@ pub(super) struct Sample {
     pub disk: Option<forseti::attempt::DiskRoom>,
 }
 
+/// A start's pool folder waits for its merge or its walk ([`Ctx::lend`]): the start waits for the settle's end.
+pub(super) struct MergeWaits;
+
 /// The machine's one ceiling, MiB, for a machine of MEM_TOTAL_MIB under LIMITS (their role among them) and SIZING: the
 /// one place that builds the inputs of [`forseti::ceiling::machine`].
 pub(super) fn ceiling_of(
@@ -324,7 +327,9 @@ impl Ctx {
     /// The attempt's output folders: a mountpoint in SRC for each output the tool reaches through a mount, and, for
     /// pooled outputs, a folder borrowed from the pool for each (all or none), named in DIR for its job-exec to hold.
     /// None when nothing is pooled, or when every folder of one is held: the job then builds in folders of its own
-    /// (the hub's wait for a busy pool is the offer's, [`Ctx::outputs_busy`]).
+    /// (the hub's wait for a busy pool is the offer's, [`Ctx::outputs_busy`]). [`MergeWaits`] when a folder it would
+    /// take waits for its merge or its walk: nothing is lent and no fact is recorded, and the start waits for the
+    /// settle's end (it never builds in a folder of its own for a folder that is free in seconds).
     pub(super) fn lend(
         &self,
         b: &saman::Blocking,
@@ -332,7 +337,7 @@ impl Ctx {
         meta: &Meta,
         src: &Path,
         tree: Vec<(String, String)>,
-    ) -> Option<PoolLent> {
+    ) -> Result<Option<PoolLent>, MergeWaits> {
         // a stage in its own layer gets its mountpoints there (the runtime makes them in the layer); only a private
         // copy, mounted as it is, needs them in the source
         for d in &meta.spec.derived.outputs {
@@ -346,22 +351,17 @@ impl Ctx {
         }
         if let Some(reason) = outputs::not_pooled(&meta.spec.derived, meta.spec.trust) {
             self.record_lend(b, dir, meta, &outputs::Lend::NotPooled { reason });
-            return None;
+            return Ok(None);
         }
         let Some(mut pool) = self.pool(b) else {
             let fact = outputs::Lend::Private {
                 reason: outputs::Private::PoolOpen,
             };
             self.record_lend(b, dir, meta, &fact);
-            return None;
+            return Ok(None);
         };
-        let wants: Vec<_> = meta
-            .spec
-            .derived
-            .outputs
-            .iter()
-            .map(|d| (outputs::key_of(&meta.spec, d, &tree), d.clone()))
-            .collect();
+        // the keys the admission asked ([`outputs::keys_of`]): the same folders, never a key of the checkout's own read
+        let wants = outputs::keys_of(&meta.spec);
         let worktree = meta.spec.tree.display().to_string();
         let share = &meta.spec.derived.outputs_share;
         let kind = outputs::LeaseKind::from(meta.spec.derived.outputs_mode);
@@ -376,11 +376,18 @@ impl Ctx {
             Ok(leases) => {
                 note("the pool's hold file", outputs::write_hold(b, dir, &leases));
                 self.record_lend(b, dir, meta, &outputs::Lend::of(&leases));
-                Some(PoolLent {
+                Ok(Some(PoolLent {
                     leases,
                     worktree,
                     tree,
-                })
+                }))
+            }
+            Err(outputs::BorrowError::Busy(forseti::WaitReason::MergeWaiting { output })) => {
+                annall::eline!(
+                    "sleipnir serve: {}: the folder of its `{output}` output waits for its settle: the start waits",
+                    meta.r.job
+                );
+                Err(MergeWaits)
             }
             Err(e) => {
                 let reason = outputs::Private::of(&e);
@@ -389,7 +396,7 @@ impl Ctx {
                     meta.r.job
                 );
                 self.record_lend(b, dir, meta, &outputs::Lend::Private { reason });
-                None
+                Ok(None)
             }
         }
     }
@@ -501,17 +508,26 @@ impl Ctx {
         out
     }
 
-    /// The merges that wait ([`outputs::Pool::settle_layers`]: every layer a job's release closed, P6 step A) and the walks
-    /// the released folders owe ([`outputs::Pool::settle_writable`]: each gives its files their write bits), after the job's
-    /// result is sent. Returns each folder id with the phase it ran (`outputs-merge`, `outputs-writable`) and its seconds.
+    /// The layers that end ([`outputs::Pool::end_layers`]: the layers of gone jobs closed, then every folder whose last
+    /// layer closed merged or dropped, P6 step A) and the walks the released folders owe
+    /// ([`outputs::Pool::settle_writable`]: each gives its files their write bits), after an attempt's end. Returns each
+    /// folder id with what ran (`outputs-merge`, `layers-dropped`, `outputs-writable`) and its seconds.
     pub(super) fn settle_folders(&self, b: &saman::Blocking) -> Vec<(&'static str, String, f64)> {
         use forseti::phase_row::name;
         self.pool(b).map_or_else(Vec::new, |mut pool| {
             // the merges first: a merged folder owes its walk
-            let merges = pool.settle_layers(b).into_iter();
-            let mut done: Vec<_> = merges
+            let ended = pool.end_layers(b);
+            let mut done: Vec<_> = ended
+                .merged
+                .into_iter()
                 .map(|(id, secs)| (name::OUTPUTS_MERGE, id, secs))
                 .collect();
+            done.extend(
+                ended
+                    .dropped
+                    .into_iter()
+                    .map(|id| ("layers-dropped", id, 0.0)),
+            );
             done.extend(
                 pool.settle_writable(b)
                     .into_iter()
@@ -527,8 +543,8 @@ impl Ctx {
     }
 
     /// The output a pooled job of SPEC would wait on: every folder of its partition is held and no new one may be
-    /// made. Outputs tied to lock files are not asked here (the lock files are not read yet): a job that finds them
-    /// busy at its start builds in folders of its own.
+    /// made. Every output is asked by the key its launch borrows ([`outputs::keys_of`]: an output tied to lock files by
+    /// the blob ids that come with the job).
     pub(super) fn outputs_busy(
         &self,
         b: &saman::Blocking,
@@ -553,15 +569,10 @@ impl Ctx {
         // walk, which would leave it without the build it follows (the settle's end reads the offers again)
         if spec.derived.outputs_mode == forseti::OutputsMode::Scratch {
             let share = &spec.derived.outputs_share;
-            return spec
-                .derived
-                .outputs
-                .iter()
-                .filter(|d| d.reuse == forseti::Reuse::Always)
-                .find(|d| pool.view_waits(b, &outputs::key_of(spec, d, &[]), share))
-                .map(|d| forseti::WaitReason::MergeWaiting {
-                    output: d.name.clone(),
-                });
+            return outputs::keys_of(spec)
+                .into_iter()
+                .find(|(k, _)| pool.view_waits(b, k, share))
+                .map(|(_, d)| forseti::WaitReason::MergeWaiting { output: d.name });
         }
         // a stage that names no share is its own share, as at the borrow
         let share = match spec.derived.outputs_share.as_str() {
@@ -569,13 +580,7 @@ impl Ctx {
             s => s,
         };
         let mut found = None;
-        for d in spec
-            .derived
-            .outputs
-            .iter()
-            .filter(|d| d.reuse == forseti::Reuse::Always)
-        {
-            let key = outputs::key_of(spec, d, &[]);
+        for (key, d) in outputs::keys_of(spec) {
             match pool.busy(b, &key, &spec.name, share) {
                 Ok(false) => {}
                 Ok(true) => {
@@ -584,14 +589,12 @@ impl Ctx {
                 }
                 Err(e) => {
                     annall::eline!("sleipnir serve: the output pool's record: {e}");
-                    return Some(forseti::WaitReason::OutputsUnreadable {
-                        output: d.name.clone(),
-                    });
+                    return Some(forseti::WaitReason::OutputsUnreadable { output: d.name });
                 }
             }
         }
         let (d, key) = found?;
-        let output = d.name.clone();
+        let output = d.name;
         Some(if pool.merge_waits(b, &key, share) {
             forseti::WaitReason::MergeWaiting { output }
         } else {

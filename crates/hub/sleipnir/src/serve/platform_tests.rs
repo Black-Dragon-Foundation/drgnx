@@ -1030,7 +1030,9 @@ fn a_start_that_meets_a_folder_waiting_for_its_settle_waits_then_borrows_it() {
             )
             .unwrap()
             .remove(0);
+        let id = other.id.clone();
         pool.release(b, other, "w2", &[]).unwrap();
+        pool.owe_writable(b, &id).unwrap();
         drop(pool);
         s.handle(
             b,

@@ -790,7 +790,7 @@ impl<W: Write + 'static> Serve<W> {
                 k,
                 forseti::attempt::Event::Close(forseti::attempt::Release::Swept),
             );
-            self.live.remove(k);
+            self.forget(k);
             return next;
         }
         self.retest
@@ -932,6 +932,10 @@ impl<W: Write + 'static> Serve<W> {
             if self.ready(b) == Next::Stop {
                 return Next::Stop;
             }
+            // a start that waits for a folder that settled borrows it now
+            if self.settled_starts() == Next::Stop {
+                return Next::Stop;
+            }
         }
         self.remove_gone()
     }
@@ -1016,7 +1020,7 @@ impl<W: Write + 'static> Serve<W> {
         if self.attempt_step(key, forseti::attempt::Event::Given) == Next::Stop {
             return Next::Stop;
         }
-        self.live.remove(key);
+        self.forget(key);
         self.end_tries.remove(key);
         if self.send(&Frame::Finished {
             r,

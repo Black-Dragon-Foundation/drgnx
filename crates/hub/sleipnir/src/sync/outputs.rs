@@ -317,7 +317,7 @@ mod writers;
 mod writers_tests;
 
 pub use folders::*;
-pub use layer::{End, Layer, Pooled, Why, live_layers, sweep_layers, trash_whole};
+pub use layer::{End, Ended, Layer, Pooled, Why, live_layers, sweep_layers, trash_whole};
 pub use offer::keys_of;
 pub use scratch::{LeaseKind, trash_unfinished};
 

@@ -1277,6 +1277,29 @@ attempt ends.
     the same reason while a folder of its share runs its merge or owes its walk, or waits for its merge while a writer waits
     too (`Pool::view_waits`, asked at the offer): a view taken then would read the folder without the build it follows, or an
     older folder. The settle's end reads the offers again, so the follower starts when the merge and the walk are done.
+  - *A layer's owner is its lock; one step ends it* (desktop, 2026-12-21: a stopped attempt's layer stayed `Open`, the good
+    layer beside it never merged, and every build of the share waited `merge-waiting` until the runner restarted). The lease
+    holds the layer's `lock` and the job's `job-exec` holds it too; `Pool::layered` takes it before `LayerOpen`, under the
+    partition's lock. The kernel lets it go at every end of the attempt: a release, a stop or a cancel, a launch that
+    failed, an end given up, a `serve` that restarted (the attempt it takes back has no lease). The release writes only the
+    good close (with its evidence, while it holds the lock). Every other close is the one step `Pool::close_gone_layers`,
+    in each settle (`Pool::end_layers`): under the partition's lock, every open layer whose lock no process holds (the test
+    of `live_layers`, which the restart uses too) closes as not good, and the folder's layers then merge or drop as above.
+    A drop also makes the folder lendable, so the settle's end says `outputs-free` for it too. The settle is owed whenever
+    an attempt leaves the live map (`Serve::forget`, the one way out of it) and whenever a job is refused for
+    `merge-waiting`; a settle with nothing to end says nothing, so this never loops. Tests:
+    `a_dropped_leases_layer_closes_at_the_settle_and_the_waiting_merge_runs`,
+    `a_layer_held_by_its_job_stays_open_and_closes_at_the_settle_after_the_job_ends`,
+    `a_layer_just_opened_is_held_before_it_is_on_record`.
+  - *A start that meets a settling folder waits.* The offer's check and the start's borrow are apart in time: a folder
+    may come to merge or owe its walk between them. The start then gets `MergeWaiting` from the borrow (`Ctx::lend`
+    answers `MergeWaits`): it records no lend, builds nothing in a folder of its own, and waits (`Serve::waiting_starts`,
+    its slot held by the attempt, so a cancel lets it go). Each settle that ends with a folder merged, walked or dropped
+    tries its borrow again (`Serve::settled_starts`); the `outputs-borrow` phase runs from the first try. A start that
+    waited `MERGE_WAIT_S` (900 s; the longest merge seen took 211 s) ends `infra: setup`, never in a folder of its own.
+    Test: `a_start_that_meets_a_folder_waiting_for_its_settle_waits_then_borrows_it`.
+  - *The parts of a merge are timed*: the serve's log line of each merge names its renames, its wait for the partition's
+    lock and its end steps apart, so a slow merge says which part was slow.
   - *A view over a build before its merge* (P6 B, `sync::outputs::stack`). A follower does not wait for the build's merge:
     its view **stacks on the build's closed good layer** (`Folder::view_stack`: the newest good one, while the folder waits
     for its merge and no writer waits). podman's overlay volume takes one lower, so the pool mounts a read-only overlay of the
@@ -1339,8 +1362,11 @@ attempt ends.
   it (`Pool::release_unfinished`): the manifest stays unknown, the folder counts as used by its stage and worktree. Nothing
   resets a folder.
 - **Waiting.** At the offer, a pooled job whose output's partition has every folder held is refused with
-  `WaitReason::OutputBusy` (`jobs why` names the output). An output tied to lock files is not asked then (the lock files
-  are not read yet); a job that finds one busy at its start builds in folders of its own.
+  `WaitReason::OutputBusy` (`jobs why` names the output). An output tied to lock files is asked too: the job carries the
+  blob ids of its lock files (`Derived::lock_blobs`, from the tree the hub froze; protocol 19), and
+  `sync::outputs::keys_of(spec)` is the one source of the keys that the admission asks and that the launch borrows, so
+  the two never name different folders (the desktop, 2026-12-21: the admission asked with no lock files and the launch
+  with the checkout's, so a busy folder went unseen and the start built a private cold folder).
 - **Stale mtimes.** For an output whose preset says `mtime = true`, each source file whose blob id differs from the
   folder's manifest (or is new) gets mtime now at borrow, so a tool that trusts mtimes never takes old output for
   current. The converse holds too (the probes of 2026-12-15: a seeded folder, run on a checkout that git or a new slot
@@ -1471,7 +1497,11 @@ Free space comes from `statvfs` (`guard::df`), never from adding up sizes.
   folder), and a probe (a non-blocking exclusive lock, let go at once) says live, dead or gone: the kernel ends a lock
   with its process, so "this serve started" never means "the maker is dead". `restart` reads each item by its state and
   its claim: `Making` with no live claim goes to the trash (`MakeFailed`), with a live one it stays; `Held` with a live
-  claim stays, else it is released; `Doomed` is `Kept` again; `Trashed` is finished; then the blobs are swept. A
+  claim stays, else it is released; `Doomed` is `Kept` again; `Trashed` is finished; then the blobs are swept. Last, a
+  folder under `jobs/` that no entry names joins the register as a job folder, last used at its mtime, and the guard
+  removes it by the job folder's rules (`adopt_job_folders`; the admission records a job folder before it makes it, so
+  such a folder is never a live job's; desktop, 2026-12-20: a copy of the runner root while a serve ran left 9). Test:
+  `a_job_folder_the_register_does_not_name_joins_it_at_the_restart`. A
   removal of an item whose claim is live is refused. A folder that holds a part also sweeps the blobs when it goes, and a
   job folder that built an image names it (`Change::Image`, from the iidfile) before it moves, so `drop_image` (the
   `image:<id>` item first, then `podman image rm`) never leaves an image with no owner. `serve` takes an exclusive lock
@@ -1890,6 +1920,14 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   §7.3). `live_ids` reads the active set the same way.
 
 A pass runs on a thread of its own (`sleipnir-disk-guard`), so pings go on; orders that arrive meanwhile wait for it.
+A trash name (`Register::next_trash`) is past both the counter and the highest `trash/<n>` on disk, so a register older
+than its trash folder (a copy of the runner root while a serve ran: desktop, 2026-12-20) never gives a name twice. A
+removal whose trash folder holds another removal's `<i>` moves its path to `<i>-<k>` (`move_into`; desktop, 2026-12-21:
+`trash/4107` given twice, and the restart's rename failed with "Directory not empty"). Test: `a_taken_trash_name_is_not_given_and_a_restart_into_one_ends_the_removal`.
+When the hub collects an attempt (`done`), the private folders of its declared outputs (`outputs/NAME` of its job folder)
+are removed on the guard's class (`Serve::drop_private_outputs`); its log, result and records stay for their `keep`
+(desktop, 2026-12-21: such folders of collected jobs held 75 GiB for a day). Test:
+`a_collected_attempt_loses_its_private_output_folders_and_keeps_its_records`.
 An admitted attempt joins the register as a job folder; a checkout as its slot and build dir. `finish` adds
 `disk_gib` (the folder and its build dir, measured) to the result. Admission counts the running jobs' declared need
 they have not used yet (`Offer.disk_unused_gib`).
@@ -2039,7 +2077,7 @@ podman argv, `RunnerArgs::runner(prefix, hub id, slice)`, in the job's
 slice `drgnx-runner-work-<run id>.slice` (the attempt's own), which gets `MemoryMax` at its cap and no `MemoryHigh` (`infinity`),
 `slices::job_props`: a job is never throttled below its cap, where a job with anon memory only and no swap would stay for
 good (proof run 10j2); at its cap it ends by the kernel's OOM kill (`oom`, a larger requeue); job-exec reverts them at the job's end; no build tool's
-variable is set: a job's parallelism is `{jobs}` = `forseti::admit::jobs_for(cores, cap, unit_mib)` in its command, and
+variable is set: a job's parallelism is `{jobs}` = the grant's cores (`forseti::grant::grant_for`) in its command, and
 the jobserver's tokens) and starts the unit `<prefix>-<id>-<attempt>` running `sleipnir job-exec` with
 `RuntimeMaxSec` = the timeout + 60 s (job-exec's own timeout writes the verdict first). Then `started`. Every attempt gets its job helper (the disk watch); a keyed
 one also its key mounts and `drgnx-key exec` (its spec's key names, each into the variable of that name), and one

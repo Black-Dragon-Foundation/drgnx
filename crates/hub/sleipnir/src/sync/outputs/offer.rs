@@ -15,7 +15,7 @@ pub fn keys_of(spec: &forseti::JobSpec) -> Vec<(PoolSlot, forseti::OutputDecl)> 
     spec.derived
         .outputs
         .iter()
-        .map(|d| (super::key_of(spec, d, &[]), d.clone()))
+        .map(|d| (super::key_of(spec, d, &spec.derived.lock_blobs), d.clone()))
         .collect()
 }
 

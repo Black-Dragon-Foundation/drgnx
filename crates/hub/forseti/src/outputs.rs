@@ -124,8 +124,23 @@ pub fn contract(cwd: &std::path::Path, o: &OutputDecl) -> Contract {
 /// `(path, git blob id)` of every file), sorted by path and without repeats. A lock file the tree lacks is left out, as
 /// the key's hash counts it absent. The hub puts them into the job's `derived.lock_blobs`.
 pub fn lock_blobs(outputs: &[OutputDecl], listing: &[(String, String)]) -> Vec<(String, String)> {
-    let _red_stub = (outputs, listing);
-    vec![]
+    let mut out: Vec<(String, String)> = outputs
+        .iter()
+        .filter_map(|o| match &o.reuse {
+            Reuse::Lock(files) => Some(files),
+            Reuse::Always => None,
+        })
+        .flatten()
+        .filter_map(|f| {
+            listing
+                .iter()
+                .find(|(p, _)| p == f)
+                .map(|(p, b)| (p.clone(), b.clone()))
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Where the output appears inside the container: its `path` under `/work` for a mount, else `/outputs/NAME`. The same

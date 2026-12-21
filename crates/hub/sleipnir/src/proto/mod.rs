@@ -48,7 +48,11 @@ pub use testprogress::{RunningTest, TestProgress};
 /// 17: the `disk-policy` frame's kind rules carry `idle_s`, the age at which the runner's report reads an item as
 /// evictable (a policy with none reads it as never aging).
 /// 18: `pong`'s slow call carries `queued_ms`, the call's time in its class's queue apart from its run time (`age_ms`).
-pub const PROTO_VERSION: u32 = 18;
+/// 19: the `job` frame's spec carries `derived.lock_blobs`, the blob ids of the lock files its outputs reuse by (from the
+/// tree the hub froze), so the runner's admission and its launch key a pool folder from the same ids; it has no
+/// `derived.unit_mib` (no estimate read it since the one estimator); the `machine` frame's sizing has no `cold_runs`,
+/// `keep_warm`, `keep_for_s` or `heavy_units` (the one estimator reads its rows).
+pub const PROTO_VERSION: u32 = 19;
 
 #[cfg(test)]
 mod shape;

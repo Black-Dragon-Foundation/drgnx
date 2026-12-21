@@ -540,6 +540,10 @@ pub struct Serve<W: Write + 'static> {
     units_ask: BTreeMap<(String, u32), Vec<String>>,
     /// Attempts whose units were listed and that wait for the hub's plan, with when they began waiting.
     parked: BTreeMap<(String, u32), (Prepared, u64)>,
+    /// Attempts whose start met a pool folder waiting for its merge or its walk, with when they began waiting: each tries
+    /// its borrow again at a settle's end ([`Serve::settled_starts`]), until [`launch::MERGE_WAIT_S`]. In memory only: a
+    /// restarted `serve` has no such start (the attempt's record says it was admitted, and the hub's list ends it).
+    waiting_starts: BTreeMap<(String, u32), (Box<launch::Checked>, u64)>,
     /// The hub's attaches that got no answer (a blocking class was full, or the read failed), by attempt: asked again at
     /// each tick until one is answered. Never kept past this `serve`: the hub attaches again at its next hello.
     owed_attach: BTreeMap<(String, u32), (JobRef, u64)>,
@@ -727,6 +731,7 @@ impl<W: Write + 'static> Serve<W> {
             live: BTreeMap::new(),
             units_ask: BTreeMap::new(),
             parked: BTreeMap::new(),
+            waiting_starts: BTreeMap::new(),
             owed_attach: BTreeMap::new(),
             hello: false,
             sizing,
@@ -1658,6 +1663,7 @@ impl<W: Write + 'static> Serve<W> {
         let (dir, meta) = (l.dir.clone(), l.meta.clone());
         self.units_ask.remove(&key);
         self.parked.remove(&key);
+        self.waiting_starts.remove(&key);
         let started = meta.started().is_some();
         let cancel = forseti::attempt::Event::Cancel { at: now_s() };
         if self.attempt_step(&key, cancel) == Next::Stop {
@@ -1688,15 +1694,26 @@ impl<W: Write + 'static> Serve<W> {
         )
     }
 
+    /// Attempt KEY is no longer live here (its end was sent, it was collected, or its end was given up): the one way out of
+    /// the live map. A settle is owed with it: whatever pool layer its lease held (a cancel, a launch that failed, an end
+    /// given up, an attempt taken back at a restart with no lease) is let go with the lease's lock, and the settle closes
+    /// it and merges or drops what waits on it ([`crate::sync::outputs::Pool::end_layers`]).
+    pub(super) fn forget(&mut self, key: &calls::AttemptKey) {
+        self.live.remove(key);
+        self.settle_due = true;
+    }
+
     /// The hub collected attempt R: its record is closed in its folder (on the control class, the same
     /// [`forseti::attempt::Attempt::step`] as [`Serve::attempt_step`]: a kept attempt is no longer live), then it goes
-    /// from here and the cleanup runs. A record that is closed already (a reaped attempt) takes no second close.
+    /// from here, the cleanup runs, and the private folders of its declared outputs go ([`Serve::drop_private_outputs`]).
+    /// A record that is closed already (a reaped attempt) takes no second close.
     fn done(&mut self, r: &JobRef) -> Next {
         use forseti::attempt::Event;
         let dir = attempts::dir(&self.cfg.root, &r.job, r.attempt);
         let hub_id = self.cfg.hub_id.clone();
         let r = r.clone();
         let key = (r.job.clone(), r.attempt);
+        let at = dir.clone();
         self.call(
             &calls::CONTROL,
             "done",
@@ -1705,23 +1722,30 @@ impl<W: Write + 'static> Serve<W> {
                 let r = r.clone();
                 move |b: &saman::Blocking| match attempts::read_meta(b, &dir) {
                     Ok(mut meta) if meta.hub_id == hub_id && meta.r == r => {
+                        let outputs: Vec<String> = meta
+                            .spec
+                            .derived
+                            .outputs
+                            .iter()
+                            .map(|d| d.name.clone())
+                            .collect();
                         if meta.record.over() {
-                            return Some(Ok(()));
+                            return Some(Ok(outputs));
                         }
                         let closed = meta.record.step(Event::Collect).map_err(|e| e.to_string());
                         let written = closed.and_then(|()| {
                             attempts::write_record(b, &dir, &meta.record).map_err(|e| e.to_string())
                         });
-                        Some(written)
+                        Some(written.map(|()| outputs))
                     }
                     _ => None,
                 }
             },
             move |s, b, done| match done {
-                Ok(Some(Ok(()))) => {
-                    s.live.remove(&key);
+                Ok(Some(Ok(outputs))) => {
+                    s.forget(&key);
                     s.cleanup(b);
-                    Next::Go
+                    s.drop_private_outputs(at, outputs)
                 }
                 Ok(Some(Err(why))) => {
                     annall::eline!("sleipnir serve: done for {r:?}: {why}");
@@ -1737,6 +1761,48 @@ impl<W: Write + 'static> Serve<W> {
                     annall::eline!("sleipnir serve: done for {r:?}: {e}");
                     Next::Go
                 }
+            },
+        )
+    }
+
+    /// The private folders (`outputs/NAME` of the attempt's folder DIR) of the declared OUTPUTS of a collected attempt
+    /// removed, on the guard's class (the disk's one remover): the hub has its result, and no later job reads a private
+    /// folder (a pooled one is the pool's). Its log, its result and its records stay for their `keep` (desktop,
+    /// 2026-12-21: the private `target` folders of collected jobs held 75 GiB for a day).
+    fn drop_private_outputs(&mut self, dir: PathBuf, outputs: Vec<String>) -> Next {
+        if outputs.is_empty() {
+            return Next::Go;
+        }
+        self.call(
+            &calls::GUARD,
+            "private outputs",
+            None,
+            move |b| {
+                for name in outputs {
+                    // a declared name is one plain folder name; any other is no folder of ours
+                    let mut parts = Path::new(&name).components();
+                    if !matches!(
+                        (parts.next(), parts.next()),
+                        (Some(std::path::Component::Normal(_)), None)
+                    ) {
+                        continue;
+                    }
+                    let rel = Path::new(platform::OUTPUTS_DIR).join(&name);
+                    match crate::sync::guard::remove_beneath(b, &dir, &rel) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => annall::eline!(
+                            "sleipnir serve: {}: its private `{name}` folder: {e}",
+                            dir.display()
+                        ),
+                    }
+                }
+            },
+            |_, _, done| {
+                if let Err(e) = done {
+                    annall::eline!("sleipnir serve: the private output folders: {e}");
+                }
+                Next::Go
             },
         )
     }
@@ -1976,6 +2042,10 @@ impl<W: Write + 'static> Serve<W> {
         }
         // an attempt whose units plan never came runs as it is
         if self.units_unparked() == Next::Stop {
+            return Next::Stop;
+        }
+        // a start whose pool folder never settled ends (its deadline, in the loop's wait)
+        if self.starts_given_up() == Next::Stop {
             return Next::Stop;
         }
         if self.last_ping.elapsed() >= PING_EVERY {
