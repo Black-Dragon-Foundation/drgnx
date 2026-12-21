@@ -297,8 +297,27 @@ impl Sys for Real {
     }
 
     fn seal(&self, target: &Path) -> io::Result<()> {
-        let flags = libc::MS_REMOUNT | libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV;
-        self.mount(None, target, None, flags, "")
+        // the one flag on this mount only (a remount of a mount in a new user namespace is refused with EACCES when
+        // it must keep the locked flags of the new tmpfs)
+        let c = cstr(target)?;
+        let attr = MountAttr {
+            attr_set: MOUNT_ATTR_RDONLY,
+            attr_clr: 0,
+            propagation: 0,
+            userns_fd: 0,
+        };
+        // SAFETY: `attr` is a live struct of the size that is passed; `c` is a nul-terminated path
+        check(unsafe {
+            libc::syscall(
+                SYS_MOUNT_SETATTR,
+                libc::AT_FDCWD,
+                c.as_ptr(),
+                0 as libc::c_uint,
+                &attr as *const MountAttr,
+                std::mem::size_of::<MountAttr>(),
+            )
+        })
+        .map(|_| ())
     }
 
     fn tmpfs(&self, target: &Path, options: &str, rdonly: bool) -> io::Result<()> {
