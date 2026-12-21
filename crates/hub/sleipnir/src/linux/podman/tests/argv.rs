@@ -501,17 +501,39 @@ fn a_runner_allows_what_the_hub_and_its_own_config_both_say() {
         ("b", Feature::Sandbox),
         ("a", Feature::Kvm),
     ]);
-    assert_eq!(allowed_for("a", &r, &[], false), [Feature::Render]);
-    assert_eq!(allowed_for("a", &r, &own(&["b"]), false), [Feature::Render]);
+    assert_eq!(allowed_for("a", &r, &[], false, false), [Feature::Render]);
     assert_eq!(
-        allowed_for("a", &r, &own(&["a"]), false),
+        allowed_for("a", &r, &own(&["b"]), false, false),
+        [Feature::Render]
+    );
+    assert_eq!(
+        allowed_for("a", &r, &own(&["a"]), false, false),
         [Feature::Render, Feature::Kvm]
     );
-    assert_eq!(allowed_for("c", &r, &own(&["c"]), false), []);
+    assert_eq!(allowed_for("c", &r, &own(&["c"]), false, false), []);
     // a `mine` runner's kvm for every project needs nothing of the runner's
     assert_eq!(
-        allowed_for("c", &rows(&[("*", Feature::Kvm)]), &[], false),
+        allowed_for("c", &rows(&[("*", Feature::Kvm)]), &[], false, false),
         [Feature::Kvm]
+    );
+}
+
+/// [D] pure (the nested-containers design, 2): `nested-containers` needs the project's own row and the runner's own
+/// offer; a `*` row never gives it
+#[test]
+fn nested_containers_needs_the_projects_row_and_the_runners_offer() {
+    let rows = |v: &[(&str, Feature)]| -> Vec<(String, Feature)> {
+        v.iter().map(|(p, f)| (p.to_string(), *f)).collect()
+    };
+    let n = Feature::NestedContainers;
+    assert_eq!(allowed_for("a", &rows(&[("a", n)]), &[], false, true), [n]);
+    assert_eq!(allowed_for("a", &rows(&[("a", n)]), &[], false, false), []);
+    assert_eq!(allowed_for("a", &rows(&[("b", n)]), &[], false, true), []);
+    assert_eq!(allowed_for("a", &rows(&[("*", n)]), &[], false, true), []);
+    // the offer gives nothing without a row, and takes nothing else away
+    assert_eq!(
+        allowed_for("a", &rows(&[("a", Feature::Sandbox)]), &[], false, false),
+        [Feature::Sandbox]
     );
 }
 
@@ -1723,4 +1745,54 @@ fn a_refusal_the_job_caused_is_infra_pack_and_the_runners_is_infra_setup() {
         .expect_err("no render node")
         .into_error();
     assert_eq!(cant_start(&e), infra::SETUP, "{e}");
+}
+
+/// [D] pure (the nested-containers design, 3.3): a job with `nested-containers` is id 0 of podman's default rootless map
+/// in place of `--userns=keep-id`, gets the owned capability set and the sandbox arguments, and keeps every other fixed
+/// flag (`--cap-drop=all` first, `no-new-privileges`, no network, the default seccomp profile); not allowed, it is refused
+#[test]
+fn a_nested_containers_job_is_root_of_its_own_namespace_with_the_owned_set() {
+    let plain = on_runner(&req(&["ls"]), &caps()).unwrap();
+    let mut r = req(&["ls"]);
+    r.features = vec![Feature::NestedContainers];
+    let e = on_runner(&r, &caps()).unwrap_err();
+    assert!(e.message.contains("nested-containers"), "{e:?}");
+    let mut ra = RunnerArgs::runner("drgnx-run", "hub1", "drgnx-runner-work-x1a.slice");
+    ra.allowed = vec![Feature::NestedContainers];
+    let a = strs(argv(&r, &caps(), &ra).unwrap());
+    // the head is the plain job's with the one swap
+    let at = plain.iter().position(|s| s == "--userns=keep-id").unwrap();
+    assert_eq!(a[at], nested::NESTED_USER, "{a:?}");
+    assert_eq!(a[..at], plain[..at]);
+    assert_eq!(a[at + 1..at + 4], plain[at + 1..at + 4], "{a:?}");
+    assert!(!a.iter().any(|s| s.starts_with("--userns")), "{a:?}");
+    for arg in nested::NESTED_ARGS.iter().chain(SANDBOX_ARGS.iter()) {
+        assert_eq!(a.iter().filter(|s| s == arg).count(), 1, "{arg}: {a:?}");
+    }
+    for arg in [
+        "--cap-drop=all",
+        "--security-opt=no-new-privileges",
+        "--network=none",
+        "--read-only",
+    ] {
+        assert!(a.iter().any(|s| s == arg), "{arg}: {a:?}");
+    }
+    assert!(
+        !a.iter().any(|s| s.contains("privileged")
+            || s.contains("seccomp")
+            || s.starts_with("--device")
+            || s.contains("keep-id")),
+        "{a:?}"
+    );
+    assert_eq!(
+        Feature::parse("nested-containers"),
+        Some(Feature::NestedContainers)
+    );
+    assert_eq!(Feature::NestedContainers.name(), "nested-containers");
+    // the other features' jobs keep keep-id
+    for f in [Feature::Sandbox, Feature::Kvm, Feature::Ptrace] {
+        let a = with_feature(f, &[f]).unwrap();
+        assert!(a.iter().any(|s| s == "--userns=keep-id"), "{f:?}: {a:?}");
+        assert!(!a.iter().any(|s| s == nested::NESTED_USER), "{f:?}: {a:?}");
+    }
 }

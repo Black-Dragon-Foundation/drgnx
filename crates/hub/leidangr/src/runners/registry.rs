@@ -2039,6 +2039,33 @@ mod tests {
         assert!(e.is_empty());
     }
 
+    // [D] pure (the nested-containers design, 2): nested-containers is a `mine` runner's opt-in for one project, as
+    // ptrace; shared and my-cloud runners refuse it with the reason; the error for an unknown name lists it
+    #[test]
+    fn nested_containers_maps_only_on_mine_for_its_project() {
+        let mut e = BTreeSet::new();
+        set_feature(&mut e, Trust::Mine, "drgnx", "nested-containers", true).unwrap();
+        assert_eq!(
+            e,
+            [(Feature::NestedContainers, ProjectId::from("drgnx"))].into()
+        );
+        for t in [Trust::Shared, Trust::MyCloud] {
+            let mut e = BTreeSet::new();
+            let err = set_feature(&mut e, t, "drgnx", "nested-containers", true).unwrap_err();
+            assert!(
+                matches!(err, RegError::Refused(ref m) if m.contains("only on a `mine`") && m.contains("nested-containers")),
+                "{err:?}"
+            );
+            assert!(e.is_empty());
+        }
+        let err =
+            set_feature(&mut BTreeSet::new(), Trust::Mine, "drgnx", "nest", true).unwrap_err();
+        assert!(
+            matches!(err, RegError::Refused(ref m) if m.contains("nested-containers")),
+            "{err:?}"
+        );
+    }
+
     // [D] pure
     #[test]
     fn quoting_keeps_a_word_one_word() {

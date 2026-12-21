@@ -101,6 +101,11 @@ impl LinuxPlatform {
         })
     }
 
+    /// Whether this runner offers `nested-containers` now ([`podman::nested::refusal`] on facts read fresh).
+    fn nested_offered(&self, _b: &saman::Blocking) -> bool {
+        false
+    }
+
     /// The bundle folder this runner's `serve` runs from ([`crate::serve::installed_bundle`]); none outside a bundle.
     fn installed_bundle(&self) -> Option<PathBuf> {
         crate::serve::installed_bundle(&self.root, &self.exe)
@@ -400,6 +405,7 @@ impl Platform for LinuxPlatform {
             &self.features,
             &self.kvm_projects,
             self.build_net_off,
+            self.nested_offered(b),
         );
         ra0.fs_matrix = self.fs_matrix.clone();
         ra0.installed_bundle = self.installed_bundle();
@@ -545,6 +551,7 @@ impl Platform for LinuxPlatform {
             &self.features,
             &self.kvm_projects,
             self.build_net_off,
+            self.nested_offered(b),
         );
         ra.fs_matrix = self.fs_matrix.clone();
         ra.installed_bundle = self.installed_bundle();
@@ -823,6 +830,7 @@ impl Platform for LinuxPlatform {
             &self.features,
             &self.kvm_projects,
             self.build_net_off,
+            self.nested_offered(b),
         );
         ra.fs_matrix = self.fs_matrix.clone();
         ra.installed_bundle = self.installed_bundle();

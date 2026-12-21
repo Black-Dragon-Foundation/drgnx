@@ -2361,6 +2361,21 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
                 params: json!({"name": "desk", "project": "drgnx", "feature": "build-net", "on": true}),
             })
         );
+        // the nested-containers design: the user's grant of one project's nested containers on one runner
+        assert_eq!(
+            p(&[
+                "feature",
+                "desk",
+                "nested-containers",
+                "on",
+                "--project",
+                "drgnx"
+            ]),
+            Ok(RunnerCommand::Call {
+                method: "runners/feature",
+                params: json!({"name": "desk", "project": "drgnx", "feature": "nested-containers", "on": true}),
+            })
+        );
         assert!(
             p(&["feature", "desk", "render", "on"]).is_err(),
             "a project is needed"

@@ -2561,6 +2561,34 @@ max-age = { everything = "24h" }
         }
     }
 
+    /// [D] pure (the nested-containers design, 8): `nested-containers` is for a stage's job, never an artifact's build;
+    /// a stage takes it
+    #[test]
+    fn nested_containers_on_an_artifact_is_refused() {
+        let text = hello_c().replace(
+            "kind = \"command\"",
+            "kind = \"command\"\nfeatures = [\"nested-containers\"]",
+        );
+        let e = refused(&text);
+        let line = text
+            .lines()
+            .position(|l| l.starts_with("features"))
+            .unwrap() as u32
+            + 1;
+        assert!(
+            e.iter().any(|e| e.line == line
+                && e.msg.contains("nested-containers")
+                && e.msg.contains("stage")),
+            "{e:?}"
+        );
+        let stage = hello_c().replace(
+            "[[stage]]\nname",
+            "[[stage]]\nfeatures = [\"nested-containers\"]\nname",
+        );
+        assert!(stage.contains("nested-containers"), "{stage}");
+        assert!(load(&stage, FILE).is_ok(), "{:?}", load(&stage, FILE).err());
+    }
+
     /// [D] pure: only a stage and a fetch artifact may declare `hosts`
     #[test]
     fn hosts_on_a_command_or_image_artifact_is_refused() {
