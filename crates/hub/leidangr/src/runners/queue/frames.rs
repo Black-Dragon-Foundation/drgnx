@@ -778,7 +778,7 @@ impl Queue {
             // may make a refused job givable again.
             Frame::State {
                 version,
-                frame,
+                mut frame,
                 slots,
                 images,
                 on_battery,
@@ -815,8 +815,13 @@ impl Queue {
                         // a runner that fills again may take what it refused for threads or other busy reasons
                         r.busy_held.clear();
                     }
-                    // one ceiling (audit D8): the floor test's and the room test's read the same value
-                    r.ceiling_mib = (frame.ceiling_mib > 0).then_some(frame.ceiling_mib);
+                    // one ceiling (audit D8): the floor test's and the room test's read the same value. A state with no
+                    // figure (0) says nothing of the ceiling: the hello's or the last `ceiling` frame's word stays, and
+                    // the state's copy takes it
+                    match frame.ceiling_mib {
+                        0 => frame.ceiling_mib = r.ceiling_mib.unwrap_or(0),
+                        c => r.ceiling_mib = Some(c),
+                    }
                     r.ready = Some(ReadyNow {
                         // a state frame has no read time: the hub's arrival time stands for it
                         sampled_ms: Some(now.saturating_mul(1000)),
