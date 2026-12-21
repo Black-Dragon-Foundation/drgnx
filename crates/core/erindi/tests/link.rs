@@ -106,7 +106,9 @@ async fn subscribed(stub: &mut Stub) {
 
 /// The stub's next request of any kind, which must be METHOD.
 async fn expect(stub: &mut Stub, want: &str) {
-    let got = stub.next_any().await;
+    // bounded: a link that never gets this far fails the test on an assertion in seconds, not on a hang
+    let stub = std::cell::RefCell::new(stub);
+    let got = skuld::wait_until_async(want, 5, || async { stub.borrow_mut().try_next_any() }).await;
     assert_eq!(method(&got), want, "{got}");
 }
 

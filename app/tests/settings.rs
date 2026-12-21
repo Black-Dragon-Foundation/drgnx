@@ -150,7 +150,15 @@ fn a_burst_of_settings_changes_reads_the_settings_once(b) {
     let dir = tempfile::tempdir().unwrap();
     let mut stub = rt.block_on(Stub::start(false));
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
-    assert_eq!(rt.block_on(stub.next())["method"], "bus/subscribe");
+    // bounded: a link that never subscribes fails here in seconds
+    let first = rt.block_on(async {
+        let stub = std::cell::RefCell::new(&mut stub);
+        skuld::wait_until_async("the first bus/subscribe", 5, || async {
+            stub.borrow_mut().try_next()
+        })
+        .await
+    });
+    assert_eq!(first["method"], "bus/subscribe");
     // the first delivery of a new subscriber is a resync to the head; then 50 changes in one write: the link applies them
     // together, and the reader wakes once
     let mut burst = vec![json!({"event": "bus/resync", "data": {
