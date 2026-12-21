@@ -109,8 +109,9 @@ fn from_value(base: &SizingSettings, v: &Value) -> Result<SizingSettings, String
             "head-wait-windows" => s.head_wait_windows = count(v).map_err(at)?.max(1),
             "owed-share" => s.owed_share = number(v).map_err(at)?,
             "freeze-max" => s.freeze_max_s = span_s(v).map_err(at)?,
-            "machine" => {}
-            other => return Err(format!("jobs.sizing.{other}: not a sizing setting")),
+            // a key that is no sizing setting is passed over: the settings layer refuses it at set time
+            // (`forseti::sizing::SIZING_KEYS`), and one in a table set before that keeps the rest of the table
+            _ => {}
         }
     }
     Ok(s)
@@ -285,6 +286,11 @@ mod tests {
         });
         let s = for_machine(&v, "x").unwrap();
         assert_eq!((s.owed_share, s.evict_max), (1.3, 1));
+        // every key the settings layer lets through is one this decoder reads: a wrong value of each is refused by name
+        for key in forseti::sizing::SIZING_KEYS {
+            let e = for_machine(&json!({"machine": {"x": { key: "?" }}}), "x").unwrap_err();
+            assert!(e.to_string().contains(key), "{key}: {e}");
+        }
     }
 
     // [D] pure: the retry counts decode per machine (the machine's own key wins), a project may only lower one, and the

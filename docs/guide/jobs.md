@@ -243,6 +243,10 @@ The keys `cap-margin`, `reserve-margin`, `warm-reserve`, `hold-margin`, `hold-fl
 controller replaced them. A table that still has one is refused with the key's name (`jobs.sizing.cap-margin: the
 machine's controller replaced this key …: remove it`).
 
+A key that is no sizing setting (a typo like `owed-shar`, in the table or in a `[jobs.sizing.machine.NAME]` table) is
+refused when you set the table, and the error names it (`machine.desktop.evict-mx: not a sizing setting`). A table set
+before that check keeps its other keys: the hub passes the unknown key over.
+
 **Free for jobs.** Each machine has one number for the memory its jobs may still use: *free for jobs* = available −
 floor − reserve − owed (the growth still to come of its young jobs). The machine's controller computes it, and every view
 shows that number: `ratatoskr jobs`, `runner top`, `runner list` and the `no room` words of `jobs why`. `ratatoskr jobs`
