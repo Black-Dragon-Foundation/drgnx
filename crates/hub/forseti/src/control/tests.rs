@@ -56,6 +56,7 @@ fn job(name: &str, p: Priority, need: u64, current: u64, p95: u64, elapsed: f64)
         priority: p,
         need_mib: need,
         current_mib: current,
+        peak_mib: need,
         est: est(p95),
         elapsed_s: elapsed,
         acted: 0,
@@ -64,6 +65,41 @@ fn job(name: &str, p: Priority, need: u64, current: u64, p95: u64, elapsed: f64)
         frozen_for: None,
         tokens: 1,
     }
+}
+
+/// [D] (the installed c42, 2026-12-21, "the allocator count is wrong"): MemAvailable 25.8 GB, two builds young by
+/// their `wall_p95`: one past its peak (need 19 MiB between steps, `memory.peak` 14 583 MiB, p95 14 000), one early
+/// (need 153 MiB, peak 2658, p95 13 900). The controller said 0.8 to 1.0 GiB free for jobs: the owed growth counted
+/// each job's whole p95 less its need between steps. A job owes only the growth it can still have: p95 less the larger
+/// of its need and its peak. Each term is printed.
+#[test]
+fn owed_counts_only_the_growth_a_job_can_still_have() {
+    let mut f = facts(MachineRole::Dedicated, Mode::Away);
+    f.avail_mib = 25_800 * 1000 / 1024 * 1000 / 1024;
+    f.floor_mib = 2048;
+    f.ceiling_mib = 30_720;
+    let mut a = job("x1a2960fd3639b", Priority::P3, 19, 8069, 14_000, 30.0);
+    a.peak_mib = 14_583;
+    let mut b = job("x1a29610c3409f", Priority::P3, 153, 153, 13_900, 30.0);
+    b.peak_mib = 2658;
+    f.running = vec![a, b];
+    let s = SizingSettings::default();
+    let (free, terms) = free_for_jobs(&f, &s);
+    let line = format!(
+        "avail {} floor {} reserve {} owed {} -> free {free}",
+        terms.avail_mib, terms.floor_mib, terms.reserve_mib, terms.owed_mib
+    );
+    assert_eq!(terms.avail_mib, f.avail_mib, "{line}");
+    // the first job reached its estimate: it owes nothing; the second owes 13 900 - 2658
+    assert_eq!(terms.owed_mib, 13_900 - 2658, "{line}");
+    assert_eq!(
+        free,
+        terms.avail_mib as i64
+            - terms.floor_mib as i64
+            - terms.reserve_mib as i64
+            - terms.owed_mib as i64,
+        "{line}"
+    );
 }
 
 fn frozen(mut j: Running, since_ms: u64) -> Running {

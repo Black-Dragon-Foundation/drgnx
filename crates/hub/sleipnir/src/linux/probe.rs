@@ -153,6 +153,7 @@ impl Probe {
                     JobRead {
                         need_mib: s.need_mib(),
                         current_mib: s.current / (1024 * 1024),
+                        peak_mib: s.peak / (1024 * 1024),
                         mem_some_us: s.memory_pressure.some.total,
                     },
                 );
@@ -610,6 +611,8 @@ pub struct JobRead {
     pub need_mib: u64,
     /// Its `memory.current`, MiB.
     pub current_mib: u64,
+    /// Its slice's `memory.peak`, MiB (0 on a kernel without it): the controller's owed growth stops at it.
+    pub peak_mib: u64,
     /// `total` of its slice's `memory.pressure` `some`, µs.
     pub mem_some_us: u64,
 }

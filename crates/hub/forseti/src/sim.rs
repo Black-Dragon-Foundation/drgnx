@@ -227,6 +227,8 @@ pub fn control_run(m: &ControlMachine, jobs: &[ControlJob], horizon_s: u64) -> C
                     priority: j.priority,
                     need_mib: need,
                     current_mib: need,
+                    // the need grows to its peak: the peak so far is the need now
+                    peak_mib: need,
                     est: j.est,
                     elapsed_s: elapsed_ms as f64 / 1000.0,
                     acted: 0,

@@ -220,6 +220,7 @@ impl World {
                     priority: Priority::from_number(l.plan.prio),
                     need_mib: l.need(),
                     current_mib: l.need(),
+                    peak_mib: l.need(),
                     est: est_of(&l.plan),
                     elapsed_s: l.run_ms as f64 / 1000.0,
                     acted: 0,

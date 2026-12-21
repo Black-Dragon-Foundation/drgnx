@@ -187,6 +187,8 @@ pub struct Running {
     pub need_mib: u64,
     /// Its `memory.current`, MiB.
     pub current_mib: u64,
+    /// Its slice's `memory.peak` so far, MiB: a job that already reached its estimate owes no more growth ([`owed`]).
+    pub peak_mib: u64,
     pub est: KeyEstimate,
     pub elapsed_s: f64,
     /// How many times the controller acted on it.

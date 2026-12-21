@@ -572,6 +572,7 @@ impl Platform for Fake {
                 .unwrap_or(crate::linux::probe::JobRead {
                     need_mib: used,
                     current_mib: used,
+                    peak_mib: used,
                     mem_some_us: 0,
                 });
             read.jobs.insert(id.clone(), job);

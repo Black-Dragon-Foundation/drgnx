@@ -354,6 +354,7 @@ impl<W: Write + 'static> Serve<W> {
                         |j| j.need_mib,
                     ),
                     current_mib: read.map_or(0, |j| j.current_mib),
+                    peak_mib: read.map_or(0, |j| j.peak_mib),
                     // the health canary is never acted on: its end is the runner's proof; a job the controller
                     // killed is not acted on again while it ends
                     est: forseti::estimate::KeyEstimate {
