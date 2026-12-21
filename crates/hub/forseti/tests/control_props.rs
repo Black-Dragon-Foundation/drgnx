@@ -913,35 +913,15 @@ fn check(
         );
     }
 
-    // 13. tokens: AIMD, capped
+    // 13. tokens: the free cores after every step, whatever the pressure (5.3.4, approved by the user 2026-12-21); an
+    // action only on a change (or a mode event)
     let cap = CORES
         .saturating_sub(ceiling::reserve(f.role, mode, f.user_need_mib, s).threads)
         .max(1);
+    prop_assert_eq!(n.tokens, cap, "invariant 13: the tokens are the free cores");
     if let Some(Action::Tokens { total }) = acts.iter().find(|a| matches!(a, Action::Tokens { .. }))
     {
-        prop_assert!(
-            *total <= cap.max(c.tokens),
-            "invariant 13: tokens never above the cap"
-        );
-        if window {
-            let cpu_over = tg
-                .hold
-                .get(&Signal::CpuSomeWork)
-                .is_some_and(|tv| value(Signal::CpuSomeWork, f) >= *tv);
-            if cpu_over {
-                prop_assert_eq!(
-                    *total,
-                    (c.tokens / 2).max(1),
-                    "invariant 13: halved while over"
-                );
-            } else {
-                prop_assert_eq!(
-                    *total,
-                    (c.tokens + 1).min(cap),
-                    "invariant 13: plus one under the target"
-                );
-            }
-        }
+        prop_assert_eq!(*total, cap, "invariant 13: the action says the free cores");
     }
 
     // 14. our own slow is not machine pressure (the design, 5.3.2 and 5.3.5): a slow of the pressure rules needs a

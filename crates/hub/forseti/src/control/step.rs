@@ -9,7 +9,7 @@ use crate::sizing::SizingSettings;
 
 use super::{
     Action, Cooldown, Ctl, Event, Facts, KeyEstimate, Knobs, Reason, RoomAct, Signal, StageTargets,
-    State, StateFrame, Targets, WINDOW_MS, est_mib, free_for_jobs, freeze, mode_of, rank, tokens,
+    State, StateFrame, Targets, WINDOW_MS, est_mib, free_for_jobs, freeze, mode_of, rank,
 };
 use crate::ceiling::Mode;
 
@@ -52,6 +52,8 @@ pub fn step(c: &Ctl, f: &Facts, e: &Event, t: &Targets, s: &SizingSettings) -> (
         }
         _ => cx.evaluate(c, &mut n, &mut acts, window),
     }
+    // the token total follows the free cores on every event (5.3.4)
+    cx.tokens(&mut n, &mut acts);
     cx.rearm(&mut n, &mut acts, window);
     cx.frame(&mut n, &mut acts);
     (n, acts)
@@ -183,7 +185,7 @@ impl Cx<'_> {
         next || head
     }
 
-    /// The most tokens the mode allows.
+    /// The free cores: the machine's cores less the threads the mode keeps for the user (none on a dedicated machine).
     fn token_cap(&self) -> u32 {
         let threads =
             ceiling::reserve(self.f.role, self.mode, self.f.user_need_mib, self.s).threads;
@@ -194,7 +196,7 @@ impl Cx<'_> {
     fn mode_change(&self, n: &mut Ctl, acts: &mut Vec<Action>) {
         let w = self.tg.runner_weight;
         acts.push(Action::RunnerWeights { cpu: w, io: w });
-        n.tokens = n.tokens.min(self.token_cap()).max(1);
+        n.tokens = self.token_cap();
         acts.push(Action::Tokens { total: n.tokens });
         self.thaw(n, acts, self.over(&self.tg.hold).is_none());
         if matches!(n.state, State::Fill | State::Hold(_)) {
@@ -539,9 +541,6 @@ impl Cx<'_> {
                 self.start_rule(n, acts, hold);
             }
         }
-        if window {
-            self.tokens(n, acts);
-        }
     }
 
     /// A `Freeze` state names a frozen job: when there is none, the state is `Slow` or `Hold`; when its job went, the
@@ -717,22 +716,10 @@ impl Cx<'_> {
         n.state = State::Fill;
     }
 
-    /// The jobserver token total, once per window (5.3.4).
+    /// The jobserver token total (5.3.4, approved by the user 2026-12-21): the free cores, read on every look. Our own
+    /// jobs' CPU contention never halves it; a change of the user's need or of the mode moves it on the same event.
     fn tokens(&self, n: &mut Ctl, acts: &mut Vec<Action>) {
-        let over = self
-            .tg
-            .hold
-            .get(&Signal::CpuSomeWork)
-            .is_some_and(|t| self.val(Signal::CpuSomeWork) >= *t);
-        // a job with no learned parallelism can use every token (the pool reads it as the machine's cores)
-        let wanted: u32 = self
-            .f
-            .running
-            .iter()
-            .filter(|r| r.frozen_since_ms.is_none())
-            .map(|r| r.est.par_peak.unwrap_or(self.f.cores))
-            .sum();
-        let next = tokens::next(n.tokens, self.token_cap(), over, wanted > n.tokens);
+        let next = self.token_cap();
         if next != n.tokens {
             n.tokens = next;
             acts.push(Action::Tokens { total: next });

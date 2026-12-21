@@ -115,11 +115,7 @@ fn map(v: &[(Signal, f64)]) -> BTreeMap<Signal, f64> {
 fn spec_targets() -> Targets {
     Targets {
         dedicated: StageTargets {
-            hold: map(&[
-                (Signal::MemSomeSystem, 2.0),
-                (Signal::CpuSomeWork, 60.0),
-                (Signal::IoFullSystem, 10.0),
-            ]),
+            hold: map(&[(Signal::MemSomeSystem, 2.0), (Signal::IoFullSystem, 10.0)]),
             slow: map(&[(Signal::MemSomeSystem, 10.0)]),
             shed: map(&[(Signal::MemFullWork, 20.0)]),
             freeze: map(&[]),
@@ -226,6 +222,21 @@ fn free_for_jobs_is_one_formula() {
         }
     );
     assert_eq!(free, 19_456 - 1536 - 4096 - 300);
+}
+
+/// [D] (M6 of the 2026-12-21 utilization audit, the manager's call) on a dedicated machine the cache margin is the one
+/// margin: the floor is no term of `free for jobs`, so a job whose estimate and cache margin fit the rest starts.
+#[test]
+fn a_dedicated_machine_keeps_one_margin() {
+    let mut f = facts(MachineRole::Dedicated, Mode::Away);
+    f.avail_mib = 15_000;
+    f.floor_mib = 2048;
+    let (free, terms) = free_for_jobs(&f, &SizingSettings::default());
+    assert_eq!(terms.floor_mib, 0, "{terms:?}");
+    assert_eq!(
+        free,
+        15_000 - terms.reserve_mib as i64 - terms.owed_mib as i64
+    );
 }
 
 #[test]
@@ -749,47 +760,70 @@ fn a_throttled_own_job_never_stops_admission() {
     );
 }
 
+/// [D] (H2 of the 2026-12-21 audit, approved by the user) the token total is the free cores at once: our own jobs' CPU
+/// pressure never halves it, it does not climb by one per window, and present mode keeps the user's threads (8 - 4).
 #[test]
-fn tokens_add_one_and_halve() {
-    let mut f = facts(MachineRole::Shared, Mode::Away);
+fn tokens_follow_the_free_cores() {
+    let mut f = facts(MachineRole::Dedicated, Mode::Away);
     let mut j = job("a", Priority::P3, 500, 500, 600, 10.0);
     j.est.par_peak = Some(8);
     f.running = vec![j];
     let mut c = ctl_in(&f, State::Fill);
-    c.tokens = 4;
-    press(&mut f, Signal::CpuSomeWork, 10.0);
-    let (_, a) = run(&c, &f, Event::Window);
-    assert!(a.contains(&Action::Tokens { total: 5 }), "{a:?}");
-    press(&mut f, Signal::CpuSomeWork, 70.0);
-    let (_, a) = run(&c, &f, Event::Window);
-    assert!(a.contains(&Action::Tokens { total: 2 }), "{a:?}");
-    // present: never above cores - reserve-threads (8 - 4)
+    c.tokens = 1;
+    press(&mut f, Signal::CpuSomeWork, 95.0);
+    let (n, a) = run(&c, &f, Event::Window);
+    assert!(a.contains(&Action::Tokens { total: 8 }), "{a:?}");
+    assert_eq!(n.tokens, 8);
+    // present: the cores less the user's reserve threads, on the first look, not one window later
     let mut p = facts(MachineRole::Shared, Mode::Present);
     p.running = f.running.clone();
-    let mut cp = ctl_in(&p, State::Fill);
-    cp.tokens = 3;
-    let (n, a) = run(&cp, &p, Event::Window);
+    let cp = ctl_in(&p, State::Fill);
+    let (n, a) = run(&cp, &p, Event::JobEnded(id("x")));
     assert!(a.contains(&Action::Tokens { total: 4 }), "{a:?}");
     let (_, a) = run(&n, &p, Event::Window);
     assert!(
         !a.iter().any(|x| matches!(x, Action::Tokens { .. })),
-        "at the cap: {a:?}"
+        "no change, no action: {a:?}"
     );
 }
 
-/// [D] (the c42 desktop, 2026-12-21) a job with no learned parallelism can use every token: the total grows past one
-/// per job while the CPU is under its target (the pool reads an unknown parallelism as the machine's cores too).
+/// [D] (H3 of the 2026-12-21 audit, approved by the user) on a dedicated runner CPU pressure never holds a start; a
+/// shared machine's still does.
 #[test]
-fn an_unknown_parallelism_lets_the_tokens_grow() {
+fn cpu_pressure_never_holds_a_start_on_a_dedicated_runner() {
+    for role in [MachineRole::Dedicated, MachineRole::Shared] {
+        let mut f = facts(role, Mode::Away);
+        f.next = Some(Next {
+            min_mib: 0,
+            job: id("n"),
+            est: est(500),
+        });
+        press(&mut f, Signal::CpuSomeWork, 90.0);
+        let c = ctl_in(&f, State::Fill);
+        let (_, a) = run(&c, &f, Event::Window);
+        let want = usize::from(role == MachineRole::Dedicated);
+        assert_eq!(pulls(&a), want, "{role:?}: {a:?}");
+    }
+}
+
+/// [D] (M1 of the 2026-12-21 audit, the manager's call) the runner's `--io-pct` is the IO hold target of a dedicated
+/// runner: with 35, an IO pressure of 20 % does not hold a start; over 35 it does.
+#[test]
+fn the_io_pct_is_the_dedicated_io_hold() {
     let mut f = facts(MachineRole::Dedicated, Mode::Away);
-    let mut j = job("a", Priority::P3, 500, 500, 600, 10.0);
-    j.est.par_peak = None;
-    f.running = vec![j];
-    let mut c = ctl_in(&f, State::Fill);
-    c.tokens = 1;
-    press(&mut f, Signal::CpuSomeWork, 10.0);
-    let (_, a) = run(&c, &f, Event::Window);
-    assert!(a.contains(&Action::Tokens { total: 2 }), "{a:?}");
+    f.next = Some(Next {
+        min_mib: 0,
+        job: id("n"),
+        est: est(500),
+    });
+    let tg = spec_targets().with_io_pct(Some(35.0));
+    let c = ctl_in(&f, State::Fill);
+    press(&mut f, Signal::IoFullSystem, 20.0);
+    let (_, a) = step(&c, &f, &Event::Window, &tg, &SizingSettings::default());
+    assert_eq!(pulls(&a), 1, "{a:?}");
+    press(&mut f, Signal::IoFullSystem, 40.0);
+    let (_, a) = step(&c, &f, &Event::Window, &tg, &SizingSettings::default());
+    assert_eq!(pulls(&a), 0, "{a:?}");
 }
 
 #[test]

@@ -14,7 +14,6 @@ mod freeze;
 mod rank;
 mod step;
 mod targets;
-mod tokens;
 
 #[cfg(test)]
 mod tests;
@@ -142,7 +141,7 @@ pub struct Ctl {
     /// The jobs slowed, in the order they were slowed.
     pub slowed: Vec<JobId>,
     pub cooldown: BTreeMap<JobId, Cooldown>,
-    /// The jobserver token total.
+    /// The jobserver token total: the free cores (5.3.4).
     pub tokens: u32,
     /// The last frame sent: a frame goes out only when it differs.
     pub sent: Option<StateFrame>,
@@ -539,17 +538,25 @@ fn owed_of(r: &Running, f: &Facts, owed_share: f64) -> u64 {
     (growth_of(r, f) as f64 * owed_share) as u64
 }
 
-/// `avail − floor − reserve(role, mode) − owed`, with its terms.
+/// `avail − floor − reserve(role, mode) − owed`, with its terms. On a dedicated machine the floor term is 0: the start
+/// rule's cache margin is its one margin (M6 of the 2026-12-21 utilization audit, the manager's call; the floor and the
+/// cache margin held a fitting job twice).
 pub fn free_for_jobs(f: &Facts, s: &SizingSettings) -> (i64, FreeTerms) {
     let reserve = ceiling::reserve(f.role, mode_of(f), f.user_need_mib, s).mib;
     let terms = FreeTerms {
         avail_mib: f.avail_mib,
-        floor_mib: f.floor_mib,
+        floor_mib: if f.role == MachineRole::Dedicated {
+            0
+        } else {
+            f.floor_mib
+        },
         reserve_mib: reserve,
         owed_mib: owed(f, s),
     };
-    let free =
-        f.avail_mib as i64 - f.floor_mib as i64 - terms.reserve_mib as i64 - terms.owed_mib as i64;
+    let free = f.avail_mib as i64
+        - terms.floor_mib as i64
+        - terms.reserve_mib as i64
+        - terms.owed_mib as i64;
     (free, terms)
 }
 

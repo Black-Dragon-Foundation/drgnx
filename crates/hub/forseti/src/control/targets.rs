@@ -110,12 +110,10 @@ fn table(v: &[(Signal, f64)]) -> BTreeMap<Signal, f64> {
 impl Default for Targets {
     fn default() -> Targets {
         Targets {
+            // a dedicated machine's CPU pressure never holds a start: the token total keeps its jobs to its cores (the
+            // allocator design, 5.3.2, approved by the user 2026-12-21)
             dedicated: StageTargets {
-                hold: table(&[
-                    (Signal::MemSomeSystem, 2.0),
-                    (Signal::CpuSomeWork, 60.0),
-                    (Signal::IoFullSystem, 10.0),
-                ]),
+                hold: table(&[(Signal::MemSomeSystem, 2.0), (Signal::IoFullSystem, 10.0)]),
                 slow: table(&[(Signal::MemSomeSystem, 10.0)]),
                 shed: table(&[(Signal::MemFullWork, 20.0)]),
                 freeze: BTreeMap::new(),
@@ -149,6 +147,18 @@ impl Default for Targets {
 }
 
 impl Targets {
+    /// These targets with the machine's IO limit PCT (the runner's `--io-pct`, `Limits::io_full_pct`): the IO hold of
+    /// the dedicated and away sets reads it; none keeps the table's (the manager's call, 2026-12-21: one store of a
+    /// machine's IO limit). The present set keeps its own, to protect the user.
+    pub fn with_io_pct(mut self, pct: Option<f64>) -> Targets {
+        if let Some(p) = pct {
+            for set in [&mut self.dedicated, &mut self.away] {
+                set.hold.insert(Signal::IoFullSystem, p);
+            }
+        }
+        self
+    }
+
     /// The targets for ROLE in MODE: a dedicated machine is always away and has its own set.
     pub fn of(&self, role: MachineRole, mode: Mode) -> &StageTargets {
         match (role, mode) {
