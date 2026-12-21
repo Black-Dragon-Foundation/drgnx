@@ -858,7 +858,7 @@ impl Queue {
                     return;
                 }
                 // a runner in `fill`, or draining with a backfill window, keeps its pull (one rule, `takes_pulls`)
-                let filling = frame.takes_pulls();
+                let filling = matches!(frame.state, forseti::control::State::Fill);
                 let (more, was_filling, battery_moved) = match rr.ready.as_ref() {
                     None => (true, false, false),
                     Some(was) => (
