@@ -376,6 +376,23 @@ fn forseti_spec() -> forseti::JobSpec {
     }
 }
 
+/// [D] (the c42 desktop, 2026-12-21: every build ran at one core) a job's grant and its `{jobs}` are its whole core
+/// range, learned parallelism or not: the CPU is shared by `cpu.weight` and the jobserver tokens (design 5.3.4), and a
+/// `par_peak` learned under a cap must never keep the next run at that cap.
+#[test]
+fn a_grant_takes_the_whole_core_range() {
+    let mut spec = forseti_spec();
+    spec.command = vec!["cargo".into(), "build".into(), "-j{jobs}".into()];
+    for par_peak in [None, Some(1)] {
+        let est = forseti::estimate::KeyEstimate {
+            par_peak,
+            ..Default::default()
+        };
+        let (grant, jobs) = forseti::grant::grant_for(&spec, &est, 2048, 4096);
+        assert_eq!((grant.cores, jobs), (4, 4), "par_peak {par_peak:?}");
+    }
+}
+
 // ---- the prediction and the warm mode
 
 fn predicted(at: u64, peak: u64, reserve: u64, figure: u64, censored: bool) -> HistRow {

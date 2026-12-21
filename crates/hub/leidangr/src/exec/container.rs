@@ -270,7 +270,7 @@ mod tests {
                 image: REF.into(),
             }],
             memory: "4G".into(),
-            cpus: 2,
+            cpus: Some(2),
             pids: PIDS,
             net_hosts: test_hosts(),
             proxy: Some(JobNet {
@@ -357,7 +357,7 @@ mod tests {
             ..Default::default()
         };
         let c = crate::settings::containers::caps(&v);
-        assert_eq!((c.memory.as_str(), c.cpus, c.pids), ("512M", 3, PIDS));
+        assert_eq!((c.memory.as_str(), c.cpus, c.pids), ("512M", Some(3), PIDS));
         let a = strs(argv(&req(&["ls"]), &c, "0a1b2c3d", None).unwrap());
         assert!(a.windows(2).any(|w| w == ["--memory", "512M"]));
         assert!(a.windows(2).any(|w| w == ["--cpus", "3"]));

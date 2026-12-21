@@ -503,7 +503,7 @@ mod relay_keys {
                 image: base_ref(b),
             }],
             memory: "256M".into(),
-            cpus: 1,
+            cpus: Some(1),
             pids: 100,
             proxy: Some(JobNet {
                 sidecar: sidecar_of(id),

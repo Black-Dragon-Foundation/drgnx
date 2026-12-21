@@ -1365,7 +1365,7 @@ pub(in crate::serve) fn job_caps(
             image,
         }],
         memory: format!("{}M", guard_mib.max(6)),
-        cpus: grant.cores.max(1),
+        cpus: Some(grant.cores.max(1)),
         pids: podman::pids_for(guard_mib),
         proxy: None,
         net_hosts: vec![],
@@ -1435,5 +1435,24 @@ mod tests {
         assert_eq!(caps(256), podman::PIDS, "a small job keeps the floor");
         assert!(caps(22_528) >= 16 * 1024, "{}", caps(22_528));
         assert!(caps(22_528) > caps(8_192));
+    }
+
+    // [D] pure (the c42 desktop, 2026-12-21: a build ran with `cpu.max` "100000 100000" on 24 idle cores, CPU pressure
+    // 56 %): a runner's job has no CPU quota, whatever its grant's cores; it shares the CPU by `cpu.weight` and its
+    // jobserver tokens (the allocator design, 5.3.4, work-conserving)
+    #[test]
+    fn a_runners_job_has_no_cpu_quota() {
+        for cores in [1, 4] {
+            let grant = forseti::Grant {
+                cores,
+                mem_cap_mib: 8192,
+                reserve_mib: 4096,
+            };
+            assert_eq!(
+                job_caps(&grant, 8192, "img".into(), vec![]).cpus,
+                None,
+                "a grant of {cores} cores"
+            );
+        }
     }
 }

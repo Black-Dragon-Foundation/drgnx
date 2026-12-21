@@ -86,7 +86,7 @@ fn caps(b: &saman::Blocking, memory: &str) -> Caps {
             image: base_ref(b),
         }],
         memory: memory.into(),
-        cpus: 1,
+        cpus: Some(1),
         pids: 100,
         proxy: None,
         net_hosts: vec![],

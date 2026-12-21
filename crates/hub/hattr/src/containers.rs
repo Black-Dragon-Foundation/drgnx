@@ -10,7 +10,7 @@ pub fn caps(values: &RuntimeValues) -> Caps {
     Caps {
         images: values.agents_container_images.clone(),
         memory: values.agents_job_memory.clone(),
-        cpus: values.agents_job_cpus,
+        cpus: Some(values.agents_job_cpus),
         pids: PIDS,
         proxy: None,
         net_hosts: values.agents_net_hosts.clone(),

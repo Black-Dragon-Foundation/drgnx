@@ -88,7 +88,7 @@ pub fn argv(image: &str, src: &Path, target: &Path) -> villa::Result<Vec<String>
             image: image.into(),
         }],
         memory: MEMORY.into(),
-        cpus: CPUS,
+        cpus: Some(CPUS),
         pids: podman::PIDS,
         proxy: None,
         net_hosts: vec![],

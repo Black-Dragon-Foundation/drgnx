@@ -44,7 +44,7 @@ fuzz_target!(|data: &[u8]| {
             image: image.clone(),
         }],
         memory,
-        cpus: 2,
+        cpus: Some(2),
         pids: 512,
         // the job's own sidecar (a job id that has none makes the builder refuse it anyway)
         proxy: Some(JobNet {

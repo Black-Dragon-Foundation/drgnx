@@ -13,7 +13,7 @@ pub(super) fn caps() -> Caps {
             image: REF.into(),
         }],
         memory: "4G".into(),
-        cpus: 2,
+        cpus: Some(2),
         pids: PIDS,
         net_hosts: vec![("packages".into(), vec!["crates.io:443".into()])],
         proxy: Some(JobNet {
@@ -21,6 +21,20 @@ pub(super) fn caps() -> Caps {
         }),
         pins: vec![],
     }
+}
+
+/// [D] pure: caps with no CPU cap give no `--cpus` (no CPU quota on the container); a cap a setting asks for is passed.
+#[test]
+fn no_cpu_cap_gives_no_cpus_flag() {
+    let none = Caps {
+        cpus: None,
+        ..caps()
+    };
+    let ra = RunnerArgs::local(TAG);
+    let a = argv(&req(&["ls"]), &none, &ra).map(strs).unwrap();
+    assert!(!a.iter().any(|s| s.starts_with("--cpus")), "{a:?}");
+    let two = argv(&req(&["ls"]), &caps(), &ra).map(strs).unwrap();
+    assert!(two.windows(2).any(|w| w == ["--cpus", "2"]), "{two:?}");
 }
 
 /// The caps of a runner job: its sidecar is named by the runner's prefix.

@@ -98,7 +98,10 @@ pub struct Caps {
     pub images: Vec<ContainerImage>,
     /// `--memory`, like `4G`; `--memory-swap` is the same, so a job never swaps.
     pub memory: String,
-    pub cpus: u32,
+    /// `--cpus`, only where a setting asks for a CPU cap (`agents-job-cpus`, a timing island's cores). None: no CPU
+    /// quota: a runner's job shares the CPU by `cpu.weight` and its jobserver tokens (the allocator design, 5.3.4).
+    #[serde(default)]
+    pub cpus: Option<u32>,
     pub pids: u32,
     /// The relay sidecar a job that was granted network, or has keys, shares its network namespace with; none: such
     /// a job is refused.
@@ -774,7 +777,7 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
     }
     let image = image_arg(caps, &req.image)?;
     let source = mount_source(&req.worktree)?;
-    if !ok_memory(&caps.memory) || caps.cpus == 0 || caps.pids == 0 {
+    if !ok_memory(&caps.memory) || caps.cpus == Some(0) || caps.pids == 0 {
         return Err(refuse(
             "agents-job-memory, agents-job-cpus: a limit that fits podman",
         ));
@@ -836,8 +839,10 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
     a.push(caps.memory.clone().into());
     a.push("--memory-swap".into());
     a.push(caps.memory.clone().into());
-    a.push("--cpus".into());
-    a.push(caps.cpus.to_string().into());
+    if let Some(cpus) = caps.cpus {
+        a.push("--cpus".into());
+        a.push(cpus.to_string().into());
+    }
     a.push(format!("--oom-score-adj={OOM_SCORE}").into());
     a.push("--cgroup-conf=memory.oom.group=1".into());
     if let Some(slice) = &ra.cgroup_parent {
