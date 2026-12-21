@@ -1139,7 +1139,7 @@ start). `front::tests::every_method_is_served_within_a_small_stack` serves every
 stack.
 
 **The agent core** (agent system part 1): `agents/*` and `job/*`, and every method the agent core adds (`exec/*`,
-`matrix/*`, `presence/set`, `messages/retract`, `plans/*`, `brief/*`, `reports/get`, `decisions/effects`,
+`matrix/*`, `presence/set`, `messages/retract`, `plans/*`, `brief/*`, `reports/get`, `decisions/effects`, `decisions/accept`,
 `timeline/get`, `budget/*`, `pace/get`, `records/*`), go to `src/agent_core.rs`, which calls the module that serves
 each.
 

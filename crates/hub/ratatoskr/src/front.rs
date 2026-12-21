@@ -1268,6 +1268,7 @@ impl Front {
             | Params::PlansWrite(_)
             | Params::ReportsGet(_)
             | Params::DecisionsEffects(_)
+            | Params::DecisionsAccept(_)
             | Params::BriefBuild(_)
             | Params::BriefSet(_)
             | Params::TimelineGet(_)

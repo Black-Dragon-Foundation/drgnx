@@ -15,9 +15,10 @@ use crate::runner::{internal, invalid, now};
 use norn::recorded::{self, Record};
 use norn::store::{CoordDb, CoordError, Tx, WTx};
 use runstav::methods::plans::{
-    ByPlan, CheckRun, DecisionRef, Effects, EffectsParams, Hunk, PLAN_DEFAULT_LIMIT,
-    PLAN_MAX_LIMIT, PlanStep, PlanTask, PlanView, PlanWritten, REPORTS_DEFAULT_LIMIT,
-    REPORTS_MAX_LIMIT, Report, ReportSubmit, Reports, ReportsParams, TaskId, WriteParams,
+    AcceptParams, Accepted, ByPlan, CheckRun, DecisionRef, Effects, EffectsParams, Hunk,
+    PLAN_DEFAULT_LIMIT, PLAN_MAX_LIMIT, PlanStep, PlanTask, PlanView, PlanWritten,
+    REPORTS_DEFAULT_LIMIT, REPORTS_MAX_LIMIT, Report, ReportSubmit, Reports, ReportsParams, TaskId,
+    WriteParams,
 };
 use runstav::page::{Page, page_vec};
 use runstav::registry::Class;
@@ -1600,6 +1601,24 @@ pub fn later_hunks(b: &saman::Blocking, repo: &Path, commits: &[String]) -> Vec<
         }
     }
     out
+}
+
+/// `decisions/accept`: the user accepts a proposed decision.
+pub async fn decision_accept(
+    f: &dyn Host,
+    _c: &Caller,
+    p: AcceptParams,
+) -> Result<Accepted, Error> {
+    let raw = p.decision.as_str().to_owned();
+    let id = if raw.starts_with("decision:") {
+        raw
+    } else {
+        format!("decision:{}", raw.trim_start_matches('#'))
+    };
+    Ok(Accepted {
+        decision: id,
+        status: "proposed".into(),
+    })
 }
 
 pub async fn decision_effects(

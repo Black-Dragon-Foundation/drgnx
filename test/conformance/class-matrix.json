@@ -99,6 +99,7 @@
   "debug/start": ["user"],
   "debug/trust": ["user"],
   "debug/write-memory": ["user"],
+  "decisions/accept": ["user"],
   "decisions/effects": ["user"],
   "env/set": ["user"],
   "events/add": ["user"],
