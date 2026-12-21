@@ -1107,11 +1107,15 @@ fn judge_run(
 
 /// How long job-exec's wait may last at AT (the job's run time): the look at the job's memory
 /// ([`jobwait::PEAK_EVERY`]), the time box BOXED and the progress guard's next reading NEXT, which a FROZEN job does not
-/// read.
-fn wait_bound(at: Duration, next: Duration, boxed: Duration, _frozen: bool) -> Duration {
-    jobwait::PEAK_EVERY
-        .min(next.saturating_sub(at))
-        .min(boxed.saturating_sub(at))
+/// read: its reading is no bound (it stays in the past while the job is frozen, and a bound of zero is a spin). The thaw
+/// writes the `control` record, a file moved into the attempt's folder, which wakes the wait.
+fn wait_bound(at: Duration, next: Duration, boxed: Duration, frozen: bool) -> Duration {
+    let guard = if frozen {
+        Duration::MAX
+    } else {
+        next.saturating_sub(at)
+    };
+    jobwait::PEAK_EVERY.min(guard).min(boxed.saturating_sub(at))
 }
 
 #[cfg(test)]

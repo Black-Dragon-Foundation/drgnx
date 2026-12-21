@@ -334,7 +334,7 @@ containers sit beside it in the job slice at 1000.
   attempt's folder (the scheduler's `kill_reason`) and a write of the slice's `memory.events` (an OOM kill counted) wake
   it, through one `poll`. Each wake it reads what it always read, so a missed word costs one bound, never a verdict.
   The bounds with no event: the time box (a deadline the spec sets), the progress guard's reading (`period_s`; a stalled
-  job writes nothing) and a look at the job's memory every second (`PEAK_EVERY`; the kernel says no word when
+  job writes nothing; no bound while the job is frozen, as the guard does not read then, `jobexec::wait_bound`) and a look at the job's memory every second (`PEAK_EVERY`; the kernel says no word when
   `memory.current` grows). Where there is no pidfd (a kernel before 5.3), the loop looks every 100 ms and says so once.
   On macOS the same `Wait` uses a kqueue (`mod macos`): `EVFILT_PROC` with `NOTE_EXIT` for the command's end and
   `EVFILT_VNODE` for a watched file, and the `until` deadline is the `kevent` timeout. `kvedja`'s `OsWake` uses the
