@@ -14,6 +14,8 @@
 {"do": "send", "conn": "r1", "json": {"t": "admit", "r": {"job": "$cj", "attempt": "$ca", "nonce": "$cn"}, "grant": {"cores": 1, "mem_cap_mib": 512, "reserve_mib": 256}}}
 {"do": "expect", "conn": "r1", "json": {"t": "start", "r": {"job": "$cj"}}, "within_ms": 30000}
 {"do": "send", "conn": "r1", "json": {"t": "finished", "r": {"job": "$cj", "attempt": "$ca", "nonce": "$cn"}, "result": {"verdict": "Pass"}}}
+{"do": "send", "conn": "r1", "json": {"t": "state", "version": {"epoch": 1, "counter": 1}, "frame": {"state": "fill", "free_for_jobs_mib": 5000, "mode": "away", "role": "dedicated", "ceiling_mib": 0, "need_mib": 0, "terms": {"avail_mib": 7000, "floor_mib": 0, "reserve_mib": 0, "owed_mib": 0}}}}
+{"do": "send", "conn": "r1", "json": {"t": "pull", "version": {"epoch": 1, "counter": 1}, "free_for_jobs_mib": 5000}}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/project-add", "params": {"path": "$ROOT/repo", "name": "fx"}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:pid", "name": "fx"}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "jobs/check", "params": {"worktree": "$ROOT/repo", "stages": ["t"]}}}
