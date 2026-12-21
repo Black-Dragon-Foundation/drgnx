@@ -115,6 +115,8 @@ pub(super) enum Deadline {
     WallMax,
     /// An attempt asked for its log gets no word.
     Ask,
+    /// An offer gets no answer.
+    Offer,
     /// A job of the store has a time (a deadline, a stop's wait).
     StoreDue,
     /// A runner's health check is due.
@@ -231,6 +233,7 @@ impl Queue {
                 attempts::Due::Grace => Deadline::Grace,
                 attempts::Due::WallMax => Deadline::WallMax,
                 attempts::Due::Ask => Deadline::Ask,
+                attempts::Due::Offer => Deadline::Offer,
             };
             // the wall maximum moves with each frame of its attempt: on a grid, so the published value moves rarely
             let at = if d == Deadline::WallMax {
