@@ -133,3 +133,31 @@ fn the_program_check_says_whether_the_sha256_is_the_tables() {
     })
     .unwrap();
 }
+
+// [D] pure (a file): a view that cannot be made leaves one record for its unit, and the first failure of the unit stays
+#[test]
+fn a_failed_view_leaves_one_record_for_its_unit() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let fail = |unit: &str, step: &str| ViewFailure {
+            unit: unit.into(),
+            step: step.into(),
+            error: "EPERM".into(),
+        };
+        record_failure(&Real, dir.path(), &fail("a", "mount"));
+        record_failure(&Real, dir.path(), &fail("a", "seal"));
+        record_failure(&Real, dir.path(), &fail("b", "mount"));
+        let mut names: Vec<String> = eitri::fs::read_dir(b, dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        let mut want = vec![failure_name("a"), failure_name("b")];
+        want.sort();
+        assert_eq!(names, want, "one file for each unit");
+        let text = eitri::read_string(b, &dir.path().join(failure_name("a")), 4096).unwrap();
+        let got: ViewFailure = serde_json::from_str(&text).unwrap();
+        assert_eq!(got, fail("a", "mount"), "the first failure stays");
+    })
+    .unwrap();
+}

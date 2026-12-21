@@ -18,6 +18,33 @@ pub const TABLE_DIR: &str = "/run/drgnx/view.d";
 /// The file of the table that is no executable's: the mount classes.
 pub const MOUNTS_FILE: &str = "mounts.json";
 
+/// Where the runner mounts the folder that the wrapper writes its failures in (one file for each unit), and the folder in
+/// the attempt's own folder that it is.
+pub const FAILURES_DIR: &str = "/run/drgnx/view.f";
+pub const FAILURES_FOLDER: &str = "view-failures";
+
+/// A view that could not be made: the wrapper writes one such record for each unit (`FAILURES_DIR`), the runner puts them
+/// in the attempt's result (`view_failures`), and the hub writes no pass for the unit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewFailure {
+    pub unit: String,
+    pub step: String,
+    pub error: String,
+}
+
+/// The name of UNIT's file of failures: the sha256 of its name, in hex (a unit name is no file name).
+pub fn failure_name(unit: &str) -> String {
+    let hex: String = Sha256::digest(unit.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("{hex}.json")
+}
+
+/// The most failure files the runner reads, and the most bytes of each.
+pub const MOST_FAILURES: usize = 1000;
+pub const FAILURE_BYTES: u64 = 4096;
+
 /// The mount points of the container by class (the design's 6.2), as the runner built them. The tree and the output
 /// folder are replaced by a tmpfs that shows the unit's entries; the git folders and the covered mount points are
 /// hidden unless the view shows git; the scratch folders are new and private for each process.

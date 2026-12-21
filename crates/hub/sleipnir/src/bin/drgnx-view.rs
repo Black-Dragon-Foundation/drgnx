@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use sleipnir::view::{
-    self, TABLE_DIR,
+    self, FAILURES_DIR, TABLE_DIR,
     sys::{Real, Sys},
 };
 
@@ -38,5 +38,16 @@ fn main() -> ExitCode {
         stig::var_os("DRGNX_VIEW_TABLE").map_or_else(|| PathBuf::from(TABLE_DIR), PathBuf::from);
     let refusal = view::run(&sys, Path::new(&table), Path::new(exe), rest);
     sys.note(&refusal.to_string());
+    // a view that could not be made is also a record, for the runner to hand to the hub (the line above is for people)
+    if let view::Refusal::Step { unit, step, err } = &refusal {
+        let dir = stig::var_os("DRGNX_VIEW_FAILURES")
+            .map_or_else(|| PathBuf::from(FAILURES_DIR), PathBuf::from);
+        let record = sleipnir::viewtable::ViewFailure {
+            unit: unit.clone(),
+            step: step.clone(),
+            error: err.to_string(),
+        };
+        view::record_failure(&sys, &dir, &record);
+    }
     ExitCode::FAILURE
 }

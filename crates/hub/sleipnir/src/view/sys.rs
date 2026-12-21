@@ -38,6 +38,8 @@ pub trait Ns {
 pub trait Sys: Ns {
     fn read_file(&self, path: &Path) -> io::Result<Vec<u8>>;
     fn open_read(&self, path: &Path) -> io::Result<File>;
+    /// Makes the file at PATH with BYTES; `AlreadyExists` when it is there (the first writer's bytes stay).
+    fn create_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
     fn getcwd(&self) -> io::Result<PathBuf>;
     fn chdir(&self, path: &Path) -> io::Result<()>;
     fn is_dir(&self, path: &Path) -> bool;
@@ -244,6 +246,21 @@ impl Sys for Real {
         let mut out = Vec::new();
         io::Read::read_to_end(&mut f, &mut out)?;
         Ok(out)
+    }
+
+    fn create_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let c = cstr(path)?;
+        // SAFETY: `c` is a nul-terminated path; the descriptor is owned by the File made from it
+        let fd = check(unsafe {
+            libc::open(
+                c.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC,
+                0o644 as libc::c_uint,
+            )
+        } as libc::c_long)?;
+        // SAFETY: `fd` was opened above and nothing else owns it
+        let mut f = File::from(unsafe { OwnedFd::from_raw_fd(fd as RawFd) });
+        io::Write::write_all(&mut f, bytes)
     }
 
     fn open_read(&self, path: &Path) -> io::Result<File> {

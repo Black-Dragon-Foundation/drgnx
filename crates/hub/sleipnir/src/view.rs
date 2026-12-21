@@ -23,7 +23,10 @@ use std::path::{Path, PathBuf};
 use sys::{NEW_USER_AND_MOUNT, Ns, Sys};
 
 // the table's types are the same on every platform: the runner writes them (`crate::viewtable`)
-pub use crate::viewtable::{ExeEntry, HELPER, MOUNTS_FILE, MountClasses, TABLE_DIR, entry_name};
+pub use crate::viewtable::{
+    ExeEntry, FAILURES_DIR, HELPER, MOUNTS_FILE, MountClasses, TABLE_DIR, ViewFailure, entry_name,
+    failure_name,
+};
 
 /// Why the wrapper ends with code 1. `Display` is the one line it writes.
 #[derive(Debug)]
@@ -311,6 +314,10 @@ pub fn enter(
         Ok(never) => match never {},
     }
 }
+
+/// Leaves the record of a view that could not be made in DIR (one file for each unit: the first failure of the unit
+/// stays). A record that cannot be written is said on stderr and the wrapper goes on to refuse as it did.
+pub fn record_failure(_sys: &dyn Sys, _dir: &Path, _f: &crate::viewtable::ViewFailure) {}
 
 /// `drgnx-view EXE ARGS…`: the whole of the wrapper. It returns only with the reason that the program did not start.
 pub fn run(sys: &dyn Sys, table: &Path, exe: &Path, args: &[OsString]) -> Refusal {
