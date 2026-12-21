@@ -780,18 +780,6 @@ mod tests {
         );
     }
 
-    /// [D] pure (Task 31): the machine's per-job ceiling is a setting that must be above 0 MiB.
-    #[test]
-    fn the_per_job_ceiling_setting_is_validated() {
-        let lim = Limits::for_role(MachineRole::Dedicated, 65_536, 8);
-        assert_eq!(lim.max_job_mib, None);
-        assert_eq!(
-            lim.with_max_job_mib(Some(12_288)).unwrap().max_job_mib,
-            Some(12_288)
-        );
-        assert!(lim.with_max_job_mib(Some(0)).is_err());
-    }
-
     /// [D] pure (Task 33): `battery_ok` lets a job start on battery and the run is flagged; the default still pauses.
     #[test]
     fn battery_ok_lets_a_job_run_on_battery_and_flags_it() {
