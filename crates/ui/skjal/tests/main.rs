@@ -7,3 +7,4 @@ mod excerpt;
 mod restart;
 mod scope;
 mod seqs;
+mod state;

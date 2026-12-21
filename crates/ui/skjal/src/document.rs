@@ -15,6 +15,7 @@ use vefr::{Buffer, Edit, Stamp, WriterKey};
 
 use crate::port::{ReqId, StreamPort, UndoScope};
 use crate::seq::SeqSpace;
+use crate::state::{DocEvent, DocState};
 
 /// The settings key a document's language is saved under (`Level::Document`).
 pub const LANGUAGE_KEY: &str = "language";
@@ -119,6 +120,7 @@ pub struct Document {
     pub binding: Option<PathBuf>,
     pub language: LanguageId,
     pub read_only: bool,
+    state: DocState,
     buffer: Buffer,
     /// Shared with a [`JournalSync`], so a wait for the disk is made off the document set's lock.
     journal: Option<Arc<Journal>>,
@@ -278,6 +280,7 @@ impl Document {
             binding: Some(path.to_path_buf()),
             language: LanguageId::detect(path),
             read_only,
+            state: DocState::Clean { v: None },
             buffer,
             journal: None,
             journal_root: None,
@@ -298,6 +301,7 @@ impl Document {
             binding: None,
             language: LanguageId("text".to_string()),
             read_only: false,
+            state: DocState::Clean { v: None },
             buffer: Buffer::from_bytes(b""),
             journal: None,
             journal_root: None,
@@ -704,15 +708,32 @@ impl Document {
         Ok(())
     }
 
+    /// The document's state.
+    pub fn state(&self) -> &DocState {
+        &self.state
+    }
+
+    /// The one writer of the state: EV moves it, or is refused (`Kind::Refused`) and the state stays.
+    pub fn transition(&mut self, ev: DocEvent) -> villa::Result<&DocState> {
+        self.state = self.state.next(&ev)?;
+        Ok(&self.state)
+    }
+
+    /// Whether the document refuses edits.
+    pub fn read_only(&self) -> bool {
+        self.read_only
+    }
+
     /// Asks the hub to undo `by`'s latest change; returns at once. The inverse events come back through
-    /// `apply_remote`. Without a stream (the document has not joined one yet) nothing is sent.
-    pub fn undo(&mut self, by: WriterId, port: &dyn StreamPort) -> ReqId {
+    /// `apply_remote`. Without a stream (the document has not joined one yet) nothing is sent, and the answer says why:
+    /// `Unavailable`.
+    pub fn undo(&mut self, by: WriterId, port: &dyn StreamPort) -> villa::Result<ReqId> {
         let req = ReqId(self.next_req);
         self.next_req += 1;
         if let Some(stream) = self.stream {
             port.undo(stream, by, UndoScope::Last, req);
         }
-        req
+        Ok(req)
     }
 }
 

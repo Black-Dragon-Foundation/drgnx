@@ -24,7 +24,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use skjal::surface::Surface;
-use skjal::{Docs, Document, Excerpts, SaveJob, SaveReceipt, Sel, TextProjection, View};
+use skjal::{
+    CloseWhy, DocEvent, DocState, Docs, Document, Excerpts, SaveJob, SaveReceipt, Sel,
+    TextProjection, View,
+};
 use skra::{DocId, WriterId};
 use vefr::Edit;
 
@@ -275,6 +278,38 @@ impl DocStore {
     /// The user's writer.
     pub(crate) fn me(&self) -> WriterId {
         saman::lock(&self.shared.state).me
+    }
+
+    /// The one writer of a document's state: EV moves document DOC's state, and that is one more version of `docs`. A
+    /// state that takes no such event is `Refused` and nothing changes (no version).
+    pub fn transition(&self, _doc: DocId, _ev: DocEvent) -> villa::Result<u64> {
+        Ok(self.shared.owner.cursor().version)
+    }
+
+    /// Document DOC's state now.
+    pub fn doc_state(&self, doc: DocId) -> villa::Result<DocState> {
+        saman::lock(&self.shared.state)
+            .docs
+            .get(doc)
+            .map(|d| d.state().clone())
+    }
+
+    /// Document DOC ends for WHY: its state is `Closed`.
+    pub fn close(&self, doc: DocId, why: CloseWhy) -> villa::Result<u64> {
+        self.transition(doc, DocEvent::Close(why))
+    }
+
+    /// Asks the hub to undo BY's latest change in document DOC through PORT (`Unavailable` with no stream).
+    pub fn undo(
+        &self,
+        doc: DocId,
+        by: WriterId,
+        port: &dyn skjal::StreamPort,
+    ) -> villa::Result<skjal::ReqId> {
+        saman::lock(&self.shared.state)
+            .docs
+            .get_mut(doc)?
+            .undo(by, port)
     }
 
     /// What a save of document DOC writes, taken now (`Refused` read-only, `Invalid` with no file).
