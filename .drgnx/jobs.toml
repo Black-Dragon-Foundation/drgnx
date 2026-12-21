@@ -301,9 +301,8 @@ select = "args:--filterset={?expr:{expr}:?}{?class:binary_id(={class}) & :?}{?te
 class = "io-heavy"
 caches = ["sccache"]
 outputs-share = "compiled"
-# the tests are 16 threads wide and llvmpipe draws on the CPU: a job placed on one or two cores starves the frame tests
-# (the proof run of 2026-12-12: `first_frame` took 14 s), so the stage asks for cores, as conformance does
-cores = [8, 16]
+# no `cores`: a job has no CPU cap, and nextest runs as many tests at once as the machine has CPUs (the 2026-12-21
+# utilization audit, M4); a stage outside the jobserver gets the machine's cores as its `{jobs}`
 expect = { min-ran = 1 }
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
@@ -317,7 +316,6 @@ needs = ["build"]
 run = ["cargo", "test", "--locked", "--no-fail-fast", "--workspace", "--doc", "--features", "ratatoskr/test-hooks,ferja/test-hooks"]
 parser = "exit"
 caches = ["sccache"]
-cores = [4, 8]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
@@ -348,7 +346,6 @@ deps = true
 run = ["cargo", "xtask", "standards"]
 parser = "exit"
 caches = ["sccache"]
-cores = [2, 4]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
@@ -368,7 +365,6 @@ key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 caches = ["sccache"]
 # the musl release build of the runner bundle is the one `install-bundle` makes too: its folder starts from this one
 outputs-share = "release"
-cores = [4, 8]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
@@ -392,7 +388,6 @@ key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 caches = ["sccache"]
 # the musl release build of the runner bundle is the one `install-bundle` makes too: its folder starts from this one
 outputs-share = "release"
-cores = [4, 8]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
@@ -417,7 +412,6 @@ caches = ["sccache"]
 # the release folder is reused: a new commit compiles what changed and nothing else, because the commit and the build id are
 # written into the binary after the build (`ratatoskr version --stamp`, in the script), not compiled in
 outputs-share = "release"
-cores = [4, 8]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
@@ -479,8 +473,6 @@ select = "args:--only={name}"
 class = "io-heavy"
 wall-min = 60
 tools = ["bash"]
-# a hub and its cases; the cargo command compiles nothing in the view
-cores = [4, 8]
 caches = ["sccache"]
 outputs-share = "compiled"
 outputs-mode = "scratch"
@@ -510,7 +502,6 @@ select = "args:--only={name}"
 class = "io-heavy"
 wall-min = 60
 tools = ["bash"]
-cores = [4, 8]
 caches = ["sccache"]
 outputs-share = "compiled"
 outputs-mode = "scratch"
@@ -535,7 +526,6 @@ select = "args:--only={name}"
 class = "io-heavy"
 wall-min = 60
 tools = ["bash"]
-cores = [4, 8]
 caches = ["sccache"]
 outputs-share = "compiled"
 outputs-mode = "scratch"
@@ -558,7 +548,6 @@ run = ["bash", "-c", 'CARGO_BUILD_JOBS={jobs} bash xtask/runner-bundle.sh --chec
 parser = "exit"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 caches = ["sccache"]
-cores = [4, 8]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 

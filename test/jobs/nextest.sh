@@ -31,10 +31,11 @@ mkdir -p "$trace"
 cargo test --no-run --workspace "${cargo_flags[@]}" \
   --message-format json-render-diagnostics > "$trace/cargo.jsonl"
 
-# the run step: nextest's own build finds every unit fresh, and the programs run where cargo wrote them
+# the run step: nextest's own build finds every unit fresh, and the programs run where cargo wrote them; no fixed thread
+# count: nextest runs as many tests at once as the job's container has CPUs (the 2026-12-21 utilization audit, M4)
 rc=0
 cargo nextest run --workspace "${cargo_flags[@]}" \
-  --profile ci --no-fail-fast --retries 0 --test-threads 16 "$@" || rc=$?
+  --profile ci --no-fail-fast --retries 0 "$@" || rc=$?
 
 # the stage's report (the preset's `[results]`) is written by nextest itself to target/nextest/ci/junit.xml
 
