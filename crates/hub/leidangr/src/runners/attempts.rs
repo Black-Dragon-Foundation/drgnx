@@ -250,9 +250,10 @@ pub enum Due {
     Offer,
 }
 
-/// How long an offer waits for its runner's word (an `admit`, a `refuse`, a `started`) before the hub takes it back. A
-/// one-shot deadline per offer: a runner that drops an offer sends no event.
-pub const OFFER_WAIT_S: u64 = 120;
+/// How long an offer waits for its runner's word (a `refuse`, a `started`, any frame of it: a sync's ask is one) before
+/// the hub takes it back. A one-shot deadline per offer, from its last word: a runner that drops an offer sends no event.
+/// Long enough for the slowest admission and sync step between two frames.
+pub const OFFER_WAIT_S: u64 = 600;
 
 /// The reason a requeue for a lost runner carries.
 pub const RUNNER_LOST: &str = "infra: runner lost";
@@ -460,6 +461,45 @@ impl Core {
                             );
                         }
                         _ => {}
+                    }
+                }
+                // an offer with no word from its runner (no `started`, no `refuse`, no frame of it) for OFFER_WAIT_S: the
+                // runner dropped it, and the hub takes it back as a refusal (review L2). Its runner is told, so a late
+                // start there ends; a stopped job ends cancelled, as at a refusal
+                // timer: peer-may-vanish (a runner that drops an offer sends nothing)
+                let offers: Vec<_> = self
+                    .attempts
+                    .iter()
+                    .filter(|(_, a)| {
+                        a.state == AttemptState::Offered
+                            && now >= a.heard.saturating_add(OFFER_WAIT_S)
+                    })
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                for key in offers {
+                    let stopped = self.jobs.get(&key.0).is_some_and(|j| j.cancelled);
+                    let a = self.attempts.get_mut(&key).expect("an attempt");
+                    out.push(Effect::SendCancel {
+                        runner: a.runner.clone(),
+                        r: JobRef {
+                            job: key.0.clone(),
+                            attempt: key.1,
+                            nonce: a.nonce,
+                        },
+                    });
+                    if stopped {
+                        a.state = AttemptState::Finished;
+                        out.push(Effect::Verdict {
+                            job: key.0,
+                            attempt: key.1,
+                            result: cancelled(),
+                        });
+                    } else {
+                        a.state = AttemptState::Requeued;
+                        out.push(Effect::Requeue {
+                            job: key.0,
+                            reason: REFUSED.into(),
+                        });
                     }
                 }
             }
@@ -734,7 +774,8 @@ impl Core {
     }
 
     /// Every time an attempt waits for, each with its kind: a detached attempt's grace ends, a running one's silence passes
-    /// its wall maximum (the hub asks), an ask gets no word (the hub ends it). What [`Event::Tick`] looks at, as times.
+    /// its wall maximum (the hub asks), an ask gets no word (the hub ends it), an offer gets no word (the hub takes it
+    /// back). What [`Event::Tick`] looks at, as times.
     pub fn deadlines(&self) -> Vec<(Due, u64)> {
         self.attempts
             .values()
@@ -747,6 +788,7 @@ impl Core {
                     ),
                     Some(t) => (Due::Ask, t.saturating_add(ASK_WAIT_S)),
                 }),
+                AttemptState::Offered => Some((Due::Offer, a.heard.saturating_add(OFFER_WAIT_S))),
                 _ => None,
             })
             .collect()

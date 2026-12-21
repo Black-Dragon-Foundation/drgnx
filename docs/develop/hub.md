@@ -4784,6 +4784,10 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
   `Ignore` with a notice and changes nothing. A `hello` that lists an attempt the hub never gave that runner is ignored
   the same way, but the runner is told: one still running gets `cancel` (nobody waits for it, and it holds the machine),
   and one that ended gets `done`, so its folder goes.
+- **An offer is bounded** (review L2): an `offered` attempt with no word from its runner (no `started`, no `refuse`, no
+  frame of it) for `OFFER_WAIT_S` (600 s) is taken back at the next tick: its runner gets `cancel`, and the job goes back
+  to the queue as a refusal (`refused`), or ends cancelled when it was stopped. Its time is the clock's deadline
+  `Due::Offer` (a peer that may vanish: no event can say a dropped offer).
 - **`detached`** is exactly the design's (§6.9): no verdict, and the runner's control link is down (`LinkLost`), or the
   hub restarted (`HubRestarted`) and the runner's `hello` hasn't listed it yet. It is a state, never a verdict. It ends
   `running` when the `hello` lists it running or finished (the log resumes from the hub's offset, and a finished one
