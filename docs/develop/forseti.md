@@ -424,7 +424,13 @@ head), calls `step` on each event and does the `Action`s through the pool. Times
   counts its whole estimate in `owed` at once, so several starts in one window settle by effect. A job with no rows is
   estimated at `cache_margin(0)` (away, dedicated) or `ceiling / 2` (present), starts alone and arms a one-shot 2 s
   settle deadline (`SettleDone`). The head of the hub's queue that this runner drains blocks every other pull until it
-  fits (`Hold(Drain)`).
+  fits (`Hold(Drain)`), except a backfill (approved by the user 2026-12-21): the drain's state frame says a window
+  (`StateFrame.backfill`, from `backfill_window`: by the running jobs' `wall_p95`, the head's room exists in
+  `before_s`, with `spare_mib` more than it needs then). While the window stands the runner still pulls
+  (`StateFrame::takes_pulls`, the one rule of the runner's pull and the hub's standing pull), and the hub gives a job
+  only when `holds_for` lets it: it has a memory and a wall estimate and it ends before the head's room exists or its
+  estimate fits the spare room, so it never delays the head. A job with no estimate never backfills. When the head's
+  room exists the head starts, and a backfilled job keeps running (`owed` counts it).
 - **Stages** (on a window event only, one job per window; the rank is `rank::order`: lowest priority, youngest, fewest
   actions; a job near its end waits unless it is alone; a protected job is never shed, frozen or killed):
   slow when a slow target is reached and there is a claimant (`memory.high` = `memory.current` of that moment); away

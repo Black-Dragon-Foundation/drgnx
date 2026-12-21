@@ -851,21 +851,21 @@ impl Queue {
                 disk,
                 ..
             } => {
-                use forseti::control::State;
                 let Some(rr) = st.runners.get(runner) else {
                     return;
                 };
                 if rr.ready.is_some() && rr.version >= version {
                     return;
                 }
-                let filling = matches!(frame.state, State::Fill);
+                // a runner in `fill`, or draining with a backfill window, keeps its pull (one rule, `takes_pulls`)
+                let filling = frame.takes_pulls();
                 let (more, was_filling, battery_moved) = match rr.ready.as_ref() {
                     None => (true, false, false),
                     Some(was) => (
                         frame.free_for_jobs_mib > was.state.free_for_jobs_mib
-                            || (filling && !matches!(was.state.state, State::Fill))
+                            || (filling && !was.state.takes_pulls())
                             || disk.map(|d| d.free_mib) > was.disk.map(|d| d.free_mib),
-                        matches!(was.state.state, State::Fill),
+                        was.state.takes_pulls(),
                         was.on_battery != on_battery,
                     ),
                 };

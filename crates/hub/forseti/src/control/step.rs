@@ -321,6 +321,13 @@ impl Cx<'_> {
     /// The state frame of this look in STATE.
     fn frame_of(&self, state: State) -> StateFrame {
         let (free, terms) = free_for_jobs(self.f, self.s);
+        // a drain for a head that does not fit says its backfill window (5.2, approved by the user 2026-12-21)
+        let backfill = match (&state, &self.f.head) {
+            (State::Hold(Reason::Drain { .. }), Some(h)) if h.drain_here => {
+                super::backfill_window(self.f, self.s, &h.est, free)
+            }
+            _ => None,
+        };
         StateFrame {
             state,
             free_for_jobs_mib: free,
@@ -330,7 +337,7 @@ impl Cx<'_> {
             need_mib: self.f.running.iter().map(|r| r.need_mib).sum(),
             terms,
             cache_margin_mib: self.k.cache_margin_mib,
-            backfill: None,
+            backfill,
         }
     }
 

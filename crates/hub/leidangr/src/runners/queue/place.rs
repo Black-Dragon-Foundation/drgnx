@@ -494,16 +494,20 @@ impl Queue {
 
     /// Why a runner whose last state is RD (none until it has told one) may not be given job JOB (none: a build that
     /// is no queued job) that needs DISK_NEED_MIB of disk, if it may not: its controller holds it (its reason; a drain
-    /// for JOB itself holds nothing, [`forseti::control::State::holds`]), or its disk does not cover the job. A hint
-    /// from the last state; the pull is what gives a job ([`Self::pull_refusal`]).
+    /// for JOB itself holds nothing, nor for a job with estimate EST that may backfill,
+    /// [`forseti::control::holds_for`]), or its disk does not cover the job. A hint from the last state; the pull is
+    /// what gives a job ([`Self::pull_refusal`]).
     pub(super) fn hint_refusal(
         rd: Option<&ReadyNow>,
-        job: Option<&JobId>,
+        job: Option<(&JobId, &forseti::estimate::KeyEstimate)>,
         disk_need_mib: u64,
     ) -> Option<WaitReason> {
         let rd = rd?;
-        let none = JobId(String::new());
-        if let Some(reason) = rd.state.state.holds(job.unwrap_or(&none)) {
+        let held = match job {
+            Some((id, est)) => forseti::control::holds_for(&rd.state, id, est),
+            None => rd.state.state.holds(&JobId(String::new())),
+        };
+        if let Some(reason) = held {
             return Some(reason.wait_reason(rd.state.mode));
         }
         if let Some(why) = rd.disk.and_then(|d| d.hold(disk_need_mib)) {
@@ -524,11 +528,11 @@ impl Queue {
             });
         };
         let disk_mib = u64::from(job.spec.disk_gib) * 1024;
-        if let Some(why) = Self::hint_refusal(Some(rd), Some(&job.id), disk_mib) {
+        let est = st.estimate_on(&job.spec, q.place.sizing.as_ref(), name, q.evictions);
+        if let Some(why) = Self::hint_refusal(Some(rd), Some((&job.id, &est)), disk_mib) {
             return Some(why);
         }
         let free = r.pull.unwrap_or(rd.state.free_for_jobs_mib);
-        let est = st.estimate_on(&job.spec, q.place.sizing.as_ref(), name, q.evictions);
         let fit = forseti::control::fits(&est, min, &rd.state, free);
         match (fit, r.pull) {
             (Err(need_mib), _) => Some(WaitReason::NoRoom {

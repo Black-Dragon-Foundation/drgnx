@@ -592,9 +592,9 @@ impl<W: Write + 'static> Serve<W> {
         let Some(c) = self.link.ctl.as_ref() else {
             return Next::Go;
         };
-        let fill = c.sent.is_some()
-            && matches!(c.state, forseti::control::State::Fill)
-            && c.settle_until_ms.is_none();
+        // in `fill`, or draining with a backfill window: the frame sent says it (`takes_pulls`, the hub's rule too)
+        let fill =
+            c.sent.as_ref().is_some_and(StateFrame::takes_pulls) && c.settle_until_ms.is_none();
         let free = match self.free_now() {
             Some(free) if fill => free,
             _ => {
@@ -653,8 +653,8 @@ impl<W: Write + 'static> Serve<W> {
         }
         self.link.version = self.link.version.next();
         self.link.side = Some(self.side(last));
-        // the hub ends the standing pull at a state that is not `fill`: this side ends it with the same frame
-        if !matches!(frame.state, forseti::control::State::Fill) {
+        // the hub ends the standing pull at a state that takes no pulls: this side ends it with the same frame
+        if !frame.takes_pulls() {
             self.link.pulled = None;
         }
         let running: Vec<JobRef> = self

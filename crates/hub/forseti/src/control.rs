@@ -355,32 +355,66 @@ pub struct Backfill {
 /// the room each gives back (its need and its owed growth), until the head fits ([`fits`]' need). None: the head does
 /// not fit even when they all end, so no time bounds a backfill.
 pub fn backfill_window(
-    _f: &Facts,
-    _s: &SizingSettings,
-    _head: &KeyEstimate,
-    _free: i64,
+    f: &Facts,
+    s: &SizingSettings,
+    head: &KeyEstimate,
+    free: i64,
 ) -> Option<Backfill> {
+    let k = Knobs::of(s);
+    let e = est_mib(head, f);
+    let need = (e + k.margin(e)) as i64;
+    // each job's end by estimate and the room it gives back: its need and the owed growth it counts
+    let mut ends: Vec<(f64, i64)> = f
+        .running
+        .iter()
+        .filter_map(|r| {
+            let w = r.est.wall_p95_s?;
+            let owed = owed_of(r, f, k.owed_share);
+            Some(((w - r.elapsed_s).max(0.0), (r.need_mib + owed) as i64))
+        })
+        .collect();
+    ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut room = free;
+    for (left_s, back) in ends {
+        room += back;
+        if room > need {
+            return Some(Backfill {
+                before_s: left_s.floor() as u64,
+                spare_mib: (room - need - 1) as u64,
+            });
+        }
+    }
     None
 }
 
 /// Whether a job with estimate EST may start beside the head a runner drains for, by that runner's FRAME: the frame
 /// has a backfill window, the job has a memory and a wall estimate (a job with none never backfills), and it ends
 /// before the head's room exists or its room is spare then. The room now is the one formula's, judged apart.
-pub fn may_backfill(_est: &KeyEstimate, _frame: &StateFrame) -> bool {
-    false
+pub fn may_backfill(est: &KeyEstimate, frame: &StateFrame) -> bool {
+    let (Some(b), Some(mem), Some(wall)) = (frame.backfill, est.mem_p95_mib, est.wall_p95_s) else {
+        return false;
+    };
+    wall <= b.before_s as f64 || mem <= b.spare_mib
 }
 
 /// The reason FRAME's state holds JOB, with estimate EST, off its machine: [`State::holds`], except that a job that may
 /// backfill ([`may_backfill`]) is not held by the drain for another head.
-pub fn holds_for<'a>(frame: &'a StateFrame, job: &JobId, _est: &KeyEstimate) -> Option<&'a Reason> {
-    frame.state.holds(job)
+pub fn holds_for<'a>(frame: &'a StateFrame, job: &JobId, est: &KeyEstimate) -> Option<&'a Reason> {
+    match frame.state.holds(job) {
+        Some(Reason::Drain { .. }) if may_backfill(est, frame) => None,
+        other => other,
+    }
 }
 
 impl StateFrame {
     /// Whether the runner that said this frame may pull a job: in `fill`, or while it drains with a backfill window. The
     /// runner's pull and the hub's standing pull read this one rule.
     pub fn takes_pulls(&self) -> bool {
-        matches!(self.state, State::Fill)
+        match &self.state {
+            State::Fill => true,
+            State::Hold(Reason::Drain { .. }) => self.backfill.is_some(),
+            _ => false,
+        }
     }
 }
 
@@ -488,13 +522,21 @@ pub fn admit_room(
 /// its need between two steps is near zero.
 pub fn owed(f: &Facts, s: &SizingSettings) -> u64 {
     let k = Knobs::of(s);
-    let sum: u64 = f
-        .running
-        .iter()
-        .filter(|r| r.est.wall_p95_s.is_none_or(|w| r.elapsed_s < w))
-        .map(|r| est_mib(&r.est, f).saturating_sub(r.need_mib.max(r.peak_mib)))
-        .sum();
+    let sum: u64 = f.running.iter().map(|r| growth_of(r, f)).sum();
     (sum as f64 * k.owed_share) as u64
+}
+
+/// The growth running job R can still have: `(est − max(need, peak))⁺` while it is younger than its `wall_p95`.
+fn growth_of(r: &Running, f: &Facts) -> u64 {
+    if r.est.wall_p95_s.is_some_and(|w| r.elapsed_s >= w) {
+        return 0;
+    }
+    est_mib(&r.est, f).saturating_sub(r.need_mib.max(r.peak_mib))
+}
+
+/// R's part of [`owed`], with OWED_SHARE.
+fn owed_of(r: &Running, f: &Facts, owed_share: f64) -> u64 {
+    (growth_of(r, f) as f64 * owed_share) as u64
 }
 
 /// `avail − floor − reserve(role, mode) − owed`, with its terms.

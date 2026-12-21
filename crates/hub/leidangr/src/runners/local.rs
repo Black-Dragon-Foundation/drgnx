@@ -108,7 +108,7 @@ pub fn in_place(
     pulling: bool,
     max_job_mib: Option<u64>,
 ) -> Result<Grant, WaitReason> {
-    if let Some(reason) = frame.state.holds(job) {
+    if let Some(reason) = forseti::control::holds_for(frame, job, est) {
         return Err(reason.wait_reason(frame.mode));
     }
     let min = spec.mem_mib.min;
