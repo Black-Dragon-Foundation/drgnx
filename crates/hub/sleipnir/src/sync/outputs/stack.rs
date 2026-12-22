@@ -300,7 +300,8 @@ impl Pool {
             self.remove_layer(b, &layer);
             return Err(e.into());
         }
-        let meta = self.meta_of(b, reg, &dir);
+        // the lease builds over OVER, the top of its chain: its mtimes come from OVER's source, not the folder's
+        let meta = self.stacked_meta(b, reg, &dir, &over);
         // the stack is the chain of OVER, top first (one layer for a view over a folder whose layers do not stack)
         let mut chain = reg.folder(&id).map(|f| f.chain(&over)).unwrap_or_default();
         chain.reverse();
