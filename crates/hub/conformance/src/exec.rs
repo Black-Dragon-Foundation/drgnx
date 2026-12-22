@@ -2367,9 +2367,9 @@ impl Runner<'_> {
     }
 
     /// `sqlite`: the statements of `sql_file` and `sql` written into the file at `path`, then `query` read on a
-    /// read-only probe. The write never comes from a second writer of a live store: a hub of the case that runs on the
-    /// file makes it itself (`__test_sql`, its store's owner); else a new file is seeded (`urdr::seed`), and an existing
-    /// one that no writer holds is written under its writer lease (`urdr::seed_into`).
+    /// read-only probe. The write never comes from a second writer of a live store: a new file is seeded
+    /// (`urdr::seed`), an existing one that no writer holds is written under its writer lease (`urdr::seed_into`), and
+    /// one that a store of a running hub holds is written by that store's owner (`__test_sql`).
     fn sqlite(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let path = PathBuf::from(self.text(b, idx, step, "path")?);
@@ -2406,22 +2406,25 @@ impl Runner<'_> {
         Ok(())
     }
 
-    /// SCRIPT written into the file at PATH by the one writer it may have ([`Self::sqlite`]).
+    /// SCRIPT written into the file at PATH by the one writer it may have ([`Self::sqlite`]). The file's lease says who
+    /// that is: a refused lease (nothing is written then) means that a store of a live hub holds the file.
     fn write_sql(&mut self, b: &saman::Blocking, path: &Path, script: &str) -> R {
-        let live = self
+        let there = eitri::fs::exists(b, path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let seeded = if there {
+            urdr::seed_into(b, path, script)
+        } else {
+            urdr::seed(b, path, script)
+        };
+        let leased = match seeded {
+            Ok(()) => return Ok(()),
+            Err(e @ urdr::Error::Leased { .. }) => format!("{}: {e}", path.display()),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        let i = self
             .hubs
             .iter_mut()
-            .position(|h| path.starts_with(h.root.path()) && h.exited().is_none());
-        let Some(i) = live else {
-            let there =
-                eitri::fs::exists(b, path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let seeded = if there {
-                urdr::seed_into(b, path, script)
-            } else {
-                urdr::seed(b, path, script)
-            };
-            return seeded.map_err(|e| format!("{}: {e}", path.display()));
-        };
+            .position(|h| path.starts_with(h.root.path()) && h.exited().is_none())
+            .ok_or(leased)?;
         let store = path
             .file_name()
             .and_then(|n| n.to_str())
