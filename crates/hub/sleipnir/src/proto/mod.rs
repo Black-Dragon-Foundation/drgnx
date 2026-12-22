@@ -63,7 +63,9 @@ pub use testprogress::{RunningTest, TestProgress};
 /// same install. 21 holds every change of 20.
 /// 22: the `job` frame's spec carries `derived.cpu_runs`, the count of runs its `cpu_s` came from, which the guard's cpu
 /// stop names; a job that selects rows has no `cpu_s`.
-pub const PROTO_VERSION: u32 = 22;
+/// 23: the `job` frame's spec carries `derived.net_errors`, the lines of a fetch's tool that say the network failed it
+/// (the preset's `[fetch] net-errors`): the hub reads a red fetch whose last lines hold one as `infra: network`.
+pub const PROTO_VERSION: u32 = 23;
 
 #[cfg(test)]
 mod shape;

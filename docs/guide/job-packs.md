@@ -507,6 +507,14 @@ tree = [...] }` to replace those lists, or `deps = false` to turn it off) gets, 
 - when the preset has a `prepare`, the stage's `run` is wrapped so that the preparation runs before it, and the stage
   needs a `run`.
 
+**A fetch that the network failed is no red.** A preset's `[fetch]` table names `net-errors`: plain words that a line of
+its tool's output holds when the network failed the fetch (git's `Could not resolve host`, npm's `ETIMEDOUT`, ...). A
+failed step whose last lines hold one of them ends `infra: network: LINE`, and the next job that needs the artifact
+fetches it again. Any other failure of a fetch is red, and a red fetch is final for its key: the hub never runs the same
+build again for another stage (the key changes when its pins or steps do). A hand-written fetch `[[artifact]]` gets the
+lines of the preset it names (`preset = "git"`), or names its own `net-errors = [...]`. `net-errors` is not in the key:
+a change of it builds nothing again.
+
 **A stage that writes the preset's lock file** gets a resolving fetch instead. A preset's `[fetch]` table may name
 `lock-files` (cargo: `Cargo.lock`) and `resolve-steps`. A stage whose `writes` has a glob that ends in one of those file
 names (`Cargo.lock`, `**/Cargo.lock`) uses the artifact `deps-PRESET-resolve`, not `deps-PRESET`. For cargo, the plain

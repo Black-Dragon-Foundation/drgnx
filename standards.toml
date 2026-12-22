@@ -1098,6 +1098,16 @@ apis = [
 ]
 classes = ["off", "file_effect", "call", "control", "spawn_thread", "spawn_blocking"]
 
+# APIs that one function only may call (rule `one-caller`, docs/develop/standards/files.md "One caller"), in every crate
+# but the API's own. A `syncfs` writes every dirty page of the file system, so its time follows what other jobs wrote (the
+# merge's 90 s, the artifact commit's 201 s, desktop 2026-12-21/22): only the runner's quiet-band sync, which runs when
+# the machine is quiet, may wait so. Any other path commits its own writes (`eitri::commit_metadata`, `eitri::sync::data`).
+[[one_caller]]
+api = "eitri::sync_fs"
+file = "crates/hub/sleipnir/src/sync/outputs/durable.rs"
+caller = "sync_durable"
+why = "the quiet-band sync: a syncfs waits for every other job's dirty pages"
+
 # The layers: a crate may not depend on these, directly or through other workspace crates (cargo metadata).
 # Settings files are read through skipan and key profiles through lykill: the UI crates do not edit TOML files
 # themselves (no `toml_edit`).

@@ -62,9 +62,12 @@ fn io_err(what: &str, p: &Path, e: std::io::Error) -> villa::Error {
 
 /// Every regular file under TREE linked to its blob under ROOT: a file whose content and mode have a blob becomes a
 /// link of it (a new name beside the file, renamed over it, so the file is never missing); one that has none becomes
-/// the blob (a link of it named `<blob>.part`, renamed into place). The tree's bytes and modes do not change. No rename
-/// syncs a directory (two `fsync`s a file made a fetch's commit take ten minutes): the caller syncs the file system once
-/// ([`eitri::sync_fs`]) before the tree appears.
+/// the blob (a link of it named `<blob>.part`, renamed into place). The tree's bytes and modes do not change. The data of
+/// each file that becomes a new blob (or keeps its own bytes beside a damaged blob) is flushed, its own pages only
+/// ([`flush`]); a file that becomes a link of a blob holds that blob's bytes, which are on disk already. No rename syncs a
+/// directory (two `fsync`s a file made a fetch's commit take ten minutes): the caller commits the renames once
+/// ([`eitri::commit_metadata`]) before the tree appears, never with a `syncfs`, whose time follows every other job's
+/// dirty pages (c53: 44 to 201 s for one commit under a build's writes).
 pub(crate) fn share(
     b: &saman::Blocking,
     root: &Path,
@@ -88,6 +91,7 @@ pub(crate) fn share(
             // the name holds the sha, so a blob of another length is damaged: it is not used
             Ok(held) if held.len() != size => {
                 tracing::warn!(blob = %blob.display(), "the blob store: a blob of the wrong length is not used");
+                flush(b, &path)?;
             }
             Ok(_) => {
                 let side = with_suffix(&path, ".drgnx-link");
@@ -103,12 +107,19 @@ pub(crate) fn share(
                 eitri::fs::hard_link(b, &path, &part).map_err(|e| io_err("linking", &part, e))?;
                 eitri::rename_file_unsynced(b, &part, &blob)
                     .map_err(|e| io_err("renaming", &part, e.into()))?;
+                flush(b, &blob)?;
                 done.stored += 1;
             }
             Err(e) => return Err(io_err("reading", &blob, e)),
         }
     }
     Ok(done)
+}
+
+/// The data of the file at P is on disk: its own pages only (`fdatasync`), never the file system's.
+pub(crate) fn flush(b: &saman::Blocking, p: &Path) -> villa::Result<()> {
+    let f = eitri::fs::open(b, p).map_err(|e| io_err("opening", p, e))?;
+    eitri::sync::data(b, &f).map_err(|e| io_err("flushing", p, e))
 }
 
 /// P with SUFFIX added to its file name.

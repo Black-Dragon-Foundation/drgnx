@@ -68,6 +68,13 @@ belongs on a thread that may wait, never on a request or control path. The scann
 `.sync_all()`, `.sync_data()` (with no argument) and a call of `fsync`, `fdatasync` or `syncfs` outside `eitri`. A store's
 WAL is flushed only by `urdr`'s sync thread (`docs/develop/standards/store.md`, "One checkpoint policy").
 
+**One caller.** `eitri::sync_fs` (one `syncfs`) writes every dirty page of the file system, so its time follows what every
+other writer left: 90 s for a merge of 76 entries and 201 s for one artifact commit under a build's writes (desktop,
+2026-12-21 and 22). The table's `[[one_caller]]` row names the one function that may call it (the runner's quiet-band
+sync, `sync_durable`), and the scanner rule `one-caller` refuses every other call in every crate but `eitri` (a test's call
+is no finding). A path that needs its own writes durable flushes their data (`eitri::sync::data`, its own pages only) and
+commits its renames (`eitri::commit_metadata`). A new API of that kind gets its own row.
+
 **`eitri::fs`** is the same calls in the `io::Result` form, for code that reports `std::io::Error`: `write`, `write_mode`
 (a private file; the new file has exactly the mode), `write_in_place` (a file a lock is held on), `write_via` (the caller
 names the temporary), `write_atomic`, `read`, `read_to_string`, `read_sys_to_string`, `rename`, `append` and

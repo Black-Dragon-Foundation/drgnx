@@ -68,6 +68,14 @@ thread_local! {
     static FS_SYNCS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// How many metadata commits this thread made ([`crate::commit_metadata`]).
     pub(crate) static COMMITS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// How many files' data this thread flushed ([`crate::sync::data`]).
+    pub(crate) static DATA_SYNCS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// How many files' data this thread has flushed with [`crate::sync::data`] (a test counts the difference over a step).
+#[cfg(any(test, feature = "test-support"))]
+pub fn data_syncs() -> u32 {
+    DATA_SYNCS.with(std::cell::Cell::get)
 }
 
 /// How many directory syncs this thread has made (a test counts the difference over a step).

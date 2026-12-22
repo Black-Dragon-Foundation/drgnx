@@ -140,6 +140,10 @@ pub struct FetchDecl {
     pub config: Vec<String>,
     /// The network the fetch gets (`host:port`).
     pub hosts: Vec<String>,
+    /// `net-errors`: plain substrings that a line of the tool's output holds when the network failed it (no name, no
+    /// route, a time-out, a reset, a TLS fault). A failed step whose output tail has such a line ends `infra: network`,
+    /// not red: a red fetch is final for its key, a network fault is not ([`forseti::classify::fetch_network`]).
+    pub net_errors: Vec<String>,
     /// The fetch's commands and environment. A fetch writes `{out}`, the artifact's own folder: all of it is kept.
     pub steps: Vec<Vec<String>>,
     pub fetch_env: Vec<(String, String)>,
@@ -214,6 +218,7 @@ const FETCH: &[&str] = &[
     "tree",
     "config",
     "hosts",
+    "net-errors",
     "steps",
     "fetch-env",
     "use",
@@ -577,6 +582,7 @@ fn fetch_decl(cx: &mut Cx, item: &Item) -> Option<FetchDecl> {
         tree: list(cx, "tree"),
         config: list(cx, "config"),
         hosts: list(cx, "hosts"),
+        net_errors: list(cx, "net-errors"),
         steps: t
             .get("steps")
             .map(|i| argvs(cx, i, "steps"))
