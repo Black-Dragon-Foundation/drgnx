@@ -387,7 +387,7 @@ mod tests {
         let env = file(&all, "/etc/drgnx/watchdog.env");
         assert_eq!(
             env,
-            "DRGNX_WATCHDOG_PROVIDER=gcp\nDRGNX_WATCHDOG_IDLE=900\nDRGNX_WATCHDOG_LIFETIME=28800\nDRGNX_WATCHDOG_UNATTENDED=7200\n"
+            "DRGNX_WATCHDOG_PROVIDER=gcp\nDRGNX_WATCHDOG_IDLE=900\nDRGNX_WATCHDOG_LIFETIME=28800\nDRGNX_WATCHDOG_UNATTENDED=7200\nDRGNX_WATCHDOG_POLL=5\nDRGNX_WATCHDOG_POWEROFF_LIMIT=60\n"
         );
         let wd = unit(&cfg, "drgnx-watchdog.service");
         assert_eq!(wd["enabled"], true);

@@ -8,7 +8,6 @@ use super::platform::Platform;
 use super::{Config, Next, Serve, presence};
 use crate::proto::Frame;
 use std::io::Write;
-use stund::Instant;
 
 /// What the platform or the link's writer tells the loop, as the driver gives it.
 pub enum HandEvent {
@@ -55,7 +54,7 @@ impl<W: Write + 'static> Hand<W> {
     /// A frame from the hub, as the loop takes it.
     pub fn frame(&mut self, b: &saman::Blocking, f: Frame) -> bool {
         let _plane = saman::plane::enter("serve-loop");
-        self.s.last_frame = Instant::now();
+        self.s.last_frame = stund::Instant::now();
         self.s.heard(&f);
         self.s.handle(b, f) == Next::Go
     }

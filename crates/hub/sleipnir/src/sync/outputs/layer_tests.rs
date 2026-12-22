@@ -1810,9 +1810,9 @@ fn an_output_link_merges_as_a_link_and_the_next_one_replaces_it() {
             Path::new("../libfoo.so.1")
         );
         assert_eq!(
-            eitri::fs::read_to_string(b, lower.join("libfoo.so")).unwrap(),
+            text(b, &lower.join("libfoo.so.1")),
             "elf",
-            "the next job reads through the link"
+            "the next job reads the file the link names"
         );
         // the next job's output points the link elsewhere: the old link is set aside, never followed
         eitri::fs::create_dir_all(b, t.join("upper2")).unwrap();
@@ -1908,9 +1908,10 @@ fn the_links_check_of_a_merge_reads_each_directory_once_and_each_link_twice() {
             Path::new("f0")
         );
         assert_eq!(
-            eitri::fs::read_to_string(b, t.join("lower/top3")).unwrap(),
-            "x"
+            eitri::fs::read_link(b, t.join("lower/top3")).unwrap(),
+            Path::new("d3/f1")
         );
+        assert_eq!(text(b, &t.join("lower/d3/f1")), "x");
     })
     .unwrap();
 }
