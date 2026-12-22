@@ -2394,12 +2394,8 @@ pub(crate) mod tests {
                 assert!(matches!(mine, Err(WriteError::Retryable(_))), "{mine:?}");
                 assert!(!look.is_finished(), "the look waits for the lock");
                 look.abort();
-                let end = look.await;
-                assert!(
-                    end.as_ref()
-                        .is_err_and(|e| e.kind() == villa::Kind::Cancelled),
-                    "{end:?}"
-                );
+                let end = format!("{:?}", look.await.unwrap_err());
+                assert!(end.contains("Cancelled"), "{end}");
                 stop(w).await;
                 c.execute_batch("commit").unwrap();
                 assert_eq!(values(&path), vec![1, 2]);
