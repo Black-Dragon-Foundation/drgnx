@@ -120,12 +120,6 @@ pub(super) fn committed(
         cost_s,
     }
 }
-/// How long a timer pass may spend sizing the register's items.
-const MEASURE_BUDGET: Duration = Duration::from_secs(5);
-
-/// How long a report may spend sizing the user's `disk.report-paths`.
-const FOREIGN_BUDGET: Duration = Duration::from_secs(5);
-
 /// What `serve` keeps of the disk between passes.
 pub(super) struct DiskState {
     /// The hub's last pins (`learned_at`: when they came).
@@ -165,8 +159,14 @@ impl DiskState {
             );
         }
         // what the last run left half done (a removal, an item being made) ends or goes back, read from the register
+        // the first check comes soon after the start: the policy's `disk.first-check` (the hub's last one, else the
+        // built-in value)
+        let mut first_check = Duration::from_secs(forseti::disk::policy::FIRST_CHECK_S);
         match Register::open(b, root) {
             Ok(mut reg) => {
+                if let Some(p) = reg.policy() {
+                    first_check = Duration::from_secs(p.first_check_s);
+                }
                 // a boot id other than the register's last is a reboot: the reboot rule runs in the same pass
                 let n = sg::restart_on_boot(b, &mut reg, boot);
                 // an idle runner has no free-space timer: what the register holds for a folder that is not there (a moved
@@ -196,8 +196,7 @@ impl DiskState {
             last_pass: now,
             pass: fpass::PassState::Idle,
             pending: vec![],
-            // the first check comes soon after the start
-            next_check: Some(FIRST_CHECK),
+            next_check: Some(first_check),
             last_free: None,
             copies: super::copies::Copies::default(),
             short: None,
@@ -205,9 +204,6 @@ impl DiskState {
         }
     }
 }
-
-/// The first free-space check after `serve`'s start.
-const FIRST_CHECK: Duration = Duration::from_secs(60);
 
 /// Whether item ID is in use at its removal: LIVE (what runs here now) names it. A job folder's hold is read when the
 /// pass plans ([`job_folder_holds`]): an attempt that starts meanwhile has a folder of its own, never a planned one.
@@ -624,7 +620,8 @@ impl Ctx {
         let ours = forseti::disk::freed::ours(&items);
         // what other programs hold is read within a time budget and never planned
         let start = stund::now();
-        let out_of_time = || stund::now().saturating_sub(start) >= FOREIGN_BUDGET;
+        let budget = Duration::from_secs(policy.foreign_budget_s);
+        let out_of_time = || stund::now().saturating_sub(start) >= budget;
         // a pass that removes items adds no disk load of its own: podman's figures wait for the next report
         let mut foreign = probe_image_store
             .then(|| self.platform.podman_df(b))
@@ -698,8 +695,9 @@ impl Ctx {
         let (Ok(mut reg), Ok(df)) = (Register::open(b, root), self.platform.df(b, root)) else {
             return (None, 0);
         };
-        let measured = reg.measure(b, MEASURE_BUDGET);
-        let why = fpass::why_due(&reg.items(), &self.disk_policy_for(b, df.total), df, 0);
+        let policy = self.disk_policy_for(b, df.total);
+        let measured = reg.measure(b, Duration::from_secs(policy.measure_budget_s));
+        let why = fpass::why_due(&reg.items(), &policy, df, 0);
         (why, measured)
     }
 
@@ -898,10 +896,12 @@ impl Ctx {
                     rel.display()
                 );
             }
-            // the folders that vanished leave the register in `reconcile`; the sizes still unread are read now
-            reg.measure(b, MEASURE_BUDGET);
+            // the folders that vanished leave the register in `reconcile`; the sizes still unread are read now, within the
+            // policy's `disk.measure-budget` (the built-in policy's when `df` failed)
+            let policy = self.disk_policy_for(b, df.as_ref().map_or(0, |d| d.total));
+            reg.measure(b, Duration::from_secs(policy.measure_budget_s));
             if let Some(df) = df {
-                why = fpass::why_due(&reg.items(), &self.disk_policy_for(b, df.total), df, 0);
+                why = fpass::why_due(&reg.items(), &policy, df, 0);
             }
         }
         TimerRead { df, why }

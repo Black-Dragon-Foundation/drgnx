@@ -233,7 +233,10 @@ user file alone.
   output folder is a plain copy only up to this size, else it starts empty), `disk.unset-floor` (default `"20%"`: the part of a kind's budget kept for projects that set no
   share), `disk.report-paths` (paths to size and show, never to remove).
 - **Pace.** `disk.max-removals`, `disk.max-pass`, `disk.pace-io`, `disk.pace-max`, `disk.idle-delay`,
-  `disk.keep-uncollected`, and `disk.check` (`"auto"`, `"events"` or a time).
+  `disk.keep-uncollected`, and `disk.check` (`"auto"`, `"events"` or a time). `disk.first-check` (default 60 s) is when a
+  runner's first free-space check comes after its start; `disk.measure-budget` (5 s) bounds the time one check spends
+  sizing new items (the rest wait for the next), and `disk.foreign-budget` (5 s) the time a report spends sizing
+  `disk.report-paths`. A mirror (`git/`) that no job used for 14 days goes (`disk.kinds.mirror.max-age`).
 - **Kinds.** `disk.kinds.<kind>.style` (`value`, `lru` or `never`), `.max`, `.max-age`, `.keep-newest`, `.keep`,
   `.min-age`, `.half-life`, `.cost-prior`, and `.share` for the kinds that stand for a budget class. The kinds are the
   ones `ratatoskr runner disk` lists (`artifact`, `image`, `output`, `job-folder`, `model`, `debug-run`, `shadow-repo`,
