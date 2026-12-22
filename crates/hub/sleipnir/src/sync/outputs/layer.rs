@@ -53,7 +53,7 @@ pub struct Pooled {
 }
 
 /// A job's layer over a pool folder.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Layer {
     /// What the job writes: the upper layer.
     pub upper: PathBuf,

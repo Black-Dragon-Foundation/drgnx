@@ -79,6 +79,8 @@ pub(super) struct Returned {
 pub(super) struct Hello {
     pub missing: Vec<crate::proto::Missing>,
     pub found: Vec<attempts::Found>,
+    /// The pool folders of the running ones ([`Ctx::lent_again`]).
+    pub lent: BTreeMap<AttemptKey, PoolLent>,
     pub boot_id: String,
     pub linger: bool,
     /// The machine's one ceiling ([`Ctx::ceiling_mib`]), sent in `hello-ok`.
@@ -202,6 +204,29 @@ impl Ctx {
         attempts::scan_held(b, &self.cfg.root, &|u| self.platform.active(b, u), &held)
             .into_iter()
             .filter(|f| f.meta.hub_id == self.cfg.hub_id)
+            .collect()
+    }
+
+    /// The pool folders of the running attempts of FOUND, taken up again from their folders ([`outputs::again`]). An
+    /// attempt whose leases do not read runs on without them: its layers end as not good.
+    pub(super) fn lent_again(
+        &self,
+        b: &saman::Blocking,
+        found: &[attempts::Found],
+    ) -> BTreeMap<AttemptKey, PoolLent> {
+        found
+            .iter()
+            .filter(|f| f.state == crate::proto::AttemptState::Running)
+            .filter_map(|f| {
+                let lent = outputs::again::take_up(b, &self.cfg.root, &f.dir);
+                match lent {
+                    Ok(lent) => Some(((f.meta.r.job.clone(), f.meta.r.attempt), lent?)),
+                    Err(e) => {
+                        annall::eline!("sleipnir serve: {}: its leases: {e}", f.meta.r.job);
+                        None
+                    }
+                }
+            })
             .collect()
     }
 
@@ -382,11 +407,16 @@ impl Ctx {
             Ok(leases) => {
                 note("the pool's hold file", outputs::write_hold(b, dir, &leases));
                 self.record_lend(b, dir, meta, &outputs::Lend::of(&leases));
-                Ok(Some(PoolLent {
+                let lent = PoolLent {
                     leases,
                     worktree,
                     tree,
-                }))
+                };
+                note(
+                    "the pool's lease file",
+                    outputs::again::write(b, dir, &lent),
+                );
+                Ok(Some(lent))
             }
             Err(outputs::BorrowError::Busy(forseti::WaitReason::MergeWaiting {
                 output,

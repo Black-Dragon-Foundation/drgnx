@@ -73,7 +73,7 @@ use crate::proto::{
 };
 use crate::sync::bundle::Receiver;
 use crate::sync::capture::Entry;
-use crate::sync::outputs;
+use crate::sync::outputs::again::Lent as PoolLent;
 use crate::sync::slot;
 use attempts::Meta;
 use forseti::{Limits, MachineRole, Verdict};
@@ -343,8 +343,8 @@ struct Live {
     /// The read lock on the slot its running job reads, from the checkout until the attempt goes from here (its
     /// job-exec holds its own for the job's life).
     slot_held: Option<slot::Held>,
-    /// The output folders the pool lent it, from the start until its result; in memory only (a `serve` that restarts
-    /// loses them: the folders' manifests stay unknown and the next borrow touches them whole).
+    /// The output folders the pool lent it, from the start until its result. A `serve` that starts again takes them up
+    /// from the attempt's folder ([`crate::sync::outputs::again`]).
     pool: Option<PoolLent>,
     /// What the hub is told of its tests and its CPU life (taken out while a pump reads its log).
     tests: testfeed::Attempt,
@@ -369,14 +369,6 @@ impl Drop for CleanEnd {
     fn drop(&mut self) {
         saman::delivered(self.0.send(Event::Cleaned), "cleanup end");
     }
-}
-
-/// The output-pool folders an attempt holds, and what they are released with.
-struct PoolLent {
-    leases: Vec<outputs::Lease>,
-    /// The attempt's worktree and the files it read (path, blob id).
-    worktree: String,
-    tree: Vec<(String, String)>,
 }
 
 /// How long an attempt whose units were listed waits for the hub's plan before it runs as it is, seconds.
@@ -841,12 +833,19 @@ impl<W: Write + 'static> Serve<W> {
     /// Takes on this hub's running attempts (another `serve` started them), so admission counts them.
     /// Its last start too: the gap between starts holds across `serve` processes.
     fn load_running(&mut self, b: &saman::Blocking) {
-        let found = self.ctx().ours(b, &self.held());
-        self.take_running(found);
+        let ctx = self.ctx();
+        let found = ctx.ours(b, &self.held());
+        let lent = ctx.lent_again(b, &found);
+        self.take_running(found, lent);
     }
 
-    /// [`Serve::load_running`] of FOUND, this hub's attempts in the folder as a scan found them.
-    fn take_running(&mut self, found: Vec<attempts::Found>) {
+    /// [`Serve::load_running`] of FOUND, this hub's attempts in the folder as a scan found them, with the pool folders LENT
+    /// of the running ones.
+    fn take_running(
+        &mut self,
+        found: Vec<attempts::Found>,
+        mut lent: BTreeMap<calls::AttemptKey, PoolLent>,
+    ) {
         for f in found {
             // a build that ended while no `serve` ran is taken up too: its end (the artifact's commit) is still owed
             let owes_commit = f.state == AttemptState::Finished
@@ -861,10 +860,12 @@ impl<W: Write + 'static> Serve<W> {
                 // what the controller did to it (slowed, frozen) stands across the restart: the record says it, and the
                 // controller's start rebuilds its state from the facts that carry it
                 let control = act::HeldControl::restored(f.control);
-                self.live
-                    .entry(key)
-                    .or_insert(Live::new(f.dir, f.meta))
-                    .control = control;
+                let pool = lent.remove(&key);
+                let l = self.live.entry(key).or_insert(Live::new(f.dir, f.meta));
+                l.control = control;
+                if pool.is_some() {
+                    l.pool = pool;
+                }
             }
         }
     }
@@ -1115,16 +1116,20 @@ impl<W: Write + 'static> Serve<W> {
             &calls::PROBE,
             "hello",
             None,
-            move |b| Hello {
-                missing: {
-                    let mut m = ctx.platform.contract(b).err().unwrap_or_default();
-                    m.extend(disk::unreadable_state(b, &ctx.cfg.root));
-                    m
-                },
-                found: ctx.ours(b, &held),
-                boot_id: ctx.platform.boot_id(b),
-                linger: ctx.platform.survives_link(b),
-                ceiling_mib: ctx.ceiling_mib(b),
+            move |b| {
+                let found = ctx.ours(b, &held);
+                Hello {
+                    missing: {
+                        let mut m = ctx.platform.contract(b).err().unwrap_or_default();
+                        m.extend(disk::unreadable_state(b, &ctx.cfg.root));
+                        m
+                    },
+                    lent: ctx.lent_again(b, &found),
+                    found,
+                    boot_id: ctx.platform.boot_id(b),
+                    linger: ctx.platform.survives_link(b),
+                    ceiling_mib: ctx.ceiling_mib(b),
+                }
             },
             |s, b, done| match done {
                 Ok(h) => s.helloed(b, h),
@@ -1148,7 +1153,7 @@ impl<W: Write + 'static> Serve<W> {
             .filter(|f| !f.settled_with_hub())
             .map(attempts::Found::info)
             .collect();
-        self.take_running(h.found);
+        self.take_running(h.found, h.lent);
         // the pool writes the jobs' slice's ceiling at each hello; the runner slice's weights are the mode's, written at
         // the first look and at each change of mode (5.3.6), never here
         if h.ceiling_mib > 0 {

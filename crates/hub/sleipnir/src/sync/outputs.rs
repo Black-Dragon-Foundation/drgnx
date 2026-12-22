@@ -290,6 +290,7 @@ pub struct Pool {
 #[cfg(test)]
 type CopyProbe = std::sync::Arc<dyn Fn(&saman::Blocking, &Path) -> villa::Result<()> + Send + Sync>;
 
+pub mod again;
 #[cfg(test)]
 mod closest_tests;
 pub mod durable;

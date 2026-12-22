@@ -17,7 +17,7 @@ use super::*;
 pub const MARK: &str = "scratch";
 
 /// What a lease leaves when it ends.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LeaseKind {
     /// The folder is the stage's from now on ([`Pick::Stage`]): it keeps what the job built.
     #[default]
