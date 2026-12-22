@@ -53,6 +53,7 @@ pub const SCAN_RULES: &[&str] = &[
     "raw-graph-write",
     "no-sqlite-open",
     "no-checkpoint-outside-sync",
+    "reopen-without-end",
     "no-content-length-framing",
     "no-listener-outside-owner",
     // the state types' rule (`state_types.rs`): the `[[state_type]]` rows, always enforced
