@@ -17,6 +17,7 @@ use super::probe::CgroupStat;
 use super::progress::{self, GuardLimits, Tracker};
 use super::result::{ResultJson, RowResult};
 use super::slices;
+use super::unit;
 use forseti::classify::{ExitEvidence, infra};
 use forseti::phase_row::name;
 use forseti::{Expect, Grant, Verdict};
@@ -245,9 +246,31 @@ pub struct Control {
     /// one store (a restart reads it here), written only after the pause took.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by_user: Option<String>,
+    /// Paused by the user since this time (the wall clock, ms); its time joins `frozen_ms` at the resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_since_ms: Option<u64>,
 }
 
 impl Control {
+    /// The attempt is held now, by the controller's freeze or by the user's pause: its processes stand still.
+    pub fn held(&self) -> bool {
+        self.frozen_since_ms.is_some() || self.by_user.is_some()
+    }
+
+    /// BY paused it at NOW_MS (the user's `jobs pause`).
+    pub fn paused(&mut self, by: String, now_ms: u64) {
+        self.by_user = Some(by);
+        self.paused_since_ms = Some(now_ms);
+    }
+
+    /// The user's pause ended at NOW_MS: its time is frozen time from here on.
+    pub fn resumed(&mut self, now_ms: u64) {
+        self.by_user = None;
+        if let Some(since) = self.paused_since_ms.take() {
+            self.frozen_ms += now_ms.saturating_sub(since);
+        }
+    }
+
     /// The record in DIR; an attempt with none (or one that does not read) has had nothing done to it.
     pub fn read(b: &saman::Blocking, dir: &Path) -> Control {
         eitri::fs::read_to_string(b, dir.join(CONTROL))
@@ -262,9 +285,11 @@ impl Control {
         write_atomic(b, dir, CONTROL, text.as_bytes())
     }
 
-    /// All the time it was frozen at NOW_MS (the wall clock): the freezes that ended and the one that stands.
+    /// All the time it was held at NOW_MS (the wall clock): the freezes and the pauses that ended and the one that stands
+    /// (the freezer takes only one at a time).
     pub fn frozen_total_ms(&self, now_ms: u64) -> u64 {
-        self.frozen_ms + self.frozen_since_ms.map_or(0, |s| now_ms.saturating_sub(s))
+        let since = self.frozen_since_ms.or(self.paused_since_ms);
+        self.frozen_ms + since.map_or(0, |s| now_ms.saturating_sub(s))
     }
 }
 
@@ -665,6 +690,8 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
     let mut next = period;
     // the frozen time of the last thaw the guard was started again for
     let mut thawed_ms = Control::read(b, dir).frozen_ms;
+    // where systemd ends the unit, in the job's run time ([`unit_end`])
+    let mut unit_ends = Duration::from_secs(spec.timeout_s + unit::UNIT_SLACK_S);
     // the setup ends here: the command starts (or never will)
     rows.push(phases::row(name::SETUP, &setup_lap));
     let command_lap = stund::Lap::start();
@@ -766,14 +793,19 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
                         break;
                     }
                     let at = t0.elapsed();
-                    if ctl.frozen_since_ms.is_none() && ctl.frozen_ms != thawed_ms {
+                    // systemd's own limit on the unit counts the frozen time: it is moved with the box
+                    if let Some(end) = unit_end(boxed, spec.timeout_s, unit_ends) {
+                        unit_ends = end;
+                        unit::extend(end.saturating_sub(at));
+                    }
+                    if !ctl.held() && ctl.frozen_ms != thawed_ms {
                         // a thaw: the guard starts again from now, so the frozen time is no stall
                         thawed_ms = ctl.frozen_ms;
                         last = progress::read(b, at, slice_dir, &logs, &last);
                         tracker = Tracker::new(last);
                         next = at + period;
                     }
-                    if ctl.frozen_since_ms.is_none() && at >= next {
+                    if !ctl.held() && at >= next {
                         next = at + period;
                         last = progress::read(b, at, slice_dir, &logs, &last);
                         let stopped = tracker.see(last, &limits);
@@ -804,8 +836,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
                     }
                     // wait for the next word; the bounds with no event are the guard's next reading, the time box and the
                     // look at the job's memory ([`jobwait::PEAK_EVERY`])
-                    let within =
-                        wait_bound(t0.elapsed(), next, boxed, ctl.frozen_since_ms.is_some());
+                    let within = wait_bound(t0.elapsed(), next, boxed, ctl.held());
                     match &wait {
                         Some(w) => {
                             w.until(b, within);
@@ -1134,6 +1165,16 @@ fn judge_run(
         disturbed,
         log: spec.log.display().to_string(),
     }
+}
+
+/// The new end of the unit (`RuntimeMaxSec`, in the job's run time) when the time box BOXED of a job with a limit of
+/// TIMEOUT_S seconds has grown by frozen time: the slack past the box, as at the unit's start. None while the end TOLD last
+/// is at most half the slack short of it (one word to systemd for each half minute of a freeze), and for a job never
+/// frozen.
+fn unit_end(boxed: Duration, timeout_s: u64, told: Duration) -> Option<Duration> {
+    let slack = Duration::from_secs(unit::UNIT_SLACK_S);
+    (boxed > Duration::from_secs(timeout_s.max(1)) && told < boxed + slack / 2)
+        .then(|| boxed + slack)
 }
 
 /// How long job-exec's wait may last at AT (the job's run time): the look at the job's memory
@@ -1676,6 +1717,38 @@ mod tests {
             );
         })
         .unwrap();
+    }
+
+    /// [D] (desktop, 2026-12-22: two jobs the user had paused ended `infra: stuck (stall)` after 20 minutes) A user's pause
+    /// holds the job as a freeze does: the guard does not read it, and its time is not run time, while it stands and after.
+    #[test]
+    fn a_users_pause_is_not_run_time() {
+        let mut c = Control::default();
+        assert!(!c.held());
+        c.paused("you".into(), 1_000_000);
+        assert!(c.held(), "the guard leaves a paused job alone");
+        assert_eq!(time_box(600, &c, 1_030_000), Duration::from_secs(630));
+        c.resumed(1_120_000);
+        assert!(!c.held());
+        assert_eq!(c.by_user, None);
+        assert_eq!(c.frozen_ms, 120_000, "the guard starts again at the resume");
+        assert_eq!(time_box(600, &c, 9_000_000), Duration::from_secs(720));
+    }
+
+    /// [D] pure: systemd's limit on the unit is 60 s past the box, so a long freeze moves it with the box; a job never
+    /// frozen sends no word, and a freeze one word for each half of the slack.
+    #[test]
+    fn the_units_own_limit_moves_with_the_box_of_a_frozen_job() {
+        let s = Duration::from_secs;
+        assert_eq!(unit_end(s(600), 600, s(660)), None);
+        assert_eq!(
+            unit_end(s(620), 600, s(660)),
+            None,
+            "half the slack is left"
+        );
+        assert_eq!(unit_end(s(640), 600, s(660)), Some(s(700)));
+        assert_eq!(unit_end(s(660), 600, s(700)), None);
+        assert_eq!(unit_end(s(7200), 600, s(700)), Some(s(7260)));
     }
 
     const MIB: u64 = 1024 * 1024;

@@ -115,8 +115,6 @@ fn passes_of(root: &Path) -> u64 {
 
 /// The slice root of every runner's jobs: `drgnx-runner.slice`, `drgnx-runner-work-<id>.slice`.
 pub const SLICE_ROOT: &str = "drgnx-runner";
-/// A unit's `RuntimeMaxSec` past the job's timeout: job-exec's own timeout writes the verdict first.
-pub const UNIT_SLACK_S: u64 = 60;
 /// The most log chunks one attempt sends per tick, so one busy log never starves the others.
 const CHUNKS_PER_TICK: usize = 8;
 

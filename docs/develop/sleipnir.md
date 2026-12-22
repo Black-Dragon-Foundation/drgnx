@@ -2375,7 +2375,10 @@ emptied. The hub stores btrfs readings in `disk_fs` (30 days) and `disk_eviction
   mark of the user's goes on.
 - **Frozen time is not run time.** job-exec reads the record at each wake: the time box grows by the frozen time
   (`jobexec::time_box`), the progress guard skips while the job is frozen and starts again at a thaw, and the hub's box
-  grows by the `frozen_ms` of `thawed`.
+  grows by the `frozen_ms` of `thawed`. The user's pause counts the same (`Control::held`, `paused_since_ms`): two jobs
+  paused for a disk test ended `infra: stuck (stall)` after 20 minutes (desktop, 2026-12-22). systemd counts the frozen
+  time too, so job-exec moves its unit's `RuntimeMaxSec` with the box (`EXTEND_TIMEOUT_USEC` through `NotifyAccess=main`,
+  `unit::extend`).
 - **`tmp = "disk"`** (a scheduling-only stage field) mounts the attempt's own `tmp` folder at `/tmp` (`rw,Z`) in place
   of the memory tmpfs. **`host` stages** run with no container (`Plan::Host`: argv, env and cwd expanded with the
   host's paths), in their own scope under the same guard; the hub places them only on `mine` runners whose project
@@ -2588,7 +2591,7 @@ deadline. After any loss of the hub's knowledge, the runner's `hello-ok` list de
 | Link lost (hub sees `Detached`) | the phase keeps its start and its time box's end (`Detached::kept`); the runner holds the freeze | the same |
 | Hub restart (a new link, a new hello) | the list says `frozen` with `by`: the job is `Frozen` again | the list says `frozen` with the figures: the same |
 | Serve restart (the runner's process) | the freeze stands; the list says `frozen` | the freeze stands: the new controller reads the record and thaws it by its own rule |
-| Its time box | runs on: the clock ends it at the deadline (`due_of`) | stops while frozen: the box grows by the frozen time on both sides; the hub's deadline is a backstop (the box left and `freeze-max`) |
+| Its time box | stops while paused, on the runner as for a freeze; the hub has no deadline for it (`FrozenWhy::has_deadline`): it waits for the user | stops while frozen: the box grows by the frozen time on both sides; the hub's deadline is a backstop (the box left and `freeze-max`) |
 | Calm memory | nothing: only `jobs resume` | the runner's thaw, then `thawed` |
 | A fail after it | the job's own | the job runs once more, exempt from the retry limits and no fail (`transition::freeze_rerun`) |
 

@@ -801,7 +801,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 ..
             },
             Event::Clock,
-        ) if now >= *deadline => {
+        ) if now >= *deadline && why.has_deadline() => {
             let detail = format!("its time box ended while it was frozen ({})", why.text());
             let (ended, mut fx) = end_with(
                 Verdict::Infra(forseti::classify::infra::EXTERNAL_LOAD.into()),

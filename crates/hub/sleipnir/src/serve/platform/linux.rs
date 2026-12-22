@@ -1,7 +1,7 @@
 //! [`LinuxPlatform`]: transient systemd user units in job slices, containers under rootless podman, cgroups and PSI.
 
 use super::super::attempts::LOG;
-use super::super::{Config, NET_ALLOW, Pins, SLICE_ROOT, UNIT_SLACK_S};
+use super::super::{Config, NET_ALLOW, Pins, SLICE_ROOT};
 use super::super::{cleanup, cleanup_host};
 use super::{LaunchReq, Platform};
 use crate::linux::cachestats;
@@ -862,7 +862,7 @@ impl Platform for LinuxPlatform {
                 id: id.clone(),
                 attempt: meta.r.attempt,
                 slice,
-                runtime_max_s: meta.spec.timeout_s + UNIT_SLACK_S,
+                runtime_max_s: meta.spec.timeout_s + unit::UNIT_SLACK_S,
                 log,
                 env: vec![],
                 argv: vec![

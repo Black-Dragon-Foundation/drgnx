@@ -409,7 +409,8 @@ impl<W: Write + 'static> Serve<W> {
     /// The user's `jobs pause` (the hub's `freeze` frame) of attempt R by BY: the `disturbed` mark and the freezer, then
     /// (once it took) the record's `by_user` (the pause's one store: a restart reads it there) and the hub's `froze` with
     /// BY. A freeze the platform refused records nothing and tells the hub nothing, so the next `freeze` asks again. Only
-    /// the hub's `thaw` lets it go. An attempt the user paused already is not frozen again.
+    /// the hub's `thaw` lets it go. An attempt the user paused already is not frozen again. The paused time is no run time
+    /// ([`jobexec::Control::paused`]): neither the time box nor the progress guard ends a paused job.
     pub(super) fn user_pause(&mut self, r: &JobRef, by: String) {
         let job = JobId(r.job.clone());
         let (Some((r, dir)), Some(rec)) = (self.acted_on(&job), self.control_of(&job)) else {
@@ -430,7 +431,8 @@ impl<W: Write + 'static> Serve<W> {
             "pause",
             &job,
             Some(act),
-            move |c| c.by_user = Some(who),
+            // from when it took: the job ran until then
+            move |c| c.paused(who, jobexec::wall_ms()),
             move |s, done| match done {
                 Ok(()) => {
                     s.mark(&r.job, "paused", &by);
@@ -466,11 +468,13 @@ impl<W: Write + 'static> Serve<W> {
         };
         let (platform, id) = (self.platform.clone(), r.run_id());
         let act: Work = Box::new(move |b| platform.unpause(b, &id));
+        // to before the act: from then on the job may run
+        let now = jobexec::wall_ms();
         self.acted(
             "resume",
             &job,
             Some(act),
-            |c| c.by_user = None,
+            move |c| c.resumed(now),
             move |s, done| {
                 match done {
                     Ok(()) => s.mark(&r.job, "resumed", ""),
