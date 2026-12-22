@@ -886,9 +886,15 @@ mod tests {
     fn a_row_must_name_what_exists_and_a_loop_must_have_a_row() {
         let (r, f) = good();
         assert!(
-            check(&[r.clone()], &[], &LoopsTable::default(), &files(&f), true)
-                .findings
-                .is_empty()
+            check(
+                std::slice::from_ref(&r),
+                &[],
+                &LoopsTable::default(),
+                &files(&f),
+                true
+            )
+            .findings
+            .is_empty()
         );
         let mut gone = r.clone();
         gone.step = "crates/a/src/step.rs::nope".into();
@@ -993,7 +999,7 @@ mod tests {
             check(&[], &[], &t, &f, false)
                 .findings
                 .iter()
-                .all(|f| f.file != PathBuf::from("standards.toml")),
+                .all(|f| f.file != std::path::Path::new("standards.toml")),
             "a partial run proves no zero"
         );
     }
@@ -1015,8 +1021,8 @@ mod tests {
         ));
         f.push(("crates/a/src/other.rs", "fn r() { read(\"/proc/pressure/io\"); }\n#[cfg(test)]\nmod t { const X: &str = \"memory.pressure\"; }\n"));
         let o = check(
-            &[r.clone()],
-            &[sig.clone()],
+            std::slice::from_ref(&r),
+            std::slice::from_ref(&sig),
             &LoopsTable::default(),
             &files(&f),
             true,
