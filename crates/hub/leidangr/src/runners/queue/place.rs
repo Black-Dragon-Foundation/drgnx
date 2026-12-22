@@ -112,7 +112,7 @@ impl Queue {
         t.outcomes.append(&mut st.outbox);
         // the store's retention (the old ended jobs and every table that grows beside them), at the first tick and once a
         // day, by the bounds the settings say now
-        if now.saturating_sub(st.store_pruned) >= 24 * 3600 {
+        if now >= jb::retention::next_run(st.store_pruned, now) {
             st.store_pruned = now;
             let bounds = st.retention.as_ref().map_or_else(Default::default, |r| r());
             if let Err(e) = st.store.retain(bounds, now) {

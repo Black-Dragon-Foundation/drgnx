@@ -395,6 +395,53 @@ fn the_frozen_inputs_of_an_ended_job_go_with_its_end() {
     .unwrap();
 }
 
+// [D] tmpfs file (the installed hub's start, 2026-12-22: 24 MB of `job_listing` read, none of a live job): a start reads
+// the listing of each live job and of no ended one, whose row stays for `jobs green`
+#[test]
+fn a_start_reads_the_listings_of_live_jobs_only() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        let units = |name: &str| {
+            vec![forseti::passkey::UnitDef {
+                name: name.into(),
+                dir: name.into(),
+                deps: vec![],
+            }]
+        };
+        for id in ["xlive", "xended"] {
+            s.submit(job(id, &[]), &ctx(100)).unwrap();
+            running_on(&mut s, id, "r1", 101);
+            s.put_listing(id, &units(id)).unwrap();
+        }
+        s.apply("xended", Event::verdict(Verdict::Pass), &ctx(150))
+            .unwrap();
+        // a value that no read of the row's text takes: a start that reads it fails
+        s.write_rows(Box::new(|c| {
+            c.execute(
+                "update job_listing set body = x'ff' where job = 'xended'",
+                [],
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+        let kept = |s: &Store| -> i64 {
+            s.read_sync(|c| {
+                c.query_row("select count(*) from job_listing", [], |r| r.get(0))
+                    .unwrap()
+            })
+        };
+        assert_eq!(kept(&s), 2);
+        drop(s);
+        let r = Store::open(b, &t.path().join("jobs.db"))
+            .unwrap_or_else(|e| panic!("the start read an ended job's listing: {}", e.message()));
+        assert_eq!(r.listing("xlive"), Some(units("xlive")));
+        assert_eq!(r.listing("xended"), None);
+        assert_eq!(kept(&r), 2, "the ended job's row stays");
+    })
+    .unwrap();
+}
+
 // [D] pure (the installed hub, 2026-12-21: `job_units` held 1.3 GB, one tree listing of 0.6 MB for each of 2277 jobs,
 // and only a live job's is ever read): a unit job's file listing is kept while it lives and goes in the transaction that
 // ends it, as its frozen inputs do

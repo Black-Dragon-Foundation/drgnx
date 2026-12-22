@@ -53,6 +53,11 @@ pub struct Pruned {
 
 const DAY: u64 = 24 * 3600;
 
+/// When the run after the one at LAST is due (seconds since the epoch), as the clock says NOW.
+pub fn next_run(last: u64, _now: u64) -> u64 {
+    last + DAY
+}
+
 /// The prune of `jobs.db` over C at NOW (seconds since the epoch) by B, except the ended jobs. The caller commits it.
 pub fn run(c: &urdr::Connection, b: &Bounds, now: u64) -> Result<Pruned, urdr::Error> {
     let before = |days: u64| now.saturating_sub(days.saturating_mul(DAY));
@@ -117,6 +122,17 @@ mod tests {
     fn n(c: &urdr::Connection, table: &str) -> i64 {
         c.query_row(&format!("select count(*) from {table}"), [], |r| r.get(0))
             .unwrap()
+    }
+
+    // [D] pure: a day after the last one, and at once when the last one is later than the clock (the clock went back: a
+    // wait for that time plus a day could be a wait of years)
+    #[test]
+    fn the_next_run_is_a_day_later_and_at_once_when_the_clock_went_back() {
+        assert_eq!(next_run(NOW, NOW), NOW + DAY);
+        assert_eq!(next_run(NOW, NOW + 3 * DAY), NOW + DAY, "due since then");
+        assert_eq!(next_run(0, NOW), DAY, "a store that was never pruned");
+        assert_eq!(next_run(NOW + 1, NOW), NOW, "the clock went back");
+        assert_eq!(next_run(u64::MAX, NOW), NOW);
     }
 
     #[test]
