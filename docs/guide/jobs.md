@@ -29,7 +29,9 @@ a run in another image is never joined to or answered by a run in the project's.
 prunes the pass records like `jobs records prune`, and `wincheck` is run on its own.
 
 A stage word is a stage of the project file, `STAGE=ROW,ROW` (only those rows, for a stage that names a `select`
-dialect), or a pipeline (`quick` is `fmt clippy build`). The worktree is frozen once; every stage runs on that
+dialect), or a pipeline (`quick` is `fmt clippy build`). A stage named twice runs the rows of both (`conformance=a/*
+conformance=b/*` is `conformance=a/*,b/*`); two different expressions (`nextest='test(x)'`) for one stage are refused.
+The worktree is frozen once; every stage runs on that
 snapshot, whatever you edit meanwhile.
 
 - A stage that another check already runs on the same tree is **joined**: the answer says `joined job J (started by
