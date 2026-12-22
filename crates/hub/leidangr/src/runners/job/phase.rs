@@ -340,7 +340,7 @@ pub enum FrozenWhy {
 impl FrozenWhy {
     /// Whether the clock ends the job at the freeze's deadline: not a pause by the user, which lasts until the user ends it.
     pub fn has_deadline(&self) -> bool {
-        matches!(self, FrozenWhy::User { .. })
+        !matches!(self, FrozenWhy::User { .. })
     }
 
     /// The reason as `jobs why` shows it.

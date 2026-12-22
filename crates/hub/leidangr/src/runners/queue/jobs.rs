@@ -786,7 +786,7 @@ impl Queue {
             let Some(to) = mode(q.spec.project.as_str()) else {
                 continue;
             };
-            let may_widen = q.place.cell_unasked || st.frozen(&q).is_some();
+            let may_widen = !q.place.cell_unasked && st.frozen(&q).is_some();
             if to == q.place.send || (to.wider_than(q.place.send) && !may_widen) {
                 continue;
             }

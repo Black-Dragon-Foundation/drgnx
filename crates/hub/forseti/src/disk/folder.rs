@@ -281,7 +281,7 @@ impl Folder {
         self.layers
             .iter()
             .filter(|l| matches!(l.state, LayerState::Closed { good: true, .. }))
-            .filter(|l| chain.contains(&l.id))
+            .filter(|l| !chain.contains(&l.id))
             .map(|l| l.id.clone())
             .collect()
     }

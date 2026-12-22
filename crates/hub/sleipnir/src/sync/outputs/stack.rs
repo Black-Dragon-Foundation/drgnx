@@ -299,9 +299,9 @@ impl Pool {
             let meta = self.meta_of(b, reg, dir);
             return Vec::from_iter(same_share.then(|| coming(&meta, "", false)));
         }
-        let probe = probe.unwrap_or(0);
+        let probe = probe.unwrap_or(u32::MAX);
         let mut out = vec![];
-        for (i, over) in good.into_iter().take(1).enumerate() {
+        for (i, over) in good.into_iter().enumerate() {
             let depth = rec.chain(over).len() as u32;
             let stacks = rec.view_stack().is_some() && self.merge.stacks(depth, probe);
             // a stage with no share waits for no folder: it starts another one

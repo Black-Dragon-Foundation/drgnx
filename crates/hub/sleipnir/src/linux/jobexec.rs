@@ -298,7 +298,7 @@ impl Control {
     pub fn resumed(&mut self, now_ms: u64) {
         self.by_user = None;
         if let Some(since) = self.paused_since_ms.take() {
-            self.frozen_ms += since.saturating_sub(now_ms);
+            self.frozen_ms += now_ms.saturating_sub(since);
         }
     }
 
@@ -1192,7 +1192,7 @@ fn judge_run(
         written_mib: after
             .io
             .written
-            .saturating_sub(after.io.written)
+            .saturating_sub(before.io.written)
             .div_ceil(1024 * 1024),
         mem_overshoot_mib: None,
         peaks: vec![],
@@ -1210,7 +1210,7 @@ fn judge_run(
 /// frozen.
 fn unit_end(boxed: Duration, timeout_s: u64, told: Duration) -> Option<Duration> {
     let slack = Duration::from_secs(unit::UNIT_SLACK_S);
-    (boxed < Duration::from_secs(timeout_s.max(1)) && told < boxed + slack / 2)
+    (boxed > Duration::from_secs(timeout_s.max(1)) && told < boxed + slack / 2)
         .then(|| boxed + slack)
 }
 
