@@ -1382,6 +1382,12 @@ process slot, the process's `State`, the core.
 `ProcessGone` takes it out (`Session::clean_up`; a newer process in the slot stays), so a session that is closed,
 exited or detached has no process to find: a door acts on the cell's row and core, and `agents/*` answers from the row.
 
+**A clean-up is never cut.** `Session::clean_up` runs its lists in a task of its own, and the caller waits for it. A
+caller that is cut (the hub's stop ends the task that ran a kill, for example when an outside manager's process ends
+and its workers stop) leaves the lists to run to their end. The hub counts the clean-ups that run, and `Hub::shutdown`
+waits for them: a session whose process has left its cell is no longer in the list of processes, but its network
+(`SessionNet`) still has to end.
+
 **One end path.** A session ends through the cell: `SessionCell::end_by` applies the Stop, Kill or lock-broken event
 (through the process when one serves it), writes the row, and `SessionEnd` runs one list (`SessionCell::end_bound`:
 identity, delegation, budget scope, pair hold, the session's rows, the MCP socket, the cell leaving the table). A

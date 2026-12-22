@@ -9,6 +9,7 @@
 //!   stays, the tombstone.
 
 use super::*;
+use std::pin::Pin;
 
 /// How a session's process goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,12 +35,34 @@ impl Session {
         if !gone && end.is_none() {
             return;
         }
+        let me = self.clone();
+        self.uncut(async move { me.run_lists(gone, end, going).await })
+            .await;
+    }
+
+    /// RUN in a task of its own, counted by the hub until it ends.  The caller waits for it, but a caller that is cut
+    /// (the hub's stop ends the task that ran a kill) leaves it to run to its end: a clean-up cut part way drops the
+    /// session's network without its end.
+    async fn uncut(&self, run: impl Future<Output = ()> + Send + 'static) {
+        let running = self.front().map(|f| f.agent_hub().cleaning());
+        let task: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
+            run.await;
+            drop(running);
+        });
+        annall::done(
+            crate::clock::spawn("session:clean-up", task).await,
+            "session",
+        );
+    }
+
+    /// The lists of [`Session::clean_up`].
+    async fn run_lists(self: Arc<Self>, gone: bool, end: Option<life::EndReason>, going: Going) {
         // the slot follows the transition: `Install` put this process there, `ProcessGone` takes it out (a newer
         // process in the slot stays), so a door that finds no process sees the session as it is
         if gone {
             // `going` is the typed reason: exited on its own, closed, stopped (`agents/stop`), killed
             tracing::info!(sid = self.id, ?going, "a session's process leaves its cell");
-            self.cell.uninstall(self);
+            self.cell.uninstall(&self);
         }
         self.flush_transcript();
         self.commit().await;
@@ -57,6 +80,12 @@ impl Session {
     /// lists): its process's list, the group at once, so no process is left over, and what its object took as it was
     /// made ([`super::spawn::assemble`]: the identity, the budget scope) given back.  The row is not touched.
     pub(super) async fn end_launched(self: &Arc<Self>) {
+        let me = self.clone();
+        self.uncut(async move { me.run_end_launched().await }).await;
+    }
+
+    /// The list of [`Session::end_launched`].
+    async fn run_end_launched(self: Arc<Self>) {
         self.process_gone(Going::Killed).await;
         self.identities.free(&self.id);
         self.budgets.unenroll(&self.scope());
