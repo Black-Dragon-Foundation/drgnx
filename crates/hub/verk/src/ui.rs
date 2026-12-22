@@ -71,7 +71,7 @@ async fn ui_call(coord: &Coord, who: &Identity, a: Args) -> Result<Answer, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::{Hub, SessionRow};
+    use crate::{Hub, SessionRow};
     use std::sync::{Arc, Mutex};
 
     #[test]
@@ -111,7 +111,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let hub = Arc::new(Calls::default());
             let coord = Coord::new(
-                crate::store::tests::coord_at(dir.path().join("work.db")).await,
+                norn::scope::testkit::coord_at(dir.path().join("work.db")).await,
                 hub.clone(),
             );
             let who = Identity::Session {

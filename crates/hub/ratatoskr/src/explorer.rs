@@ -20,11 +20,7 @@ pub use watch::Dirs;
 pub(crate) type Tell = Arc<dyn Fn(&Path) + Send + Sync>;
 
 fn invalid(path: &str, message: &str) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: message.into(),
-        path: Some(path.into()),
-    }
+    Error::new(ErrorCode::InvalidParams, message).with_path(path)
 }
 
 /// Why DIR could not be read, in words the view shows in place.

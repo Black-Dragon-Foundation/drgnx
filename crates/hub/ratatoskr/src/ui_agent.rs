@@ -1,4 +1,4 @@
-//! The hub's side of the `ui_call` tool (`norn::tools::ui`; docs/develop/ui.md, "The agent API"): an agent's call of the
+//! The hub's side of the `ui_call` tool (`verk::ui`; docs/develop/ui.md, "The agent API"): an agent's call of the
 //! UI's agent API is checked against the matrix for the calling session, then sent to the editor that session is
 //! attached to, and the editor's answer is given back.
 //!
@@ -74,7 +74,7 @@ pub(crate) async fn route(
     };
     check_call(&call).map_err(|e| villa::Error::invalid(e.message))?;
     match f.editors.ui_call(sid, call, wait).await {
-        UiAnswer::NoEditor => Err(villa::Error::unavailable(norn::tools::ui::NO_EDITOR)),
+        UiAnswer::NoEditor => Err(villa::Error::unavailable(verk::ui::NO_EDITOR)),
         UiAnswer::TimedOut => Err(villa::Error::unavailable(
             "the editor did not answer the UI call in time",
         )),

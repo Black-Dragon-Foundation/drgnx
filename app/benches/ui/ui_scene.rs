@@ -31,7 +31,7 @@ const SETTLE_FAILED_AFTER: Duration = Duration::from_secs(90);
 
 /// Where the binaries are: beside the bench's own `drgnx`, or the variable.
 fn bin(var: &str, name: &str) -> PathBuf {
-    std::env::var_os(var).map_or_else(
+    stig::var_os(var).map_or_else(
         || Path::new(env!("CARGO_BIN_EXE_drgnx")).with_file_name(name),
         PathBuf::from,
     )
