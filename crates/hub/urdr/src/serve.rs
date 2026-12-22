@@ -29,9 +29,31 @@ pub(crate) trait Asked: Send {
     fn end(self: Box<Self>, refused: Option<Error>);
 }
 
-/// A request's closure, with its write's number (0 for a read): an owner whose publish hook joins what its writes did
-/// with the group's [`Done`] rows keys it by that number (the graph writer).
-pub(crate) type Body<R> = Box<dyn FnOnce(&mut Connection, Seq) -> Result<R> + Send>;
+/// What a request's closure is told, and what it says of itself.
+pub(crate) struct Turn {
+    /// Its write's number (0 for a read): an owner whose publish hook joins what its writes did with the group's
+    /// [`Done`] rows keys it by that number (the graph writer).
+    pub(crate) seq: Seq,
+    unchanged: bool,
+}
+
+impl Turn {
+    fn of(seq: Seq) -> Turn {
+        Turn {
+            seq,
+            unchanged: false,
+        }
+    }
+
+    /// The write leaves the file as it was: it only read, or it rolled its own savepoint back. Only the closure can say so
+    /// (SQLite counts no row for a table it makes or a pragma it sets), and one that says nothing counts as a change.
+    pub(crate) fn unchanged(&mut self) {
+        self.unchanged = true;
+    }
+}
+
+/// A request's closure.
+pub(crate) type Body<R> = Box<dyn FnOnce(&mut Connection, &mut Turn) -> Result<R> + Send>;
 
 /// What a write runs after its group ended: the committed value, or none.
 pub(crate) type Then<R> = Box<dyn FnOnce(Option<&R>) + Send>;
@@ -52,7 +74,9 @@ impl<R: Send + 'static> Asked for Ask<R> {
             self.out = Some(Err(Error::Panicked));
             return false;
         };
-        let out = catch_unwind(AssertUnwindSafe(|| f(conn, seq))).unwrap_or(Err(Error::Panicked));
+        let mut turn = Turn::of(seq);
+        let out =
+            catch_unwind(AssertUnwindSafe(|| f(conn, &mut turn))).unwrap_or(Err(Error::Panicked));
         let ok = out.is_ok();
         self.out = Some(out);
         ok
@@ -733,7 +757,7 @@ impl Serve {
         let took = began.elapsed();
         if let Some(publish) = &self.writes.publish
             && !done.is_empty()
-            && catch_unwind(AssertUnwindSafe(|| publish(&self.conn, &done, took))).is_err()
+            && catch_unwind(AssertUnwindSafe(|| publish(&self.conn, &done, Some(took)))).is_err()
         {
             tracing::warn!("a store's publish hook panicked");
         }

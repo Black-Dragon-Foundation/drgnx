@@ -217,6 +217,144 @@ fn isolate_answers_each_write_its_own_outcome_and_acks_the_group() {
     .unwrap();
 }
 
+/// The bytes of the write-ahead log of the store at PATH.
+async fn log_bytes(path: &Path) -> u64 {
+    let mut log = path.as_os_str().to_owned();
+    log.push("-wal");
+    eitri::fs::metadata_async(Path::new(&log))
+        .await
+        .unwrap()
+        .len()
+}
+
+// a group in which every write says that it changed nothing is rolled back: the log does not grow, the hook is told that
+// nothing was committed, and the order stays: the hook, the read parked behind the write, the answer, the ack
+#[test]
+fn an_unchanged_group_commits_nothing_and_keeps_the_order_of_its_answers() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("g.db");
+        let order: Arc<Mutex<Vec<&str>>> = Arc::default();
+        let told = order.clone();
+        let publish: Publish = Arc::new(move |_, _: &[Done], took| {
+            saman::lock(&told).push(match took {
+                Some(_) => "hook: committed",
+                None => "hook: nothing new",
+            })
+        });
+        let writes = Writes {
+            publish: Some(publish),
+            ..Writes::default()
+        };
+        let (store, h) = open(b, &path, writes).unwrap();
+        saman::block_on_current(async {
+            h.write(insert(1)).await.unwrap();
+            assert_eq!(*saman::lock(&order), vec!["hook: committed"]);
+            saman::lock(&order).clear();
+            let before = log_bytes(&path).await;
+            let release = hold(&h).await;
+            // the read waits for write 2, which comes after it in the queue: it is parked until 2 has its answer
+            let seen = order.clone();
+            h.after_commit_post(2, move |_| saman::lock(&seen).push("read"))
+                .unwrap();
+            let write = {
+                let (h, ran) = (h.clone(), order.clone());
+                let at = std::panic::Location::caller();
+                saman::spawn("urdr-test-write", async move {
+                    h.write_body(
+                        at,
+                        Box::new(move |_, turn| {
+                            saman::lock(&ran).push("write");
+                            turn.unchanged();
+                            Ok(7)
+                        }),
+                    )
+                    .await
+                })
+            };
+            queued(&h, 2).await;
+            release.send(()).unwrap();
+            assert_eq!(write.await.unwrap().unwrap(), 7, "its own answer");
+            h.acks().wait_for(|a| *a == 2).await.unwrap();
+            assert_eq!(
+                *saman::lock(&order),
+                vec!["write", "hook: nothing new", "read"]
+            );
+            assert_eq!(log_bytes(&path).await, before, "nothing was committed");
+            end(store).await;
+        })
+    })
+    .unwrap();
+}
+
+// a write that says that it changed nothing does not take the change of its neighbour away, on either side of it
+#[test]
+fn an_unchanged_write_beside_a_real_one_is_committed_with_it() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let took: Arc<Mutex<Vec<(usize, bool)>>> = Arc::default();
+        let told = took.clone();
+        let publish: Publish = Arc::new(move |_, done: &[Done], took| {
+            saman::lock(&told).push((done.len(), took.is_some()))
+        });
+        let writes = Writes {
+            publish: Some(publish),
+            ..Writes::default()
+        };
+        let (store, h) = open(b, &dir.path().join("g.db"), writes).unwrap();
+        saman::block_on_current(async {
+            let at = std::panic::Location::caller();
+            let nothing = || -> crate::serve::Body<()> {
+                Box::new(|_, turn| {
+                    turn.unchanged();
+                    Ok(())
+                })
+            };
+            let release = hold(&h).await;
+            h.post_body(at, nothing()).unwrap();
+            h.post(insert(1)).unwrap();
+            h.post_body(at, nothing()).unwrap();
+            release.send(()).unwrap();
+            h.acks().wait_for(|a| *a == 3).await.unwrap();
+            h.write_body(at, nothing()).await.unwrap();
+            assert_eq!(rows(&h).await, vec![1]);
+            assert_eq!(
+                *saman::lock(&took),
+                vec![(3, true), (1, false)],
+                "one commit for the group with a change, none for the one without"
+            );
+            end(store).await;
+        })
+    })
+    .unwrap();
+}
+
+// `Isolate`: a group whose only write failed holds no change either (its savepoint was rolled back)
+#[test]
+fn a_group_whose_only_write_failed_commits_nothing() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("g.db");
+        let (store, h) = open(b, &path, Writes::default()).unwrap();
+        saman::block_on_current(async {
+            h.write(insert(1)).await.unwrap();
+            let before = log_bytes(&path).await;
+            let bad = h
+                .write(|c| {
+                    c.execute("insert into t values (2)", [])?;
+                    Err::<(), _>(Error::Aborted)
+                })
+                .await;
+            assert!(matches!(bad, Err(Error::Aborted)), "{bad:?}");
+            assert_eq!(log_bytes(&path).await, before, "nothing was committed");
+            h.write(insert(3)).await.unwrap();
+            assert_eq!(rows(&h).await, vec![1, 3], "the store writes on");
+            end(store).await;
+        })
+    })
+    .unwrap();
+}
+
 // the lease: a writer of the file in another process (here: a lock that no lease of this process holds) refuses a
 // store and an owned connection; a second store of this process is refused too while the first lives, and opens once
 // the first's joined end (`shutdown`) has returned
