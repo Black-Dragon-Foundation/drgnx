@@ -50,6 +50,9 @@ const STATE_ID: &str = "state";
 /// row's owner is the crate they skip.
 const STORE_ID: &str = "store";
 
+/// The scan rules enforced in every crate, whatever its marks: no crate has a finding of them left.
+const EVERY_CRATE: &[&str] = &["reopen-without-end"];
+
 /// The id of the standard whose scan rule is `no-system-place`: enforced on a crate marked `places`.
 const PLACES_ID: &str = "places";
 
@@ -219,10 +222,12 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
 fn report(table: &Table, mut findings: Vec<Finding>, full: bool) -> ExitCode {
     findings.sort_by(|x, y| (&x.file, x.line).cmp(&(&y.file, y.line)));
     // the state rules (their standard's id is `state`, or `store` for the store rules) are enforced on a crate marked
-    // `state` and not listed in its `state_later` for that rule, the others on a clean one
+    // `state` and not listed in its `state_later` for that rule, the others on a clean one; `EVERY_CRATE`'s in every crate
     let enforced = |f: &Finding| {
         f.krate.as_deref().is_none_or(|k| {
-            if f.id == STATE_ID || f.id == STORE_ID {
+            if EVERY_CRATE.contains(&f.rule.as_str()) {
+                true
+            } else if f.id == STATE_ID || f.id == STORE_ID {
                 table.is_state(k) && !table.is_state_later(k, &f.rule)
             } else if f.id == PLACES_ID {
                 table.is_places(k)
