@@ -2,6 +2,7 @@
 //! page says what indexing runs on, or why there is no GPU for it.
 //! test-pattern: real socket (the stub hub of `erindi::stub`); the hub's answer is fixed by the test.
 
+use crate::common;
 use drgnx::frame::App;
 use drgnx::link::Msg;
 use drgnx::settings::Files;
@@ -9,8 +10,6 @@ use erindi::stub::Stub;
 use serde_json::json;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
-
-mod common;
 
 /// Each test is a sync body on the test's own thread, which holds the blocking token B (`saman::entry`), as the editor's
 /// UI thread does. The body ends with what it made, the app before its pool.

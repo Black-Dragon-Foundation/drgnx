@@ -9,7 +9,7 @@ use erindi::stub::Stub;
 use serde_json::{Value, json};
 use skel::event::{Record, ShellEvent};
 
-mod common;
+use crate::common;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 

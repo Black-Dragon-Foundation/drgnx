@@ -265,7 +265,7 @@ An agent sees the UI as the user does: typed objects and their commands, never p
   wants with `read`.
 
 The app serves them as the `bod` commands `ui.panes`, `ui.read`, `ui.commands`, `ui.run`, `ui.subscribe`, `ui.poll` and
-`ui.unsubscribe`, all with the `Agent` exposure (`App::agent_ui`). Over the wire, the `ui_call` tool of the hub
+`ui.unsubscribe`, all with the `Agent` exposure (`App::agent_ui`). Over the wire, the hub's tool `work op=ui_call`
 (`ratatoskr::ui_agent`) first checks the matrix for the calling session: the row `ui.read` gates the reads, the row
 `ui.run` gates `ui.commands` and `ui.run` (see the matrix in [coordination](coordination.md)). A call that a row refuses
 gets the typed refusal, or waits on its card, and never reaches an editor. A call that it allows is sent as `ui-call` to
