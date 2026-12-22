@@ -114,8 +114,8 @@ first, then the shortest expected job (`3rd of 7 (priority gate, then shortest f
 MiB`; fairness between projects moves a job a little at placement). The expected time of a job is the one on the
 machine it waits for (the machine whose refusal holds it), and the head's need is what that machine said it lacks; the
 list and the scheduler use one order. `ratatoskr jobs why J` of a job that waits for a merge of an output folder says
-what the runner's settle scheduler decided for that folder, and why (`the merge of F on R: wait (IO full 61.0 % reached
-its target: one merge less at once)`). Under a machine it shows its notes: the btrfs
+what the runner's settle scheduler decided for that folder, and why (`the merge of F on R: wait (4 merge(s) run,
+the most at once (max))`). Under a machine it shows its notes: the btrfs
 allocation with an alarm line when under 4 GiB is unallocated (a heavy job then waits; `runner disk` shows the balance
 command). A job that waits for disk space says "the disk is below its
 floor"; while a disk pass runs, it adds the step of the pass and how much it frees (`step 2, freeing 12.5 GB`).
@@ -254,13 +254,13 @@ comes from these keys:
 | `cpu-limit-floor-s` | 120 | the least a learned CPU limit is, in CPU seconds |
 
 `[jobs.sizing.merge]` (or `[jobs.sizing.machine.NAME.merge]`) sets how a runner merges the layers of its build-output
-folders. A folder that a waiting job needs merges first (the highest priority, then the job with the most jobs after it);
-merges run in parallel while the disk's IO pressure stays under `io-target`, and a merge no job waits for runs only
-while the disk is quiet:
+folders. A folder that a waiting job needs merges first (the highest priority, then the job with the most jobs after it)
+and at once, whatever the disk's IO pressure: only `max` bounds such merges. The other merges run in parallel while the
+pressure stays under `io-target`, and a merge no job waits for runs only while the disk is quiet:
 
 | Key | Default | What it sets |
 |---|---|---|
-| `io-target` | 30 | the IO full pressure, percent, under which one more merge may run at once |
+| `io-target` | 30 | the IO full pressure, percent, under which one more merge may run at once (a merge that a job waits for does not wait for it) |
 | `quiet` | `{ enter = 10, leave = 20 }` | a merge no job waits for starts under `enter` percent and stops at `leave` |
 | `rise-pct` | 50 | a merge whose file calls are this much slower than that folder's usual makes one merge less run at once |
 | `step` | 1 | how many more merges may run at once after a merge that ended well |

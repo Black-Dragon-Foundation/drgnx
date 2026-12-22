@@ -943,7 +943,8 @@ bandwidth count and no `io.max` cap. The IO hold is a control loop with a band (
 `jobs.sizing.control`; 5 points dedicated and away, 0.5 present): a hold for IO that holds ends only under its target
 less the band, so a start does not go in on every dip, and its reason names that lower edge. It never holds on an away
 or dedicated machine where no job of ours runs: that IO is not ours, and a hold would only leave the machine idle
-(work-conserving). A job that runs is never touched by a hold. Test:
+(work-conserving). On an away or dedicated machine it holds no light job (forseti.md, the start rule). A job that runs
+is never touched by a hold. Test:
 `control::tests::the_io_hold_holds_a_new_job_within_its_band_and_never_an_idle_machine`.
 
 ### The escape rows
@@ -1407,11 +1408,12 @@ attempt ends.
     - **The view** (`settle::view`, the frame `settle`): after each step the executor keeps, per folder, the last
       decision and its reason (`settle::Why { folder, action, reason, words }`): a folder the step decided takes that
       decision, a running merge keeps the decision that started it, and any other folder that has layers or demand says
-      `wait` with the budget's reason. Only folders that are open or demanded are in it, so it is bounded by the
+      `wait`: a folder that a job waits for and whose merge may run waits only because `max` merges run
+      (`Reason::AtMax`), every other with the budget's reason. Only folders that are open or demanded are in it, so it is bounded by the
       folders, never by the history. `serve` sends it whole when it changes and after each `hello-ok`; the hub replaces
       its copy (`Runner::settle`) with each frame and drops it when the link goes, so `jobs why` never says a decision
       of a dead link. `jobs why` of a job held for `MergeWaiting` adds, per folder it waits for, that runner's
-      decision and its words ("the merge of F on R: wait (IO full 61.0 % reached its target: one merge less at once)").
+      decision and its words ("the merge of F on R: wait (4 merge(s) run, the most at once (`max`))").
       Tests: `the_view_holds_the_last_decision_of_each_open_or_demanded_folder`,
       `the_settle_view_goes_whole_at_each_hello_and_on_change`,
       `jobs_why_says_the_settle_decision_of_the_folder_a_job_waits_for`.
@@ -1426,7 +1428,11 @@ attempt ends.
     The rules of `step`:
     1. **Demand first.** A folder that a waiting job needs is merged first, in the order: the highest priority of its
        waiting jobs (P1 first; a gate's bulk before an author's before the rest), then the most `dependents`, then the
-       most waiting jobs. Equal demand goes by cost (rule 4).
+       most waiting jobs. Equal demand goes by cost (rule 4). Such a merge is demand, so the IO budget (rule 3) never
+       holds it: up to `max` merges run for waiting jobs, whatever the pressure (desktop, 2026-12-22: a build waited for
+       a merge on "IO full 32.7 % reached its target" while 40 % of the CPU was idle). One that starts over the budget
+       makes a running housekeeping merge yield, so the merges come back to the budget.
+       Test: `a_demanded_merge_does_not_wait_for_the_io_budget`.
     2. **No wait where a stack can stand.** A new job of the folder's stage (a writer) no longer waits for the merge of
        a good closed layer: it takes a layer **stacked on the newest good closed layer** (`LayerOpen { over }`, as a
        view does), mounted as the read-only overlay of that layer's chain under the job's own upper. The mount names
@@ -1455,7 +1461,8 @@ attempt ends.
        a view's does, and the job waits. `MergeWaiting` (and `WriterWaits`) stay only where no stack can stand: a file
        system with no overlay or a bound of 0, or a chain at the bound. The merge then runs when no
        layer is open on the folder (no lower may change under a mounted overlay).
-    3. **A disk budget, not a fixed count.** Merges run in parallel up to `limit`. `limit` starts at 1. At each
+    3. **A disk budget, not a fixed count.** Merges that no job waits for (a folder at its drain mark too) run in
+       parallel up to `limit`, which counts every running merge. `limit` starts at 1. At each
        `MergeEnded` (and each `Look`), it grows by `step` (up to `max`) when the IO full share is under `io-target`
        and no per-call time of the last merge rose (rule 4's rates, by `rise-pct`); it falls by one (never under 1)
        when either rose. Events only: no timer re-reads the pressure.
@@ -1470,7 +1477,7 @@ attempt ends.
        budget.
     5. **Housekeeping only when quiet.** A merge with no waiting job starts only while the IO full share is under
        the quiet band's `enter` and the budget has room after the demanded merges; with no pressure file the disk counts
-       as quiet. A running housekeeping merge **yields** when a demanded merge needs its slot or the pressure reaches
+       as quiet. A running housekeeping merge **yields** when a demanded merge takes its slot of the budget or the pressure reaches
        the band's `leave`: the executor's stop flag ends it between two
        entries (`merge_into` checks it), it syncs what it moved, and the folder stays `Changing(Merge)` with no call: a
        **paused merge**. A paused merge keeps every borrower off its folder, so a demand for it resumes it first,
