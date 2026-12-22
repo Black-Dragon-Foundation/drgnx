@@ -61,7 +61,9 @@ pub use testprogress::{RunningTest, TestProgress};
 /// carries `merge` (the settle's targets and settings), and `merge-waiting` names its `folders`. The frame `settle`
 /// (runner → hub: the settle scheduler's view, whole, on change and after each `hello-ok`) joined 21 in place, in the
 /// same install. 21 holds every change of 20.
-pub const PROTO_VERSION: u32 = 21;
+/// 22: the `job` frame's spec carries `derived.cpu_runs`, the count of runs its `cpu_s` came from, which the guard's cpu
+/// stop names; a job that selects rows has no `cpu_s`.
+pub const PROTO_VERSION: u32 = 22;
 
 #[cfg(test)]
 mod shape;

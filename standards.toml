@@ -1004,6 +1004,66 @@ type = "HeldControl"
 file = "crates/hub/sleipnir/src/serve/act.rs"
 only_from = { set_control = "acted", set = "set_control" }
 
+# Control loops (docs/develop/standards/control-loops.md "Enforced by"; rules `loop-row`, `loop-step-pure`,
+# `loop-fixed-const`, `loop-one-executor`, `loop-reason`): one row for each loop that exists in the standard's shape.
+# `loop_later` lists the rules whose findings in the row's files wait for its lane's next batch (counted, not enforced;
+# an entry with no finding is a finding, so the list only shrinks).
+[[control_loop]]
+name = "controller"
+step = "crates/hub/forseti/src/control/step.rs::step"
+owner = "crates/hub/sleipnir/src/serve/control_link.rs"
+executor = "crates/hub/sleipnir/src/serve/act.rs::acted"
+settings = "jobs.sizing"
+view = "jobs why"
+tests = ["crates/hub/forseti/tests/control_props.rs", "crates/hub/forseti/src/sim.rs"]
+
+[[control_loop]]
+name = "settle"
+step = "crates/hub/forseti/src/settle.rs::step"
+state = "forseti::settle::State"
+owner = "crates/hub/sleipnir/src/serve/merges.rs"
+executor = "crates/hub/sleipnir/src/serve/merges.rs::merges_looked"
+settings = "jobs.sizing.merge"
+view = "jobs why"
+tests = ["crates/hub/forseti/src/settle/tests.rs", "crates/hub/forseti/src/sim.rs"]
+
+[[control_loop]]
+name = "pace"
+step = "crates/hub/forseti/src/disk/pace.rs::step"
+state = "forseti::disk::pace::State"
+owner = "crates/hub/sleipnir/src/sync/guard.rs"
+executor = "crates/hub/sleipnir/src/sync/guard.rs::remove_tree_sliced"
+settings = "disk"
+tests = ["crates/hub/forseti/src/disk/pace_tests.rs"]
+# the podman call limits of the guard's file become `jobs.*` settings in the runner settings batch
+loop_later = ["loop-fixed-const"]
+
+# Signals and their one reader (rule `one-signal-reader`): only `readers` name the source; `views` show it and feed no
+# loop; `later` lists the files that still name it (counted, not enforced; each one's lane moves it to the reader).
+[[signal]]
+name = "psi"
+source = ["/proc/pressure", "pressure/cpu", "pressure/memory", "pressure/io", "cpu.pressure", "memory.pressure", "io.pressure"]
+readers = ["crates/hub/sleipnir/src/linux/psi.rs"]
+views = ["crates/hub/sleipnir/src/serve/telemetry.rs"]
+# saman's stall judge reads the hub's own pressure before the runner's reader can serve it (std below hub)
+later = ["crates/std/saman/src/stall/evidence.rs"]
+
+# The tree-wide entries of the control-loops rules (rule `one-backoff`): the files whose own backoff waits for its
+# lane's batch to move to `styri::Backoff`.
+[control_loops]
+backoff_later = [
+    "crates/core/erindi/src/io.rs",
+    "crates/hub/einherjar/src/session/life.rs",
+    "crates/hub/ferja/src/sidecar.rs",
+    "crates/hub/kanna/src/lib.rs",
+    "crates/hub/mimir/src/bridge.rs",
+    "crates/hub/muninn/src/chain.rs",
+    "crates/hub/muninn/src/search/engine_hold.rs",
+    "crates/hub/muninn/src/search/project/tier2.rs",
+    "crates/std/saman/src/supervise.rs",
+    "crates/ui/tafl/src/wire.rs",
+]
+
 # The control plane (rule `no-blocking-on-plane`, docs/develop/standards/concurrency.md "The control plane"): the files of
 # the threads that answer the runners and the user call none of `apis` but in a closure given to one of `classes`. The
 # runtime half: each thread marks itself (`saman::plane::enter`) and the primitives ask `saman::plane::check`.

@@ -516,7 +516,8 @@ enum Event {
     UnitChanged(Vec<calls::AttemptKey>),
     /// The link's writer took the queue back down to its mark ([`outbox::Backlog`]): the pump may make frames again.
     Drained,
-    /// The platform's memory-pressure trigger fired: `ready` is read ([`Serve::pressure_event`]).
+    /// The platform's memory-pressure trigger fired, or a disk pass that waits for a quiet disk asks for one re-read (a
+    /// pressure that falls sends no event): `ready` is read ([`Serve::pressure_event`]).
     Pressure,
     /// The platform's source of presence says the machine's sessions ([`Serve::presence_event`]).
     Presence(presence::Seen),

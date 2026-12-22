@@ -122,7 +122,7 @@ impl<W: std::io::Write + 'static> Serve<W> {
     }
 
     /// The IO full share of the controller's last look, percent; none where no pressure file was read.
-    fn io_pct(&self) -> Option<f64> {
+    pub(super) fn io_pct(&self) -> Option<f64> {
         self.link.last.as_ref().filter(|l| l.psi).map(|l| {
             l.pressure
                 .pct

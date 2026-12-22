@@ -14,6 +14,7 @@ fn a_row_past_its_bound_fails_alone_with_what_it_had_done() {
             hub_bin: PathBuf::from("/nonexistent"),
             scenarios: PathBuf::from("/nonexistent"),
             evidence: PathBuf::from("/nonexistent"),
+            watch: None,
         };
         let mut perf = Vec::new();
         let e = run_scenario(b, &cfg, &s, &mut perf).unwrap_err();
@@ -38,6 +39,7 @@ fn a_root_variable_before_any_root_or_hub_fails_the_row() {
             hub_bin: PathBuf::from("/nonexistent"),
             scenarios: PathBuf::from("/nonexistent"),
             evidence: PathBuf::from("/nonexistent"),
+            watch: None,
         };
         let early = crate::scenario::parse(
             "{\"scenario\": \"t/early\"}\n\

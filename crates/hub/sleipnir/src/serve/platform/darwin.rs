@@ -130,7 +130,6 @@ impl Platform for DarwinPlatform {
             boot_id,
             mem_total_mib: total,
             mem_available_mib: available_mib(total),
-            psi: Default::default(),
             disk_free_gb: gb(disk.f_bavail),
             disk_total_gb: gb(disk.f_blocks),
             disk_unused_gib: 0,
@@ -318,6 +317,7 @@ impl Platform for DarwinPlatform {
             silent_s: None,
             // macOS reads no CPU time of a job's processes (item 13: a child tree's rusage may follow); its wall box stands
             cpu_s: None,
+            cpu_runs: 0,
             unit_from_argv: None,
             helper: net.as_ref().map(|n| HelperSpec {
                 hub_allow: Some(dir.join(proxy::ALLOW)),

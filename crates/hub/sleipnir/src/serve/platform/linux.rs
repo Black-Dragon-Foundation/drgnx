@@ -9,6 +9,7 @@ use crate::linux::jobexec::{HELPER_SOCK, HelperSpec, JobExec};
 use crate::linux::parse::Parser;
 use crate::linux::podman::{self, Caps, ContainerImage, ContainerReq, RunnerArgs, RunnerMounts};
 use crate::linux::probe::{self, Probe};
+use crate::linux::psi;
 use crate::linux::resize;
 use crate::linux::{run, slices, unit};
 use crate::proto::{Facts, Missing};
@@ -240,7 +241,7 @@ impl Platform for LinuxPlatform {
                 vec![
                     Path::new("/sys/fs/cgroup")
                         .join(rel.trim().trim_start_matches('/'))
-                        .join("memory.pressure"),
+                        .join(psi::CGROUP_MEMORY),
                 ]
             })
             .unwrap_or_default();
@@ -252,28 +253,28 @@ impl Platform for LinuxPlatform {
             match w.file {
                 probe::WatchFile::MemorySystem => triggers.extend(probe::arm_or_fallback(
                     b,
-                    Path::new("/proc/pressure/memory"),
+                    &psi::system(Path::new("/proc"), psi::Kind::Memory),
                     &own,
                     kind,
                     us,
                 )),
                 probe::WatchFile::IoSystem => triggers.extend(probe::arm_or_fallback(
                     b,
-                    Path::new("/proc/pressure/io"),
+                    &psi::system(Path::new("/proc"), psi::Kind::Io),
                     &[],
                     kind,
                     us,
                 )),
                 probe::WatchFile::WorkMemory => triggers.extend(probe::arm_or_fallback(
                     b,
-                    &work.join("memory.pressure"),
+                    &psi::cgroup(&work, psi::Kind::Memory),
                     &[],
                     kind,
                     us,
                 )),
                 probe::WatchFile::WorkCpu => triggers.extend(probe::arm_or_fallback(
                     b,
-                    &work.join("cpu.pressure"),
+                    &psi::cgroup(&work, psi::Kind::Cpu),
                     &[],
                     kind,
                     us,
@@ -282,7 +283,7 @@ impl Platform for LinuxPlatform {
                     for u in &users {
                         triggers.extend(probe::arm_or_fallback(
                             b,
-                            &u.join("memory.pressure"),
+                            &psi::cgroup(u, psi::Kind::Memory),
                             &[],
                             kind,
                             us,
@@ -293,7 +294,7 @@ impl Platform for LinuxPlatform {
                     for u in &users {
                         triggers.extend(probe::arm_or_fallback(
                             b,
-                            &u.join("cpu.pressure"),
+                            &psi::cgroup(u, psi::Kind::Cpu),
                             &[],
                             kind,
                             us,
@@ -820,6 +821,7 @@ impl Platform for LinuxPlatform {
             stall_s: meta.spec.derived.stall_s,
             silent_s: meta.spec.derived.silent_s,
             cpu_s: meta.spec.derived.cpu_s,
+            cpu_runs: meta.spec.derived.cpu_runs,
             unit_from_argv: meta.spec.derived.unit_from_argv.clone(),
             // every runner job has its helper: the disk watch, and its keys and proxy when it has them
             helper: Some(HelperSpec {
@@ -1109,7 +1111,7 @@ impl Platform for LinuxPlatform {
     }
 
     fn io_pressure_missing(&self, b: &saman::Blocking) -> bool {
-        !eitri::fs::present(b, "/proc/pressure/io")
+        psi::io_missing(b, Path::new("/proc"))
     }
 
     fn artifact_done(

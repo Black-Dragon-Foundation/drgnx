@@ -49,6 +49,8 @@ pub mod why;
 mod testkit;
 
 pub use grant::Basis;
+// the control-loops standard's shared types, for the runner crates that build on forseti (one backoff, the decision)
+pub use styri;
 // `history::Reuse` stays in its module: at the root `outputs::Reuse` is the name.
 pub use artifact::{
     ArtifactBuild, ArtifactKey, Canon, ImageBuild, Keep, KeyInputs, SCHEDULING_ONLY, artifact_key,
