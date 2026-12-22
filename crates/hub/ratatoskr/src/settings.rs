@@ -110,3 +110,43 @@ fn follow(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pattern C: the OS's queue is taken to its end (`Watch::flush`) before each look; no wait and no clock. The config
+    /// folder goes and comes back before the task looks again: an edit in the new folder is heard.
+    #[test]
+    fn an_edit_is_heard_after_the_config_folder_is_made_again() {
+        saman::entry(|b| {
+            let home = tempfile::tempdir().unwrap();
+            let config = home.path().join("config");
+            eitri::fs::create_dir(b, &config).unwrap();
+            let db_dir = tempfile::tempdir().unwrap();
+            let (_store, db) = crate::runtime_db::open(b, db_dir.path()).unwrap();
+            let settings = Settings::new();
+            settings.open(config.clone(), db);
+            let (barrier, _events) = eitri::watch::watch(Spec {
+                path: db_dir.path().to_path_buf(),
+                kinds: Kinds::CREATE,
+                recursive: false,
+            })
+            .unwrap();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut words = || {
+                barrier.flush();
+                std::iter::from_fn(|| rx.try_recv().ok()).count()
+            };
+            let mut dirs = HashMap::new();
+            follow(b, &settings, &tx, &mut dirs);
+            eitri::fs::remove_dir_all(b, &config).unwrap();
+            eitri::fs::create_dir(b, &config).unwrap();
+            assert_ne!(words(), 0, "the folder went");
+            follow(b, &settings, &tx, &mut dirs);
+            eitri::fs::write(b, config.join("settings.toml"), "").unwrap();
+            assert_ne!(words(), 0, "an edit in the new folder");
+        })
+        .unwrap();
+    }
+}
