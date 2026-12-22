@@ -146,3 +146,116 @@ impl From<Band> for Levels {
         }
     }
 }
+
+/// A wait that grows after each failed try: `first_ms`, then `factor` times the last, never over `cap_ms`; with `stop`,
+/// no wait after that many failed tries (the caller gives up). The one backoff of every loop: each use keeps its own
+/// numbers (a setting, or the old values as its defaults), never its own doubling. A loop starts again from the first
+/// wait only after a success that lasted, not after one good reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Steps", into = "Steps")]
+pub struct Backoff {
+    first_ms: u64,
+    factor: u32,
+    cap_ms: u64,
+    stop: Option<u32>,
+}
+
+/// A [`Backoff`]'s numbers as a setting holds them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Steps {
+    pub first_ms: u64,
+    pub factor: u32,
+    pub cap_ms: u64,
+    #[serde(default)]
+    pub stop: Option<u32>,
+}
+
+impl Backoff {
+    /// The backoff of these numbers; refused where the first wait is zero, the factor is zero or the cap is under the
+    /// first wait.
+    pub fn new(
+        first_ms: u64,
+        factor: u32,
+        cap_ms: u64,
+        stop: Option<u32>,
+    ) -> villa::Result<Backoff> {
+        if first_ms == 0 || factor == 0 || cap_ms < first_ms {
+            return Err(villa::Error::new(
+                villa::Kind::Invalid,
+                format!(
+                    "a backoff needs a first wait over 0, a factor of 1 or more and a cap not under the first wait: \
+                     first {first_ms} ms, factor {factor}, cap {cap_ms} ms"
+                ),
+            ));
+        }
+        Ok(Backoff {
+            first_ms,
+            factor,
+            cap_ms,
+            stop,
+        })
+    }
+
+    /// The backoff for a default the code names, in a `const`: the build fails on numbers [`Backoff::new`] refuses.
+    pub const fn of(first_ms: u64, factor: u32, cap_ms: u64) -> Backoff {
+        assert!(
+            first_ms > 0 && factor > 0 && cap_ms >= first_ms,
+            "a backoff needs a first wait, a factor and a cap"
+        );
+        Backoff {
+            first_ms,
+            factor,
+            cap_ms,
+            stop: None,
+        }
+    }
+
+    /// The same backoff, which gives up after TRIES failed tries.
+    pub const fn stop_after(self, tries: u32) -> Backoff {
+        Backoff {
+            stop: Some(tries),
+            ..self
+        }
+    }
+
+    /// The wait after N failed tries (0: the first wait), ms; none once the backoff gave up.
+    pub fn wait_ms(&self, n: u32) -> Option<u64> {
+        if self.stop.is_some_and(|stop| n >= stop) {
+            return None;
+        }
+        let factor = u64::from(self.factor);
+        let mut wait = self.first_ms;
+        // at most until the cap: a factor of 2 passes any u64 cap in 64 steps
+        for _ in 0..n {
+            if wait >= self.cap_ms || factor <= 1 {
+                break;
+            }
+            wait = wait.saturating_mul(factor);
+        }
+        Some(wait.min(self.cap_ms))
+    }
+
+    /// [`Backoff::wait_ms`] as a duration.
+    pub fn wait(&self, n: u32) -> Option<std::time::Duration> {
+        self.wait_ms(n).map(std::time::Duration::from_millis)
+    }
+}
+
+impl TryFrom<Steps> for Backoff {
+    type Error = villa::Error;
+
+    fn try_from(s: Steps) -> villa::Result<Backoff> {
+        Backoff::new(s.first_ms, s.factor, s.cap_ms, s.stop)
+    }
+}
+
+impl From<Backoff> for Steps {
+    fn from(b: Backoff) -> Steps {
+        Steps {
+            first_ms: b.first_ms,
+            factor: b.factor,
+            cap_ms: b.cap_ms,
+            stop: b.stop,
+        }
+    }
+}
