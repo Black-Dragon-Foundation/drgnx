@@ -67,6 +67,19 @@ pub fn limited<S: AsRef<OsStr>>(
     env: &[(&str, &str)],
     limit: Duration,
 ) -> villa::Result<Output> {
+    limited_in(b, program, args, env, None, limit)
+}
+
+/// [`limited`] run in the folder CWD (none: the runner's own): the spawn's own folder, so the runner never changes its
+/// process-wide one.
+pub fn limited_in<S: AsRef<OsStr>>(
+    b: &saman::Blocking,
+    program: &Path,
+    args: &[S],
+    env: &[(&str, &str)],
+    cwd: Option<&Path>,
+    limit: Duration,
+) -> villa::Result<Output> {
     let name = program.display().to_string();
     // the runner never raises privilege and never runs a balance: it tells the user the command instead
     let base = program.file_name().and_then(OsStr::to_str).unwrap_or("");
@@ -82,7 +95,9 @@ pub fn limited<S: AsRef<OsStr>>(
     }
     // LIMIT is how long the tool may make no progress (no CPU, no bytes read or written): a tool that works on a loaded
     // machine is never failed for being slow, one that hangs is killed in one window
-    match draugr::run::run_supervised(b, spec(b, program, args, env), limit) {
+    let mut spec = spec(b, program, args, env);
+    spec.cwd = cwd.map(Path::to_path_buf);
+    match draugr::run::run_supervised(b, spec, limit) {
         Ok(o) => Ok(o),
         Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err(villa::Error::timeout(format!(
             "{name} made no progress for {}s",
