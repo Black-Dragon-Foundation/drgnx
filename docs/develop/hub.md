@@ -1924,10 +1924,10 @@ checkout read-only for it.
   file's mode, owner (when the hub may set it), ACLs, extended attributes and SELinux context, keeps its BOM and CRLF
   line ends, is synced, and is renamed over the file (a hard link is broken on purpose). The gate resolved a link to its
   target inside the checkout, which is written; a link that names nothing is refused. Missing parent folders are made
-  only after every check passed and removed again if the write fails. Before the rename the write is recorded in the
-  project's edit history as the agent's operations (`Hub::on_agent_write`, the same record an agent's own write gets),
-  so the watcher's event about it is the hub's version, not an outside edit. The written text is the session's read
-  from then on.
+  only after every check passed and removed again if the write fails. The project's edit history gets the rename
+  (`history::Landing`) with the write and records it as the agent's operations in the same step
+  (`TreeHistory::on_agent_write`, the same record an agent's own write gets; see
+  [Streams](streams.md#what-replaced-the-edit-history)). The written text is the session's read from then on.
 - **The toggle** (`agents/pair {id, on}`, the user's only): on needs `chat.project-edit` not never; off closes the
   door at once: the session's writes not yet sent are refused "pair mode was turned off by the user", each editor
   holding one is sent `pair-drop` (its answers `dropped` are the verdicts), and a note is queued to the agent; nothing
@@ -2010,7 +2010,8 @@ and name. The session is recorded in `runtime.db` (`asession`, migration 5) and 
   (`cards/settle`) answers the request, and the matrix is checked again before the agent goes on. A request without a
   card (the store made none) has the id `r<n>`.
 - **Files.** `fs/read_text_file` and `fs/write_text_file` are served inside the session's directory only (symlinks
-  resolved first). A brainstorm session may read the project and write only its design document.
+  resolved first). A brainstorm session may read the project and write only its design document. A write goes through
+  `pair::disk::replace` (written and synced beside the file, then renamed; attributes kept).
 - **Launch.** A session starts inside Gleipnir (`agents/launch.rs`); only test builds (`test-hooks`) can start one
   unsandboxed.
 - **Stop and kill.** `agents/stop` on a running turn cancels it (`session/cancel`), answers the pending permission

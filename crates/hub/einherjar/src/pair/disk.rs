@@ -184,10 +184,19 @@ fn unmake(_b: &saman::Blocking, made: Vec<(OwnedFd, Vec<u8>)>) {
     }
 }
 
+/// How the name of every temporary file of [`replace`] begins.
+const TEMP: &str = ".drgnx-pair-";
+
+/// Whether PATH names a temporary file of [`replace`]: a write under way, never a file of the project.
+pub fn is_temporary(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|n| n.as_bytes().starts_with(TEMP.as_bytes()))
+}
+
 fn temp_name() -> String {
     static N: AtomicU64 = AtomicU64::new(0);
     format!(
-        ".drgnx-pair-{}-{}",
+        "{TEMP}{}-{}",
         std::process::id(),
         N.fetch_add(1, Ordering::Relaxed)
     )
