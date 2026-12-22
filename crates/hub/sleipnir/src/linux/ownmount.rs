@@ -41,13 +41,17 @@ pub fn point(work: &Path) -> PathBuf {
     work.with_file_name(name)
 }
 
-/// P as an overlay option can carry it: UTF-8, with no `,`, `:`, `"` or `\`.
+/// The longest value of a mount option, bytes: the kernel's `fsconfig` copies 256 with the end, and its own error for a
+/// longer one names no option.
+const VALUE_MAX: usize = 255;
+
+/// P as an overlay option can carry it: UTF-8, with no `,`, `:`, `"` or `\`, and at most [`VALUE_MAX`] long.
 fn carried(p: &Path) -> villa::Result<&str> {
     p.to_str()
-        .filter(|s| !s.contains([',', ':', '"', '\\']))
+        .filter(|s| !s.contains([',', ':', '"', '\\']) && s.len() <= VALUE_MAX)
         .ok_or_else(|| {
             villa::Error::refused(format!(
-                "{}: an overlay option can't carry this path",
+                "{}: an overlay option can't carry this path (one of , : \" \\ in it, or more than {VALUE_MAX} bytes)",
                 p.display()
             ))
         })
@@ -171,14 +175,20 @@ pub fn unmount_all(b: &saman::Blocking, mounts: &[OwnMount]) {
     }
 }
 
-/// The container that PODMAN makes from CREATE for the layers MOUNTS, with the variables ENV: its ID.
+/// The container that PODMAN makes from CREATE for the layers MOUNTS, with the variables ENV: its ID. The mount points
+/// are made first: podman refuses a create whose bind source is not there.
 fn made(
     b: &saman::Blocking,
     podman: &Path,
     create: &[String],
     env: &[(&str, &str)],
-    _mounts: &[OwnMount],
+    mounts: &[OwnMount],
 ) -> villa::Result<String> {
+    for m in mounts {
+        let at = point(&m.work);
+        eitri::fs::create_dir_all(b, &at)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", at.display())))?;
+    }
     // ENV is the command's own (the create takes a pass-through `-e NAME` from it, the job's deadline)
     let out = crate::tool::limited(b, podman, create, env, PODMAN_LIMIT)?;
     if !out.status.success() {
@@ -190,9 +200,56 @@ fn made(
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// The work folder of each of MOUNTS, unmounted, made new for one more mount of its layer.
-pub fn renew(_: &saman::Blocking, _: &[OwnMount]) -> villa::Result<()> {
+/// The work folder of each of MOUNTS, unmounted, made new for one more mount of its layer: the upper keeps what the last
+/// mount wrote, and the kernel's scratch (with its `volatile` mark) goes. For a layer whose mount ended in order, never
+/// for one that a crash left.
+pub fn renew(b: &saman::Blocking, mounts: &[OwnMount]) -> villa::Result<()> {
+    for m in mounts {
+        super::overlay::remove_dir(b, &m.work);
+        eitri::fs::create_dir_all(b, &m.work)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", m.work.display())))?;
+    }
     Ok(())
+}
+
+/// A command in the attempt's container before the job itself (the units listing, a build phase): the container is made
+/// from CREATE with the layers MOUNTS, RUN starts it and waits, and, however that ended, the container goes and the
+/// layers are unmounted and ready for the job's own mount of them ([`renew`]). RUN's answer.
+pub fn before_the_job<T>(
+    b: &saman::Blocking,
+    create: &[String],
+    mounts: &[OwnMount],
+    run: impl FnOnce() -> villa::Result<T>,
+) -> villa::Result<T> {
+    let out = create_and_mount(b, create, &[], mounts).and_then(|id| {
+        let out = run();
+        // a RUN that was given up leaves its container running on the layers
+        remove_container(b, &id);
+        out
+    });
+    unmount_all(b, mounts);
+    let ready = renew(b, mounts);
+    let out = out?;
+    ready?;
+    Ok(out)
+}
+
+/// The container ID gone, running or not; one that is gone already is no error.
+fn remove_container(b: &saman::Blocking, id: &str) {
+    match crate::tool::limited(
+        b,
+        Path::new("podman"),
+        &["rm", "-f", "-t", "0", id],
+        &[],
+        PODMAN_LIMIT,
+    ) {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => annall::eline!(
+            "the container {id}: {}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        ),
+        Err(e) => annall::eline!("the container {id}: {e}"),
+    }
 }
 
 /// The container made from CREATE (`podman create ...`, after `podman`, with the variables ENV) and its layers MOUNTS mounted with its own mount
@@ -213,15 +270,7 @@ pub fn create_and_mount(
     let id = made(b, Path::new("podman"), create, env, mounts)?;
     let undo = |done: &[OwnMount]| {
         unmount_all(b, done);
-        if let Err(e) = crate::tool::limited(
-            b,
-            Path::new("podman"),
-            &["rm", "-f", &id],
-            &[],
-            PODMAN_LIMIT,
-        ) {
-            annall::eline!("the container {id}: {e}");
-        }
+        remove_container(b, &id);
     };
     let label = match crate::tool::limited(
         b,

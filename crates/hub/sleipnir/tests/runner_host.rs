@@ -42,7 +42,7 @@ fn exists(b: &saman::Blocking, p: &Path) -> Option<()> {
 
 // ---- the executor: the slice tree, units, job-exec ----
 
-use sleipnir::linux::jobexec::JobExec;
+use sleipnir::linux::jobexec::{JobExec, OwnStart, container_start};
 use sleipnir::linux::parse::Parser;
 use sleipnir::linux::podman::{
     self, Caps, ContainerImage, ContainerReq, OutputMount, RunnerArgs, RunnerMounts,
@@ -154,15 +154,16 @@ fn podman_run_tmp(
     a
 }
 
-/// [`podman_run`] with the source under the attempt's own writable layer LAYER.
-fn podman_run_layer(
+/// How the container of job ID starts with the source under the attempt's own writable layer LAYER, as `serve` starts it
+/// ([`container_start`]): the command, and the create and the mounts before it.
+fn start_layer(
     b: &saman::Blocking,
     id: &str,
     source: &Path,
     target: &Path,
     cmd: &[&str],
     layer: &sleipnir::linux::overlay::Overlay,
-) -> Vec<String> {
+) -> (Vec<String>, Option<OwnStart>) {
     let req = ContainerReq {
         features: vec![],
         image: "base".into(),
@@ -190,14 +191,7 @@ fn podman_run_layer(
         }),
     };
     let ra = RunnerArgs::runner(PREFIX, "hubtest", &slices::job_slice(ROOT, id).unwrap());
-    let mut a = vec!["podman".to_string()];
-    a.extend(
-        podman::argv(&req, &caps(b, "256M"), &ra)
-            .unwrap()
-            .into_iter()
-            .map(|s| s.into_string().unwrap()),
-    );
-    a
+    container_start(&req, &caps(b, "256M"), &ra, &format!("{PREFIX}-{id}")).unwrap()
 }
 
 fn probe(b: &saman::Blocking) -> Probe {
@@ -691,11 +685,18 @@ fn fleet_a_tmp_disk_job_writes_past_its_memory_cap() {
 
 /// [C] (step 9: the read-only slot refused cargo's Cargo.lock, pnpm's per-package node_modules, a junit report at the
 /// top and cmake's `-B build-lint`) a stage writes all over its tree in its own layer: every write lands in the layer's
-/// upper folder, the source is untouched, and the next stage, on a fresh layer, sees none of it.
+/// upper folder, the source is untouched, and the next stage, on a fresh layer, sees none of it. The layer is the runner's
+/// own mount, from the create to the unmount, with real podman: a command before the job writes the layer first, the job
+/// mounts it again and reads that write, its exit status comes back, and no mount is left. (The fake runner has no
+/// SELinux: the label of the mount is not proven here.)
 #[test]
 #[ignore = "runner-host"]
 fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
     saman::entry(|b| {
+    let mounted = |at: &Path| {
+        run(b, "podman", &["unshare", "cat", "/proc/self/mountinfo"])
+            .contains(&at.display().to_string())
+    };
     let j = job_dir(b);
     slices::ensure_tree(b, ROOT).unwrap();
     eitri::fs::create_dir_all(b, j.source.join("packages/app")).unwrap();
@@ -704,18 +705,28 @@ fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
         "{}\n".as_bytes(),
     )
     .unwrap();
-    let writes = "echo lock > Cargo.lock && mkdir -p packages/app/node_modules/@f && ln -s ../../../util \
+    let writes = "test -e before && echo lock > Cargo.lock && mkdir -p packages/app/node_modules/@f && ln -s ../../../util \
                   packages/app/node_modules/@f/util && echo '<testsuites/>' > junit.xml && mkdir build-lint && \
                   echo ok > build-lint/CMakeCache.txt && echo wrote";
     let first = sleipnir::linux::overlay::make(b, &j.dir, "tree").unwrap();
-    let s = spec(
-        "w1",
-        &j,
-        podman_run_layer(b, "w1", &j.source, &j.target, &["sh", "-c", writes], &first),
-    );
+    let (argv, own) = start_layer(b, "w1", &j.source, &j.target, &["touch", "before"], &first);
+    let own = own.unwrap();
+    let point = sleipnir::linux::ownmount::point(&first.work);
+    sleipnir::linux::ownmount::before_the_job(b, &own.create, &own.mounts, || {
+        assert!(mounted(&point), "the layer is mounted before the start");
+        let out = sleipnir::tool::limited(b, Path::new("podman"), &argv[1..], &[], TOOL_LIMIT)?;
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        Ok(())
+    })
+    .unwrap();
+    assert!(!mounted(&point), "the command before the job left its mount");
+    let (argv, own) = start_layer(b, "w1", &j.source, &j.target, &["sh", "-c", writes], &first);
+    let mut s = spec("w1", &j, argv);
+    s.own = own;
     start_job(b, "sltest-w1-1", &s, &j);
     let r = result_of(b, &j);
     assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
+    assert!(!mounted(&point), "the job left its mount");
     for f in [
         "Cargo.lock",
         "junit.xml",
@@ -741,27 +752,26 @@ fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
     };
     eitri::fs::create_dir_all(b, &k.dir).unwrap();
     let second = sleipnir::linux::overlay::make(b, &k.dir, "tree").unwrap();
-    let s = spec(
+    let (argv, own) = start_layer(
+        b,
         "w2",
-        &k,
-        podman_run_layer(b,
-            "w2",
-            &k.source,
-            &k.target,
-            &[
-                "sh",
-                "-c",
-                "test ! -e Cargo.lock && test ! -e junit.xml && test ! -d build-lint",
-            ],
-            &second,
-        ),
+        &k.source,
+        &k.target,
+        &[
+            "sh",
+            "-c",
+            "test ! -e Cargo.lock && test ! -e junit.xml && test ! -d build-lint && exit 7",
+        ],
+        &second,
     );
+    let mut s = spec("w2", &k, argv);
+    s.own = own;
     start_job(b, "sltest-w2-1", &s, &k);
     let r = result_of(b, &k);
     assert_eq!(
-        r.verdict,
-        forseti::Verdict::Pass,
-        "the next stage saw the first's writes: {r:?}"
+        r.step.as_ref().and_then(|s| s.exit),
+        Some(7),
+        "the next stage saw the first's writes, or its exit status is lost: {r:?}"
     );
     skuld::wait_until("the container gone", 120, || gone(b, "sltest-run-w2"));
     sleipnir::linux::overlay::remove(b, &first);
