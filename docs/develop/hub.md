@@ -1246,7 +1246,10 @@ in the same transaction as the change they record:
   - `runtime.db`: `outbox` (acknowledged and lost rows; a pending one never) and `req` (`vitni::retention`).
   - `jobs.db`: the queue's owner runs `leidangr::runners::job::retention` at its first tick and each day: ended jobs,
     `outbox`, `req`, ended `job_check` rows (never an open one, nor one whose end is still to be told),
-    `disk_evictions` by age and rows, and `graph_event` (the state before the cut is written back).
+    and `disk_evictions` by age and rows in one transaction. `graph_event` (the state before the cut stays) is pruned
+    in steps of 10,000 rows, each a transaction of its own (`graph::Prune`, `Queue::graph_prune_in`): the next step is
+    sent after the commit of the one before, so the writer takes other work between two steps, and a stop waits for one
+    step at most. A prune that did not end is right as it stands, and the next run does the rest.
   - `streams.db`: `outbox` and `req` (`spor::Store::retain`) on the streams owner thread.
 
   The old `write::prune` (30 days, 100,000 rows) stays for its parity test only. The highest event id removed is kept in
@@ -5287,7 +5290,7 @@ and `Queue::graph_tick` (after every `tick`) turns each appearing or vanishing e
 `graph_event` and never held in memory. `graph::at_db(c, t, max_rows)` replays the rows up to `t` one by one and holds
 the live edge set only, so its memory is the graph's, not the table's: `Kept::graph` is the graph the events leave (the
 baseline after a restart), and `Queue::graph_at(Some(t))` replays on the store thread, which every write waits for, so
-more than `REPLAY_MAX_ROWS` rows up to `t` is refused. `prune` drops events older than 14 days and writes the edges true at the cut back one second before it, so a replay
+more than `REPLAY_MAX_ROWS` rows up to `t` is refused. `Prune` drops events older than 14 days, step by step, and moves the edges true at the cut to one second before it, so a replay
 stays right. `why` follows `waits_for` edges (through the job that holds a reservation or lease) to the root; `uses`
 lists holders. Wire: `runners/graph`, `runners/why`, `runners/uses`. Gaps: the lease and cache nodes appear only as far as
 the queue knows them (a lease from a wait's text), and `evicts` edges are not filled yet.

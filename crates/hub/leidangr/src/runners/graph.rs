@@ -528,12 +528,23 @@ pub const PRUNE_ROWS: usize = 10_000;
 
 /// The prune of `graph_event`: the events older than some days (`retention.graph-event-days`) go, and what was true just
 /// before the cut stays as `add`s one second before it, so a replay from the oldest event kept is still right.
+///
+/// It is made of steps, each a short transaction of its caller, because a day can hold millions of events and the writer
+/// takes nothing else while one transaction runs. A step reads the next events, oldest first, and removes each one that no
+/// later time needs: every `del`, and every `add` that a later event before the cut undoes or repeats. The `add` that is
+/// left of an edge keeps its row until the last step, which moves it to one second before the cut. So a replay to any
+/// time from the cut on is right after every step, and a prune that stops part way (the hub's stop) is only not done: the
+/// next one begins again at the oldest event.
 #[derive(Debug)]
 pub struct Prune {
     /// Every event before this time is the prune's.
     cut: u64,
     /// How many events it has taken.
     taken: usize,
+    /// The last event it has taken (its time and id).
+    last: (i64, i64),
+    /// The edges that are true after that event, each with the id of its `add`.
+    alive: BTreeMap<Edge, i64>,
 }
 
 impl Prune {
@@ -541,6 +552,8 @@ impl Prune {
         Prune {
             cut: now.saturating_sub(days.saturating_mul(24 * 3600)),
             taken: 0,
+            last: (i64::MIN, i64::MIN),
+            alive: BTreeMap::new(),
         }
     }
 
@@ -550,23 +563,59 @@ impl Prune {
     }
 
     /// One step over C, of ROWS events at most, in the caller's transaction. Whether there is more to do.
-    pub fn step(&mut self, c: &urdr::Connection, _rows: usize) -> Result<bool, urdr::Error> {
-        if self.cut == 0 {
-            return Ok(false);
+    pub fn step(&mut self, c: &urdr::Connection, rows: usize) -> Result<bool, urdr::Error> {
+        let mut taken = 0;
+        let mut more = false;
+        let mut gone: Vec<i64> = vec![];
+        {
+            // one row more than the step takes says whether there is a next step
+            let mut st = c.prepare(
+                "select at, id, kind, src, dst, edge, note from graph_event \
+                 where at < ?1 and (at, id) > (?2, ?3) order by at, id limit ?4",
+            )?;
+            let limit = i64::try_from(rows).unwrap_or(i64::MAX).saturating_add(1);
+            let mut found = st.query((self.cut as i64, self.last.0, self.last.1, limit))?;
+            while let Some(r) = found.next()? {
+                if taken == rows {
+                    more = true;
+                    break;
+                }
+                taken += 1;
+                let id: i64 = r.get(1)?;
+                self.last = (r.get(0)?, id);
+                let Some(rel) = Rel::parse(&r.get::<_, String>(5)?) else {
+                    gone.push(id);
+                    continue;
+                };
+                let edge = Edge {
+                    from: r.get(3)?,
+                    to: r.get(4)?,
+                    rel,
+                    note: r.get(6)?,
+                };
+                let before = if r.get::<_, String>(2)? == "add" {
+                    self.alive.insert(edge, id)
+                } else {
+                    gone.push(id);
+                    self.alive.remove(&edge)
+                };
+                gone.extend(before);
+            }
         }
-        let alive = at_db(c, self.cut - 1, None)?;
-        self.taken += c.execute("delete from graph_event where at < ?1", [self.cut as i64])?;
-        let carried: Vec<Event> = alive
-            .edges
-            .into_iter()
-            .map(|edge| Event {
-                at: self.cut - 1,
-                add: true,
-                edge,
-            })
-            .collect();
-        save(c, &carried)?;
-        Ok(false)
+        let mut drop_row = c.prepare("delete from graph_event where id = ?1")?;
+        for id in gone {
+            drop_row.execute([id])?;
+        }
+        if !more && self.cut > 0 {
+            let carried = self.cut as i64 - 1;
+            let mut carry =
+                c.prepare("update graph_event set at = ?2 where id = ?1 and at <> ?2")?;
+            for id in self.alive.values() {
+                carry.execute([*id, carried])?;
+            }
+        }
+        self.taken += taken;
+        Ok(more)
     }
 }
 
