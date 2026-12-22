@@ -2308,7 +2308,7 @@ of the hub's process, and the cross-path test runs one gate job through it and t
 
 | File | What |
 |---|---|
-| `attempt.json` | the hub id, the `JobRef` with its nonce, the spec, priority, grant and expected figures, the bundle its job-exec runs from, its unit, and its record (`forseti::attempt::Attempt`): the one place where the attempt is (`Admitted`, `Started`, `Held`, `Cancelling`, `Collecting`, `Kept`, `Closed`), written by `serve::attempt_step` (a hub's `done` and the restart's settle write the same record) |
+| `attempt.json` | the hub id, the `JobRef` with its nonce, the spec, priority, grant and expected figures, the bundle its job-exec runs from, its unit, and its record (`forseti::attempt::Attempt`): the one place where the attempt is (`Admitted`, `Started`, `Held`, `Cancelling`, `Collecting`, `Kept`, `Closed`), written by `serve::attempt_step` (a hub's `done` and the restart's settle write the same record). An end's `Kept` is on the disk before its `finished` goes (`attempt_step_then`): no write of the record comes after the hub's word |
 | `job.json`, `log`, `result.json`, `kill_reason` | job-exec's (above) |
 | `helper.sock`, `helper.pid`, `helper.log`, `disk-start`, `key-use`, `key-timeout` | the job helper's (above) |
 | `drgnx-key`, `net-allow`, `key-use.sent` | the job's own copy of the bundle's `drgnx-key`, the hub's allow-list, the `key-use` lines sent |

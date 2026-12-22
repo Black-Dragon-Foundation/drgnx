@@ -1401,6 +1401,42 @@ impl<W: Write + 'static> Serve<W> {
         if l.meta.record.phase == before {
             return Next::Go;
         }
+        self.record_write(key, |_, _| Next::Go)
+    }
+
+    /// [`Serve::attempt_step`] (B: the loop's), then THEN on the loop once the record is on the disk (at once when the
+    /// phase did not change): what the hub hears of the step (an end's `finished`) goes after the record that says it, so
+    /// no write of the attempt's record comes after the hub's word (the idle minute's flake, gate c53-all).
+    fn attempt_step_then(
+        &mut self,
+        b: &saman::Blocking,
+        key: &calls::AttemptKey,
+        event: forseti::attempt::Event,
+        then: impl FnOnce(&mut Serve<W>, &saman::Blocking) -> Next + 'static,
+    ) -> Next {
+        let Some(l) = self.live.get_mut(key) else {
+            return then(self, b);
+        };
+        let before = l.meta.record.phase;
+        if let Err(bad) = l.meta.record.step(event) {
+            annall::eline!("sleipnir serve: {}.{}: {bad}", key.0, key.1);
+            return then(self, b);
+        }
+        if l.meta.record.phase == before {
+            return then(self, b);
+        }
+        self.record_write(key, then)
+    }
+
+    /// Attempt KEY's record, as it stands, written on the control class; THEN on the loop after the write.
+    fn record_write(
+        &mut self,
+        key: &calls::AttemptKey,
+        then: impl FnOnce(&mut Serve<W>, &saman::Blocking) -> Next + 'static,
+    ) -> Next {
+        let Some(l) = self.live.get(key) else {
+            return Next::Go;
+        };
         let (dir, record) = (l.dir.clone(), l.meta.record.clone());
         let what = format!("{}.{}'s record", key.0, key.1);
         self.call(
@@ -1408,13 +1444,13 @@ impl<W: Write + 'static> Serve<W> {
             "attempt record",
             Some(key.clone()),
             move |b| attempts::write_record(b, &dir, &record),
-            move |_, _b, done| {
+            move |s, b, done| {
                 match done {
                     Ok(Ok(())) => {}
                     Ok(Err(e)) => annall::eline!("sleipnir serve: {what}: {e}"),
                     Err(e) => annall::eline!("sleipnir serve: {what}: {e}"),
                 }
-                Next::Go
+                then(s, b)
             },
         )
     }

@@ -1051,12 +1051,24 @@ impl<W: Write + 'static> Serve<W> {
 
     /// Attempt KEY's end E, its rows all sent: its outputs are given back and `finished` goes.
     fn end_tail(&mut self, b: &saman::Blocking, key: &AttemptKey, e: Ending) -> Next {
-        let Ending { r, mut result, .. } = e;
+        let Ending { r, result, .. } = e;
         // its outputs are given back: its result is kept for the hub (an attempt the hub dropped has none to keep and is
-        // closed), and it is no longer live here
-        if self.attempt_step(key, forseti::attempt::Event::Given) == Next::Stop {
-            return Next::Stop;
-        }
+        // closed), and once that record is on the disk it is no longer live here and `finished` goes
+        let k = key.clone();
+        self.attempt_step_then(b, key, forseti::attempt::Event::Given, move |s, b| {
+            s.end_told(b, &k, r, result)
+        })
+    }
+
+    /// Attempt KEY's record says its end ([`Serve::end_tail`]): it is no longer live here, `finished` goes with R and
+    /// RESULT, and what an end sets off runs (a cleanup, the owed walks, a disk event, a `ready`).
+    fn end_told(
+        &mut self,
+        b: &saman::Blocking,
+        key: &AttemptKey,
+        r: JobRef,
+        mut result: serde_json::Value,
+    ) -> Next {
         self.forget(key);
         self.end_tries.remove(key);
         if self.send(&Frame::Finished {
