@@ -1481,7 +1481,13 @@ attempt ends.
        real stacks of growing depth (2, 4, … 64) on the pool's file system, in the same process as its overlay probe,
        with the options built by the same function as the real stack's (`stack::stack_option`,
        `share::stack_probe_options`), until the mount refuses (the kernel's limit on a mount's options
-       among them), and the facts carry `ShareFacts::stack_max` (0: no stacking).
+       among them), and the facts carry `ShareFacts::stack_max` (0: no stacking). **A probe that failed is not a file
+       system that stacks nothing** (desktop, 2026-12-22: 42 settle lines of one day said "at the stack bound 0" where
+       stacks mounted): the kernel's refusal of the mount is an answer (the script's exit 32), but a folder that could
+       not be made, a process that made no progress, a namespace that did not start or a depth that was not printed is a
+       failure. It goes to the log with its step and cause ("share probe: … it failed, so …"), and `Probed::stack` is
+       none. Then `stack-max` alone bounds the stacks in the scheduler, and a borrow tries the stack on a closed layer
+       (that layer is the proof that overlays mount here); a stack that does not mount becomes the wait for its merge.
        `stack-max` (default 8) bounds it further because a deep overlay slows every lookup in the job: each name is
        looked up in each lower until it is found, so a stack of 8 lowers can cost up to 8 lookups for each file
        the tool opens. **Drain mark** (no starvation): a busy folder may always have a layer open, so its merge

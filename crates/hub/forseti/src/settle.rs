@@ -562,7 +562,7 @@ pub fn step(st: &State, f: &Facts, e: &Event, t: &Targets, s: &Settings) -> (Sta
             next.reason.clone(),
         ));
     }
-    let probe = f.stack_probe.unwrap_or(0);
+    let probe = f.stack_probe.unwrap_or(s.stack_max);
     let (mark, bound) = (s.drain_mark(probe), s.stack_bound(probe));
     let demand_of = |id: &str| f.demand.iter().find(|d| d.folder == id);
     // outside the budget: the drops (no renames) and the drains: a busy folder at the stack bound takes no new layer (a
