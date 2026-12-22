@@ -6,9 +6,10 @@ the read lane, the checkpoint, the hold of background writes) is in
 `docs/specs/drgnx/2026-12-15-store-standard-design.md` of the org folder, and lands batch by batch.
 
 Owner: `urdr`. Conformance: `crates/hub/urdr/tests/conformance.rs`. The owner is the `owner` of the `store` row in
-`standards.toml`; no path is written in the scanner. Only `no-sqlite-open` skips the owner's crate (it is the crate that
-opens); `one-writer`, `one-door` and `raw-graph-write` scan it as any other, so a urdr file outside the writer modules
-of the graph is a finding.
+`standards.toml`; no path is written in the scanner. `no-sqlite-open`, `no-raw-connection`, `no-pragma` and
+`no-sqlite-dep` skip the owner's crate (it is the crate that opens, holds and tunes a connection); `one-writer`,
+`one-door` and `raw-graph-write` scan it as any other, so a urdr file outside the writer modules of the graph is a
+finding.
 
 ## The store map
 
@@ -45,9 +46,12 @@ a module from naming another store's file, so a writer module has no connection 
 ## The scan rules
 
 They are enforced by `cargo xtask standards` (`xtask/src/standards/state.rs` and `stores.rs`), on a crate marked `state`
-in `[crates]`; for the others the findings are listed with a count until their plan's batch fixes them. Test code (a
+in `[crates]`, unless the crate lists the rule in its `state_later` entry; for the others the findings are listed with a
+count until their plan's batch fixes them. A `state_later` entry of a store rule names the store plan's batch 7a, which
+moves the crate behind urdr and drops the entry; an entry with no finding left is itself a finding. Test code (a
 `tests/` file, a `#[cfg(test)]` module, a `#[test]` function) is scanned for `no-sqlite-open` and `reopen-without-end`
-(which reads only test code); the other rules skip it. A test opens a file through urdr: `open_readonly` to read, `open_fixture` to seed a file or to change a
+(which reads only test code); the other scan rules skip it (`no-sqlite-dep` reads the manifest, dev-dependencies
+included). A test opens a file through urdr: `open_readonly` to read, `open_fixture` to seed a file or to change a
 made store the way an outside writer would, `open_memory` for a database with no file, `open_scratch` for a shipped
 file. The test code of the owner crate is not scanned.
 
@@ -59,6 +63,9 @@ file. The test code of the owner crate is not scanned.
 | `no-sqlite-open` | `Connection::open`, `open_with_flags` or `open_in_memory` (from `rusqlite` or `urdr`) outside the owner's crate (the `store` row's `owner`): a store is opened through urdr's `open_store` and `open_readonly` (`open_store` is the schema manager's door, below) |
 | `no-checkpoint-outside-sync` | a SQL text with `pragma wal_checkpoint` outside `urdr/src/sync.rs` (non-test code): a store's log is copied back only by its sync thread, through `urdr::sync::checkpoint` |
 | `reopen-without-end` | test code (outside the owner's crate) that opens a store again on the same arguments with no end between (`xtask/src/standards/reopen.rs`): an open is `CoordDb::spawn`, `spawn_with`, `Door::in_dir`, urdr's `Writer::spawn`, `Store::spawn…`, `open_owned`, or a helper of the file that opens and does not end; an end is a call of `end`, `shutdown`, `close` or an `end_…` function or method, or of a helper of the file that ends. Enforced in every crate, marked `state` or not. A lease refuses a second open and a drop on a runtime frees the lease later, so a restart is an end, then an open (the hub ends its own stores with its tree) |
+| `no-raw-connection` | a struct field, a `static` or a typed `let` that holds a `Connection` (rusqlite's or urdr's, by path, `use` or inside another type such as `Mutex<Connection>`) outside the owner's crate: a store's connection is held only by urdr (its store thread and read lane); a `&Connection` lent for one call is not held. An untyped `let` is not read |
+| `no-pragma` | SQL text that starts with `pragma` (any case), in a string or a `format!`, outside the owner's crate: urdr sets a store's pragmas when it opens the store, and answers what a pragma reads through its API |
+| `no-sqlite-dep` | a crate other than the owner that depends on `rusqlite` (normal, build or dev), at its manifest's line |
 
 ## One checkpoint policy
 

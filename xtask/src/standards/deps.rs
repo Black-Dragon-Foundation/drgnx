@@ -1,6 +1,7 @@
 //! The layers: `[[layer]]` rows of standards.toml. A crate may not depend on a named crate, directly or through other
 //! workspace crates (normal and build dependencies, from `cargo metadata`). A row with `dev = true` also counts the
 //! crate's own dev-dependencies. A row naming a crate that is not a member is a table finding (`table.rs`).
+//! The store rule `no-sqlite-dep` reads the same dependencies (`sqlite_dep`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -52,6 +53,46 @@ pub fn check(b: &saman::Blocking, root: &Path, table: &Table, members: &[Member]
         }
     }
     out
+}
+
+/// The SQLite binding: only the store standard's owner depends on it.
+const SQLITE: &str = "rusqlite";
+
+/// `no-sqlite-dep` (the `store` standard, when its row names the rule): a member that is not the row's owner and depends
+/// on `rusqlite` in any kind (normal, build, dev) is a finding at its manifest's line. It is a store rule: enforced on a
+/// crate marked `state`, unless the crate lists it in `state_later`.
+pub fn sqlite_dep(
+    b: &saman::Blocking,
+    root: &Path,
+    table: &Table,
+    members: &[Member],
+) -> Vec<Finding> {
+    let Some(store) = table
+        .standard
+        .iter()
+        .find(|s| s.id == super::STORE_ID && s.scan.iter().any(|r| r == "no-sqlite-dep"))
+    else {
+        return Vec::new();
+    };
+    members
+        .iter()
+        .filter(|m| !store.owned_by(&m.name))
+        .filter(|m| m.deps.iter().chain(&m.dev_deps).any(|d| d == SQLITE))
+        .map(|m| {
+            let manifest = m.dir.join("Cargo.toml");
+            Finding {
+                line: line_of(b, &manifest, SQLITE),
+                file: rel(root, &manifest).into(),
+                id: store.id.clone(),
+                rule: "no-sqlite-dep".into(),
+                message: format!(
+                    "`{}` depends on `{SQLITE}`: only `{}` talks to SQLite; use its API",
+                    m.name, store.owner
+                ),
+                krate: Some(m.name.clone()),
+            }
+        })
+        .collect()
 }
 
 /// The line of MANIFEST that names DEP, else 1.

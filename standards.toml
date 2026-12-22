@@ -21,6 +21,8 @@
 # `state_later = ["no-poll"]` on a `state` crate lists one state rule that still has findings there (the timers that an
 # event can replace): they are counted, not enforced, and the owner plan's batch fixes them and drops the entry. An
 # entry with no finding is itself a finding, so the list only shrinks. A new timer of that rule in another crate fails.
+# The entries `no-sqlite-dep`, `no-raw-connection` and `no-pragma` wait for the store plan's batch 7a, which moves the
+# crate behind urdr's API and drops them.
 # `lean` marks a crate that the `clippy-lean` check stage builds with its features off (`cargo clippy -p P --all-targets
 # --no-default-features`): the clippy stage runs `--all-features`, so code behind `cfg(not(feature = ..))` is built
 # nowhere else. The rule `feature-off-built` refuses such code in a crate that is not marked `lean`.
@@ -43,7 +45,7 @@ sattr = { clean = true, state = true }
 kvardi = { clean = true, state = true }
 styri = { clean = true, state = true }
 mot = { clean = true, state = true }
-hrafn = { clean = true, state = true, lean = true }
+hrafn = { clean = true, state = true, lean = true, state_later = ["no-sqlite-dep", "no-raw-connection", "no-pragma"] }
 bifrost = { clean = true, state = true, lean = true }
 urdr = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
 straumr = { clean = true, state = true }
@@ -68,7 +70,7 @@ hlaup = { clean = true, state = true }
 stund = { clean = true, state = true }
 eitri = { clean = true, state = true }
 draugr = { clean = true, state = true, state_later = ["no-poll"] }
-ratatoskr = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
+ratatoskr = { clean = true, state = true, lean = true, state_later = ["no-poll", "no-sqlite-dep"] }
 stofn = { clean = true, state = true }
 kvedja = { clean = true, state = true, lean = true }
 eykt = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
@@ -81,13 +83,13 @@ las = { clean = true, state = true }
 kanna = { clean = true, state = true, lean = true }
 dromi = { clean = true, state = true }
 bok = { clean = true, state = true }
-muninn = { clean = true, state = true, state_later = ["no-poll"] }
+muninn = { clean = true, state = true, state_later = ["no-poll", "no-sqlite-dep"] }
 skynja = { clean = true, state = true }
 skyggna = { clean = true, state = true }
-leidangr = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
+leidangr = { clean = true, state = true, lean = true, state_later = ["no-poll", "no-raw-connection"] }
 stjorn = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
-starf = { clean = true, state = true }
-fylgja = { clean = true, state = true }
+starf = { clean = true, state = true, state_later = ["no-sqlite-dep"] }
+fylgja = { clean = true, state = true, state_later = ["no-sqlite-dep"] }
 hefill = { clean = true, state = true }
 einherjar = { clean = true, state = true, lean = true }
 vegvisir = { clean = true, state = true }
@@ -97,7 +99,7 @@ hlidskjalf = { clean = true, state = true }
 vefr = { clean = true, state = true }
 skra = { clean = true, state = true }
 skjal = { clean = true, ui = true, state = true }
-spor = { clean = true, state = true }
+spor = { clean = true, state = true, state_later = ["no-sqlite-dep", "no-raw-connection"] }
 bru = { clean = true, state = true }
 ritari = { clean = true, state = true }
 skel = { clean = true, state = true, lean = true }
@@ -468,6 +470,9 @@ scan = [
     "no-sqlite-open",
     "no-checkpoint-outside-sync",
     "reopen-without-end",
+    "no-sqlite-dep",
+    "no-raw-connection",
+    "no-pragma",
 ]
 conformance = "crates/hub/urdr/tests/conformance.rs"
 

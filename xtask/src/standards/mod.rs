@@ -47,8 +47,8 @@ const MAX_LINES: usize = 3000;
 const STATE_ID: &str = "state";
 
 /// The id of the standard whose scan rules are the store rules (`one-writer`, `one-door`, `raw-graph-write`,
-/// `no-sqlite-open`; they are scanned in `state.rs`): enforced on a crate marked `state`, as the state rules are, and its
-/// row's owner is the crate they skip.
+/// `no-sqlite-open`, `no-raw-connection`, `no-pragma`, scanned in `state.rs`; `no-sqlite-dep`, read from the manifests in
+/// `deps.rs`): enforced on a crate marked `state`, as the state rules are, and its row's owner is the crate they skip.
 const STORE_ID: &str = "store";
 
 /// The scan rules enforced in every crate, whatever its marks: no crate has a finding of them left.
@@ -173,6 +173,7 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
             }
         }
         findings.extend(deps::check(b, &a.root, &table, &members));
+        findings.extend(deps::sqlite_dep(b, &a.root, &table, &members));
         findings.extend(locks::check(b, &a.root, &separate));
     }
     // a declared state type's shape and the control plane's files: when the table changes, or one of their files
