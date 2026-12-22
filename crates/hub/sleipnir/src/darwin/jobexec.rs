@@ -15,11 +15,11 @@
 //! is refused (a Mac runner never gets keys). Plain Unix: the rows run on Linux.
 
 use super::memwatch::{self, MARKER};
+use crate::jobs::parse;
+use crate::jobs::result::{ResultJson, RowResult};
 use crate::linux::disk;
 use crate::linux::jobexec::{HelperSpec, JobExec, KILL_REASON, read_kill_reason};
-use crate::linux::parse;
 use crate::linux::probe::Probe;
-use crate::linux::result::{ResultJson, RowResult};
 use forseti::Verdict;
 use forseti::classify::{ExitEvidence, infra};
 use std::fs;
@@ -468,7 +468,7 @@ fn judge(b: &saman::Blocking, dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::linux::parse::Parser;
+    use crate::jobs::parse::Parser;
     use forseti::{Expect, Grant};
     use std::path::PathBuf;
 
@@ -591,7 +591,7 @@ mod tests {
             assert!(!stop && !eitri::fs::present(b, &marker));
             assert!(eitri::fs::present(
                 b,
-                d.path().join(crate::linux::result::RESULT)
+                d.path().join(crate::jobs::result::RESULT)
             ));
         })
         .unwrap();

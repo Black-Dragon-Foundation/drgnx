@@ -3,7 +3,7 @@
 
 use super::platform::fake::{Calls, Fake, Shared, Up};
 use super::*;
-use crate::linux::result::RESULT;
+use crate::jobs::result::RESULT;
 use crate::proto::FrameReader;
 use crate::sync::guard::{GB, Why};
 use crate::sync::register::Register;
@@ -1443,7 +1443,7 @@ fn a_skipped_plan_passes_without_running() {
             },
         );
         assert!(saman::lock(&calls).launched.is_empty());
-        let result = crate::linux::result::ResultJson::read(
+        let result = crate::jobs::result::ResultJson::read(
             b,
             &attempts::dir(&d.path().join("root"), "j1", 1),
         )
@@ -1833,7 +1833,7 @@ fn serve_start_resumes_what_was_paused() {
         );
         // still running: no result yet, its unit up; it was paused with no record, then this serve was killed
         let dir = attempts::dir(&d.path().join("root"), "j1", 1);
-        eitri::fs::remove_file(b, dir.join(crate::linux::result::RESULT)).unwrap();
+        eitri::fs::remove_file(b, dir.join(crate::jobs::result::RESULT)).unwrap();
         crate::linux::jobexec::disturbed(b, &dir, "paused").unwrap();
         s.end(b);
         assert!(
@@ -2054,7 +2054,7 @@ fn a_pass_keeps_an_uncollected_job_folder_and_drops_a_collected_one() {
                 }
             };
             attempts::write_meta(b, &dir, &meta).unwrap();
-            eitri::replace_file(b, &dir.join(crate::linux::result::RESULT), b"{}").unwrap();
+            eitri::replace_file(b, &dir.join(crate::jobs::result::RESULT), b"{}").unwrap();
         }
         // plenty of free space: only `keep` (step 6, an idle pass) may take a folder
         s.guard_pass_now();

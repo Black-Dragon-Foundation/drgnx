@@ -875,7 +875,7 @@ fn a_failed_look_at_the_unit_does_not_end_the_attempt() {
             "a failed look at the unit ended the attempt"
         );
         assert!(
-            !eitri::fs::present(b, dir.join(crate::linux::result::RESULT)),
+            !eitri::fs::present(b, dir.join(crate::jobs::result::RESULT)),
             "a result was written for a unit nobody saw end"
         );
         // the look answers: the unit is down

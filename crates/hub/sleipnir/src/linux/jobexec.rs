@@ -10,13 +10,13 @@
 //! evicted it (its red is then `Suspect`), and `result.json`.
 
 use super::jobwait;
-use super::parse::{self, Parser};
-use super::phases;
 use super::podman::DEADLINE_ENV;
 use super::probe::CgroupStat;
 use super::progress::{self, GuardLimits, Tracker};
-use super::result::{ResultJson, RowResult};
 use super::slices;
+use crate::jobs::parse::{self, Parser};
+use crate::jobs::phases;
+use crate::jobs::result::{ResultJson, RowResult};
 use forseti::classify::{ExitEvidence, infra};
 use forseti::phase_row::name;
 use forseti::{Expect, Grant, Verdict};
@@ -89,9 +89,9 @@ pub struct JobExec {
     #[serde(default)]
     pub helper: Option<HelperSpec>,
     /// The file the job's cache stats command writes (it runs after the job, inside its container: argv carries it), and
-    /// the reader of its text: job-exec reads it once the job has ended ([`super::cachestats`]).
+    /// the reader of its text: job-exec reads it once the job has ended ([`crate::jobs::cachestats`]).
     #[serde(default)]
-    pub cache_stats: Option<super::cachestats::StatsFile>,
+    pub cache_stats: Option<crate::jobs::cachestats::StatsFile>,
     /// Why the job is not recorded (recorded keys): its slot does not hold the tree the hub keyed. The recorder reads it.
     #[serde(default)]
     pub no_trace: Option<forseti::recorded::NoTraceReason>,
@@ -854,7 +854,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
     result.cache = spec
         .cache_stats
         .as_ref()
-        .and_then(|p| super::cachestats::of_file(b, p));
+        .and_then(|p| crate::jobs::cachestats::of_file(b, p));
     // the rows the runner's serve noted before the launch, then this part's own
     result.phases = phases::read(b, dir);
     result.phases.extend(rows);
@@ -944,12 +944,12 @@ fn start_peaks(_slice: Option<&Path>, _pattern: Option<&str>) -> Option<PeakWatc
 }
 
 #[cfg(target_os = "linux")]
-fn end_peaks(b: &saman::Blocking, w: Option<PeakWatch>) -> Vec<super::result::Peak> {
+fn end_peaks(b: &saman::Blocking, w: Option<PeakWatch>) -> Vec<crate::jobs::result::Peak> {
     w.map(|w| w.end(b)).unwrap_or_default()
 }
 
 #[cfg(not(target_os = "linux"))]
-fn end_peaks(_b: &saman::Blocking, _w: Option<PeakWatch>) -> Vec<super::result::Peak> {
+fn end_peaks(_b: &saman::Blocking, _w: Option<PeakWatch>) -> Vec<crate::jobs::result::Peak> {
     vec![]
 }
 
@@ -963,7 +963,7 @@ const TAIL_BYTES: usize = 4096;
 /// The step a failed attempt ended in, from its LOG: the last step mark names it (step 1 of 1 when there is none), and
 /// what follows the mark, less the marks themselves, is its output: the last [`TAIL_LINES`] lines that fit in
 /// [`TAIL_BYTES`].
-fn step_end(log: &[u8], exit: Option<i32>, signal: Option<i32>) -> super::result::StepEnd {
+fn step_end(log: &[u8], exit: Option<i32>, signal: Option<i32>) -> crate::jobs::result::StepEnd {
     let text = String::from_utf8_lossy(log);
     let (mut index, mut of) = (1, 1);
     let mut lines: Vec<&str> = vec![];
@@ -988,7 +988,7 @@ fn step_end(log: &[u8], exit: Option<i32>, signal: Option<i32>) -> super::result
         tail.push((*l).to_string());
     }
     tail.reverse();
-    super::result::StepEnd {
+    crate::jobs::result::StepEnd {
         index,
         of,
         exit,

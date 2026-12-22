@@ -16,12 +16,12 @@
 
 use draugr::StdChild as Child;
 use sleipnir::helper::keys;
+use sleipnir::jobs::parse::Parser;
+use sleipnir::jobs::result::ResultJson;
 use sleipnir::linux::jobexec::{HelperSpec, JobExec};
-use sleipnir::linux::parse::Parser;
 use sleipnir::linux::podman::{
     self, Caps, ContainerImage, ContainerReq, KeyMounts, OutputMount, RunnerArgs, RunnerMounts,
 };
-use sleipnir::linux::result::ResultJson;
 use sleipnir::linux::{slices, unit};
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::MetadataExt;

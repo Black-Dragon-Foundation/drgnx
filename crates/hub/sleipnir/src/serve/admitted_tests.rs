@@ -174,7 +174,7 @@ fn an_admission_notes_its_phase() {
             .get(&("j1".to_string(), 1))
             .map(|l| l.dir.clone())
             .unwrap();
-        let phases: Vec<String> = crate::linux::phases::read(b, &dir)
+        let phases: Vec<String> = crate::jobs::phases::read(b, &dir)
             .into_iter()
             .map(|r| r.phase)
             .collect();

@@ -11,8 +11,8 @@ use super::{
     CHUNKS_PER_TICK, KEY_USE_SENT, Next, PoolLent, Serve, note, now_ms, platform, read_some,
     testfeed,
 };
+use crate::jobs::result::RESULT;
 use crate::linux::jobexec::KEY_USE;
-use crate::linux::result::RESULT;
 use crate::proto::{Frame, JobRef, MAX_CHUNK};
 use forseti::Verdict;
 use forseti::classify::infra;

@@ -221,7 +221,7 @@ pub fn state(
         Some(unit) => active(unit),
         None => held,
     };
-    if eitri::fs::present(b, dir.join(crate::linux::result::RESULT)) {
+    if eitri::fs::present(b, dir.join(crate::jobs::result::RESULT)) {
         AttemptState::Finished
     } else if alive {
         AttemptState::Running

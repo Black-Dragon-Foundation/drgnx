@@ -344,7 +344,7 @@ pub struct Derived {
     /// first path argument.
     #[serde(default)]
     pub unit_from_argv: Option<String>,
-    /// The reader of the job's test output (the stage's `progress`, `sleipnir::linux::testrun::READERS`): its runner
+    /// The reader of the job's test output (the stage's `progress`, `sleipnir::jobs::testrun::READERS`): its runner
     /// tells the hub how far the run is. None: no reader.
     #[serde(default)]
     pub progress: Option<String>,

@@ -9,7 +9,7 @@ use super::platform::{LaunchReq, ViewMount};
 use super::units::Hashed;
 use super::work::Ctx;
 use super::{Next, Pins, PoolLent, Prepared, Serve, SyncIn, UNITS_WAIT_S, now_s, slot};
-use crate::linux::phases;
+use crate::jobs::phases;
 use crate::proto::{Frame, JobRef, OutputSpec, ProgramDigest, Then};
 use forseti::Verdict;
 use forseti::phase_row::name;

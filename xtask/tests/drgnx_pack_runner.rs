@@ -270,7 +270,10 @@ fn every_stage_of_the_pack_passes_the_runners_setup() {
     use sleipnir::linux::podman::{
         CacheMount, Caps, ContainerImage, ContainerReq, OutputMount, RunnerArgs, RunnerMounts,
     };
-    use sleipnir::linux::{cachestats, overlay, podman};
+    use sleipnir::{
+        jobs::cachestats,
+        linux::{overlay, podman},
+    };
     saman::entry(|b| {
         let f = found(b);
         let names: Vec<&str> = f.pack.stages.iter().map(|s| s.name.as_str()).collect();
@@ -499,7 +502,7 @@ fn every_attempt_of_the_pack_starts_in_the_runner() {
 /// is a pass, a skip is a skip (not a run), a fail is a fail, and the summary line is no row.
 #[test]
 fn the_conformance_shards_parser_counts_the_runners_rows() {
-    use sleipnir::linux::parse::{Parser, parse};
+    use sleipnir::jobs::parse::{Parser, parse};
     saman::entry(|b| {
         let f = found(b);
         let pattern = f

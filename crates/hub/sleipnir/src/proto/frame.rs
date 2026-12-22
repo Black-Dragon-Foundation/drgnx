@@ -653,7 +653,7 @@ pub enum Frame {
         /// `sandbox.proxy-pinned-addresses`); an older hub sends none.
         #[serde(default)]
         pins: Vec<(String, std::net::IpAddr)>,
-        /// The row parser (`sleipnir::linux::parse::PARSERS`: `exit`, `regex:PATTERN`, `tap`, `junit`).
+        /// The row parser (`sleipnir::jobs::parse::PARSERS`: `exit`, `regex:PATTERN`, `tap`, `junit`).
         #[serde(default)]
         parser: String,
     },

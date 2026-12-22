@@ -842,7 +842,7 @@ steps = [["get"]]
     #[test]
     fn the_pack_parsers_equal_the_executors() {
         let mut hub: Vec<&str> = jobs::PARSERS.to_vec();
-        let mut exec: Vec<&str> = sleipnir::linux::parse::PARSERS.to_vec();
+        let mut exec: Vec<&str> = sleipnir::jobs::parse::PARSERS.to_vec();
         hub.sort();
         exec.sort();
         assert_eq!(hub, exec);
@@ -854,7 +854,7 @@ steps = [["get"]]
     fn the_readers_are_the_packs_list() {
         assert_eq!(
             jobs::PROGRESS.to_vec(),
-            sleipnir::linux::testrun::READERS.to_vec()
+            sleipnir::jobs::testrun::READERS.to_vec()
         );
     }
 

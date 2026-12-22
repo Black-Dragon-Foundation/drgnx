@@ -4240,7 +4240,7 @@ command stays the hub's child. `Runner::open` re-attaches every folder without a
 job's (its meta names a `relay`): its relay died with the old hub, so the job's container is removed and the job
 recorded `infra` ("the hub restarted, and a networked job can't keep its relay"); a graceful stop ends the running
 ones the same way first (`Runner::end_networked`, "the hub stopped"). Then it sweeps: the containers labelled `drgnx.owner=<this hub's
-tag>` whose `drgnx.job` isn't running, job containers before sidecars (`sleipnir::linux::sweep::leftovers`, shared with
+tag>` whose `drgnx.job` isn't running, job containers before sidecars (`sleipnir::jobs::sweep::leftovers`, shared with
 the runners), and relay images (`localhost/drgnx-px:<tag>`) other than the current binary's. A sibling hub's
 containers carry its own tag and stay; unlabelled ones (made before the labels) are left. Every job but the editor's
 servers (a user's `no_timebox` job, up for days, started at once) goes through the queue ("Runners: the queue"), whose
@@ -4356,7 +4356,7 @@ Tests: `exec::feed::tests::`, `exec::logbytes::tests::`, `exec::tests::log_push:
 
 ## Test progress and the quiet mark
 
-A stage's `progress` names a reader of its test output (`sleipnir::linux::testrun`, docs/develop/sleipnir.md, "Test
+A stage's `progress` names a reader of its test output (`sleipnir::jobs::testrun`, docs/develop/sleipnir.md, "Test
 progress"). The runner's `serve` sends a `tests` frame (`proto::TestProgress`, the whole progress each time) and, when
 job-exec saw CPU above the guard's floor, an `active` frame. The queue's owner keeps them in `queue::live::Live`
 (`Core::live`: the one writer; in memory only, set again by the next frame after a restart). Only a frame of the
@@ -4389,8 +4389,8 @@ current attempt counts (`frame_ok == Some(false)`); `Queue::apply` drops a job's
   that opens a check or ends a stage job of an open check names it in `Delta::Jobs.checks`
   (`Shared::touch`, drained at `writer::transition`); two jobs deltas join their checks.
 
-Tests: `queue::tests::live_facts::`, `queue::live::tests::`, `queue::views::tests::`, `sleipnir::linux::testrun::tests::`,
-`sleipnir::linux::cachestats::tests::`, `job::checks_list::tests::`, `job::check::tests::a_check_change_names_the_check_on_the_bus`,
+Tests: `queue::tests::live_facts::`, `queue::live::tests::`, `queue::views::tests::`, `sleipnir::jobs::testrun::tests::`,
+`sleipnir::jobs::cachestats::tests::`, `job::checks_list::tests::`, `job::check::tests::a_check_change_names_the_check_on_the_bus`,
 `jobs_cli::tests::the_frame_shows_test_progress`, conformance `jobs/tests-*`, the fleet row
 `fleet_runners::progress::a_nextest_stage_shows_progress_on_the_hub`.
 
@@ -5280,7 +5280,7 @@ as a finish is (a `Pass` judged over the union), and the job layer gets its `Out
 
 At the verdict, `attempts::union_result` gives the runner's `result.json` the union's `counts`, `rows` (each with its
 attempt and machine) and `failing`: each row once, from its latest attempt. A `Pass` is judged again over the union
-(`sleipnir::linux::parse::judge` with the job's `expect`), so a row an earlier attempt failed keeps the job red; any other
+(`sleipnir::jobs::parse::judge` with the job's `expect`), so a row an earlier attempt failed keeps the job red; any other
 verdict stands. When the rows came from more than one attempt the result carries `split`, `exec::summary::split_line`'s
 words ("rows 1–212 on desktop (attempt 1), 213–240 on laptop (attempt 2)"), which the job layer puts first in the
 summary (the job folder's `split` file).
@@ -6839,7 +6839,7 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
   - **Hub phases are a view of `job_event`** (the one record of each phase change): `leidangr::runners::job::phase_rows`
     makes one row for each run of steps in the same phase. Nothing is kept a second time.
   - **Runner phases** are measured with `stund::Lap` (the installed clock; a test moves it with `Manual`). `serve` notes
-    `checkout`, `outputs-borrow` and `launch` in the attempt's `phases.json` (`sleipnir::linux::phases`); job-exec adds
+    `checkout`, `outputs-borrow` and `launch` in the attempt's `phases.json` (`sleipnir::jobs::phases`); job-exec adds
     `setup`, `command` and `results-write` and puts all of them in `result.json` as `phases`. The hub keeps them in the
     job's `End` (`End::phases`, as `cache` is kept) and shows them in `jobs why` and in the `phases` lines of
     `StageState` (`jobs/check-state`).

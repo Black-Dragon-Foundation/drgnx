@@ -2482,7 +2482,7 @@ impl Queue {
     /// with PARSER and recorded as that attempt's: a runner sends its `row` frames at an attempt's end, and a lost attempt
     /// sends none.
     fn rows_from_log(&self, st: &mut Core, job: &str, n: u32, parser: &str, log: &[u8]) {
-        use sleipnir::linux::parse;
+        use sleipnir::jobs::parse;
         let Some(a) = st.attempts.attempt(job, n) else {
             return;
         };

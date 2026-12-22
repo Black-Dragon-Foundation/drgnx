@@ -657,7 +657,7 @@ as `peaks`, MiB, biggest first. The hub writes them to a `peaks` file in the job
 arrives; `jobs/peaks` reads those files (no migration). The pattern travels as `Derived.unit_from_argv` →
 `JobExec.unit_from_argv`; one that does not compile is warned about and the plain rule used. A Mac job samples nothing.
 
-### `result.json` (`linux::result`)
+### `result.json` (`jobs::result`)
 
 `ResultJson { verdict, step?, infra, counts { ran, passed, failed, skipped, crashed }, rows [{ name, verdict, attempt,
 machine }], failing, machine, grant, wall_s, cpu_s, mem_peak_mib, peak_with_cache_mib, disturbed, log }`. The CPU time
@@ -683,7 +683,7 @@ script that writes `drgnx-step N of M` to stderr before each step (`artifact::co
 takes the last mark in the log as the step (1 of 1 where there is none) and leaves the marks out of the tail. The hub
 reads it into the job's typed failure (`docs/develop/hub.md`, "Runners: the job store").
 
-### Row parsers (`linux::parse`)
+### Row parsers (`jobs::parse`)
 
 | Parser | Reads |
 |---|---|
@@ -700,16 +700,16 @@ verdict; the same row from two sources (`merge`) is an error. The fixtures are w
 than `expect.max_skipped`, is `suspect` (a set that silently ran nothing never passes), and the `exit` parser can't
 claim `min_ran` at all.
 
-### Test progress (`linux::testrun`, `serve::testfeed`)
+### Test progress (`jobs::testrun`, `serve::testfeed`)
 
-A stage's `progress` names a reader of its test output (`linux::testrun::READERS`; the hub's pack check,
+A stage's `progress` names a reader of its test output (`jobs::testrun::READERS`; the hub's pack check,
 `vordr::jobs::PROGRESS`, holds the same list). `serve` feeds the attempt's log to the reader as it sends it, and sends a
 `tests` frame (`proto::TestProgress`: counts, the total and the running tests) when the progress changed: at most one a
 second, the last state of the second wins, and one more when the attempt ends. A hub that reattaches at a log offset
 gets the log's start read again, so the progress is never stored. The frame is the whole progress, not a change.
 
 The one reader is `nextest`: the human status lines of cargo-nextest 0.9.152 (the version `test/container/mise.toml`
-pins; the fixture in `linux/testrun/` is assembled from real runs). The choice, and what it cannot do:
+pins; the fixture in `jobs/testrun/` is assembled from real runs). The choice, and what it cannot do:
 
 - The default status level prints no `START` line, so a test is "running" only once nextest calls it `SLOW` (after 60 s).
   The counts (`PASS`, `FAIL`, `SIG*`, `TIMEOUT`) and the `Starting N tests (K tests skipped)` line are exact.
@@ -721,11 +721,11 @@ pins; the fixture in `linux/testrun/` is assembled from real runs). The choice, 
 job-exec writes the `active` file (the time, in milliseconds) at each guard reading in which the job used CPU above the
 guard's floor; `serve` sends an `active` frame when it changes. A job-exec cannot send frames: it is a process of its own.
 
-### Cache hits (`linux::cachestats`)
+### Cache hits (`jobs::cachestats`)
 
-A cache of a pack may name a `stats` command and a reader (`linux::cachestats::READERS`; the hub's pack check,
+A cache of a pack may name a `stats` command and a reader (`jobs::cachestats::READERS`; the hub's pack check,
 `vordr::jobs::STATS_READERS`, holds the same list). The one reader is `cache-json`: the JSON of sccache 0.19.0's
-`--show-stats --stats-format json` (the fixture in `linux/cachestats/` is hand-written from that version's documented
+`--show-stats --stats-format json` (the fixture in `jobs/cachestats/` is hand-written from that version's documented
 shape, not captured), whose `stats.cache_hits.counts` and `stats.cache_misses.counts` it sums over the languages. A
 count it cannot find makes no stats; hits and misses both zero make none either (no cache was used).
 
@@ -2494,7 +2494,7 @@ whose folder it did not read; and it never stops what the serve's live map holds
 attempts whose record counts), whatever the reads say. `SystemHost` reads the containers before the slices.
 
 - containers of its prefix labelled `drgnx.runner=<hub id>` whose `drgnx.job` attempt doesn't run, the job's
-  container (`<prefix>-<run id>`) before its relay sidecar (`<prefix>-px-<run id>`): `linux::sweep::leftovers`, the
+  container (`<prefix>-<run id>`) before its relay sidecar (`<prefix>-px-<run id>`): `jobs::sweep::leftovers`, the
   sweep the hub shares, over `podman ps -a --format json` (a running job's sidecar stays). An attempt keeps its
   containers while it is held; while its folder of this hub is read alive and its slice `drgnx-runner-work-<run
   id>.slice` is up (`cleanup::slices`, from `systemctl --user list-units`; when that can't be asked, the folders alone

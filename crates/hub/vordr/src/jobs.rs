@@ -33,15 +33,15 @@ pub const OLDEST: i64 = 1;
 /// key's property row walks, so a field is added in one place.
 pub use forseti::artifact::FIELDS;
 
-/// The row parsers a stage may name (`sleipnir::linux::parse::PARSERS`; a hub row keeps the two equal). `regex` takes
+/// The row parsers a stage may name (`sleipnir::jobs::parse::PARSERS`; a hub row keeps the two equal). `regex` takes
 /// its pattern after a `:`.
 pub const PARSERS: [&str; 4] = ["exit", "regex", "tap", "junit"];
 
-/// The test-output readers a stage's `progress` may name (`sleipnir::linux::testrun::READERS`; a hub row keeps the two
+/// The test-output readers a stage's `progress` may name (`sleipnir::jobs::testrun::READERS`; a hub row keeps the two
 /// equal).
 pub const PROGRESS: [&str; 1] = ["nextest"];
 
-/// The readers of a compiler cache's `stats` output that a cache may name (`sleipnir::linux::cachestats::READERS`; a hub
+/// The readers of a compiler cache's `stats` output that a cache may name (`sleipnir::jobs::cachestats::READERS`; a hub
 /// row keeps the two equal).
 pub const STATS_READERS: [&str; 1] = ["cache-json"];
 

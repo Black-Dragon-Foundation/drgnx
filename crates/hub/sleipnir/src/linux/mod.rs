@@ -1,27 +1,25 @@
 //! The Linux side of a runner: what a scheduler reads about the machine ([`probe`]), a process's start time
 //! ([`procstart`]), and the executor: the slice tree ([`slices`]), a job's unit ([`unit`]), job-exec
-//! ([`jobexec`]) and its `result.json` ([`result`]), a job's disk watch ([`disk`]), live resizing ([`resize`]), the row parsers ([`parse`]), the one
+//! ([`jobexec`]), a job's disk watch ([`disk`]), live resizing ([`resize`]), the one
 //! podman argv ([`podman`]), a stage's writable layer over its tree ([`overlay`]), whether podman can run a networked job ([`netcheck`]), a confined SELinux login that can't
-//! run containers ([`confined`]), the start-up sweep's removals ([`sweep`]) and the progress guard ([`progress`]).
+//! run containers ([`confined`]) and the progress guard ([`progress`]).
+//!
+//! What a job and its run leave, and no operating system decides (`result.json`, the row parsers, the phases, the
+//! start-up sweep's removals, the cache hits, the test progress), is in [`crate::jobs`], not here: this module keeps
+//! only what asks the machine.
 //!
 //! systemd and the cgroup files are a desktop-distro fact, so those modules are `target_os = "linux"` only. Android
 //! (`target_os = "android"`) has no user manager to run jobs under: it gets none of them, and a runner there refuses
-//! every job (the binary says so) instead of running one unconfined. The argv, the parsers and the result
-//! are pure and build everywhere: a hub on macOS runs its container jobs with the same argv.
+//! every job (the binary says so) instead of running one unconfined. The argv is pure and builds everywhere: a hub on
+//! macOS runs its container jobs with the same argv.
 
-pub mod cachestats;
 pub mod confined;
 pub mod netcheck;
 /// a stage's own writable layer over its read-only tree, and where its report is (pure but the folders it makes)
 pub mod overlay;
-pub mod parse;
-pub mod phases;
 pub mod podman;
 /// the one reader of the kernel's pressure files: their names, their format, and nothing that decides
 pub mod psi;
-pub mod result;
-pub mod sweep;
-pub mod testrun;
 
 /// also a Mac's job-exec's (no job helper there)
 #[cfg(any(target_os = "linux", target_os = "macos"))]

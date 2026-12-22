@@ -4,8 +4,8 @@
 //! Compiled for this crate's tests and, behind `fake-platform`, for another crate's dev-dependency only.
 
 use super::{LaunchReq, Platform, Storage};
-use crate::linux::parse::RowVerdict;
-use crate::linux::result::{ResultJson, RowResult};
+use crate::jobs::parse::RowVerdict;
+use crate::jobs::result::{ResultJson, RowResult};
 use crate::proto::{Facts, Missing};
 use crate::serve::attempts::LOG;
 use crate::serve::cleanup;

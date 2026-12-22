@@ -969,7 +969,7 @@ impl Rows {
 /// attempts' rows. A pass is judged again over the union under EXPECT (a row an earlier attempt failed stays failed);
 /// any other verdict stands.
 pub fn union_result(latest: &Value, rows: &Rows, expect: &forseti::Expect) -> Value {
-    use sleipnir::linux::parse::{Parsed, RowVerdict, judge};
+    use sleipnir::jobs::parse::{Parsed, RowVerdict, judge};
     if rows.is_empty() {
         return latest.clone();
     }

@@ -42,13 +42,13 @@ fn exists(b: &saman::Blocking, p: &Path) -> Option<()> {
 
 // ---- the executor: the slice tree, units, job-exec ----
 
+use sleipnir::jobs::parse::Parser;
+use sleipnir::jobs::result::ResultJson;
 use sleipnir::linux::jobexec::JobExec;
-use sleipnir::linux::parse::Parser;
 use sleipnir::linux::podman::{
     self, Caps, ContainerImage, ContainerReq, OutputMount, RunnerArgs, RunnerMounts,
 };
 use sleipnir::linux::probe::Probe;
-use sleipnir::linux::result::ResultJson;
 use sleipnir::linux::{slices, unit};
 
 /// The fake runner's base image, preloaded in its store.

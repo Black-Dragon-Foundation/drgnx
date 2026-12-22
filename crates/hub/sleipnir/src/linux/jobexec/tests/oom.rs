@@ -8,7 +8,7 @@ use super::*;
 const MIB: u64 = 1024 * 1024;
 
 /// What `judge_run` says of SEEN, with AFTER as the job slice at the end and a grant cap of 4167 MiB.
-fn judged(seen: &Seen, after: &CgroupStat) -> crate::linux::result::ResultJson {
+fn judged(seen: &Seen, after: &CgroupStat) -> crate::jobs::result::ResultJson {
     let mut r = None;
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();

@@ -359,7 +359,8 @@ fn tools(_b: &saman::Blocking, _root: &str, _pins: &[&str]) -> ExitCode {
 fn job_setup_failed(b: &saman::Blocking, dir: &std::path::Path, why: &str) -> ExitCode {
     use forseti::Verdict;
     use forseti::classify::infra;
-    use sleipnir::linux::{jobexec::JobExec, result::ResultJson};
+    use sleipnir::jobs::result::ResultJson;
+    use sleipnir::linux::jobexec::JobExec;
     use std::io::Write;
     annall::eline!("sleipnir job-exec: {}: {why}", dir.display());
     let Ok(spec) = JobExec::read(b, dir) else {
