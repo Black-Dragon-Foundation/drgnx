@@ -259,7 +259,9 @@ impl Pool {
     /// writer waits for the folder's merge and its chain is under the stack bound (the lower of what the file system
     /// mounts, PROBE, and `jobs.sizing.merge.stack-max`); past the drain mark it still does. PROBE none: the probe failed;
     /// the closed layer is itself the proof that overlays mount here, so the mount is tried. The merge takes the newest
-    /// good layer and drops the others: an older one is worth a stack and never a wait. Empty: a folder of another share,
+    /// good layer and drops the others: an older one is worth a stack and never a wait. A layer that a layer at least as
+    /// close is built on is left out, also where that one takes no stack: it holds less, and a job that went below a chain
+    /// at its bound would keep the merge that ends the chain from starting. Empty: a folder of another share,
     /// or one of WHO's stage without a share that takes no stack.
     pub(super) fn coming(
         &self,
@@ -301,13 +303,20 @@ impl Pool {
         }
         let probe = probe.unwrap_or(u32::MAX);
         let mut out = vec![];
+        // the layers seen so far: what each is built on, and how far it is
+        let mut seen: Vec<(Vec<String>, usize)> = vec![];
         for (i, over) in good.into_iter().enumerate() {
-            let depth = rec.chain(over).len() as u32;
-            let stacks = rec.view_stack().is_some() && self.merge.stacks(depth, probe);
+            let chain = rec.chain(over);
+            let stacks = rec.view_stack().is_some() && self.merge.stacks(chain.len() as u32, probe);
+            let c = coming(&self.stacked_meta(b, reg, dir, over), over, stacks);
+            let distance = c.facts.distance;
+            let built_on = seen
+                .iter()
+                .any(|(up, d)| *d <= distance && up.iter().any(|l| l == over));
+            seen.push((chain, distance));
             // a stage with no share waits for no folder: it starts another one
-            if stacks || (i == 0 && same_share) {
-                let meta = self.stacked_meta(b, reg, dir, over);
-                out.push(coming(&meta, over, stacks));
+            if !built_on && (stacks || (i == 0 && same_share)) {
+                out.push(c);
             }
         }
         out

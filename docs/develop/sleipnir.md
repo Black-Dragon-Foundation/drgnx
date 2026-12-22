@@ -1280,7 +1280,8 @@ attempt ends.
   owes its walk (`Settling`) or has a good layer closed whose merge waits (`merge-waiting`) is not lent, and is lendable
   when that ends (`comes_soon`). Each good closed layer of it counts in the one choice with the distance of its own
   source (`Pool::coming`, `pick::Closed`; an older layer than the newest only where it takes a stack, because the merge
-  takes the newest and drops it): **the closest source wins, free or closed.** When it is strictly closer than each
+  takes the newest and drops it; a layer that a layer at least as close is built on does not count, so a chain at the
+  stack bound is waited for and no job goes below its top): **the closest source wins, free or closed.** When it is strictly closer than each
   folder the job could start from now, the job stacks a layer on that closed layer (`Decision::Stack`), whichever stage of
   the share built it. Where the layer takes no stack (its merge runs, it owes its walk, a writer waits for it, the stack
   bound, a stack that did not mount) the job waits for it (`Decision::Wait`: `MergeWaiting` names that one folder, and
