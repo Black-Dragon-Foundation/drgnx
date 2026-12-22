@@ -42,6 +42,14 @@ fn a_pass_after_a_serve_restart_keeps_its_output_folder_as_built() {
         let (id, path) = (lent.leases[0].id.clone(), lent.leases[0].path.clone());
         eitri::fs::write(b, path.join("built"), b"1").unwrap();
         drop(job);
+        // the hub reads the attempt's log on: an attempt sends its end only then
+        s.handle(
+            b,
+            Frame::Attach {
+                r: jr(),
+                log_offset: 0,
+            },
+        );
         ended_lend(b, &mut s, &out, &up, &dir);
         let rec = Register::open(b, &root).unwrap().folder(&id).unwrap();
         assert!(rec.content.source().is_some(), "{rec:?}");
