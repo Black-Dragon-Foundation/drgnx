@@ -103,6 +103,7 @@ fn cand(name: &str, local: bool, trust: RunnerTrust) -> Candidate {
         speed: 1.0,
         history: vec![],
         cloud: None,
+        counts: Default::default(),
     }
 }
 
