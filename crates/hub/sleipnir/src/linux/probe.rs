@@ -695,7 +695,11 @@ impl CgroupStat {
             max_events: key(&events, "max"),
             limit: read("memory.max").map(|s| num(&s)).unwrap_or(0),
             cpu_usec: key(&read("cpu.stat").unwrap_or_default(), "usage_usec"),
-            io: io_stat(b, &read("io.stat").unwrap_or_default(), Path::new(SYS)),
+            io: io_stat(
+                b,
+                &read("io.stat").unwrap_or_default(),
+                &mut Devices::of(Path::new(SYS)),
+            ),
             memory_pressure: psi::read(b, &psi::cgroup(dir, psi::Kind::Memory)).unwrap_or_default(),
         })
     }
@@ -736,14 +740,55 @@ impl IoBytes {
     }
 }
 
-/// What a cgroup read and wrote on the disks, from the TEXT of its `io.stat`, with the devices of SYS. The one reader of
-/// that file.
+/// Which block devices are virtual, as a `/sys` says. A reader of many cgroups shares one, and forgets it before its next
+/// round: a device's number can come back as another device's.
+pub struct Devices {
+    sys: PathBuf,
+    /// What `/sys` answered since the last [`Devices::forget`].
+    known: Vec<(String, bool)>,
+    /// The links read so far.
+    #[cfg(test)]
+    pub links: u64,
+}
+
+impl Devices {
+    pub fn of(sys: &Path) -> Devices {
+        Devices {
+            sys: sys.to_path_buf(),
+            known: Vec::new(),
+            #[cfg(test)]
+            links: 0,
+        }
+    }
+
+    /// The next question reads `/sys` again.
+    pub fn forget(&mut self) {
+        self.known.clear();
+    }
+
+    /// Whether DEVICE (`MAJ:MIN`) is virtual. One that `/sys` does not name is a real one.
+    fn is_virtual(&mut self, b: &saman::Blocking, device: &str) -> bool {
+        if let Some((_, is)) = self.known.iter().find(|(d, _)| d == device) {
+            return *is;
+        }
+        #[cfg(test)]
+        {
+            self.links += 1;
+        }
+        let is = eitri::fs::read_link(b, self.sys.join("dev/block").join(device))
+            .is_ok_and(|to| to.components().any(|c| c.as_os_str() == "virtual"));
+        self.known.push((device.to_string(), is));
+        is
+    }
+}
+
+/// What a cgroup read and wrote on the disks, from the TEXT of its `io.stat`, with DEVICES. The one reader of that file.
 ///
 /// The kernel counts a byte at each device of a stack (an encrypted disk: at the mapper and at the disk under it), and
 /// compressed swap in memory is a device too. So a virtual device (`/sys/dev/block/MAJ:MIN` leads to `devices/virtual`)
 /// counts nothing beside a real one. A cgroup with virtual devices only (a multipath head hides its paths) counts the
-/// one that moved the most. A device that SYS does not name is a real one.
-pub fn io_stat(b: &saman::Blocking, text: &str, sys: &Path) -> IoBytes {
+/// one that moved the most.
+pub fn io_stat(b: &saman::Blocking, text: &str, devices: &mut Devices) -> IoBytes {
     let mut real: Option<IoBytes> = None;
     let mut busiest = IoBytes::default();
     for line in text.lines() {
@@ -757,9 +802,7 @@ pub fn io_stat(b: &saman::Blocking, text: &str, sys: &Path) -> IoBytes {
             written: n("wbytes="),
         };
         let device = line.split(' ').next().unwrap_or_default();
-        let is_virtual = eitri::fs::read_link(b, sys.join("dev/block").join(device))
-            .is_ok_and(|to| to.components().any(|c| c.as_os_str() == "virtual"));
-        if !is_virtual {
+        if !devices.is_virtual(b, device) {
             real = Some(real.unwrap_or_default().plus(one));
         } else if one.sum() > busiest.sum() {
             busiest = one;

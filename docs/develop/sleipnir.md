@@ -2236,7 +2236,10 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   and read at offset 0 each tick into one buffer; a rate (CPU, IO, network) is the difference of two readings over
   the seconds between. The frames a tick makes allocate; the reading does not. The slow files (the pressure averages,
   which the kernel updates every 2 s, a cgroup's peak and its swap) are read once a second, not at every tick, so a
-  5 ms stream reads three files of each cgroup, not eight.
+  5 ms stream reads three files of each cgroup, not eight. Whether a device of an `io.stat` is virtual is a link in
+  `/sys/dev/block`: a tick reads it once for each device, not for each cgroup, and asks again at the next tick (a number
+  can come back as another device's). `a_tick_reads_each_file_and_each_device_once` counts both by the kernel's count of
+  reads and the links asked for, which no load of the machine moves.
 - **GPU** (`serve::telemetry_nvml`, `SysfsGpu`; the series `gpu_util`, `gpu_mem_mib`, `gpu_mem_total_mib`,
   `gpu_temp_c`, `gpu_power_w` of the runner). On an NVIDIA machine NVML, loaded at run time (`libnvidia-ml.so.1`, then
   `libnvidia-ml.so`; nothing links against it): `nvmlInit_v2`, the device count, and per card the utilisation,
