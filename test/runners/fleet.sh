@@ -32,6 +32,19 @@ die() { echo "fleet.sh: $*" >&2; exit 2; }
 # every podman call names only our own prefix
 mine() { podman ps -a --filter "name=^$PREFIX-$RUN-" --format '{{.Names}}'; }
 
+# What a runner container NAME that did not come up says: its state, its console, and, where its systemd answers, the
+# failed units, sshd's own words and the end of the journal.
+why_down() {
+  echo "== $1 did not come up"
+  podman ps -a --filter "name=^$1\$" --format '{{.Names}} {{.Status}}'
+  podman logs --tail 40 "$1" 2>&1 || true
+  podman exec "$1" systemctl is-system-running 2>&1 || true
+  podman exec "$1" systemctl --no-pager --failed 2>&1 || true
+  podman exec "$1" systemctl --no-pager --full status sshd.service fleet-load-base.service 2>&1 || true
+  podman exec "$1" journalctl -b --no-pager -p warning 2>&1 | tail -40 || true
+  podman exec "$1" journalctl -b --no-pager -u fleet-load-base.service 2>&1 | tail -20 || true
+}
+
 up() {
   local n=1 max_sessions="" linger=1 no_linger_on="" opts=() cloud="" base_tar="" rootfs="" hub_rootfs=""
   while [ $# -gt 0 ]; do
@@ -98,6 +111,9 @@ up() {
     printf 'MaxSessions %s\n' "${max_sessions:-10}"
     for o in ${opts[@]+"${opts[@]}"}; do printf '%s\n' "$o"; done
   } > "$STATE/50-fleet.conf"
+  # the image's base-load unit runs as `runner` outside a PAM session, so no_new_privs (a job's fleet) leaves its podman
+  # without the two capabilities that map its ids: the same ones as the image gives `runner`'s sessions
+  printf '[Service]\nAmbientCapabilities=CAP_SETUID CAP_SETGID\n' > "$STATE/load-base-caps.conf"
   : > "$STATE/known_hosts"
   # the runner numbers: none for 0 (macOS's `seq 1 0' counts down: 1 and 0)
   local i ids=""
@@ -109,11 +125,14 @@ up() {
       mkdir -p "$STATE/r$i-storage"; chown 1000:1000 "$STATE/r$i-storage"
       vols=(-v "$STATE/r$i-storage:/fleet/storage" -v "$STATE/storage-native.conf:/fleet/storage.conf:ro")
     fi
+    # the sysctl of the runner's own network namespace: sshd binds port 22 with no NET_BIND_SERVICE, which a job does not have
     run_ip=(); [ -z "$rootfs" ] || run_ip=(--ip "$OFFLINE_NET.$((10 + i))")
     podman run -d --name "$(name r$i)" --hostname "r$i" --network "$NET" --network-alias "r$i" \
       ${run_ip[@]+"${run_ip[@]}"} ${hosts[@]+"${hosts[@]}"} \
       --memory 3g --memory-swap 3g --systemd=always ${devs[@]+"${devs[@]}"} \
       --security-opt label=disable --security-opt unmask=ALL --cap-add SYS_ADMIN ${DRGNX_FLEET_RUNNER_OPTS:-} \
+      --sysctl net.ipv4.ip_unprivileged_port_start=22 \
+      -v "$STATE/load-base-caps.conf:/etc/systemd/system/fleet-load-base.service.d/caps.conf:ro" \
       -v "$STATE/ca.pub.share:/fleet/ca.pub:ro" -v "$STATE/authorized_keys:/fleet/authorized_keys:ro" \
       -v "$base_src:/fleet/base.tar:ro" -v "$STATE/share:/fleet/share:ro" -v "$STATE/50-fleet.conf:/etc/ssh/sshd_config.d/50-fleet.conf:ro" \
       ${vols[@]+"${vols[@]}"} "${run_image[@]}" >/dev/null
@@ -122,7 +141,8 @@ up() {
     # wait on the announced states, not a sleep: the system has booted (the base image is loaded then), and the
     # runner's own user manager says it is running
     podman exec "$(name r$i)" systemctl is-system-running --wait >/dev/null 2>&1 || true
-    podman exec "$(name r$i)" systemctl is-active --quiet sshd.service || die "runner $i: sshd is not active"
+    podman exec "$(name r$i)" systemctl is-active --quiet sshd.service || { why_down "$(name r$i)" >&2; die "runner $i: sshd is not active (see above)"; }
+    ! podman exec "$(name r$i)" systemctl is-failed --quiet fleet-load-base.service || { why_down "$(name r$i)" >&2; die "runner $i: the base image is not loaded (see above)"; }
     exec_runner "$i" systemctl --user is-system-running --wait >/dev/null 2>&1 || true
     # then what the tests need of it: rootless podman with the controllers delegated
     check "$i" || die "runner $i: the cgroup controllers are not delegated; the tests would fail on caps (see above)"
