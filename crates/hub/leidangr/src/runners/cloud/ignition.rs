@@ -123,7 +123,8 @@ fn file(path: &str, mode: u32, text: &str) -> Value {
 }
 
 /// The image's watchdog unit as Fedora CoreOS runs it: the same `sleipnir watchdog` command line, its limits from the
-/// file Ignition wrote before boot (there is no first-boot unit to wait for).
+/// file Ignition wrote before boot (there is no first-boot unit to wait for), and no power-off limit (this machine never
+/// powers off).
 fn watchdog_unit() -> String {
     let mut out = String::new();
     for l in WATCHDOG_UNIT.lines() {
@@ -136,7 +137,7 @@ fn watchdog_unit() -> String {
             );
             continue;
         }
-        out.push_str(l);
+        out.push_str(&l.replace(" --poweroff-limit ${DRGNX_WATCHDOG_POWEROFF_LIMIT}", ""));
         out.push('\n');
     }
     out
@@ -148,8 +149,8 @@ pub fn render(m: &Machine) -> Result<String, CloudError> {
     let l = m.limits;
     let env = format!(
         "DRGNX_WATCHDOG_PROVIDER=gcp\nDRGNX_WATCHDOG_IDLE={}\nDRGNX_WATCHDOG_LIFETIME={}\nDRGNX_WATCHDOG_UNATTENDED={}\n\
-         DRGNX_WATCHDOG_POLL={}\nDRGNX_WATCHDOG_POWEROFF_LIMIT={}\n",
-        l.idle, l.lifetime, l.unattended, l.poll, l.poweroff_limit
+         DRGNX_WATCHDOG_POLL={}\n",
+        l.idle, l.lifetime, l.unattended, l.poll
     );
     let runner = json!({"name": "runner"});
     let cfg = json!({
@@ -387,7 +388,7 @@ mod tests {
         let env = file(&all, "/etc/drgnx/watchdog.env");
         assert_eq!(
             env,
-            "DRGNX_WATCHDOG_PROVIDER=gcp\nDRGNX_WATCHDOG_IDLE=900\nDRGNX_WATCHDOG_LIFETIME=28800\nDRGNX_WATCHDOG_UNATTENDED=7200\nDRGNX_WATCHDOG_POLL=5\nDRGNX_WATCHDOG_POWEROFF_LIMIT=60\n"
+            "DRGNX_WATCHDOG_PROVIDER=gcp\nDRGNX_WATCHDOG_IDLE=900\nDRGNX_WATCHDOG_LIFETIME=28800\nDRGNX_WATCHDOG_UNATTENDED=7200\nDRGNX_WATCHDOG_POLL=5\n"
         );
         let wd = unit(&cfg, "drgnx-watchdog.service");
         assert_eq!(wd["enabled"], true);

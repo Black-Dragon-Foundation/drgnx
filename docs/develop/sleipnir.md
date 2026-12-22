@@ -2637,7 +2637,7 @@ would leave a stopped VM with a billed disk and clear its deadline, so it never 
 `/proc/uptime`, so a restarted watchdog keeps the lifetime; its idle time counts from its own start (it can't know when
 the last job ended before it). A power-off command may take `--poweroff-limit` seconds (default 60,
 `watchdog::POWEROFF_LIMIT_S`; the user data's `drgnx-watchdog-poweroff-limit`); a failed or late one is tried again at
-the next look; `DIR/poweroff` says why.
+the next look; `DIR/poweroff` says why. A GCP machine never powers off, so its config names no such limit.
 
 A notice is written once to `DIR/preempting` (the time the machine goes, Unix seconds; GCE gives none, so its time is
 the moment it was seen). `serve --watchdog DIR` reads `DIR/preempting` and `DIR/idle` every 2 s and sends
