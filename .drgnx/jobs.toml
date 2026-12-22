@@ -84,6 +84,30 @@ pins = ["deny.toml"]
 hosts = ["github.com:443"]
 refresh = "24h"
 pinned = "none"
+# the lines of git, and of cargo's own client, that say the network failed the clone (`infra: network`, never a final red).
+# The job's proxy answers 502 when a listed host does not resolve or connect, and 403 when a host is not listed: that is a
+# fault of this file, so no list of this file names it
+net-errors = [
+  "CONNECT tunnel failed, response 502",
+  "Could not resolve host",
+  "Temporary failure in name resolution",
+  "Name or service not known",
+  "Network is unreachable",
+  "Connection timed out",
+  "Connection reset by peer",
+  "Connection refused",
+  "Operation timed out",
+  "Failed to connect to",
+  "The remote end hung up unexpectedly",
+  "early EOF",
+  "gnutls_handshake() failed",
+  "SSL_ERROR_SYSCALL",
+  "RPC failed",
+  "dns error",
+  "failed to lookup address",
+  "tcp connect error",
+  "operation timed out",
+]
 steps = [["sh", "-c", 'set -eu; mkdir -p "$0/stub/src"; printf "[package]\nname = \"stub\"\nversion = \"0.0.0\"\nedition = \"2021\"\n" > "$0/stub/Cargo.toml"; : > "$0/stub/src/lib.rs"; CARGO_HOME="$0/cargo" cargo deny --manifest-path "$0/stub/Cargo.toml" --config deny.toml fetch db; mv "$0/cargo/advisory-dbs" "$0/advisory-dbs"; rm -r "$0/cargo" "$0/stub"', "{out}"]]
 
 # The pack-built grammars and the pinned models the tests read: made once per set of pins, then used read-only. The grammars
@@ -119,6 +143,20 @@ toolchain = "ci-rust"
 key-toolchain = false
 pins = ["crates/hub/ghostty-vt-sys/pin.toml", "crates/hub/ghostty-vt-sys/fetch.sh"]
 hosts = ["release.files.ghostty.org:443"]
+# curl's lines
+net-errors = [
+  "CONNECT tunnel failed, response 502",
+  "Could not resolve host",
+  "Temporary failure in name resolution",
+  "Name or service not known",
+  "Network is unreachable",
+  "Connection timed out",
+  "Connection reset by peer",
+  "Connection refused",
+  "Operation timed out",
+  "Failed to connect to",
+  "SSL_ERROR_SYSCALL",
+]
 steps = [["bash", "crates/hub/ghostty-vt-sys/fetch.sh", "{out}"]]
 
 # The hub's own agent tools (docs/develop/agent-tools.md): codex-acp with its locked packages, and DeepSeek Harness at the
@@ -132,6 +170,28 @@ toolchain = "ci-rust"
 key-toolchain = false
 pins = ["etc/agents/tools/fetch.sh", "etc/agents/tools/node.toml", "etc/agents/tools/codex-acp/package.json", "etc/agents/tools/codex-acp/package-lock.json"]
 hosts = ["nodejs.org:443", "registry.npmjs.org:443"]
+# curl's lines (Node) and npm's (the packages)
+net-errors = [
+  "CONNECT tunnel failed, response 502",
+  "Could not resolve host",
+  "Temporary failure in name resolution",
+  "Name or service not known",
+  "Network is unreachable",
+  "Connection timed out",
+  "Connection reset by peer",
+  "Connection refused",
+  "Operation timed out",
+  "Failed to connect to",
+  "SSL_ERROR_SYSCALL",
+  "ETIMEDOUT",
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "EAI_AGAIN",
+  "ENOTFOUND",
+  "ENETUNREACH",
+  "socket hang up",
+  "network timeout",
+]
 steps = [["bash", "etc/agents/tools/fetch.sh", "codex-acp", "{out}"]]
 
 [[artifact]]
@@ -142,6 +202,32 @@ toolchain = "ci-rust"
 key-toolchain = false
 pins = ["etc/agents/tools/fetch.sh", "etc/agents/tools/node.toml", "etc/agents/tools/dsh/pin.toml"]
 hosts = ["nodejs.org:443", "github.com:443", "registry.npmjs.org:443"]
+# curl's lines (Node), git's (the fork) and npm's (the packages)
+net-errors = [
+  "CONNECT tunnel failed, response 502",
+  "Could not resolve host",
+  "Temporary failure in name resolution",
+  "Name or service not known",
+  "Network is unreachable",
+  "Connection timed out",
+  "Connection reset by peer",
+  "Connection refused",
+  "Operation timed out",
+  "Failed to connect to",
+  "The remote end hung up unexpectedly",
+  "early EOF",
+  "gnutls_handshake() failed",
+  "SSL_ERROR_SYSCALL",
+  "RPC failed",
+  "ETIMEDOUT",
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "EAI_AGAIN",
+  "ENOTFOUND",
+  "ENETUNREACH",
+  "socket hang up",
+  "network timeout",
+]
 steps = [["bash", "etc/agents/tools/fetch.sh", "dsh-src", "{out}"]]
 
 [[artifact]]
@@ -621,6 +707,17 @@ key-toolchain = false
 pins = ["test/runners/images.pin", "test/runners/fleet-base.sh"]
 # the registry sends each blob from its CDN host (a redirect): both are reached
 hosts = ["registry.fedoraproject.org:443", "cdn.registry.fedoraproject.org:443"]
+# skopeo's lines (its HTTP client says the proxy's 502 by its words only)
+net-errors = [
+  "Bad Gateway",
+  "no such host",
+  "i/o timeout",
+  "TLS handshake timeout",
+  "connection reset by peer",
+  "connection refused",
+  "network is unreachable",
+  "connection timed out",
+]
 steps = [["bash", "test/runners/fleet-base.sh", "{out}"]]
 
 [[artifact]]
@@ -786,6 +883,18 @@ kind = "fetch"
 toolchain = "ci-rust"
 pins = [".github/ci/mise.toml", ".github/ci/mise.lock", ".github/ci/workflows-tools.sh"]
 hosts = ["github.com:443", "api.github.com:443", "objects.githubusercontent.com:443", "release-assets.githubusercontent.com:443"]
+# the lines of mise's HTTP client
+net-errors = [
+  "dns error",
+  "failed to lookup address",
+  "error sending request",
+  "error trying to connect",
+  "tcp connect error",
+  "operation timed out",
+  "connection reset",
+  "connection closed before message completed",
+  "tls handshake",
+]
 steps = [["bash", ".github/ci/workflows-tools.sh", "{out}"]]
 
 # The workflows check, as `drgnx-check.sh`'s `workflows` stage runs it (the fixtures' own test, then the real workflows). The

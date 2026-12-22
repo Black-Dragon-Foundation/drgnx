@@ -1074,6 +1074,82 @@ fn drgnx_fetches_of_pinned_data_leave_the_image_out_of_their_key() {
     }
 }
 
+/// [D] pure (the manager, 2026-12-22: a red fetch is final for its key, so a network fault must say so): every fetch of the
+/// pack names the lines its tools write when the network failed it, its own (`net-errors`) or its preset's. A fetch job
+/// reaches its hosts through the runner's proxy, which answers 502 when a listed host does not resolve or connect, and
+/// 403 when a host is not listed: each list knows its tool's words for the first and none for the second.
+#[test]
+fn every_fetch_of_the_pack_names_its_network_lines() {
+    let p = pack();
+    let lines = |name: &str| {
+        let own = strs(&p.resolve(name).unwrap(), "net-errors");
+        if !own.is_empty() {
+            return own;
+        }
+        p.entry(name)
+            .and_then(|e| e.preset.clone())
+            .and_then(|x| vordr::preset::builtin(&x))
+            .and_then(|x| x.fetch)
+            .map_or_else(Vec::new, |f| f.net_errors)
+    };
+    let fetches: Vec<&str> = p
+        .artifacts
+        .iter()
+        .filter(|a| a.kind.as_deref() == Some("fetch"))
+        .map(|a| a.name.as_str())
+        .collect();
+    for (name, says) in [
+        (
+            "grammar-sources",
+            "fatal: unable to access 'https://github.com/x/': CONNECT tunnel failed, response 502",
+        ),
+        (
+            "deny-data",
+            "fatal: unable to access 'https://github.com/x/': CONNECT tunnel failed, response 502",
+        ),
+        (
+            "ghostty-vt-tarballs",
+            "curl: (56) CONNECT tunnel failed, response 502",
+        ),
+        (
+            "agents-codex-acp",
+            "curl: (56) CONNECT tunnel failed, response 502",
+        ),
+        ("agents-codex-acp", "npm error code ETIMEDOUT"),
+        (
+            "agents-dsh-src",
+            "curl: (56) CONNECT tunnel failed, response 502",
+        ),
+        (
+            "fleet-base",
+            "pinging container registry registry.fedoraproject.org: Get \"https://registry.fedoraproject.org/v2/\": Bad Gateway",
+        ),
+        ("workflows-tools", "dns error: failed to lookup address"),
+    ] {
+        assert!(fetches.contains(&name), "{name} is a fetch: {fetches:?}");
+        assert!(
+            lines(name).iter().any(|l| says.contains(l.as_str())),
+            "{name} does not know {says:?}: {:?}",
+            lines(name)
+        );
+    }
+    for name in fetches {
+        let l = lines(name);
+        assert!(!l.is_empty(), "{name}: no net-errors");
+        for red in [
+            "curl: (56) CONNECT tunnel failed, response 403",
+            "Forbidden",
+            "curl: (22) The requested URL returned error: 404",
+            "fetch.sh: x is not the pinned file",
+        ] {
+            assert!(
+                !l.iter().any(|w| red.contains(w.as_str())),
+                "{name}: {red:?} is no fault of the network: {l:?}"
+            );
+        }
+    }
+}
+
 /// [D] pure: the stages the shell's result cache split per package split per unit here: clippy, build and nextest, with
 /// clippy and build run whole (feature unification) and the shell's ignore list as `key-ignore` (also on `nextest`, while
 /// it is not traced)
