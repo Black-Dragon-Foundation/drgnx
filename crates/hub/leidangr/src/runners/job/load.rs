@@ -119,10 +119,19 @@ pub(super) fn load(c: &urdr::Connection) -> villa::Result<Loaded> {
             );
         }
     }
+    // the listings stay with the ended jobs (`jobs green` reads them), so each live job's is asked for by its key: the
+    // others are most of the table, and no start needs them
     let mut plans = HashMap::new();
-    for (job, body) in pairs(c, "select job, body from job_listing")? {
-        if live(&job) {
-            plans.insert(job, decode::<Listed>(&body)?);
+    {
+        let mut st = c
+            .prepare("select body from job_listing where job = ?1")
+            .map_err(db)?;
+        for id in jobs.keys().filter(|id| live(id)) {
+            let mut rows = st.query([id]).map_err(db)?;
+            if let Some(r) = rows.next().map_err(db)? {
+                let body: String = r.get(0).map_err(db)?;
+                plans.insert(id.clone(), decode::<Listed>(&body)?);
+            }
         }
     }
     let mut frozen = HashMap::new();
@@ -138,6 +147,7 @@ pub(super) fn load(c: &urdr::Connection) -> villa::Result<Loaded> {
     let untold = super::check::untold_in(c)?;
     let art = super::super::artifact::store::ArtState::load(c)?;
     let boot = Boot {
+        retained_at: super::retention::ran_at(c).map_err(db)?,
         allow: super::tables::allow_rows_in(c)?,
         attempts: attempts_in(c)?,
     };

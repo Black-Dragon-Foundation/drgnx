@@ -105,7 +105,8 @@ pub(crate) struct Core {
     pub(super) outbox: Vec<Outcome>,
     /// The reader of `jobs.sizing` ([`Queue::read_sizing`]), asked at every sizing; none: the defaults.
     pub(super) sizing: Option<SizingRead>,
-    /// When the store's retention last ran ([`jb::retention`]); 0 until the first tick, which runs it.
+    /// When the store's retention last began ([`jb::retention`]): at the open, the last whole one that the file knows, 0
+    /// for none.
     pub(super) store_pruned: u64,
     /// The reader of the `retention.*` bounds ([`Queue::read_retention`]), asked at each run; none: the defaults.
     pub(super) retention: Option<RetentionRead>,
@@ -277,12 +278,13 @@ impl Core {
     pub(super) fn new(store: jb::Store) -> Core {
         // the allow-lists are the store's own rows; this machine's opt-ins and the pauses come from the registry's records
         let allow = crate::runners::allow::Allow::from_rows(store.boot_allow());
+        let store_pruned = store.boot_retained_at();
         Core {
             store,
             gate: Default::default(),
             outbox: vec![],
             sizing: None,
-            store_pruned: 0,
+            store_pruned,
             retention: None,
             writer_stalled: false,
             wait_limit: None,

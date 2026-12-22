@@ -1,5 +1,6 @@
 //! Retention of `jobs.db` (hub supervisor design, "S4"): the tables that grow beside the jobs. The queue's owner runs
-//! [`Store::retain`] at its first tick and once a day; the bounds are settings, read at each run ([`Bounds`]).
+//! [`Store::retain`] once a day ([`next_run`]), and at its first tick when the last whole run, whose time the file keeps,
+//! is a day old; the bounds are settings, read at each run ([`Bounds`]).
 //!
 //! One run is one row operation on the job store's writer, so it is one transaction: [`run`] over the writer's
 //! connection. It removes, by table:
@@ -11,7 +12,7 @@
 //!
 //! The ended jobs go by [`Store::prune`] in the same call (`jobs.ended-days`). `graph_event` grows by up to millions of
 //! rows a day, so its prune is many short transactions, which the queue's owner sends one after the other at the same time
-//! ([`crate::runners::graph::Prune`], `Queue::graph_prune_in`).
+//! ([`crate::runners::graph::Prune`], `Queue::graph_prune_in`). The last of them writes the time of the run.
 
 use super::store::Store;
 
@@ -52,6 +53,28 @@ pub struct Pruned {
 }
 
 const DAY: u64 = 24 * 3600;
+
+/// The `meta` key of `jobs.db` that holds when the last whole run began.
+const RAN_AT: &str = "retained_at";
+
+/// When the run after the one at LAST is due (seconds since the epoch; 0: none yet), as the clock says NOW: a day later,
+/// and at once when LAST is later than NOW (the clock went back).
+pub fn next_run(last: u64, now: u64) -> u64 {
+    if last > now { now } else { last + DAY }
+}
+
+/// When the last whole run of the file on C began: 0 for none, or for a value that is no time.
+pub(super) fn ran_at(c: &urdr::Connection) -> Result<u64, urdr::Error> {
+    Ok(urdr::meta(c, RAN_AT)?
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0))
+}
+
+/// The run that began at AT is whole: written with its last step, in one transaction, so a run that the hub's end or a
+/// failure cut off leaves the time of the one before, and the next start runs it again.
+pub(in crate::runners) fn set_ran_at(c: &urdr::Connection, at: u64) -> Result<(), urdr::Error> {
+    urdr::set_meta(c, RAN_AT, &at.to_string())
+}
 
 /// The prune of `jobs.db` over C at NOW (seconds since the epoch) by B, except the ended jobs. The caller commits it.
 pub fn run(c: &urdr::Connection, b: &Bounds, now: u64) -> Result<Pruned, urdr::Error> {
@@ -117,6 +140,17 @@ mod tests {
     fn n(c: &urdr::Connection, table: &str) -> i64 {
         c.query_row(&format!("select count(*) from {table}"), [], |r| r.get(0))
             .unwrap()
+    }
+
+    // [D] pure: a day after the last one, and at once when the last one is later than the clock (the clock went back: a
+    // wait for that time plus a day could be a wait of years)
+    #[test]
+    fn the_next_run_is_a_day_later_and_at_once_when_the_clock_went_back() {
+        assert_eq!(next_run(NOW, NOW), NOW + DAY);
+        assert_eq!(next_run(NOW, NOW + 3 * DAY), NOW + DAY, "due since then");
+        assert_eq!(next_run(0, NOW), DAY, "a store that was never pruned");
+        assert_eq!(next_run(NOW + 1, NOW), NOW, "the clock went back");
+        assert_eq!(next_run(u64::MAX, NOW), NOW);
     }
 
     #[test]

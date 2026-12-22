@@ -292,7 +292,10 @@ impl Queue {
                 .filter(|until| **until > now)
                 .map(|until| (Deadline::Drain, *until)),
         );
-        out.push((Deadline::Retention, st.store_pruned + 24 * 3600));
+        out.push((
+            Deadline::Retention,
+            jb::retention::next_run(st.store_pruned, now),
+        ));
         out
     }
 

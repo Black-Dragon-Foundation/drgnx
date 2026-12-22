@@ -284,10 +284,11 @@ pub fn file_beside(exec_root: &Path) -> std::path::PathBuf {
     exec_root.with_file_name("jobs.db")
 }
 
-/// What a start finds in the file and nothing else needs to read again: the allow-lists and the attempts, as the file
-/// held them.
+/// What a start finds in the file and nothing else needs to read again: the allow-lists, the attempts and the time of the
+/// last whole retention, as the file held them.
 #[derive(Default)]
 pub(super) struct Boot {
+    pub retained_at: u64,
     pub allow: Vec<super::tables::AllowRow>,
     pub attempts: Vec<(String, u32, Attempt)>,
 }
@@ -983,6 +984,11 @@ impl Store {
     /// The allow-lists the file held at the open (read once, before the owner's first message).
     pub(in crate::runners) fn boot_allow(&self) -> Vec<super::tables::AllowRow> {
         self.boot.allow.clone()
+    }
+
+    /// When the last whole retention began, as the file held it at the open ([`super::retention`]); 0: none.
+    pub(in crate::runners) fn boot_retained_at(&self) -> u64 {
+        self.boot.retained_at
     }
 
     /// Every attempt kept at the open, by job and number.

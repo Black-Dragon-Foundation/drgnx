@@ -1244,7 +1244,9 @@ in the same transaction as the change they record:
     budget readers add `spend_day` to `spend`, so no sum and no count of requests changes; `message` older than
     its days that is not `queued` or `sending` is appended to `<state>/hub/archive/messages-YYYY-MM.jsonl` first.
   - `runtime.db`: `outbox` (acknowledged and lost rows; a pending one never) and `req` (`vitni::retention`).
-  - `jobs.db`: the queue's owner runs `leidangr::runners::job::retention` at its first tick and each day: ended jobs,
+  - `jobs.db`: the queue's owner runs `leidangr::runners::job::retention` once a day, over the hub's starts (`meta`,
+    `retained_at`: when the last whole run began, written with its last step). A start runs it at the first tick only when
+    that time is a day old, is later than the clock, or is not there (a run that was cut off writes none): ended jobs,
     `outbox`, `req`, ended `job_check` rows (never an open one, nor one whose end is still to be told),
     and `disk_evictions` by age and rows in one transaction. `graph_event` (the state before the cut stays) is pruned
     in steps of 10,000 rows, each a transaction of its own (`graph::Prune`, `Queue::graph_prune_in`): the next step is
