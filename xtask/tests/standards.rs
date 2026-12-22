@@ -1198,6 +1198,8 @@ fn state_lines(out: &str, file: &str, rule: &str) -> Vec<String> {
         "raw-graph-write",
         "no-sqlite-open",
         "no-checkpoint-outside-sync",
+        "no-raw-connection",
+        "no-pragma",
         "reopen-without-end",
     ]
     .contains(&rule)
@@ -2017,6 +2019,95 @@ fn a_wal_checkpoint_outside_the_owners_sync_file_is_refused() {
                 "[store/no-checkpoint-outside-sync]"
             )
             .is_empty(),
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+/// Only tests turn a test feature (`test-support`, `test-hooks`) on: a normal or build dependency that turns one on, and
+/// a product feature that names `<dep>/test-support` or `<dep>/test-hooks`, are findings at their manifest lines. A
+/// dev-dependency and the crate's own test features (which may forward to either name) are not, nor is any line of a
+/// crate that is only ever a dev-dependency (a test harness such as raun): all of it is test code.
+#[test]
+fn a_test_support_feature_turned_on_outside_the_tests_is_refused() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (code, out) = run(b, ws.path(), &[]);
+        assert_eq!(code, 1, "{out}");
+        let found = lines(
+            &out,
+            "crates/hub/stately/Cargo.toml",
+            "[standards/no-test-support-in-deps]",
+        );
+        let at: Vec<&str> = found.iter().filter_map(|l| l.split(':').nth(1)).collect();
+        assert_eq!(at, ["11", "14", "23", "24"], "{out}");
+        // owner: its own test features; fuzzy: only a dev-dependency, so all of it is test code
+        for clean in ["crates/owner/Cargo.toml", "crates/fuzzy/Cargo.toml"] {
+            assert!(
+                lines(&out, clean, "[standards/no-test-support-in-deps]").is_empty(),
+                "{clean}: {out}"
+            );
+        }
+    })
+    .unwrap();
+}
+
+/// Only the store owner depends on `rusqlite`: a crate's own dependency on it is a finding at its manifest's line, the
+/// owner's is not.
+#[test]
+fn a_crate_but_the_store_owner_that_depends_on_rusqlite_is_refused() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (code, out) = run(b, ws.path(), &[]);
+        assert_eq!(code, 1, "{out}");
+        let found = lines(
+            &out,
+            "crates/hub/stately/Cargo.toml",
+            "[store/no-sqlite-dep]",
+        );
+        let at: Vec<&str> = found.iter().filter_map(|l| l.split(':').nth(1)).collect();
+        assert_eq!(at, ["10"], "{out}");
+        assert!(
+            lines(&out, "crates/owner/Cargo.toml", "[store/no-sqlite-dep]").is_empty(),
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+/// A struct field, a `static` or a typed `let` that holds a `Connection` (rusqlite's or urdr's, by path, `use` or inside
+/// another type) is a finding outside the store owner; a borrowed one (`&Connection`), another crate's `Connection` and
+/// test code are not. Test code includes code that only `test-support` builds (`no-test-support-in-deps` keeps it out
+/// of a product build); a cfg that also holds outside the tests (`any(test, unix)`) is product code.
+#[test]
+fn a_connection_held_outside_the_store_owner_is_refused() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        assert_eq!(
+            state_lines(&out, "conn.rs", "no-raw-connection"),
+            ["5", "6", "10", "13", "43"],
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+/// SQL text that starts with `pragma` (any case, after blanks) is a finding outside the store owner: the owner sets a
+/// store's pragmas. A `pragma_…` table function inside a query, the owner's own text and test code are not.
+#[test]
+fn a_pragma_outside_the_store_owner_is_refused() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        assert_eq!(
+            state_lines(&out, "pragma.rs", "no-pragma"),
+            ["2", "3"],
+            "{out}"
+        );
+        assert!(
+            lines(&out, "crates/owner/src/sync.rs", "[store/no-pragma]").is_empty(),
             "{out}"
         );
     })

@@ -129,6 +129,8 @@ pub struct Front {
     next_conn: AtomicU64,
     /// Every connection served now, on any socket: what [`Front::end_connections`] closes.
     conns: Mutex<HashMap<u64, Arc<Outbox>>>,
+    /// The hub's stall ring (`stalls/list`): written only by the stall watchdog ([`Front::with_stalls`]).
+    stalls: Arc<crate::stalls::Stalls>,
 }
 
 /// A front dropped without [`Front::end`] is a leak: its owners were never asked to end. The drop never blocks: it logs an
@@ -294,7 +296,16 @@ impl Front {
             stop: Arc::new(crate::control::Stop::new()),
             next_conn: AtomicU64::new(1),
             conns: Mutex::new(HashMap::new()),
+            stalls: Arc::default(),
         }
+    }
+
+    /// This front answers `stalls/list` from STALLS, the ring the hub's stall watchdog writes (it starts before the
+    /// front), and the ring publishes the bus store `stalls` on this front's bus from now on.
+    pub fn with_stalls(mut self, stalls: Arc<crate::stalls::Stalls>) -> Front {
+        stalls.publish_to(self.bus.bus(), urdr::new_instance());
+        self.stalls = stalls;
+        self
     }
 
     /// The owners of turns the front's parts keep, started in the front's stop tree, on the runtime the caller runs in:
@@ -616,6 +627,7 @@ impl Front {
         if let Err(e) = self.gate.apply(&self.settings.current().loaded.providers) {
             tracing::warn!("the settings' provider table does not apply: {}", e.message);
         }
+        self.gate.apply_clearing(self.settings.clear_rule());
         if let Ok(q) = crate::exec::queue(self) {
             q.sizing_changed();
         }
@@ -817,6 +829,8 @@ impl Front {
         self.apply_settings();
         // the plugin list is a setting: a running session's snapshot says when the set it started with has moved
         self.mcp.plugins_refresh();
+        // `agents.outside-manager` moves what the outside managers' bridges are served
+        self.mcp.outside_refresh();
         // an override of a project may move what is in effect for it with the values for no project as they were: one
         // change of `settings`, which the browser sessions' web proxies follow
         self.settings.moved();
@@ -944,6 +958,7 @@ impl Front {
             }
             Params::Ping(_) => Ok(json!({"pid": self.pid})),
             Params::Status(_) => Ok(json!(self.status_async().await)),
+            Params::StallsList(_) => Ok(json!(self.stalls.list())),
             Params::Subscribe(_) => {
                 self.editors.subscribe(s.conn, out.clone());
                 // the events reach this connection now: its session's terminals draw here, from a reset each
@@ -1280,6 +1295,7 @@ impl Front {
             | Params::PlansWrite(_)
             | Params::ReportsGet(_)
             | Params::DecisionsEffects(_)
+            | Params::DecisionsAccept(_)
             | Params::BriefBuild(_)
             | Params::BriefSet(_)
             | Params::TimelineGet(_)

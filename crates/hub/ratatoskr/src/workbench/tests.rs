@@ -120,6 +120,205 @@ impl World {
     }
 }
 
+// ---- Task 32: the workers of an outside manager end with its process ----
+
+/// A hub with the mock agent profiles (`Fx`) and the agent sessions' store open, as a hub that starts has it.
+async fn fx_world() -> crate::agents::session::attach_tests::Fx {
+    let fx = crate::agents::session::attach_tests::Fx::open().await;
+    let dir = fx.dir.path().to_owned();
+    let env = Env::new(&[("TMPDIR", dir.to_str().unwrap())], fx.front.uid);
+    fx.front
+        .mcp
+        .open_store(env, dir.join("hub-x.sock"), fx.runtime.clone());
+    fx.front.mcp.bind_search(&fx.front);
+    fx
+}
+
+/// A worker session of the mock agent whose parent is PARENT: its id.
+async fn worker_of(fx: &crate::agents::session::attach_tests::Fx, parent: &str) -> String {
+    let p: runstav::methods::agents::StartParams =
+        serde_json::from_value(serde_json::json!({"profile": "mock-claude", "cwd": fx.work()}))
+            .unwrap();
+    let sid = crate::agents::session::new_sid().unwrap();
+    fx.front
+        .core
+        .agents
+        .start_child(&fx.front, p, parent, &sid)
+        .await
+        .unwrap()
+        .id
+}
+
+/// Whether the hub still holds the worker SID.
+fn worker_lives(fx: &crate::agents::session::attach_tests::Fx, sid: &str) -> bool {
+    fx.front.core.agents.find_process(sid).is_ok()
+}
+
+/// A git repository NAME under DIR with one commit: its canonical folder.
+fn repo_in(b: &saman::Blocking, dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let r = dir.join(name);
+    eitri::fs::create_dir_all(b, &r).unwrap();
+    eitri::fs::write(b, r.join("README"), name).unwrap();
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["add", "."],
+        vec!["commit", "-q", "-m", "first"],
+    ] {
+        let ok = crate::proc::Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(&args)
+            .current_dir(&r)
+            .status(b)
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+    eitri::fs::canonicalize(b, r).unwrap()
+}
+
+/// An agent process of KIND (a `sleep`) working in DIR: the child and its bridge identity `ext:KIND:PID-HASH`.
+fn agent_in(b: &saman::Blocking, kind: &str, dir: &std::path::Path) -> (draugr::StdChild, AgentId) {
+    let kid = crate::proc::Command::new("sleep")
+        .arg("600")
+        .current_dir(dir)
+        .spawn(
+            b,
+            crate::proc::Io::Inherit,
+            crate::proc::Io::Inherit,
+            crate::proc::Io::Inherit,
+        )
+        .unwrap();
+    let pid = kid.id();
+    let hash = norn::identity::start_hash(crate::peer::start_of(pid as i32).unwrap());
+    (kid, AgentId(format!("ext:{kind}:{pid}-{hash}")))
+}
+
+/// The user binds KIND in ROOT as a manager: the binding's id, which is the parent of the workers its agents start.
+async fn bind_manager(
+    fx: &crate::agents::session::attach_tests::Fx,
+    kind: &str,
+    root: &std::path::Path,
+) -> String {
+    let user = crate::dispatch::Caller {
+        class: runstav::registry::Class::User,
+        sid: None,
+        job: None,
+        conn_id: 0,
+    };
+    let p: runstav::methods::outside::BindParams =
+        serde_json::from_value(serde_json::json!({"kind": kind, "root": root, "role": "manager"}))
+            .unwrap();
+    crate::outside::bind_in(&fx.front, &user, p, None)
+        .await
+        .unwrap()
+        .id
+}
+
+/// Two outside managers of one kind in two projects. The process of one ends: its workers stop, and the other's workers
+/// and a hub manager's worker stay (an ended manager is its binding's, never its kind's).
+#[test]
+fn the_workers_of_an_outside_manager_end_when_its_process_ends() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let fx = fx_world().await;
+            let dir = fx.dir.path().to_owned();
+            let (a_root, b_root) = (repo_in(b, &dir, "alpha"), repo_in(b, &dir, "beta"));
+            let (a_binding, b_binding) = (
+                bind_manager(&fx, "claude", &a_root).await,
+                bind_manager(&fx, "claude", &b_root).await,
+            );
+            let (mut a_kid, a_key) = agent_in(b, "claude", &a_root);
+            let (mut b_kid, b_key) = agent_in(b, "claude", &b_root);
+            bridge_attached(&fx.front.mcp, &a_key.0).await;
+            bridge_attached(&fx.front.mcp, &b_key.0).await;
+            let (a_worker, b_worker) = (
+                worker_of(&fx, &a_binding).await,
+                worker_of(&fx, &b_binding).await,
+            );
+            let hub_managers = worker_of(&fx, "a-hub-manager-session").await;
+            a_kid.kill().unwrap();
+            a_kid.wait().unwrap();
+            skuld::wait_until_async("the worker of the gone manager ends", 20, || async {
+                (!worker_lives(&fx, &a_worker)).then_some(())
+            })
+            .await;
+            assert!(
+                worker_lives(&fx, &b_worker),
+                "the other manager's worker stays"
+            );
+            assert!(
+                worker_lives(&fx, &hub_managers),
+                "a hub manager's worker stays"
+            );
+            b_kid.kill().unwrap();
+            b_kid.wait().unwrap();
+            fx.front.core.agents.shutdown().await;
+            fx.front.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
+/// The hub starts and finds one of two outside managers of a kind gone: its workers end at once; the live one's stay.
+#[test]
+fn at_start_the_workers_of_a_gone_outside_manager_end() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let fx = fx_world().await;
+            let dir = fx.dir.path().to_owned();
+            let (live_root, gone_root) = (repo_in(b, &dir, "alpha"), repo_in(b, &dir, "beta"));
+            let (live_binding, gone_binding) = (
+                bind_manager(&fx, "claude", &live_root).await,
+                bind_manager(&fx, "claude", &gone_root).await,
+            );
+            let (mut live, key) = agent_in(b, "claude", &live_root);
+            bridge_attached(&fx.front.mcp, &key.0).await;
+            let served = worker_of(&fx, &live_binding).await;
+            let gone = worker_of(&fx, &gone_binding).await;
+            restore(&fx.front.mcp).await;
+            assert!(!worker_lives(&fx, &gone), "the gone manager's worker ended");
+            assert!(
+                worker_lives(&fx, &served),
+                "a served manager's worker stays"
+            );
+            live.kill().unwrap();
+            live.wait().unwrap();
+            fx.front.core.agents.shutdown().await;
+            fx.front.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
+/// A hub manager session ends: the workers it started end through the same call, and another session's worker stays.
+#[test]
+fn the_workers_of_a_hub_manager_end_with_its_session() {
+    saman::entry(|_| {
+        saman::block_on_current(async move {
+            let fx = fx_world().await;
+            let manager = worker_of(&fx, "the-user").await;
+            let mine = worker_of(&fx, &manager).await;
+            let other = worker_of(&fx, "another-manager").await;
+            fx.front.core.agents.stop(&manager).await.unwrap();
+            skuld::wait_until_async("the manager's worker ends", 20, || async {
+                (!worker_lives(&fx, &mine)).then_some(())
+            })
+            .await;
+            assert!(worker_lives(&fx, &other), "another session's worker stays");
+            fx.front.core.agents.shutdown().await;
+            fx.front.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
 /// The hub sees the agent process end with no `session-end`: the claims that its hook ids name end, and only those. The
 /// wait is the process's end (a pidfd event) and the writes after it; the look repeats until they are there.
 #[test]
@@ -167,6 +366,59 @@ fn at_start_the_claims_of_a_gone_agent_end() {
             assert_eq!(w.claims(OTHER).await, 1, "the running agent's stays");
             live.kill().unwrap();
             live.wait().unwrap();
+            w.f.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
+/// The provider says it cleared tool results out of a hub session's context: the ledger of what the hub sent it is emptied
+/// for that reason, and another session's ledger stays.
+#[test]
+fn an_applied_clear_resets_the_sessions_seen_ledger() {
+    use hefill::seen::{SeenEvent, SeenState, transition};
+    saman::entry(|_b| {
+        saman::block_on_current(async move {
+            let w = world().await;
+            let open = |key: &'static str| {
+                let db = w.db.clone();
+                async move {
+                    db.write(move |c| {
+                        transition(
+                            c,
+                            key,
+                            SeenEvent::Sent {
+                                entries: Vec::new(),
+                                keep: 10,
+                            },
+                        )
+                    })
+                    .await
+                    .unwrap();
+                }
+            };
+            open("session:s1").await;
+            open("session:s2").await;
+            tool_results_cleared(&w.f.mcp, "s1").await;
+            let state = |key: &'static str| {
+                let db = w.db.clone();
+                async move {
+                    db.write(move |c| hefill::seen::state_of(c, key))
+                        .await
+                        .unwrap()
+                }
+            };
+            assert!(matches!(
+                state("session:s1").await,
+                Some(SeenState::Reset {
+                    why: ResetWhy::ToolResultsCleared,
+                    ..
+                })
+            ));
+            assert!(
+                matches!(state("session:s2").await, Some(SeenState::Open { .. })),
+                "another session's ledger stays"
+            );
             w.f.end_now().await;
         })
     })

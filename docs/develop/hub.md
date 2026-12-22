@@ -142,7 +142,11 @@ runner's unit helpers (`SessionUnits`).
   `test-hooks` build (conformance, the perf and UI runs) and is off in the installed hub, whose idle wakeups it would
   multiply; it is always off on the virtual clock. `DRGNX_RATATOSKR_STALL_FILE` also appends each report to that
   file. The watchdog stops as the server's run returns, before the runtime shuts down (whose end stops the heartbeat:
-  it was reported as a stall that never ended). A file read or written on a task's path never runs on a worker, since a slow disk (or a stderr nobody reads)
+  it was reported as a stall that never ended). Each stall, its end and each told lateness of the machine also go to
+  the hub's stall ring (`ratatoskr::stalls`, its last 64 rows): its one writer is the watchdog's thread, through the
+  sink `eykt::stall::Sink`; `stalls/list` answers the rows, the newest first (owner: the task of the longest-held poll;
+  state `going`, `ended`, `hub_stopped` or `told`), and each change names its rows on the bus store `stalls`. The ring
+  is memory: a new hub starts it empty, and the hub's stop ends a stall still going. A file read or written on a task's path never runs on a worker, since a slow disk (or a stderr nobody reads)
   would hold it: a session's files are written in order by `disk::Ordered` on the blocking pool (a failed write is
   logged), a resume reads the session's meta, transcript, queue and wheel there, a folder an agent works in is looked
   at there, an MCP session's owner is looked up in `/proc` and its sockets and directory removed there, and stderr's warnings go through a queue of their own that drops lines when full and says how many. The
@@ -547,7 +551,9 @@ the real clock refuses it (`not-allowed`, "the hub runs on the real clock"). tok
 runtime stays multi-thread, and a paused tokio clock jumps ahead whenever the runtime is idle.
 
 An advance moves the clock to each due deadline in order. Sleepers due at one instant wake in the order they began to
-wait, one at a time. After each wake it waits until the woken task, and every task that one spawned, is parked or has
+wait, one at a time. When none is left due, the clock moves to the target in the same hold of its lock as that look, so a
+wait that a task outside the advance makes at that time is never lost: it either was in the queue and fired, or it sees
+its deadline passed. After each wake it waits until the woken task, and every task that one spawned, is parked or has
 ended. A task is parked between polls with no wake pending: every wake it was given, by the clock or by anything else
 (a channel, a socket), seen by a poll that began after it. What it then waits on does not matter, so a loop that sleeps
 and then waits for its next signal on a channel is parked once its poll ends. A wake tokio holds back (a `yield_now`'s,
@@ -688,6 +694,17 @@ and `__test_barrier` are unknown methods (`no-method`), `__seq` is dropped and l
 **Its limit:** a run is deterministic only where the hub's output follows from the order of its input and its clock.
 Two tasks racing inside one handler, or a turn driven by an agent's real I/O, are not ordered by it. Those need a
 pure core tested in every order.
+
+### A harness's write into a live store
+
+**`__test_sql {"store": name, "sql": [statement, ...]}`** is the write of a conformance case into a store while its hub
+runs. The store's own writer makes it, in one transaction, so no outside connection writes a live store. `work.db`
+writes through the graph's writer and answers `{store, version}`, where the version is the transaction's `tx` id.
+`search.db` writes through its store's writer and answers `{store}`. Any other store is refused (`invalid-params`). The
+harness has two more doors in `urdr`: `urdr::seed` makes a new file only (a path that exists is `Error::Exists`), and
+`urdr::seed_into` writes an existing file between a stop and a start, under the file's writer lease (a live store is
+`Error::Leased`). The harness picks the door from the case: a hub that runs and holds the file, a file that exists, or
+no file.
 
 ### The fault drill of the flush
 
@@ -1103,7 +1120,7 @@ start). `front::tests::every_method_is_served_within_a_small_stack` serves every
 stack.
 
 **The agent core** (agent system part 1): `agents/*` and `job/*`, and every method the agent core adds (`exec/*`,
-`matrix/*`, `presence/set`, `messages/retract`, `plans/*`, `brief/*`, `reports/get`, `decisions/effects`,
+`matrix/*`, `presence/set`, `messages/retract`, `plans/*`, `brief/*`, `reports/get`, `decisions/effects`, `decisions/accept`,
 `timeline/get`, `budget/*`, `pace/get`, `records/*`), go to `src/agent_core.rs`, which calls the module that serves
 each.
 
@@ -1364,6 +1381,12 @@ process slot, the process's `State`, the core.
 **The process slot follows the transition.** `Install {epoch}` puts the launched process in the cell's slot and
 `ProcessGone` takes it out (`Session::clean_up`; a newer process in the slot stays), so a session that is closed,
 exited or detached has no process to find: a door acts on the cell's row and core, and `agents/*` answers from the row.
+
+**A clean-up is never cut.** `Session::clean_up` runs its lists in a task of its own, and the caller waits for it. A
+caller that is cut (the hub's stop ends the task that ran a kill, for example when an outside manager's process ends
+and its workers stop) leaves the lists to run to their end. The hub counts the clean-ups that run, and `Hub::shutdown`
+waits for them: a session whose process has left its cell is no longer in the list of processes, but its network
+(`SessionNet`) still has to end.
 
 **One end path.** A session ends through the cell: `SessionCell::end_by` applies the Stop, Kill or lock-broken event
 (through the process when one serves it), writes the row, and `SessionEnd` runs one list (`SessionCell::end_bound`:
@@ -4048,6 +4071,18 @@ agent's token never passed on. A Responses request goes only to the steps whose 
 table's `responses`, `true` for the OpenRouter preset); a chain with none answers 400, "no provider of this agent's
 chain speaks the Responses API". Its usage is read from the `response.completed` event (or the JSON body's `usage`);
 its `input_tokens_details.cached_tokens` count as cache reads, once. `status.gateway` counts requests, errors, fallbacks and the bytes each way.
+
+Old tool results (settings `agents.clear-trigger`, `-keep`, `-at-least`; `Gate::apply_clearing`, on each change of the
+settings): a Messages request of an agent gets, for an Anthropic provider, the context edit `clear_tool_uses_20250919`
+(`rewrite::clearing`; `exclude_tools` are the tools the tool table marks `keep`, as `mcp__drgnx__TOOL`) and the beta header
+`context-management-2025-06-27`; for another provider the gateway masks the results of the tool uses older than the newest
+`clear-keep` (`rewrite::mask`) once the body is about `clear-trigger` tokens big. An answer whose
+`context_management.applied_edits` is not empty (`usage::Scanner`) gives the event `GatewayEvent::ToolResultsCleared`, and
+`workbench::tool_results_cleared` empties that session's seen ledger (`ResetWhy::ToolResultsCleared`): the next read sends
+full text. The same event reaches the session's turn core (`TurnEvent::Cleared`), which is the one owner of the clear-cycle
+count (`TurnCore::clears`; a restart starts it at 0). Each request of a session also gives `GatewayEvent::ContextInput`
+(input, cache read and cache write tokens; only while clearing is on); at 80 % of `clear-trigger` the core queues
+`CLEAR_STEER` as a steer, once for each cycle (`TurnCore::steered`). The clearing is the gateway's single holder (`Gate.clearing`, shared with the engine); the settings are the truth.
 
 Spend: each request's usage (the answer's `cost` when given, else the provider's `price`, USD per million tokens) is a
 `spend` row in `work.db` (`norn::write::spend`), recorded before its `request` event. The budget is checked before

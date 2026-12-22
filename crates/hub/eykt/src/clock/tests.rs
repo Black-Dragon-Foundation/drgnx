@@ -237,6 +237,38 @@ fn a_wait_until_an_instant_that_an_advance_passed_ends_at_once() {
     });
 }
 
+/// A wait that begins while an advance ends, after its last look for a due sleeper and before the clock stands at the
+/// target, ends with that advance: no later advance comes to end it. A task the advance does not wait for (the search
+/// engine's owner, spawned untracked) made its idle wait in that window under load, and the idle stop never came (gate
+/// c53-all2, `search_engine::an_idle_stop_is_not_a_crash`). The clock's hook makes that order: it runs after the look.
+#[test]
+fn a_wait_made_while_an_advance_ends_is_not_lost() {
+    on_virtual(async {
+        type Wait = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
+        let at = now() + ms(1000);
+        let wait: Arc<Mutex<Option<Wait>>> = Arc::default();
+        let made = wait.clone();
+        super::after_next_wake(move || {
+            let mut w: Wait = Box::pin(sleep_until(at));
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            if w.as_mut().poll(&mut cx).is_pending() {
+                *saman::lock(&made) = Some(w);
+            }
+        });
+        let a = advance(ms(1000)).await;
+        assert_eq!((a.now_ms, a.woken), (1000, 0), "{a:?}");
+        let left = saman::lock(&wait).take();
+        if let Some(mut w) = left {
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(
+                w.as_mut().poll(&mut cx).is_ready(),
+                "the wait until 1000 ms still waits with the clock at 1000 ms: its wake was lost"
+            );
+        }
+        assert_eq!(sleepers(), 0, "no sleeper is left in the queue");
+    });
+}
+
 #[test]
 fn a_task_idle_on_a_channel_after_its_wake_is_parked() {
     // Pattern B: a loop that sleeps, then waits for its next signal on a channel nothing fills (a hub loop between

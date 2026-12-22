@@ -42,7 +42,8 @@ let status = child.wait_deadline(Duration::from_secs(30)).await?;
 - `spawn` and `spawn_with` start the child on a thread of saman's `PROC` blocking class, never on the runtime's worker:
   the start waits until the child reaches `exec`, which a loaded machine can delay by seconds. `PROC` has 8 threads
   because each wait is short, and its queue of 1024 holds a burst of starts. A caller that stops waiting leaves no child
-  (the group of one already started is ended). `spawn_now` takes the `&Blocking` token, so it runs on a blocking thread
+  (the group of one already started is ended, at any point until `spawn`, `spawn_with` or `spawn_pinned` gives the
+  `Child` back: `Unowned` holds it until then). `spawn_now` takes the `&Blocking` token, so it runs on a blocking thread
   already. A child dropped before its wait is reaped by a task of its runtime.
 - The environment is explicit: the child gets exactly `env`, built from the names you allow.
 - The child leads its own process group. `wait_deadline` kills the whole group (grandchildren too) once the deadline

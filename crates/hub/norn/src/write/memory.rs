@@ -402,6 +402,41 @@ pub fn find(conn: &Connection, scope: &Scope, name: &str) -> Result<Option<Memor
     }
 }
 
+/// How alike two memories are: the share of the words of their names and descriptions that both have (0 to 1).
+fn likeness(a: &MemoryFields, b: &MemoryFields) -> f64 {
+    let words = |f: &MemoryFields| -> BTreeSet<String> {
+        format!("{} {}", f.name.replace(['-', '_', '.'], " "), f.description)
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.chars().count() >= 3)
+            .map(str::to_owned)
+            .collect()
+    };
+    let (x, y) = (words(a), words(b));
+    let both = x.intersection(&y).count() as f64;
+    let any = x.union(&y).count() as f64;
+    if any == 0.0 { 0.0 } else { both / any }
+}
+
+/// The active memory of F's scope that F is most likely a second copy of: another name, and at least [`NEAR`] of the
+/// words of the name and the description the same. A memory is one fact: the writer updates that one instead.
+pub fn near(conn: &Connection, f: &MemoryFields) -> Result<Option<Memory>, Refused> {
+    let mut best: Option<(f64, Memory)> = None;
+    for m in list(conn, Some(&f.scope), Some("active"))? {
+        if m.fields.name == f.name {
+            continue;
+        }
+        let s = likeness(&m.fields, f);
+        if s >= NEAR && best.as_ref().is_none_or(|(b, _)| s > *b) {
+            best = Some((s, m));
+        }
+    }
+    Ok(best.map(|(_, m)| m))
+}
+
+/// The likeness (see [`near`]) from which a new memory is held for the user's or the agent's second look.
+pub const NEAR: f64 = 0.6;
+
 /// Every live memory, by name; of SCOPE when it is given, in STATE (its word) when it is given. A row whose state
 /// cannot be read is left out and logged by name.
 pub fn list(
@@ -515,9 +550,32 @@ pub fn adopt(
         return Err(bad(format!("{:?} is not a memory name", f.name)));
     }
     check_authority(&f, false)?;
+    // a second adoption of the same text changes nothing (the import is run again at the switch)
+    if let Some(cur) = find(tx.sql(), &f.scope, &f.name)?
+        && cur.fields.description == f.description
+        && cur.fields.body == f.body
+        && cur.fields.mem_type == f.mem_type
+        && cur.state.is_active()
+    {
+        return Ok(Written {
+            id: cur.id,
+            created: false,
+        });
+    }
     let w = put(tx, f, None, caller)?;
     if let Some(at) = confirmed_at {
         validity::transition(tx, &w.id, Event::Confirm, caller, at)?;
+        // the memory's own time is the file's, never the time of the import
+        let e = live_row(tx, &w.id)?;
+        entity::update(
+            tx,
+            e.n,
+            None,
+            Changes {
+                data_patch: Some(json!({ "modified": at })),
+                ..Changes::default()
+            },
+        )?;
     }
     Ok(w)
 }
@@ -573,7 +631,7 @@ fn put(
                 e.n,
                 None,
                 Changes {
-                    title: Some(Some(f.name.clone())),
+                    title: Some(Some(title_of(&f.name, &f.description))),
                     body: Some(Some(f.body.clone())),
                     data_patch: Some(with_modified(data, now)),
                     ..Changes::default()
@@ -605,7 +663,7 @@ fn put(
                     id: id.clone(),
                     kind: "memory".into(),
                     project: None,
-                    title: Some(f.name.clone()),
+                    title: Some(title_of(&f.name, &f.description)),
                     status: None,
                     body: Some(f.body.clone()),
                     priority: None,
@@ -624,6 +682,16 @@ fn put(
         resolve_wanted(tx, &id, &f)?;
     }
     Ok(Written { id, created })
+}
+
+/// The title of a memory's entity: its name and its description. The entity embedder makes the memory's vector from the
+/// title and the body, so the meaning route (`stjorn::recall`) finds a memory by what its description says too.
+pub fn title_of(name: &str, description: &str) -> String {
+    if description.trim().is_empty() {
+        name.to_owned()
+    } else {
+        format!("{name}. {}", description.trim())
+    }
 }
 
 fn with_modified(mut data: Value, now: f64) -> Value {
@@ -829,7 +897,7 @@ pub fn rename(
         e.n,
         None,
         Changes {
-            title: Some(Some(new_name.to_owned())),
+            title: Some(Some(title_of(new_name, &cur.fields.description))),
             data_patch: Some(json!({ "name": new_name })),
             ..Changes::default()
         },

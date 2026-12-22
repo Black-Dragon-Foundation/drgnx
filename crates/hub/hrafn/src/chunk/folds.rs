@@ -170,11 +170,12 @@ pub(super) fn folds_source(kind: Kind) -> &'static str {
         Kind::Go => folds!("go"),
         Kind::Java => folds!("java"),
         Kind::Csharp => folds!("csharp"),
+        Kind::Elisp => folds!("elisp"),
     }
 }
 
 /// The fold ranges of TEXT of PATH (language LANG), by its pack's grammar in the set SET: here for a built-in pack, in its
-/// worker for a fetched one. None for a file no tree-sitter pack parses (Lisp, Org, Markdown and plain text fold by the
+/// worker for a fetched one. None for a file no tree-sitter pack parses (Org, Markdown and plain text fold by the
 /// editor's own rules) or one that does not parse.
 pub fn of_file(
     b: &saman::Blocking,
@@ -195,6 +196,7 @@ pub fn of_file(
         Lang::Go => Kind::Go,
         Lang::Java => Kind::Java,
         Lang::Csharp => Kind::Csharp,
+        Lang::Elisp => Kind::Elisp,
         Lang::Text => return set.claims(path)?.folds(b, text).ok(),
         _ => return None,
     };

@@ -100,8 +100,16 @@ pub fn open_scratch(path: &Path) -> Result<Connection> {
 
 /// A connection to the file at PATH, made when it is missing, with SQLite's own journal: a test fixture's database,
 /// seeded by [`run_script`] and read by a hub or by [`query_json`], or a made store that a test changes the way an
-/// outside writer would (a number set back, a row taken away). Never the open of a store in the hub's own code.
+/// outside writer would (a number set back, a row taken away). Never the open of a store in the hub's own code: only
+/// tests reach it (`test-support`); a harness seeds with [`seed`] and [`seed_into`].
+#[cfg(any(test, feature = "test-support"))]
 pub fn open_fixture(path: &Path) -> Result<Connection> {
+    plain(path)
+}
+
+/// A read-write connection to the file at PATH (made when missing) with SQLite's own journal: the open of
+/// [`open_fixture`], [`seed`] and [`seed_into`].
+fn plain(path: &Path) -> Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_CREATE
         | OpenFlags::SQLITE_OPEN_NO_MUTEX;
@@ -111,9 +119,56 @@ pub fn open_fixture(path: &Path) -> Result<Connection> {
 }
 
 /// A connection to a database that lives in memory and has no file: a test's scratch schema, or the fixture that a dump
-/// is compared with. Never a store of the hub's.
+/// is compared with. Never a store of the hub's: only tests reach it (`test-support`).
+#[cfg(any(test, feature = "test-support"))]
 pub fn open_memory() -> Result<Connection> {
+    let conn = stand_in()?;
+    keys_on(&conn)?;
+    Ok(conn)
+}
+
+/// The foreign keys that a schema declares are kept on CONN: a row that names a missing key is refused, not kept as an
+/// orphan. The bundled SQLite turns them on by default (`SQLITE_DEFAULT_FOREIGN_KEYS=1`), but this states the rule for
+/// any build (a system SQLite or another build flag has them off).
+pub(crate) fn keys_on(conn: &Connection) -> Result<()> {
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    Ok(())
+}
+
+/// A connection with no file, which serves nothing: what a store's thread holds while its file is not open.
+pub(crate) fn stand_in() -> Result<Connection> {
     Ok(Connection::open_in_memory()?)
+}
+
+/// A new file at PATH, made with SCRIPT (a test harness's seed of a case's database) and closed before this returns: a
+/// path that exists is refused ([`Error::Exists`]), so the seed never writes into a store. For a write into a file that
+/// exists while no hub runs, [`seed_into`]; for one while a hub runs, the hub's own writer.
+pub fn seed(b: &saman::Blocking, path: &Path, script: &str) -> Result<()> {
+    if eitri::fs::present(b, path) {
+        return Err(Error::Exists(path.display().to_string()));
+    }
+    let conn = plain(path)?;
+    run_script(&conn, script)?;
+    conn.close().map_err(|(_, e)| Error::Sqlite(e))
+}
+
+/// SCRIPT run on the existing file at PATH while no writer holds it (a test harness's outside change between a hub's
+/// stop and its next start): the file's writer lease is taken first, so a live store's file is refused
+/// ([`Error::Leased`]); a missing file is [`Error::Missing`]. The connection closes, then the lease goes, before this
+/// returns.
+pub fn seed_into(b: &saman::Blocking, path: &Path, script: &str) -> Result<()> {
+    if !eitri::fs::present(b, path) {
+        return Err(Error::Missing);
+    }
+    let lease = crate::lease::Lease::take(b, path)?;
+    // no SQLITE_OPEN_CREATE: the file is the one the lease names, never a new one
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)?;
+    conn.busy_timeout(BUSY)?;
+    run_script(&conn, script)?;
+    conn.close().map_err(|(_, e)| Error::Sqlite(e))?;
+    drop(lease);
+    Ok(())
 }
 
 /// The statements of SQL run on CONN, in one batch (a fixture's schema and rows).
@@ -208,7 +263,10 @@ pub fn open_store_within(
         }
     };
     match opened {
-        (Some(conn), _) => Ok(conn),
+        (Some(conn), _) => {
+            keys_on(&conn)?;
+            Ok(conn)
+        }
         (None, opened) => Err(Error::Refused(format!(
             "{} at {}: {opened:?}",
             chain.file,

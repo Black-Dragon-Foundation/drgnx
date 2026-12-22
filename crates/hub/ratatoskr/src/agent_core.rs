@@ -233,6 +233,9 @@ pub async fn serve(
         Params::DecisionsEffects(p) => {
             arm!(answer(runner::effects::decision_effects(f, c, p).await))
         }
+        Params::DecisionsAccept(p) => {
+            arm!(answer(runner::effects::decision_accept(f, c, p).await))
+        }
         Params::BriefBuild(p) => arm!(answer(brief::build_method(f, c, p).await)),
         Params::BriefSet(p) => arm!(answer(brief::set(f, c, p).await)),
         Params::TimelineGet(p) => arm!(answer(timeline::get(f, c, p).await)),

@@ -209,12 +209,40 @@ impl Watchdog {
     }
 }
 
+/// What the watchdog told, as it told it: the hub's stall ring (`ratatoskr::stalls`) takes each one, and the watchdog's
+/// thread is the only one that sends them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Told {
+    /// A stall was found (two failing looks in a row). OWNER: the task of the longest-held poll, or `unnamed`.
+    Stall {
+        late_ms: u64,
+        unexplained: bool,
+        owner: String,
+        line: String,
+    },
+    /// The machine's lateness, told once for the episode.
+    Late { late_ms: u64, line: String },
+    /// The stall ended after LASTED_MS.
+    Ended { lasted_ms: u64 },
+}
+
+/// Where the watchdog sends what it told ([`Told`]).
+pub type Sink = Arc<dyn Fn(Told) + Send + Sync>;
+
+/// The owner a stall names: the task of the longest-held poll of HELD (thread, tid, task, ms), or `unnamed`.
+pub fn owner_of(held: &[(String, i64, String, u128)]) -> String {
+    held.iter()
+        .max_by_key(|h| h.3)
+        .map_or_else(|| "unnamed".to_string(), |h| h.2.clone())
+}
+
 /// Start one canary for each of WORKERS workers on the current runtime (at most [`CANARY_NAMES`]'s length) and the
-/// checking thread, with THRESHOLD.  Each stall is logged once, when it is found, and its end with how long it lasted.
-pub fn start(threshold: Duration, workers: usize) -> Watchdog {
+/// checking thread, with THRESHOLD.  Each stall is logged once, when it is found, and its end with how long it lasted;
+/// each is also sent to SINK (the hub's stall ring).
+pub fn start(threshold: Duration, workers: usize, sink: Option<Sink>) -> Watchdog {
     // the frames wake a thread once with a signal: only where a stall file was asked for (a test, a conformance row)
     let frames = stig::var_os("DRGNX_RATATOSKR_STALL_FILE").is_some();
-    start_to(threshold, workers, None, frames)
+    start_to(threshold, workers, None, frames, sink)
 }
 
 /// [`start`], each line also pushed to SEEN (tests); FRAMES: a stall's line names the top frames of each thread held
@@ -224,7 +252,13 @@ fn start_to(
     workers: usize,
     seen: Option<Arc<Mutex<Vec<String>>>>,
     frames: bool,
+    sink: Option<Sink>,
 ) -> Watchdog {
+    let send = move |t: Told| {
+        if let Some(s) = &sink {
+            s(t);
+        }
+    };
     // where this OS's evidence comes from (Linux reads the kernel's files itself)
     #[cfg(target_os = "macos")]
     saman::stall::evidence::install(Box::new(macos::Mac::new()));
@@ -396,9 +430,14 @@ fn start_to(
                             held = line,
                             "late, held by the machine"
                         );
+                        send(Told::Late {
+                            late_ms,
+                            line: line.clone(),
+                        });
                         tell(b, line);
                     }
-                    Event::Stall { line, .. } => {
+                    Event::Stall { line, unexplained } => {
+                        let owner = owner_of(&held);
                         // every poll in progress, however short: a task waiting on a lock names the one holding it
                         let now = report(b, Duration::MAX, threshold, &holders(Duration::ZERO))
                             .unwrap_or_default();
@@ -427,12 +466,21 @@ fn start_to(
                             held = line,
                             "the runtime stalled"
                         );
+                        send(Told::Stall {
+                            late_ms: late_ms as u64,
+                            unexplained,
+                            owner,
+                            line: line.clone(),
+                        });
                         tell(b, format!("stalled: late {late_ms} ms; {line}"));
                     }
                     Event::Ended => {
                         if let Some(since) = stalled.take() {
                             let lasted = since.elapsed().as_millis();
                             tracing::warn!(lasted_ms = lasted as u64, "the runtime stall ended");
+                            send(Told::Ended {
+                                lasted_ms: lasted as u64,
+                            });
                             tell(b, format!("ended after {lasted} ms"));
                         }
                     }

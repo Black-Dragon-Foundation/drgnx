@@ -58,6 +58,8 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `agents.away-after`, `agents.wait-refusals`, `agents.close-idle-after`, `agents.checkpoint-cap`, `agents.silent-after` | yes | pacing of the project's own agents |
 | `agents.after-exit` | no | a spend guard: relaunch starts agents unasked |
 | `agents.relaunch-limit` | no | a spend guard: a repository may not raise it |
+| `agents.outside-manager` | no | decides whether an outside manager starts hub-run workers |
+| `agents.clear-trigger`, `agents.clear-keep`, `agents.clear-at-least` | no | decide what the gateway cuts from an agent's context |
 | `agents.ended-days` | yes | how long ended sessions are kept |
 | `agents.net-hosts` | no | the hosts a granted network reaches |
 | `agents.container-images` | no | the images a job runs in |
@@ -150,7 +152,19 @@ from project <repo>/.drgnx/settings.toml:4
 Without `--project` only your levels (user, machine, default) count. A key a repository may not set is never listed at
 `project`: the hub skips it.
 
-## Two settings worth knowing
+## Settings worth knowing
+
+- **`agents.outside-manager`** (default `true`): when it is on, an outside agent that you bound as a `manager` starts and
+  steers hub-run workers with the manager tools (`agent_start` and the others; see [outside agents](outside-agents.md)).
+  When it is off, those tools refuse it and say that this setting is off. It is yours only: a repository cannot set it.
+
+- **`agents.clear-trigger`** (default `60000`), **`agents.clear-keep`** (default `4`) and **`agents.clear-at-least`**
+  (default `10000`): the gateway's rule for the old tool results of a hub-run agent. From `clear-trigger` input tokens on,
+  the results of all but the newest `clear-keep` tool uses go, except the results of the tools that keep theirs (`work`,
+  `memory`, `hub`, `tx`; each result carries its mark). An Anthropic upstream clears them itself (and must free at least
+  `clear-at-least` tokens); another upstream gets them masked by the gateway. After a clear the hub sends the agent the
+  full text of a range again, not "unchanged". At 80 % of `clear-trigger` the agent is told once to write down what it learned
+  (`memory op=write`) before the next clear. They are yours only: a repository cannot set them.
 
 - **`work.loop-records-need-manager`** (default `false`): when it is on, only a manager writes the loop's records
   (`dispatch`, `work op=ruling`); a worker's call is refused. It is yours only: a repository cannot set it.

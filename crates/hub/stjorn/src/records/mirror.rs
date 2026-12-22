@@ -133,6 +133,8 @@ pub enum DetachWhy {
     Ignored,
     /// The file grew past [`super::MAX_RECORD_BYTES`].
     TooBig,
+    /// The record kind has no file (a memory is a record only); an older hub's mirror of it ended.
+    RecordOnly,
 }
 
 /// What the hub believes the file holds: its digest (none: no file), each piece's stamp in it, and the digests of the
@@ -882,13 +884,7 @@ fn render_in(
         return Ok((super::render::decision_text(&e, &title), BTreeMap::new()));
     }
     // a memory, a research and `MEMORY.md` are rendered from their records (`super::memories`), read-only like a decision
-    if [
-        super::memories::MEMORY,
-        super::memories::RESEARCH,
-        super::memories::MEMORY_INDEX,
-    ]
-    .contains(&row.kind.as_str())
-    {
+    if [super::memories::MEMORY, super::memories::RESEARCH].contains(&row.kind.as_str()) {
         let text = super::memories::text_of(tx.sql(), &row.kind, &row.head)?;
         return Ok((text, BTreeMap::new()));
     }

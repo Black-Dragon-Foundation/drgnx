@@ -42,7 +42,7 @@ pub struct ListEntry {
     /// The item's spend against its binding limit (spec, plan and task rows); the same value the `Meter` chip holds.
     pub budget: Option<crate::model::ItemBudget>,
     /// A spec's or plan's target date.
-    pub target_at: Option<crate::model::Instant>,
+    pub target_at: Option<crate::model::TargetDate>,
     pub visibility: Visibility,
     /// The closing row: how many finished tasks Active leaves out.
     pub count: Option<u32>,

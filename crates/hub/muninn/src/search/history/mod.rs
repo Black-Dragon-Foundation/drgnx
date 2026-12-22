@@ -352,14 +352,14 @@ impl History {
 
     async fn read<R: Send + 'static>(
         &self,
-        f: impl FnOnce(&urdr::Connection) -> rusqlite::Result<R> + Send + 'static,
+        f: impl FnOnce(&urdr::Connection) -> urdr::sql::Result<R> + Send + 'static,
     ) -> villa::Result<R> {
         self.handle.read(move |c| Ok(f(c)?)).await.map_err(db)
     }
 
     async fn write<R: Send + 'static>(
         &self,
-        f: impl FnOnce(&urdr::Connection) -> rusqlite::Result<R> + Send + 'static,
+        f: impl FnOnce(&urdr::Connection) -> urdr::sql::Result<R> + Send + 'static,
     ) -> villa::Result<R> {
         self.handle.write(move |c| Ok(f(c)?)).await.map_err(db)
     }

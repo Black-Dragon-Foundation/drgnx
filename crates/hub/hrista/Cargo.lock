@@ -1940,7 +1940,6 @@ dependencies = [
  "las",
  "minni",
  "runstav",
- "rusqlite",
  "saman",
  "serde",
  "serde_json",
@@ -3242,7 +3241,6 @@ dependencies = [
  "toml_edit",
  "tracing",
  "tree-sitter",
- "tree-sitter-elisp",
  "urdr",
  "villa",
 ]
@@ -4316,7 +4314,6 @@ dependencies = [
  "rcgen",
  "ring",
  "runstav",
- "rusqlite",
  "rustix",
  "rustls",
  "saman",
@@ -5240,7 +5237,6 @@ dependencies = [
  "ring",
  "rodd",
  "runstav",
- "rusqlite",
  "rustix",
  "rustls",
  "rustls-platform-verifier",
@@ -6337,7 +6333,6 @@ dependencies = [
  "hulda",
  "inventory",
  "ring",
- "rusqlite",
  "saman",
  "serde",
  "serde_json",
@@ -6401,7 +6396,6 @@ dependencies = [
  "kall",
  "norn",
  "runstav",
- "rusqlite",
  "saga",
  "saman",
  "serde_json",
@@ -7040,16 +7034,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tree-sitter-elisp"
-version = "1.7.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b8b82ab7474028f20d2119285566f219209ebdbeec767fa28025b70f94f8cf3"
-dependencies = [
- "cc",
- "tree-sitter-language",
-]
-
-[[package]]
 name = "tree-sitter-language"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7265,6 +7249,7 @@ version = "0.1.0"
 dependencies = [
  "kvardi",
  "rodd",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
 ]

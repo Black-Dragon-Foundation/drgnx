@@ -175,6 +175,165 @@ fn set(object: &mut Vec<(String, Json)>, key: &str, value: Json) {
     }
 }
 
+/// The beta header an Anthropic request needs for the context edit ([`clearing`]).
+pub const CONTEXT_BETA: &str = "context-management-2025-06-27";
+
+/// The context edit that clears old tool results.
+const CLEAR_EDIT: &str = "clear_tool_uses_20250919";
+
+/// What a masked tool result says instead of its text.
+const MASKED: &str = "[old result cleared: call the tool again if it is needed]";
+
+/// The gateway's rule for the old tool results of a hub-run agent (settings `agents.clear-trigger`, `agents.clear-keep`,
+/// `agents.clear-at-least`). `keep_tools` are the tools whose results stay (the names as the model sees them).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClearPolicy {
+    /// The input size, in tokens, from which old results go.
+    pub trigger_tokens: u32,
+    /// The newest tool uses whose results stay.
+    pub keep_uses: u32,
+    /// Fewer tokens than this are not worth a clear (the Anthropic edit only).
+    pub clear_at_least: u32,
+    pub keep_tools: Vec<String>,
+}
+
+/// REQUEST's body with the clearing of POLICY, for a Messages request of a hub-run agent:
+///
+/// - an Anthropic upstream (`anthropic`) gets the context edit `clear_tool_uses_20250919` with `exclude_tools` the keep
+///   tools, unless the client sent a `context_management` of its own; the answer says `true` and the caller adds
+///   [`CONTEXT_BETA`] to the headers ([`add_beta`]);
+/// - any other upstream has the results of old uses of other tools masked ([`mask`]) once the body is about as big as the
+///   trigger (a token is about four bytes).
+///
+/// A body that is no JSON object, or a path that is no Messages request, stays as it came.
+pub fn clearing(bytes: Bytes, policy: &ClearPolicy, anthropic: bool, path: &str) -> (Bytes, bool) {
+    if bytes.is_empty() || !messages_path(path) || path.starts_with("/v1/responses") {
+        return (bytes, false);
+    }
+    let Ok(Json::Obj(mut object)) = serde_json::from_slice::<Json>(&bytes) else {
+        return (bytes, false);
+    };
+    if anthropic {
+        if last(&object, "context_management").is_some() {
+            return (bytes, false);
+        }
+        set(&mut object, "context_management", edit_of(policy));
+    } else {
+        if bytes.len() / 4 < policy.trigger_tokens as usize {
+            return (bytes, false);
+        }
+        let masked = match last_mut(&mut object, "messages") {
+            Some(Json::Arr(messages)) => mask(messages, policy),
+            _ => false,
+        };
+        if !masked {
+            return (bytes, false);
+        }
+    }
+    match serde_json::to_vec(&Json::Obj(object)) {
+        Ok(out) => (Bytes::from(out), anthropic),
+        Err(_) => (bytes, false),
+    }
+}
+
+/// HEADERS with the beta BETA added to the `anthropic-beta` list (once).
+pub fn add_beta(headers: &mut HeaderMap, beta: &str) {
+    let name = HeaderName::from_static("anthropic-beta");
+    let joined = match headers.get(&name).and_then(|v| v.to_str().ok()) {
+        Some(have) if have.split(',').any(|b| b.trim() == beta) => return,
+        Some(have) if !have.is_empty() => format!("{have},{beta}"),
+        _ => beta.to_owned(),
+    };
+    if let Ok(value) = HeaderValue::from_str(&joined) {
+        headers.insert(name, value);
+    }
+}
+
+/// The `context_management` object of POLICY.
+fn edit_of(policy: &ClearPolicy) -> Json {
+    let at = |key: &str, n: u32| {
+        Json::Obj(vec![
+            ("type".into(), Json::Str(key.into())),
+            ("value".into(), Json::Num(n.into())),
+        ])
+    };
+    Json::Obj(vec![(
+        "edits".into(),
+        Json::Arr(vec![Json::Obj(vec![
+            ("type".into(), Json::Str(CLEAR_EDIT.into())),
+            ("trigger".into(), at("input_tokens", policy.trigger_tokens)),
+            ("keep".into(), at("tool_uses", policy.keep_uses)),
+            (
+                "clear_at_least".into(),
+                at("input_tokens", policy.clear_at_least),
+            ),
+            ("exclude_tools".into(), strings(policy.keep_tools.clone())),
+        ])]),
+    )])
+}
+
+/// The results of the tool uses of MESSAGES that are older than the newest `keep_uses`, for a tool that is not a keep tool,
+/// changed to [`MASKED`]. Whether any changed.
+fn mask(messages: &mut [Json], policy: &ClearPolicy) -> bool {
+    let blocks = |m: &Json| -> Vec<Json> {
+        match m {
+            Json::Obj(o) => match last(o, "content") {
+                Some(Json::Arr(b)) => b.clone(),
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        }
+    };
+    let text = |o: &[(String, Json)], key: &str| match last(o, key) {
+        Some(Json::Str(s)) => Some(s.clone()),
+        _ => None,
+    };
+    // every tool use in order: its id and its tool
+    let mut uses: Vec<(String, String)> = Vec::new();
+    for m in messages.iter() {
+        for b in blocks(m) {
+            if let Json::Obj(o) = &b
+                && text(o, "type").as_deref() == Some("tool_use")
+                && let (Some(id), Some(name)) = (text(o, "id"), text(o, "name"))
+            {
+                uses.push((id, name));
+            }
+        }
+    }
+    let old = uses.len().saturating_sub(policy.keep_uses as usize);
+    let cleared: Vec<&str> = uses[..old]
+        .iter()
+        .filter(|(_, name)| !policy.keep_tools.contains(name))
+        .map(|(id, _)| id.as_str())
+        .collect();
+    let mut changed = false;
+    for m in messages.iter_mut() {
+        let Json::Obj(o) = m else { continue };
+        let Some(Json::Arr(items)) = last_mut(o, "content") else {
+            continue;
+        };
+        for b in items.iter_mut() {
+            let Json::Obj(b) = b else { continue };
+            let is_old_result = text(b, "type").as_deref() == Some("tool_result")
+                && text(b, "tool_use_id").is_some_and(|id| cleared.contains(&id.as_str()));
+            if is_old_result && last(b, "content") != Some(&Json::Str(MASKED.into())) {
+                set(b, "content", Json::Str(MASKED.into()));
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// The value of `key`'s last occurrence, to change.
+fn last_mut<'a>(object: &'a mut [(String, Json)], key: &str) -> Option<&'a mut Json> {
+    object
+        .iter_mut()
+        .rev()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v)
+}
+
 /// JSON with every object's keys in the order they came (serde_json's `Value` sorts them without its
 /// `preserve_order` feature, which would change the whole workspace's output).
 #[derive(Debug, Clone, PartialEq)]
@@ -917,5 +1076,77 @@ mod tests {
         )
         .unwrap();
         assert_eq!(u.host(), Some("openrouter.ai"));
+    }
+
+    fn policy() -> ClearPolicy {
+        ClearPolicy {
+            trigger_tokens: 10,
+            keep_uses: 1,
+            clear_at_least: 5,
+            keep_tools: vec!["mcp__drgnx__work".into()],
+        }
+    }
+
+    /// Three tool uses in order: `mcp__drgnx__code` (old), `mcp__drgnx__work` (old), `mcp__drgnx__code` (newest).
+    const CONVERSATION: &str = r#"{"model":"m","messages":[
+        {"role":"assistant","content":[{"type":"tool_use","id":"a","name":"mcp__drgnx__code","input":{}}]},
+        {"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"code text one"}]},
+        {"role":"assistant","content":[{"type":"tool_use","id":"b","name":"mcp__drgnx__work","input":{}}]},
+        {"role":"user","content":[{"type":"tool_result","tool_use_id":"b","content":"work text"}]},
+        {"role":"assistant","content":[{"type":"tool_use","id":"c","name":"mcp__drgnx__code","input":{}}]},
+        {"role":"user","content":[{"type":"tool_result","tool_use_id":"c","content":"code text two"}]}]}"#;
+
+    #[test]
+    fn an_anthropic_request_gets_clear_tool_uses_with_the_keep_tools_excluded() {
+        let (out, beta) = clearing(Bytes::from(CONVERSATION), &policy(), true, "/v1/messages");
+        assert!(beta, "the caller adds the beta header");
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        let edit = &v["context_management"]["edits"][0];
+        assert_eq!(edit["type"], "clear_tool_uses_20250919");
+        assert_eq!(
+            edit["exclude_tools"],
+            serde_json::json!(["mcp__drgnx__work"])
+        );
+        assert_eq!(edit["trigger"]["value"], 10);
+        assert_eq!(edit["keep"]["value"], 1);
+        assert_eq!(edit["clear_at_least"]["value"], 5);
+        // the messages stay as they came
+        assert_eq!(v["messages"][1]["content"][0]["content"], "code text one");
+        // a client's own context_management stays
+        let own = r#"{"model":"m","context_management":{"edits":[]},"messages":[]}"#;
+        let (same, beta) = clearing(Bytes::from(own), &policy(), true, "/v1/messages");
+        assert!(!beta);
+        assert_eq!(same, Bytes::from(own));
+        // the beta header is added once, after the client's
+        let mut h = HeaderMap::new();
+        h.insert("anthropic-beta", HeaderValue::from_static("x-one"));
+        add_beta(&mut h, CONTEXT_BETA);
+        add_beta(&mut h, CONTEXT_BETA);
+        assert_eq!(h["anthropic-beta"], "x-one,context-management-2025-06-27");
+    }
+
+    #[test]
+    fn an_other_upstream_gets_old_disposable_results_masked_and_keep_results_untouched() {
+        let (out, beta) = clearing(Bytes::from(CONVERSATION), &policy(), false, "/v1/messages");
+        assert!(!beta);
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        let result = |i: usize| v["messages"][i]["content"][0]["content"].clone();
+        assert_eq!(result(1), MASKED, "an old code result goes");
+        assert_eq!(result(3), "work text", "a keep tool's result stays");
+        assert_eq!(result(5), "code text two", "the newest use stays");
+        // a small body is not touched, and neither is a path that is no Messages request
+        let big = ClearPolicy {
+            trigger_tokens: 100_000,
+            ..policy()
+        };
+        let (same, _) = clearing(Bytes::from(CONVERSATION), &big, false, "/v1/messages");
+        assert_eq!(same, Bytes::from(CONVERSATION));
+        let (same, _) = clearing(
+            Bytes::from(CONVERSATION),
+            &policy(),
+            true,
+            "/v1/messages/count_tokens",
+        );
+        assert_eq!(same, Bytes::from(CONVERSATION));
     }
 }

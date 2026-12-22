@@ -41,10 +41,14 @@ fn villa_wire(e: villa::Error) -> Error {
     refused(e)
 }
 
-/// The org folder the memory and research mirrors are in, from the mirror rows.
-async fn org_root(f: &dyn Host) -> Result<Option<PathBuf>, Error> {
+/// The org folder a memory works in ([`memories::memory_root`] is the one owner): from the mirror rows, else from FILE's
+/// own `kb/` or `docs/`; the typed reason when neither gives one.
+async fn org_root(
+    f: &dyn Host,
+    file: Option<&Path>,
+) -> Result<Result<PathBuf, memories::NoMemoryRoot>, Error> {
     let live = mirror::live(&f.writer().db).await.map_err(villa_wire)?;
-    Ok(memories::root_of_mirrors(&live))
+    Ok(memories::memory_root(&live, file))
 }
 
 /// `records/mirror-kind`: what the file is to the records. The memory and research files are known by where they are
@@ -55,15 +59,10 @@ pub async fn mirror_kind(
     p: MirrorKindParams,
 ) -> Result<MirrorKind, Error> {
     let path = PathBuf::from(&p.path);
-    let kind = match org_root(f).await? {
-        Some(root) => {
-            if path == root.join("kb/memory/MEMORY.md") {
-                Some(memories::MEMORY_INDEX)
-            } else {
-                memories::mirror_kind_of(&root, &path)
-            }
-        }
-        None => None,
+    // a file with no root is no memory file (the reason is not an error here: the hook asks about every file it sees)
+    let kind = match org_root(f, Some(&path)).await? {
+        Ok(root) => memories::mirror_kind_of(&root, &path),
+        Err(_) => None,
     };
     Ok(MirrorKind {
         kind: kind.map(str::to_owned),
@@ -159,9 +158,7 @@ pub async fn write(f: &dyn Host, _: &Caller, p: MemoryWrite) -> Result<MemoryWri
             agent,
         } => {
             let path = PathBuf::from(path);
-            let root = org_root(f)
-                .await?
-                .ok_or_else(|| refused("no memory or research mirror is adopted yet"))?;
+            let root = org_root(f, Some(&path)).await?.map_err(refused)?;
             let kind = memories::mirror_kind_of(&root, &path)
                 .ok_or_else(|| refused("the file is no memory or research"))?;
             let at = path.clone();
@@ -308,9 +305,10 @@ pub async fn read(f: &dyn Host, _: &Caller, p: MemoryRead) -> Result<MemoryRows,
                 MEMORY_MAX_LIMIT,
                 &scope,
             )?;
-            let root = org_root(f).await?.unwrap_or_default();
+            // with no memory root the check goes on without the anchor files ([`crate::health::memory_check`])
+            let root = org_root(f, None).await?.ok();
             let now = f.tools().now();
-            let found = crate::health::memory_check(db, &root, now)
+            let found = crate::health::memory_check(db, root.as_deref(), now)
                 .await
                 .map_err(villa_wire)?;
             let rows: Vec<Value> = found
@@ -324,7 +322,7 @@ pub async fn read(f: &dyn Host, _: &Caller, p: MemoryRead) -> Result<MemoryRows,
                 let answer = f
                     .tools()
                     .hub()
-                    .memory_op("recall-set", json!({"jsonl": file}), Some(root))
+                    .memory_op("recall-set", json!({"jsonl": file}), root.clone())
                     .await
                     .map_err(refused)?;
                 out.recall_at_5 = serde_json::from_str::<Value>(&answer)

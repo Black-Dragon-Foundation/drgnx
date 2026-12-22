@@ -697,7 +697,7 @@ fn rewrite(tx: &Transaction<'_>, s: StreamId, rw: &RewriteWrite) -> villa::Resul
 pub(crate) fn query_ids(
     conn: &Connection,
     sql: &str,
-    p: impl rusqlite::Params,
+    p: impl urdr::sql::Params,
 ) -> villa::Result<Vec<u64>> {
     let mut st = conn.prepare(sql).map_err(db)?;
     let rows = st

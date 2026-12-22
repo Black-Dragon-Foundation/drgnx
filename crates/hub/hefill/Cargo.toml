@@ -17,6 +17,7 @@ villa.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+urdr = { path = "../urdr", version = "0.1.0", features = ["test-support"] }  # `open_fixture`: a test's seeded file
 proptest.workspace = true
 
 [lints]

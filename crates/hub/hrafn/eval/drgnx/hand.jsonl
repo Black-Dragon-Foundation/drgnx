@@ -40,7 +40,7 @@
 {"id":"hand-40","stratum":"hand","query":"talk to a remote embedding server whose certificate is pinned","targets":[["crates/hub/muninn/src/search/remote.rs",""]],"age_days":0,"dir":"crates","half":"test"}
 {"id":"hand-41","stratum":"hand","query":"the separate worker process that runs the built-in model","targets":[["crates/hub/muninn/src/search/worker.rs",""]],"age_days":0,"dir":"crates","half":"dev"}
 {"id":"hand-42","stratum":"hand","query":"references recorded for each segment of a path in a source file","targets":[["crates/hub/hrafn/src/chunk/refs.rs",""]],"age_days":0,"dir":"crates","half":"test"}
-{"id":"hand-43","stratum":"hand","query":"decide what a chunk defines and of which kind from a syntax node","targets":[["crates/hub/hrafn/src/chunk/definers.rs",""]],"age_days":0,"dir":"crates","half":"dev"}
+{"id":"hand-43","stratum":"hand","query":"decide what a chunk defines and of which kind from a syntax node","targets":[["crates/hub/hrafn/src/chunk/engine.rs",""]],"age_days":0,"dir":"crates","half":"dev"}
 {"id":"hand-44","stratum":"hand","query":"a notebook is split into its cells before it is chunked","targets":[["crates/hub/hrafn/src/notebook/chunker.rs",""]],"age_days":0,"dir":"crates","half":"test"}
 {"id":"hand-45","stratum":"hand","query":"score how well the usages of a name are found","targets":[["crates/hub/hrafn/src/eval/usages.rs",""]],"age_days":0,"dir":"crates","half":"dev"}
 {"id":"hand-46","stratum":"hand","query":"a test that a saved file reaches the vectors while the second tier is waiting","targets":[["crates/hub/ratatoskr/tests/search_fresh.rs",""]],"age_days":0,"dir":"crates","half":"test"}

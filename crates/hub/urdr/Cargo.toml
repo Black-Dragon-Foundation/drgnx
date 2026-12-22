@@ -11,6 +11,9 @@ autotests = false  # tests/main.rs is the one program of every tests/*.rs and te
 [features]
 # Test-only surfaces (`graph::tx::Tx::for_test`, the writer's hooks): off in the binary install.sh builds.
 test-hooks = []
+# The test openers (`open_fixture`, `open_memory`): only dev-dependencies turn it on (`no-test-support-in-deps`), so no
+# product build has a door that writes a store's file from outside; a harness seeds with `seed` and `seed_into`.
+test-support = []
 
 [dependencies]
 stig.workspace = true

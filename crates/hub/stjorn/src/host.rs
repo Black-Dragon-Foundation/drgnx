@@ -59,6 +59,9 @@ pub trait Host: Send + Sync + 'static {
     fn follow_budget<'a>(&'a self, job: &'a str) -> Boxed<'a, ()>;
     /// The plugins' MCP tools changed: the connections are told.
     fn plugins_refresh(&self);
+    /// A binding or the setting `agents.outside-manager` changed: each live outside bridge's tool list is made again, and
+    /// a bridge whose list moved is told (`tools/list_changed`). The default: none.
+    fn outside_refresh(&self) {}
     /// The queue of every machine, once the job runner is open (`exec::queue`; it opens at the hub's start). Only the
     /// records' disk register reads it (`records::disk`), until `DiskSource` moves to `forseti::disk`.
     fn exec_queue(&self) -> Result<Arc<leidangr::runners::queue::Queue>, Error>;
@@ -153,6 +156,9 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     }
     fn plugins_refresh(&self) {
         (**self).plugins_refresh();
+    }
+    fn outside_refresh(&self) {
+        (**self).outside_refresh();
     }
     fn exec_queue(&self) -> Result<Arc<leidangr::runners::queue::Queue>, Error> {
         (**self).exec_queue()

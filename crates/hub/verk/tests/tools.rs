@@ -1395,6 +1395,34 @@ fn work_status_counts_in_review_apart_from_done() {
     })).unwrap()
 }
 
+/// M1 (a). The audit's case: a plan of 19 tasks, 3 done, 4 in review, 12 open. Each task is counted once, by its own
+/// state, and the total is the number of tasks (a regression test: the old bug is already fixed).
+#[test]
+fn work_status_counts_each_task_by_its_record_state() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let tasks: Vec<&str> = std::iter::repeat_n("done", 3)
+                .chain(std::iter::repeat_n("in-review", 4))
+                .chain(std::iter::repeat_n("open", 12))
+                .collect();
+            let w = world_with_tasks(b, "docs/plans/p.md", "running", &tasks).await;
+            let got = work_status(&w, json!({})).await;
+            let c = &got["plans"][0]["counts"];
+            assert_eq!(
+                (
+                    c["done"].as_u64(),
+                    c["in_review"].as_u64(),
+                    c["open"].as_u64(),
+                    c["all"].as_u64()
+                ),
+                (Some(3), Some(4), Some(12), Some(19)),
+                "{got}"
+            );
+        })
+    })
+    .unwrap()
+}
+
 /// Pattern D. A plan's row names its view file and its own status.
 #[test]
 fn work_status_shows_the_plans_view_path() {

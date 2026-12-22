@@ -427,6 +427,14 @@ impl hrafn::TokenCount for PoolTokens {
 }
 
 impl urdr::graph::search::Embedder for EnginePool {
+    fn embed_query<'a>(
+        &'a self,
+        q: &'a str,
+        instruction: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Vec<f32>, EmbedError>> {
+        Box::pin(EnginePool::embed_query(self, q, instruction))
+    }
+
     fn embed<'a>(
         &'a self,
         texts: &'a [String],

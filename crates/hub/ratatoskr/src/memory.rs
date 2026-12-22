@@ -11,9 +11,12 @@ use stjorn::host::Host as _;
 use stjorn::recall::{
     Boxed, BriefQuery, RecallQuery, Search, Tier, brief, recall, research_recall,
 };
-use stjorn::records::memories::{mirror_kind_of, root_of_mirrors};
+use stjorn::records::memories::{memory_root, mirror_kind_of};
 
 use crate::front::Front;
+
+/// The most memories a recall gives a vector at read time (the rest of a backlog is the entity round's).
+const MEANING_FILL: usize = 16;
 
 /// Hrafn as recall's search.
 pub struct HrafnSearch {
@@ -42,6 +45,25 @@ impl Search for HrafnSearch {
                 }
             }
             out
+        })
+    }
+
+    fn meaning<'a>(&'a self, query: &'a str, k: usize) -> Boxed<'a, stjorn::recall::Meant> {
+        Box::pin(async move {
+            let db = self.front.tools().db().clone();
+            let entries = crate::server::embed_entries(&self.front).await;
+            let each: Vec<&dyn urdr::graph::search::Embedder> =
+                entries.iter().map(|(_, e)| e.as_ref()).collect();
+            // close the lag at read time: the memories with no vector yet (at most 16) go through the entity round
+            if let Some(g) = self.front.tools.graph() {
+                let deny = g
+                    .deny
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                crate::embed::fill_kind(&db, &each, &deny, "memory", MEANING_FILL).await;
+            }
+            stjorn::recall::meaning_over(&db, &each, query, k).await
         })
     }
 
@@ -89,16 +111,22 @@ fn scope_of(b: &saman::Blocking, home: &Option<PathBuf>) -> Option<String> {
 }
 
 /// The hub's weekly memory check, asked on the hub's timer: it runs when a week has passed since the stored last-run
-/// time ([`stjorn::health::weekly`]), and only when memories are adopted.
+/// time ([`stjorn::health::weekly`]).
 pub async fn weekly(front: &Arc<Front>) {
     let db = front.tools().db().clone();
     let Ok(live) = stjorn::records::mirror::live(&db).await else {
         return;
     };
-    let Some(root) = root_of_mirrors(&live) else {
-        return;
+    // memories are records with no file: the check runs with no org folder too, and says that it did not look at the
+    // anchor files (the typed reason, logged)
+    let root = match memory_root(&live, None) {
+        Ok(root) => Some(root),
+        Err(why) => {
+            tracing::info!("the weekly memory check does not look at anchor files: {why}");
+            None
+        }
     };
-    match stjorn::health::weekly(&db, &root, front.tools().now()).await {
+    match stjorn::health::weekly(&db, root.as_deref(), front.tools().now()).await {
         Ok(found) if !found.is_empty() => {
             tracing::info!("the weekly memory check found {} things", found.len())
         }
@@ -116,9 +144,9 @@ pub async fn op(
 ) -> villa::Result<String> {
     let db = front.tools().db().clone();
     let live = stjorn::records::mirror::live(&db).await?;
-    let Some(root) = root_of_mirrors(&live) else {
-        return Ok(json!({"hits": [], "note": "no memory or research is adopted yet"}).to_string());
-    };
+    // a memory is a record with no file: recall needs no org folder. The folder only serves the files' route; with none
+    // ([`memory_root`]'s typed reason) that route is not asked.
+    let root = memory_root(&live, None).ok();
     let search = HrafnSearch {
         front: front.clone(),
     };
@@ -188,7 +216,7 @@ pub async fn op(
             let hits = research_recall(
                 &db,
                 &search,
-                &root,
+                root.as_deref(),
                 &text("query").unwrap_or_default(),
                 args["k"].as_u64().unwrap_or(5).clamp(1, 20) as usize,
                 grade,
@@ -208,7 +236,7 @@ pub async fn op(
             let file =
                 text("jsonl").ok_or_else(|| villa::Error::invalid("recall-set needs a file"))?;
             let lines = eitri::fs::read_to_string_async(&file).await?;
-            let r = stjorn::health::recall_at_5(&db, &search, &root, &lines).await?;
+            let r = stjorn::health::recall_at_5(&db, &search, root.as_deref(), &lines).await?;
             Ok(json!({"recall_at_5": r}).to_string())
         }
         other => Err(villa::Error::invalid(format!(

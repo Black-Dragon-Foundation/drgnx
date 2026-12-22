@@ -11,20 +11,25 @@ autotests = false  # tests/main.rs is the one binary of the files that need no p
 [features]
 # `fixture::thirty()`, the 30-agent fixture read from test/fixtures/work-space/thirty.json: tests and the hub's own
 # tests only, never a shipped binary.
-fixture = []
+fixture = ["dep:serde_json"]
+# `render`, `schedule` and `trail`: the rows the hub sends the editor, drawn with `rodd`. Off by default, so the crates
+# that only carry the model (`straumr`, `runstav`, `starf`) take no drawing crate. The hub (`ratatoskr`) turns it on.
+render = ["dep:rodd", "dep:kvardi", "dep:serde_json"]
 
 [dependencies]
 serde.workspace = true
-kvardi.workspace = true
+# the model is a wire type (`Wire`, in `work/map` and the bus): one definition, and its schema
+schemars.workspace = true
+kvardi = { workspace = true, optional = true }
 # the rows the hub sends the editor (render): the row type, the fitter, the SVG writer
-rodd = { path = "../../core/rodd", version = "0.1.0" }
-# the rows' text properties (render)
-serde_json.workspace = true
+rodd = { path = "../../core/rodd", version = "0.1.0", optional = true }
+# the rows' text properties (render), the fixture's file
+serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
 stig.workspace = true
 # the crate itself with the fixture, so its integration tests read the 30-agent fixture
-vegvisir = { path = ".", version = "0.1.0", features = ["fixture"] }
+vegvisir = { path = ".", version = "0.1.0", features = ["fixture", "render"] }
 serde_json.workspace = true
 eitri.workspace = true
 saman.workspace = true  # the blocking token the tests' file calls take

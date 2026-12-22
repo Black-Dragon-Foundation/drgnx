@@ -55,3 +55,60 @@ impl Text {
             .unwrap_or("")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Every tool and op an agent-facing text names is a row of the hub's tool table, so a rename cannot leave a dead name
+    //! in a text again. test-pattern: A (one table, every text).
+
+    use std::collections::BTreeSet;
+
+    use regex::Regex;
+
+    use super::TEXTS;
+
+    /// `TOOL op=OP` in TEXT, as an agent would call it (`mcp__drgnx__` before the tool is dropped).
+    fn calls(text: &str) -> BTreeSet<(String, String)> {
+        let re = Regex::new(r"(?:mcp__drgnx__)?\b(work|memory|hub|code) op=([a-z_]+)").unwrap();
+        re.captures_iter(text)
+            .map(|c| (c[1].to_owned(), c[2].to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn every_op_an_agent_text_names_is_in_the_tool_table() {
+        let mut texts: Vec<(String, String)> = TEXTS
+            .iter()
+            .map(|t| (t.name.to_owned(), t.source.to_owned()))
+            .collect();
+        for (name, text) in [
+            ("WENT_AWAY", mimir::bridge::WENT_AWAY),
+            ("RESTARTING", mimir::bridge::RESTARTING),
+            ("BOOTSTRAP", crate::agents_kit::events::BOOTSTRAP),
+            ("hook.rs", include_str!("hook.rs")),
+        ] {
+            texts.push((name.to_owned(), text.to_owned()));
+        }
+        // the refusal texts build `code` calls from a literal op: `code_call(cx, "symbols", …)`
+        let code_ops = Regex::new(r#"code_call\(\s*cx,\s*"([a-z_]+)""#).unwrap();
+        let mut named: BTreeSet<(String, String, String)> = BTreeSet::new();
+        for (name, text) in &texts {
+            for (tool, op) in calls(text) {
+                named.insert((name.clone(), tool, op));
+            }
+            for c in code_ops.captures_iter(text) {
+                named.insert((name.clone(), "code".into(), c[1].to_owned()));
+            }
+        }
+        assert!(named.len() > 10, "the scan found too few names: {named:?}");
+        let missing: Vec<_> = named
+            .iter()
+            .filter(|(_, tool, op)| {
+                !verk::table::TOOL_TABLE
+                    .iter()
+                    .any(|r| r.tool == tool && r.op == op)
+            })
+            .collect();
+        assert!(missing.is_empty(), "names that no row serves: {missing:?}");
+    }
+}

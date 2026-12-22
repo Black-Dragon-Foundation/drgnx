@@ -2622,7 +2622,7 @@ attempts whose record counts), whatever the reads say. `SystemHost` reads the co
   id>.slice` is up (`cleanup::slices`, from `systemctl --user list-units`; when that can't be asked, the folders alone
   decide); and, with no folder of this hub read, while its slice is up or the slices couldn't be listed. A labelled
   container whose slice is gone is an orphan and goes. A container without the label is never touched (the user's own
-  `nidhogg-build-*`);
+  containers, whatever their name);
 - this hub's ended units (named in its own attempt records) still loaded;
 - the slice `drgnx-runner-work-<run id>.slice` (and the timing slice `drgnx-runner-timing-<run id>.slice`) of an
   attempt of this hub that the pass read as ended (finished or lost): systemd keeps an empty slice up until it is

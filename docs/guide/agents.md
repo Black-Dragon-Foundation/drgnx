@@ -64,7 +64,8 @@ What each CLI gets:
   `drgnx-debug`, `drgnx-review`, `drgnx-finish` and `drgnx-remember`. Each is a folder in the open skill format
   (`SKILL.md`, and for `drgnx-build` and `drgnx-review` the briefs for the agents they dispatch). The block lists every
   skill by name and description; it never pastes a body. The session-start hook puts a short bootstrap (call
-  `work op=next`, read the skill it names) and the memory index into the agent's context.
+  `work op=next`, read the skill it names) and a short memory brief (a pointer, and a few of your rules in short form,
+under a byte budget) into the agent's context. There is no full memory index.
 - opencode and Zed both read `AGENTS.md` and `.agents/skills`, so they share one block and one set of skill files
   (`<!-- drgnx:begin agents, for opencode and Zed … -->`) with the same text from either setup. Setting up the second
   changes nothing in them, and `--remove` for one leaves them while the other is still set up.
@@ -75,6 +76,20 @@ ratatoskr setups apply drgnx-process --outside [--project DIR | --user] [--kind 
 
 `setups apply` is the same setup for the kinds already set up in the scope (or the kinds you name): it prints the plan
 for each, asks once, and writes the process skills, the block and the hook entries. A second run plans nothing.
+
+The session-start bootstrap (the line about `work op=next`) goes in only for an agent whose files hold drgnx's MCP
+server, in your user files or in the project's. Turning the tools back on after a pause is these steps, never a copy
+of a saved settings file (a saved file may lack an entry that a newer setup writes, such as the `Grep|Glob|Read` hook):
+
+1. Move the memory files into the records, once: `ratatoskr records adopt` with the files of `kb/memory/` (the report
+   names every refused file). The records replace Claude's auto-memory (see [Memory and research](memory.md)).
+2. Turn off Claude's own auto-memory: remove the `autoMemoryDirectory` setting from your Claude settings. It is your
+   file; drgnx does not change it.
+3. Set up the agent:
+
+```sh
+ratatoskr agents setup --kind claude --user --tier full
+```
 
 `ratatoskr doctor` says, for each CLI set up in your user files or in the folder you run it in, whether its kit is
 current, and names `ratatoskr agents setup` when none is.
@@ -90,7 +105,7 @@ changed entry as drift.
 |---|---|---|
 | `pre-bash` | before a shell command | judges it by the rules below; a refusal names the call to make instead |
 | `pre-monitor` | before a Monitor | the wait rule only (a Monitor already runs in the background) |
-| `pre-grep` | before a Grep or Glob | judges a Grep as the shell's grep (a file list or a count is allowed; a content search over code is refused); a Glob lists names and is always allowed (`allow-glob`) |
+| `pre-grep` | before a Grep, Glob or Read | judges a Grep as the shell's grep (a file list or a count is allowed; a content search over code is refused); a Glob lists names and is always allowed (`allow-glob`); a Read of a file that Hrafn holds is refused (`deny-read-file`) and names the `code op=read` call with the same lines (a file Hrafn does not hold is allowed) |
 | `pre-edit` | before an Edit, Write or NotebookEdit | refuses a file that is a mirror of the hub's records, and takes the claim on it |
 | `post-bash` | after a shell command | reports to the hub the files it changed outside the tools (`records/edited`), with a note when it was source |
 | `post-edit` | after an Edit or Write | reports the file (`records/edited`) |
@@ -128,7 +143,8 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 
 - **Files Hrafn does not hold.** Before the hook refuses a search of a file, it asks the hub (`search/why`) whether the
   index holds the file. A file that git ignores, that holds a secret or that is binary is not held: the search is allowed
-  (a local note, a build log). A folder counts as held, and a hub that does not answer leaves the refusal in place.
+  (a local note, a build log). A folder counts as held, and a hub that answers with something else leaves the refusal in place. A hub that fails the question
+  allows the search (there is no Hrafn to call instead).
 - **Allowed:** names and exact strings in docs, kb and plans, and a count or a file list over code. A command over files
   no root covers is allowed too: only the project's folder and the repositories the hub serves (with their git
   worktrees) count.
@@ -137,7 +153,7 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
   wait or build; neither is `cargo fmt`. Prose is not read: a heredoc's body and a commit's `-m` text may say
   "while … do", and a `while read` loop reads a stream.
 - **The relax switch.** `agents.hook-search = "relaxed"` lets the search refusals (`deny-name`, `deny-def`, `deny-body`,
-  `deny-regex`, `deny-headings`, `deny-pipe`, `deny-read`) through for a session that needs grep: the command runs, and the
+  `deny-regex`, `deny-headings`, `deny-pipe`, `deny-read`, `deny-read-file`) through for a session that needs grep: the command runs, and the
   log names the rule as `relaxed-RULE`. The edit, wait, build and mirror refusals stay. Default `enforce`.
 - **Mirrors and claims.** A shell command that names a mirror of the hub's records (a plan or a spec) takes a claim on it
   for the session; a claim is a lease held until `session-end` releases it, with no time window. When the hub ended it

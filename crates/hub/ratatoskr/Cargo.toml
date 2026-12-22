@@ -74,7 +74,6 @@ urdr = { path = "../urdr", version = "0.1.0" }
 straumr = { path = "../straumr", version = "0.1.0" }   # the change bus the hub owns (`bus`)
 saga = { path = "../saga", version = "0.1.0" }
 minni = { path = "../minni", version = "0.1.0" }  # other CLIs' session files, read for the past sessions
-rusqlite.workspace = true  # the past sessions' index (history.db)
 gleipnir = { path = "../gleipnir", version = "0.1.0" }
 eitri = { path = "../eitri", version = "0.1.0" }
 mimir = { path = "../mimir", version = "0.1.0" }
@@ -84,7 +83,7 @@ brokkr = { path = "../brokkr", version = "0.1.0" }  # plugin manifests, approval
 hermod = { path = "../hermod", version = "0.1.0" }  # the ACP client of every session (agents::session)
 bifrost = { path = "../bifrost", version = "0.1.0" }
 sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, features = ["linux", "sync"] }  # the shared podman argv; inputs frozen at submit
-vegvisir = { path = "../vegvisir", version = "0.1.0" }  # the Work map's model and layout (work::map)
+vegvisir = { path = "../vegvisir", version = "0.1.0", features = ["render"] }  # the Work map's model and layout, and the rows it draws (work::map)
 vordr = { path = "../vordr", version = "0.1.0" }  # the orchestration gates' pure core: job rows and failure classes (exec)
 pulldown-cmark.workspace = true  # agent messages as Markdown blocks (agents::markdown)
 forseti = { path = "../forseti", version = "0.1.0" }  # the scheduler core: the queue's order, placement and admission
@@ -170,8 +169,8 @@ zip.workspace = true  # tests build archives for the installs
 flate2.workspace = true
 tar.workspace = true
 # `test-hooks`: `urdr::graph::Tx::for_test` for the manager's unit tests (a `-p ratatoskr` test build alone has no
-# other crate turning it on)
-urdr = { path = "../urdr", version = "0.1.0", features = ["test-hooks"] }
+# other crate turning it on); `test-support`: the tests' `open_fixture`
+urdr = { path = "../urdr", version = "0.1.0", features = ["test-hooks", "test-support"] }
 norn = { path = "../norn", version = "0.1.0", features = ["test-hooks"] }  # `schema::make_file`: a test puts a work.db in place
 # `fixture`: the 30-agent fixture, for the map model's chain golden (work::map::tests)
 vegvisir = { path = "../vegvisir", version = "0.1.0", features = ["fixture"] }
