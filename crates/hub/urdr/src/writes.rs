@@ -35,10 +35,10 @@ pub struct Done {
     pub rows: Vec<(String, i64)>,
 }
 
-/// The publish hook: called once after each group's `COMMIT`, on the store thread, with the committed connection, the
-/// group's writes that wrote and how long the `COMMIT` took. It only tells others (a change on the bus) and counts; it
-/// does no other I/O.
-pub type Publish = Arc<dyn Fn(&Connection, &[Done], std::time::Duration) + Send + Sync>;
+/// The publish hook: called once after each group, on the store thread, with the committed connection, the group's writes
+/// that did not fail and how long the `COMMIT` took (none: no write of the group changed the file, so the group was rolled
+/// back and there is nothing new). It only tells others (a change on the bus) and counts; it does no other I/O.
+pub type Publish = Arc<dyn Fn(&Connection, &[Done], Option<std::time::Duration>) + Send + Sync>;
 
 /// What an owner's opening rule decided for the file (`Failed` is never tried again in this process).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

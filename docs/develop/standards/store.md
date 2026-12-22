@@ -129,6 +129,21 @@ Its caller sets the loop's rules in `urdr::Writes` when it opens the store (`Opt
   The settings are `store.work-db-group-limit` (256, work.db's writer reads it at hub start) and `store.group-limit`
   (64, for the stores that move onto the store thread in steps 6c and 6d; no store reads it yet), each 1 to 4096,
   user files only.
+- **A group that changed nothing is rolled back.** SQLite writes the log also for a `COMMIT` after a savepoint that was
+  rolled back (two frames, 8 KB, for an empty write of work.db), and that write wakes who watches the file's folder. So a
+  write's closure can say that it changed nothing (`Turn::unchanged`, inside urdr only: the graph writer says it for an
+  empty write without a `req`, for a repeat that replays a stored answer and for a refused write). One that says nothing
+  counts as a change, because SQLite counts no row for a table or a pragma. When no write of a group changed the file
+  (each said so, or failed in its own savepoint), the group ends in `ROLLBACK`: the acks, the reads after commit, the hook
+  and the answers come in the same order, and `batches` does not count it. One real write in the group commits it.
+- **Whether work.db has a new version** (`WriterHandle::moved`). The hub watches the folder of work.db, but the folder's
+  word says only that bytes were written: a checkpoint raises it too. So the watch asks the store, and wakes the readers
+  of the graph only for a version that no look has seen. The look compares SQLite's `data_version` (the commits of other
+  connections), the store's own count of commits (many of the hub's writes tell nobody) and the count of opens (another
+  file at the path). It runs as a group that changes nothing, thus with the file's write lock: the bytes of another
+  process's commit are in the log, and the folder's word is out, a moment before the commit can be read, and no other
+  word follows. A look with no lock could miss that commit; this one waits for the lock, and asks again when the wait
+  ends with "busy".
 - **A failure is data** (`Writes.on_fail`). `EndStore`: a failed write rolls the whole group back, no write of the group
   is acked, and the store ends (`Ended(Failed)`). `Isolate`: each write runs in its own savepoint, a failed write rolls
   back to it and answers its own error, and the others commit.
@@ -140,7 +155,8 @@ Its caller sets the loop's rules in `urdr::Writes` when it opens the store (`Opt
   group that holds write `seq` has committed, so it sees that write and every one before it, and sends its result where
   it wants. A full queue refuses it (`Error::Full`); it never waits.
 - **One publish hook** (`Writes.publish`). After `COMMIT` and before the answers, the thread calls it once with the
-  group's committed writes (`Done`) and the group's time. A rolled-back write is in no `Done`.
+  group's writes that did not fail (`Done`) and the time of the `COMMIT` (none: the group changed nothing and was rolled
+  back). A failed write is in no `Done`.
 - **Bounded post.** The queue holds `256` requests. `post` and `enqueue` never wait for room: a full queue refuses them
   (`Error::Full`) and counts them (`dropped_posts`).
 - **One writer of a file.** A writable open takes the file's lease, `<file>.writer` (an `flock`; the file holds the

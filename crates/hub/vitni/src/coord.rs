@@ -77,9 +77,9 @@ impl Signals {
         self.outside();
     }
 
-    /// The graph's file changed: this hub's own commit ([`Signals::wrote`], which also counts it) or another process's
-    /// write that the folder watch saw. Every reader that looks at the graph looks again; none is counted as a write of
-    /// this hub.
+    /// The graph has a new version: this hub's own commit ([`Signals::wrote`], which also counts it), or a commit of any
+    /// process that the folder watch found (`urdr::graph::WriterHandle::moved`). Every reader that looks at the graph
+    /// looks again; none is counted as a write of this hub.
     pub fn outside(&self) {
         self.records.notify_one();
         self.map.notify_one();

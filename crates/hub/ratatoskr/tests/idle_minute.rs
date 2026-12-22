@@ -14,6 +14,9 @@
 //! The test runs twice: with no runner, and with the hub's own runner up (its bundle copied beside the binary, its health
 //! check passed). The second run has [`DEBT_RUNNER`] and [`WRITES_RUNNER`]: what the runner's own timers wake and write
 //! (the plan's batch 8). The hub's queue wakes on no tick there: the one deadline it waits for is the day's retention.
+//! A third hub has adopted mirrors, and a config folder. The first two start on a new folder with neither, so the pass over
+//! the mirrors asked the store no write there, the hub did not watch work.db's folder, and the loop of a hub that each
+//! empty write woke again (its commit, the folder's word, the next pass) could not start in them. The commits of work.db are counted in every minute, beside the sizes of the files.
 //!
 //! The minute starts after the start's tail: the one-shots that the start's own changes left (a quiet period after a
 //! write) wake in its first seconds and then end. The hub's advance answers name what woke; the tail has ended at the first
@@ -228,7 +231,16 @@ fn wait_local_runner(b: &saman::Blocking, log: &Path, dir: &Path) {
 
 #[test]
 fn an_idle_hub_wakes_only_what_the_tables_name_and_sends_and_writes_nothing() {
-    idle_minute(false, None);
+    idle_minute(false, None, false);
+}
+
+/// The same minute of a hub that has adopted the files of an org folder as mirrors, with no change of any of them: the
+/// hub commits nothing and wakes nothing for them. A pass over the mirrors asks the store one write for each, and a hub
+/// whose empty writes were committed was woken by its own commit (the folder watch) to the next pass, for good. The other
+/// minutes have no mirror, so no pass of theirs asks a write: none of them can see it.
+#[test]
+fn an_idle_hub_with_adopted_mirrors_commits_nothing() {
+    idle_minute(false, None, true);
 }
 
 /// The same minute with the hub's own runner installed and passed: the queue is idle with a runner (F3 of the runners
@@ -236,7 +248,7 @@ fn an_idle_hub_wakes_only_what_the_tables_name_and_sends_and_writes_nothing() {
 /// on its own. What the runner itself wakes is named in [`DEBT_RUNNER`].
 #[test]
 fn an_idle_hub_with_a_local_runner_wakes_only_what_the_tables_name() {
-    idle_minute(true, None);
+    idle_minute(true, None, false);
 }
 
 /// The line that the in-process runner writes in the minute, from a thread that its `serve` started.
@@ -248,12 +260,44 @@ const RUNNER_LINE: &str = "idle-minute: a line of the local runner";
 /// this test, whose thread was not on the test's sequencer).
 #[test]
 fn an_idle_hub_with_a_local_runner_keeps_the_runners_lines_off_its_stderr() {
-    idle_minute(true, Some(30));
+    idle_minute(true, Some(30), false);
 }
 
-/// One idle minute of a hub, with its own runner or with none; with a second LINE_AT, the runner writes
-/// [`RUNNER_LINE`] at that second.
-fn idle_minute(runner: bool, line_at: Option<u64>) {
+/// Two plans of an org folder in ROOT, adopted as mirrors through C (call 3).
+fn adopt_two_plans(b: &saman::Blocking, c: &mut Client, root: &Path) {
+    let org = eitri::fs::canonicalize(b, root).unwrap().join("org");
+    let plans = org.join("docs/plans/drgnx");
+    eitri::fs::create_dir_all(b, &plans).unwrap();
+    let paths = ["p.md", "q.md"].map(|name| plans.join(name));
+    for p in &paths {
+        eitri::fs::write(
+            b,
+            p,
+            "# P\n\n### Task 1: a\n\n**Status:** review — built\n\n- [ ] x\n",
+        )
+        .unwrap();
+    }
+    c.send(json!({"id": 3, "method": "records/adopt", "params": {"root": org, "paths": paths}}));
+    let (adopted, _) = c.answer(3);
+    assert_eq!(
+        adopted["result"]["adopted"].as_array().map(Vec::len),
+        Some(2),
+        "{adopted}"
+    );
+}
+
+/// The commits of work.db so far, as `status` (call ID) counts them.
+fn commits(c: &mut Client, id: u64) -> u64 {
+    c.send(json!({"id": id, "method": "status"}));
+    let (status, _) = c.answer(id);
+    status["result"]["store"]["batches"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("the status counts no commits: {status}"))
+}
+
+/// One idle minute of a hub, with its own runner or with none, and with adopted MIRRORS or with none; with a second
+/// LINE_AT, the runner writes [`RUNNER_LINE`] at that second.
+fn idle_minute(runner: bool, line_at: Option<u64>, mirrors: bool) {
     saman::entry(move |b| {
         // what the runner's own timers wake is in the table of a hub with a runner
         let debt: Vec<(&str, &str)> = if runner {
@@ -272,6 +316,10 @@ fn idle_minute(runner: bool, line_at: Option<u64>) {
             root.dir.path().join("no-bundles").display().to_string()
         };
         root.extra.push(("DRGNX_RUNNER_BUNDLES".into(), bundles));
+        // the hub watches work.db's folder only when it can watch the config folder too, and a new home has none
+        if mirrors {
+            eitri::fs::create_dir_all(b, root.dir.path().join("h/c")).unwrap();
+        }
         let socket = root.socket(b);
         // the sequencer (it means the test clock too): `__test_barrier` is the hub's own word that its start-up work
         // (the history store, the first mirror render) is done and every task is parked, so what the minute writes is
@@ -284,6 +332,9 @@ fn idle_minute(runner: bool, line_at: Option<u64>) {
         let seq = Arc::new(AtomicU64::new(0));
         let mut c = Client::gated(b, &socket, &seq);
         c.hello(b, &socket);
+        if mirrors {
+            adopt_two_plans(b, &mut c, root.dir.path());
+        }
         c.send(json!({"id": 1, "method": "__test_barrier"}));
         let (settled, _) = c.answer(1);
         assert_eq!(settled["result"]["busy"], json!([]), "{settled}");
@@ -310,11 +361,30 @@ fn idle_minute(runner: bool, line_at: Option<u64>) {
         // the in-process runner's log: its lines, as a runner process's stderr pipe holds them
         let runner_log = base.join("s/drgnx/hub/runner/serve.err");
         let logs = [log.as_path(), runner_log.as_path()];
+        // the commits are counted too: a log that a checkpoint emptied is written again from its start, at the same size
+        let commits_before = commits(&mut c, 4);
         let mut before = BTreeMap::new();
         files(b, &base, &logs, &mut before, &base);
         // the hub's stderr before the minute: a line the minute adds (a warning of the hub, or of the in-process local
         // runner, whose thread is not on the test's sequencer) is quoted in the failure, so the writer is named
         let stderr_at_start = eitri::fs::read_to_string(b, base.join("hub-1.err")).unwrap_or_default();
+        assert!(
+            !mirrors || !stderr_at_start.contains("is not watched"),
+            "the hub watches work.db's folder: {stderr_at_start}"
+        );
+
+        // work.db's folder says nothing in the minute: the hub looks at the file at each word of it, so a look that raised
+        // a word itself would go on for good, and it wakes no timer and changes no size
+        assert!(
+            eitri::fs::present(b, base.join("d/work.db")),
+            "work.db is in the folder that is watched"
+        );
+        let (words, heard) = eitri::watch::watch(eitri::watch::Spec {
+            path: base.join("d"),
+            kinds: eitri::watch::Kinds::CHANGES,
+            recursive: false,
+        })
+        .unwrap();
 
         // the minute in steps of a second: after each one the files are read again, so a file that changed is tied to the
         // step (and the origins woken in it) where it changed first
@@ -358,8 +428,38 @@ fn idle_minute(runner: bool, line_at: Option<u64>) {
             frames_seen.is_empty(),
             "frames sent in an idle minute: {frames_seen:?}"
         );
+        // the OS's word of the adoption's own commits comes in real time, which the hub's clock does not wait for: what it
+        // wakes may fall in the minute's first seconds. A loop wakes it in the later ones too
+        if mirrors {
+            origins.retain(|o| woke_at[o].iter().any(|s| *s > TAIL_SECONDS as u64));
+        }
         // both checks are one answer, so a run that fails shows every cause at once
         let mut problems = table_errors(&origins, ALLOWED, &debt);
+        let committed = commits(&mut c, 5) - commits_before;
+        if committed > 0 {
+            problems.push(format!(
+                "work.db had {committed} commits in an idle minute"
+            ));
+        }
+        // the words come in their order: a folder of the test's own is the last one (one word, where a file's atomic write
+        // would say its temporary name first)
+        let mine = base.join("d/the-minute-ends-here");
+        eitri::fs::create_dir(b, &mine).unwrap();
+        let mut said = BTreeMap::new();
+        loop {
+            let word = saman::recv_timeout(b, &heard, std::time::Duration::from_secs(30))
+                .expect("the test's own file is heard");
+            if word.path == mine {
+                break;
+            }
+            *said.entry(word.path).or_insert(0u64) += 1;
+        }
+        drop(words);
+        if !said.is_empty() {
+            problems.push(format!(
+                "work.db's folder said in an idle minute (each file, how often): {said:?}"
+            ));
+        }
         let wrote = changed(&before, &last);
         let writes: Vec<(&str, &str)> = if runner {
             WRITES.iter().chain(WRITES_RUNNER).copied().collect()
