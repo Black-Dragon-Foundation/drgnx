@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::streams::Service;
-use einherjar::history::EditHistory;
+use einherjar::history::{EditHistory, Landing};
 use serde_json::json;
 use spor::Cause;
 use std::path::PathBuf;
@@ -68,7 +68,8 @@ impl Fx {
             let tree = crate::streams::Sessions::new(svc, Arc::new(|_| false))
                 .of_tree(b, &root)
                 .expect("a checkout the editor opened");
-            tree.on_agent_write(b, &rel, text.as_bytes(), &sid, cause(&sid, &step), 1.0)
+            let (cause, landed) = (cause(&sid, &step), Landing::landed());
+            tree.on_agent_write(b, &rel, text.as_bytes(), &sid, cause, &landed)
                 .unwrap();
             eitri::fs::write(b, root.join(&rel), text).unwrap();
         })

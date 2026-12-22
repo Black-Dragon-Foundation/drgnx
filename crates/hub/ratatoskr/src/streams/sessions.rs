@@ -9,7 +9,7 @@ use std::os::fd::AsFd;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use einherjar::history::{EditHistory, Flight, TreeHistory};
+use einherjar::history::{EditHistory, Flight, Landing, TreeHistory};
 use skra::TaskId;
 use spor::{Cause, TakeFrom};
 
@@ -353,7 +353,7 @@ impl TreeHistory for InTree {
         bytes: &[u8],
         sid: &str,
         cause: Cause,
-        _now: f64,
+        _landing: &Arc<Landing>,
     ) -> villa::Result<()> {
         self.live(sid)?;
         // a file that is not text is taken at the step's claim, as bytes

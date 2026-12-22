@@ -492,9 +492,8 @@ impl Door {
             .await
     }
 
-    /// [`Door::write`] of SESSION's STEP (the editor's change carries it into the edit history), with RECORD told a
-    /// write to a file open nowhere before it lands on disk (the session's history, so the watcher does not count it
-    /// as an outside edit).
+    /// [`Door::write`] of SESSION's STEP (the editor's change carries it into the edit history), with RECORD given a
+    /// write to a file open nowhere and its rename (the session's history, which makes the two one step).
     #[allow(clippy::too_many_arguments)]
     pub async fn write_with(
         self: &Arc<Self>,
@@ -1395,12 +1394,14 @@ mod tests {
                 .unwrap();
             let link = root.join("in.txt").to_string_lossy().into_owned();
             door.read("s1", &root, &eff, &link).await.unwrap();
+            use crate::history::Landing;
             let seen = Arc::new(Mutex::new(Vec::new()));
             let s2 = seen.clone();
-            let record: super::super::disk::Record =
-                Box::new(move |bk: &saman::Blocking, p: &Path, b: &[u8]| {
+            let record: super::super::disk::Record = Box::new(
+                move |bk: &saman::Blocking, p: &Path, b: &[u8], _: &Arc<Landing>| {
                     lock(&s2).push((p.to_path_buf(), b.to_vec(), eitri::fs::read(bk, p).unwrap()));
-                });
+                },
+            );
             let whole = |c: &str| WriteKind::Whole { content: c.into() };
             door.write_with("s1", 0, &root, &eff, &link, whole("A\n"), Some(record))
                 .await

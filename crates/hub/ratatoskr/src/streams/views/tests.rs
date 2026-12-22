@@ -2,7 +2,7 @@
 //! what, the hunks of a record, why a line is there and the revert of one hunk.
 
 use super::*;
-use einherjar::history::EditHistory;
+use einherjar::history::{EditHistory, Landing};
 use spor::Cause;
 use std::sync::Arc;
 
@@ -45,9 +45,10 @@ async fn fx() -> Fx {
         let tree = super::super::Sessions::new(s2, Arc::new(|_| false))
             .of_tree(b, &r2)
             .expect("a checkout the editor opened");
-        tree.on_agent_write(b, "b.txt", b"one\n", "a1", cause("1"), 1.0)
+        let landed = Landing::landed();
+        tree.on_agent_write(b, "b.txt", b"one\n", "a1", cause("1"), &landed)
             .unwrap();
-        tree.on_agent_write(b, "b.txt", b"one\ntwo\n", "a1", cause("2"), 2.0)
+        tree.on_agent_write(b, "b.txt", b"one\ntwo\n", "a1", cause("2"), &landed)
             .unwrap();
     })
     .await

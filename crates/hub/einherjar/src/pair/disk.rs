@@ -16,13 +16,15 @@
 //!   writes ([`replace`] too) share this path.
 //! - **Folders**: missing parents inside the checkout are made only after every check has passed, and removed again
 //!   when the write then fails, so a refused write leaves nothing behind.
-//! - **Recorded first**: the caller's record (the history's `on_agent_write`) runs before the rename, so the watcher's
-//!   event about the file finds the version known and does not count it as an outside edit.
+//! - **Recorded and renamed in one step**: the caller's record (the history's `on_agent_write`) gets the rename as a
+//!   [`Landing`] and runs it inside its own step.  So nothing reads the old file against the new record, and a rename
+//!   that fails has no record.  What is slow (the bytes, their sync) is done before that step.
 
 use std::ffi::OsStr;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, XattrFlags};
@@ -32,6 +34,7 @@ use sha2::Digest;
 use super::Refusal;
 use super::door::WriteKind;
 use super::writes::Served;
+use crate::history::Landing;
 
 /// What a write of an existing file answers when the disk is not what the session read.
 pub const CHANGED: &str = "changed since you read it; read it with read_file";
@@ -39,8 +42,9 @@ pub const CHANGED: &str = "changed since you read it; read it with read_file";
 /// What a write of an existing file answers when the session never read it.
 pub const UNREAD: &str = "you have not read it yet; read it with read_file, then retry";
 
-/// The caller's record of the new bytes, run before the rename, with the writing thread's token.
-pub type Record = Box<dyn FnOnce(&saman::Blocking, &Path, &[u8]) + Send>;
+/// The caller's record of the new bytes, with the writing thread's token: it is given the [`Landing`] (the rename), so
+/// the history can record and rename in one step.  A record that does not land the write leaves that to [`replace`].
+pub type Record = Box<dyn FnOnce(&saman::Blocking, &Path, &[u8], &Arc<Landing>) + Send>;
 
 /// A file's form: a byte-order mark and CRLF line ends.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -261,7 +265,7 @@ pub fn write(
             Ok(form.render(&new).into_bytes())
         },
         record,
-        CHANGED,
+        Some(CHANGED),
     )
     .map(|lost| {
         if !lost.is_empty() {
@@ -272,17 +276,17 @@ pub fn write(
 }
 
 /// The bytes of REAL (resolved, inside ROOT) replaced by what MAKE gives for its bytes now (none: it does not exist),
-/// atomically, its mode, owner and attributes kept, RECORD told the bytes before the rename.  Just before the rename
-/// the name is looked at once more: a file that is not the one read (another inode, size or change time) refuses
-/// with RACED, and nothing is written.  Why not, else the names of the attributes not kept (`copy_xattrs`); a refusal
-/// leaves nothing behind.  Blocking.
+/// atomically, its mode, owner and attributes kept, RECORD given the bytes and the rename.  Just before the rename
+/// the name is looked at once more: with RACED, a file that is not the one read (another inode, size or change time)
+/// refuses with it, and nothing is written; without, the file there is replaced.  Why not, else the names of the
+/// attributes not kept (`copy_xattrs`); a refusal leaves nothing behind.  Blocking.
 pub fn replace(
     b2: &saman::Blocking,
     root: &Path,
     real: &Path,
     make: impl FnOnce(Option<&[u8]>) -> Result<Vec<u8>, Refusal>,
     record: Option<Record>,
-    raced: &str,
+    raced: Option<&str>,
 ) -> Result<Vec<String>, Refusal> {
     let root = eitri::fs::canonicalize(b2, root).map_err(|e| io(&root.display().to_string(), e))?;
     let rel = real
@@ -379,24 +383,33 @@ pub fn replace(
                 lost = copy_xattrs(b2, old.as_fd(), fd.as_fd());
             }
             eitri::sync::fd(b2, &fd).map_err(|e| io("the write", e))?;
-            // the name once more, just before the rename: still the file read (or still none)
-            let now = rustix::fs::statat(parent.as_fd(), name, AtFlags::SYMLINK_NOFOLLOW).ok();
-            let same = match (&st, &now) {
-                (None, None) => true,
-                (Some(a), Some(b)) => {
-                    (a.st_dev, a.st_ino, a.st_size, a.st_mtime, a.st_mtime_nsec)
-                        == (b.st_dev, b.st_ino, b.st_size, b.st_mtime, b.st_mtime_nsec)
+            let dir = rustix::io::fcntl_dupfd_cloexec(&parent, 0).map_err(|e| io("a folder", e))?;
+            let landing = Landing::new({
+                let (st, raced) = (st, raced.map(str::to_owned));
+                let (tmp, name, shown) = (tmp.clone(), name.to_owned(), real.display().to_string());
+                move |_| {
+                    // the name once more, just before the rename: still the file read (or still none)
+                    let now =
+                        rustix::fs::statat(dir.as_fd(), &name, AtFlags::SYMLINK_NOFOLLOW).ok();
+                    let same = match (&st, &now) {
+                        (None, None) => true,
+                        (Some(a), Some(b)) => {
+                            (a.st_dev, a.st_ino, a.st_size, a.st_mtime, a.st_mtime_nsec)
+                                == (b.st_dev, b.st_ino, b.st_size, b.st_mtime, b.st_mtime_nsec)
+                        }
+                        _ => false,
+                    };
+                    if let (false, Some(raced)) = (same, raced) {
+                        return Err(villa::Error::refused(raced));
+                    }
+                    rustix::fs::renameat(dir.as_fd(), tmp.as_str(), dir.as_fd(), &name)
+                        .map_err(|e| villa::Error::io(format!("{shown}: {e}")))
                 }
-                _ => false,
-            };
-            if !same {
-                return Err(Refusal(raced.to_string()));
-            }
+            });
             if let Some(r) = record {
-                r(b2, real, &bytes);
+                r(b2, real, &bytes, &landing);
             }
-            rustix::fs::renameat(parent.as_fd(), tmp.as_str(), parent.as_fd(), name)
-                .map_err(|e| io(&real.display().to_string(), e))
+            landing.end(b2).map_err(|e| Refusal(e.to_string()))
         })();
         if rest.is_err() {
             annall::done(
@@ -493,7 +506,7 @@ mod tests {
             eitri::fs::write(b, &f, "one\n").unwrap();
             let user = rustix::fs::setxattr(&f, "user.drgnx", b"1", XattrFlags::empty()).is_ok();
             let label = xattr(&f, "security.selinux");
-            let lost = replace(b, &root, &f, |_| Ok(b"two\n".to_vec()), None, "raced").unwrap();
+            let lost = replace(b, &root, &f, |_| Ok(b"two\n".to_vec()), None, None).unwrap();
             assert_eq!(eitri::fs::read_to_string(b, &f).unwrap(), "two\n");
             assert_eq!(
                 xattr(&f, "security.selinux"),
