@@ -1408,7 +1408,7 @@ attempt ends.
     layer beside it never merged, and every build of the share waited `merge-waiting` until the runner restarted). The lease
     holds the layer's `lock` and the job's `job-exec` holds it too; `Pool::layered` takes it before `LayerOpen`, under the
     partition's lock. The kernel lets it go at every end of the attempt: a release, a stop or a cancel, a launch that
-    failed, an end given up, a `serve` that restarted (the attempt it takes back has no lease). The release writes only the
+    failed, an end given up. The release writes only the
     good close (with its evidence, while it holds the lock). Every other close is the one step `Pool::close_gone_layers`,
     in each look of the settle (`Pool::settle_facts`) and before each merge (`Pool::merge_folder`): under the partition's lock, every open layer whose lock no process holds (the test
     of `live_layers`, which the restart uses too) closes as not good, and the folder's layers then merge or drop as above.
@@ -1640,6 +1640,13 @@ attempt ends.
   The unit tests of the merge never depend on a file mode (root ignores it). The test of a real overlay mounts it in
   the temp folder, else in the folder of the test binary, because the kernel refuses an upper folder on an overlay
   (the old check container's `/tmp`).
+- **A lease across a restart of `serve`** (`outputs::again`). `lend` writes the attempt's leases to its folder before the
+  job starts (`lease.json`: each folder and layer, the mtimes that the job saw, the worktree and the tree). A `serve` that
+  starts again takes them up for each attempt that runs (`Ctx::lent_again`), so a pass after the restart closes its layer as
+  good, with its source. It takes the `lock` first, then asks the register: the layer must be open there, or the folder
+  lent. The restart's pass ran before, and it closed each layer whose job was dead. So a job that ended while no `serve` ran,
+  a file that does not read, and a reboot end as before: the layer is not good. Tests: `outputs::again` and
+  `a_pass_after_a_serve_restart_keeps_its_output_folder_as_built`.
 - **The attempt's fact.** `lend` writes what it did to the attempt's folder (`lend.json`, `outputs::Lend`) and logs it;
   `finish` returns it in the result as `lend`, the hub keeps it on the attempt (`Attempt::lend`, in its row), and `jobs why`
   prints one line for each attempt that named it (`attempt 2 outputs: target o2 (warm; the folder of its stage closest to its source)`, or `target o4 (warm; a new folder, a copy of o2)`):

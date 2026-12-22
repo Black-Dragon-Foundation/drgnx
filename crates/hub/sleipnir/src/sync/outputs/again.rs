@@ -79,7 +79,6 @@ pub fn write(b: &saman::Blocking, dir: &Path, lent: &Lent) -> villa::Result<()> 
 /// the register. One that the register does not show as this attempt's is left out, and the log says which. None: the
 /// attempt lent none.
 pub fn take_up(b: &saman::Blocking, root: &Path, dir: &Path) -> villa::Result<Option<Lent>> {
-    let dir = &dir.join("none");
     let text = match eitri::read_string(b, &dir.join(LEASE_FILE), eitri::SMALL_FILE) {
         Err(eitri::FsError::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         r => r.map_err(|e| io_err(LEASE_FILE, e))?,
