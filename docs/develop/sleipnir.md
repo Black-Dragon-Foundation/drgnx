@@ -383,15 +383,17 @@ progress of any kind for `stall_s` (20 min); **silent** — no output for `silen
 livelock); **wall** — `wall_s` since the start, `wall_limit(pack max, p95)` = `min(pack max, 3 × p95)`, or the pack's
 maximum without history (the hub offers a runner the job's time box capped this way over its runs there, else
 elsewhere, `forseti::estimate::of`'s `wall_p95_s`, which reads passes only: a red says nothing of how long a pass takes);
-**cpu** — the slice's CPU time since the job's last row (since its start, before any row) at or over `cpu_s`, the
-limit from ten cold passes of the key on that machine (`forseti::history::cpu_limit`, `max(3 × p95, 2 × max, 120)`,
-with the count of runs it read as `cpu_runs`). A row is the report's progress: a stage that passes rows, whatever CPU
+**cpu** — the slice's CPU time since the job's last row at or over `cpu_s`, armed only from the first row (the stretch
+before it, a build warm or cold, is no work comparable across runs: the stall and silent rules guard it), the limit
+from ten cold passes of the key on that machine (`forseti::history::cpu_limit`, `max(3 × p95, 2 × max, 120)`, with the
+count of runs it read as `cpu_runs`; a cold pass built its output folder from nothing, `reuse` none: a warm pass is less
+work and counts for nothing). A row is the report's progress: a stage that passes rows, whatever CPU
 its rows take (a shard whose per-row hubs end and leave their CPU in the slice), is never stopped by this rule. A job
 that selects rows (`STAGE=ROWS`) gets no CPU limit: its runs chose different rows, so they are not one amount of work.
 A stop's verdict reason is `stuck (<rule>)`, so `forseti::classify` makes it
 `infra: stuck (<rule>)`: never red, never rerun (but an artifact's build that stalls is run once more, below); the log
 gets `=== stopped as stuck (<rule>, <N> min): not a test result`; a cpu stop names what it read: `=== stopped as stuck
-(cpu, N min): U CPU s since its last row (its start, before any), over its limit L CPU s from R runs of its history:
+(cpu, N min): U CPU s since its last row, over its limit L CPU s from R runs of its history:
 not a test result`, and `stuck.txt` starts with the same words (a wall stop with "past its wall of N min", a thrash
 stop with its minutes at the cap; only stall and silent say "no progress for N min").
 
@@ -1304,8 +1306,8 @@ attempt ends.
     before it takes the lock. An offer's check (`Pool::busy`) takes no partition lock at all: it reads the register, and the
     borrow decides again under the lock. Tests: `sync::outputs::lock_hold_tests`.
   - *Merge waiting.* A folder with a good layer closed takes no new layer of its own (`Folder::merge_waiting`): a writer
-    of its stage **stacks** on that layer's chain while the chain is under its drain mark (the settle scheduler's rule 2,
-    `Pool::stackable_writer`). Past the mark, or where no stack mounts (a probe's `stack_max` of 0), overlapping jobs
+    of its stage **stacks** on that layer's chain while the chain is under its stack bound (the settle scheduler's rule 2,
+    `Pool::stackable_writer`). At the bound, or where no stack mounts (a probe's `stack_max` of 0), overlapping jobs
     cannot keep the merge away: the next job of the stage takes another free folder, or a new one, and when it must wait
     the reason is `MergeWaiting { output, folders }` (`jobs why`: "the folder of its output waits for a merge"; the folder
     counts as busy for `outputs_busy`, and `folders` names the folders whose merge it waits for: the hub's demand). A **follower** of the folder's share (a scratch view: the tests that run what `build` built) waits with
@@ -1338,8 +1340,8 @@ attempt ends.
   - *A view over a build before its merge* (P6 B, `sync::outputs::stack`). A follower does not wait for the build's merge:
     its view **stacks on the build's closed good layer** (`Folder::view_stack`: the newest good one, while the folder waits
     for its merge and no writer waits). podman's overlay volume takes one lower, so the pool mounts a read-only overlay of the
-    two (`lowerdir=layers/lK/upper:data`, lower folders only, so read-only) at the view's own `layers/lM/lower`, in podman's
-    user and mount namespace (`podman unshare mount`), and the container mounts that as its lower
+    two (`lowerdir+=layers/lK/upper,lowerdir+=data`, lower folders only, so read-only) at the view's own `layers/lM/lower`,
+    in podman's user and mount namespace (`podman unshare mount`), and the container mounts that as its lower
     (`-v layers/lM/lower:/outputs/NAME:O,upperdir=…`, `Lease::pooled`). The record names the stack: `LayerOpen { over: lK }`,
     written under the partition's lock (`Pool::open_view`), so no merge begins and no drop removes `lK` while
     the view is open (the merge waits for every open layer). The mount comes after the lock is let go (`Pool::mount_view`),
@@ -1411,22 +1413,31 @@ attempt ends.
        most waiting jobs. Equal demand goes by cost (rule 4).
     2. **No wait where a stack can stand.** A new job of the folder's stage (a writer) no longer waits for the merge of
        a good closed layer: it takes a layer **stacked on the newest good closed layer** (`LayerOpen { over }`, as a
-       view does), mounted as the read-only overlay of that layer's chain (`lowerdir=lN/upper:…:l1/upper:data`) under
-       the job's own upper. The chain of a layer is the layer and, through `over`, the layers below it. A stack stands
+       view does), mounted as the read-only overlay of that layer's chain under the job's own upper. The mount names
+       each lower relative to the pool folder, one `lowerdir+=` option for each (`lowerdir+=layers/lN/upper,…,
+       lowerdir+=layers/l1/upper,lowerdir+=data`, the top first), and the mount tool runs with the folder as its working
+       directory (`stack::mount_args`; `serve` itself never changes its directory). The kernel's mount API takes each
+       option string of at most 256 bytes; one `lowerdir=a:b:c` of absolute pool paths (about 150 bytes each) passed that
+       at a depth of 2 and the mount failed (desktop, 2026-12-22: the probe said 2, the drain mark 1). A failed mount
+       says its errno, its count of lowers and its option's length. The chain of a layer is the layer and, through `over`, the layers below it. A stack stands
        while its depth (the chain's length plus one) is under the folder's **stack bound**: the lower of what the file
        system can mount and `stack-max`. What it can mount is the probe's, never a constant: `share::probe` mounts
        real stacks of growing depth (2, 4, … 64) on the pool's file system, in the same process as its overlay probe,
-       with lower paths as long as a pool layer's, until the mount refuses (the kernel's limit on a mount's options
+       with the options built by the same function as the real stack's (`stack::stack_option`,
+       `share::stack_probe_options`), until the mount refuses (the kernel's limit on a mount's options
        among them), and the facts carry `ShareFacts::stack_max` (0: no stacking).
        `stack-max` (default 8) bounds it further because a deep overlay slows every lookup in the job: each name is
        looked up in each lower until it is found, so a stack of 8 lowers can cost up to 8 lookups for each file
-       the tool opens. **Drain** (no starvation): a busy folder may always have a layer open, so its merge never
-       runs. When a chain's depth reaches `drain-at`, `step` gives `Drain { folder }`. The folder then takes no new
-       stacked layer. A new writer takes another free folder of the same key, or a new one in its share, or waits
-       as demand. When its open layers end, the chain's merge runs as demanded work. The drain is a fact of the
+       the tool opens. **Drain mark** (no starvation): a busy folder may always have a layer open, so its merge
+       never runs unless something asks for it. A chain whose depth reaches `drain-at` is a merge trigger only: as soon
+       as no job holds the folder, its merge runs as demanded work (`Reason::DrainMark`, after the folders a job waits
+       for), and new writers still stack on it up to the bound. At the bound, `step` gives `Drain { folder }`
+       (`Reason::StackBound`: "is at the stack bound N: no new layer stacks on it until its merge"): the folder takes
+       no new stacked layer, and a new writer takes another free folder of the same key, or a new one in its share, or
+       waits as demand with that reason in `jobs why`. The drain is a fact of the
        record (the chain's depth against the bound), so it holds no state of its own. A stack mount that fails at the borrow closes the layer as not good, as
        a view's does, and the job waits. `MergeWaiting` (and `WriterWaits`) stay only where no stack can stand: a file
-       system with no overlay or a bound of 0, or a chain at `drain-at`. The merge then runs when no
+       system with no overlay or a bound of 0, or a chain at the bound. The merge then runs when no
        layer is open on the folder (no lower may change under a mounted overlay).
     3. **A disk budget, not a fixed count.** Merges run in parallel up to `limit`. `limit` starts at 1. At each
        `MergeEnded` (and each `Look`), it grows by `step` (up to `max`) when the IO full share is under `io-target`
@@ -1493,8 +1504,10 @@ attempt ends.
     - A folder is known durable (`Folder::known_durable`) when its own files are covered (or it had no change, or its
       content is `Unknown` and claims nothing) and every closed good layer is covered. An open layer is a job's of this
       boot: no reboot keeps its job.
-    - Two syncs make folders durable, never one on a merge's path: the settle scheduler's quiet-band `Sync` (rule 6),
-      and the orderly stop (`Serve::end`), which runs one `syncfs` and marks every closed layer and every folder.
+    - One sync makes folders durable, never one on a merge's path: the settle scheduler's quiet-band `Sync` (rule 6).
+      The stop (`Serve::end`) runs none: a restart of the runner without a reboot loses no page of the cache, so what
+      no sync covered stays, pending the next quiet-band sync; a sync at the stop held the runner folder for minutes
+      while the next `serve` waited (2026-12-22).
     - **After a reboot** (the register's boot id, `Register::boot`, differs from the machine's at the restart pass,
       `guard::restart_on_boot`), each folder that is not known durable, a free one too, goes: its content becomes
       `Unknown { why: Reboot }`, its layers leave the record (their folders go with `sweep_layers`) and it is `Free`.
@@ -1502,7 +1515,7 @@ attempt ends.
       nothing of it.
 
     Tests: `a_reboot_keeps_a_folder_only_when_a_sync_covered_all_of_it`, `a_quiet_sync_marks_only_what_closed_before_it`,
-    `an_orderly_stop_marks_every_closed_layer`.
+    `an_orderly_stop_marks_every_closed_layer`, `a_stop_runs_no_sync_and_a_restart_in_the_same_boot_keeps_what_no_sync_covered`.
   - A scratch view over a folder is a layer on record that always closes as not good: it blocks a merge while it reads the
     folder and is removed at its end (`release_scratch`).
   - Where the merged view differs from what the job saw: a job that wrote through a hard link into the lower file in
@@ -2295,7 +2308,7 @@ of the hub's process, and the cross-path test runs one gate job through it and t
 
 | File | What |
 |---|---|
-| `attempt.json` | the hub id, the `JobRef` with its nonce, the spec, priority, grant and expected figures, the bundle its job-exec runs from, its unit, and its record (`forseti::attempt::Attempt`): the one place where the attempt is (`Admitted`, `Started`, `Held`, `Cancelling`, `Collecting`, `Kept`, `Closed`), written by `serve::attempt_step` (a hub's `done` and the restart's settle write the same record) |
+| `attempt.json` | the hub id, the `JobRef` with its nonce, the spec, priority, grant and expected figures, the bundle its job-exec runs from, its unit, and its record (`forseti::attempt::Attempt`): the one place where the attempt is (`Admitted`, `Started`, `Held`, `Cancelling`, `Collecting`, `Kept`, `Closed`), written by `serve::attempt_step` (a hub's `done` and the restart's settle write the same record). An end's `Kept` is on the disk before its `finished` goes (`attempt_step_then`): no write of the record comes after the hub's word |
 | `job.json`, `log`, `result.json`, `kill_reason` | job-exec's (above) |
 | `helper.sock`, `helper.pid`, `helper.log`, `disk-start`, `key-use`, `key-timeout` | the job helper's (above) |
 | `drgnx-key`, `net-allow`, `key-use.sent` | the job's own copy of the bundle's `drgnx-key`, the hub's allow-list, the `key-use` lines sent |

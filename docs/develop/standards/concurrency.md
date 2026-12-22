@@ -243,7 +243,10 @@ async task has none:
 **The control plane** (`saman::plane`, prevention B, 2026-12-21). A thread that answers the runners and the user (the
 hub's queue owner `runners-queue`, `serve`'s loop `serve-loop`) marks itself with `saman::plane::enter(NAME)` for the
 time it answers. The owner crates' primitives that wait ask `saman::plane::check(WHAT)` first: `draugr::run` and its
-kin, `eitri::fs::remove_dir_all`, `eitri::tree_blocks`, and `stund::sleep_blocking` through a hook that the first
+kin, `eitri::fs::remove_dir_all`, `eitri::tree_blocks`, the atomic writes `eitri::replace_file` (and `_mode`,
+`replace_via`: each syncs, and a sync waits behind every other write of the disk; desktop 2026-12-22, a `result.json`
+write on `serve`'s loop stood still 52 s behind a pool release and the link was lost), and `stund::sleep_blocking`
+through a hook that the first
 `enter` installs (`stund::on_blocking_wait`: stund can not depend on saman). An async owner, the registry's turn of a
 runner (`runners-registry`), is marked in each of its polls (`saman::plane::marked`): its ssh dial is async and waits
 off the thread, so it passes; a blocking call in a turn does not. On a marked thread the check panics under raun's sandbox
@@ -253,7 +256,9 @@ thread (`Blocking::off`, the queue's `file_effect`, `serve`'s calls), which runs
 given to one of `classes`. The tests that prove each thread answers while slow work stands still:
 `queue::tests::findings::a_slow_disk_pass_holds_no_message_of_the_queue`,
 `registry::tests::pause::a_pause_answers_while_another_runners_dial_stands_still` and
-`sync::outputs::lock_hold_tests::a_borrow_probes_and_mounts_with_the_partition_lock_free`.
+`sync::outputs::lock_hold_tests::a_borrow_probes_and_mounts_with_the_partition_lock_free` and
+`serve::platform_tests::parallel_record::the_end_of_an_attempt_writes_its_result_file_off_the_loop` (a call that a test
+drives by hand runs its work under `saman::plane::off`, so only the loop's own part meets the check).
 
 **Supervision** (`saman::supervise`). A child process the hub keeps (the local runner, the embedding engine, the embed
 worker, a pack's parse worker) has one state, `ChildState` (`Starting`, `Running`, `Backoff { until, restarts }`,

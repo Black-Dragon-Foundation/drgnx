@@ -383,9 +383,10 @@ pub const CPU_COLD_KEPT: usize = 20;
 pub const CPU_LIMIT_FLOOR_S: u64 = 120;
 
 /// Whether R is a row the CPU limit reads ([`cpu_limit_s`]; the prune keeps the newest [`CPU_COLD_KEPT`] of them): an
-/// undisturbed cold pass.
+/// undisturbed cold pass, one that built its output folder from nothing (`reuse` none). A warm pass is less work, and a
+/// start that turns out cold (its warm folder was busy) would be held to it (gate c52-sm, 2026-12-22).
 pub(crate) fn cpu_row(r: &HistRow) -> bool {
-    r.verdict == Verdict::Pass && !r.disturbed && (!r.in_place || r.sz.reuse != Reuse::SameEpoch)
+    r.verdict == Verdict::Pass && !r.disturbed && r.sz.reuse == Reuse::None
 }
 
 /// The CPU limit of a job, in CPU seconds, from the history of its key: the larger of 3 times the p95 and 2
@@ -558,6 +559,29 @@ mod tests {
             None,
             "seven cold passes are too few"
         );
+    }
+
+    /// [D] pure (gate c52-sm, 2026-12-22: three conformance shards stopped as stuck (cpu), each over a limit read from
+    /// runs that had started on a warm `target`, while this start was cold): the limit reads the cold passes only, as
+    /// its rule says. A warm pass of a runner (its output folder borrowed, `reuse` not `none`) is less work and counts for
+    /// nothing, whether or not its slot was in place.
+    #[test]
+    fn the_cpu_limit_reads_only_cold_passes() {
+        let any = |_: &HistRow| true;
+        let warm = |mut r: HistRow| {
+            r.in_place = false;
+            r.sz.reuse = Reuse::OtherEpoch;
+            r
+        };
+        let warm_ten: Vec<HistRow> = (1..=10).map(|i| warm(cpu_row("m", 100.0, i))).collect();
+        assert_eq!(
+            cpu_limit_s(&warm_ten, &any),
+            None,
+            "warm passes give no limit"
+        );
+        let mut rows: Vec<HistRow> = (1..=10).map(|i| cpu_row("m", 400.0, i)).collect();
+        rows.extend((11..=30).map(|i| warm(cpu_row("m", 100.0, i))));
+        assert_eq!(cpu_limit_s(&rows, &any), Some(1200), "3 x the cold p95");
     }
 
     /// [D] pure: the history is of one runner class: another class's CPU times (another CPU model or architecture) are

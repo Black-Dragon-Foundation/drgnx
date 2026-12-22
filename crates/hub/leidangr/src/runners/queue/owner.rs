@@ -310,6 +310,10 @@ fn run(
 ) -> bool {
     let report = q.mail.report();
     let began = crate::clock::now();
+    // the thread's own time, for the warning of a slow batch: real, as each message's is (a virtual clock that a test
+    // moves during the batch is no time the thread took; the idle minute's flake, gate c53-all). The report's batch time
+    // stays on the hub's clock, as the owner watchdog reads it.
+    let began_real = crate::clock::real_now();
     // one `now` for the whole batch
     let now = q.now_secs();
     let mut fx = Ticked::default();
@@ -587,6 +591,7 @@ fn run(
     q.publish_clock(core, now);
     let took = began.elapsed();
     report.batch_took(u64::try_from(took.as_millis()).unwrap_or(u64::MAX));
+    let took = began_real.elapsed();
     if took > Duration::from_millis(100) {
         tracing::warn!(
             "runners: the queue's owner thread took {took:?} for a batch; most of it: {}",

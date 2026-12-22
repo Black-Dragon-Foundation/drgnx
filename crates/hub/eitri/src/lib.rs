@@ -365,6 +365,8 @@ pub async fn write_regular_async(
 /// The file at the absolute path ABS replaced with BYTES (the files standard's way): a link at ABS is replaced, never
 /// followed, and a reader sees the old bytes or the new ones. An existing file keeps its permission bits.
 pub fn replace_file(_b: &Blocking, abs: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    // it syncs: a sync waits behind every other write of the disk
+    saman::plane::check("eitri::replace_file");
     write::replace_file(abs, bytes)
 }
 
@@ -381,6 +383,7 @@ pub fn replace_file_mode(
     bytes: &[u8],
     mode: u32,
 ) -> Result<(), FsError> {
+    saman::plane::check("eitri::replace_file_mode");
     write::replace_file_mode(abs, bytes, mode)
 }
 
@@ -395,6 +398,7 @@ pub async fn replace_file_mode_async(abs: &Path, bytes: &[u8], mode: u32) -> Res
 
 /// The file at DEST replaced with BYTES through the temporary file TMP the caller names (its name is a protocol).
 pub fn replace_via(_b: &Blocking, tmp: &Path, dest: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    saman::plane::check("eitri::replace_via");
     write::replace_via(tmp, dest, bytes)
 }
 

@@ -811,8 +811,8 @@ fn a_quiet_sync_marks_only_what_closed_before_it() {
     assert!(!step(&step(&c, lend()), release(Some("s2"))).durable.data);
 }
 
-/// [D] (the reboot rule) The orderly stop's one sync covers every closed layer and the folder's files in the same
-/// transition: a reboot after it keeps the folder whole.
+/// [D] (the reboot rule) A sync that began after every layer closed (the settle's quiet-band sync) covers every closed
+/// layer and the folder's files in the same transition: a reboot after it keeps the folder whole.
 #[test]
 fn an_orderly_stop_marks_every_closed_layer() {
     let f = step(&built("s1"), open("l1"));
