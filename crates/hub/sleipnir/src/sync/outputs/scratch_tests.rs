@@ -118,6 +118,28 @@ fn the_cleanup_takes_no_scratch_folder_that_a_lease_just_made() {
     .unwrap();
 }
 
+// [D] A runner that dies after it took the lock of a new scratch folder and before it wrote the mark leaves an empty folder
+// that no stage claimed and no job holds. The cleanup does not know it as a scratch, and it is not lost: the next job that
+// keeps its folder and starts empty takes it, also with room for a new one.
+#[test]
+fn a_scratch_folder_with_no_mark_yet_is_taken_by_the_next_cold_start() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let mut p = pool(b, root.path(), 4);
+        let k = key(Role::Author, None);
+        let l = follower(b, &mut p, &k).unwrap();
+        let (id, dir) = (l.id.clone(), l.dir.clone());
+        drop(l);
+        eitri::fs::remove_file(b, dir.join(MARK)).unwrap();
+        let mut reg = Register::open(b, root.path()).unwrap();
+        assert_eq!(super::trash_unfinished(b, &mut reg), 0);
+        drop(reg);
+        let next = staged(b, &mut p, &k, "w", "compile");
+        assert_eq!((next.id, next.borrow), (id, Borrow::Cold));
+    })
+    .unwrap();
+}
+
 /// Where a job writes in L: the layer's upper, or the folder.
 fn out_of(l: &Lease) -> std::path::PathBuf {
     l.layer.as_ref().map_or(l.path.clone(), |y| y.upper.clone())
