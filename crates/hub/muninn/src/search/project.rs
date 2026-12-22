@@ -445,6 +445,8 @@ struct Inner {
     host_watched: std::sync::atomic::AtomicBool,
     /// What the user set (`search/pause`, `resume`, `stop`, `index now`), as the store's `index_state` keeps it.
     user: Mutex<UserSet>,
+    /// Runs the changes of [`Inner::user`] and of its row in the store, one at a time (`user.rs`, the one writer).
+    user_turns: saman::ordered::Ordered,
     wake: Notify,
     /// A thread waits for a cache writer's release ([`Inner::watch_writer`]): one at a time.
     writer_watch: std::sync::atomic::AtomicBool,
@@ -457,7 +459,8 @@ struct Inner {
     state_bus: std::sync::OnceLock<(straumr::Volatile, Mutex<Option<RootState>>)>,
     /// Runs tier 1's passes, a worktree's seed or check and the drop of a tree, one at a time.
     tier1: saman::ordered::Ordered,
-    /// The project's own stop tree: tier 1's owner starts in it when the project opens, [`Project::close`] ends it.
+    /// The project's own stop tree: tier 1's owner and the user state's start in it when the project opens,
+    /// [`Project::close`] ends it.
     owners: saman::tree::Tree,
     /// The watcher's events not taken yet; none while the project has no watcher. A thread owns the blocking read of
     /// the watcher's stream and pushes here (see [`Project::watch`]), so no one looks at a timer for them.
@@ -525,9 +528,10 @@ struct Inner {
 }
 
 impl Drop for Inner {
-    /// Only asks: tier 1's owner ends by itself, and nothing waits for it here ([`Project::close`] waits).
+    /// Only asks: the owners end by themselves, and nothing waits for them here ([`Project::close`] waits).
     fn drop(&mut self) {
         self.tier1.stop();
+        self.user_turns.stop();
     }
 }
 
@@ -645,6 +649,7 @@ impl Project {
         let owners = saman::tree::Tree::strict("search-project", saman::tree::Mode::InOrder);
         let tier1 = saman::ordered::Ordered::new("search-tier1");
         tier1.start(&owners);
+        let user_turns = saman::ordered::Ordered::in_tree(&owners, "search-user");
         let p = Project {
             inner: Arc::new(Inner {
                 root,
@@ -675,6 +680,7 @@ impl Project {
                 probes: Mutex::new(probes::Probes::new()),
                 host_watched: false.into(),
                 user: Mutex::new(user),
+                user_turns,
                 wake: Notify::new(),
                 writer_watch: false.into(),
                 pass: Mutex::new(Tier2::Waiting(Wait::User)),
@@ -821,8 +827,9 @@ impl Project {
         let held = self.inner.user() == UserState::Stopped;
         let r = self.inner.refresh_locked(cause, listed).await?;
         // a stop holds until the next change
-        if user::a_pass_ends_the_stop(held, r.files_changed, self.inner.user()) {
-            self.resume().await?;
+        if self.inner.end_stop(held, r.files_changed).await? {
+            self.start_tier2();
+            self.inner.wake.notify_one();
         }
         Ok(r)
     }
@@ -1149,7 +1156,8 @@ impl Project {
             .await,
             "project",
         );
-        // tier 1's owner: the job it runs finishes (it needs the store, still open), the ones queued end
+        // tier 1's owner and the user state's: the job each runs finishes (it needs the store, still open), the ones queued
+        // end
         let ends = self.inner.owners.stop(&saman::Cancel::new()).await;
         if let Some((name, end)) = ends.iter().find(|(_, e)| !e.is_clean()) {
             tracing::warn!("search: {name} did not end cleanly: {end}");

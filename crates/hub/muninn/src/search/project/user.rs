@@ -1,15 +1,11 @@
-//! What the user set (`pause`, `resume`, `stop`, `index now`): the store first, then the value, then tier 2's state.
+//! What the user set (`pause`, `resume`, `stop`, `index now`): the store first, then the value, then tier 2's state, one
+//! change at a time.
 
 use super::*;
 
 impl Inner {
     pub(super) fn user(&self) -> UserState {
         self.user_set().state
-    }
-
-    /// `index now` holds.
-    pub(super) fn now(&self) -> bool {
-        self.user_set().now
     }
 
     pub(super) fn user_set(&self) -> UserSet {
@@ -19,36 +15,65 @@ impl Inner {
         }
     }
 
-    /// The user's state (`index now` kept), in the store first.
-    pub(super) async fn set_user(&self, state: UserState) -> Result<(), ProjectError> {
-        let set = UserSet {
-            state,
-            now: self.now(),
-        };
-        self.write_user(set).await
+    /// The user's state (`index now` kept).
+    pub(super) async fn set_user(self: &Arc<Self>, state: UserState) -> Result<(), ProjectError> {
+        self.change_user(move |was| Some(UserSet { state, ..was }))
+            .await
+            .map(drop)
     }
 
-    /// `index now` on or off (the user's state kept), in the store first; nothing written when it is so already.
-    pub(super) async fn set_now(&self, now: bool) -> Result<(), ProjectError> {
-        let set = UserSet {
-            state: self.user(),
-            now,
-        };
-        if set == self.user_set() {
-            return Ok(());
-        }
-        self.write_user(set).await
+    /// `index now` on or off (the user's state kept); nothing written when it is so already.
+    pub(super) async fn set_now(self: &Arc<Self>, now: bool) -> Result<(), ProjectError> {
+        self.change_user(move |was| (was.now != now).then_some(UserSet { now, ..was }))
+            .await
+            .map(drop)
     }
 
-    /// The one writer of what the user set: the store first, then the value, then tier 2's state.
-    pub(super) async fn write_user(&self, set: UserSet) -> Result<(), ProjectError> {
-        self.store.meta_set(META_STATE, &set.as_string()).await?;
-        {
-            let mut u = saman::lock(&self.user);
-            *u = set;
+    /// The end of a tier 1 pass ([`a_pass_ends_the_stop`]): the user's state is on again when the pass ends the stop, and
+    /// only when it is still a stop at the moment of the change. Whether it changed.
+    pub(super) async fn end_stop(
+        self: &Arc<Self>,
+        held_at_start: bool,
+        files_changed: u32,
+    ) -> Result<bool, ProjectError> {
+        // most passes end no stop: they do not take a turn
+        if !a_pass_ends_the_stop(held_at_start, files_changed, self.user()) {
+            return Ok(false);
         }
-        self.restate();
-        Ok(())
+        self.change_user(move |was| {
+            a_pass_ends_the_stop(held_at_start, files_changed, was.state).then_some(UserSet {
+                state: UserState::On,
+                ..was
+            })
+        })
+        .await
+    }
+
+    /// The one writer of what the user set: CHANGE gets the value of the moment and gives the new one (none: nothing to
+    /// write), then the store has it, then the value, then tier 2's state. Whether something was written.
+    ///
+    /// The changes take turns in one ordered owner (`Inner::user_turns`), each from its read to its end: a change never
+    /// computes from a value that another one is about to replace, and the store and the value end the same. A change whose
+    /// caller is dropped (tier 2 aborted by a stop) still runs to its end.
+    async fn change_user(
+        self: &Arc<Self>,
+        change: impl FnOnce(UserSet) -> Option<UserSet> + Send + 'static,
+    ) -> Result<bool, ProjectError> {
+        let me = self.clone();
+        self.user_turns
+            .run(async move {
+                let Some(set) = change(me.user_set()) else {
+                    return Ok(false);
+                };
+                me.store.meta_set(META_STATE, &set.as_string()).await?;
+                {
+                    let mut u = saman::lock(&me.user);
+                    *u = set;
+                }
+                me.restate();
+                Ok(true)
+            })
+            .await?
     }
 }
 
