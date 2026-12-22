@@ -119,7 +119,9 @@ struct Gate {
     open: AtomicBool,
     permits: AtomicUsize,
     freeze: &'static str,
-    /// The listener's answering threads. With two, one waits with its event while the other answers one more call.
+    /// The listener's answering threads. With two, one waits with its event while the other answers one more call. The gate
+    /// then closes only when the event of every call before the one at `freeze` has come (the calls' numbers have no gap):
+    /// a thread that still held such an event would stay held with it, and no thread would be left for the next call.
     threads: u8,
 }
 
@@ -158,6 +160,8 @@ fn run_gated<R: Send + 'static>(
             "njosn-test-collect",
             || (),
             move |b| {
+                let mut calls = 0u64;
+                let mut frozen_at = None;
                 loop {
                     // the permits end the wait: no clock
                     while !gate.open.load(Ordering::Acquire)
@@ -169,8 +173,15 @@ fn run_gated<R: Send + 'static>(
                         gate.permits.fetch_sub(1, Ordering::AcqRel);
                     }
                     let Ok(e) = saman::recv(b, &rx) else { break };
-                    if matches!(&e, Event::Call(c) if c.path.as_deref() == Some(Path::new(gate.freeze))) {
-                        gate.open.store(false, Ordering::Release);
+                    if let Event::Call(c) = &e {
+                        calls += 1;
+                        if c.path.as_deref() == Some(Path::new(gate.freeze)) {
+                            frozen_at = Some(c.seq);
+                        }
+                        if frozen_at.is_some_and(|at| threads == 1 || calls > at) {
+                            frozen_at = None;
+                            gate.open.store(false, Ordering::Release);
+                        }
                     }
                     saman::lock(&into).push(e);
                 }
