@@ -276,8 +276,14 @@ impl Folder {
 
     /// The good closed layers that the merge of layer TOP leaves out: they are not in its chain, and the end of the merge
     /// forgets them with what their jobs built.
-    pub fn left_out(&self, _top: &str) -> Vec<String> {
-        vec![]
+    pub fn left_out(&self, top: &str) -> Vec<String> {
+        let chain = self.chain(top);
+        self.layers
+            .iter()
+            .filter(|l| matches!(l.state, LayerState::Closed { good: true, .. }))
+            .filter(|l| !chain.contains(&l.id))
+            .map(|l| l.id.clone())
+            .collect()
     }
 
     /// The depth of the chain of the newest good layer (0: none).

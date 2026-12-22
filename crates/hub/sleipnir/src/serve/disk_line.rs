@@ -12,14 +12,45 @@ pub(super) struct LayerEnd {
     pub kept: bool,
 }
 
+impl LayerEnd {
+    /// The layer of lease L as it is before its close, as one that is dropped; none: the job ran in no layer.
+    pub fn of(b: &saman::Blocking, l: &crate::sync::outputs::Lease) -> Option<LayerEnd> {
+        let layer = l.layer.as_ref()?;
+        Some(LayerEnd {
+            layer: format!("{}/{}", l.id, layer.name()),
+            bytes: crate::sync::register::blocks_bytes(b, &layer.upper),
+            kept: false,
+        })
+    }
+}
+
 /// The line for attempt WHO of stage STAGE, from its RESULT and the LAYERS it ran in.
 pub(super) fn line(
-    _who: &str,
-    _stage: &str,
-    _result: &serde_json::Value,
-    _layers: &[LayerEnd],
+    who: &str,
+    stage: &str,
+    result: &serde_json::Value,
+    layers: &[LayerEnd],
 ) -> String {
-    String::new()
+    let mut out = format!("sleipnir serve: {who} ({stage}): disk: ");
+    match (result["io_mib"].as_u64(), result["written_mib"].as_u64()) {
+        (Some(all), Some(written)) => {
+            let read = all.saturating_sub(written);
+            out += &format!("read {read} MiB, wrote {written} MiB");
+        }
+        _ => out += "not measured",
+    }
+    for l in layers {
+        let (mib, end) = (
+            l.bytes.div_ceil(1024 * 1024),
+            if l.kept {
+                "kept for a merge"
+            } else {
+                "dropped"
+            },
+        );
+        out += &format!("; layer {}: {mib} MiB, {end}", l.layer);
+    }
+    out
 }
 
 #[cfg(test)]

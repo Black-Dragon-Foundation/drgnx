@@ -5,6 +5,7 @@
 
 use super::attempts::{self, LOG, Meta};
 use super::calls::AttemptKey;
+use super::disk_line::LayerEnd;
 use super::platform::{self, Platform};
 use super::{BASE, CheckedOut, Config, OUTPUTS_MAX, PATCH_MAX, PoolLent, SyncIn, note, now_s};
 use crate::linux::jobexec;
@@ -430,12 +431,14 @@ impl Ctx {
 
     /// The attempt ended with RESULT: a pass or a red leaves its folders' manifests as built; any other end leaves them
     /// unknown (the next borrow touches them whole). A pass also removes from each folder the units its job did not use
-    /// ([`outputs::Pool::prune_unused`]); the result is the bytes that freed, by output name.
+    /// ([`outputs::Pool::prune_unused`]); the result is the bytes that freed, by output name. LAYERS gets each layer it ran
+    /// in, sized before its close, for the attempt's disk line.
     pub(super) fn release_pool(
         &self,
         b: &saman::Blocking,
         p: PoolLent,
         result: &serde_json::Value,
+        layers: &mut Vec<LayerEnd>,
     ) -> outputs::Released {
         let Some(mut pool) = self.pool(b) else {
             return outputs::Released::default();
@@ -446,6 +449,7 @@ impl Ctx {
             .into_iter()
             .partition(|l| l.kind == outputs::LeaseKind::Scratch);
         for l in views {
+            layers.extend(LayerEnd::of(b, &l));
             note("the output pool's scratch", pool.release_scratch(b, l));
         }
         // any other end keeps the folder as the job left it, its manifest unknown, and counts it used by its stage
@@ -453,6 +457,7 @@ impl Ctx {
             let mut out = outputs::Released::default();
             for l in leases {
                 if l.layer.is_some() {
+                    layers.extend(LayerEnd::of(b, &l));
                     let output = l.output.clone();
                     match pool.release_layer(b, l, &[], (false, None)) {
                         Ok(end) => out.ends.push((output, end)),
@@ -478,8 +483,13 @@ impl Ctx {
             // attempt's fact says which
             if l.layer.is_some() {
                 let output = l.output.clone();
+                let size = LayerEnd::of(b, &l);
                 match pool.release_layer(b, l, &p.tree, (true, cost)) {
-                    Ok(end) => out.ends.push((output, end)),
+                    Ok(end) => {
+                        let kept = end == outputs::End::Closed { good: true };
+                        layers.extend(size.map(|s| LayerEnd { kept, ..s }));
+                        out.ends.push((output, end));
+                    }
                     Err(e) => note("the output pool's layer", Err::<(), _>(&e)),
                 }
                 continue;

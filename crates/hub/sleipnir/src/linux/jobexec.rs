@@ -1158,7 +1158,11 @@ fn judge_run(
             .sum()
             .saturating_sub(before.io.sum())
             .div_ceil(1024 * 1024),
-        written_mib: 0,
+        written_mib: after
+            .io
+            .written
+            .saturating_sub(before.io.written)
+            .div_ceil(1024 * 1024),
         mem_overshoot_mib: None,
         peaks: vec![],
         cache: None,

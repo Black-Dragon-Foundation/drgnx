@@ -738,20 +738,34 @@ impl IoBytes {
 
 /// What a cgroup read and wrote on the disks, from the TEXT of its `io.stat`, with the devices of SYS. The one reader of
 /// that file.
-pub fn io_stat(_b: &saman::Blocking, text: &str, _sys: &Path) -> IoBytes {
-    let mut all = IoBytes::default();
+///
+/// The kernel counts a byte at each device of a stack (an encrypted disk: at the mapper and at the disk under it), and
+/// compressed swap in memory is a device too. So a virtual device (`/sys/dev/block/MAJ:MIN` leads to `devices/virtual`)
+/// counts nothing beside a real one. A cgroup with virtual devices only (a multipath head hides its paths) counts the
+/// one that moved the most. A device that SYS does not name is a real one.
+pub fn io_stat(b: &saman::Blocking, text: &str, sys: &Path) -> IoBytes {
+    let mut real: Option<IoBytes> = None;
+    let mut busiest = IoBytes::default();
     for line in text.lines() {
         let n = |k: &str| {
             line.split(' ')
                 .find_map(|w| w.strip_prefix(k)?.parse::<u64>().ok())
                 .unwrap_or(0)
         };
-        all = all.plus(IoBytes {
+        let one = IoBytes {
             read: n("rbytes="),
             written: n("wbytes="),
-        });
+        };
+        let device = line.split(' ').next().unwrap_or_default();
+        let is_virtual = eitri::fs::read_link(b, sys.join("dev/block").join(device))
+            .is_ok_and(|to| to.components().any(|c| c.as_os_str() == "virtual"));
+        if !is_virtual {
+            real = Some(real.unwrap_or_default().plus(one));
+        } else if one.sum() > busiest.sum() {
+            busiest = one;
+        }
     }
-    all
+    real.unwrap_or(busiest)
 }
 
 /// The window of every PSI trigger, µs. The kernel accepts a trigger from an unprivileged user only when its window is

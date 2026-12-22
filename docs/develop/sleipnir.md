@@ -689,8 +689,25 @@ arrives; `jobs/peaks` reads those files (no migration). The pattern travels as `
 ### `result.json` (`linux::result`)
 
 `ResultJson { verdict, step?, infra, counts { ran, passed, failed, skipped, crashed }, rows [{ name, verdict, attempt,
-machine }], failing, machine, grant, wall_s, cpu_s, mem_peak_mib, peak_with_cache_mib, disturbed, log }`. The CPU time
-is the job slice's (`cpu.stat`).
+machine }], failing, machine, grant, wall_s, cpu_s, mem_peak_mib, peak_with_cache_mib, io_mib, written_mib, disturbed,
+log }`. The CPU time is the job slice's (`cpu.stat`).
+
+**What a job writes (`io_mib`, `written_mib`).** `io_mib` is what the job read and wrote on the disks, `written_mib` the
+part it wrote. The kernel counts a byte at each device of a stack: an encrypted disk gives two equal lines in `io.stat`,
+and compressed swap in memory (zram) a third. `probe::io_stat`, the one reader of that file, counts the real disks only
+(`/sys/dev/block/MAJ:MIN` tells a virtual device); a cgroup with virtual devices only counts the busiest. Results of
+runners before this change hold about twice the bytes on such a machine, so a stage's expected MiB/s falls as new rows
+come in. The page cache writes later, so bytes that the kernel writes back after the job's end are not in its result.
+
+At each attempt's end `serve` writes one line (`serve::disk_line`): the bytes read, the bytes written, and each layer the
+job ran in with the bytes its upper folder takes at the close and its end. `kept for a merge` is a good layer; `dropped`
+is one that no merge takes (the job did not end well, it wrote nothing, or it was a scratch view). A merge then says
+which layer it took (`layer lK merged`), and one line for each good layer beside its chain, which the merge loses
+(`good layer lK dropped`, with its size): the folder and layer names are the ones of the attempt's line, so a lost layer
+leads to the job that built it. Tests: `a_stacked_devices_bytes_count_once`, `each_disk_counts`,
+`a_machine_with_virtual_devices_only_counts_the_busiest`, `the_result_says_what_the_job_wrote`,
+`the_line_names_reads_writes_and_each_layers_end`, `an_attempt_with_no_figures_says_so`,
+`a_merge_names_the_good_layers_it_leaves_out`.
 
 **The memory peak (`mem_peak_mib`)** is the job's non-reclaimable memory, one definition on every OS
 (`forseti::HistRow::mem_peak_mib`): never its page cache. On Linux it is `anon + shmem + (kernel − slab_reclaimable)` of the job

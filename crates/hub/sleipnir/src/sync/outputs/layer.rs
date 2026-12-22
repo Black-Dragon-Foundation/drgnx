@@ -766,6 +766,16 @@ impl Pool {
             }
         }
         let renames_s = lap.secs();
+        // what the merge loses: good layers beside its chain. Sized here, before the lock (the walk is a disk act, and no
+        // layer opens in a folder that merges), and said once the end is on record
+        let left_out: Vec<(String, u64)> = rec
+            .left_out(&top)
+            .into_iter()
+            .map(|l| {
+                let bytes = crate::sync::register::blocks_bytes(b, &dir.join(LAYERS).join(&l));
+                (l, bytes)
+            })
+            .collect();
         let lap = stund::Lap::start();
         let Some(_gate) = partition_lock(b, &dir) else {
             return Some((Finish::Failed, calls.tally()));
@@ -802,6 +812,12 @@ impl Pool {
             lap.secs(),
             calls.words()
         );
+        for (l, bytes) in left_out {
+            annall::eline!(
+                "the output pool: {id}: good layer {l} dropped ({} MiB): the merge of {top} does not hold it",
+                bytes.div_ceil(1024 * 1024)
+            );
+        }
         Some((Finish::Merged, tally))
     }
 
