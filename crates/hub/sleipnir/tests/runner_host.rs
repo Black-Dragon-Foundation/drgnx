@@ -343,6 +343,7 @@ fn spec(id: &str, j: &JobDir, argv: Vec<String>) -> JobExec {
         report: None,
         keyed: false,
         no_trace: None,
+        own: None,
         parser: Parser::Exit,
         expect: forseti::Expect::default(),
         grant: forseti::Grant {

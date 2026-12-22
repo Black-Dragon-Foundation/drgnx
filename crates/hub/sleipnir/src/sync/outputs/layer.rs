@@ -1108,6 +1108,12 @@ impl Pool {
         let Some(layer) = l.layer.clone() else {
             return Err(villa::Error::internal("a lease with no layer"));
         };
+        // a job that did not end well may have lost its job-exec before the unmount of the runner's own mount of its
+        // layer (a stop of its unit): the layer's owner unmounts it here (no sync: `volatile`), before the layer closes.
+        // A pass or a red: job-exec unmounted it before it wrote the result
+        if !finished {
+            crate::linux::ownmount::unmount(b, &crate::linux::ownmount::point(&layer.work));
+        }
         let part = l.dir.parent().unwrap_or(&l.dir).to_path_buf();
         let mut reg = Register::open(b, &self.root)?;
         let rule = Pool::prune_of(&reg, &l.id);

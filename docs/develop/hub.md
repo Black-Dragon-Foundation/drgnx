@@ -6721,7 +6721,8 @@ builds and copies start when placement holds the consumer on a machine.
 A stage's tree is the frozen tree, shared read-only by the stages of one slot key, and real projects write all over it:
 cargo makes `Cargo.lock`, pytest and gotestsum write `junit.xml` at the top, pnpm links `node_modules` into every
 workspace package, a lint runs `cmake -B build-lint`. So every container stage attempt gets a private writable layer
-over its tree: podman's overlay volume, `-v SLOT:/work:O,upperdir=U,workdir=W`, the slot as the lower layer and U, W in
+over its tree: the runner's own `volatile` overlay (sleipnir.md, "The job's own mounts"), the slot as the lower layer
+and U, W in
 the attempt's folder on the runner's disk (`tree.upper`, `tree.work`; here, in the job's folder). A local container
 stage gets the same over the worktree, so a run never changes the tree whose key it ran on.
 

@@ -1546,6 +1546,34 @@ fn a_restart_unmounts_the_stack_of_a_view_no_job_holds() {
     .unwrap();
 }
 
+// [D] (fix/c53-volatile) A restart closes a writer's layer that no job holds: the runner's own `volatile` mount of the
+// layer (its work folder's `.mnt`) is unmounted, read from the record before the restart closes it.
+#[test]
+fn a_restart_unmounts_the_own_mount_of_a_layer_no_job_holds() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = layered(b, root.path());
+        let (l, _) = at_stage(b, &mut p, &[("a.rs", "1")], "compile");
+        let layer = l.layer.clone().unwrap();
+        let own = crate::linux::ownmount::OwnMount {
+            lowers: vec![l.path.clone()],
+            upper: layer.upper.clone(),
+            work: layer.work.clone(),
+        };
+        let at = crate::linux::ownmount::mount(b, &own, None).unwrap();
+        let mark = at.join(crate::linux::ownmount::TEST_MARK);
+        assert!(eitri::fs::present(b, &mark), "the layer is mounted");
+        drop(l);
+        let mut reg = Register::open(b, root.path()).unwrap();
+        crate::sync::guard::restart(b, &mut reg);
+        assert!(
+            !eitri::fs::present(b, &mark),
+            "the restart unmounts the layer it closes"
+        );
+    })
+    .unwrap();
+}
+
 // [D] (P6 B; the settle scheduler's chains) The stack is a read-only overlay of the closed layers' uppers (the chain, its
 // top first) over the folder's data, mounted in podman's user and mount namespace, in the folder; a path an option string
 // can't carry, or one outside the folder, is refused.

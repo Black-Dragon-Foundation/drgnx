@@ -14,6 +14,7 @@ pub mod confined;
 pub mod netcheck;
 /// a stage's own writable layer over its read-only tree, and where its report is (pure but the folders it makes)
 pub mod overlay;
+pub mod ownmount;
 pub mod parse;
 pub mod phases;
 pub mod podman;

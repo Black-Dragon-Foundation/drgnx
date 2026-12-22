@@ -95,6 +95,19 @@ pub struct JobExec {
     /// Why the job is not recorded (recorded keys): its slot does not hold the tree the hub keyed. The recorder reads it.
     #[serde(default)]
     pub no_trace: Option<forseti::recorded::NoTraceReason>,
+    /// The container is made before the command and its layers are the runner's own mounts
+    /// ([`crate::linux::ownmount`]): job-exec runs the create, mounts them with the container's label, then runs `argv`
+    /// (which starts it), and unmounts them when the command has ended. None: `argv` runs the container itself.
+    #[serde(default)]
+    pub own: Option<OwnStart>,
+}
+
+/// A container that starts after the runner's own mounts of its layers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OwnStart {
+    /// `podman create ...`, after `podman`.
+    pub create: Vec<String>,
+    pub mounts: Vec<crate::linux::ownmount::OwnMount>,
 }
 
 /// What the job helper serves the job: `sleipnir job-helper` in the job's own service, ended with job-exec.
@@ -684,8 +697,18 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
             stderr: draugr::Redirect::Inherit,
             ..draugr::Opts::default()
         };
-        match draugr::spawn_direct(b, &job, &opts) {
-            Err(e) => seen.setup = Some(format!("{}: {e}", spec.argv[0])),
+        // a container with layers of the runner's own is made and its layers mounted first; the command starts it
+        let made = match &spec.own {
+            Some(o) => crate::linux::ownmount::create_and_mount(b, &o.create, &env, &o.mounts)
+                .map(|_| ())
+                .map_err(|e| format!("the container's own mounts: {e}")),
+            None => Ok(()),
+        };
+        let spawned = made.and_then(|()| {
+            draugr::spawn_direct(b, &job, &opts).map_err(|e| format!("{}: {e}", spec.argv[0]))
+        });
+        match spawned {
+            Err(e) => seen.setup = Some(e),
             Ok(mut child) => {
                 // the loop waits for a word, not a tick: the command's end (a pidfd), a file made in the attempt's folder
                 // (the scheduler's kill reason) and a write of the slice's `memory.events` (a limit counted); the three
@@ -796,6 +819,11 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
     }
     if commanded {
         rows.push(phases::row(name::COMMAND, &command_lap));
+    }
+    // the container has ended: the layers of the runner's own are unmounted (`volatile`: no sync, milliseconds) before
+    // the results are read from their uppers and the output pool merges or drops them
+    if let Some(o) = &spec.own {
+        crate::linux::ownmount::unmount_all(b, &o.mounts);
     }
     let results_lap = stund::Lap::start();
     let mut recorded = None;
@@ -1175,6 +1203,7 @@ mod tests {
             helper: None,
             cache_stats: None,
             no_trace: None,
+            own: None,
         }
     }
 
