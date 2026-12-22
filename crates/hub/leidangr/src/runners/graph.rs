@@ -523,27 +523,59 @@ pub fn at_db(c: &urdr::Connection, at: u64, max_rows: Option<u64>) -> Result<Gra
     Ok(g)
 }
 
-/// Drops the events older than DAYS (`retention.graph-event-days`) before NOW, and returns how many went. What was true
-/// just before the cut is written back as `add`s one second before it, so a replay from the oldest event kept is still
-/// right (the next prune drops and writes them again).
-pub fn prune(c: &urdr::Connection, now: u64, days: u64) -> Result<usize, urdr::Error> {
-    let cut = now.saturating_sub(days.saturating_mul(24 * 3600));
-    if cut == 0 {
-        return Ok(0);
+/// How many events one step of a [`Prune`] reads.
+pub const PRUNE_ROWS: usize = 10_000;
+
+/// The prune of `graph_event`: the events older than some days (`retention.graph-event-days`) go, and what was true just
+/// before the cut stays as `add`s one second before it, so a replay from the oldest event kept is still right.
+#[derive(Debug)]
+pub struct Prune {
+    /// Every event before this time is the prune's.
+    cut: u64,
+    /// How many events it has taken.
+    taken: usize,
+}
+
+impl Prune {
+    pub fn new(now: u64, days: u64) -> Prune {
+        Prune {
+            cut: now.saturating_sub(days.saturating_mul(24 * 3600)),
+            taken: 0,
+        }
     }
-    let alive = at_db(c, cut - 1, None)?;
-    let n = c.execute("delete from graph_event where at < ?1", [cut as i64])?;
-    let carried: Vec<Event> = alive
-        .edges
-        .into_iter()
-        .map(|edge| Event {
-            at: cut - 1,
-            add: true,
-            edge,
-        })
-        .collect();
-    save(c, &carried)?;
-    Ok(n)
+
+    /// How many events before the cut it has taken so far.
+    pub fn taken(&self) -> usize {
+        self.taken
+    }
+
+    /// One step over C, of ROWS events at most, in the caller's transaction. Whether there is more to do.
+    pub fn step(&mut self, c: &urdr::Connection, _rows: usize) -> Result<bool, urdr::Error> {
+        if self.cut == 0 {
+            return Ok(false);
+        }
+        let alive = at_db(c, self.cut - 1, None)?;
+        self.taken += c.execute("delete from graph_event where at < ?1", [self.cut as i64])?;
+        let carried: Vec<Event> = alive
+            .edges
+            .into_iter()
+            .map(|edge| Event {
+                at: self.cut - 1,
+                add: true,
+                edge,
+            })
+            .collect();
+        save(c, &carried)?;
+        Ok(false)
+    }
+}
+
+/// A whole [`Prune`] at NOW, step after step: how many events it took.
+#[cfg(test)]
+pub(super) fn prune(c: &urdr::Connection, now: u64, days: u64) -> Result<usize, urdr::Error> {
+    let mut p = Prune::new(now, days);
+    while p.step(c, PRUNE_ROWS)? {}
+    Ok(p.taken())
 }
 
 #[cfg(test)]
@@ -760,6 +792,91 @@ mod tests {
                     .iter()
                     .any(|e| e.rel == Rel::WaitsFor)
             );
+        })
+        .unwrap();
+    }
+
+    /// 60 days of events, one a day, over three edges that come and go: an `add` of an edge that is there, a `del` of one
+    /// that is not, and two events of one second are among them.
+    fn busy_history() -> Vec<Event> {
+        let day = 24 * 3600;
+        let mut out = vec![];
+        for n in 0..60u64 {
+            let edge = Edge {
+                from: format!("job:{}", n * 7 % 3),
+                to: "slot:desk/1".into(),
+                rel: Rel::RunsIn,
+                note: String::new(),
+            };
+            out.push(Event {
+                at: n * day,
+                add: n % 5 != 3,
+                edge: edge.clone(),
+            });
+            if n % 11 == 0 {
+                out.push(Event {
+                    at: n * day,
+                    add: n % 2 == 0,
+                    edge,
+                });
+            }
+        }
+        out
+    }
+
+    /// [D] a fresh jobs.db: whatever number of steps a prune has made when it stops (the hub's stop, a forced end), the
+    /// graph of every kept time is the one it was; a new prune ends the work, and leaves the state before the cut as
+    /// `add`s one second before it, once for each edge.
+    #[test]
+    fn a_prune_that_stops_after_any_step_leaves_every_kept_time_right() {
+        saman::entry(|b| {
+            let day = 24 * 3600;
+            let (now, days) = (60 * day, 14);
+            let cut = now - days * day;
+            let events = busy_history();
+            let times: Vec<u64> = (0..=days).map(|d| cut + d * day).collect();
+            let before = events.iter().filter(|e| e.at < cut).count();
+            for size in [1usize, 2, 3, 7, 1000] {
+                let whole = before.div_ceil(size);
+                for stop in 0..=whole {
+                    let d = tempfile::tempdir().unwrap();
+                    let c = db(b, d.path());
+                    save(&c, &events).unwrap();
+                    let same = |what: &str| {
+                        for t in &times {
+                            assert_eq!(
+                                at_db(&c, *t, None).unwrap().edges,
+                                at(&events, *t).edges,
+                                "{what}: {size} rows a step, {stop} steps, at {t}"
+                            );
+                        }
+                    };
+                    let mut p = Prune::new(now, days);
+                    for n in 0..stop {
+                        let seen = p.taken();
+                        let more = p.step(&c, size).unwrap();
+                        assert!(p.taken() - seen <= size, "a step reads {size} rows at most");
+                        assert_eq!(more, n + 1 < whole, "{size} rows a step, step {n}");
+                    }
+                    same("stopped");
+                    let mut p = Prune::new(now, days);
+                    while p.step(&c, size).unwrap() {}
+                    same("ended");
+                    let old: Vec<(i64, String, String)> = c
+                        .prepare("select at, kind, src from graph_event where at < ?1 order by src")
+                        .unwrap()
+                        .query_map([cut as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                        .unwrap()
+                        .collect::<Result<_, _>>()
+                        .unwrap();
+                    let kept: Vec<(i64, String, String)> = at(&events, cut - 1)
+                        .edges
+                        .iter()
+                        .map(|e| (cut as i64 - 1, "add".into(), e.from.clone()))
+                        .collect();
+                    assert_eq!(old, kept, "{size} rows a step, {stop} steps");
+                }
+            }
         })
         .unwrap();
     }

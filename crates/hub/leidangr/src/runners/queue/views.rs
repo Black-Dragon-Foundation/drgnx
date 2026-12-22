@@ -636,6 +636,34 @@ impl Queue {
         );
     }
 
+    /// One step of the prune P of `graph_event`, as a batch of its own; the next one is sent only after the commit of this
+    /// one (the writer's message), behind what came to the writer meanwhile. So the table's size never holds the writer,
+    /// and a stop waits for one step at most: the next run of the retention does the rest.
+    pub(super) fn graph_prune_in(&self, st: &mut Core, mut p: super::graph::Prune) {
+        let (done, stepped) = std::sync::mpsc::channel();
+        Self::persist(
+            st,
+            Box::new(move |c| {
+                let more = p.step(c, super::graph::PRUNE_ROWS)?;
+                saman::delivered(done.send((p, more)), "a step of the graph's prune");
+                Ok(())
+            }),
+        );
+        let mail = self.mail.clone();
+        st.store.on_writer(move |_| match stepped.try_recv() {
+            Ok((p, true)) => mail.tell(Msg::Setup(Box::new(
+                move |_b: &saman::Blocking, q: &Queue, st: &mut Core| q.graph_prune_in(st, p),
+            ))),
+            Ok((p, false)) => {
+                tracing::info!(
+                    graph_events = p.taken(),
+                    "runners: the job store's retention of the graph's events ran"
+                );
+            }
+            Err(e) => tracing::warn!("runners: a step of the graph's prune gave no answer: {e}"),
+        });
+    }
+
     /// This machine's switches ([`LocalRunner`]): the ones given in P are set (`heavy_for_min` 0 clears its own), then
     /// all of them are returned as they stand at NOW. Nothing given only reads. The registry's record
     /// of this machine is the one store of them (`Registry::switch` writes it first); the runner's atomics are its copy,

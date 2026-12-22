@@ -118,6 +118,7 @@ impl Queue {
             if let Err(e) = st.store.retain(bounds, now) {
                 tracing::warn!("runners: the job store's retention: {}", e.message());
             }
+            self.graph_prune_in(st, super::graph::Prune::new(now, bounds.graph_event_days));
         }
         let names: Vec<String> = st.runners.keys().cloned().collect();
         for name in names {
