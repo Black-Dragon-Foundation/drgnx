@@ -1262,6 +1262,26 @@ fn format_fs(f: &Value) -> Vec<String> {
     out
 }
 
+/// A `reclaim`'s whole list: FIRST is the answer at offset 0; while the list holds fewer than the plan's `total`, NEXT
+/// answers the page at the next offset (a dry run only: a real order is sent once). A page that adds nothing ends it (the
+/// plan changed between the calls). Returns the ids and the total.
+pub fn reclaim_pages(
+    first: &Value,
+    _next: &mut dyn FnMut(u64) -> villa::Result<Value>,
+) -> villa::Result<(Vec<String>, u64)> {
+    let ids = |v: &Value| -> Vec<String> {
+        v["ids"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    Ok((ids(first), first["total"].as_u64().unwrap_or(0)))
+}
+
 /// What `remove` without `--yes` says.
 fn remove_note(name: &str) -> String {
     format!(
@@ -1666,6 +1686,22 @@ mod tests {
 
     fn p(args: &[&str]) -> villa::Result<RunnerCommand> {
         parse(args.iter().map(OsString::from))
+    }
+
+    /// [D] pure (the desktop, 2026-12-22: a reclaim of 573 items answered 256, cut to the wire's cap with no word) A dry
+    /// reclaim lists the whole plan: the pages after the first are asked by offset until the list holds the total.
+    #[test]
+    fn a_dry_reclaim_pages_through_the_whole_plan() {
+        let first = json!({"ids": ["a", "b"], "total": 3, "dry_run": true});
+        let mut asked = vec![];
+        let (ids, total) = reclaim_pages(&first, &mut |offset| {
+            asked.push(offset);
+            Ok(json!({"ids": ["c"], "total": 3, "dry_run": true}))
+        })
+        .unwrap();
+        assert_eq!(ids, ["a", "b", "c"]);
+        assert_eq!(total, 3);
+        assert_eq!(asked, [2]);
     }
 
     /// [D] pure: `runner net` takes at most one runner and `--json`; its text shows each interface with its kind, state and

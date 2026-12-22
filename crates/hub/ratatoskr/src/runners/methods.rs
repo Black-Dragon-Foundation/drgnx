@@ -844,6 +844,7 @@ pub async fn reclaim(f: &Front, _: &Caller, p: ReclaimParams) -> Result<Reclaime
     Ok(Reclaimed {
         ids: plan.into_iter().map(|e| e.id).collect(),
         dry_run: p.dry_run,
+        total: 0,
     })
 }
 

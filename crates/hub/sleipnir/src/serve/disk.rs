@@ -1982,13 +1982,61 @@ mod tests {
             queued: ["build:queued".to_string()].into(),
             ..Default::default()
         };
-        let plan = reclaim_plan(&items, &pins, &builtin(500 * GB), NOW);
+        let mut policy = builtin(500 * GB);
+        let cache = forseti::disk::policy::KindPolicy {
+            max_age_s: Some(7 * 86_400),
+            ..policy.kind(ItemKind::Cache)
+        };
+        policy.kinds.insert(ItemKind::Cache, cache);
+        let plan = reclaim_plan(&items, &pins, &policy, NOW);
         assert_eq!(
             plan.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
             ["cache:old"]
         );
         assert_eq!(plan[0].why, fplan::Why::Ordered("reclaim".into()));
         assert_eq!(plan[0].rule, "reclaim");
+    }
+
+    // [D] pure (the desktop, 2026-12-22: a `reclaim` with only `disk.kinds.output.max-age = 1m` removed 69 artifacts and
+    // 14 slots, every item not pinned) A `reclaim` takes only what is past its kind's `max-age`, as the guide says: an old
+    // output goes, a young one stays, and a kind with no `max-age` (an artifact here) is never taken, however old.
+    #[test]
+    fn a_reclaim_takes_only_what_is_past_its_kinds_max_age() {
+        const NOW: u64 = 100 * 86_400;
+        let entry = |id: &str, kind: ItemKind, age: u64| forseti::disk::value::Entry {
+            item: DiskItem {
+                last_used: NOW - age,
+                created: NOW - age,
+                bytes: GB,
+                ..item(id.into(), kind)
+            },
+            cost_s: None,
+            uses: 1.0,
+            decayed_at: NOW - age,
+        };
+        let items = vec![
+            entry("output:old", ItemKind::Output, 3600),
+            entry("output:young", ItemKind::Output, 30),
+            entry("artifact:old", ItemKind::Artifact, 30 * 86_400),
+        ];
+        let mut policy = builtin(500 * GB);
+        let output = forseti::disk::policy::KindPolicy {
+            max_age_s: Some(60),
+            min_age_s: 0,
+            ..policy.kind(ItemKind::Output)
+        };
+        policy.kinds.insert(ItemKind::Output, output);
+        let artifact = forseti::disk::policy::KindPolicy {
+            max_age_s: None,
+            min_age_s: 0,
+            ..policy.kind(ItemKind::Artifact)
+        };
+        policy.kinds.insert(ItemKind::Artifact, artifact);
+        let plan = reclaim_plan(&items, &PlanPins::default(), &policy, NOW);
+        assert_eq!(
+            plan.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["output:old"]
+        );
     }
 
     // [D] pure (spec §5.5): the wait text of a job that waits on the disk guard comes from the pass's plan: the step of

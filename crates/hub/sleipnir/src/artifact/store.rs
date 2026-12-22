@@ -72,6 +72,8 @@ pub enum CrashPoint {
     BeforeRename,
     /// After the rename, before the item is `Made`.
     AfterRename,
+    /// Not a stop: `blobs::share` fails (a disk error) and the commit goes on with the files unshared.
+    ShareFails,
 }
 
 /// What [`Store::begin`] answers: a part to build into, or the folder of the key's committed artifact. A key names the
@@ -880,6 +882,33 @@ mod tests {
                 "one",
                 "the winner's folder stays"
             );
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root (the manager, 2026-12-22: a fetch committed after a share that failed was recorded with the digest
+    // of a file it did not hold) A commit whose share failed records no digest: the register never names a digest that
+    // only that pass saw, so no use trusts it (`held` finds none and the artifact is made again; a copy hashes its files).
+    #[test]
+    fn a_commit_whose_share_failed_records_no_digest() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let store = Store::at(t.path());
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let mut part = store
+                .begin(b, "p", Variant::Gate, "fetch", &key('f'))
+                .unwrap()
+                .part()
+                .unwrap();
+            eitri::fs::write(b, part.path().join("f"), "one").unwrap();
+            part.crash_at(CrashPoint::ShareFails);
+            let id = part.item_id();
+            let done = part.commit(b, &mut reg, 5).expect("the commit goes on");
+            assert!(
+                eitri::fs::present(b, done.join("f")),
+                "the files are committed"
+            );
+            assert_eq!(reg.digest_of(&id), None, "no digest of a share that failed");
         })
         .unwrap();
     }

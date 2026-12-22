@@ -392,6 +392,56 @@ mod tests {
         .unwrap();
     }
 
+    // [D] tmpfs root (the desktop, 2026-12-22 07:56: a serve restart stopped a deps commit inside its share; the resumed
+    // commit of the same part hashed the side name the dead share left, then lost it, and the fetch was recorded with a
+    // digest of a file it did not hold, not shared): a part that holds the side name of a share that died is committed as
+    // the tree without it, each file a link of its blob. A file of that suffix with no file beside it is the job's own.
+    #[test]
+    fn a_commit_after_a_share_that_died_drops_the_side_name_it_left() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            let mut reg = Register::open(b, root).unwrap();
+            let first = commit(b, root, &mut reg, 'a', &[("src/mod.rs", b"tokio", 0o444)]);
+            let part = Store::at(root)
+                .begin(b, "p", Variant::Gate, "fetch", &key('b'))
+                .unwrap()
+                .part()
+                .unwrap();
+            file(b, &part.path().join("src/mod.rs"), b"tokio", 0o444);
+            // what a share stopped between its link and its rename leaves beside the file
+            let blob = root.join(DIR).join(name(&sha_of(b"tokio"), 0o444));
+            eitri::fs::hard_link(b, &blob, part.path().join("src/mod.rs.drgnx-link")).unwrap();
+            file(b, &part.path().join("own.drgnx-link"), b"mine", 0o444);
+            let id = part.item_id();
+            let done = part.commit(b, &mut reg, 6).unwrap();
+            assert!(
+                !eitri::fs::present(b, done.join("src/mod.rs.drgnx-link")),
+                "no side name in the artifact"
+            );
+            assert_eq!(
+                meta(b, &done.join("src/mod.rs")).ino(),
+                meta(b, &first.join("src/mod.rs")).ino(),
+                "the file is a link of its blob"
+            );
+            assert!(
+                eitri::fs::present(b, done.join("own.drgnx-link")),
+                "a file of the suffix with nothing beside it stays"
+            );
+            // the digest is of the tree the artifact holds: the file and the job's own one, no side name
+            let tree = root.join("expect");
+            file(b, &tree.join("src/mod.rs"), b"tokio", 0o444);
+            file(b, &tree.join("own.drgnx-link"), b"mine", 0o444);
+            let want = crate::artifact::store::content_digest(b, &tree).unwrap();
+            assert_eq!(
+                reg.digest_of(&id),
+                Some(want),
+                "the digest holds no side name"
+            );
+        })
+        .unwrap();
+    }
+
     // [D] tmpfs root: the sweep removes a blob that no artifact holds and a part that nothing holds; a blob that an
     // artifact holds stays; a second sweep changes nothing (the restart is idempotent).
     #[test]
