@@ -28,12 +28,16 @@ ships, reads or writes. The user's side is [docs/guide/settings.md](../guide/set
   Nothing pending is stored in kv. A pending entry expires after `PENDING_WAIT` (120 s) with a notice; expiry is
   checked lazily, at the next `config/settings`, `config/changed` or confirm.
 - **Old files.** No code reads an old Lisp `settings.el`; the hub reads only the TOML files above.
-- **An edit applies at once.** `settings::watch` (started by `server::run` once the files are open) looks at the files'
-  stamps every second of real time (`Settings::files_changed`: the user, machine, served project and project-local
-  files) and reads them again (`Front::refresh_settings`) when one changed. A file that does not parse keeps the last
-  good values and gives its notice, as at start. It is a timer on `eykt::clock::real_interval`, not a file watcher, so
-  no served folder needs adding or removing as sessions come and go. Conformance:
+- **An edit applies at once.** `settings::watch` (started by `server::run` once the files are open) watches the folder of each
+  settings file (`Settings::watched_files`: the user, machine, served project and project-local files) with one
+  `dirwatch::Aim`. At each event, and each time a project is served, it looks at the files' stamps
+  (`Settings::files_changed`) and reads them again (`Front::refresh_settings`) when one changed. A file that does not
+  parse keeps the last good values and gives its notice, as at start. There is no timer. Conformance:
   `settings/a-file-edit-applies-without-a-restart`.
+- **A folder that is not there, or goes.** While a file's folder is not there, the nearest folder above it is watched for
+  the next name on the way down. A folder that is removed or renamed is an event, and the one made in its place is watched
+  from then on. The limit: a folder ABOVE the watched one that is renamed (`mv ~/.config x`) gives the watched folder no
+  event, so the files made in the new place are read when a session starts (it looks at the stamps too), not before.
 - **The disk keys.** `hattr::disk` defines every `disk.*` key (one decoder each, a role each: `Parent`, `Lowering`,
   `Share`) and `hattr::disk::apply` sets one field of a `forseti::disk::policy::RawPolicy`. Its `rules()` deny every key
   that is not `Lowering` at the `project` level (one notice per skipped key), and `norn::options::deny` has the prefix

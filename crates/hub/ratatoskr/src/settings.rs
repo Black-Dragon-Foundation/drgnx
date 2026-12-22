@@ -1,9 +1,9 @@
 //! The settings the hub reads itself live in `hattr`; this module re-exports them, so every `crate::settings::…` path
 //! still holds.  [`agents`] (the editors the agents' settings tools ask) lives in `kall`.
 
-use eitri::watch::{Kinds, Spec, Watch, watch_with};
+use crate::dirwatch::Aim;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use hattr::*;
@@ -22,7 +22,7 @@ pub fn watch(front: &Arc<crate::front::Front>, tree: &saman::tree::Tree) {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
     // its notices go to the editors, so it is a tracked task like any that writes to a client
     crate::clock::spawn_in(tree, "settings:watch", async move {
-        let mut dirs: HashMap<PathBuf, Watch> = HashMap::new();
+        let mut dirs: HashMap<PathBuf, Aim> = HashMap::new();
         loop {
             let hop = {
                 let settings = settings.clone();
@@ -71,49 +71,32 @@ pub fn watch(front: &Arc<crate::front::Front>, tree: &saman::tree::Tree) {
     });
 }
 
-/// The OS watches the folder of each settings file (the nearest folder that exists, for a file whose folder is not made
-/// yet: the folder's making is an event, and the next call watches deeper), and no other.
+/// The OS watches the folder of each settings file, and no other: DIRS has one [`Aim`] for each, which also hears a folder
+/// that is not made yet, goes, or is made again.
 fn follow(
     b: &saman::Blocking,
     settings: &Settings,
     tx: &tokio::sync::mpsc::UnboundedSender<()>,
-    dirs: &mut HashMap<PathBuf, Watch>,
+    dirs: &mut HashMap<PathBuf, Aim>,
 ) {
     let want: HashSet<PathBuf> = settings
         .watched_files()
         .iter()
-        .filter_map(|f| crate::dirwatch::nearest_folder(b, f.parent()?))
+        .filter_map(|f| f.parent().map(Path::to_path_buf))
         .collect();
     // a watch that is no longer wanted ends as it drops
     dirs.retain(|d, _| want.contains(d));
     for dir in want {
-        if dirs.contains_key(&dir) {
-            continue;
-        }
-        let spec = Spec {
-            path: dir.clone(),
-            kinds: Kinds::CHANGES,
-            recursive: false,
-        };
-        let told = tx.clone();
-        match watch_with(spec, move |_| {
-            if told.send(()).is_err() {
-                tracing::debug!("settings: the files' watch ended");
-            }
-        }) {
-            Ok(w) => {
-                dirs.insert(dir, w);
-            }
-            Err(e) => {
-                tracing::info!(dir = %dir.display(), "settings: a folder is not watched: {e}");
-            }
-        }
+        dirs.entry(dir.clone())
+            .or_insert_with(|| Aim::new(dir))
+            .aim(b, tx);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eitri::watch::{Kinds, Spec};
 
     /// Pattern C: the OS's queue is taken to its end (`Watch::flush`) before each look; no wait and no clock. The config
     /// folder goes and comes back before the task looks again: an edit in the new folder is heard.

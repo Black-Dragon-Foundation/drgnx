@@ -2,8 +2,8 @@
 //! an interval (`drgnx/AGENTS.md`, "Events, not timers"). It tells only that a change came, never what: the reader looks
 //! at the file again, so no copy of the file's state is kept here.
 //!
-//! [`DirWatch`] is for folders that are there. [`FolderWatch`] is for one folder that may not be there yet, may go, and may
-//! come back (a new home has no config folder).
+//! [`DirWatch`] is for folders that are there. [`Aim`] and [`FolderWatch`] are for one folder that may not be there yet, may
+//! go, and may come back (a new home has no config folder).
 
 use eitri::watch::{Kinds, Spec, Watch, watch_with};
 use std::ffi::OsStr;
@@ -60,13 +60,13 @@ impl DirWatch {
 }
 
 /// DIR, or the nearest folder above it that exists.
-pub fn nearest_folder(b: &saman::Blocking, dir: &Path) -> Option<PathBuf> {
+fn nearest_folder(b: &saman::Blocking, dir: &Path) -> Option<PathBuf> {
     dir.ancestors()
         .find(|d| eitri::fs::is_dir(b, d))
         .map(Path::to_path_buf)
 }
 
-/// The folder that a [`FolderWatch`] watches now.
+/// The folder that an [`Aim`] watches now.
 struct At {
     path: PathBuf,
     /// The OS watch hears nothing more, or lost events: the folder went, or the OS said that it lost some.
@@ -76,17 +76,65 @@ struct At {
 
 /// A watch on one folder's entries, whether the folder is there or not. While it is not there, the nearest folder above it
 /// is watched, and only for the next name on the way down: the making of that name is a word, and the reader's next
-/// [`aim`](Self::aim) watches deeper. A folder that goes is a word too.
+/// [`aim`](Self::aim) watches deeper. A folder that goes (removed or renamed) is a word too.
 ///
-/// The reader's loop is: `aim`, look, wait for [`changed`](Self::changed). The watch is made before the look, so a change in
-/// between is not lost.
-pub struct FolderWatch {
+/// A reader aims, looks, then waits for a word. The watch is made before the look, so a change in between is not lost.
+///
+/// The limit: when a folder ABOVE the watched one is renamed, the watched folder gets no event, so the watch stays on the
+/// folder that moved away. A watch on each folder up to the root would close it, and would wake the hub's watch thread for
+/// every change in folders that others own.
+pub struct Aim {
     dir: PathBuf,
     at: Option<At>,
-    tx: UnboundedSender<()>,
-    rx: UnboundedReceiver<()>,
     /// The last failure said, so one that stays is said once.
     failed: Option<String>,
+}
+
+impl Aim {
+    /// The watch of DIR. It hears nothing before the first [`aim`](Self::aim).
+    pub fn new(dir: PathBuf) -> Aim {
+        Aim {
+            dir,
+            at: None,
+            failed: None,
+        }
+    }
+
+    /// The folder itself is watched, and its watch still hears.
+    fn holds(&self) -> bool {
+        self.at
+            .as_ref()
+            .is_some_and(|at| at.path == self.dir && !at.over.load(Ordering::Acquire))
+    }
+
+    /// Watches the folder, or the nearest one above it while it is not there; its words go to TX. Nothing is done when that
+    /// is so already. A folder that cannot be watched (the inotify limit) is told in the log, and the next call tries
+    /// again: the reader goes on, for it may have other things to wait for.
+    pub fn aim(&mut self, b: &saman::Blocking, tx: &UnboundedSender<()>) {
+        if self.holds() {
+            return;
+        }
+        let failed = match aimed(b, &self.dir, self.at.take(), tx) {
+            Ok(at) => {
+                self.at = Some(at);
+                None
+            }
+            Err(e) => Some(e.message().to_owned()),
+        };
+        if let Some(e) = failed.as_ref().filter(|e| self.failed.as_ref() != Some(*e)) {
+            tracing::warn!(dir = %self.dir.display(), "the folder is not watched: {e}");
+        }
+        self.failed = failed;
+    }
+}
+
+/// An [`Aim`] with its own channel, for an async reader. Its loop is: `aim`, look, wait for [`changed`](Self::changed).
+pub struct FolderWatch {
+    dir: PathBuf,
+    /// None before the first [`aim`](Self::aim), and while one runs on its blocking thread.
+    aim: Option<Aim>,
+    tx: UnboundedSender<()>,
+    rx: UnboundedReceiver<()>,
 }
 
 impl FolderWatch {
@@ -95,38 +143,32 @@ impl FolderWatch {
         let (tx, rx) = unbounded_channel();
         FolderWatch {
             dir,
-            at: None,
+            aim: None,
             tx,
             rx,
-            failed: None,
         }
     }
 
-    /// Watches the folder, or the nearest one above it while it is not there. Nothing is done when that is so already. A
-    /// folder that cannot be watched (the inotify limit) is told in the log, and the next call tries again: the reader goes
-    /// on, for it may have other things to wait for.
+    /// [`Aim::aim`], on a blocking thread when there is something to do.
     pub async fn aim(&mut self) {
-        if self
-            .at
-            .as_ref()
-            .is_some_and(|at| at.path == self.dir && !at.over.load(Ordering::Acquire))
-        {
+        if self.aim.as_ref().is_some_and(Aim::holds) {
             return;
         }
-        let (dir, held, tx) = (self.dir.clone(), self.at.take(), self.tx.clone());
-        let aimed = crate::clock::blocking(move |b| aimed(b, &dir, held, &tx)).await;
-        let failed = match aimed {
-            Ok(Ok(at)) => {
-                self.at = Some(at);
-                None
+        let mut aim = self
+            .aim
+            .take()
+            .unwrap_or_else(|| Aim::new(self.dir.clone()));
+        let tx = self.tx.clone();
+        let aimed = crate::clock::blocking(move |b| {
+            aim.aim(b, &tx);
+            aim
+        });
+        match aimed.await {
+            Ok(aim) => self.aim = Some(aim),
+            Err(e) => {
+                tracing::warn!(dir = %self.dir.display(), "the folder is not watched: {e}");
             }
-            Ok(Err(e)) => Some(e.message().to_owned()),
-            Err(e) => Some(e.to_string()),
-        };
-        if let Some(e) = failed.as_ref().filter(|e| self.failed.as_ref() != Some(*e)) {
-            tracing::warn!(dir = %self.dir.display(), "the folder is not watched: {e}");
         }
-        self.failed = failed;
     }
 
     /// Waits for a word, then takes the ones that came with it.
@@ -204,7 +246,7 @@ mod tests {
 
     /// How many words W has now, once every event made before this call has been told.
     fn words(w: &mut FolderWatch) -> usize {
-        if let Some(at) = &w.at {
+        if let Some(at) = w.aim.as_ref().and_then(|a| a.at.as_ref()) {
             at._os.flush();
         }
         std::iter::from_fn(|| w.rx.try_recv().ok()).count()
@@ -252,6 +294,28 @@ mod tests {
             eitri::fs::remove_dir_all(b, &dir).unwrap();
             eitri::fs::create_dir(b, &dir).unwrap();
             assert_ne!(words(&mut w), 0, "the folder went");
+            w.aim().await;
+            eitri::fs::write(b, dir.join("a"), "x").unwrap();
+            assert_ne!(words(&mut w), 0, "a file in the new folder");
+        });
+    }
+
+    /// Pattern C, as above. A folder that is renamed went from where it was: the one that moved away is not heard, and the
+    /// one made in its place is.
+    #[test]
+    fn a_folder_made_in_the_place_of_a_renamed_one_is_heard() {
+        in_a_folder(async |b, home| {
+            let (dir, moved) = (home.join("config"), home.join("config.old"));
+            eitri::fs::create_dir(b, &dir).unwrap();
+            let mut w = FolderWatch::new(dir.clone());
+            w.aim().await;
+            eitri::fs::rename(b, &dir, &moved).unwrap();
+            assert_ne!(words(&mut w), 0, "the folder went");
+            w.aim().await;
+            eitri::fs::write(b, moved.join("a"), "x").unwrap();
+            assert_eq!(words(&mut w), 0, "a file in the folder that moved away");
+            eitri::fs::create_dir(b, &dir).unwrap();
+            assert_ne!(words(&mut w), 0, "the new folder");
             w.aim().await;
             eitri::fs::write(b, dir.join("a"), "x").unwrap();
             assert_ne!(words(&mut w), 0, "a file in the new folder");
