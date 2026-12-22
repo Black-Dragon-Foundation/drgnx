@@ -76,4 +76,24 @@ mod tests {
         })
         .unwrap();
     }
+
+    fn stop(db: CoordDb, b: &saman::Blocking) {
+        db.end(b);
+    }
+
+    #[test]
+    fn ended_through_an_end_helper_then_opened() {
+        let t = tempfile::tempdir().unwrap();
+        saman::entry(|b| {
+            let first = registry(b, t.path());
+            stop(first, b);
+            let again = registry(b, t.path());
+            super::end_test(again);
+            let last = registry(b, t.path());
+            last.end_now();
+            let after = registry(b, t.path());
+            drop(after);
+        })
+        .unwrap();
+    }
 }

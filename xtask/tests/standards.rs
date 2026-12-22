@@ -2049,3 +2049,28 @@ fn a_test_that_opens_a_store_again_with_no_end_between_is_refused() {
     })
     .unwrap();
 }
+
+/// `reopen-without-end` is enforced in every crate, marked `state` or not: a crate not marked `state` fails on each of
+/// its findings, which go when the file goes.
+#[test]
+fn reopen_without_end_is_enforced_on_a_crate_not_marked_state() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let table = ws.path().join("standards.toml");
+        let text = get(b, &table).unwrap();
+        put(
+            b,
+            &table,
+            text.replace(
+                "stately = { clean = true, state = true }",
+                "stately = { clean = true }",
+            ),
+        )
+        .unwrap();
+        let (_, with) = run(b, ws.path(), &[]);
+        eitri::fs::remove_file(b, ws.path().join("crates/hub/stately/src/reopen.rs")).unwrap();
+        let (_, without) = run(b, ws.path(), &[]);
+        assert_eq!(enforced(&with), enforced(&without) + 2, "{with}");
+    })
+    .unwrap();
+}
