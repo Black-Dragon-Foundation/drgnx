@@ -49,6 +49,17 @@ fn app_at(
     app
 }
 
+/// The next request that is not the start page's read of the hub's status (`drgnx::embedder`), which the app sends
+/// once the link is ready.
+async fn next_call(stub: &mut Stub) -> serde_json::Value {
+    loop {
+        let request = stub.next().await;
+        if request["method"] != "status" {
+            return request;
+        }
+    }
+}
+
 /// Waits until the hub link has told the UI thread something.
 async fn woken(app: &App) {
     let fd = app.inbox_fd().as_fd().try_clone_to_owned().unwrap();
@@ -113,7 +124,7 @@ fn the_editor_never_writes_a_settings_file(b) {
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
     assert_eq!(rt.block_on(stub.next())["method"], "bus/subscribe");
     assert_eq!(app.command(b, W, "zoom.app-in").unwrap(), Changed::Nothing);
-    assert_eq!(rt.block_on(stub.next())["method"], "settings/set");
+    assert_eq!(rt.block_on(next_call(&mut stub))["method"], "settings/set");
     // with no hub: the change is the editor's own, in memory
     let none = dir.path().join("none.sock");
     let mut alone = app_at(b, &rt, dir.path(), none);
@@ -154,7 +165,7 @@ fn a_zoom_change_goes_through_settings_set(b) {
     assert_eq!(rt.block_on(stub.next())["method"], "bus/subscribe");
     // the command asks the hub to write the user's file, and changes nothing here yet
     assert_eq!(app.command(b, W, "zoom.app-in").unwrap(), Changed::Nothing);
-    let set = rt.block_on(stub.next());
+    let set = rt.block_on(next_call(&mut stub));
     assert_eq!(set["method"], "settings/set");
     assert_eq!(set["params"]["key"], "ui.zoom");
     assert_eq!(set["params"]["level"], "user");
