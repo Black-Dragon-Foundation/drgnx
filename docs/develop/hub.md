@@ -5527,7 +5527,9 @@ A link lost while the hub restarts the runner's `serve` itself is no strike and 
 (every hub-made restart: `runner upgrade`, the update's bundle copy in `retry_stale` and `connect_all`, `check`, `set`,
 `feature`, the redial) marks `Remote::restarting` through `Queue::restart_planned` before it closes the old link, and
 its guard `RestartEnds` ends the mark through `Queue::restart_done` when it returns (c45 install, 2026-12-21: three
-losses in one `runner upgrade` benched the desktop).
+losses in one `runner upgrade` benched the desktop). One outage is one loss: a link that ends before its `hello-ok` (a
+dial that fails while the old `serve` still holds the runner folder) counts nothing (`LinkFacts::up`; desktop,
+2026-12-22: the lost link and the next dial's were two losses, and benched it).
 **The check** runs every 300 s per runner (`CHECK_EVERY_S`; `Queue::check_now` makes it due), on a ready or benched one:
 a `probe` frame (its `probe-result`: the contract's missing items, `check_limits`, the free disk), a canary attempt
 offered straight to the runner (job `health<runner><at>`, letters and digits as a runner takes a job id, `true` in
@@ -5567,7 +5569,11 @@ a day). `Remote::next_check` is 0 when no check is due. These make one due: a ru
 bundle after an upgrade included), a strike (`Queue::strike_of`), `runner check NAME`, a link that cut a check short, and
 `runner resume NAME` (for this machine also `runner switch --jobs on`). A pass leaves none due. A check that did not pass (no answer, or a fail) is due
 again after `RETRY_S`: the one timer left, set by that check alone, because a runner that did not answer, or is
-benched, tells nothing when it is well again. `CHECK_WAIT_S` is a one-shot deadline of a check (a peer that does not
+benched, tells nothing when it is well again. One such check has an event: a canary that ended `timeout` while the
+runner's last `state` said a pressure over its target (`StateFrame::over_target`, kept in `Facts::pressed`) is
+`Unknown`, not a failure, and the first `state` with the pressure under the target makes the next check due
+(`Remote::check_when_calm`), `RETRY_S` at the latest. A time-out with no such pressure, and any other end of a canary, is
+a failure. `CHECK_WAIT_S` is a one-shot deadline of a check (a peer that does not
 answer sends no event). A paused runner (`runner pause NAME`; this machine's `--jobs off` is its pause) is never
 checked and is offered no canary (`Queue::paused_in`); its due check waits for the resume. The clock skew rides the link's `ping` and `pong` frames, not a
 canary. `Queue::runner(name)` gives the row (`state`, `strikes`, `last`) and

@@ -257,6 +257,10 @@ pub fn judge(f: &Facts) -> Judged {
             (None, None) => unknown.push("the canary `true` didn't finish".into()),
         },
         Some(Verdict::Pass) => {}
+        Some(Verdict::Timeout) if f.pressed => unknown.push(
+            "the canary `true` passed its time limit under a pressure over the runner's target"
+                .into(),
+        ),
         Some(v) => failed.push(format!("the canary `true` ended {v}")),
     }
     match f.skew {

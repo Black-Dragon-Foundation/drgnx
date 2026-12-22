@@ -119,7 +119,9 @@ A runner you just added, or one with a new bundle, takes no job until its health
 once, and the list shows `unproven: its health check runs` meanwhile. When the check fails, the list says why
 (`unproven: its health check failed: …`); fix it and run `ratatoskr runner check NAME`, or wait for the next check five
 minutes later. A runner that passed is checked again only on an event: a new link, a failed job that counts as a strike
-against it, `ratatoskr runner check NAME`, or `ratatoskr runner resume NAME`. A paused runner is not checked.
+against it, `ratatoskr runner check NAME`, or `ratatoskr runner resume NAME`. A paused runner is not checked. A check
+whose test container ran out of time while the machine was over its memory, CPU or IO target proves nothing: it is no
+strike, and the runner is checked again when its pressure is under the target, after five minutes at the latest.
 
 ## Disk
 

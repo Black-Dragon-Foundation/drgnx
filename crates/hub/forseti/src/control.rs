@@ -424,6 +424,17 @@ pub fn holds_for<'a>(
 }
 
 impl StateFrame {
+    /// Whether the runner that said this frame holds, slows, sheds or freezes for a pressure over its target.
+    pub fn over_target(&self) -> bool {
+        match &self.state {
+            State::Fill => false,
+            State::Hold(reason)
+            | State::Slow { reason, .. }
+            | State::Shed { reason, .. }
+            | State::Freeze { reason, .. } => matches!(reason, Reason::Over { .. }),
+        }
+    }
+
     /// Whether the runner that said this frame may pull a job: in `fill`, while it drains with a backfill window, or
     /// while it holds for the disk's pressure and lets light jobs in. The runner's pull and the hub's standing pull read
     /// this one rule; which job a pull gets is [`holds_for`]'s.

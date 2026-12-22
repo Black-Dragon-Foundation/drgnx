@@ -656,6 +656,9 @@ struct Remote {
     /// user's `check now`, a check the link cut short, jobs switched on), and a check that passes leaves none due; one
     /// that did not pass (no answer, or a fail) is due again after [`health::RETRY_S`].
     next_check: u64,
+    /// The last check could not tell because the runner was over a pressure target ([`health::Facts::pressed`]): the first
+    /// state that says it is under it makes the next check due, which `next_check` bounds.
+    check_when_calm: bool,
     check: Option<Check>,
     /// The runner's clock against the hub's, from its last `pong`.
     skew: Option<health::Skew>,
@@ -2013,6 +2016,7 @@ impl Queue {
                 // its fitness (a bench, its strikes) is jobs.db's and holds; only the link starts again
                 link: LinkFacts::new_link(),
                 next_check: 0,
+                check_when_calm: false,
                 check: None,
                 skew: None,
                 slow: None,
