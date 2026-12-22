@@ -292,6 +292,8 @@ type CopyProbe = std::sync::Arc<dyn Fn(&saman::Blocking, &Path) -> villa::Result
 
 pub mod again;
 #[cfg(test)]
+mod choice_tests;
+#[cfg(test)]
 mod closest_tests;
 pub mod durable;
 #[cfg(test)]
@@ -2103,42 +2105,6 @@ mod tests {
             let b = lease(b2, &mut p, &key(Role::Author, None), "w2");
             assert_ne!(a.n, b.n, "both jobs got folder o{}", a.n);
             assert_ne!(a.path, b.path);
-        })
-        .unwrap();
-    }
-
-    #[test]
-    fn the_folder_that_built_this_worktree_comes_first_then_the_least_recently_used() {
-        saman::entry(|b2| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b2, root.path(), 3);
-            let k = key(Role::Author, None);
-            let (src, tree) = source(b2, &[("a.rs", "1")]);
-            let a = p
-                .borrow(b2, &k, &target(), src.path(), "wa", &tree)
-                .unwrap();
-            let b = p
-                .borrow(b2, &k, &target(), src.path(), "wb", &tree)
-                .unwrap();
-            let c = p
-                .borrow(b2, &k, &target(), src.path(), "wc", &tree)
-                .unwrap();
-            let (an, bn, cn) = (a.n, b.n, c.n);
-            // released in the order a, b, c: a is the least recently used
-            p.release(b2, a, "wa", &tree).unwrap();
-            p.release(b2, b, "wb", &tree).unwrap();
-            p.release(b2, c, "wc", &tree).unwrap();
-            let again = p
-                .borrow(b2, &k, &target(), src.path(), "wb", &tree)
-                .unwrap();
-            assert_eq!(again.n, bn, "the folder that built wb comes first");
-            p.release(b2, again, "wb", &tree).unwrap();
-            // wb's folder is now the most recent; a worktree no folder built takes the least recently used
-            let other = p
-                .borrow(b2, &k, &target(), src.path(), "wx", &tree)
-                .unwrap();
-            assert_eq!(other.n, an, "then the least recently used");
-            assert_ne!(other.n, cn);
         })
         .unwrap();
     }
