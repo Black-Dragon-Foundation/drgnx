@@ -4,7 +4,7 @@
 //! grow and no re-run could pass it.
 
 use forseti::ceiling::{AUTO, hard};
-use forseti::estimate::{RunMode, ShedHistory, WINDOW, of};
+use forseti::estimate::{RunMode, ShedHistory, of};
 use forseti::history::{HistRow, Reuse, RowSizing};
 use forseti::{Grant, Verdict};
 use proptest::prelude::*;
@@ -121,7 +121,7 @@ proptest! {
             .iter()
             .rev()
             .filter(|(_, d)| !*d)
-            .take(WINDOW)
+            .take(forseti::history::Counts::default().window)
             .map(|(p, _)| *p)
             .collect();
         let again = est(&rows);

@@ -229,12 +229,12 @@ a timer or a count of runs.
   `units` (the 20 biggest unit peaks). `queue::record_run` is the one writer; it prunes with `estimate::keep` in the same
   call, so the table and the queue's list agree. `keep(rows, settings)` keeps exactly the rows that a reader reads: the
   memory rows and the passes that `of` reads for each mode (a censored row only inside the window), the newest
-  `warm-hits` rows (the warm mode), the newest 20 undisturbed cold passes (`history::CPU_COLD_KEPT`, the CPU limit) and
+  `warm-hits` rows (the warm mode), the newest undisturbed cold passes (`jobs.sizing.history.cpu-cold-kept`, 20; the CPU limit) and
   the rows of the expected time and the disk need. So a prune never changes an estimate, the warm mode, the CPU limit
   or the expected time (a property test asserts it). The offer's guess (`predicted`) and its warm figure
   (`warm_figure_mib`) left the row and the table with the one estimator (jobs.db step 13): no reader was left.
-- **The key estimate** (`estimate::of(rows, RunMode, &ShedHistory, evict_max) -> KeyEstimate`, pure; allocator design
-  5.2): the one formula for each figure, read from the newest `WINDOW` (20) rows of the run mode (warm: a folder at the
+- **The key estimate** (`estimate::of(rows, RunMode, &ShedHistory, evict_max, &Counts) -> KeyEstimate`, pure; allocator
+  design 5.2): the one formula for each figure, read from the newest `window` (`jobs.sizing.history.window`, 20) rows of the run mode (warm: a folder at the
   same epoch, not censored; else cold). `mem_p95_mib` is the nearest-rank p95 of the `need` peak, so with fewer than 20
   rows it is the maximum; a censored row is a lower bound only while it is among the newest 20 rows of the key over all
   modes: a run that died of memory (`oom`, `contention-oom`) counts as `peak × OOM_BUMP` (1.5), any other censored run
@@ -450,7 +450,7 @@ shmem` of its cgroup, on a Mac the most of its processes' physical footprint (`H
 step 3) names that definition; a row of an older one (basis 0: Linux's `memory.peak`, which counted the cache and made a
 build's need 22 GiB) is ignored by the estimate, by the expected-memory p95 and by the warm record.
 
-- **`disk_need_gib(rows, declared)`**: the p95 of `disk_gib` over the last 5 undisturbed runs that measured it, else
+- **`disk_need_gib(rows, declared, counts)`**: the p95 of `disk_gib` over the last `last-runs` (5) undisturbed runs that measured it, else
   the declared need: history replaces the pack's value once it has a measurement.
 
 - **`history_key(spec)`**: the kind, then the suite (a check's stage), the dialect and the class of the rows selected
@@ -461,9 +461,15 @@ build's need 22 GiB) is ignored by the estimate, by the expected-memory p95 and 
   two projects' stages of one name are two histories, so one's fast runs never size another's time box
   (`two_projects_with_one_suite_keep_their_own_history`). Two selections of one class
   share an expected time and memory; a tree ten times bigger keeps its own.
-- **`expected(rows, other, speed_ratio, suite_default)`**: the median time of the last 5 undisturbed runs on this
-  machine, with their mean CPU and the p95 of their peak memory; else the same from other machines' rows, the time ×
-  the static speed ratio; else the suite's default; else 10 minutes. The last two know no CPU or memory.
+- **`expected(rows, other, speed_ratio, suite_default, counts)`**: the median time of the last `last-runs` (5)
+  undisturbed runs on this machine, with their mean CPU and the p95 of the peak memory of the last `expected-runs` (10);
+  else the same from other machines' rows, the time × the static speed ratio; else the suite's default; else
+  `default-minutes` (10). The last two know no CPU or memory. The CPU limit (`cpu_limit`) reads at least
+  `cpu-limit-runs` (10) cold passes and is at least `cpu-limit-floor-s` (120) CPU seconds.
+- **The counts** (`history::Counts`, the table `jobs.sizing.history`, kebab-case keys; R8 and R9 of the control-loops
+  inventory): `default-minutes`, `last-runs`, `expected-runs`, `window`, `cpu-limit-runs`, `cpu-cold-kept`,
+  `cpu-limit-floor-s`. `Counts::sane` makes every count at least 1 and the default time above 0. The prune reads the
+  same counts, so a change applies at the next estimate and the next prune.
 
 ## Placement (`place`)
 

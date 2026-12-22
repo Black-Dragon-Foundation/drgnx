@@ -46,11 +46,7 @@ impl Default for Counts {
 
 impl Counts {
     /// SELF with every count at least 1 and the default time above 0: a count of 0 would read no row at all.
-    pub fn sane(self) -> Counts {
-        self // stub (red)
-    }
-
-    pub fn sane_real(mut self) -> Counts {
+    pub fn sane(mut self) -> Counts {
         for n in [
             &mut self.last_runs,
             &mut self.expected_runs,
@@ -60,16 +56,12 @@ impl Counts {
         ] {
             *n = (*n).max(1);
         }
-        if !(self.default_minutes > 0.0) {
+        if self.default_minutes.is_nan() || self.default_minutes <= 0.0 {
             self.default_minutes = DEFAULT_MINUTES;
         }
         self
     }
 }
-
-// stub (red): the counts that the code still reads as constants
-const LAST_RUNS: usize = 5;
-const EXPECTED_RUNS: usize = 10;
 
 /// Whether a run borrowed an output folder, and whether that folder was built at the same lock and toolchain epoch (the
 /// slot's key). A run with no history of it (a migrated row) counts as `SameEpoch`: warm.
@@ -329,8 +321,8 @@ fn normalise(arg: &str, tree: &str) -> String {
 /// run early, so its time, CPU and memory say little of a full run (they teach the estimate, [`crate::estimate`]).
 /// The rows of ROWS that the expected time ([`expected`]) and the disk need ([`disk_need_gib`]) read: the prune keeps
 /// them ([`crate::estimate::keep`]).
-pub(crate) fn expected_rows<'a>(rows: &'a [HistRow], _c: &Counts) -> Vec<&'a HistRow> {
-    last_undisturbed(rows, EXPECTED_RUNS.max(LAST_RUNS))
+pub(crate) fn expected_rows<'a>(rows: &'a [HistRow], c: &Counts) -> Vec<&'a HistRow> {
+    last_undisturbed(rows, c.expected_runs.max(c.last_runs))
 }
 
 fn last_undisturbed(rows: &[HistRow], n: usize) -> Vec<&HistRow> {
@@ -353,10 +345,10 @@ fn median(mut xs: Vec<f64>) -> f64 {
     }
 }
 
-/// Time (minutes, × `ratio`), mean CPU and IO of the newest [`LAST_RUNS`] of non-empty `rows` (newest first), and the
-/// p95 peak memory (nearest rank) of all of them (up to [`EXPECTED_RUNS`]).
-fn from_rows(all: &[&HistRow], ratio: f64) -> Expected {
-    let rows = &all[..all.len().min(LAST_RUNS)];
+/// Time (minutes, × `ratio`), mean CPU and IO of the newest `last_runs` of non-empty `rows` (newest first), and the
+/// p95 peak memory (nearest rank) of all of them (up to `expected_runs`).
+fn from_rows(all: &[&HistRow], ratio: f64, c: &Counts) -> Expected {
+    let rows = &all[..all.len().min(c.last_runs)];
     let minutes = median(rows.iter().map(|r| r.wall_s / 60.0).collect()) * ratio;
     let cpu = rows
         .iter()
@@ -403,11 +395,11 @@ fn io_p95_mbps(rows: &[&HistRow]) -> Option<f64> {
 
 /// The expected time, CPU and memory:
 ///
-/// - the median of the last 5 undisturbed `rows` (this machine's), with their mean CPU (cores) and the p95 of the
-///   peak memory of the last 10;
+/// - the median of the last `last_runs` (5) undisturbed `rows` (this machine's), with their mean CPU (cores) and the
+///   p95 of the peak memory of the last `expected_runs` (10), the counts of C;
 /// - else the same from `other` machines' rows, the time × `speed_ratio`;
 /// - else `suite_default` minutes;
-/// - else 10 minutes.
+/// - else C's `default_minutes` (10).
 ///
 /// The last two know no CPU or memory (`Expected::known()` is false).
 pub fn expected(
@@ -415,30 +407,25 @@ pub fn expected(
     other: &[HistRow],
     speed_ratio: f64,
     suite_default: Option<f64>,
-    _c: &Counts,
+    c: &Counts,
 ) -> Expected {
-    let own = last_undisturbed(rows, EXPECTED_RUNS);
+    let own = last_undisturbed(rows, c.expected_runs);
     if !own.is_empty() {
-        return from_rows(&own, 1.0);
+        return from_rows(&own, 1.0, c);
     }
-    let elsewhere = last_undisturbed(other, EXPECTED_RUNS);
+    let elsewhere = last_undisturbed(other, c.expected_runs);
     if !elsewhere.is_empty() {
-        return from_rows(&elsewhere, speed_ratio);
+        return from_rows(&elsewhere, speed_ratio, c);
     }
     Expected {
-        minutes: suite_default.unwrap_or(DEFAULT_MINUTES),
+        minutes: suite_default.unwrap_or(c.default_minutes),
         cpu: 0.0,
         mem_p95_mib: None,
         io_p95_mbps: None,
     }
 }
 
-// stub (red)
-pub const CPU_LIMIT_MIN_RUNS: usize = 10;
-pub const CPU_COLD_KEPT: usize = 20;
-pub const CPU_LIMIT_FLOOR_S: u64 = 120;
-
-/// Whether R is a row the CPU limit reads ([`cpu_limit_s`]; the prune keeps the newest [`CPU_COLD_KEPT`] of them): an
+/// Whether R is a row the CPU limit reads ([`cpu_limit_s`]; the prune keeps the newest `cpu_cold_kept` of them): an
 /// undisturbed cold pass.
 pub(crate) fn cpu_row(r: &HistRow) -> bool {
     r.verdict == Verdict::Pass && !r.disturbed && (!r.in_place || r.sz.reuse != Reuse::SameEpoch)
@@ -446,7 +433,8 @@ pub(crate) fn cpu_row(r: &HistRow) -> bool {
 
 /// The CPU limit of a job, in CPU seconds, from the history of its key: the larger of 3 times the p95 and 2
 /// times the largest `cpu_s` of the undisturbed cold passes of the runners SAME_CLASS names (the same CPU model and
-/// architecture), and [`CPU_LIMIT_FLOOR_S`]; none under [`CPU_LIMIT_MIN_RUNS`] such runs (the pack's maximum stands).
+/// architecture), and C's `cpu_limit_floor_s` (120); none under `cpu_limit_runs` (10) such runs (the pack's maximum
+/// stands).
 /// A machine under load stretches a job's wall time, not its CPU time, so this limit does not end a correct job there.
 pub fn cpu_limit_s(
     rows: &[HistRow],
@@ -468,14 +456,14 @@ pub struct CpuLimit {
 pub fn cpu_limit(
     rows: &[HistRow],
     same_class: &dyn Fn(&HistRow) -> bool,
-    _c: &Counts,
+    c: &Counts,
 ) -> Option<CpuLimit> {
     let mut cpu: Vec<f64> = rows
         .iter()
         .filter(|r| cpu_row(r) && same_class(r))
         .map(|r| r.cpu_s)
         .collect();
-    if cpu.len() < CPU_LIMIT_MIN_RUNS {
+    if cpu.len() < c.cpu_limit_runs {
         return None;
     }
     cpu.sort_by(f64::total_cmp);
@@ -484,16 +472,16 @@ pub fn cpu_limit(
     let max = cpu[cpu.len() - 1];
     let limit = (3.0 * p95).max(2.0 * max).ceil() as u64;
     Some(CpuLimit {
-        limit_s: limit.max(CPU_LIMIT_FLOOR_S),
+        limit_s: limit.max(c.cpu_limit_floor_s),
         runs: u32::try_from(cpu.len()).unwrap_or(u32::MAX),
     })
 }
 
-/// A job's disk need, GB: the p95 (nearest rank) of its build dir plus outputs over the last 5 undisturbed `rows` that
+/// A job's disk need, GB: the p95 (nearest rank) of its build dir plus outputs over the last undisturbed `rows` that
 /// measured it, else `declared` (the pack's or the starter's `disk_gib`). History replaces the declared value once
-/// it has a measurement.
-pub fn disk_need_gib(rows: &[HistRow], declared: u32, _c: &Counts) -> u64 {
-    let mut sizes: Vec<u64> = last_undisturbed(rows, LAST_RUNS)
+/// it has a measurement. The runs are C's `last_runs`.
+pub fn disk_need_gib(rows: &[HistRow], declared: u32, c: &Counts) -> u64 {
+    let mut sizes: Vec<u64> = last_undisturbed(rows, c.last_runs)
         .iter()
         .filter_map(|r| r.disk_gib)
         .collect();
@@ -617,7 +605,7 @@ mod tests {
         let small: Vec<HistRow> = (1..=10).map(|i| cpu_row("m", 20.0, i)).collect();
         assert_eq!(
             cpu_limit_s(&small, &any, &Counts::default()),
-            Some(CPU_LIMIT_FLOOR_S),
+            Some(Counts::default().cpu_limit_floor_s),
             "the floor"
         );
         let mut spiked: Vec<HistRow> = (1..=19).map(|i| cpu_row("m", 100.0, i)).collect();

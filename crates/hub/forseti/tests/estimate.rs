@@ -1,7 +1,7 @@
 //! test-pattern: pure (D). The one estimate of a key per run mode (allocator design 5.2): memory p95 of the need peak,
 //! wall p50 and p95, CPU per wall second, the older-basis bound and the protected rule.
 
-use forseti::estimate::{KeyEstimate, RunMode, ShedHistory, WINDOW, of};
+use forseti::estimate::{KeyEstimate, RunMode, ShedHistory, of};
 use forseti::history::{HistRow, MEM_BASIS, Reuse, RowSizing};
 use forseti::{Grant, Verdict};
 
@@ -59,7 +59,7 @@ fn fewer_than_20_rows_give_the_maximum() {
 /// [D] pure: only the last 20 rows of the mode count, and a key with no rows has no figure.
 #[test]
 fn only_the_last_20_rows_count_and_no_rows_is_none() {
-    assert_eq!(WINDOW, 20);
+    assert_eq!(forseti::history::Counts::default().window, 20);
     let mut rows = vec![mem(0, 9000, false)];
     rows.extend((1..=20).map(|i| mem(i, 100, false)));
     assert_eq!(est(&rows, RunMode::Cold).mem_p95_mib, Some(100));
@@ -86,7 +86,7 @@ fn a_censored_oom_row_counts_at_one_and_a_half_its_peak_and_a_shed_row_at_its_pe
 
 /// [D] pure (the desktop, 2026-12-21: a build key's cold mode had two clean rows and one `Shed` row of 15 hours before,
 /// censored at 14832 MiB, while 26 passes had run since): a censored row binds a mode's estimate only while it is among
-/// the newest `WINDOW` rows of the key over all modes. A mode with few rows of its own does not carry a stale bound.
+/// the newest `window` rows of the key over all modes. A mode with few rows of its own does not carry a stale bound.
 #[test]
 fn a_stale_censored_row_does_not_bind_a_sparse_mode() {
     let mut oom = mem(0, 14832, false);
@@ -216,7 +216,7 @@ fn the_warm_mode_comes_from_the_rows_measured_runs() {
 }
 
 /// [D] pure (the one estimator: the prune keeps what the estimate reads, by the same censored rule): a censored row stays
-/// while it is among the newest `WINDOW` rows of the key over all modes, and goes after that; it is never kept as one
+/// while it is among the newest `window` rows of the key over all modes, and goes after that; it is never kept as one
 /// of the cold rows.
 #[test]
 fn the_prune_keeps_a_censored_row_only_inside_the_window() {
@@ -229,7 +229,7 @@ fn the_prune_keeps_a_censored_row_only_inside_the_window() {
     let mut rows = vec![shed];
     rows.extend((1..=5).map(|i| mem(i, 9000, true)));
     assert!(keep(&rows, &s)[0], "inside the window it stays");
-    rows.extend((6..=WINDOW as u64 + 1).map(|i| mem(i, 9000, true)));
+    rows.extend((6..=s.history.window as u64 + 1).map(|i| mem(i, 9000, true)));
     assert!(!keep(&rows, &s)[0], "past the window it goes");
 }
 
