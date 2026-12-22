@@ -619,6 +619,21 @@ impl Front {
         if let Ok(q) = crate::exec::queue(self) {
             q.sizing_changed();
         }
+        self.apply_send_modes();
+    }
+
+    /// Each waiting job goes by its project's send mode (`runners.send`) as it is now. A project whose own values the
+    /// settings have not read answers none: what they say then is the global value, never the project's.
+    pub(crate) fn apply_send_modes(&self) {
+        if let Ok(q) = crate::exec::queue(self) {
+            let settings = self.settings.clone();
+            q.send_modes_changed(move |project| {
+                let (v, seen) = settings.effective("runners.send", Some(project))?;
+                v.as_str()
+                    .filter(|_| seen)
+                    .and_then(crate::runners::queue::SendMode::parse)
+            });
+        }
     }
 
     /// `config/settings`: the editor's values of PROJECT (none: global) kept as last good and put to work.

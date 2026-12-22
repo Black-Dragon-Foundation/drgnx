@@ -286,6 +286,13 @@ impl Queue {
         self.hand(move |_, q, st| q.reprioritize_in(st, &ids, number))
     }
 
+    pub fn send_modes_on_owner(
+        &self,
+        mode: impl Fn(&str) -> Option<SendMode> + Send + 'static,
+    ) -> Vec<String> {
+        self.hand(move |_, q, st| q.send_modes_in(st, &mode))
+    }
+
     pub fn bump_on_owner(&self, id: &str) -> bool {
         let id = id.to_string();
         self.hand(move |_, q, st| q.bump_in(st, &id))

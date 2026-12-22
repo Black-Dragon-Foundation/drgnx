@@ -749,6 +749,14 @@ impl Queue {
         });
     }
 
+    /// The settings changed: each queued job goes by its project's send mode as MODE (the project's id) says it now
+    /// ([`Queue::send_modes_in`]). Told: the settings' event waits for nothing.
+    pub fn send_modes_changed(&self, mode: impl Fn(&str) -> Option<SendMode> + Send + 'static) {
+        self.tell_owner(move |_, q, st| {
+            q.send_modes_in(st, &mode);
+        });
+    }
+
     /// How many jobs are offered to, or running on, runner NAME.
     pub async fn runner_jobs(&self, name: &str) -> villa::Result<u32> {
         let name = name.to_string();

@@ -418,6 +418,7 @@ async fn placement(
         asked_priority: p.priority,
         send,
         machines_cell,
+        cell_unasked: c.sid.is_some() && !could_leave,
         image,
         weight,
         visibility,

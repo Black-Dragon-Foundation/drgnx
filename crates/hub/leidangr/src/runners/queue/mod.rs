@@ -178,6 +178,16 @@ impl SendMode {
         }
     }
 
+    /// Whether this mode sends jobs away that OTHER keeps here.
+    fn wider_than(self, other: SendMode) -> bool {
+        let rank = |m| match m {
+            SendMode::None => 0,
+            SendMode::Heavy => 1,
+            SendMode::All => 2,
+        };
+        rank(self) > rank(other)
+    }
+
     /// The mode placement reads. `heavy` keeps a light job on this machine only while this machine can take jobs now
     /// (LOCAL_TAKES, [`Queue::local_takes_jobs`]): with its jobs switched off (`runner switch --jobs off`), its runner
     /// benched or not ready, or the machine on battery with `--battery-ok off`, every job goes to a runner
@@ -233,6 +243,9 @@ pub struct Placement {
     pub send: SendMode,
     /// The starter's `machines` matrix cell allows sending it away.
     pub machines_cell: bool,
+    /// The cell was not asked, because the send mode at the start kept the job here: a wider mode set later does not
+    /// send it away ([`Queue::send_modes_in`]).
+    pub cell_unasked: bool,
     /// The image a runner runs a command job in (`runners.image`), or a container job's own.
     pub image: Option<String>,
     /// The project's weight in fairness (`runners.weight`).
@@ -347,6 +360,7 @@ impl Default for Placement {
             asked_priority: None,
             send: SendMode::Heavy,
             machines_cell: true,
+            cell_unasked: false,
             image: None,
             weight: 1.0,
             visibility: sync::Visibility::Private,

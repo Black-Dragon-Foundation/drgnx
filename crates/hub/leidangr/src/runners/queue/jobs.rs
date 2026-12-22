@@ -769,6 +769,38 @@ impl Queue {
         Ok(Moved::Requeued)
     }
 
+    /// The projects' send modes may have changed: each queued job goes by its project's mode as MODE says it now (none: the
+    /// settings do not know the project, and the mode the job came with stands), and the queue places again when one
+    /// moved. A wider mode is only for a job that is ready to leave: its inputs are frozen for a runner, and its starter's
+    /// `machines` cell was asked. Another one stays here, as it was started. The ids that changed.
+    pub(super) fn send_modes_in(
+        &self,
+        st: &mut Core,
+        mode: &dyn Fn(&str) -> Option<SendMode>,
+    ) -> Vec<String> {
+        let mut changed = vec![];
+        for q in st.store.live() {
+            if !q.phase.queued() {
+                continue;
+            }
+            let Some(to) = mode(q.spec.project.as_str()) else {
+                continue;
+            };
+            let may_widen = !q.place.cell_unasked && st.frozen(&q).is_some();
+            if to == q.place.send || (to.wider_than(q.place.send) && !may_widen) {
+                continue;
+            }
+            match st.store.edit(&q.id, |j| j.place.send = to) {
+                Ok(_) => changed.push(q.id),
+                Err(e) => tracing::warn!("runners: job {}: {}", q.id, e.message()),
+            }
+        }
+        if !changed.is_empty() {
+            st.ask_place();
+        }
+        changed
+    }
+
     /// `jobs start --force` of queued job ID by BY: the job's soft holds are passed ([`Placement::forced_by`]: placement
     /// skips the head's reservation, a pressure and the battery for it, and the machine's admission passes the
     /// battery). The record names BY and one WARN line says so. A job

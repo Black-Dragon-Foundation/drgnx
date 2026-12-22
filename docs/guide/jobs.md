@@ -493,7 +493,10 @@ record (`jobs why J`) and one WARN line of the hub say `user`, or `agent NAME (s
   the check tagged T. A running job keeps running; only the queue's order changes.
 - `jobs project send ID heavy|all|none` sets what a project may send to a runner. It is written to the project-local
   settings of the project (the key `runners.send`), so it stays across a restart: every job start reads that file
-  itself, also when no session has served the project since the hub started. `jobs project list` shows it.
+  itself, also when no session has served the project since the hub started. `jobs project list` shows it. The project's
+  jobs that wait already go by the new mode at once. A wider mode does not send away a waiting job that the old mode
+  kept here before its files were frozen for a runner, or before the `machines` row was asked for its session: start such
+  a job again.
 
 Your own connection always may. An agent's session is judged by the permissions matrix: the rows `job.move`,
 `job.force` and `job.send-mode` are allowed for a manager and a worker under the Balanced and Autonomous presets, asked

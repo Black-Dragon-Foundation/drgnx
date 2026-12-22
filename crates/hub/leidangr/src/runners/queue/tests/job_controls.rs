@@ -45,6 +45,46 @@ fn place_of(q: &Queue) -> (Option<String>, Option<String>) {
     })
 }
 
+// [D] pure (2026-12-22: the light jobs that waited kept the mode of their start): a queued job goes by its project's send
+// mode as it is now. A wider mode sends away only a job that is ready to leave (its inputs are frozen and its starter's
+// `machines` cell was asked); a narrower one keeps every job here; another project's job is left alone
+#[test]
+fn a_waiting_job_goes_by_its_projects_send_mode_of_now() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            let light = |id: &str, project: &str, key: Option<&str>| {
+                let mut s = job(id, Priority::P3, 64);
+                s.spec.project = forseti::ProjectId::from(project);
+                s.place.send = SendMode::Heavy;
+                s.inputs = key.map(|k| frozen(k, 1));
+                s
+            };
+            q.submit_on_owner(light("x1", "p1", Some("k1")), 100);
+            q.submit_on_owner(light("x2", "p1", None), 100);
+            let mut unasked = light("x3", "p1", Some("k3"));
+            unasked.place.cell_unasked = true;
+            q.submit_on_owner(unasked, 100);
+            q.submit_on_owner(light("x4", "p2", Some("k4")), 100);
+            let send = |id: &'static str| q.core(move |st| st.job(id).unwrap().place.send);
+            let p1 = |m: SendMode| move |p: &str| (p == "p1").then_some(m);
+
+            assert_eq!(q.send_modes_on_owner(p1(SendMode::All)), ["x1"]);
+            assert_eq!(send("x1"), SendMode::All);
+            assert_eq!(send("x2"), SendMode::Heavy, "it has no inputs for a runner");
+            assert_eq!(send("x3"), SendMode::Heavy, "its cell was not asked");
+            assert_eq!(send("x4"), SendMode::Heavy, "the settings do not know p2");
+
+            let mut narrowed = q.send_modes_on_owner(p1(SendMode::None));
+            narrowed.sort();
+            assert_eq!(narrowed, ["x1", "x2", "x3"]);
+            assert!(q.send_modes_on_owner(p1(SendMode::None)).is_empty());
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: a move records who did it, an agent's session by name and session id; the job is placed on the machine
 #[test]
 fn a_move_records_who_did_it() {
