@@ -2322,6 +2322,8 @@ pub(crate) mod tests {
                     .expect("the test's own file is heard");
                 if ev.path == last {
                     drop(watch);
+                    // the next call makes it again
+                    eitri::fs::remove_dir(b, &last).unwrap();
                     return heard;
                 }
                 heard.push(ev.path.file_name().unwrap().to_string_lossy().into_owned());
