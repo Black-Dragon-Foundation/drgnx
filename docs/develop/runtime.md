@@ -1682,7 +1682,7 @@ rows with its header rows repeated in `embed_text`. Plain text is line windows u
 (`chunk/text.rs`); a line over the budget is cut inside.
 
 The test fixtures' form spans come from the Emacs reader: `tests/fixtures/elisp/gen.el` writes `NAME.forms.json` for
-each `NAME.el` next to it (run it once in a Nidhogg 31 container, `emacs --batch -Q -l …/gen.el`), and the test holds
+each `NAME.el` next to it (run it once in an Emacs 31 container, `emacs --batch -Q -l …/gen.el`), and the test holds
 the grammar's top-level spans to them.
 
 ### The snapshot, the one admission and exact search
