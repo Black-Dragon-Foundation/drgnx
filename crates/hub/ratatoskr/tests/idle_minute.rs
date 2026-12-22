@@ -367,6 +367,10 @@ fn idle_minute(runner: bool, line_at: Option<u64>, mirrors: bool) {
 
         // work.db's folder says nothing in the minute: the hub looks at the file at each word of it, so a look that raised
         // a word itself would go on for good, and it wakes no timer and changes no size
+        assert!(
+            eitri::fs::present(b, base.join("d/work.db")),
+            "work.db is in the folder that is watched"
+        );
         let (words, heard) = eitri::watch::watch(eitri::watch::Spec {
             path: base.join("d"),
             kinds: eitri::watch::Kinds::CHANGES,
