@@ -216,13 +216,13 @@ async fn write_rows(db: urdr::Handle, delta: Delta) -> villa::Result<()> {
             let start = r.start_time.and_then(|t| i64::try_from(t).ok());
             c.execute(
                 "insert into proc (purpose, pid, start_time, pgid, boot_id, at) values (?1, ?2, ?3, ?4, ?5, ?6)",
-                rusqlite::params![owner.purpose(), r.pid, start, r.pgid, r.boot_id, at],
+                urdr::sql::params![owner.purpose(), r.pid, start, r.pgid, r.boot_id, at],
             )?;
         }
         for (pid, start) in &delta.remove {
             c.execute(
                 "delete from proc where pid = ?1 and start_time = ?2",
-                rusqlite::params![pid, i64::try_from(*start).ok()],
+                urdr::sql::params![pid, i64::try_from(*start).ok()],
             )?;
         }
         Ok(())

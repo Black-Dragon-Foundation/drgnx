@@ -31,7 +31,6 @@ saga = { path = "../saga", version = "0.1.0" }  # the plans' and specs' text (ta
 gleipnir = { path = "../gleipnir", version = "0.1.0" }  # the shell tracer (trace::shell)
 vegvisir = { path = "../vegvisir", version = "0.1.0" }  # a runner's facts (machines)
 spor = { path = "../spor", version = "0.1.0" }  # a conclusion's cause (conclusions)
-rusqlite.workspace = true
 similar = { workspace = true }
 sha2.workspace = true  # a comment anchor's key
 tokio.workspace = true

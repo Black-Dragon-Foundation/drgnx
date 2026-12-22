@@ -450,7 +450,7 @@ impl Serve {
             // SQLite skips the close's checkpoint and the delete of `-wal`/`-shm` when the file has moved (pager.c,
             // `databaseIsUnmoved`; test `a_new_file_keeps_its_log_when_the_old_connections_close`). Until the open, the
             // owner holds a stand-in that serves nothing (the state refuses every group: the next one opens again).
-            match crate::open::open_memory() {
+            match crate::open::stand_in() {
                 Ok(stand_in) => self.conn = stand_in,
                 Err(e) => tracing::warn!("urdr: no stand-in connection: {e}"),
             }

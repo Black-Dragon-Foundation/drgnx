@@ -27,3 +27,18 @@ mod tests {
         c: rusqlite::Connection,
     }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub struct ForTests {
+    pub c: rusqlite::Connection,
+}
+
+#[cfg(feature = "test-support")]
+pub enum Sink {
+    Inline { c: rusqlite::Connection },
+}
+
+#[cfg(any(test, unix))]
+pub struct NotOnlyTests {
+    pub c: rusqlite::Connection,
+}

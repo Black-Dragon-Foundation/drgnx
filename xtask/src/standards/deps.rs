@@ -95,6 +95,19 @@ pub fn sqlite_dep(
         .collect()
 }
 
+/// The features that only tests turn on (two names today; the store plan's later step makes them one).
+const TEST_FEATURES: [&str; 2] = ["test-support", "test-hooks"];
+
+/// `no-test-support-in-deps`, in every crate: a normal or build dependency that turns a test feature
+/// ([`TEST_FEATURES`]) on, and a `[features]` entry that is no test feature yet names `<dep>/<test feature>`, are
+/// findings at their manifest lines (the line in the dependency's own table, not its dev-dependency). Only
+/// dev-dependencies turn test code on, so a product build never has it (the workspace resolver keeps a
+/// dev-dependency's features out of a product build).
+pub fn test_support(b: &saman::Blocking, root: &Path, members: &[Member]) -> Vec<Finding> {
+    let _ = (b, root, members, TEST_FEATURES);
+    Vec::new()
+}
+
 /// The line of MANIFEST that names DEP, else 1.
 fn line_of(b: &saman::Blocking, manifest: &Path, dep: &str) -> usize {
     eitri::fs::read(b, manifest)

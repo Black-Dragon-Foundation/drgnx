@@ -590,6 +590,33 @@ mod tests {
         assert!(put_step_detail(&tx, bad).is_err());
     }
 
+    /// `step_detail.step` names a step (`references step(id)`): urdr turns the foreign keys on at every open
+    /// (`open_memory` too), so a detail for a step that does not exist is refused and writes nothing (store batch 7a, the foreign_keys step).
+    #[test]
+    fn a_detail_for_a_step_that_does_not_exist_is_refused() {
+        let mut c = db7();
+        let tx = tx_of(&mut c);
+        tx.sql()
+            .execute_batch(
+                "insert into step (session, seq, class, start) values ('session:s', 1, 'tool', 1.0)",
+            )
+            .unwrap();
+        put_step_detail(&tx, detail()).unwrap();
+        let missing = StepDetail {
+            step: 99,
+            ..detail()
+        };
+        assert!(
+            put_step_detail(&tx, missing).is_err(),
+            "a detail with no step is an orphan"
+        );
+        let n: i64 = tx
+            .sql()
+            .query_row("select count(*) from step_detail", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1, "only the detail of the step that exists");
+    }
+
     #[test]
     fn sources_over_12_is_refused() {
         let one = |i: u32| Source::Path {

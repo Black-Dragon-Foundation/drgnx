@@ -175,6 +175,7 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
         }
         findings.extend(deps::check(b, &a.root, &table, &members));
         findings.extend(deps::sqlite_dep(b, &a.root, &table, &members));
+        findings.extend(deps::test_support(b, &a.root, &members));
         findings.extend(locks::check(b, &a.root, &separate));
     }
     // a declared state type's shape and the control plane's files: when the table changes, or one of their files

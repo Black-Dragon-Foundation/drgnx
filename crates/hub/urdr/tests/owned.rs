@@ -1,4 +1,4 @@
-//! A file whose writer keeps its own connection (`urdr::open_owned`): the owner stays the only writer, urdr's sync thread
+//! A file whose writer runs on its own thread (`urdr::open_owned`, which keeps and lends the writing connection): the owner stays the only writer, urdr's sync thread
 //! checkpoints the WAL (SQLite's own checkpoint is off), the read lane reads, and the pressure of the commits reaches the
 //! owner.
 //!
@@ -31,20 +31,20 @@ fn commit_big(conn: &urdr::Connection) {
 fn the_sync_thread_checkpoints_an_owned_file() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let (conn, mut owned) = open_owned(b, spec(dir.path()), &Disks::default()).unwrap();
-        let auto: i64 = conn
+        let mut owned = open_owned(b, spec(dir.path()), &Disks::default()).unwrap();
+        let auto: i64 = owned
+            .conn()
             .query_row("pragma wal_autocheckpoint", [], |r| r.get(0))
             .unwrap();
         assert_eq!(auto, 0, "SQLite's own checkpoint is off");
         assert_eq!(owned.checkpoints(), 0);
         for _ in 0..6 {
-            commit_big(&conn);
+            commit_big(owned.conn());
             owned.committed();
         }
         skuld::wait_until("the sync thread checkpointed", 30, || {
             (owned.checkpoints() >= 1).then_some(())
         });
-        drop(conn);
         owned.end(b);
     })
     .unwrap();
@@ -56,10 +56,10 @@ fn the_sync_thread_checkpoints_an_owned_file() {
 fn the_pressure_of_the_commits_reaches_the_owner() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let (conn, mut owned) = open_owned(b, spec(dir.path()), &Disks::default()).unwrap();
+        let mut owned = open_owned(b, spec(dir.path()), &Disks::default()).unwrap();
         assert_eq!(owned.reading().pressure, Pressure::Normal);
         for _ in 0..20 {
-            commit_big(&conn);
+            commit_big(owned.conn());
         }
         // one call after the jobs: the commits' frames go to the gauge
         owned.committed();
@@ -72,9 +72,8 @@ fn the_pressure_of_the_commits_reaches_the_owner() {
             (owned.checkpoints() >= 1).then_some(())
         });
         // the report waits in the channel until the owner's next call; a commit that left nothing new still takes it in
-        commit_big(&conn);
+        commit_big(owned.conn());
         owned.committed();
-        drop(conn);
         owned.end(b);
     })
     .unwrap();
@@ -85,8 +84,10 @@ fn the_pressure_of_the_commits_reaches_the_owner() {
 fn the_read_lane_of_an_owned_file_reads_and_never_writes() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let (conn, owned) = open_owned(b, spec(dir.path()), &Disks::default()).unwrap();
-        conn.execute("insert into t values (zeroblob(10))", [])
+        let owned = open_owned(b, spec(dir.path()), &Disks::default()).unwrap();
+        owned
+            .conn()
+            .execute("insert into t values (zeroblob(10))", [])
             .unwrap();
         let lane = owned.lane();
         saman::block_on_current(async {
@@ -107,7 +108,6 @@ fn the_read_lane_of_an_owned_file_reads_and_never_writes() {
                 .unwrap();
             assert!(wrote.is_err(), "the lane's connection is read-only");
         });
-        drop(conn);
         owned.end(b);
     })
     .unwrap();

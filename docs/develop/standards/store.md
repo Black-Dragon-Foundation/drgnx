@@ -49,11 +49,20 @@ They are enforced by `cargo xtask standards` (`xtask/src/standards/state.rs` and
 in `[crates]`, unless the crate lists the rule in its `state_later` entry; for the others the findings are listed with a
 count until their plan's batch fixes them. A `state_later` entry of a store rule names the store plan's batch 7a, which
 moves the crate behind urdr and drops the entry; an entry with no finding left is itself a finding. Test code (a
-`tests/` file, a `#[cfg(test)]` module, a `#[test]` function) is scanned for `no-sqlite-open` and `reopen-without-end`
-(which reads only test code); the other scan rules skip it (`no-sqlite-dep` reads the manifest, dev-dependencies
-included). A test opens a file through urdr: `open_readonly` to read, `open_fixture` to seed a file or to change a
-made store the way an outside writer would, `open_memory` for a database with no file, `open_scratch` for a shipped
-file. The test code of the owner crate is not scanned.
+`tests/` file, a `#[cfg(test)]` module, a `#[test]` function, and code that only a `test-support` feature builds:
+`cfg(feature = "test-support")`, `cfg(any(test, feature = "test-support"))`) is scanned for `no-sqlite-open` and
+`reopen-without-end` (which reads only test code); the other scan rules skip it (`no-sqlite-dep` reads the manifest,
+dev-dependencies included). A `test-support` feature is test code because only dev-dependencies turn it on
+(`no-test-support-in-deps`, every crate); a cfg that also holds outside the tests (`any(test, unix)`) is product code.
+A crate names SQL types through `urdr::sql` (re-exports), never `rusqlite`.
+
+A test opens a file through urdr: `open_readonly` or `open_probe` to read, `open_fixture` to seed a file or to change
+a made store the way an outside writer would, `open_memory` for a database with no file, `open_scratch` for a shipped
+file. `open_fixture` and `open_memory` are behind urdr's `test-support` feature, so no product build has them. A
+harness (the conformance runner) writes through its doors: `urdr::seed` makes a new file only (a path that exists is
+`Error::Exists`), `urdr::seed_into` writes an existing file under its writer lease (`Error::Leased` while a store holds
+it), and a write while a hub runs goes to the hub (`__test_sql`, test-hooks), whose store owner makes it. No outside
+connection writes a live store. The test code of the owner crate is not scanned.
 
 | Rule | Fails |
 |---|---|

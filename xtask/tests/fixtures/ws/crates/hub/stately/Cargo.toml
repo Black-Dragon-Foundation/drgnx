@@ -8,3 +8,17 @@ workspace = true
 
 [dependencies]
 rusqlite = "0.37"
+owner = { path = "../../owner", features = ["test-support"] }
+
+[build-dependencies]
+owner = { path = "../../owner", features = ["test-hooks"] }
+
+[dev-dependencies]
+owner = { path = "../../owner", features = ["test-support", "test-hooks"] }
+fuzzy = { path = "../../fuzzy" }
+
+[features]
+test-support = ["owner/test-support", "owner/test-hooks"]
+test-hooks = ["owner/test-hooks"]
+extra = ["owner/test-support"]
+more = ["owner/test-hooks"]

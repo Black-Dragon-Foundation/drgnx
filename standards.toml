@@ -70,7 +70,7 @@ hlaup = { clean = true, state = true }
 stund = { clean = true, state = true }
 eitri = { clean = true, state = true }
 draugr = { clean = true, state = true, state_later = ["no-poll"] }
-ratatoskr = { clean = true, state = true, lean = true, state_later = ["no-poll", "no-sqlite-dep"] }
+ratatoskr = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
 stofn = { clean = true, state = true }
 kvedja = { clean = true, state = true, lean = true }
 eykt = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
@@ -83,13 +83,13 @@ las = { clean = true, state = true }
 kanna = { clean = true, state = true, lean = true }
 dromi = { clean = true, state = true }
 bok = { clean = true, state = true }
-muninn = { clean = true, state = true, state_later = ["no-poll", "no-sqlite-dep"] }
+muninn = { clean = true, state = true, state_later = ["no-poll"] }
 skynja = { clean = true, state = true }
 skyggna = { clean = true, state = true }
-leidangr = { clean = true, state = true, lean = true, state_later = ["no-poll", "no-raw-connection"] }
+leidangr = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
 stjorn = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
-starf = { clean = true, state = true, state_later = ["no-sqlite-dep"] }
-fylgja = { clean = true, state = true, state_later = ["no-sqlite-dep"] }
+starf = { clean = true, state = true }
+fylgja = { clean = true, state = true }
 hefill = { clean = true, state = true }
 einherjar = { clean = true, state = true, lean = true }
 vegvisir = { clean = true, state = true }
@@ -99,7 +99,7 @@ hlidskjalf = { clean = true, state = true }
 vefr = { clean = true, state = true }
 skra = { clean = true, state = true }
 skjal = { clean = true, ui = true, state = true }
-spor = { clean = true, state = true, state_later = ["no-sqlite-dep", "no-raw-connection"] }
+spor = { clean = true, state = true }
 bru = { clean = true, state = true }
 ritari = { clean = true, state = true }
 skel = { clean = true, state = true, lean = true }
