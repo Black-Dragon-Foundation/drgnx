@@ -482,7 +482,10 @@ fn entry_seq(e: &Value) -> u64 {
 }
 
 /// The file of descriptor N opened as its pipe, after the checks: `/dev/fd/N` names the same file the descriptor does.
-fn keys_from_fd(b: &saman::Blocking, n: i32) -> villa::Result<BTreeMap<String, Secret<String>>> {
+pub fn keys_from_fd(
+    b: &saman::Blocking,
+    n: i32,
+) -> villa::Result<BTreeMap<String, Secret<String>>> {
     use std::io::IsTerminal;
     let file = eitri::fs::open(b, format!("/dev/fd/{n}"))
         .map_err(|e| villa::Error::invalid(format!("--keys-fd {n} cannot be read: {e}")))?;

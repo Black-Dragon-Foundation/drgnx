@@ -1,8 +1,14 @@
 # Memory and research
 
-What your agents learn is kept as records, not as loose files. A memory file in `kb/memory/` and a research file in
-`docs/research/<repo>/` are mirrors: drgnx writes them from the records, and a hand edit of one is held, not applied.
-You still read them, search them and commit them like any file.
+What your agents learn is kept as records in the hub's database, not as loose files. drgnx replaces Claude's own
+auto-memory: a session starts with a short pointer and a few of your rules, not with the whole index, and an agent finds
+the rest with `memory op=recall`. A research file in `docs/research/<repo>/` is a mirror: drgnx writes it from the
+records, and a hand edit of one is held, not applied. A memory has no file and drgnx writes none in `kb/memory/`. To
+read them as text, run `ratatoskr memory export > FILE`.
+
+To move your existing memory files into the records, once, run `ratatoskr records adopt` with the files of `kb/memory/`.
+The report names every file it refused and why; a second run changes nothing. A memory takes the time of its own
+`modified:` line, else of its file's last git commit.
 
 ## What an agent can do
 

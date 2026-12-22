@@ -241,6 +241,35 @@ process-wide state under plain `cargo test`).
 The debug adapters run live in their own image; see [debugging.md](debugging.md), "Live adapters: the image", and
 [ci.md](ci.md), "The debug adapters".
 
+## The token benchmark
+
+`ratatoskr::eval::tokens` is the part of the token benchmark (agent workbench spec §7) that needs no model: the same small
+fixes done once by an agent with the fallback tools only (`Arm::Fallback`: no drgnx server, no drgnx hooks) and once with
+drgnx's (`Arm::Drgnx`). A task file `test/eval/tokens/NAME.toml` has `name`, `start` (the commit the agent starts
+from), `brief`, `check` (the command that must pass) and `allowed` (the paths the diff may touch: a file, or a folder
+with a trailing `/`; `Task::parse`). A run is `solved` only when its check passed and every changed path is allowed. The
+`report` prints one line per task and arm (turns, cached input, output, tool output bytes) and a `FLAG` line for each
+task where the drgnx arm took more turns than the fallback arm. Runs are replayed from recorded sessions through
+`ratatoskr-mock`; a live run costs money, so `claude_part` (part (b), the user's subscription) refuses without `--live`
+and never runs in a test.
+
+The 20 task files are in `test/eval/tokens/*.toml`. Each is a merged fix of this project that a red test first showed:
+`start` is the commit with the failing test (and a stub, where the fix added a function), `check` runs that one test on
+the runners, and `allowed` is the crates the real fix touched (`ratatoskr::eval::tests` reads them all). The command:
+`ratatoskr eval tokens tasks [DIR]` lists the task files and fails on one that does not parse; `report FILE...` prints
+the report of recorded runs (each FILE is a JSON list of `TaskRun`); `claude --tasks N --model M --profile-fallback P
+--profile-drgnx P [--repo DIR] [--keys-fd N] --live` is the live arm. Only the user starts it, by hand, with `--live`:
+no builder, gate or test passes `--live` (without it the command refuses before it reads a task or starts anything),
+and tests only replay.
+
+The live arm has no launcher of its own. Each task, in each arm, is a scripted session through the hub's agent path
+(`kvedja::agents_run::play`, the same as `ratatoskr agents run`), with the arm's profile (the fallback's has no drgnx
+server and no drgnx hooks), in a clone of `--repo` at the task's `start` commit (`ratatoskr::eval::live`). The session,
+its record and its token counts are the hub's: `timeline/get` (scope session) answers them, and `tokens::run_of` reads
+them (the turns are the `think` steps; the cached input and the output are the rollup's). The check runs in the clone
+by the shell, and `solved` takes the changed paths from git. `tool_output_bytes` is none (the report says "not recorded") until the hub records the size
+of a tool's output in the step. A test replays a recorded `timeline/get` answer through `run_of`.
+
 ## The cloud mock
 
 `ratatoskr-mock cloud` stands in for AWS and GCP in tests of the cloud runners. It reaches no real cloud: no network

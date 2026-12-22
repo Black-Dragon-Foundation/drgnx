@@ -1,0 +1,5 @@
+name = "leidangr-priority-room-wait-reason"
+start = "8df370be1"
+brief = "The test `a_priority_rooms_hold_is_its_own_wait_reason` fails (a stub `WaitReason::PriorityRoom` is in the code). Make it pass. Do not change the test."
+check = "ratatoskr jobs check . nextest='test(=a_priority_rooms_hold_is_its_own_wait_reason)'"
+allowed = ["crates/hub/forseti/src/", "crates/hub/leidangr/src/"]

@@ -1,7 +1,7 @@
 //! A spec's or plan's target date on the map item's fields (budget plan H3): set by a `Target` fact, cleared by a null
 //! one, and never put on another kind of item.  Pure.
 
-use vegvisir::{Core, Event, GraphFact, Instant, ItemId};
+use vegvisir::{Core, Event, GraphFact, ItemId, TargetDate};
 
 fn id(s: &str) -> ItemId {
     ItemId(s.to_string())
@@ -35,7 +35,7 @@ fn core_with_plan_and_spec() -> Core {
 fn target(item: &str, at: Option<f64>) -> Event {
     Event::Graph(GraphFact::Target {
         item: item.into(),
-        at: at.map(Instant),
+        at: at.map(TargetDate),
     })
 }
 
@@ -47,11 +47,11 @@ fn target_is_on_the_item_fields() {
     let m = c.model();
     assert_eq!(
         m.item(&id("plan:p1")).unwrap().fields.target_at,
-        Some(Instant(1_800_000_000.0))
+        Some(TargetDate(1_800_000_000.0))
     );
     assert_eq!(
         m.item(&id("spec:s1")).unwrap().fields.target_at,
-        Some(Instant(1_900_000_000.0))
+        Some(TargetDate(1_900_000_000.0))
     );
 }
 

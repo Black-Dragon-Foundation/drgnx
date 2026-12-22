@@ -627,6 +627,7 @@ impl Front {
         if let Err(e) = self.gate.apply(&self.settings.current().loaded.providers) {
             tracing::warn!("the settings' provider table does not apply: {}", e.message);
         }
+        self.gate.apply_clearing(self.settings.clear_rule());
         if let Ok(q) = crate::exec::queue(self) {
             q.sizing_changed();
         }
@@ -813,6 +814,8 @@ impl Front {
         self.apply_settings();
         // the plugin list is a setting: a running session's snapshot says when the set it started with has moved
         self.mcp.plugins_refresh();
+        // `agents.outside-manager` moves what the outside managers' bridges are served
+        self.mcp.outside_refresh();
         // an override of a project may move what is in effect for it with the values for no project as they were: one
         // change of `settings`, which the browser sessions' web proxies follow
         self.settings.moved();
@@ -1277,6 +1280,7 @@ impl Front {
             | Params::PlansWrite(_)
             | Params::ReportsGet(_)
             | Params::DecisionsEffects(_)
+            | Params::DecisionsAccept(_)
             | Params::BriefBuild(_)
             | Params::BriefSet(_)
             | Params::TimelineGet(_)

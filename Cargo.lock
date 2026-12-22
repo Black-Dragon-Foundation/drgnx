@@ -8717,6 +8717,7 @@ dependencies = [
  "proptest",
  "rodd",
  "saman",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
  "skuld",

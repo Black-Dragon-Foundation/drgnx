@@ -568,6 +568,8 @@ mod tests {
             ]);
             // a revert to here: the files, the steps, the conversation and a commit; and one hunk of a record
             want.extend(["history/revert/apply", "history/revert/hunk"]);
+            // the user accepts a proposed decision: the graph store's record changes
+            want.extend(["decisions/accept"]);
             // a stream forked or a project's streams opened: the stream store gets a row (and a `stream:` entity)
             want.extend(["streams/fork", "streams/open"]);
             // a fork from here, its drop, and the text taken across or redone

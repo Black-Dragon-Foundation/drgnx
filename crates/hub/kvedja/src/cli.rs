@@ -20,6 +20,8 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20      ratatoskr update [--commit C | --from DIR] [--force] [--accept-loss] [--wait MIN] [--runners now|later] [--json]\n\
     \x20      ratatoskr update --back [--accept-loss] [--wait MIN] [--runners now|later] [--json]   (install a build; back: the previous one)\n\
     \x20      ratatoskr methods --json|--markdown\n\
+    \x20      ratatoskr eval tokens tasks [DIR] | report FILE... | claude --tasks N --model M --profile-fallback P --profile-drgnx P [--repo DIR] [--keys-fd N] [--live]\n\
+    \x20          (agents with and without drgnx's tools, each task a session of the hub; --live: your subscription, by hand only)\n\
     \x20      ratatoskr sandbox-inner --spec-fd 3 -- CMD...   (the sandbox's inner helper; run by the sandbox only)\n\
     \x20      ratatoskr relay --parent-pid PID [--ready-fd N] PORT=SOCKET...   (the sandbox's relay; run by the sandbox only)\n\
     \x20      ratatoskr browser-host --hub-fd 3 --ready-fd 4 --program P --dir D --web-port N [--max-message B]\n\
@@ -66,7 +68,7 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20      ratatoskr settings get KEY [--project DIR] [--json]   (a setting's value, where it comes from, every level that sets it)\n\
     \x20      ratatoskr settings set KEY VALUE --level user|machine|project|project-local [--project DIR] [--json]\n\
     \x20      ratatoskr trust add PATH | remove PATH | list   [--json]   (the folders you trust: a chat's git reads count as reads only there)\n\
-    \x20      ratatoskr card list [--open] | settle CARD CHOICE   (answer what agents ask: ask_user, escalate, access, changes)\n\
+    \x20      ratatoskr card list [--open] | settle CARD CHOICE   (answer what agents ask: work op=ask, escalate, access, changes)\n\
     \x20      ratatoskr message send TO TEXT | reply ID TEXT   (write to an agent as the user)\n\
     \x20      ratatoskr task list|ready|show ...   (read the tracker's tasks)\n\
     \x20      ratatoskr task status ID STATUS | plan status PLAN TASK STATUS   (set a task's status: the user closes tasks)\n\
@@ -128,6 +130,8 @@ pub enum Command {
     Doctor {
         json: bool,
     },
+    /// `eval tokens …`: the token benchmark of agents with and without drgnx's tools (agent workbench Task 31).
+    Eval(EvalArgs),
     /// `sandbox check`: whether the job sandbox starts here, the real invocation as the probe.
     SandboxCheck(SandboxCheckArgs),
     /// Ask the running hub to restart (the editor's Hub: Restart Now).
@@ -243,6 +247,28 @@ pub enum BridgeTarget {
         kind: String,
         cwd: Option<PathBuf>,
         tier: Option<runstav::methods::mcp::ToolTier>,
+    },
+}
+
+/// What `eval tokens` was asked. `live` is true only when the user typed `--live`; nothing else sets it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EvalArgs {
+    /// `tasks [DIR]`: read every task file of DIR (`test/eval/tokens` by default) and list them.
+    Tasks { dir: Option<PathBuf> },
+    /// `report FILE...`: the report of the recorded runs in each FILE (a JSON list of runs).
+    Report { files: Vec<PathBuf> },
+    /// `claude --tasks N --model M [--live]`: the part that runs `claude -p` on the user's subscription.
+    Claude {
+        tasks: usize,
+        model: String,
+        /// The agent profile of each arm (the fallback's has no drgnx server and no drgnx hooks).
+        profile_fallback: String,
+        profile_drgnx: String,
+        /// The repository the tasks' commits are in (the current folder by default).
+        repo: Option<PathBuf>,
+        /// The pipe that hands the provider keys over, as `agents run --keys-fd`.
+        keys_fd: Option<i32>,
+        live: bool,
     },
 }
 
@@ -430,6 +456,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
             }
             Ok(Command::Doctor { json })
         }
+        "eval" => eval_args(&mut p).map(Command::Eval),
         "restart" => match p.next().map_err(e)? {
             None => Ok(Command::Restart),
             Some(other) => Err(villa::Error::invalid(other.unexpected().to_string())),
@@ -544,7 +571,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
         "settings" => crate::settings_cli::parse(p.raw_args().map_err(e)?).map(Command::Settings),
         "trust" => crate::trust_cli::parse(p.raw_args().map_err(e)?).map(Command::Trust),
         group @ ("card" | "message" | "task" | "plan" | "records" | "queue" | "lane" | "flake"
-        | "memory") => crate::door_cli::parse(group, p.raw_args().map_err(e)?).map(Command::Door),
+        | "decision" | "memory") => {
+            crate::door_cli::parse(group, p.raw_args().map_err(e)?).map(Command::Door)
+        }
         "browser" => kanna::parse(p.raw_args().map_err(e)?).map(Command::Browser),
         "job" => crate::job_cli::parse(p.raw_args().map_err(e)?).map(Command::Job),
         "jobs" => crate::jobs_cli::parse(p.raw_args().map_err(e)?).map(Command::Jobs),
@@ -687,6 +716,97 @@ fn embed_worker(p: &mut lexopt::Parser) -> villa::Result<muninn::search::worker:
         idle_ms,
         test,
     })
+}
+
+/// `eval tokens tasks [DIR] | report FILE... | claude --tasks N --model M [--live]`. `--live` is read here and nowhere
+/// else: a run that was not typed with it never has `live` set.
+fn eval_args(p: &mut lexopt::Parser) -> villa::Result<EvalArgs> {
+    use lexopt::prelude::*;
+    let e = |e: lexopt::Error| villa::Error::invalid(e.to_string());
+    match p.next().map_err(e)? {
+        Some(Value(v)) if v == "tokens" => {}
+        _ => return Err(villa::Error::invalid("eval takes `tokens`")),
+    }
+    let part = match p.next().map_err(e)? {
+        Some(Value(v)) => v.string().map_err(e)?,
+        _ => {
+            return Err(villa::Error::invalid(
+                "eval tokens takes tasks, report or claude",
+            ));
+        }
+    };
+    match part.as_str() {
+        "tasks" => {
+            let mut dir = None;
+            while let Some(arg) = p.next().map_err(e)? {
+                match arg {
+                    Value(v) if dir.is_none() => dir = Some(PathBuf::from(v)),
+                    other => return Err(villa::Error::invalid(other.unexpected().to_string())),
+                }
+            }
+            Ok(EvalArgs::Tasks { dir })
+        }
+        "report" => {
+            let mut files = Vec::new();
+            while let Some(arg) = p.next().map_err(e)? {
+                match arg {
+                    Value(v) => files.push(PathBuf::from(v)),
+                    other => return Err(villa::Error::invalid(other.unexpected().to_string())),
+                }
+            }
+            if files.is_empty() {
+                return Err(villa::Error::invalid("eval tokens report needs a FILE"));
+            }
+            Ok(EvalArgs::Report { files })
+        }
+        "claude" => {
+            let (mut tasks, mut model, mut live) = (None, None, false);
+            let (mut fallback, mut drgnx, mut repo, mut keys_fd) = (None, None, None, None);
+            while let Some(arg) = p.next().map_err(e)? {
+                match arg {
+                    Long("tasks") => tasks = Some(p.value().map_err(e)?.parse().map_err(e)?),
+                    Long("model") => model = Some(p.value().map_err(e)?.string().map_err(e)?),
+                    Long("profile-fallback") => {
+                        fallback = Some(p.value().map_err(e)?.string().map_err(e)?)
+                    }
+                    Long("profile-drgnx") => {
+                        drgnx = Some(p.value().map_err(e)?.string().map_err(e)?)
+                    }
+                    Long("repo") => repo = Some(PathBuf::from(p.value().map_err(e)?)),
+                    Long("keys-fd") => {
+                        keys_fd = Some(
+                            p.value()
+                                .map_err(e)?
+                                .parse::<i32>()
+                                .ok()
+                                .filter(|n| *n >= 0)
+                                .ok_or_else(|| {
+                                    villa::Error::invalid("--keys-fd is a descriptor number")
+                                })?,
+                        )
+                    }
+                    Long("live") => live = true,
+                    other => return Err(villa::Error::invalid(other.unexpected().to_string())),
+                }
+            }
+            let need = |v: Option<String>, what: &str| {
+                v.ok_or_else(|| villa::Error::invalid(format!("eval tokens claude needs {what}")))
+            };
+            Ok(EvalArgs::Claude {
+                tasks: tasks
+                    .ok_or_else(|| villa::Error::invalid("eval tokens claude needs --tasks N"))?,
+                model: need(model, "--model M")?,
+                profile_fallback: need(fallback, "--profile-fallback P")?,
+                profile_drgnx: need(drgnx, "--profile-drgnx P")?,
+                repo,
+                keys_fd,
+                live,
+            })
+        }
+        other => Err(villa::Error::invalid(format!(
+            "eval tokens takes tasks, report or claude, not {other:?}"
+        ))),
+    }
 }
 
 /// `sandbox check [--json] [--tier full|reduced]`, and with test-hooks `[--bwrap PATH]`.
@@ -972,6 +1092,48 @@ mod tests {
         assert_eq!(p(&["doctor", "--json"]), Ok(Command::Doctor { json: true }));
         assert_eq!(p(&["doctor"]), Ok(Command::Doctor { json: false }));
         assert_eq!(p(&["restart"]), Ok(Command::Restart));
+        // `--live` is set only when typed
+        let claude = |live: bool| {
+            Ok(Command::Eval(EvalArgs::Claude {
+                tasks: 3,
+                model: "m".into(),
+                profile_fallback: "a".into(),
+                profile_drgnx: "b".into(),
+                repo: None,
+                keys_fd: None,
+                live,
+            }))
+        };
+        let base = [
+            "eval",
+            "tokens",
+            "claude",
+            "--tasks",
+            "3",
+            "--model",
+            "m",
+            "--profile-fallback",
+            "a",
+            "--profile-drgnx",
+            "b",
+        ];
+        assert_eq!(p(&base), claude(false));
+        let mut live = base.to_vec();
+        live.push("--live");
+        assert_eq!(p(&live), claude(true));
+        assert!(
+            p(&["eval", "tokens", "claude", "--tasks", "3", "--model", "m"]).is_err(),
+            "both profiles are needed"
+        );
+        assert_eq!(
+            p(&["eval", "tokens", "tasks"]),
+            Ok(Command::Eval(EvalArgs::Tasks { dir: None }))
+        );
+        assert!(
+            p(&["eval", "tokens", "report"]).is_err(),
+            "a report needs a file"
+        );
+        assert!(p(&["eval", "other"]).is_err());
         assert_eq!(p(&["debug", "stacks"]), Ok(Command::DebugStacks));
         assert!(p(&["debug"]).is_err());
         assert!(p(&["debug", "stacks", "now"]).is_err());

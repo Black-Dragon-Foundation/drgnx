@@ -1,0 +1,5 @@
+name = "leidangr-disk-need-hold-ends-above-floor"
+start = "0f5976f44"
+brief = "The test `a_disk_need_hold_ends_only_when_the_disk_covers_the_need_above_the_floor` fails. Fix the code so it passes. Do not change the test."
+check = "ratatoskr jobs check . nextest='test(=a_disk_need_hold_ends_only_when_the_disk_covers_the_need_above_the_floor)'"
+allowed = ["crates/hub/leidangr/src/runners/queue/"]

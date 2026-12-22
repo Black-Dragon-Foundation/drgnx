@@ -1120,7 +1120,7 @@ start). `front::tests::every_method_is_served_within_a_small_stack` serves every
 stack.
 
 **The agent core** (agent system part 1): `agents/*` and `job/*`, and every method the agent core adds (`exec/*`,
-`matrix/*`, `presence/set`, `messages/retract`, `plans/*`, `brief/*`, `reports/get`, `decisions/effects`,
+`matrix/*`, `presence/set`, `messages/retract`, `plans/*`, `brief/*`, `reports/get`, `decisions/effects`, `decisions/accept`,
 `timeline/get`, `budget/*`, `pace/get`, `records/*`), go to `src/agent_core.rs`, which calls the module that serves
 each.
 
@@ -4065,6 +4065,18 @@ agent's token never passed on. A Responses request goes only to the steps whose 
 table's `responses`, `true` for the OpenRouter preset); a chain with none answers 400, "no provider of this agent's
 chain speaks the Responses API". Its usage is read from the `response.completed` event (or the JSON body's `usage`);
 its `input_tokens_details.cached_tokens` count as cache reads, once. `status.gateway` counts requests, errors, fallbacks and the bytes each way.
+
+Old tool results (settings `agents.clear-trigger`, `-keep`, `-at-least`; `Gate::apply_clearing`, on each change of the
+settings): a Messages request of an agent gets, for an Anthropic provider, the context edit `clear_tool_uses_20250919`
+(`rewrite::clearing`; `exclude_tools` are the tools the tool table marks `keep`, as `mcp__drgnx__TOOL`) and the beta header
+`context-management-2025-06-27`; for another provider the gateway masks the results of the tool uses older than the newest
+`clear-keep` (`rewrite::mask`) once the body is about `clear-trigger` tokens big. An answer whose
+`context_management.applied_edits` is not empty (`usage::Scanner`) gives the event `GatewayEvent::ToolResultsCleared`, and
+`workbench::tool_results_cleared` empties that session's seen ledger (`ResetWhy::ToolResultsCleared`): the next read sends
+full text. The same event reaches the session's turn core (`TurnEvent::Cleared`), which is the one owner of the clear-cycle
+count (`TurnCore::clears`; a restart starts it at 0). Each request of a session also gives `GatewayEvent::ContextInput`
+(input, cache read and cache write tokens; only while clearing is on); at 80 % of `clear-trigger` the core queues
+`CLEAR_STEER` as a steer, once for each cycle (`TurnCore::steered`). The clearing is the gateway's single holder (`Gate.clearing`, shared with the engine); the settings are the truth.
 
 Spend: each request's usage (the answer's `cost` when given, else the provider's `price`, USD per million tokens) is a
 `spend` row in `work.db` (`norn::write::spend`), recorded before its `request` event. The budget is checked before

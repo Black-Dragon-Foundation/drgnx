@@ -117,17 +117,49 @@ fn no_shipped_text_names_an_old_tool() {
             "agents/kit/knowledge.md",
             include_str!("../../../../agents/kit/knowledge.md"),
         ),
+        ("ratatoskr --help", ratatoskr::cli::USAGE),
         (
-            "docs/guide/memory.md",
-            include_str!("../../../../docs/guide/memory.md"),
-        ),
-        (
-            "docs/guide/agents.md",
-            include_str!("../../../../docs/guide/agents.md"),
+            "ratatoskr card|task|decision… --help",
+            ratatoskr::door_cli::USAGE,
         ),
     ];
+    // every page of the user guide: shipped text that tells a person which tool an agent calls. The tool table (between
+    // its two markers) is generated from the table of tools and names each op by its body, so it is not read.
+    let guide: Vec<(String, String)> = saman::entry(|b| {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/guide");
+        let mut pages: Vec<(String, String)> = Vec::new();
+        for e in eitri::fs::read_dir(b, &dir).unwrap().flatten() {
+            let path = e.path();
+            if path.extension().is_some_and(|x| x == "md") {
+                let text = eitri::fs::read_to_string(b, &path).unwrap();
+                let text = match (
+                    text.find("<!-- tool table -->"),
+                    text.find("<!-- end tool table -->"),
+                ) {
+                    (Some(from), Some(to)) if from < to => {
+                        format!("{}{}", &text[..from], &text[to..])
+                    }
+                    _ => text,
+                };
+                let name = format!("docs/guide/{}", path.file_name().unwrap().to_string_lossy());
+                pages.push((name, text));
+            }
+        }
+        pages.sort();
+        pages
+    })
+    .unwrap();
+    assert!(
+        guide.len() >= 15,
+        "the user guide's pages were not found: {}",
+        guide.len()
+    );
+    let guide: Vec<(&str, &str)> = guide
+        .iter()
+        .map(|(n, t)| (n.as_str(), t.as_str()))
+        .collect();
     let mut hits: Vec<String> = Vec::new();
-    for (name, source) in skills.chain(texts) {
+    for (name, source) in skills.chain(texts).chain(guide) {
         // a word after `op=` is an op that has its body's name (`work op=plan_write`), not an old tool
         let mut at = 0;
         for word in source.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {

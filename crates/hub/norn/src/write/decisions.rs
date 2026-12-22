@@ -298,6 +298,67 @@ pub fn withdraw(
     Ok(true)
 }
 
+/// Accept decision N, which an agent proposed: its status becomes `current`, and the decision it replaces (its
+/// `supersedes` link) becomes `replaced`, as a user's own decision does at once.  The log version moves and one event
+/// says so, so `decisions_since` reports it.  False when there is no such decision or it is not `proposed` (this is the
+/// one exit of `proposed`; a decision that is `current`, `replaced` or `withdrawn` is not changed).
+pub fn accept(tx: &mut WTx<'_>, n: i64, by: &str, now: f64) -> Result<bool, CoordError> {
+    let Some(e) =
+        entity::by_id(tx.sql(), &format!("decision:{n}"))?.filter(|e| e.kind == "decision")
+    else {
+        return Ok(false);
+    };
+    if e.status.as_deref() != Some("proposed") {
+        return Ok(false);
+    }
+    let v = meta::bump_version(tx)?;
+    entity::update(
+        tx,
+        e.n,
+        None,
+        Changes {
+            status: Some(Some("current".into())),
+            data_patch: Some(json!({
+                "ver": v as i64,
+                "accepted_by": by,
+                "accepted_at": now,
+            })),
+            ..Changes::default()
+        },
+    )?;
+    let old: Option<i64> = opt(tx.sql().query_row(
+        "select dst from link where kind = 'supersedes' and src = ?1 and tx_to = ?2",
+        (e.n, urdr::graph::schema::SENTINEL),
+        |r| r.get(0),
+    ))?;
+    if let Some(old) = old {
+        entity::update(
+            tx,
+            old,
+            None,
+            Changes {
+                status: Some(Some("replaced".into())),
+                data_patch: Some(json!({"ver": v as i64})),
+                ..Changes::default()
+            },
+        )?;
+    }
+    event(
+        tx,
+        Event {
+            at: now,
+            agent: Some(by.to_owned()),
+            job: None,
+            task: None,
+            kind: EventKind::Decision,
+            summary: format!("#{n} accepted"),
+            data: Some(json!({"n": n, "status": "current", "version": v})),
+            turn: false,
+        },
+    )?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,6 +424,50 @@ mod tests {
         assert_eq!(meta::version(tx.sql()).unwrap(), v);
         // a decision nothing has is not withdrawn either
         assert!(!withdraw(&mut tx, 9, "r", "user", 4.0).unwrap());
+    }
+
+    /// M1 (b). An agent's decision is proposed; the user's accept makes it current (and a decision it replaces
+    /// `replaced`), moves the version so a reader is held with it, and is refused a second time or for a decision
+    /// that is not proposed.
+    #[test]
+    fn the_user_accepts_a_proposed_decision_of_a_bound_manager() {
+        let mut c = db7();
+        let mut tx = tx_of(&mut c);
+        decide(&mut tx, d("user", None), 1.0).unwrap();
+        let mut second = d("manager-1", Some(1));
+        second.replaces = Some(1);
+        let DecideResult::Ok { n, status, .. } = decide(&mut tx, second, 2.0).unwrap() else {
+            panic!("held")
+        };
+        assert_eq!((n, status.as_str()), (2, "proposed"));
+        let v = meta::version(tx.sql()).unwrap();
+        assert!(accept(&mut tx, 2, "user", 3.0).unwrap());
+        assert_eq!(meta::version(tx.sql()).unwrap(), v + 1);
+        let rows: Vec<(i64, String)> = {
+            let mut st = tx
+                .sql()
+                .prepare("select n, status from decision order by n")
+                .unwrap();
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        assert_eq!(
+            rows,
+            [(1, "replaced".to_string()), (2, "current".to_string())]
+        );
+        // a reader at the older version is held with the accept in its changes
+        let h = held_check(tx.sql(), Some(v)).unwrap().unwrap();
+        assert!(
+            h.changes
+                .iter()
+                .any(|c| c.status.as_deref() == Some("current"))
+        );
+        // the one exit: a second accept, a withdrawn one and a number nothing has change nothing
+        assert!(!accept(&mut tx, 2, "user", 4.0).unwrap());
+        assert!(!accept(&mut tx, 9, "user", 4.0).unwrap());
+        assert_eq!(meta::version(tx.sql()).unwrap(), v + 1);
     }
 
     #[test]

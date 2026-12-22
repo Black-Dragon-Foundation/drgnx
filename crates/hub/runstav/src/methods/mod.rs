@@ -274,6 +274,7 @@ params! {
     BriefSet(plans::BriefSetParams),
     ReportsGet(plans::ReportsParams),
     DecisionsEffects(plans::EffectsParams),
+    DecisionsAccept(plans::AcceptParams),
     TimelineGet(timeline::TimelineParams),
     BudgetGet(timeline::BudgetGetParams),
     BudgetTreePage(timeline::BudgetTreeParams),

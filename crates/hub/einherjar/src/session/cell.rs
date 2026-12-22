@@ -573,6 +573,13 @@ impl SessionCell {
         // the session's socket closes here and nowhere else
         annall::done(front.mcp().close(&self.id).await, "session");
         hub.drop_cell(self);
+        // the workers it started end with it: the one path of every manager that is gone (`end_orphan_workers`)
+        for (worker, why) in
+            stjorn::manager::end_orphan_workers(&*front, stjorn::manager::Gone::Session(&self.id))
+                .await
+        {
+            tracing::info!(worker, ?why, "a worker ended with its manager");
+        }
     }
 
     /// Its role, as `asession` records it.

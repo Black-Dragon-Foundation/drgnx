@@ -1,0 +1,5 @@
+name = "muninn-pass-before-stop-keeps-stop"
+start = "3f672a1f3"
+brief = "The test `a_pass_that_began_before_the_stop_does_not_end_it` fails. Fix the code so it passes. Do not change the test."
+check = "ratatoskr jobs check . nextest='test(=a_pass_that_began_before_the_stop_does_not_end_it)'"
+allowed = ["crates/hub/muninn/src/search/project/"]

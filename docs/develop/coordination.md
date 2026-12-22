@@ -489,6 +489,10 @@ of the bridge's own kind wins over it, and no bridge has the kind `any` (`Identi
   (`Sessions::outside_watch`), whose state is a `watch` channel of its `Caller`; `Sessions::debug_seen` gives a seat
   whose folder begins to debug the debugger, and its client is told `tools/list_changed`. A tool is never taken back
   mid-connection.
+  A success of a served tool carries a mark in `result._meta["drgnx/result"]`: `disposable` (`code`, `change`, `tools`:
+  the same call gives the answer again) or `keep` (`work`, `memory`, `hub`, `tx`: the answer is the state of the work). The
+  mark is a constant of the tool (`verk::table::result_mark`, `ToolRow::result`, put on by `facade::marked`), no state.
+  The gateway (`bifrost`) and a client read it to choose which old results to clear.
 - **The folder is checked** (`outside::folder_check`): the bridge process (the connection's peer pid) must work in
   the folder its hello named, both as truenames (symlinks resolved). The hub reads that process's working directory
   (`peer::cwd_of`: `/proc/PID/cwd` on Linux and Android, `proc_pidinfo(PROC_PIDVNODEPATHINFO)` on macOS). A mismatch
@@ -969,6 +973,11 @@ reuses a live one, and `agents/stop` and `agents/kill` close it. Test builds run
   links too: its commits start at the first `step.head` it recorded (a hint, skipped when git does not know it).
   `runner::effects::dependents` follows the effects to a fixed point (decision, its commits, later commits that
   touch their lines, those commits' decisions), also `computed`.
+- **Accepting.** `decisions::accept` is the one exit of a `proposed` decision (an outside manager's, or an agent's
+  outside its own task): it becomes `current`, the decision it replaces becomes `replaced`, the log version moves and one
+  event says so. It is the user's act; no tool of an agent calls it. The door is the wire method `decisions/accept`
+  (class `user`; `stjorn::runner::effects::decision_accept`, which refuses a decision that is not proposed with
+  `invalid-params`) and the CLI `ratatoskr decision accept N`.
 - **Withdrawing.** `decisions::withdraw` sets a decision `withdrawn` and `notes::withdraw` a finding; both move the
   decision log's version and write one event, so `held_check` holds every reader at its next write and
   `decisions_since` reports the decision. A note with no status is live. `work::conclusions::after(session, seq)`

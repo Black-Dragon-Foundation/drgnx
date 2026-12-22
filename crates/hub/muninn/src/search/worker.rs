@@ -1096,6 +1096,14 @@ impl super::DocEmbedder for WorkerEmbedder {
 }
 
 impl Embedder for WorkerEmbedder {
+    fn embed_query<'a>(
+        &'a self,
+        q: &'a str,
+        instruction: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Vec<f32>, EmbedError>> {
+        Box::pin(WorkerEmbedder::embed_query(self, q, instruction))
+    }
+
     fn embed<'a>(
         &'a self,
         texts: &'a [String],

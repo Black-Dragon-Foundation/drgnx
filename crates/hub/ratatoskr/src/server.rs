@@ -1639,6 +1639,44 @@ async fn embed_step(front: Arc<Front>, shots: crate::clock::Shots) {
 /// The id of the embedder's Notices row.
 const EMBED_NOTICE: &str = "embed-chain";
 
+/// The embed role's chain as it is now, in the user's order ([`crate::embed::ordered`]): each server of the role that
+/// answers on this machine (each states its model first), the local engine when the role names it and it may run, and the
+/// built-in model. The entity rounds and the memory recall's meaning route read the same chain; nothing falls back to
+/// the CPU that the user's chain does not name.
+pub(crate) async fn embed_entries(
+    front: &Arc<Front>,
+) -> Vec<(crate::embed::Label, Arc<dyn urdr::graph::search::Embedder>)> {
+    let current = front.settings.current();
+    let steps = crate::settings::providers::role_chain(
+        &current.loaded.values.ai_roles,
+        &crate::settings::defaults().roles,
+        "embed",
+    );
+    let providers = front.gate.embedders(&steps).unwrap_or_default();
+    let search_builtin = current.loaded.values.search_builtin;
+    let builtin = front
+        .search
+        .builtin()
+        .await
+        .map(|b| b as Arc<dyn urdr::graph::search::Embedder>);
+    // a server's vectors are keyed by the fingerprint it proves: each provider states its model before the chain
+    // is built, and one that does not answer stays `unprobed:<provider>` (it embeds nothing)
+    for p in &providers {
+        annall::done(
+            crate::search::DocEmbedder::probe(p).await,
+            "crate::search::DocEmbedder::probe",
+        );
+    }
+    // the local engine, when the role names it and it may run (its download consented and in place)
+    let engine = front
+        .search
+        .engine_bulk(front)
+        .await
+        .map(|(id, e)| (id, e as Arc<dyn urdr::graph::search::Embedder>));
+    let engine = engine.as_ref().map(|(id, e)| (id.as_str(), e.clone()));
+    crate::embed::ordered(&steps, providers, engine, builtin, search_builtin)
+}
+
 /// The entity embedder (`embed`, Task 192): the embed role's chain in the user's order ([`crate::embed::ordered`]),
 /// stepped on its own task when the store is ready and [`crate::embed::Driver::wants`] it, one step at a time.  A step
 /// probes the down embedders whose backoff is over and runs a round after a quiet minute while one answers.  Each
@@ -1663,14 +1701,6 @@ fn embed_idle(front: &Arc<Front>, shots: &crate::clock::Shots) {
     shared
         .retry
         .store(false, std::sync::atomic::Ordering::SeqCst);
-    let current = front.settings.current();
-    let steps = crate::settings::providers::role_chain(
-        &current.loaded.values.ai_roles,
-        &crate::settings::defaults().roles,
-        "embed",
-    );
-    let providers = front.gate.embedders(&steps).unwrap_or_default();
-    let search_builtin = current.loaded.values.search_builtin;
     let (front, deny) = (
         front.clone(),
         g.deny
@@ -1679,27 +1709,7 @@ fn embed_idle(front: &Arc<Front>, shots: &crate::clock::Shots) {
             .clone(),
     );
     shots.spawn("server:embed", async move {
-        let builtin = front
-            .search
-            .builtin()
-            .await
-            .map(|b| b as Arc<dyn urdr::graph::search::Embedder>);
-        // a server's vectors are keyed by the fingerprint it proves: each provider states its model before the chain
-        // is built, and one that does not answer stays `unprobed:<provider>` (it embeds nothing)
-        for p in &providers {
-            annall::done(
-                crate::search::DocEmbedder::probe(p).await,
-                "crate::search::DocEmbedder::probe",
-            );
-        }
-        // the local engine, when the role names it and it may run (its download consented and in place)
-        let engine = front
-            .search
-            .engine_bulk(&front)
-            .await
-            .map(|(id, e)| (id, e as Arc<dyn urdr::graph::search::Embedder>));
-        let engine = engine.as_ref().map(|(id, e)| (id.as_str(), e.clone()));
-        let entries = crate::embed::ordered(&steps, providers, engine, builtin, search_builtin);
+        let entries = embed_entries(&front).await;
         let mut held = held;
         let driver = held.get_or_insert_with(|| {
             let d = crate::embed::Driver::new(now);
