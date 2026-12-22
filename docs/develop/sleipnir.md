@@ -1891,8 +1891,9 @@ at `/run/drgnx/view` and the table at `/run/drgnx/view.d`, and sets the preset's
   and, when the sha256 is the table's and the stat is the same in every field, does not hash. A difference in any
   field hashes again: a write changes the mtime and the ctime, and a restored mtime (`touch -d`) still gives the file a
   new ctime. A program that is not the hashed one ends with code 1 and leaves a failure record of its unit (step
-  `program`), so the hub keeps no pass for it and `jobs why` names it. The first record stays (a program with a new
-  stat and the same sha256 is hashed at each enter), and a runner with no `view.s` folder hashes at each enter. Written
+  `program`), so the hub keeps no pass for it and `jobs why` names it. Each hash that matches replaces the record
+  atomically (`Sys::replace`: a temporary file, then a rename), so a program with a new stat and the same sha256 is
+  hashed once and trusted after that; a runner with no `view.s` folder hashes at each enter. Written
   limit: a write through a shared mapping does not change the ctime.
 - **The mounts** use the kernel's detached mounts: `open_tree` clones a folder, `mount_setattr` sets read-only on the
   clone only (the locked flags of the container's mounts stay as they are), `move_mount` puts it in its place. No folder

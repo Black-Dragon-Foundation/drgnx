@@ -119,8 +119,9 @@ pub fn trusted(sys: &dyn Sys, seen: &Path, exe: &Path, want: &str, stat: &FileSt
     serde_json::from_slice::<Seen>(&bytes).is_ok_and(|r| r.sha256 == want && r.stat == *stat)
 }
 
-/// Leaves the record of the program of EXE (hashed to WANT while it had STAT) in SEEN. The first record stays: a later
-/// program with another stat is hashed each time. A folder that is not there (a runner that mounts none) holds no
+/// Leaves the record of the program of EXE (hashed to WANT while it had STAT) in SEEN, in place of the one there: the
+/// record follows the newest hash (a copy of the same program, with a new inode and ctime, is hashed once and trusted
+/// after that). The replace is atomic, so a reader never sees a part of a record. A folder that is not there (a runner that mounts none) holds no
 /// record, and no word is said.
 pub fn record_seen(sys: &dyn Sys, seen: &Path, exe: &Path, want: &str, stat: &FileStat) {
     if !sys.is_dir(seen) {
@@ -133,10 +134,8 @@ pub fn record_seen(sys: &dyn Sys, seen: &Path, exe: &Path, want: &str, stat: &Fi
     let Ok(bytes) = serde_json::to_vec(&record) else {
         return;
     };
-    match sys.create_new(&seen.join(entry_name(exe)), &bytes) {
+    match sys.replace(&seen.join(entry_name(exe)), &bytes) {
         Ok(()) => {}
-        // a record is there: the first one stays
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         Err(e) => sys.note(&format!(
             "drgnx view: cannot write the seen record of {}: {e}",
             exe.display()
