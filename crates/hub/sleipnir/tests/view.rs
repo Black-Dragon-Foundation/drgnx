@@ -30,6 +30,10 @@ impl Fx {
     fn table(&self) -> PathBuf {
         self.root.join("table")
     }
+    /// The folder of the wrapper's seen records (the runner mounts one for each attempt).
+    fn seen(&self) -> PathBuf {
+        self.root.join("seen")
+    }
     fn exe(&self) -> PathBuf {
         self.outs().join("target/debug/t1")
     }
@@ -112,6 +116,7 @@ fn fixture(b: &saman::Blocking) -> Fx {
         },
     };
     write_table(b, &fx, &classes(&fx), &ent);
+    eitri::fs::create_dir_all(b, fx.seen()).unwrap();
     fx
 }
 
@@ -120,7 +125,10 @@ fn run_in(b: &saman::Blocking, fx: &Fx, cwd: &str, args: &[&str]) -> draugr::Out
     let mut spec = support::spec(
         VIEW,
         &[&[fx.exe().to_str().unwrap()], args].concat(),
-        &[("DRGNX_VIEW_TABLE", fx.table().as_os_str())],
+        &[
+            ("DRGNX_VIEW_TABLE", fx.table().as_os_str()),
+            ("DRGNX_VIEW_SEEN", fx.seen().as_os_str()),
+        ],
     );
     spec.cwd = Some(fx.work().join(cwd));
     support::run(b, spec)
@@ -639,6 +647,10 @@ mod bench {
     const STAGE_S: f64 = 1200.0;
     /// The largest test program of drgnx, in MiB (the recorded list: 896 MB).
     const LARGEST_MIB: f64 = 855.0;
+    /// The sum of the sizes of the programs of a stage, in MiB: an upper bound (the recorded list gives only the largest).
+    /// Each program is hashed once for each attempt (the wrapper's seen records), but every core may hash it before the
+    /// first record lands, so the bound takes the hash `CORES` times.
+    const PROGRAMS_MIB: f64 = 20_000.0;
 
     fn percentile(sorted: &[f64], p: f64) -> f64 {
         sorted[((sorted.len() as f64 - 1.0) * p).round() as usize]
@@ -666,8 +678,9 @@ mod bench {
             assert!(!sleipnir::view::check_program(&file, &"0".repeat(64)).unwrap());
             let mib_per_s = 128.0 / t.elapsed().as_secs_f64().max(1e-9);
             let hash_s = LARGEST_MIB / mib_per_s;
-            let per_process = p50 + hash_s;
-            let share = 100.0 * per_process * PROCESSES / CORES / STAGE_S;
+            // a process that enters pays the enter; the hashes are made once for each attempt (times the cores)
+            let hashes_s = PROGRAMS_MIB / mib_per_s * CORES;
+            let share = 100.0 * (p50 * PROCESSES + hashes_s) / CORES / STAGE_S;
             let numbers = format!(
                 "view enter_cost: enters={ENTERS} program={size:.1}MiB p50={:.1}ms p99={:.1}ms hash_rate={mib_per_s:.0}MiB/s \
                  largest_hash={:.0}ms share_of_stage={share:.2}%",

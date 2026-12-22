@@ -111,14 +111,38 @@ pub fn check_program(program: &File, want: &str) -> io::Result<bool> {
 
 /// Whether the folder SEEN holds a record that the program of EXE with STAT has the sha256 WANT: then its content was
 /// hashed already in this attempt and the file is the same file, so it is not hashed again.
-pub fn trusted(_sys: &dyn Sys, _seen: &Path, _exe: &Path, _want: &str, _stat: &FileStat) -> bool {
-    false
+pub fn trusted(sys: &dyn Sys, seen: &Path, exe: &Path, want: &str, stat: &FileStat) -> bool {
+    let Ok(bytes) = sys.read_file(&seen.join(entry_name(exe))) else {
+        return false;
+    };
+    // a record that cannot be read is no record: the program is hashed again
+    serde_json::from_slice::<Seen>(&bytes).is_ok_and(|r| r.sha256 == want && r.stat == *stat)
 }
 
 /// Leaves the record of the program of EXE (hashed to WANT while it had STAT) in SEEN. The first record stays: a later
 /// program with another stat is hashed each time. A folder that is not there (a runner that mounts none) holds no
 /// record, and no word is said.
-pub fn record_seen(_sys: &dyn Sys, _seen: &Path, _exe: &Path, _want: &str, _stat: &FileStat) {}
+pub fn record_seen(sys: &dyn Sys, seen: &Path, exe: &Path, want: &str, stat: &FileStat) {
+    if !sys.is_dir(seen) {
+        return;
+    }
+    let record = Seen {
+        sha256: want.into(),
+        stat: *stat,
+    };
+    let Ok(bytes) = serde_json::to_vec(&record) else {
+        return;
+    };
+    match sys.create_new(&seen.join(entry_name(exe)), &bytes) {
+        Ok(()) => {}
+        // a record is there: the first one stays
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => sys.note(&format!(
+            "drgnx view: cannot write the seen record of {}: {e}",
+            exe.display()
+        )),
+    }
+}
 
 fn step(unit: &str, name: &str, r: io::Result<()>) -> Result<(), Refusal> {
     r.map_err(|err| Refusal::Step {
