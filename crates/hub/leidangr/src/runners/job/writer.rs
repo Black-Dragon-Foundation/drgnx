@@ -449,7 +449,9 @@ impl Writer {
         *saman::lock(&self.shared.bus) = Some(bus);
     }
 
-    /// P runs on the store thread after the commit of batch SEQ (and every one before it). A full queue refuses it.
+    /// P runs on the store thread after the commit of batch SEQ (and every one before it). A full queue refuses it. Only
+    /// a test's pause and read use it.
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn post(&self, seq: u64, p: Post) -> villa::Result<()> {
         self.handle
             .after_commit_post(self.base + seq, p)
@@ -643,7 +645,8 @@ impl Sink {
         }
     }
 
-    /// P runs over the connection after batch SEQ and every one before it (at once, inline).
+    /// P runs over the connection after batch SEQ and every one before it (at once, inline). Only a test's read uses it.
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn post(&self, seq: u64, p: Post) -> villa::Result<()> {
         match self {
             Sink::Thread(w) => w.post(seq, p),

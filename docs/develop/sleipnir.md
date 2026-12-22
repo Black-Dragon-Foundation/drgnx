@@ -1044,8 +1044,13 @@ An artifact is a build output a later job uses; the runner builds it itself and 
   one writer (`share` and `sweep`). `commit` links each regular file of the part to its blob before the rename (the
   commit hashes every file already, so no pack names a package): a file whose blob is there becomes a link of it
   (a new name beside it, renamed over it), a file with no blob becomes the blob (a link named `<blob>.part`, renamed
-  into place). The mode is in the name, as a hard link shares its mode. A failure of the sharing is a warning: the
-  artifact stays whole, not shared. The store is one `Blobs` item of the register (id `blobs`): sized by its walk,
+  into place). The mode is in the name, as a hard link shares its mode. The new blobs' data is flushed after the walk,
+  eight `fdatasync`s in flight at once (one after another left the device at queue depth one: 35,120 new blobs took
+  167.7 s). A failure of the sharing is a warning: the artifact stays whole, not shared, every file's data is flushed,
+  and no digest is recorded (a share that stopped between a link and its rename may leave a side name that the hash
+  did not read). A serve killed in a share leaves a side name `<file>.drgnx-link` in the part; the resumed commit
+  removes each such name whose `<file>` is beside it (`blobs::clear_dead_sides`) before it reads the tree, so neither
+  the artifact nor its digest holds one, and a job's own file of that suffix with no file beside it stays. The store is one `Blobs` item of the register (id `blobs`): sized by its walk,
   pinned, `Style::Never`, never removed by age or budget. A blob goes only by the removal event: `guard::empty` of an
   `Artifact` item, and the guard's restart, call `sweep`, which removes each store entry with link count 1 (a part
   that an artifact file holds has count 2, so a sweep never breaks a commit in progress). Each byte is sized once, at the
@@ -2042,6 +2047,7 @@ comes back to the loop as `Event::Done`, which the owner applies. The classes (t
 | `serve-end` | 4 | 256 | an end of an attempt (the commit of a job that builds no artifact, and `finish`): never behind a start, and a burst of starts never refuses an end. A call that a full class refused (`Unavailable`) is retried and is not counted toward the `END_TRIES` of the end; the pool folders it lent come back to the attempt |
 | `serve-commit` | 2 | 32 | the commit of an attempt that builds an artifact (hash, share with a flush of each new blob, one metadata commit, the folder's rename): minutes for a large fetch, so it never holds a `serve-attempt` thread, and every other job's end goes through |
 | `serve-control` | 2 | 64 | kills, pauses, weights, IO caps, the island, keys to a helper, marks, `attach`, `done`, pins, the heartbeat, the jobserver's pool (made, sized) |
+| `serve-record` | 1 | 64 | the writes of the attempts' control records (the controller's acts, a cooldown, a shed's record before its kill): one thread, so they land in the order they were made, never on the loop |
 | `serve-sync` | 2 | 32 | blobs, bundle chunks and their unpack, the sync need, the origin fetch |
 | `serve-pump` | 1 | 1 | one pass over every attempt's log |
 | `serve-guard` | 1 | 2 | the disk guard: the free-space check's reconcile and sizing, a pass's plan and its removals |
@@ -2091,10 +2097,12 @@ comes back to the loop as `Event::Done`, which the owner applies. The classes (t
   at once and sets it back when the call fails.
 - **A stuck call shows.** Each `pong` names the oldest call in flight (`slow`: its label, its attempt, its age); the
   hub warns once per call past 60 s and `runner list` shows it. The loop's own beat (`serve-owner`: its start, then
-  frame, event or tick, budget 1 s) is read by a watchdog thread, which writes one line to `serve`'s log for each
-  stand-still when its budget is passed ("has stood still in a … for 1106 ms": not its length), and the loop writes
-  its whole length when it moves again ("moves again after N ms in a …"; test:
-  `serve::loop_tests::the_watchdog_says_when_the_loop_stands_still`).
+  frame, tick or each kind of event by its name: a call's end, a pressure event, a folder change, …; budget 1 s) is read
+  by a watchdog thread, which writes one line to `serve`'s log for each stand-still when its budget is passed ("has
+  stood still in a … for 1106 ms": not its length), and the loop writes its whole length when it moves again ("moves
+  again after N ms in a …"). Tests: `serve::loop_tests::the_watchdog_says_when_the_loop_stands_still`,
+  `each_kind_of_event_names_itself_in_the_owners_beat`. The end of a call that held the loop past the budget names the
+  call in one more line ("the end of the call `L` held the loop N ms").
 - **No loop, no thread.** A `Serve` driven by hand (a unit test, no event channel) runs each call where it is asked
   for, in order.
 - The hub may see `ready`, `inventory` and the disk report after `hello-ok` in any order. Key-use lines are counted

@@ -49,6 +49,11 @@ pub(super) static END: Class = Class::new("serve-end", 4, 256);
 pub(super) static COMMIT: Class = Class::new("serve-commit", 2, 32);
 /// Marks, kills, pauses, weights, keys to a helper, the island.
 pub(super) static CONTROL: Class = Class::new("serve-control", 2, 64);
+/// The writes of the attempts' control records (`act::write_record`): one thread, so they land in the order they were
+/// made; off the loop, as each is an atomic write that waits for the disk.
+// fixed: invariant — the order of one attempt's records is their meaning, and one thread keeps it; the queue holds one
+// record for each act of a look
+pub(super) static RECORD: Class = Class::new("serve-record", 1, 64);
 /// The inputs: blobs, bundle chunks and their unpack, the origin fetch.
 pub(super) static SYNC: Class = Class::new("serve-sync", 2, 32);
 /// The log reads of every attempt: one pass at a time.
@@ -75,8 +80,23 @@ const WORKERS: usize = 2;
 pub(super) const OWNER_BUDGET: Duration = Duration::from_secs(1);
 /// How often the watchdog reads the owner's beat.
 const WATCH_EVERY: Duration = Duration::from_millis(250);
-/// What the owner's beat names: [`Serve`]'s three kinds of work, and its start (before the first frame).
-pub(super) const OWNER_LABELS: &[&str] = &["frame", "event", "tick", "start"];
+/// What the owner's beat names: [`Serve`]'s kinds of work (a frame, the tick, each kind of event: `Event::beat`), and its
+/// start (before the first frame).
+pub(super) const OWNER_LABELS: &[&str] = &[
+    "frame",
+    "event",
+    "tick",
+    "start",
+    "call's end",
+    "telemetry event",
+    "cleanup's end",
+    "disk pass's plan",
+    "folder change",
+    "unit change",
+    "drained queue",
+    "pressure event",
+    "presence event",
+];
 
 /// What a call holds: an attempt, by job and attempt number (from 1); or an artifact copy ([`copy_key`]).
 pub(super) type AttemptKey = (String, u32);
@@ -318,7 +338,18 @@ impl<W: Write + 'static> Serve<W> {
         };
         // a class thread is free again: a settle its class refused may go
         self.settle_refused = false;
-        if (f.then)(self, b, done) == Next::Stop {
+        let lap = stund::Lap::start();
+        let next = (f.then)(self, b, done);
+        // the watchdog's line says only "a call's end": this one names the call whose end held the loop past its budget
+        let held = lap.secs();
+        if held > OWNER_BUDGET.as_secs_f64() {
+            annall::eline!(
+                "sleipnir serve: the end of the call `{}` held the loop {:.0} ms",
+                f.label,
+                held * 1000.0
+            );
+        }
+        if next == Next::Stop {
             return Next::Stop;
         }
         match f.key {

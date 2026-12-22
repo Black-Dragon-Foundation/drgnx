@@ -72,6 +72,8 @@ pub enum CrashPoint {
     BeforeRename,
     /// After the rename, before the item is `Made`.
     AfterRename,
+    /// Not a stop: `blobs::share` fails (a disk error) and the commit goes on with the files unshared.
+    ShareFails,
 }
 
 /// What [`Store::begin`] answers: a part to build into, or the folder of the key's committed artifact. A key names the
@@ -363,6 +365,12 @@ impl PartDir {
         reg: &mut Register,
         now: u64,
     ) -> villa::Result<PathBuf> {
+        // a share that died (a serve stopped between a link and its rename) left side names in this part: they go before
+        // the read, so neither the artifact nor its digest holds one (the desktop, 2026-12-22)
+        let dead = blobs::clear_dead_sides(b, &self.part)?;
+        if dead > 0 {
+            tracing::info!(key = %self.key.0, dead, "the artifact store: side names of a share that died removed");
+        }
         readonly(b, &self.part)?;
         // the one read of every file: the digest (checked, and kept in the register) and the blob store's names
         let hashed = hash_tree(b, &self.part)?;
@@ -377,6 +385,13 @@ impl PartDir {
         // each file is a link of its blob from here on, and the data of each new blob is on disk (its own pages only): a
         // failure leaves the artifact as it is (whole, not shared), and then every file's data is flushed here
         let lap = stund::Lap::start();
+        #[cfg(test)]
+        let shared = if self.crash == Some(CrashPoint::ShareFails) {
+            Err(villa::Error::internal("a test's share failure"))
+        } else {
+            blobs::share(b, reg.root(), &self.part, &hashed)
+        };
+        #[cfg(not(test))]
         let shared = blobs::share(b, reg.root(), &self.part, &hashed);
         let share_s = lap.secs();
         if let Err(e) = &shared {
@@ -391,7 +406,13 @@ impl PartDir {
         // two directory syncs a file (a fetch of 40,934 files took ten minutes: proof ipf9) and never by a `syncfs`, whose
         // time follows every other job's dirty pages (c53: 44 to 201 s for one commit under a build's writes); the rename
         // of the folder then makes the artifact appear whole
-        let mut dirs = vec![reg.root().join(blobs::DIR), self.part.clone()];
+        // the store's folder only when it is there: a share that failed before it made it renamed nothing in it
+        let store_dir = reg.root().join(blobs::DIR);
+        let mut dirs = Vec::new();
+        if eitri::fs::present(b, &store_dir) {
+            dirs.push(store_dir);
+        }
+        dirs.push(self.part.clone());
         dirs.extend(
             entries(b, &self.part)?
                 .into_iter()
@@ -512,8 +533,10 @@ impl PartDir {
             reg.transition(b, &id, Change::Cost(c), now)?;
         }
         // its content digest, once: the inventory and the `committed` frame read it from the register. A commit that lost
-        // the key has the winner's folder: its own hash is of other files, and the winner's digest stays (the audit, C17)
-        if won {
+        // the key has the winner's folder: its own hash is of other files, and the winner's digest stays (the audit, C17).
+        // A share that failed may have stopped between a link and its rename: the folder may then hold a side name the hash
+        // did not read, so no digest is recorded and the artifact is one with no digest (as one made before digests)
+        if won && shared.is_ok() {
             reg.transition(b, &id, Change::Digest(hashed.digest), now)?;
         }
         Ok(self.done.clone())
@@ -880,6 +903,33 @@ mod tests {
                 "one",
                 "the winner's folder stays"
             );
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root (the manager, 2026-12-22: a fetch committed after a share that failed was recorded with the digest
+    // of a file it did not hold) A commit whose share failed records no digest: the register never names a digest that
+    // only that pass saw, so no use trusts it (`held` finds none and the artifact is made again; a copy hashes its files).
+    #[test]
+    fn a_commit_whose_share_failed_records_no_digest() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let store = Store::at(t.path());
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let mut part = store
+                .begin(b, "p", Variant::Gate, "fetch", &key('f'))
+                .unwrap()
+                .part()
+                .unwrap();
+            eitri::fs::write(b, part.path().join("f"), "one").unwrap();
+            part.crash_at(CrashPoint::ShareFails);
+            let id = part.item_id();
+            let done = part.commit(b, &mut reg, 5).expect("the commit goes on");
+            assert!(
+                eitri::fs::present(b, done.join("f")),
+                "the files are committed"
+            );
+            assert_eq!(reg.digest_of(&id), None, "no digest of a share that failed");
         })
         .unwrap();
     }

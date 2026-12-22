@@ -523,6 +523,26 @@ enum Event {
     Presence(presence::Seen),
 }
 
+impl Event {
+    /// The owner's beat label of this event ([`calls::OWNER_LABELS`]): a stand-still of the loop names the kind of event
+    /// it handles, not only "event" (the desktop, 2026-12-22: four stand-stills of 1.0 to 1.2 s said "in a event").
+    fn beat(&self) -> usize {
+        match self {
+            Event::Frame(_) => 0,
+            Event::End | Event::Broken(_) => 1,
+            Event::Done(..) => 4,
+            Event::Telemetry(_) => 5,
+            Event::Cleaned => 6,
+            Event::Freeing { .. } => 7,
+            Event::Changed(_) => 8,
+            Event::UnitChanged(_) => 9,
+            Event::Drained => 10,
+            Event::Pressure => 11,
+            Event::Presence(_) => 12,
+        }
+    }
+}
+
 /// What the loop does after a frame.
 #[derive(PartialEq, Eq)]
 enum Next {
