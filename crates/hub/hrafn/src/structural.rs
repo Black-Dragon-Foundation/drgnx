@@ -29,17 +29,9 @@ pub struct Grammar {
 impl Grammar {
     /// LANG's grammar from the set SET; none for Org, Markdown and text, and while its pack's library is not built.
     pub fn of(set: &crate::chunk::ParserSet, lang: Lang) -> Option<Grammar> {
-        // Emacs Lisp's grammar is the crate's (no pack owns it); every other grammar is its pack's build
+        // every grammar is its pack's build
         let (name, expando): (&str, char) = match lang {
-            Lang::Elisp => {
-                return Some(Grammar {
-                    lang,
-                    ts: tree_sitter_elisp::LANGUAGE.into(),
-                    expando: '$',
-                    label: None,
-                    _keep: None,
-                });
-            }
+            Lang::Elisp => ("elisp", '$'),
             Lang::Rust => ("rust", 'µ'),
             Lang::C => ("c", 'µ'),
             Lang::Cpp => ("cpp", 'µ'),
