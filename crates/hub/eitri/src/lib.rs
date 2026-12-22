@@ -503,7 +503,7 @@ pub fn commit_metadata(_b: &Blocking, dirs: &[PathBuf]) -> Result<Commit, FsErro
 
 /// How many directory syncs this thread has made, for a test that counts them over a step.
 #[cfg(any(test, feature = "test-support"))]
-pub use write::{data_syncs, dir_syncs, fs_syncs, metadata_commits};
+pub use write::{count_data_syncs, data_syncs, dir_syncs, fs_syncs, metadata_commits};
 
 /// The unix socket FROM renamed to TO (absolute paths, no link in either parent; FROM itself a socket).
 pub fn rename_socket(_b: &Blocking, from: &Path, to: &Path) -> Result<(), FsError> {

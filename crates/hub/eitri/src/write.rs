@@ -78,6 +78,13 @@ pub fn data_syncs() -> u32 {
     DATA_SYNCS.with(std::cell::Cell::get)
 }
 
+/// N flushes that helper threads made for this thread's step, counted here, so [`data_syncs`] reads the step's whole
+/// count (a caller that spreads its flushes over threads).
+#[cfg(any(test, feature = "test-support"))]
+pub fn count_data_syncs(n: u32) {
+    DATA_SYNCS.with(|c| c.set(c.get() + n));
+}
+
 /// How many directory syncs this thread has made (a test counts the difference over a step).
 #[cfg(any(test, feature = "test-support"))]
 pub fn dir_syncs() -> u32 {

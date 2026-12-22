@@ -135,23 +135,36 @@ fn flush_all(b: &saman::Blocking, paths: Vec<std::path::PathBuf>) -> villa::Resu
     for _ in 0..FLUSHERS {
         let queue = queue.clone();
         workers.push(saman::spawn_thread("blob-flush", move |b| {
+            let mut done = 0u32;
             loop {
                 let Some(p) = saman::lock(&queue).pop() else {
-                    return Ok(());
+                    return (done, Ok(()));
                 };
-                flush(b, &p)?;
+                if let Err(e) = flush(b, &p) {
+                    return (done, Err(e));
+                }
+                done += 1;
             }
         })?);
     }
     let mut first = Ok(());
+    let mut flushed = 0u32;
     for w in workers {
-        let ended = w
-            .join()
-            .unwrap_or_else(|_| Err(villa::Error::internal("the blob store: a flusher panicked")));
+        let (done, ended) = saman::join(b, w).unwrap_or_else(|_| {
+            (
+                0,
+                Err(villa::Error::internal("the blob store: a flusher panicked")),
+            )
+        });
+        flushed += done;
         if first.is_ok() {
             first = ended;
         }
     }
+    tracing::debug!(flushed, "the blob store: new blobs flushed");
+    // a test counts the flushes of its step on its own thread
+    #[cfg(test)]
+    eitri::count_data_syncs(flushed);
     first
 }
 

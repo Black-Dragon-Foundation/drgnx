@@ -406,7 +406,13 @@ impl PartDir {
         // two directory syncs a file (a fetch of 40,934 files took ten minutes: proof ipf9) and never by a `syncfs`, whose
         // time follows every other job's dirty pages (c53: 44 to 201 s for one commit under a build's writes); the rename
         // of the folder then makes the artifact appear whole
-        let mut dirs = vec![reg.root().join(blobs::DIR), self.part.clone()];
+        // the store's folder only when it is there: a share that failed before it made it renamed nothing in it
+        let store_dir = reg.root().join(blobs::DIR);
+        let mut dirs = Vec::new();
+        if eitri::fs::present(b, &store_dir) {
+            dirs.push(store_dir);
+        }
+        dirs.push(self.part.clone());
         dirs.extend(
             entries(b, &self.part)?
                 .into_iter()
