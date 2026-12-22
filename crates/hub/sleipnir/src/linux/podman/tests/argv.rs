@@ -754,17 +754,15 @@ fn runner_argv_mounts_exactly_the_set() {
         ]
     );
     // [D] (step 9: the rust build red at /work/Cargo.lock, pnpm's per-package node_modules) a stage with its own
-    // layer mounts the slot as that layer's read-only lower one: what it writes goes to the attempt's upper folder
+    // layer mounts the slot as that layer's read-only lower one: what it writes goes to the attempt's upper folder (the
+    // runner's own mount, bound in at its point)
     let mut r = runner_req(&["make"]);
     r.runner.as_mut().unwrap().overlay = Some(Overlay {
         upper: "/r/jobs/x1a.1/tree.upper".into(),
         work: "/r/jobs/x1a.1/tree.work".into(),
     });
     let a = on_runner(&r, &rcaps()).unwrap();
-    assert_eq!(
-        mounts(&a)[0],
-        "/r/slots/k1:/work:O,upperdir=/r/jobs/x1a.1/tree.upper,workdir=/r/jobs/x1a.1/tree.work"
-    );
+    assert_eq!(mounts(&a)[0], "/r/jobs/x1a.1/tree.work.mnt:/work:rw");
     // a private copy is written in place: no layer over it
     r.runner.as_mut().unwrap().writes_tree = true;
     let a = on_runner(&r, &rcaps()).unwrap();
@@ -1319,9 +1317,9 @@ fn a_command_artifact_mounts_read_only_at_its_placeholder() {
     }
 }
 
-/// [D] A `cow` use is an overlay volume over the committed folder with its upper and work folders of the attempt's
-/// own: the artifact is never mounted writable, so a write lands in the upper folder and the artifact stays as it
-/// was. A path the option string cannot hold safely is refused.
+/// [D] A `cow` use is the runner's own overlay over the committed folder with its upper and work folders of the
+/// attempt's own, bound in at its mount point: the artifact is never mounted writable, so a write lands in the upper
+/// folder and the artifact stays as it was. A path the option string cannot hold safely is refused.
 #[test]
 fn cow_leaves_the_artifact_unchanged() {
     let cow = |upper: &str, at: Option<&str>| {
@@ -1336,12 +1334,12 @@ fn cow_leaves_the_artifact_unchanged() {
         })
     };
     let a = on_runner(&cow("/r/jobs/j.1/cow/deps/upper", None), &rcaps()).unwrap();
-    let want = "/r/artifacts/p@gate@fetch@k:/art/deps:O,upperdir=/r/jobs/j.1/cow/deps/upper,workdir=/r/jobs/j.1/cow/deps/work";
+    let want = "/r/jobs/j.1/cow/deps/work.mnt:/art/deps:rw";
     assert!(a.iter().any(|s| s == want), "{a:?}");
     assert!(
         !a.iter()
-            .any(|s| s.starts_with("/r/artifacts/p@gate@fetch@k:") && s.contains(":rw")),
-        "the artifact is never a writable bind: {a:?}"
+            .any(|s| s.starts_with("/r/artifacts/p@gate@fetch@k:")),
+        "the artifact is never a bind of its own: {a:?}"
     );
     for bad in ["/r/a,b", "/r/a:b", "rel/upper"] {
         assert!(
@@ -1383,11 +1381,7 @@ fn at_mounts_inside_the_tree() {
         }]
     });
     let a = on_runner(&cow, &rcaps()).unwrap();
-    assert!(
-        a.iter()
-            .any(|s| s == "/r/artifacts/p@gate@fetch@k:/work/vendor:O,upperdir=/r/u,workdir=/r/w"),
-        "{a:?}"
-    );
+    assert!(a.iter().any(|s| s == "/r/w.mnt:/work/vendor:rw"), "{a:?}");
 }
 
 /// [D] (`tmp = "disk"`) A job's `/tmp` is a tmpfs unless its pack puts it on disk: then a host folder is mounted
@@ -1771,12 +1765,29 @@ fn a_nested_containers_job_is_root_of_its_own_namespace_with_the_owned_set() {
     for arg in nested::NESTED_ARGS.iter().chain(SANDBOX_ARGS.iter()) {
         assert_eq!(a.iter().filter(|s| s == arg).count(), 1, "{arg}: {a:?}");
     }
-    // the job's own podman unpacks an image's layers in a child that chroots into the layer folder (b14-fleet4:
-    // "chroot ".": operation not permitted"); the user's grant of 2026-12-21
-    assert!(
-        a.iter().any(|s| s
-            .strip_prefix("--cap-add=")
-            .is_some_and(|caps| caps.split(',').any(|c| c == "SYS_CHROOT"))),
+    // the job's own podman unpacks an image's layers in a child that chroots into the layer folder ("chroot ".": operation
+    // not permitted" without SYS_CHROOT), and its crun drops capabilities from a container's bounding set ("prctl drop
+    // bounding: Operation not permitted" without SETPCAP); the whole list, so one more needs the user's word and this line
+    let caps: Vec<&str> = a
+        .iter()
+        .filter_map(|s| s.strip_prefix("--cap-add="))
+        .flat_map(|caps| caps.split(','))
+        .collect();
+    assert_eq!(
+        caps,
+        [
+            "CHOWN",
+            "DAC_OVERRIDE",
+            "FOWNER",
+            "SETUID",
+            "SETGID",
+            "SETFCAP",
+            "SETPCAP",
+            "SYS_ADMIN",
+            "NET_ADMIN",
+            "KILL",
+            "SYS_CHROOT"
+        ],
         "{a:?}"
     );
     for arg in [
@@ -1804,6 +1815,8 @@ fn a_nested_containers_job_is_root_of_its_own_namespace_with_the_owned_set() {
         let a = with_feature(f, &[f]).unwrap();
         assert!(a.iter().any(|s| s == "--userns=keep-id"), "{f:?}: {a:?}");
         assert!(!a.iter().any(|s| s == nested::NESTED_USER), "{f:?}: {a:?}");
-        assert!(!a.iter().any(|s| s.contains("SYS_CHROOT")), "{f:?}: {a:?}");
+        for cap in ["SYS_CHROOT", "SETPCAP"] {
+            assert!(!a.iter().any(|s| s.contains(cap)), "{f:?}: {a:?}");
+        }
     }
 }

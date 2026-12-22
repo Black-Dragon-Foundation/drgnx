@@ -893,9 +893,18 @@ pub struct ReclaimParams {
     /// List what would go; remove nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dry_run: bool,
+    /// A dry run's page: the plan's items from this place on (the answer holds at most 256). A real order is sent once,
+    /// so an offset with no `dry_run` is refused.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub offset: u64,
 }
 
-/// `runners/reclaim`'s answer: the items ordered removed (or, dry, that would be), in order.
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// `runners/reclaim`'s answer: the items ordered removed (or, dry, that would be), in order, from the params' `offset`
+/// on, and TOTAL, how many the whole plan holds (more than `ids` when the list is cut to its cap: page with `offset`).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_256)]
@@ -904,6 +913,8 @@ pub struct Reclaimed {
     pub ids: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dry_run: bool,
+    #[serde(default)]
+    pub total: u64,
 }
 
 /// `runners/disk/why`'s params: item ID on runner NAME.

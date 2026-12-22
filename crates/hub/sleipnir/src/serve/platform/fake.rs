@@ -50,6 +50,9 @@ pub struct Calls {
     pub slow_fails: bool,
     /// The jobs let go on after a freeze.
     pub unpaused: Vec<String>,
+    /// The jobs whose processes stand still now: a freeze that worked puts one here, a thaw that worked or a kill takes it
+    /// out.
+    pub frozen: BTreeSet<String>,
     /// Each reclaim asked of a frozen job: the job and the MiB.
     pub reclaimed: Vec<(String, u64)>,
     /// The MiB each reclaim truly frees: the fake's available memory rises by it (0: a reclaim that moves nothing).
@@ -471,7 +474,11 @@ impl Platform for Fake {
     fn kill(&self, b: &saman::Blocking, _dir: &Path, id: &str) -> villa::Result<()> {
         // recorded before the gate hears it: a test that heard the kill reads it in `killed` (said first, a loaded
         // machine let the test read `killed` between the two)
-        saman::lock(&self.calls).killed.push(id.to_string());
+        {
+            let mut c = saman::lock(&self.calls);
+            c.killed.push(id.to_string());
+            c.frozen.remove(id);
+        }
         self.at(b, "kill");
         Ok(())
     }
@@ -481,6 +488,7 @@ impl Platform for Fake {
         if c.pause_fails {
             return Err(villa::Error::io(format!("podman pause {id}: refused")));
         }
+        c.frozen.insert(id.to_string());
         Ok(())
     }
     fn unpause(&self, _b: &saman::Blocking, id: &str) -> villa::Result<()> {
@@ -489,6 +497,7 @@ impl Platform for Fake {
         if c.unpause_fails {
             return Err(villa::Error::io(format!("podman unpause {id}: refused")));
         }
+        c.frozen.remove(id);
         Ok(())
     }
     fn reclaim(&self, _b: &saman::Blocking, id: &str, _file: &str, mib: u64) -> villa::Result<()> {

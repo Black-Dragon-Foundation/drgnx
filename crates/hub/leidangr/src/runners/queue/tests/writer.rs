@@ -471,7 +471,7 @@ fn a_store_behind_holds_new_starts_with_its_reason() {
         // the job's write waits for the held writer; once it is older than the bound the store is behind, and the owner's
         // pass for the tick decides no start for it
         entered(&q, "xs");
-        clock.advance(jb::WRITER_AGE_MAX + std::time::Duration::from_secs(1));
+        clock.advance(std::time::Duration::from_secs(forseti::sizing::StoreBounds::default().age_max_s + 1));
         q.tick_soon();
         // the tick's pass ends the batch that holds it: a read after it is answered once that batch ends
         q.job_on_owner("xs");
@@ -509,9 +509,15 @@ fn an_ask_past_its_bound_gets_store_too_slow() {
             owner_idle(&q);
             // the owner ended messages in the first window (the read above): it made progress, so the bound is on the
             // silence of the window after it, with the owner idle and the writer held
-            clock.advance(jb::ASK_ACK_BOUND + std::time::Duration::from_secs(1));
+            clock.advance(
+                forseti::sizing::StoreBounds::default().ask_bound()
+                    + std::time::Duration::from_secs(1),
+            );
             assert!(polled(&mut ask).is_none(), "the first window had progress");
-            clock.advance(jb::ASK_ACK_BOUND + std::time::Duration::from_secs(1));
+            clock.advance(
+                forseti::sizing::StoreBounds::default().ask_bound()
+                    + std::time::Duration::from_secs(1),
+            );
             let answer = bounded("the ask's end", ask).await;
             let err = answer.expect_err("past its bound");
             assert_eq!(err.kind(), villa::Kind::Timeout);
@@ -590,9 +596,15 @@ fn an_ask_past_its_bound_names_the_message_the_owner_is_in() {
             // the owner is in a `finished` message and stays there
             q.kinds.begin("finished");
             // the messages the owner ended before this (the reads above) count as progress of the first window
-            clock.advance(jb::ASK_ACK_BOUND + std::time::Duration::from_secs(1));
+            clock.advance(
+                forseti::sizing::StoreBounds::default().ask_bound()
+                    + std::time::Duration::from_secs(1),
+            );
             assert!(polled(&mut ask).is_none(), "the first window had progress");
-            clock.advance(jb::ASK_ACK_BOUND + std::time::Duration::from_secs(1));
+            clock.advance(
+                forseti::sizing::StoreBounds::default().ask_bound()
+                    + std::time::Duration::from_secs(1),
+            );
             let err = bounded("the ask's end", ask)
                 .await
                 .expect_err("no progress");

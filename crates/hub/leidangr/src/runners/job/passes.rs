@@ -625,11 +625,13 @@ fn keys_at(
     } else {
         vec![]
     };
-    Some(if gate {
-        id.gate_keys(&units, files)
-    } else {
-        id.unit_keys(&units, files)
-    })
+    Some(crate::runners::unitcache::metered(|steps| {
+        if gate {
+            id.gate_keys_steps(&units, files, steps)
+        } else {
+            id.unit_keys_steps(&units, files, steps)
+        }
+    }))
 }
 
 /// Every row of a unit's manifests is looked at when no `jobs.manifests-per-key` is at hand: the writer's prune keeps few.

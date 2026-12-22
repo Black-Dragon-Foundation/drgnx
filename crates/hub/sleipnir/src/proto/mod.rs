@@ -65,7 +65,11 @@ pub use testprogress::{RunningTest, TestProgress};
 /// stop names; a job that selects rows has no `cpu_s`.
 /// 23: the `job` frame's spec carries `derived.net_errors`, the lines of a fetch's tool that say the network failed it
 /// (the preset's `[fetch] net-errors`): the hub reads a red fetch whose last lines hold one as `infra: network`.
-pub const PROTO_VERSION: u32 = 23;
+/// 24: the `machine` frame's sizing carries `history` (the estimates' counts), `link` (the link's ping and lost timers,
+/// which the runner keeps from it) and `store` (the job store's bounds; the hub's own), and the `disk-policy` frame's
+/// policy carries `first_check_s`, `measure_budget_s` and `foreign_budget_s` (the free-space check's first time and its
+/// two budgets). The control-loops inventory's R4, R8/R9, R12 and R14. 23 was installed (c55) before them.
+pub const PROTO_VERSION: u32 = 24;
 
 #[cfg(test)]
 mod shape;

@@ -295,7 +295,13 @@ fn queue_r1_with(
     if drop_keys {
         channels.control.tx = without_key_frames(channels.control.tx);
     }
-    let session = Session::start("r1", channels, q.route(), q.link_events());
+    let session = Session::start(
+        "r1",
+        Default::default(),
+        channels,
+        q.route(),
+        q.link_events(),
+    );
     q.add_runner_on_owner(
         RemoteRunner {
             os: Default::default(),

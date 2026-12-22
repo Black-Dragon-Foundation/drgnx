@@ -608,6 +608,7 @@ impl Platform for LinuxPlatform {
                 helper: own_copy("drgnx-view")?,
                 table: v.table.clone(),
                 failures: v.failures.clone(),
+                seen: v.seen.clone(),
             });
         }
         // `tmp = "disk"`: /tmp is a folder of the attempt's own, registered with it and gone with it
@@ -784,14 +785,27 @@ impl Platform for LinuxPlatform {
             }
             super::artifacts::Plan::Run(_) => (vec![], None, false),
         };
+        let mut own = None;
         if let super::artifacts::Plan::Host { argv: host, .. } = &plan {
             argv = host.clone();
         } else {
+            let mut made = vec![];
             for a in podman::argv(&creq, &caps, &ra).map_err(podman::Refusal::into_error)? {
-                argv.push(
+                made.push(
                     a.into_string()
                         .map_err(|_| villa::Error::invalid("a podman argument is not UTF-8"))?,
                 );
+            }
+            // layers of the runner's own: job-exec makes the container and mounts them, the command starts it
+            let mounts = podman::own_mounts(&creq);
+            if mounts.is_empty() {
+                argv.append(&mut made);
+            } else {
+                argv.extend(["start".into(), "-a".into(), container.clone()]);
+                own = Some(crate::linux::jobexec::OwnStart {
+                    create: made,
+                    mounts,
+                });
             }
         }
         // the download phase first: its command, then `--` and the container's command
@@ -836,6 +850,7 @@ impl Platform for LinuxPlatform {
             }),
             cache_stats,
             no_trace: meta.no_trace,
+            own,
         }
         .write(b, dir)
         .map_err(|e| villa::Error::unavailable(format!("job.json: {e}")))?;

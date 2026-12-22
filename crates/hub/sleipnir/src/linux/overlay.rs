@@ -2,7 +2,7 @@
 //!
 //! The slot is the frozen tree, shared read-only by the stages of one slot key. Real projects write all over their tree
 //! (a lock file, a junit report at the top, pnpm's `node_modules` in every workspace package, a second build folder), so
-//! each container attempt mounts the slot through podman's overlay volume (`-v SLOT:/work:O,upperdir=U,workdir=W`): the
+//! each container attempt mounts the slot as the lower of the runner's own overlay ([`super::ownmount`]): the
 //! slot is the lower layer, and what the stage writes lands in U, the attempt's own, on the runner's disk under its
 //! attempt folder (so the disk watch counts it, and `disk_gib` caps it). Nothing written reaches the slot, another stage
 //! or the cache keys, which stay the tree's content and the command. The preset's report is read from U (or from the

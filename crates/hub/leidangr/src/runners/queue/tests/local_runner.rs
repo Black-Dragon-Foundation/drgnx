@@ -175,7 +175,13 @@ fn a_restart_reattaches_a_running_stage_through_hello() {
             lost(&q, LOCAL, 110);
             assert!(q.set_session_on_owner(
                 LOCAL,
-                Session::start(LOCAL, idle(), q.route(), q.link_events())
+                Session::start(
+                    LOCAL,
+                    Default::default(),
+                    idle(),
+                    q.route(),
+                    q.link_events()
+                )
             ));
             frame(
                 &q,

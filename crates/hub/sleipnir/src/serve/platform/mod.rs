@@ -203,6 +203,9 @@ pub struct ViewMount {
     /// The folder that appears, writable, as `/run/drgnx/view.f`: the wrapper leaves a record there for a view it could not
     /// make ([`crate::viewtable::ViewFailure`]).
     pub failures: PathBuf,
+    /// The folder that appears, writable, as `/run/drgnx/view.s`: the wrapper leaves a record there for each program it
+    /// hashed ([`crate::viewtable::Seen`]), so that a program is hashed once for each attempt.
+    pub seen: PathBuf,
 }
 
 /// What a build phase made of its run ([`Platform::run_phase`]).

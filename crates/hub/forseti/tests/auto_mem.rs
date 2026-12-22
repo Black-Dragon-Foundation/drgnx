@@ -4,7 +4,7 @@
 //! grow and no re-run could pass it.
 
 use forseti::ceiling::{AUTO, hard};
-use forseti::estimate::{RunMode, ShedHistory, WINDOW, of};
+use forseti::estimate::{RunMode, ShedHistory, of};
 use forseti::history::{HistRow, Reuse, RowSizing};
 use forseti::{Grant, Verdict};
 use proptest::prelude::*;
@@ -54,7 +54,14 @@ fn oom(at: u64, peak: u64) -> HistRow {
 
 /// The memory figure of a cold run of a key with ROWS (the one estimate, [`of`]).
 fn est(rows: &[HistRow]) -> Option<u64> {
-    of(rows, RunMode::Cold, &ShedHistory::default(), 0).mem_p95_mib
+    of(
+        rows,
+        RunMode::Cold,
+        &ShedHistory::default(),
+        0,
+        &Default::default(),
+    )
+    .mem_p95_mib
 }
 
 /// [D] pure: the ceiling of an automatic job is the machine's room; an explicit maximum (a user's own `mem_mib`) still
@@ -72,7 +79,13 @@ fn an_auto_ceiling_is_the_machines_room_and_an_explicit_maximum_still_limits() {
 /// written ceiling of 5,120: the censored row counts as `peak × OOM_BUMP`.
 #[test]
 fn a_key_that_ended_oom_at_its_cap_needs_more_than_the_old_written_ceiling() {
-    let e = of(&[oom(100, 4566)], RunMode::Cold, &ShedHistory::default(), 0);
+    let e = of(
+        &[oom(100, 4566)],
+        RunMode::Cold,
+        &ShedHistory::default(),
+        0,
+        &Default::default(),
+    );
     let need = (4566.0 * forseti::estimate::OOM_BUMP).ceil() as u64;
     assert!(need > 5120);
     assert_eq!(forseti::grant::reserve_mib(&e, 0), need);
@@ -108,7 +121,7 @@ proptest! {
             .iter()
             .rev()
             .filter(|(_, d)| !*d)
-            .take(WINDOW)
+            .take(forseti::history::Counts::default().window)
             .map(|(p, _)| *p)
             .collect();
         let again = est(&rows);

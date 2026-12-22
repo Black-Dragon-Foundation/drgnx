@@ -409,6 +409,15 @@ fn the_watchdog_says_when_the_loop_stands_still() {
             .expect("the watchdog said nothing while the loop was held");
         assert!(line.contains("stood still in a start"), "{line}");
         drop(open);
+        // and its whole length once it moves again: the first line says only that the budget was passed (desktop,
+        // 2026-12-22: "stood still for 1106 ms" was the start of a stand-still that lost the link)
+        let line = saman::recv_timeout(b, &lines, WAIT).expect("no line for the end of it");
+        let ms: u64 = line
+            .split_once("moves again after ")
+            .and_then(|(_, l)| l.split_once(" ms"))
+            .and_then(|(n, _)| n.parse().ok())
+            .unwrap_or_else(|| panic!("{line}"));
+        assert!(ms > 1000 && line.contains("start"), "{line}");
         hub.hello();
         hub.next(b, "the hello-ok", |f| {
             matches!(f, Frame::HelloOk { .. }).then_some(())
@@ -416,6 +425,18 @@ fn the_watchdog_says_when_the_loop_stands_still() {
         hub.close(b);
     })
     .unwrap();
+}
+
+/// [D] pure (the desktop, 2026-12-22: four stand-stills of the loop of 1.0 to 1.2 s said only "in a event") Each kind
+/// of event names itself in the owner's beat, so the watchdog's line says which kind held the loop.
+#[test]
+fn each_kind_of_event_names_itself_in_the_owners_beat() {
+    let label = |e: &Event| calls::OWNER_LABELS[e.beat()];
+    assert_eq!(label(&Event::Done(1, Ok(Box::new(())))), "call's end");
+    assert_eq!(label(&Event::Pressure), "pressure event");
+    assert_eq!(label(&Event::Changed(Vec::new())), "folder change");
+    assert_eq!(label(&Event::Cleaned), "cleanup's end");
+    assert_eq!(label(&Event::Frame(ping(1))), "frame");
 }
 
 /// [D] (serve frame loop design, item 2; the concurrency audit, C4) With the machine's read held (the admission reads the

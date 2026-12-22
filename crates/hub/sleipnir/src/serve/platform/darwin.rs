@@ -328,6 +328,7 @@ impl Platform for DarwinPlatform {
             }),
             cache_stats: None,
             no_trace: None,
+            own: None,
         }
         .write(dir)
         .map_err(|e| villa::Error::unavailable(format!("job.json: {e}")))?;

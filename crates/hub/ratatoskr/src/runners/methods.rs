@@ -834,16 +834,30 @@ pub async fn disk_why(f: &Front, _: &Caller, p: DiskWhyParams) -> Result<DiskWhy
     Ok(DiskWhy { lines })
 }
 
-/// `runners/reclaim`: a runner's items past their age, not pinned or in use, ordered removed (or listed, dry).
+/// `runners/reclaim`: a runner's items past their age, not pinned or in use, ordered removed (or listed, dry). The answer
+/// has the plan's `total`; a dry run's `offset` answers the items from that place on, so a client pages past the list's
+/// cap. A real order with an offset is refused: it is sent once and removes the whole plan.
 pub async fn reclaim(f: &Front, _: &Caller, p: ReclaimParams) -> Result<Reclaimed, Error> {
+    if p.offset > 0 && !p.dry_run {
+        return Err(invalid_at(
+            villa::Error::invalid("an offset pages a dry run only"),
+            "offset",
+        ));
+    }
     let q = crate::exec::queue(f)?;
     let plan = q
         .disk_reclaim(p.name.as_str(), p.dry_run)
         .await
         .map_err(disk_error)?;
+    let total = plan.len() as u64;
     Ok(Reclaimed {
-        ids: plan.into_iter().map(|e| e.id).collect(),
+        ids: plan
+            .into_iter()
+            .skip(usize::try_from(p.offset).unwrap_or(usize::MAX))
+            .map(|e| e.id)
+            .collect(),
         dry_run: p.dry_run,
+        total,
     })
 }
 

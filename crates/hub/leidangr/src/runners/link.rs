@@ -15,11 +15,6 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use zeroize::Zeroize;
 
-/// A `ping` this often, each way.
-pub const PING_EVERY: Duration = Duration::from_secs(10);
-/// The link is lost after this long without a frame.
-pub const LOST_AFTER: Duration = Duration::from_secs(45);
-
 /// Where a runner's log frames go: the log file of an attempt the hub placed on that runner with that nonce, or
 /// `None` (the frame is ignored with a notice).
 pub trait Route: Send + Sync {
@@ -205,7 +200,8 @@ pub enum LinkEvent {
         slow: Option<sleipnir::proto::SlowCall>,
         watch: Option<String>,
     },
-    /// The link is lost (no frame for 45 s, an EOF without `bye`, a channel error): never a job's result.
+    /// The link is lost (no frame for `jobs.sizing.link.lost-s`, an EOF without `bye`, a channel error): never a job's
+    /// result.
     Lost { runner: String, why: String },
     /// The runner said `bye`.
     Bye { runner: String },
@@ -250,10 +246,12 @@ impl Drop for Shared {
 }
 
 impl Session {
-    /// Starts the session on CHANNELS for RUNNER: its events go to EVENTS, its log frames through ROUTE. The bulk
+    /// Starts the session on CHANNELS for RUNNER, with the timers LINK (`jobs.sizing.link` of RUNNER's machine, read
+    /// at the start: a change applies at the next link): its events go to EVENTS, its log frames through ROUTE. The bulk
     /// channels are held for the session's life (sync uses them).
     pub fn start(
         runner: &str,
+        link: forseti::sizing::Link,
         channels: Channels,
         route: Arc<dyn Route>,
         events: mpsc::UnboundedSender<LinkEvent>,
@@ -270,7 +268,7 @@ impl Session {
         // the control session's hold lives with the writer: dropping it would end the session under the link
         let writer = crate::clock::spawn(
             "runners:link-write",
-            write_loop(tx, queued, (bulk_in, bulk_out, hold)),
+            write_loop(tx, queued, (bulk_in, bulk_out, hold), link.ping()),
         );
         // the reader never waits for a disk: what follows a frame is queued, in order, for the pump
         let (seq, pumped) = mpsc::unbounded_channel();
@@ -280,7 +278,15 @@ impl Session {
         });
         let reader = crate::clock::spawn(
             "runners:link-read",
-            read_loop(runner.to_string(), id, rx, seq, out.clone(), stats.clone()),
+            read_loop(
+                runner.to_string(),
+                id,
+                rx,
+                seq,
+                out.clone(),
+                stats.clone(),
+                link.lost(),
+            ),
         );
         let pump = crate::clock::spawn(
             "runners:link-pump",
@@ -313,6 +319,21 @@ impl Session {
         }))
     }
 
+    /// A session for RUNNER with no transport and no tasks (the runner model, prevention D): what it sends goes to OUT,
+    /// the model network, which the test reads in its own order; a frame about a job still waits for its batch's ack
+    /// (the gate). Frames from the runner go to the queue as from a real link (`Queue::on_link`). It ends when OUT's
+    /// reader is dropped (the model's cut).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn wired(runner: &str, out: mpsc::UnboundedSender<Frame>) -> Session {
+        Session(Arc::new(Shared {
+            runner: runner.into(),
+            id: NEXT_LINK.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            out,
+            tasks: std::sync::Mutex::new(vec![]),
+            gate: std::sync::Mutex::new(None),
+        }))
+    }
+
     /// The frames about a job that [`Session::send`] gets go through GATE from now on.
     pub(crate) fn set_gate(&self, gate: Arc<super::queue::gate::Gate>) {
         *saman::lock(&self.0.gate) = Some(gate);
@@ -330,7 +351,20 @@ impl Session {
 
     /// Whether the link has ended (lost, or closed): nothing more will arrive on it.
     pub fn ended(&self) -> bool {
-        self.0.tasks().get(1).is_none_or(|t| t.is_finished())
+        match self.0.tasks().get(1) {
+            Some(reader) => reader.is_finished(),
+            // closed, or wired (no task): ended once nothing reads what it sends
+            None => self.0.out.is_closed(),
+        }
+    }
+
+    /// Whether what the session sends goes nowhere now: its writer has ended (or, with no task, nothing reads its
+    /// frames).
+    fn writer_ended(&self) -> bool {
+        match self.0.tasks().first() {
+            Some(writer) => writer.is_finished(),
+            None => self.0.out.is_closed(),
+        }
     }
 
     /// Queues F for the runner; false once the link has ended. A frame about a job waits for the ack of the batch that
@@ -339,7 +373,7 @@ impl Session {
         let gate = saman::lock(&self.0.gate).clone();
         match gate {
             Some(gate) if f.job().is_some() => {
-                let ended = self.0.tasks().first().is_none_or(|t| t.is_finished());
+                let ended = self.writer_ended();
                 let this = self.clone();
                 gate.push(Box::new(move |_, _, _| {
                     this.send_now(f);
@@ -353,8 +387,7 @@ impl Session {
     /// Queues F for the runner at once, whatever the job store's writer has acknowledged: what answers nothing the store
     /// holds (and the tests' marker frames).
     pub fn send_now(&self, f: Frame) -> bool {
-        let ended = self.0.tasks().first().is_none_or(|t| t.is_finished());
-        !ended && self.0.out.send(f).is_ok()
+        !self.writer_ended() && self.0.out.send(f).is_ok()
     }
 
     /// Ends the session now and returns once its tasks are gone, so the channels they held (and a transport's
@@ -376,7 +409,7 @@ pub(crate) fn wall_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-/// Writes the queued frames, and a `ping` every [`PING_EVERY`], until the queue or the channel ends.
+/// Writes the queued frames, and a `ping` every PING, until the queue or the channel ends.
 async fn write_loop(
     mut tx: Writer,
     mut queued: mpsc::UnboundedReceiver<Frame>,
@@ -385,8 +418,9 @@ async fn write_loop(
         super::transport::Channel,
         super::transport::Hold,
     ),
+    ping: Duration,
 ) {
-    let mut ping = crate::clock::interval(PING_EVERY);
+    let mut ping = crate::clock::interval(ping);
     loop {
         let f = tokio::select! {
             f = queued.recv() => match f {
@@ -394,7 +428,7 @@ async fn write_loop(
                 None => break,
             },
             // timer: peer-may-vanish — a runner whose machine is off or whose cable is pulled sends no notice; the missing
-            // `pong` is how the hub (and the runner, by its 45 s without a frame) learns that the link is gone
+            // `pong` is how the hub (and the runner, by its `lost-s` without a frame) learns that the link is gone
             _ = ping.tick() => Frame::Ping { at: crate::clock::wall_secs() as u64, ms: wall_ms() },
         };
         let mut w = FrameWriter::new(Vec::new());
@@ -508,7 +542,7 @@ async fn pump_loop(
 }
 
 /// Reads frames until the channel ends: pings answered, logs and the rest queued for [`pump_loop`]; the link lost after
-/// [`LOST_AFTER`] without a frame or at an end without `bye`.
+/// LOST without a frame or at an end without `bye`.
 async fn read_loop(
     runner: String,
     link: u64,
@@ -516,6 +550,7 @@ async fn read_loop(
     seq: mpsc::UnboundedSender<(u64, Seq)>,
     out: mpsc::UnboundedSender<Frame>,
     stats: Arc<LinkStats>,
+    lost: Duration,
 ) {
     use std::sync::atomic::Ordering::Relaxed;
     // each frame queued for the pump is counted and stamped, so a loss can say how deep and how old the queue was
@@ -532,8 +567,8 @@ async fn read_loop(
         let in_hand = !rx.buffer().is_empty();
         let began = wall_ms();
         // timer: peer-may-vanish — a runner that is gone or stuck sends no notice; a link with no frame is lost
-        let f = match crate::clock::timeout(LOST_AFTER, read_frame(&mut rx)).await {
-            Err(_) => break format!("no frame for {} s", LOST_AFTER.as_secs()),
+        let f = match crate::clock::timeout(lost, read_frame(&mut rx)).await {
+            Err(_) => break format!("no frame for {} s", lost.as_secs()),
             Ok(Ok(None)) => break "the channel ended without bye".to_string(),
             Ok(Err(e)) => break format!("the channel: {e}"),
             Ok(Ok(Some(f))) => f,
@@ -872,7 +907,13 @@ pub(super) mod tests {
                 bulk_out: Channel::new(Box::new(tokio::io::sink()), held()),
             };
             let (events, _heard) = mpsc::unbounded_channel();
-            let s = Session::start("r1", channels, Arc::new(NoRoute), events);
+            let s = Session::start(
+                "r1",
+                Default::default(),
+                channels,
+                Arc::new(NoRoute),
+                events,
+            );
             assert_eq!(budget.available_permits(), 0, "the session holds all three");
             s.close().await;
             assert_eq!(
@@ -899,7 +940,13 @@ pub(super) mod tests {
                 bulk_out: c(),
             };
             let (events, mut heard_events) = mpsc::unbounded_channel();
-            let _s = Session::start("r1", channels, Arc::new(NoRoute), events);
+            let _s = Session::start(
+                "r1",
+                Default::default(),
+                channels,
+                Arc::new(NoRoute),
+                events,
+            );
             // the hub's first ping, answered with its own time: this runner's clock is the hub's
             let mut lines = BufReader::new(Box::new(heard) as Reader);
             let (at, ms) = loop {
@@ -969,7 +1016,13 @@ pub(super) mod tests {
                     bulk_in: c(),
                     bulk_out: c(),
                 };
-                Session::start("r1", channels, Arc::new(AtPath(log.clone())), events)
+                Session::start(
+                    "r1",
+                    Default::default(),
+                    channels,
+                    Arc::new(AtPath(log.clone())),
+                    events,
+                )
             });
             let r = JobRef {
                 job: "j1".into(),
@@ -1036,7 +1089,13 @@ pub(super) mod tests {
                 bulk_in: c(),
                 bulk_out: c(),
             };
-            let s = Session::start("r1", channels, Arc::new(AtPath(log.clone())), events);
+            let s = Session::start(
+                "r1",
+                Default::default(),
+                channels,
+                Arc::new(AtPath(log.clone())),
+                events,
+            );
             // what the hub writes, read for its pongs
             let mut lines = BufReader::new(Box::new(heard_out) as Reader);
             let _reader = crate::clock::spawn("test:hub-out", async move {

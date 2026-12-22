@@ -512,8 +512,11 @@ its tool's output holds when the network failed the fetch (git's `Could not reso
 failed step whose last lines hold one of them ends `infra: network: LINE`, and the next job that needs the artifact
 fetches it again. Any other failure of a fetch is red, and a red fetch is final for its key: the hub never runs the same
 build again for another stage (the key changes when its pins or steps do). A hand-written fetch `[[artifact]]` gets the
-lines of the preset it names (`preset = "git"`), or names its own `net-errors = [...]`. `net-errors` is not in the key:
-a change of it builds nothing again.
+lines of the preset it names (`preset = "git"`), or names its own `net-errors = [...]`. Name them for each hand-written
+fetch: with none, a network that failed once makes a final red. A fetch reaches its hosts through the job's proxy, which
+answers 502 when a listed host does not resolve or connect (curl and git: `CONNECT tunnel failed, response 502`) and 403
+when a host is not in `hosts`: list the first, never the second. `net-errors` is not in the key: a change of it builds
+nothing again.
 
 **A stage that writes the preset's lock file** gets a resolving fetch instead. A preset's `[fetch]` table may name
 `lock-files` (cargo: `Cargo.lock`) and `resolve-steps`. A stage whose `writes` has a glob that ends in one of those file

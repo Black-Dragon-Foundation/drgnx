@@ -206,6 +206,7 @@ mod copies;
 mod disk_owners;
 mod disk_pass;
 mod gone_entries;
+mod hand;
 mod idle;
 mod net_watch;
 mod no_inputs;
@@ -2427,7 +2428,8 @@ fn a_reclaim_is_planned_by_the_runner_and_answered() {
         let (mut s, out, _, _) = serve(b, d.path());
         hello(b, &mut s);
         out.take();
-        put(b, d.path(), "artifacts/a", ItemKind::Artifact, 1);
+        // a kind with a max-age (recordings: 30 days), unused since the epoch
+        put(b, d.path(), "recordings/a", ItemKind::Recording, 1);
         let plan_of = |frames: Vec<Frame>| {
             frames
                 .into_iter()
@@ -2448,12 +2450,12 @@ fn a_reclaim_is_planned_by_the_runner_and_answered() {
         assert_eq!(order, 3);
         assert_eq!(
             plan.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
-            ["artifacts/a"]
+            ["recordings/a"]
         );
         assert!(
             Register::open(b, &d.path().join("root"))
                 .unwrap()
-                .get("artifacts/a")
+                .get("recordings/a")
                 .is_some()
         );
         s.handle(

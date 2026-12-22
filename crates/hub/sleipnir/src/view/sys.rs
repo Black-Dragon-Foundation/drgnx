@@ -40,6 +40,9 @@ pub trait Sys: Ns {
     fn open_read(&self, path: &Path) -> io::Result<File>;
     /// Makes the file at PATH with BYTES; `AlreadyExists` when it is there (the first writer's bytes stay).
     fn create_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
+    /// Makes PATH hold BYTES in one step: a new file at a temporary name beside it, then renamed over PATH, so a reader
+    /// sees the old bytes or the new ones, never a part (no temporary file stays when it fails).
+    fn replace(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
     fn getcwd(&self) -> io::Result<PathBuf>;
     fn chdir(&self, path: &Path) -> io::Result<()>;
     fn is_dir(&self, path: &Path) -> bool;
@@ -261,6 +264,25 @@ impl Sys for Real {
         // SAFETY: `fd` was opened above and nothing else owns it
         let mut f = File::from(unsafe { OwnedFd::from_raw_fd(fd as RawFd) });
         io::Write::write_all(&mut f, bytes)
+    }
+
+    fn replace(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(format!(".tmp-{}", std::process::id()));
+        let tmp = PathBuf::from(tmp);
+        let (from, to) = (cstr(&tmp)?, cstr(path)?);
+        // a temporary file a killed wrapper of this pid left is ours to replace
+        // SAFETY: `from` is a nul-terminated path
+        unsafe { libc::unlink(from.as_ptr()) };
+        let made = self.create_new(&tmp, bytes).and_then(|()| {
+            // SAFETY: both are nul-terminated paths
+            check_int(unsafe { libc::rename(from.as_ptr(), to.as_ptr()) })
+        });
+        if made.is_err() {
+            // SAFETY: `from` is a nul-terminated path
+            unsafe { libc::unlink(from.as_ptr()) };
+        }
+        made
     }
 
     fn open_read(&self, path: &Path) -> io::Result<File> {

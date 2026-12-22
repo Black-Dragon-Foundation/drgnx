@@ -133,7 +133,19 @@ impl LinuxPlatform {
                 }
                 let name = podman::name_of(&ra.name_prefix, &run_id)
                     .map_err(|r| villa::Error::invalid(r.message))?;
-                let out = run::limited(b, Path::new("podman"), &args, &[], limit);
+                // its layer is the runner's own mount: the container is made, the layer mounted with its label, and
+                // started; the layer is unmounted when it has ended
+                let mounts = podman::own_mounts(&creq);
+                let out = if mounts.is_empty() {
+                    run::limited(b, Path::new("podman"), &args, &[], limit)
+                } else {
+                    let out = crate::linux::ownmount::create_and_mount(b, &args, &[], &mounts)
+                        .and_then(|id| {
+                            run::limited(b, Path::new("podman"), &["start", "-a", &id], &[], limit)
+                        });
+                    crate::linux::ownmount::unmount_all(b, &mounts);
+                    out
+                };
                 // the command's container is gone before the job's own starts under the same name
                 if let Err(e) = run::limited(
                     b,

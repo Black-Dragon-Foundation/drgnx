@@ -34,6 +34,10 @@ mod control_link;
 mod copies;
 pub mod disk;
 mod frame_loop;
+#[cfg(any(test, feature = "fake-platform"))]
+mod hand;
+#[cfg(any(test, feature = "fake-platform"))]
+pub use hand::{Hand, HandEvent, PendingCall};
 mod launch;
 #[cfg(test)]
 mod loop_tests;
@@ -87,10 +91,6 @@ type BeforeKill = Box<dyn FnOnce(&saman::Blocking, &Path) + Send>;
 
 /// `ready` this often.
 pub const READY_EVERY: Duration = Duration::from_secs(2);
-/// `ping` this often.
-pub const PING_EVERY: Duration = Duration::from_secs(10);
-/// The link is lost after this long without a frame.
-pub const LINK_LOST_AFTER: Duration = Duration::from_secs(45);
 /// How often the loop looks at its attempts' logs and results between frames.
 const TICK: Duration = Duration::from_millis(100);
 /// The pump passes each test's `serve` started, by its runner folder: what a test of the loop counts (a pass that
@@ -521,6 +521,26 @@ enum Event {
     Pressure,
     /// The platform's source of presence says the machine's sessions ([`Serve::presence_event`]).
     Presence(presence::Seen),
+}
+
+impl Event {
+    /// The owner's beat label of this event ([`calls::OWNER_LABELS`]): a stand-still of the loop names the kind of event
+    /// it handles, not only "event" (the desktop, 2026-12-22: four stand-stills of 1.0 to 1.2 s said "in a event").
+    fn beat(&self) -> usize {
+        match self {
+            Event::Frame(_) => 0,
+            Event::End | Event::Broken(_) => 1,
+            Event::Done(..) => 4,
+            Event::Telemetry(_) => 5,
+            Event::Cleaned => 6,
+            Event::Freeing { .. } => 7,
+            Event::Changed(_) => 8,
+            Event::UnitChanged(_) => 9,
+            Event::Drained => 10,
+            Event::Pressure => 11,
+            Event::Presence(_) => 12,
+        }
+    }
 }
 
 /// What the loop does after a frame.
@@ -1926,9 +1946,11 @@ impl<W: Write + 'static> Serve<W> {
         if offer {
             self.heartbeat.offer = now;
         }
+        // at most one write per default look of the watchdog: a watchdog started with another `--poll` reads a
+        // contact that is at most this old, against idle and unattended bounds of minutes
         let due = self
             .heartbeat_written
-            .is_none_or(|t| t.elapsed() >= crate::watchdog::POLL);
+            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(crate::watchdog::POLL_S));
         if !offer && !due {
             return;
         }
@@ -2009,10 +2031,12 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     fn tick(&mut self, b: &saman::Blocking) -> Next {
-        if self.last_frame.elapsed() >= LINK_LOST_AFTER {
+        // the link's timers are the machine frame's `jobs.sizing.link` (the defaults, the hub's too, before it comes)
+        let link = self.sizing.link.sane();
+        if self.last_frame.elapsed() >= link.lost() {
             annall::eline!(
                 "sleipnir serve: no frame for {} s: the link is lost",
-                LINK_LOST_AFTER.as_secs()
+                link.lost_s
             );
             return Next::Stop;
         }
@@ -2033,7 +2057,7 @@ impl<W: Write + 'static> Serve<W> {
         if self.starts_given_up() == Next::Stop {
             return Next::Stop;
         }
-        if self.last_ping.elapsed() >= PING_EVERY {
+        if self.last_ping.elapsed() >= link.ping() {
             self.last_ping = Instant::now();
             if self.send(&Frame::Ping {
                 at: now_s(),

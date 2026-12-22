@@ -29,15 +29,6 @@ pub const WRITER_ACK_BOUND: std::time::Duration = std::time::Duration::from_secs
 /// How long the stop and the rebuild wait for the writer to commit what it holds, in all: ten times the stall bound.
 pub const CLOSE_BOUND: std::time::Duration = std::time::Duration::from_secs(10 * 2);
 
-/// While more batches than this wait for the writer, or the oldest waits longer than [`WRITER_AGE_MAX`], the owner
-/// decides no new start (`WaitReason::StoreBehind`).
-pub const WRITER_DEPTH_MAX: u64 = 256;
-pub const WRITER_AGE_MAX: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// How long an ask waits for the ack of its own batch: past it the asker gets `StoreTooSlow` (its transition stays in its
-/// batch; the same `(actor, req)` asked again finds the first outcome).
-pub const ASK_ACK_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
-
 /// The end of the one writer of a `jobs.db`: its thread joined, its connection closed, its lease free. Made only by
 /// [`Store::ended`]; the next writer of the file opens with it ([`Store::open_writer_after`], `Queue::open_after`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,12 +46,19 @@ pub struct Behind {
 }
 
 impl Behind {
-    /// Whether the owner holds new starts back ([`WRITER_DEPTH_MAX`], [`WRITER_AGE_MAX`], or the store's queue half
-    /// full: one bound, so a full queue is `StoreBehind`, never a blocked owner).
-    pub fn holds_starts(&self) -> bool {
-        self.depth > WRITER_DEPTH_MAX
-            || u128::from(self.age_ms) > WRITER_AGE_MAX.as_millis()
-            || self.queued * 2 >= urdr::QUEUE
+    /// Whether the owner holds new starts back (`WaitReason::StoreBehind`) under the bounds S (`jobs.sizing.store`):
+    /// more than `depth-max` batches wait for the writer, the oldest waits longer than `age-max-s`, or the store's queue
+    /// is half full (one bound, so a full queue is `StoreBehind`, never a blocked owner). HELD: the hold is on now; it
+    /// lets go only once the depth and the age are at half their bounds or less (the hysteresis: a writer at the bound
+    /// does not flip the hold at each batch).
+    pub fn holds_starts(&self, held: bool, s: &forseti::sizing::StoreBounds) -> bool {
+        let age_max_ms = s.age_max_s.saturating_mul(1000);
+        let (depth_max, age_max_ms) = if held {
+            (s.depth_max / 2, age_max_ms / 2)
+        } else {
+            (s.depth_max, age_max_ms)
+        };
+        self.depth > depth_max || self.age_ms > age_max_ms || self.queued * 2 >= urdr::QUEUE
     }
 
     /// Whether the writer stalls: a batch waits past [`WRITER_ACK_BOUND`].
@@ -342,6 +340,12 @@ pub struct Store {
     sent: VecDeque<(u64, u64)>,
     /// The file its writer thread writes ([`Store::reopen`]); none for an inline store.
     path: Option<PathBuf>,
+}
+
+/// N rows of the store's memory read: one unit each of the control plane's work meter (prevention D, the scale check),
+/// so an owner turn that reads every job counts the jobs. The SQL reads run on the writer thread, in no owner turn.
+fn rows_read(n: usize) {
+    saman::plane::spend(n as u64);
 }
 
 /// What [`Store::open`] makes a store of.
@@ -726,11 +730,11 @@ impl Store {
         }
     }
 
-    /// The turn ends and this waits, at most [`ASK_ACK_BOUND`] on the hub's clock, until the store has acknowledged every
+    /// The turn ends and this waits, at most BOUND (`jobs.sizing.store.ask-bound-s`) on the hub's clock, until the store has acknowledged every
     /// batch, the open one too (a batch that a full queue kept goes at a seal after the next ack), or has ended. Each
     /// look follows the store's wake (its ack or its end).
-    pub fn flush(&mut self, b: &saman::Blocking) {
-        let until = crate::clock::now() + ASK_ACK_BOUND;
+    pub fn flush(&mut self, b: &saman::Blocking, bound: std::time::Duration) {
+        let until = crate::clock::now() + bound;
         loop {
             // the wake is asked for before the look, so an ack between the two is not lost
             let woken = self.shared.next_wake();
@@ -856,6 +860,7 @@ impl Store {
                 .values()
                 .map(|(_, e)| e.job.clone()),
         );
+        rows_read(all.len());
         all.sort_by(|a, b| a.id.cmp(&b.id));
         all
     }
@@ -889,6 +894,7 @@ impl Store {
     /// [`Store::live`] without a copy of any body: each job as the store holds it (an `Arc`, so a pass that reads the
     /// jobs four times copies four pointers per job, not four bodies of 0.5 to 0.9 MB).
     pub fn live_arcs(&self) -> Vec<Arc<Job>> {
+        rows_read(self.jobs.len());
         self.jobs
             .values()
             .filter(|e| e.job.phase.ended().is_none() && e.job.kind != Kind::Canary)
@@ -898,6 +904,7 @@ impl Store {
 
     /// [`Store::live_all`] without a copy of any body.
     pub fn live_all_arcs(&self) -> Vec<Arc<Job>> {
+        rows_read(self.jobs.len());
         self.jobs
             .values()
             .filter(|e| e.job.phase.ended().is_none())
@@ -909,6 +916,7 @@ impl Store {
     /// shown with the user's jobs ([`Store::live_all`] has it).
     pub fn live(&self) -> Vec<Job> {
         self.copied();
+        rows_read(self.jobs.len());
         self.jobs
             .values()
             .filter(|e| e.job.phase.ended().is_none() && e.job.kind != Kind::Canary)
@@ -919,6 +927,7 @@ impl Store {
     /// Every job that has not ended, by id: a canary too.
     pub fn live_all(&self) -> Vec<Job> {
         self.copied();
+        rows_read(self.jobs.len());
         self.jobs
             .values()
             .filter(|e| e.job.phase.ended().is_none())
@@ -929,6 +938,7 @@ impl Store {
     /// Whether a job runs here now (starting, running or stopping on this machine): what its use of memory needs a reading
     /// for.
     pub fn any_here(&self) -> bool {
+        rows_read(self.jobs.len());
         self.jobs
             .values()
             .any(|e| e.job.phase.ended().is_none() && e.job.phase.here())
@@ -936,6 +946,7 @@ impl Store {
 
     /// Whether a live job (a canary left out) is anywhere but running here.
     pub fn any_busy(&self) -> bool {
+        rows_read(self.jobs.len());
         self.jobs.values().any(|e| {
             let j = &e.job;
             j.kind != Kind::Canary
@@ -1609,12 +1620,14 @@ impl Store {
     /// `jobs records forget`: every pass row and recorded manifest of each stage named NAME goes, in one transaction on
     /// the writer's thread. The stage identities (their digests) come from the jobs this store keeps: a pass row always
     /// has its job here (a prune drops both), so the jobs name every digest that has rows. PROJECT limits it to one
-    /// project's jobs. One row for each project that has such a job, with what went; empty: no job of that name.
+    /// project's jobs. One row for each project that has such a job, with what went; empty: no job of that name. It
+    /// waits at most BOUND for the writer's ack ([`Store::flush`]).
     pub fn forget(
         &mut self,
         b: &saman::Blocking,
         name: &str,
         project: Option<&str>,
+        bound: std::time::Duration,
     ) -> villa::Result<Vec<Forgotten>> {
         let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for j in self.all_arcs() {
@@ -1655,7 +1668,7 @@ impl Store {
             Ok(())
         }));
         self.done();
-        self.flush(b);
+        self.flush(b, bound);
         Ok(rx.try_iter().collect())
     }
 

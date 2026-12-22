@@ -195,6 +195,7 @@ async fn a_rows_job_on_r1(
     let idle = || Channel::new(Box::new(tokio::io::sink()), Box::new(tokio::io::empty()));
     let session = Session::start(
         "r1",
+        Default::default(),
         Channels {
             control: idle(),
             bulk_in: idle(),

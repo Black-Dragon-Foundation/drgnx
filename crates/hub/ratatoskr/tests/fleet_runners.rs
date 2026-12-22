@@ -165,7 +165,7 @@ impl Link {
         let (channels, child) = serve(b, runner, root, prefix, hub);
         let (tx, events) = tokio::sync::mpsc::unbounded_channel();
         Link {
-            session: Session::start(runner, channels, route, tx),
+            session: Session::start(runner, Default::default(), channels, route, tx),
             events,
             child,
         }
@@ -343,7 +343,13 @@ fn queue_with_r1(
     );
     q.adopt_on_owner("xbusy", Priority::P1, now());
     let (channels, child) = serve(b, "r1", root, prefix, hub);
-    let session = Session::start("r1", channels, q.route(), q.link_events());
+    let session = Session::start(
+        "r1",
+        Default::default(),
+        channels,
+        q.route(),
+        q.link_events(),
+    );
     q.add_runner_on_owner(
         RemoteRunner {
             os: Default::default(),
@@ -559,7 +565,8 @@ mod queue {
                 );
                 q.adopt_on_owner("xbusy", Priority::P1, now());
                 let (channels, _child) = serve(b, r1, &root, prefix, hub);
-                let session = Session::start(r1, channels, q.route(), q.link_events());
+                let session =
+                    Session::start(r1, Default::default(), channels, q.route(), q.link_events());
                 q.add_runner_on_owner(
                     RemoteRunner {
                         os: Default::default(),
@@ -713,7 +720,13 @@ mod drill {
                 let (channels, mut child1) = serve(b, "r1", &root1, prefix, hub);
                 q.add_runner_on_owner(
                     runner("r1", 0),
-                    Session::start("r1", channels, q.route(), q.link_events()),
+                    Session::start(
+                        "r1",
+                        Default::default(),
+                        channels,
+                        q.route(),
+                        q.link_events(),
+                    ),
                 );
                 // the selector's items follow the script as its arguments: `t1 t2 …`; each row is a TAP line
                 let script = "for n in \"$@\"; do echo \"ok 1 - $n\"; \
@@ -762,7 +775,13 @@ mod drill {
                 let (channels, _child2) = serve(b, "r2", &root2, prefix, hub);
                 q.add_runner_on_owner(
                     runner("r2", 600),
-                    Session::start("r2", channels, q.route(), q.link_events()),
+                    Session::start(
+                        "r2",
+                        Default::default(),
+                        channels,
+                        q.route(),
+                        q.link_events(),
+                    ),
                 );
                 // the cut: r1's link is lost, and with no grace attempt 1 ends at once
                 annall::done(child1.kill().await, "fleet_runners");
@@ -820,7 +839,13 @@ mod drill {
                 let (channels, _child1) = serve(b, "r1", &root1, prefix, hub);
                 assert!(q.set_session_on_owner(
                     "r1",
-                    Session::start("r1", channels, q.route(), q.link_events())
+                    Session::start(
+                        "r1",
+                        Default::default(),
+                        channels,
+                        q.route(),
+                        q.link_events()
+                    )
                 ));
                 let late = drive_through_losses(
                     &q,
@@ -1021,7 +1046,7 @@ mod watchdog {
             q.adopt_on_owner("xbusy", Priority::P1, now());
             let (channels, _child) =
                 serve_with(b, r1, &root, prefix, hub, &format!("--watchdog {wd}"));
-            let session = Session::start(r1, channels, q.route(), q.link_events());
+            let session = Session::start(r1, Default::default(), channels, q.route(), q.link_events());
             q.add_runner_on_owner(
                 RemoteRunner {
                     os: Default::default(),

@@ -65,7 +65,14 @@ fn forgetting_a_stage_leaves_the_others_passes() {
             passed(&clippy, &f),
         );
         ended(&mut s, "xj1", ("test", "p1"), &test, passed(&test, &f));
-        let gone = s.forget(b, "clippy", None).unwrap();
+        let gone = s
+            .forget(
+                b,
+                "clippy",
+                None,
+                forseti::sizing::StoreBounds::default().ask_bound(),
+            )
+            .unwrap();
         assert_eq!(
             gone,
             [Forgotten {
@@ -89,7 +96,16 @@ fn a_name_with_no_stage_forgets_nothing() {
         let f = files("a1", "b1");
         let test = named("test");
         ended(&mut s, "xj0", ("test", "p1"), &test, passed(&test, &f));
-        assert_eq!(s.forget(b, "nope", None).unwrap(), []);
+        assert_eq!(
+            s.forget(
+                b,
+                "nope",
+                None,
+                forseti::sizing::StoreBounds::default().ask_bound()
+            )
+            .unwrap(),
+            []
+        );
         assert!(has_pass(&s, &test, &f));
     })
     .unwrap();
@@ -114,12 +130,26 @@ fn a_project_limits_what_is_forgotten() {
         );
         ended(&mut s, "xj0", ("test", "p1"), &one, passed(&one, &f));
         ended(&mut s, "xj1", ("test", "p2"), &two, passed(&two, &f));
-        let gone = s.forget(b, "test", Some("p2")).unwrap();
+        let gone = s
+            .forget(
+                b,
+                "test",
+                Some("p2"),
+                forseti::sizing::StoreBounds::default().ask_bound(),
+            )
+            .unwrap();
         assert_eq!(gone.len(), 1);
         assert_eq!((gone[0].project.as_str(), gone[0].passes), ("p2", 1));
         assert!(has_pass(&s, &one, &f), "p1 keeps its pass");
         assert!(!has_pass(&s, &two, &f));
-        let all = s.forget(b, "test", None).unwrap();
+        let all = s
+            .forget(
+                b,
+                "test",
+                None,
+                forseti::sizing::StoreBounds::default().ask_bound(),
+            )
+            .unwrap();
         let counts: Vec<_> = all.iter().map(|r| (r.project.as_str(), r.passes)).collect();
         assert_eq!(counts, [("p1", 1), ("p2", 0)], "one row for each project");
     })
@@ -158,7 +188,14 @@ fn the_recorded_manifests_go_with_the_passes() {
         ended(&mut s, "xj0", ("clippy", "p1"), &id, ev);
         let f = files("a1", "b1");
         assert!(s.manifest_hit(&id.digest(), "a", "f1", &f, 4).is_some());
-        let gone = s.forget(b, "clippy", None).unwrap();
+        let gone = s
+            .forget(
+                b,
+                "clippy",
+                None,
+                forseti::sizing::StoreBounds::default().ask_bound(),
+            )
+            .unwrap();
         assert_eq!(gone[0].manifests, 1, "{gone:?}");
         assert_eq!(s.manifest_hit(&id.digest(), "a", "f1", &f, 4), None);
     })

@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use sleipnir::view::{
-    self, FAILURES_DIR, TABLE_DIR,
+    self, FAILURES_DIR, SEEN_DIR, TABLE_DIR,
     sys::{Real, Sys},
 };
 
@@ -36,16 +36,34 @@ fn main() -> ExitCode {
     };
     let table =
         stig::var_os("DRGNX_VIEW_TABLE").map_or_else(|| PathBuf::from(TABLE_DIR), PathBuf::from);
-    let refusal = view::run(&sys, Path::new(&table), Path::new(exe), rest);
+    let seen =
+        stig::var_os("DRGNX_VIEW_SEEN").map_or_else(|| PathBuf::from(SEEN_DIR), PathBuf::from);
+    let refusal = view::run(
+        &sys,
+        Path::new(&table),
+        Path::new(&seen),
+        Path::new(exe),
+        rest,
+    );
     sys.note(&refusal.to_string());
-    // a view that could not be made is also a record, for the runner to hand to the hub (the line above is for people)
-    if let view::Refusal::Step { unit, step, err } = &refusal {
+    // a view that could not be made, or a program that is not the hashed one, is also a record, for the runner to hand
+    // to the hub (the line above is for people)
+    let failed = match &refusal {
+        view::Refusal::Step { unit, step, err } => Some((unit, step.clone(), err.to_string())),
+        view::Refusal::Changed { unit, path } => Some((
+            unit,
+            "program".to_string(),
+            format!("{} is not the program that was hashed", path.display()),
+        )),
+        _ => None,
+    };
+    if let Some((unit, step, error)) = failed {
         let dir = stig::var_os("DRGNX_VIEW_FAILURES")
             .map_or_else(|| PathBuf::from(FAILURES_DIR), PathBuf::from);
         let record = sleipnir::viewtable::ViewFailure {
             unit: unit.clone(),
-            step: step.clone(),
-            error: err.to_string(),
+            step,
+            error,
         };
         view::record_failure(&sys, &dir, &record);
     }

@@ -260,6 +260,13 @@ given to one of `classes`. The tests that prove each thread answers while slow w
 `serve::platform_tests::parallel_record::the_end_of_an_attempt_writes_its_result_file_off_the_loop` (a call that a test
 drives by hand runs its work under `saman::plane::off`, so only the loop's own part meets the check).
 
+**The work meter** (`saman::plane::spend`, `saman::plane::turn_spent`, prevention D). Work that grows with data calls
+`spend(n)`: one unit per entry of eitri's directory reads (`tree_blocks`, `remove_tree`, `fs::read_dir`), one per row
+of the job store's memory that the owner reads (`live_arcs`, `jobs` and their kin), and the steps of a unit key's walk
+(forseti counts them in `passkey::Steps`, with no saman; `unitcache::metered` spends them). Only a marked thread counts,
+and only in a debug build. `turn_spent()` gives the count since the last read and clears it: the runner model's scale
+check reads it per owner turn and fails a turn whose units grow with the size of the fixture.
+
 **Supervision** (`saman::supervise`). A child process the hub keeps (the local runner, the embedding engine, the embed
 worker, a pack's parse worker) has one state, `ChildState` (`Starting`, `Running`, `Backoff { until, restarts }`,
 `Down { reason }`), and one writer, the pure `transition(state, event, policy, history, now)`. The rules are OTP's:

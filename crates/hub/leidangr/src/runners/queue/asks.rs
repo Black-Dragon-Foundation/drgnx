@@ -481,7 +481,8 @@ impl Queue {
         name: String,
         project: Option<String>,
     ) -> villa::Result<Vec<super::super::job::Forgotten>> {
-        self.ask_owner(move |b, _, st| st.store.forget(b, &name, project.as_deref()))
+        let bound = self.local.store_bounds().ask_bound();
+        self.ask_owner(move |b, _, st| st.store.forget(b, &name, project.as_deref(), bound))
             .await?
     }
 

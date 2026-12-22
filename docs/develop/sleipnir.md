@@ -244,13 +244,42 @@ exactly this set (`RunnerMounts`), nothing else:
 
 | Mount | Inside | Mode |
 |---|---|---|
-| the source: the slot, through the attempt's own layer (`linux::overlay`), or a writer's private copy | `/work` | `O,upperdir=U,workdir=W` (`rw,Z` for a `writes_tree` copy; `ro,z` with no layer) |
+| the source: the slot, through the attempt's own layer (`linux::overlay`), or a writer's private copy | `rw` from the runner's own mount point `tree.work.mnt` ("The job's own mounts"; `rw,Z` for a `writes_tree` copy; `ro,z` with no layer) |
 | each output the stage's preset declares | `/work/DIR/PATH` where the tool writes it whatever its point, for a layer and for a private copy alike (`forseti::outputs::contract`; an `Env` point's variable is set to that path); none for a stage with no outputs | `rw,Z` |
 
+**The job's own mounts** (`linux::ownmount`; fix/c53-volatile, the user's option B of 2026-12-22). Every writable layer
+of a runner job is mounted by the runner itself, never as podman's overlay volume (`-v SRC:DST:O,upperdir=U,workdir=W`):
+the attempt's layer over its source (`/work`), each output folder's layer (`/outputs/NAME`) and each `cow` use. podman's
+volume mounts with no `volatile`, so its unmount at the container's end runs the kernel's `ovl_sync_fs`: a sync of the
+whole upper file system, every job's dirty pages, on the job's path (the proof of 2026-12-22 on the desktop: 1013 ms and
+Dirty from 1.1 GB to 8 kB for one plain unmount; 3.2 ms and Dirty unchanged with `volatile`).
+- `podman::own_mounts` lists the layers (lowers, upper, work); the container is made with `podman create` (not `run`),
+  and each layer's `-v` is its mount point, `WORK.mnt` beside its work folder (`ownmount::point`), bound in `rw` with no
+  relabel.
+- job-exec runs the create, reads the container's `MountLabel` (`podman inspect`), mounts each layer
+  (`podman unshare mount -t overlay -o lowerdir+=…,upperdir=…,workdir=…,userxattr,volatile,context="LABEL"`), then runs
+  the command, `podman start -a NAME` (after a download phase, if the fetch has one). The files carry the container's
+  private SELinux pair, as podman's own volume gave them (`context=`; a container with `label=disable` has no mount label
+  and the mount carries none). When the command has ended, job-exec unmounts each layer before it reads the results
+  (`JobExec::own`). The units listing does the same (`attempt.rs`).
+- Durability is not the mount's: a layer that a merge keeps is made durable by the quiet-band sync, and one that no sync
+  covered goes at a reboot with its folder ("Known durable"). A work folder is mounted once in its life: the kernel
+  refuses one that a `volatile` mount used and a crash left (`work/incompat/volatile`), and `ownmount::mount` refuses a
+  work folder that is not empty before any process runs.
+- Unmounts by record, when job-exec died before its own: a layer of a job that did not end well, at its release
+  (`Pool::release_layer`); every open layer whose job is gone, at a restart (`stack::unmount_dead_views`); the
+  attempt-local layers (source, `cow`) of an attempt that the cleanup reads as ended (`Remove::Mount`, from podman's
+  `/proc/self/mountinfo`, `cleanup::own_mount_points`).
+
+Tests: `an_own_layer_unmount_writes_no_dirty_pages` (a real kernel: a 256 MB write, `Dirty:` across the unmount),
+`the_own_mount_option_is_volatile_and_carries_the_label`, `a_layer_work_folder_is_mounted_once`,
+`a_runner_jobs_layers_are_its_own_mounts_bound_in`, `a_restart_unmounts_the_own_mount_of_a_layer_no_job_holds`,
+`the_cleanup_unmounts_the_own_mounts_of_an_ended_attempt`.
+
 **A stage's own layer** (`linux::overlay`; hub.md, "Runners: the tree a stage writes"). A container attempt that does
-not write its private copy mounts the slot as the read-only lower layer of podman's overlay volume, with the upper and
-work folders `tree.upper` and `tree.work` in its attempt folder (the units listing gets its own `units.*`). Podman takes
-no `z` with `O`; the layer's mount carries the container's label. What the stage writes (a lock file, a report, a
+not write its private copy mounts the slot as the read-only lower layer of the runner's own overlay (below), with the
+upper and work folders `tree.upper` and `tree.work` in its attempt folder (the units listing gets its own `units.*`).
+What the stage writes (a lock file, a report, a
 second build folder, pnpm's per-package `node_modules`) lands in the upper folder; the slot, the next stage and the cache
 keys never see it. The preset's report (`Derived::report`) is read where this attempt wrote it, before job-exec removes
 the layer: the upper folder; or, under an output that has a layer over it (a lent folder, whose own files are only the
@@ -939,7 +968,13 @@ the runner's disk has (the longest mount point in `/proc/self/mountinfo`, the pa
 `report` says so in words, and a disk with neither is reported, never silently ignored. `sleipnir setup io --root DIR`
 (as root) turns `io.cost` on for the disk under DIR. IO pressure is the controller's: the runner's `--io-pct` is the
 `IoFullSystem` share of its dedicated and away hold sets (the 2026-12-21 utilization audit, M1); there is no IO
-bandwidth count and no `io.max` cap.
+bandwidth count and no `io.max` cap. The IO hold is a control loop with a band (`Targets::hold_band`, in
+`jobs.sizing.control`; 5 points dedicated and away, 0.5 present): a hold for IO that holds ends only under its target
+less the band, so a start does not go in on every dip, and its reason names that lower edge. It never holds on an away
+or dedicated machine where no job of ours runs: that IO is not ours, and a hold would only leave the machine idle
+(work-conserving). On an away or dedicated machine it holds no light job (forseti.md, the start rule). A job that runs
+is never touched by a hold. Test:
+`control::tests::the_io_hold_holds_a_new_job_within_its_band_and_never_an_idle_machine`.
 
 ### The escape rows
 
@@ -1038,8 +1073,13 @@ An artifact is a build output a later job uses; the runner builds it itself and 
   one writer (`share` and `sweep`). `commit` links each regular file of the part to its blob before the rename (the
   commit hashes every file already, so no pack names a package): a file whose blob is there becomes a link of it
   (a new name beside it, renamed over it), a file with no blob becomes the blob (a link named `<blob>.part`, renamed
-  into place). The mode is in the name, as a hard link shares its mode. A failure of the sharing is a warning: the
-  artifact stays whole, not shared. The store is one `Blobs` item of the register (id `blobs`): sized by its walk,
+  into place). The mode is in the name, as a hard link shares its mode. The new blobs' data is flushed after the walk,
+  eight `fdatasync`s in flight at once (one after another left the device at queue depth one: 35,120 new blobs took
+  167.7 s). A failure of the sharing is a warning: the artifact stays whole, not shared, every file's data is flushed,
+  and no digest is recorded (a share that stopped between a link and its rename may leave a side name that the hash
+  did not read). A serve killed in a share leaves a side name `<file>.drgnx-link` in the part; the resumed commit
+  removes each such name whose `<file>` is beside it (`blobs::clear_dead_sides`) before it reads the tree, so neither
+  the artifact nor its digest holds one, and a job's own file of that suffix with no file beside it stays. The store is one `Blobs` item of the register (id `blobs`): sized by its walk,
   pinned, `Style::Never`, never removed by age or budget. A blob goes only by the removal event: `guard::empty` of an
   `Artifact` item, and the guard's restart, call `sweep`, which removes each store entry with link count 1 (a part
   that an artifact file holds has count 2, so a sweep never breaks a commit in progress). Each byte is sized once, at the
@@ -1244,7 +1284,7 @@ attempt ends.
   removed; a layer is on its folder's record, which the restart settles. A crash leaves nothing, and a second restart acts on none.
 - **A folder as a lower layer: the shared lower** (`sync::outputs::layer`; review `docs/specs/drgnx/2026-12-19-output-folder-life-review.md`,
   section 10). On a file system with overlay, **every job of a pooled output runs as a layer**, the first one too: the job's
-  container mounts the folder's `data` as podman's overlay volume (`-v DATA:/outputs/NAME:O,upperdir=U,workdir=W`); `U` and `W`
+  container mounts the folder's `data` as the lower of the runner's own overlay ("The job's own mounts"); `U` and `W`
   are in the folder's own `layers/lK/`, so every rename of the merge stays on one file system. A job never writes in the
   folder's `data` in place; the folder changes only by a merge, at a moment when no layer is open, so a second job of the stage
   takes a layer over the same warm folder, not a new cold one. A folder that no job has yet (the first of a stage) is made cold
@@ -1300,6 +1340,15 @@ attempt ends.
     class's queue (`queued_ms`) apart from its time on its thread (`age_ms`), and the hub's WARN says both. The attempt's
     `lend` names how its own layer ended at the release (`layer_end`: `closed`, or `discarded` with `layer_why`
     `not-finished` or `no-evidence`).
+  - *Links in a layer.* A link of the job's output merges as a link: `eitri::fs::place_link_unsynced` moves it with the
+    same text, never followed (eitri's one rename of a link; every other rename refuses one), and a lower link that the
+    layer replaces is set aside as a link the same way. Before any rename the merge checks every link of the layer (and of
+    each layer of a chain, before the first layer moves): one whose text is absolute (`LinkOut::Absolute`) or climbs out
+    of the folder by its `..` parts (`LinkOut::Climbs`) fails the merge with `LinkRefused` (its path, target and reason),
+    so nothing of that output is shared, never a part of it. The check walks the layer's directories by the entries' own
+    types (`d_type`; a `stat` only where the file system gives none), follows no link, syncs nothing, and reads each
+    link's text once (`MergeCalls::readlink`). Tests: `an_output_link_merges_as_a_link_and_the_next_one_replaces_it`,
+    `a_link_out_of_the_folder_is_refused_with_its_reason`, `place_link_moves_a_link_as_a_link_and_refuses_the_rest`.
   - *Locks hold record steps only* (desktop, 2026-12-21: a 62 s merge held the partition's lock, an offer's check waited on
     it, and the runner pulled nothing for minutes). The partition's lock is held for record steps, never across files:
     `finish_layers` takes it for `MergeBegin` (or `LayersDropped`) and lets it go; the renames run with no lock, because the
@@ -1341,10 +1390,10 @@ attempt ends.
     lock and its end steps apart, so a slow merge says which part was slow.
   - *A view over a build before its merge* (P6 B, `sync::outputs::stack`). A follower does not wait for the build's merge:
     its view **stacks on the build's closed good layer** (`Folder::view_stack`: the newest good one, while the folder waits
-    for its merge and no writer waits). podman's overlay volume takes one lower, so the pool mounts a read-only overlay of the
-    two (`lowerdir+=layers/lK/upper,lowerdir+=data`, lower folders only, so read-only) at the view's own `layers/lM/lower`,
-    in podman's user and mount namespace (`podman unshare mount`), and the container mounts that as its lower
-    (`-v layers/lM/lower:/outputs/NAME:O,upperdir=…`, `Lease::pooled`). The record names the stack: `LayerOpen { over: lK }`,
+    for its merge and no writer waits). The pool mounts a read-only overlay of the two
+    (`lowerdir+=layers/lK/upper,lowerdir+=data`, lower folders only, so read-only) at the view's own `layers/lM/lower`,
+    in podman's user and mount namespace (`podman unshare mount`), and that is the lower of the view's own layer mount
+    (`Lease::pooled`, "The job's own mounts"). The record names the stack: `LayerOpen { over: lK }`,
     written under the partition's lock (`Pool::open_view`), so no merge begins and no drop removes `lK` while
     the view is open (the merge waits for every open layer). The mount comes after the lock is let go (`Pool::mount_view`),
     and what the file system does (the probe's real clone and real overlay mount, `share::probe`) is asked before the lock:
@@ -1393,11 +1442,12 @@ attempt ends.
     - **The view** (`settle::view`, the frame `settle`): after each step the executor keeps, per folder, the last
       decision and its reason (`settle::Why { folder, action, reason, words }`): a folder the step decided takes that
       decision, a running merge keeps the decision that started it, and any other folder that has layers or demand says
-      `wait` with the budget's reason. Only folders that are open or demanded are in it, so it is bounded by the
+      `wait`: a folder that a job waits for and whose merge may run waits only because `max` merges run
+      (`Reason::AtMax`), every other with the budget's reason. Only folders that are open or demanded are in it, so it is bounded by the
       folders, never by the history. `serve` sends it whole when it changes and after each `hello-ok`; the hub replaces
       its copy (`Runner::settle`) with each frame and drops it when the link goes, so `jobs why` never says a decision
       of a dead link. `jobs why` of a job held for `MergeWaiting` adds, per folder it waits for, that runner's
-      decision and its words ("the merge of F on R: wait (IO full 61.0 % reached its target: one merge less at once)").
+      decision and its words ("the merge of F on R: wait (4 merge(s) run, the most at once (`max`))").
       Tests: `the_view_holds_the_last_decision_of_each_open_or_demanded_folder`,
       `the_settle_view_goes_whole_at_each_hello_and_on_change`,
       `jobs_why_says_the_settle_decision_of_the_folder_a_job_waits_for`.
@@ -1412,7 +1462,11 @@ attempt ends.
     The rules of `step`:
     1. **Demand first.** A folder that a waiting job needs is merged first, in the order: the highest priority of its
        waiting jobs (P1 first; a gate's bulk before an author's before the rest), then the most `dependents`, then the
-       most waiting jobs. Equal demand goes by cost (rule 4).
+       most waiting jobs. Equal demand goes by cost (rule 4). Such a merge is demand, so the IO budget (rule 3) never
+       holds it: up to `max` merges run for waiting jobs, whatever the pressure (desktop, 2026-12-22: a build waited for
+       a merge on "IO full 32.7 % reached its target" while 40 % of the CPU was idle). One that starts over the budget
+       makes a running housekeeping merge yield, so the merges come back to the budget.
+       Test: `a_demanded_merge_does_not_wait_for_the_io_budget`.
     2. **No wait where a stack can stand.** A new job of the folder's stage (a writer) no longer waits for the merge of
        a good closed layer: it takes a layer **stacked on the newest good closed layer** (`LayerOpen { over }`, as a
        view does), mounted as the read-only overlay of that layer's chain under the job's own upper. The mount names
@@ -1441,7 +1495,8 @@ attempt ends.
        a view's does, and the job waits. `MergeWaiting` (and `WriterWaits`) stay only where no stack can stand: a file
        system with no overlay or a bound of 0, or a chain at the bound. The merge then runs when no
        layer is open on the folder (no lower may change under a mounted overlay).
-    3. **A disk budget, not a fixed count.** Merges run in parallel up to `limit`. `limit` starts at 1. At each
+    3. **A disk budget, not a fixed count.** Merges that no job waits for (a folder at its drain mark too) run in
+       parallel up to `limit`, which counts every running merge. `limit` starts at 1. At each
        `MergeEnded` (and each `Look`), it grows by `step` (up to `max`) when the IO full share is under `io-target`
        and no per-call time of the last merge rose (rule 4's rates, by `rise-pct`); it falls by one (never under 1)
        when either rose. Events only: no timer re-reads the pressure.
@@ -1456,7 +1511,7 @@ attempt ends.
        budget.
     5. **Housekeeping only when quiet.** A merge with no waiting job starts only while the IO full share is under
        the quiet band's `enter` and the budget has room after the demanded merges; with no pressure file the disk counts
-       as quiet. A running housekeeping merge **yields** when a demanded merge needs its slot or the pressure reaches
+       as quiet. A running housekeeping merge **yields** when a demanded merge takes its slot of the budget or the pressure reaches
        the band's `leave`: the executor's stop flag ends it between two
        entries (`merge_into` checks it), it syncs what it moved, and the folder stays `Changing(Merge)` with no call: a
        **paused merge**. A paused merge keeps every borrower off its folder, so a demand for it resumes it first,
@@ -1708,9 +1763,14 @@ Free space comes from `statvfs` (`guard::df`), never from adding up sizes.
   unregistered) adds a folder under `jobs/` that no item covers as a job folder, last used at its mtime, and replaces an
   `unknown` item of one; the guard removes it by the job folder's keep (the admission records a job folder before it
   makes it, so such a folder is never a live job's; desktop: a copy of the runner root while a serve ran left 9 on
-  2026-12-20, and 7 health-check folders of 12-09 to 12-14 stood as `unknown`, which no rule removes). Tests:
+  2026-12-20, and 7 health-check folders of 12-09 to 12-14 stood as `unknown`, which no rule removes). A folder under
+  `git/` that no item covers joins in the same way as the mirror `mirror:<name>` (`mirror::register` records each mirror
+  it makes), last used at its mtime; a mirror is touched at each job that uses it, and the mirror kind's built-in
+  `max-age` (14 days) frees one that no job used since (desktop, 2026-12-22: 53 old fixture mirrors `git/<lang>-<hash>`
+  stood as `unknown`). Tests:
   `a_job_folder_the_register_does_not_name_joins_it_at_the_reconcile`,
-  `an_unknown_folder_under_jobs_becomes_a_job_folder_at_its_own_time`. A
+  `an_unknown_folder_under_jobs_becomes_a_job_folder_at_its_own_time`,
+  `a_stray_git_mirror_joins_as_a_mirror_and_goes_by_age`. A
   removal of an item whose claim is live is refused. A folder that holds a part also sweeps the blobs when it goes, and a
   job folder that built an image names it (`Change::Image`, from the iidfile) before it moves, so `drop_image` (the
   `image:<id>` item first, then `podman image rm`) never leaves an image with no owner. `serve` takes an exclusive lock
@@ -1894,6 +1954,17 @@ at `/run/drgnx/view` and the table at `/run/drgnx/view.d`, and sets the preset's
   `Pump::finished` reads the folder (at most 1000 files of 4 KiB; a file that is no record is left out) and puts them
   in the result as `view_failures`; the hub keeps no pass of those units (`unitcache::view_failures`) and says so in
   the stage's warning. No log text is parsed.
+- **The hash is made once for each attempt**: the first enter of a program hashes it and leaves a record in the
+  attempt's folder `view-seen` (mounted writable at `/run/drgnx/view.s`; `DRGNX_VIEW_SEEN` names another, for a test): one
+  file for each program, named as its table entry, with the sha256 and the stat of the file as the wrapper read it
+  from the descriptor before the hash (device, inode, size, mtime, ctime; `FileStat`). Each later enter reads the record
+  and, when the sha256 is the table's and the stat is the same in every field, does not hash. A difference in any
+  field hashes again: a write changes the mtime and the ctime, and a restored mtime (`touch -d`) still gives the file a
+  new ctime. A program that is not the hashed one ends with code 1 and leaves a failure record of its unit (step
+  `program`), so the hub keeps no pass for it and `jobs why` names it. Each hash that matches replaces the record
+  atomically (`Sys::replace`: a temporary file, then a rename), so a program with a new stat and the same sha256 is
+  hashed once and trusted after that; a runner with no `view.s` folder hashes at each enter. Written
+  limit: a write through a shared mapping does not change the ctime.
 - **The mounts** use the kernel's detached mounts: `open_tree` clones a folder, `mount_setattr` sets read-only on the
   clone only (the locked flags of the container's mounts stay as they are), `move_mount` puts it in its place. No folder
   for staging is needed. An entry that is not in the tree shows nothing; an entry inside another entry is shown with it.
@@ -2005,6 +2076,7 @@ comes back to the loop as `Event::Done`, which the owner applies. The classes (t
 | `serve-end` | 4 | 256 | an end of an attempt (the commit of a job that builds no artifact, and `finish`): never behind a start, and a burst of starts never refuses an end. A call that a full class refused (`Unavailable`) is retried and is not counted toward the `END_TRIES` of the end; the pool folders it lent come back to the attempt |
 | `serve-commit` | 2 | 32 | the commit of an attempt that builds an artifact (hash, share with a flush of each new blob, one metadata commit, the folder's rename): minutes for a large fetch, so it never holds a `serve-attempt` thread, and every other job's end goes through |
 | `serve-control` | 2 | 64 | kills, pauses, weights, IO caps, the island, keys to a helper, marks, `attach`, `done`, pins, the heartbeat, the jobserver's pool (made, sized) |
+| `serve-record` | 1 | 64 | the writes of the attempts' control records (the controller's acts, a cooldown, a shed's record before its kill): one thread, so they land in the order they were made, never on the loop |
 | `serve-sync` | 2 | 32 | blobs, bundle chunks and their unpack, the sync need, the origin fetch |
 | `serve-pump` | 1 | 1 | one pass over every attempt's log |
 | `serve-guard` | 1 | 2 | the disk guard: the free-space check's reconcile and sizing, a pass's plan and its removals |
@@ -2054,8 +2126,12 @@ comes back to the loop as `Event::Done`, which the owner applies. The classes (t
   at once and sets it back when the call fails.
 - **A stuck call shows.** Each `pong` names the oldest call in flight (`slow`: its label, its attempt, its age); the
   hub warns once per call past 60 s and `runner list` shows it. The loop's own beat (`serve-owner`: its start, then
-  frame, event or tick, budget 1 s) is read by a watchdog thread, which writes one line to `serve`'s log for each
-  stand-still (test: `serve::loop_tests::the_watchdog_says_when_the_loop_stands_still`).
+  frame, tick or each kind of event by its name: a call's end, a pressure event, a folder change, …; budget 1 s) is read
+  by a watchdog thread, which writes one line to `serve`'s log for each stand-still when its budget is passed ("has
+  stood still in a … for 1106 ms": not its length), and the loop writes its whole length when it moves again ("moves
+  again after N ms in a …"). Tests: `serve::loop_tests::the_watchdog_says_when_the_loop_stands_still`,
+  `each_kind_of_event_names_itself_in_the_owners_beat`. The end of a call that held the loop past the budget names the
+  call in one more line ("the end of the call `L` held the loop N ms").
 - **No loop, no thread.** A `Serve` driven by hand (a unit test, no event channel) runs each call where it is asked
   for, in order.
 - The hub may see `ready`, `inventory` and the disk report after `hello-ok` in any order. Key-use lines are counted
@@ -2281,6 +2357,17 @@ emptied. The hub stores btrfs readings in `disk_fs` (30 days) and `disk_eviction
   of the memory tmpfs. **`host` stages** run with no container (`Plan::Host`: argv, env and cwd expanded with the
   host's paths), in their own scope under the same guard; the hub places them only on `mine` runners whose project
   allows `host STAGE`.
+- **What an attempt holds, and what ends each.** Five kinds of thing live for an attempt; each has one owner that
+  ends it, and none is ended by looking at whether a file is there:
+  1. Pool layers and the holds on pool folders: the lease's lock (the kernel lets it go when the attempt's processes
+     end) and the settle (`Pool::finish_layers`): the attempt's one end step.
+  2. Slices, units and containers: the cleanup pass, which stops only what it saw end (its owner is the live map's run
+     ids; each name carries the attempt's run id). Not the end step.
+  3. Slot leases (`slot::Held`): dropped with the live entry, by `Drop`; the same life, no record of their own.
+  4. Scratch folders (marked `scratch`): let go at the attempt's end; a crash leaves them for `trash_unfinished` at the
+     next start only.
+  5. The job folder and its private outputs: the disk register (the job folder's keep); private outputs go at `done`
+     (`Serve::drop_private_outputs`, on the guard class). Not the end step.
 
 ### Platforms (`serve::platform`)
 
@@ -2308,6 +2395,15 @@ output, make)`** runs the same protocol loop on any reader and writer (a socket 
 `make` builds, so a runner needs no ssh: the hub's LOCAL runner (`hub.md`, "The local runner") is `run_on` on a thread
 of the hub's process, and the cross-path test runs one gate job through it and through a second `serve`, each on a
 `Fake`, and compares the verdict, the units and the history.
+
+**`serve::Hand`** (feature `fake-platform`) is `serve` driven by hand, for the runner model (`testing.md`, "The runner
+model"): `Hand::start(b, cfg, out, platform)`, then `frame`, `tick` and `event` (`HandEvent`: folders or units changed,
+the writer drained, a pressure trigger, presence) run the loop's own steps without its thread, its link or its classes;
+`end` ends it, and a restart is `end` then `start` over the same runner folder and the fake's same units. Its blocking
+calls are deferred: each is in flight as on the live loop (a frame for its attempt waits behind it), and its work waits
+until the driver runs it (`run_call`, on the driver's thread, off the control plane) or refuses it as a full class does
+(`refuse_call`, the end gets `Unavailable`). `pending_calls` lists them, oldest first. So the driver, not threads,
+decides the order of every end.
 
 **The runner folder** (`--root`): `bin/<name>/` holds bundles (the `sleipnir` that serves names its own folder in
 `hello-ok`, and runs every job-exec it starts); `jobs/<id>.<attempt>/` is an attempt's folder, its whole record:
@@ -2542,14 +2638,17 @@ under go to stderr.
 ## The watchdog
 
 ```
-sleipnir watchdog --provider aws|gcp --idle S --lifetime S --unattended S --root RUNNER_ROOT --dir DIR
+sleipnir watchdog --provider aws|gcp --idle S --lifetime S --unattended S --root RUNNER_ROOT --dir DIR [--poll S]
+                  [--poweroff-limit S]
 ```
 
 A cloud machine's own end (design §6.7.6), a system unit in drgnx's image, so it works with the hub gone, asleep or
 without credentials. In the image the unit (`drgnx-watchdog.service`) runs it with `--root
 /var/lib/drgnx/runner` (the runner folder the image build makes, owned by the `runner` user) and `--dir
 /var/lib/drgnx/watchdog` (its `StateDirectory`), so `serve` on that machine runs with the same root and
-`--watchdog /var/lib/drgnx/watchdog`. Every 5 s (`watchdog::POLL`) it looks at three things:
+`--watchdog /var/lib/drgnx/watchdog`. Every `--poll` seconds (default 5, `watchdog::POLL_S`; the cloud settings give it
+in the user data as `drgnx-watchdog-poll`, which the first boot writes to the unit's environment) it looks at three
+things:
 
 - **the jobs:** the attempt folders under `RUNNER_ROOT/jobs/` whose record is not closed: running, or a result waiting
   for the hub. It reads the folder, so it needs no `serve`.
@@ -2573,7 +2672,9 @@ idle stop through the watchdog" needs no call. It never runs `halt` (that leaves
 of an instance started with `InstanceInitiatedShutdownBehavior=terminate` ends it and its volumes. On GCP a guest stop
 would leave a stopped VM with a billed disk and clear its deadline, so it never powers off. The boot time comes from
 `/proc/uptime`, so a restarted watchdog keeps the lifetime; its idle time counts from its own start (it can't know when
-the last job ended before it). A failed power-off is tried again at the next look; `DIR/poweroff` says why.
+the last job ended before it). A power-off command may take `--poweroff-limit` seconds (default 60,
+`watchdog::POWEROFF_LIMIT_S`; the user data's `drgnx-watchdog-poweroff-limit`); a failed or late one is tried again at
+the next look; `DIR/poweroff` says why. A GCP machine never powers off, so its config names no such limit.
 
 A notice is written once to `DIR/preempting` (the time the machine goes, Unix seconds; GCE gives none, so its time is
 the moment it was seen). `serve --watchdog DIR` reads `DIR/preempting` and `DIR/idle` every 2 s and sends
@@ -2674,8 +2775,8 @@ runner resumes there: at most 60 % plus 1 MiB is sent again, and the commit arri
   `artifacts::prepare` makes a hard-link copy of it at `<job>/prev` (`fetch::link_copy`; an empty folder when there is
   none) and mounts it read-only at `/art/_prev`: the disk guard may remove the original during the job, and the copy
   goes with the job's folder. A fetch that also uses an artifact named `_prev` is refused.
-- `UseMount::At` mounts a store tree read-only at `/work/AT`. `UseMount::Cow` mounts it with a podman overlay
-  (`:O,upperdir,workdir`).
+- `UseMount::At` mounts a store tree read-only at `/work/AT`. `UseMount::Cow` mounts it as the lower of the runner's own
+  overlay ("The job's own mounts").
 - `Frame::Start.net` carries the project's `net` allow entries (normal form, serde default). `net::check_launch_hosts`
   checks the job's hosts against them before launch. The proxy appends refused targets to a file that `finish` puts
   into the result as `net_refused`.

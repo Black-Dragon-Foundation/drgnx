@@ -83,10 +83,10 @@ impl Queue {
     /// it; PASS makes this settle one of them (what the others asked is made then).
     pub fn settle_owner(&self, pass: bool) -> Ticked {
         let mut seen = Ticked::default();
-        match self
-            .mail
-            .ask_within(|reply| Msg::Settle(pass, reply), jb::ASK_ACK_BOUND)
-        {
+        match self.mail.ask_within(
+            |reply| Msg::Settle(pass, reply),
+            self.local.store_bounds().ask_bound(),
+        ) {
             Ok(mut link_outcomes) => seen.outcomes.append(&mut link_outcomes),
             Err(e) => panic!("the queue's owner did not settle: {}", e.message()),
         }
@@ -644,7 +644,10 @@ impl Queue {
     pub(super) fn settle(&self, b: &saman::Blocking) {
         for _ in 0..3 {
             for _ in 0..3 {
-                self.hand(|b, _, st| st.store.flush(b));
+                self.hand(|b, _, st| {
+                    st.store
+                        .flush(b, forseti::sizing::StoreBounds::default().ask_bound())
+                });
             }
             self.files_idle(b);
         }
@@ -652,7 +655,10 @@ impl Queue {
             if self.held_effects() == 0 {
                 return;
             }
-            self.hand(|b, _, st| st.store.flush(b));
+            self.hand(|b, _, st| {
+                st.store
+                    .flush(b, forseti::sizing::StoreBounds::default().ask_bound())
+            });
         }
     }
 

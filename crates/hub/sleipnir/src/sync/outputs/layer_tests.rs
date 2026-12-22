@@ -570,7 +570,8 @@ fn a_merge_counts_its_calls_by_kind() {
                 n(calls.rename),
                 n(calls.set_times)
             ),
-            (2, 11, 1, 1, 4, 1),
+            // the readdirs: the links' check reads each of the layer's three folders, the merge the two it goes into
+            (3 + 2, 11, 1, 1, 4, 1),
             "{calls:?}"
         );
     })
@@ -1545,6 +1546,34 @@ fn a_restart_unmounts_the_stack_of_a_view_no_job_holds() {
     .unwrap();
 }
 
+// [D] (fix/c53-volatile) A restart closes a writer's layer that no job holds: the runner's own `volatile` mount of the
+// layer (its work folder's `.mnt`) is unmounted, read from the record before the restart closes it.
+#[test]
+fn a_restart_unmounts_the_own_mount_of_a_layer_no_job_holds() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = layered(b, root.path());
+        let (l, _) = at_stage(b, &mut p, &[("a.rs", "1")], "compile");
+        let layer = l.layer.clone().unwrap();
+        let own = crate::linux::ownmount::OwnMount {
+            lowers: vec![l.path.clone()],
+            upper: layer.upper.clone(),
+            work: layer.work.clone(),
+        };
+        let at = crate::linux::ownmount::mount(b, &own, None).unwrap();
+        let mark = at.join(crate::linux::ownmount::TEST_MARK);
+        assert!(eitri::fs::present(b, &mark), "the layer is mounted");
+        drop(l);
+        let mut reg = Register::open(b, root.path()).unwrap();
+        crate::sync::guard::restart(b, &mut reg);
+        assert!(
+            !eitri::fs::present(b, &mark),
+            "the restart unmounts the layer it closes"
+        );
+    })
+    .unwrap();
+}
+
 // [D] (P6 B; the settle scheduler's chains) The stack is a read-only overlay of the closed layers' uppers (the chain, its
 // top first) over the folder's data, mounted in podman's user and mount namespace, in the folder; a path an option string
 // can't carry, or one outside the folder, is refused.
@@ -1771,6 +1800,146 @@ fn a_layer_just_opened_is_held_before_it_is_on_record() {
         assert!(p.settle_layers(b).is_empty());
         assert_eq!(layers_of(b, root.path(), &id), [("l1".to_string(), true)]);
         drop(l);
+    })
+    .unwrap();
+}
+
+// [D] tmpfs (the symlink merge fault, option 1, the user 2026-12-22): a job's output link merges as a link: the link is
+// made again in the folder with the same text, so the next job that borrows the folder sees `libfoo.so -> libfoo.so.1`;
+// a second merge replaces it, and the old link is set aside as a link
+#[test]
+fn an_output_link_merges_as_a_link_and_the_next_one_replaces_it() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let t = d.path();
+        eitri::fs::create_dir_all(b, t.join("lower")).unwrap();
+        put(b, &t.join("upper"), "libfoo.so.1", "elf");
+        put(b, &t.join("upper"), "lib/x", "x");
+        eitri::fs::symlink(b, "libfoo.so.1", t.join("upper/libfoo.so")).unwrap();
+        eitri::fs::symlink(b, "../libfoo.so.1", t.join("upper/lib/up")).unwrap();
+        let mut old = layer::SetAside::in_folder(b, t.join("old"));
+        let mut calls = layer::MergeCalls::default();
+        layer::merge_into(
+            b,
+            &t.join("lower"),
+            &t.join("upper"),
+            &mut old,
+            &mut calls,
+            &|| false,
+        )
+        .unwrap();
+        let lower = t.join("lower");
+        assert_eq!(
+            eitri::fs::read_link(b, lower.join("libfoo.so")).unwrap(),
+            Path::new("libfoo.so.1")
+        );
+        assert_eq!(
+            eitri::fs::read_link(b, lower.join("lib/up")).unwrap(),
+            Path::new("../libfoo.so.1")
+        );
+        assert_eq!(
+            text(b, &lower.join("libfoo.so.1")),
+            "elf",
+            "the next job reads the file the link names"
+        );
+        // the next job's output points the link elsewhere: the old link is set aside, never followed
+        eitri::fs::create_dir_all(b, t.join("upper2")).unwrap();
+        eitri::fs::symlink(b, "libfoo.so.2", t.join("upper2/libfoo.so")).unwrap();
+        let mut old2 = layer::SetAside::in_folder(b, t.join("old2"));
+        layer::merge_into(b, &lower, &t.join("upper2"), &mut old2, &mut calls, &|| {
+            false
+        })
+        .unwrap();
+        assert_eq!(
+            eitri::fs::read_link(b, lower.join("libfoo.so")).unwrap(),
+            Path::new("libfoo.so.2")
+        );
+        assert!(
+            !eitri::fs::present(b, t.join("upper2/libfoo.so")),
+            "the link left the layer"
+        );
+    })
+    .unwrap();
+}
+
+// [D] tmpfs (the symlink merge fault, option 1): a link that does not resolve inside the folder is refused with its
+// reason, and its target is never followed: an absolute one (`/etc/passwd`) and a relative one that climbs out
+// (`../../x`); the merge fails, so the output stays the job's own
+#[test]
+fn a_link_out_of_the_folder_is_refused_with_its_reason() {
+    saman::entry(|b| {
+        for (target, why) in [
+            ("/etc/passwd", layer::LinkOut::Absolute),
+            ("../../x", layer::LinkOut::Climbs),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let t = d.path();
+            // the folder has `lib` already, so the merge walks into it and meets the link
+            eitri::fs::create_dir_all(b, t.join("lower/lib")).unwrap();
+            put(b, &t.join("upper"), "lib/keep", "k");
+            eitri::fs::symlink(b, target, t.join("upper/lib/bad")).unwrap();
+            let mut old = layer::SetAside::in_folder(b, t.join("old"));
+            let mut calls = layer::MergeCalls::default();
+            let e = layer::merge_into(
+                b,
+                &t.join("lower"),
+                &t.join("upper"),
+                &mut old,
+                &mut calls,
+                &|| false,
+            )
+            .expect_err(target);
+            let refused = e
+                .get_ref()
+                .and_then(|i| i.downcast_ref::<layer::LinkRefused>())
+                .unwrap_or_else(|| panic!("{target}: not a typed refusal: {e}"));
+            assert_eq!(refused.why, why, "{target}");
+            assert!(
+                !eitri::fs::present(b, t.join("lower/lib/bad")),
+                "{target}: never placed"
+            );
+        }
+    })
+    .unwrap();
+}
+
+// [D] tmpfs (the symlink merge, option 1; the manager's bound on the links' check, 2026-12-22): a merge of 1,059 entries
+// in new directories, 59 of them links, checks the links with one `readdir` of each directory of the layer, no `stat`
+// beyond the merge's own, no sync, and one `readlink` of each link for the check and one for its move
+#[test]
+fn the_links_check_of_a_merge_reads_each_directory_once_and_each_link_twice() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let t = d.path();
+        eitri::fs::create_dir_all(b, t.join("lower")).unwrap();
+        let upper = t.join("upper");
+        // 50 new directories of 20 files each, and 59 links (one in each directory, 9 at the top): 1,059 entries
+        for i in 0..50 {
+            for f in 0..20 {
+                put(b, &upper, &format!("d{i}/f{f}"), "x");
+            }
+            eitri::fs::symlink(b, "f0", upper.join(format!("d{i}/l"))).unwrap();
+        }
+        for k in 0..9 {
+            eitri::fs::symlink(b, format!("d{k}/f1"), upper.join(format!("top{k}"))).unwrap();
+        }
+        let mut old = layer::SetAside::in_folder(b, t.join("old"));
+        let mut calls = layer::MergeCalls::default();
+        layer::merge_into(b, &t.join("lower"), &upper, &mut old, &mut calls, &|| false).unwrap();
+        // the check: the top and its 50 directories; the merge: the top only (each directory moves whole)
+        assert_eq!(calls.readdir.n, 51 + 1, "{}", calls.words());
+        // the 9 links at the top are moved, so read again; the links inside the directories move with them
+        assert_eq!(calls.readlink.n, 59 + 9, "{}", calls.words());
+        assert_eq!(calls.sync.n, 0);
+        assert_eq!(
+            eitri::fs::read_link(b, t.join("lower/d3/l")).unwrap(),
+            Path::new("f0")
+        );
+        assert_eq!(
+            eitri::fs::read_link(b, t.join("lower/top3")).unwrap(),
+            Path::new("d3/f1")
+        );
+        assert_eq!(text(b, &t.join("lower/d3/f1")), "x");
     })
     .unwrap();
 }

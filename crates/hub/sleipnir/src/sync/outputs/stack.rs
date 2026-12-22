@@ -1,10 +1,10 @@
 //! A read-only view stacked on a closed layer (P6 B, docs/develop/sleipnir.md "A view over a build before its merge").
 //!
-//! podman's overlay volume (`-v SRC:DST:O,upperdir=U,workdir=W`) takes one lower folder. A view that must see a build's
+//! The runner's own mount of a view's layer ([`crate::linux::ownmount`]) takes the view's lower folder. A view that must see a build's
 //! closed layer over its folder's `data` needs two, so the pool mounts a read-only overlay of the two
 //! (`lowerdir+=layers/lK/upper,lowerdir+=data`, each path named from the folder, the mount run in it) at the view's own
-//! `layers/lM/lower`, in podman's user and mount namespace (`podman unshare mount`), and gives that mount to the container
-//! as SRC. The folder's record names the stack
+//! `layers/lM/lower`, in podman's user and mount namespace (`podman unshare mount`), and that mount is the lower of the
+//! view's own layer mount. The folder's record names the stack
 //! (`LayerState::Open { over }`); the view's release and the runner's restart unmount it by that record, never by what
 //! the files show.
 
@@ -194,8 +194,9 @@ pub fn unmount(b: &saman::Blocking, at: &Path) {
     }
 }
 
-/// The stacks of the views of folder ID (record REC, under the runner folder ROOT) that a restart closes: an open layer
-/// with a stack whose job is gone (not in LIVE) is unmounted, read from the record before the restart closes it.
+/// The mounts of the layers of folder ID (record REC, under the runner folder ROOT) that a restart closes: of each open
+/// layer whose job is gone (not in LIVE), the runner's own mount ([`crate::linux::ownmount`]) and a view's stack are
+/// unmounted, read from the record before the restart closes it.
 pub fn unmount_dead_views(
     b: &saman::Blocking,
     root: &Path,
@@ -208,7 +209,15 @@ pub fn unmount_dead_views(
         .join(id.strip_prefix(super::ID_PREFIX).unwrap_or(id))
         .join(LAYERS);
     for l in &rec.layers {
-        if matches!(l.state, LayerState::Open { over: Some(_), .. }) && !live.contains(&l.id) {
+        if !matches!(l.state, LayerState::Open { .. }) || live.contains(&l.id) {
+            continue;
+        }
+        // the runner's own mount of the layer (its job-exec died before its unmount), then a view's stack under it
+        crate::linux::ownmount::unmount(
+            b,
+            &crate::linux::ownmount::point(&layers.join(&l.id).join("work")),
+        );
+        if matches!(l.state, LayerState::Open { over: Some(_), .. }) {
             unmount(b, &layers.join(&l.id).join(LOWER));
         }
     }

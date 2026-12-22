@@ -143,7 +143,13 @@ pub(super) fn start(
     runner: RemoteRunner,
 ) -> villa::Result<()> {
     let first = link(&cfg, &platform, &probe)?;
-    let session = Session::start(LOCAL, first.channels, queue.route(), queue.link_events());
+    let session = Session::start(
+        LOCAL,
+        queue.link_of(LOCAL),
+        first.channels,
+        queue.route(),
+        queue.link_events(),
+    );
     queue.register_runner(runner, session);
     queue.keep_runner(crate::clock::spawn(
         "runners:local-runner",
@@ -184,7 +190,13 @@ async fn supervise(
             };
             match link(&cfg, &platform, &probe) {
                 Ok(next) => {
-                    let session = Session::start(LOCAL, next.channels, q.route(), q.link_events());
+                    let session = Session::start(
+                        LOCAL,
+                        q.link_of(LOCAL),
+                        next.channels,
+                        q.route(),
+                        q.link_events(),
+                    );
                     annall::done(q.set_session(LOCAL, session).await, "the local runner");
                     ended = next.ended;
                     started = crate::clock::wall_secs();

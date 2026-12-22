@@ -538,7 +538,13 @@ mod cloud {
         img: &str,
     ) -> ratatoskr::proc::Piped {
         let (channels, child) = m.serve(b, root, hub, wd);
-        let session = Session::start(m.name(), channels, q.route(), q.link_events());
+        let session = Session::start(
+            m.name(),
+            Default::default(),
+            channels,
+            q.route(),
+            q.link_events(),
+        );
         q.add_runner_on_owner(
             RemoteRunner {
                 os: Default::default(),

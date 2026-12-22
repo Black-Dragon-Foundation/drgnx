@@ -37,6 +37,32 @@ fn a_link_is_counted_as_a_link_and_not_followed() {
     .unwrap();
 }
 
+// [D] the walk spends one unit of the control plane's work meter for each entry it reads (prevention D, the scale check):
+// a walk on a marked thread counts the tree, a walk off it counts nothing
+#[test]
+fn a_walk_on_a_marked_thread_spends_one_unit_per_entry() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("tree");
+        for d in 0..3 {
+            let sub = root.join(format!("d{d}"));
+            std::fs::create_dir_all(&sub).unwrap();
+            for f in 0..5 {
+                std::fs::write(sub.join(format!("f{f}")), b"x").unwrap();
+            }
+        }
+        tree_blocks(b, &root, &|| false).unwrap();
+        assert_eq!(saman::plane::turn_spent(), 0, "off the plane");
+        let plane = saman::plane::enter("owner");
+        tree_blocks(b, &root, &|| false).unwrap();
+        let spent = saman::plane::turn_spent();
+        drop(plane);
+        // 3 folders and 15 files
+        assert_eq!(spent, 18);
+    })
+    .unwrap();
+}
+
 #[test]
 fn the_budget_stops_the_walk_incomplete() {
     saman::entry(|b| {

@@ -161,3 +161,121 @@ fn a_failed_view_leaves_one_record_for_its_unit() {
     })
     .unwrap();
 }
+
+// [D] pure (a file): a program that was hashed once is trusted while its device, inode, size, mtime and ctime are the
+// recorded ones; a difference in any one of them, in the sha256 or in the program is no trust (it is hashed again)
+#[test]
+fn a_hashed_program_is_trusted_until_its_stat_or_its_sha256_differs() {
+    saman::entry(|_| {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = Path::new("/outputs/target/debug/a-1");
+        let sha = "ab".repeat(32);
+        let stat = FileStat {
+            dev: 1,
+            ino: 2,
+            size: 3,
+            mtime_s: 4,
+            mtime_ns: 5,
+            ctime_s: 6,
+            ctime_ns: 7,
+        };
+        assert!(
+            !trusted(&Real, dir.path(), exe, &sha, &stat),
+            "no record, no trust"
+        );
+        record_seen(&Real, dir.path(), exe, &sha, &stat);
+        assert!(trusted(&Real, dir.path(), exe, &sha, &stat));
+        let other = |f: fn(&mut FileStat)| {
+            let mut s = stat;
+            f(&mut s);
+            s
+        };
+        let changed = [
+            other(|s| s.dev += 1),
+            other(|s| s.ino += 1),
+            other(|s| s.size += 1),
+            other(|s| s.mtime_s += 1),
+            other(|s| s.mtime_ns += 1),
+            other(|s| s.ctime_s += 1),
+            other(|s| s.ctime_ns += 1),
+        ];
+        for s in changed {
+            assert!(
+                !trusted(&Real, dir.path(), exe, &sha, &s),
+                "a difference of the stat is no trust: {s:?}"
+            );
+        }
+        assert!(
+            !trusted(&Real, dir.path(), exe, &"cd".repeat(32), &stat),
+            "another sha256 in the table is no trust"
+        );
+        assert!(
+            !trusted(
+                &Real,
+                dir.path(),
+                Path::new("/outputs/target/debug/b-2"),
+                &sha,
+                &stat
+            ),
+            "the record is of one program"
+        );
+    })
+    .unwrap();
+}
+
+// [D] pure (a file; the manager's call on A′, 2026-12-22): a program hashed again to the same sha256 with a new stat
+// (a copy that kept its bytes: a new inode, a new ctime) replaces its record at once, so the next enter trusts the new
+// stat and does not hash it on every enter after it
+#[test]
+fn a_rehash_to_the_same_sha256_replaces_the_record() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = Path::new("/outputs/target/debug/a-1");
+        let sha = "ab".repeat(32);
+        let first = FileStat {
+            dev: 1,
+            ino: 2,
+            size: 3,
+            mtime_s: 4,
+            mtime_ns: 5,
+            ctime_s: 6,
+            ctime_ns: 7,
+        };
+        let copied = FileStat {
+            ino: 9,
+            ctime_s: 8,
+            ..first
+        };
+        record_seen(&Real, dir.path(), exe, &sha, &first);
+        record_seen(&Real, dir.path(), exe, &sha, &copied);
+        assert!(
+            trusted(&Real, dir.path(), exe, &sha, &copied),
+            "the new stat is trusted"
+        );
+        assert!(
+            !trusted(&Real, dir.path(), exe, &sha, &first),
+            "the old record is gone"
+        );
+        let n = eitri::fs::read_dir(b, dir.path()).unwrap().count();
+        assert_eq!(n, 1, "one record, no temporary file left");
+    })
+    .unwrap();
+}
+
+// [D] a folder of records that is not there holds none and says nothing: a runner that mounts no folder hashes each time
+#[test]
+fn a_missing_folder_of_records_is_no_trust_and_no_error() {
+    let stat = FileStat {
+        dev: 1,
+        ino: 2,
+        size: 3,
+        mtime_s: 4,
+        mtime_ns: 5,
+        ctime_s: 6,
+        ctime_ns: 7,
+    };
+    let gone = Path::new("/nonexistent-drgnx-seen");
+    let exe = Path::new("/outputs/target/debug/a-1");
+    record_seen(&Real, gone, exe, &"ab".repeat(32), &stat);
+    assert!(!trusted(&Real, gone, exe, &"ab".repeat(32), &stat));
+}

@@ -184,7 +184,8 @@ impl UnitCache {
 
     /// The key of every unit of UNITS at this tree, by the stage's identity ID.
     pub fn keys(&self, id: &StageId, units: &[UnitDef]) -> Option<BTreeMap<String, String>> {
-        Some(id.unit_keys(units, self.files.as_ref()?))
+        let files = self.files.as_ref()?;
+        Some(metered(|steps| id.unit_keys_steps(units, files, steps)))
     }
 
     /// The key of the stage's whole-tree record (a stage with `key-paths` only): every input of the stage, claimed or
@@ -193,13 +194,24 @@ impl UnitCache {
         if id.key.extras.key_paths.is_empty() {
             return None;
         }
-        id.unit_key(passkey::PROJECT, &[], self.files.as_ref()?)
+        let files = self.files.as_ref()?;
+        metered(|steps| id.unit_key_steps(passkey::PROJECT, &[], files, steps))
     }
 
     /// The keys `jobs green` asks for ([`StageId::gate_keys`]).
     pub fn gate_keys(&self, id: &StageId, units: &[UnitDef]) -> Option<BTreeMap<String, String>> {
-        Some(id.gate_keys(units, self.files.as_ref()?))
+        let files = self.files.as_ref()?;
+        Some(metered(|steps| id.gate_keys_steps(units, files, steps)))
     }
+}
+
+/// F, a key's walk, and the steps it took given to the control plane's work meter (prevention D, the scale check):
+/// forseti only counts them (it has no threads), so the hub's turn that keys a tree is charged the walk's own work.
+pub(crate) fn metered<T>(f: impl FnOnce(&mut passkey::Steps) -> T) -> T {
+    let mut steps = passkey::Steps::default();
+    let out = f(&mut steps);
+    saman::plane::spend(steps.0);
+    out
 }
 
 /// The key material of a stage's identity: the files its `inputs` and `key-ignore` pick and the extras its resolved
@@ -974,6 +986,33 @@ mod tests {
             plain.keys(&sid("nextest"), &units)
         );
         assert!(plain.whole_key(&sid("nextest")).is_none());
+    }
+
+    /// [D] pure (prevention D, the scale check): each key the hub makes gives the steps of forseti's walk to the control
+    /// plane's work meter, so a turn that keys a tree counts the work of the walk (unit keys, the gate's and the whole
+    /// tree's key)
+    #[test]
+    fn keys_made_on_a_marked_thread_spend_the_steps_of_their_walk() {
+        let units = read_units("lines", METADATA).unwrap();
+        let plain = cache(tree(), false);
+        let plane = saman::plane::enter("runners-queue");
+        assert!(plain.keys(&sid("nextest"), &units).is_some());
+        let keyed = saman::plane::turn_spent();
+        assert!(plain.gate_keys(&sid("nextest"), &units).is_some());
+        let gated = saman::plane::turn_spent();
+        assert!(
+            claimed(tree())
+                .whole_key(&claiming("conformance"))
+                .is_some()
+        );
+        let whole = saman::plane::turn_spent();
+        drop(plane);
+        assert!(
+            keyed >= tree().len() as u64
+                && gated >= tree().len() as u64
+                && whole >= tree().len() as u64,
+            "keys {keyed}, gate {gated}, whole {whole}"
+        );
     }
 
     /// [D] pure (Task 40): a pass that records every unit records the whole tree too; a run of some units does not

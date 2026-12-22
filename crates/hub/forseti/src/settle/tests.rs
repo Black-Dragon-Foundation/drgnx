@@ -203,9 +203,77 @@ fn equal_demand_goes_cheapest_first() {
         &f,
         &Event::Look,
         &Targets::default(),
-        &Settings::default(),
+        &one_at_once(),
     );
     assert_eq!(merges(&actions), [("big".to_string(), true)], "{actions:?}");
+}
+
+/// The settings of a machine whose user allows one merge at once: the demanded merges go in their order, one by one.
+fn one_at_once() -> Settings {
+    Settings {
+        max: 1,
+        ..Settings::default()
+    }
+}
+
+// [A] (rules 1 and 3; desktop, 2026-12-22 10:20Z: a build waited for a merge that the budget held at "IO full 32.7 %
+// reached its target", with 40 % of the CPU idle) A merge a job waits for does not wait for the IO budget: with the
+// pressure over its target, a budget of one and a merge that runs, a second demanded folder merges at once, up to `max`.
+// A merge no job waits for, and a folder past its drain mark, still take the budget's slots only.
+#[test]
+fn a_demanded_merge_does_not_wait_for_the_io_budget() {
+    let (t, s) = (Targets::default(), Settings::default());
+    let mut marked = folder("m", Kind::Waiting);
+    marked.depth = 5;
+    let mut f = quiet(
+        vec![
+            folder("r", Kind::Running { demanded: true }),
+            folder("d", Kind::Waiting),
+            marked,
+            folder("h", Kind::Waiting),
+        ],
+        vec![demand("d", Priority::P4, 0, 1)],
+    );
+    f.io_pct = Some(32.7);
+    let (st, actions) = step(&limit(1), &f, &Event::Look, &t, &s);
+    assert_eq!(st.limit, 1, "the budget itself stays down");
+    assert_eq!(merges(&actions), [("d".to_string(), true)], "{actions:?}");
+    // `max` is the user's bound for these too
+    let mut full: Vec<FolderFact> = (0..4)
+        .map(|i| folder(&format!("r{i}"), Kind::Running { demanded: true }))
+        .collect();
+    full.push(folder("d", Kind::Waiting));
+    f.folders = full;
+    let (_, actions) = step(&limit(1), &f, &Event::Look, &t, &s);
+    assert!(merges(&actions).is_empty(), "at `max`: {actions:?}");
+}
+
+// [A] (rule 5) A demanded merge that starts over the budget takes the place of one that no job waits for: that one yields,
+// so the merges come back to the budget.
+#[test]
+fn a_demanded_merge_over_the_budget_makes_housekeeping_yield() {
+    let f = quiet(
+        vec![
+            folder("h", Kind::Running { demanded: false }),
+            folder("d", Kind::Waiting),
+        ],
+        vec![demand("d", Priority::P4, 0, 1)],
+    );
+    let (_, actions) = step(
+        &limit(1),
+        &f,
+        &Event::Look,
+        &Targets::default(),
+        &Settings::default(),
+    );
+    assert_eq!(merges(&actions), [("d".to_string(), true)], "{actions:?}");
+    assert!(
+        actions.contains(&decided(
+            Action::Yield { folder: "h".into() },
+            Reason::SlotNeeded { folder: "d".into() }
+        )),
+        "{actions:?}"
+    );
 }
 
 // [A] (rule 5) A merge no job waits for starts only while the disk is quiet; a running one yields when a demanded merge
@@ -279,7 +347,7 @@ fn a_folder_with_no_good_layer_drops_outside_the_budget() {
 // the same priority, even one with more dependents and more waiting jobs.
 #[test]
 fn a_demand_for_a_paused_merge_resumes_it_first() {
-    let (t, s) = (Targets::default(), Settings::default());
+    let (t, s) = (Targets::default(), one_at_once());
     let f = quiet(
         vec![folder("w", Kind::Waiting), folder("p", Kind::Paused)],
         vec![
@@ -415,7 +483,8 @@ mod property {
     proptest! {
         // [D] property (the state rule): over random facts and events, restarts among them, the budget stays from 1 to
         // `max`, a restart puts it back at 1, every merge names a folder that may merge (waiting or paused) and no folder
-        // twice, the merges never pass the budget's free slots, and every yield names a merge no job waits for
+        // twice, the merges a job waits for never pass `max`'s free slots and the others never the budget's, and every
+        // yield names a merge no job waits for
         #[test]
         fn the_budget_and_the_merges_stay_in_their_bounds(
             kinds in proptest::collection::vec(kind(), 0..8),
@@ -445,7 +514,15 @@ mod property {
                 }
                 let started = merges(&out);
                 let running = folders.iter().filter(|x| matches!(x.kind, Kind::Running { .. })).count();
-                prop_assert!(started.len() <= (next.limit as usize).saturating_sub(running), "{out:?}");
+                prop_assert!(started.len() <= (s.max as usize).saturating_sub(running), "{out:?}");
+                let owed: Vec<&(String, bool)> = started
+                    .iter()
+                    .filter(|(id, _)| !f.demand.iter().any(|d| d.folder == *id))
+                    .collect();
+                prop_assert!(
+                    owed.is_empty() || started.len() <= (next.limit as usize).saturating_sub(running),
+                    "a merge no job waits for passed the budget: {out:?}"
+                );
                 let mut seen = std::collections::BTreeSet::new();
                 for (id, _) in &started {
                     let x = folders.iter().find(|x| x.id == *id).expect("a known folder");
@@ -466,7 +543,8 @@ mod property {
 
 // [A] (standard rule 5, the trace; manager 2026-12-22: bounded by the folders, never by the history) The view holds one
 // line per folder that has layers or jobs that wait for it: the step's decision, or for a running merge the decision
-// that started it, or else that it waits with the budget's reason. An idle folder no job waits for has no line.
+// that started it, or else that it waits: a folder a job waits for because `max` merges run (the budget never holds it),
+// any other with the budget's reason. An idle folder no job waits for has no line.
 #[test]
 fn the_view_holds_the_last_decision_of_each_open_or_demanded_folder() {
     let facts = quiet(
@@ -474,6 +552,7 @@ fn the_view_holds_the_last_decision_of_each_open_or_demanded_folder() {
             folder("a", Kind::Waiting),
             folder("b", Kind::Running { demanded: true }),
             folder("c", Kind::Waiting),
+            folder("e", Kind::Waiting),
             folder("idle", Kind::Idle),
         ],
         vec![
@@ -506,7 +585,7 @@ fn the_view_holds_the_last_decision_of_each_open_or_demanded_folder() {
     )];
     let v = view(&[started.clone(), gone], &decisions, &facts, &limit(1));
     let folders: Vec<&str> = v.iter().map(|w| w.folder.as_str()).collect();
-    assert_eq!(folders, ["a", "b", "c"], "{v:?}");
+    assert_eq!(folders, ["a", "b", "c", "e"], "{v:?}");
     assert_eq!(
         (v[0].action.as_str(), v[0].reason.as_str()),
         ("merge", "demand")
@@ -517,9 +596,13 @@ fn the_view_holds_the_last_decision_of_each_open_or_demanded_folder() {
     );
     assert_eq!(
         (v[2].action.as_str(), v[2].reason.as_str()),
+        ("wait", "at-max")
+    );
+    assert!(v[2].words.contains("2 merge(s) run"), "{}", v[2].words);
+    assert_eq!(
+        (v[3].action.as_str(), v[3].reason.as_str()),
         ("wait", "start")
     );
-    assert!(!v[2].words.is_empty());
 }
 
 // [A] (rule 6, the reboot rule) What no sync covered is synced while the disk is quiet and no merge runs or starts: never

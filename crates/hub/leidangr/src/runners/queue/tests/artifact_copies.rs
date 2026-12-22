@@ -180,7 +180,7 @@ fn a_stale_session_frame_changes_nothing() {
             let old = link_of(&q, "r1");
             assert!(q.set_session_on_owner(
                 "r1",
-                Session::start("r1", idle(), q.route(), q.link_events())
+                Session::start("r1", Default::default(), idle(), q.route(), q.link_events())
             ));
             hello(&q, "r1", true, 101);
             assert_ne!(old, link_of(&q, "r1"), "a new link has a new number");
@@ -240,7 +240,7 @@ fn a_hello_lists_held_copies_and_ends_the_rest() {
             lost(&q, "r1", 110);
             assert!(q.set_session_on_owner(
                 "r1",
-                Session::start("r1", idle(), q.route(), q.link_events())
+                Session::start("r1", Default::default(), idle(), q.route(), q.link_events())
             ));
             hello(&q, "r1", true, 111);
             let listed = vec![

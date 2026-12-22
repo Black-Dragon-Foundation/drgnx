@@ -394,7 +394,13 @@ fn queue_on(
     );
     q.adopt_on_owner("xbusy", Priority::P1, now());
     let (channels, child) = serve(b, "r1", root, prefix, hub);
-    let session = Session::start("r1", channels, q.route(), q.link_events());
+    let session = Session::start(
+        "r1",
+        Default::default(),
+        channels,
+        q.route(),
+        q.link_events(),
+    );
     q.add_runner_on_owner(
         RemoteRunner {
             os: Default::default(),

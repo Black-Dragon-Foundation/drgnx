@@ -1,0 +1,16 @@
+{"scenario": "runners-disk/a-dry-reclaim-pages-by-offset", "requires": ["v1", "test-hooks"], "doc": "[B] (the desktop, 2026-12-22: a reclaim of 573 items answered 256, cut to the cap with no word) `runners/reclaim` answers the whole plan's `total`, and a dry run's `offset` answers the plan's items from that place on, so a client pages through all of it. A real order with an offset is refused: it is sent once."}
+{"do": "root"}
+{"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "role": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
+{"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "runner_accept", "runner": "r1", "within_ms": 15000}
+{"do": "expect", "conn": "r1", "json": {"t": "hello", "version": "$capture:proto", "hub_id": "hub"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": "$proto", "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
+{"do": "send", "conn": "r1", "json": {"t": "disk", "free": 800000000000, "total": 1000000000000, "ours": 0, "round": 1}}
+{"do": "poll", "conn": "c", "json": {"id": 1, "method": "runners/disk", "params": {"name": "r1"}}, "expect": {"id": 1, "result": {"machines": [{"name": "r1"}]}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "runners/reclaim", "params": {"name": "r1", "dry_run": true, "offset": 1}}}
+{"do": "expect", "conn": "r1", "json": {"t": "reclaim", "order": 1, "dry_run": true}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "reclaimed", "order": 1, "plan": [{"id": "build:a", "step": 0, "why": "age", "score": null, "rule": "reclaim"}, {"id": "build:b", "step": 0, "why": "age", "score": null, "rule": "reclaim"}, {"id": "build:c", "step": 0, "why": "age", "score": null, "rule": "reclaim"}]}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"ids": ["build:b", "build:c"], "dry_run": true, "total": 3}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "runners/reclaim", "params": {"name": "r1", "offset": 1}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "error": {}}, "within_ms": 10000}

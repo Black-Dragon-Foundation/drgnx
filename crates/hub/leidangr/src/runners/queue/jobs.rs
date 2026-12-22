@@ -266,7 +266,11 @@ impl Queue {
             let room = j.room.unwrap_or(jb::Room {
                 reserve_mib: j.spec.mem_mib.min,
                 cores: j.spec.cores.min,
-                expected_s: forseti::history::DEFAULT_MINUTES * 60.0,
+                expected_s: st
+                    .settings_of(j.phase.runner().unwrap_or(LOCAL), None)
+                    .history
+                    .default_minutes
+                    * 60.0,
                 since: now,
                 priority: j.own,
             });
@@ -319,7 +323,7 @@ impl Queue {
                         room: Some(jb::Room {
                             reserve_mib: 512,
                             cores: 1,
-                            expected_s: forseti::history::DEFAULT_MINUTES * 60.0,
+                            expected_s: st.settings_of(LOCAL, None).history.default_minutes * 60.0,
                             since: now,
                             priority: own,
                         }),

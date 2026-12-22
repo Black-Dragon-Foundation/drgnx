@@ -421,7 +421,15 @@ impl Ctx {
         let failures = req.dir.join(crate::viewtable::FAILURES_FOLDER);
         eitri::fs::create_dir_all(b, &failures)
             .map_err(|e| villa::Error::io(format!("{}: {e}", failures.display())))?;
-        req.view = Some(ViewMount { table, failures });
+        // the wrapper's records of the programs it hashed: also a folder of the attempt's own
+        let seen = req.dir.join(crate::viewtable::SEEN_FOLDER);
+        eitri::fs::create_dir_all(b, &seen)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", seen.display())))?;
+        req.view = Some(ViewMount {
+            table,
+            failures,
+            seen,
+        });
         Ok(())
     }
 }

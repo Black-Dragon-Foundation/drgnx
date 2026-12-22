@@ -395,7 +395,13 @@ impl Drill {
     /// The first link: the runner added to the queue, which says `hello`.
     async fn link(&mut self) {
         let channels = self.open().await.expect("the transport opens the runner");
-        let s = Session::start(&self.runner, channels, self.q.route(), self.q.link_events());
+        let s = Session::start(
+            &self.runner,
+            Default::default(),
+            channels,
+            self.q.route(),
+            self.q.link_events(),
+        );
         self.q.add_runner_on_owner(self.remote(), s);
         self.ready().await;
     }
@@ -437,7 +443,13 @@ impl Drill {
             .open()
             .await
             .expect("the transport opens the runner again");
-        let s = Session::start(&self.runner, channels, self.q.route(), self.q.link_events());
+        let s = Session::start(
+            &self.runner,
+            Default::default(),
+            channels,
+            self.q.route(),
+            self.q.link_events(),
+        );
         assert!(self.q.set_session_on_owner(&self.runner, s));
         self.ready().await;
     }
@@ -1574,7 +1586,13 @@ mod drill {
                 *w = w.replace(&d.root, &root);
             }
             let channels = d.t.open(&c).await.expect("the second runner opens");
-            let s = Session::start(r, channels, d.q.route(), d.q.link_events());
+            let s = Session::start(
+                r,
+                Default::default(),
+                channels,
+                d.q.route(),
+                d.q.link_events(),
+            );
             d.q.add_runner_on_owner(
                 RemoteRunner {
                     os: Default::default(),

@@ -801,7 +801,7 @@ mod tests {
             s.enter(job("xa", &[]), None, &c).unwrap();
             s.enter(job("xb", &[]), None, &c).unwrap();
             s.seal();
-            s.flush(b2);
+            s.flush(b2, forseti::sizing::StoreBounds::default().ask_bound());
             let before = s.version();
             let a = s
                 .apply_as(&cmd("t", "1"), "xa", None, placed_event(), &c)
@@ -812,7 +812,7 @@ mod tests {
             assert_eq!(a.version, b.version, "one turn, one version");
             assert_eq!(a.version, before + 1);
             s.seal();
-            s.flush(b2);
+            s.flush(b2, forseti::sizing::StoreBounds::default().ask_bound());
             assert_eq!(s.version(), before + 1, "the file holds the same version");
         })
         .unwrap();
@@ -827,7 +827,7 @@ mod tests {
             let c = ctx(100);
             s.enter(job("xa", &[]), None, &c).unwrap();
             s.seal();
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             let hold = s.pause_writer(b);
             let first = s
                 .apply_as(&cmd("t", "1"), "xa", None, placed_event(), &c)
@@ -846,7 +846,7 @@ mod tests {
             );
             assert!(s.acked() < s.seq(), "the writer is held");
             hold.release();
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             assert_eq!(s.acked(), s.seq());
         })
         .unwrap();
@@ -871,7 +871,7 @@ mod tests {
             s.seal();
             assert_eq!(s.seq(), 3, "three batches wait");
             hold.release();
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             assert_eq!(s.acked(), 0, "none of the group is acknowledged");
             assert!(s.failure().is_some(), "the writer says why it ended");
             drop(s);
@@ -896,7 +896,7 @@ mod tests {
             s.apply_as(&cmd("t", "1"), "xa", None, placed_event(), &c)
                 .unwrap();
             s.seal();
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             let (jobs, version, rev, epoch) = (s.jobs(), s.version(), s.rev("xa"), s.epoch());
             // a drop does not wait for the writer: the file is free again after the close
             assert!(matches!(
@@ -922,7 +922,7 @@ mod tests {
                 dup.version, version,
                 "a duplicate answers with the first version"
             );
-            again.flush(b);
+            again.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
         })
         .unwrap();
     }
@@ -939,7 +939,7 @@ mod tests {
     #[test]
     fn the_writer_behind_ages_on_the_hub_clock_and_ends_at_the_ack() {
         saman::entry(|b2| {
-            use super::super::store::{Behind, WRITER_ACK_BOUND, WRITER_AGE_MAX};
+            use super::super::store::{Behind, WRITER_ACK_BOUND};
             let (clock, _on) = manual();
             let dir = tempfile::tempdir().unwrap();
             let mut s = Store::open_writer(b2, &dir.path().join("jobs.db")).unwrap();
@@ -960,14 +960,54 @@ mod tests {
             let b = s.behind();
             assert_eq!(b.age_ms, 2500, "the oldest's age on the hub's clock");
             assert!(b.stalled(), "no ack past the stall bound");
-            assert!(!b.holds_starts(), "not yet past the age bound");
-            clock.advance(WRITER_AGE_MAX);
-            assert!(s.behind().holds_starts(), "past the age bound");
+            let bounds = forseti::sizing::StoreBounds::default();
+            assert!(
+                !b.holds_starts(false, &bounds),
+                "not yet past the age bound"
+            );
+            clock.advance(std::time::Duration::from_secs(bounds.age_max_s));
+            assert!(
+                s.behind().holds_starts(false, &bounds),
+                "past the age bound"
+            );
             hold.release();
-            s.flush(b2);
+            s.flush(b2, forseti::sizing::StoreBounds::default().ask_bound());
             assert_eq!(s.behind(), Behind::default(), "the ack ends it");
         })
         .unwrap();
+    }
+
+    // [D] pure (R12 of the control-loops inventory): the hold follows `jobs.sizing.store`: past its depth or its age the
+    // owner holds new starts, and a held owner starts again only once both are at half or less (the hysteresis)
+    #[test]
+    fn the_hold_follows_the_store_bounds_and_lets_go_at_half() {
+        use super::super::store::Behind;
+        let s = forseti::sizing::StoreBounds {
+            depth_max: 4,
+            age_max_s: 10,
+            ask_bound_s: 1,
+        };
+        let at = |depth: u64, age_ms: u64| Behind {
+            depth,
+            age_ms,
+            queued: 0,
+        };
+        assert!(!at(4, 0).holds_starts(false, &s), "at the depth bound");
+        assert!(at(5, 0).holds_starts(false, &s), "past the depth bound");
+        assert!(
+            at(3, 0).holds_starts(true, &s),
+            "held: above half it stays held"
+        );
+        assert!(!at(2, 0).holds_starts(true, &s), "held: at half it lets go");
+        assert!(at(0, 10_001).holds_starts(false, &s), "past the age bound");
+        assert!(
+            at(0, 6_000).holds_starts(true, &s),
+            "held: above half the age"
+        );
+        assert!(
+            !at(0, 5_000).holds_starts(true, &s),
+            "held: at half the age"
+        );
     }
 
     // [D] pure (store batch 6c): the store's channel is bounded. While the store thread is held, the owner holds new
@@ -987,7 +1027,10 @@ mod tests {
                 }))
                 .unwrap();
                 s.seal();
-                if first_hold.is_none() && s.behind().holds_starts() {
+                if first_hold.is_none()
+                    && s.behind()
+                        .holds_starts(false, &forseti::sizing::StoreBounds::default())
+                {
                     first_hold = Some(i);
                 }
                 assert_eq!(s.failure(), None, "a full channel ends nothing ({i})");
@@ -997,7 +1040,7 @@ mod tests {
                 "starts are held before the channel is full: {first_hold:?}"
             );
             hold.release();
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             assert_eq!(s.acked(), s.seq(), "every batch is acknowledged");
             let last = s.later(|c| {
                 c.query_row("select value from meta where key = 'n'", [], |r| {
@@ -1005,14 +1048,18 @@ mod tests {
                 })
                 .ok()
             });
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             let mut last = last;
             assert_eq!(
                 last.try_recv().ok().flatten().as_deref(),
                 Some("299"),
                 "the last batch is the last on the file"
             );
-            assert!(!s.behind().holds_starts(), "the ack ends the hold");
+            assert!(
+                !s.behind()
+                    .holds_starts(true, &forseti::sizing::StoreBounds::default()),
+                "the ack ends the hold"
+            );
         })
         .unwrap();
     }
@@ -1044,7 +1091,7 @@ mod tests {
             s.seal();
             assert!(s.batch_open(), "the channel is still full: kept again");
             hold.release();
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             assert!(!s.batch_open(), "the next seal sent it");
             assert_eq!(s.acked(), s.seq(), "every batch is acknowledged");
             let mut last = s.later(|c| {
@@ -1053,7 +1100,7 @@ mod tests {
                 })
                 .ok()
             });
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             assert_eq!(
                 last.try_recv().ok().flatten(),
                 Some(i.to_string()),
@@ -1091,7 +1138,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let mut s = Store::open_writer(b, &dir.path().join("jobs.db")).unwrap();
             let mut name = s.later(|_| std::thread::current().name().map(str::to_string));
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             assert_eq!(
                 name.try_recv().ok().flatten().as_deref(),
                 Some("urdr:jobs.db")
@@ -1208,7 +1255,7 @@ mod tests {
             s.apply_as(&cmd("t", "old"), "xa", None, placed_event(), &ctx(100))
                 .unwrap();
             s.seal();
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             let hold = s.pause_writer(b);
             s.apply_as(&cmd("t", "held"), "xb", None, placed_event(), &ctx(100))
                 .unwrap();
@@ -1225,10 +1272,10 @@ mod tests {
                 "its batch waits: kept"
             );
             hold.release();
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             s.prune(1000).unwrap();
             s.seal();
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             assert_eq!(
                 s.outcome_batch(&cmd("t", "held")),
                 None,
@@ -1310,7 +1357,7 @@ mod tests {
             }
             s.seal();
             let (live, epoch, closed) = saman::entry(|b| {
-                s.flush(b);
+                s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
                 let (live, epoch) = (s.derived(), s.epoch());
                 // one writing connection: the old one ends before the file opens again
                 let closed = s.close(b, super::super::CLOSE_BOUND);

@@ -4733,10 +4733,11 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
 - `restore` puts the database's attempts back after a restart, before `HubRestarted` detaches the open ones; `forget`
   drops a job once its verdict is recorded and no late attempt is open.
 
-**The link session** (`runners/link.rs`). `Session::start(runner, Channels, route, events)` reads and writes the control
-channel with the protocol's codec (a frame's line, then the chunk its `len` announces), pings every 10 s
-(`PING_EVERY`), answers the runner's pings, and reports the link lost (`LinkEvent::Lost`) after 45 s without a frame
-(`LOST_AFTER`), at an EOF without `bye`, or at a channel error; a `bye` is `LinkEvent::Bye`. A `log` frame is appended
+**The link session** (`runners/link.rs`). `Session::start(runner, Link, Channels, route, events)` reads and writes the
+control channel with the protocol's codec (a frame's line, then the chunk its `len` announces), pings every `ping-s`
+(10 s), answers the runner's pings, and reports the link lost (`LinkEvent::Lost`) after `lost-s` (45 s) without a frame
+(the machine's `jobs.sizing.link`, read when the link starts: `Queue::link_of`; the runner gets the same table in the
+`machine` frame and keeps the same two timers on its side), at an EOF without `bye`, or at a channel error; a `bye` is `LinkEvent::Bye`. A `log` frame is appended
 to the file `Route::log_path(runner, r)` names, only for an attempt the route accepts (placed there, with its nonce),
 through `append_at(path, offset, bytes)`: only the bytes the hub's copy lacks, so a chunk sent again after a
 reconnect is never doubled and a gap is refused; `LinkEvent::Logged {r, upto}` says where the copy ends, which the
@@ -4850,7 +4851,7 @@ only. `get`, `rev` and `jobs` read both maps.
   - A slow commit holds only the frames that carry a transition (`Session::send` gates a frame with a job; the rest go
     at once): a runner's ping is answered and its pull is taken while a batch waits (audit M3,
     `queue::tests::writer::a_held_writer_holds_no_ping_and_no_pull`).
-  - An ask waits at most 30 s on the hub's clock for its ack (`ASK_ACK_BOUND`), then gets a `timeout` error,
+  - An ask waits at most 30 s on the hub's clock for its ack (`jobs.sizing.store.ask-bound-s`, the hub machine's), then gets a `timeout` error,
     `StoreTooSlow`. Its transition stays in its batch: the same `(actor, req)` asked again finds its first outcome. An
     ask from a thread with no runtime (the hub's start, the hand-fed tests) has the same bound and error: it blocks on
     the reply with a deadline on the `stund` clock (`saman::owner::Mailbox::ask_within`), with no tokio timer. The
@@ -5555,7 +5556,9 @@ A link lost while the hub restarts the runner's `serve` itself is no strike and 
 (every hub-made restart: `runner upgrade`, the update's bundle copy in `retry_stale` and `connect_all`, `check`, `set`,
 `feature`, the redial) marks `Remote::restarting` through `Queue::restart_planned` before it closes the old link, and
 its guard `RestartEnds` ends the mark through `Queue::restart_done` when it returns (c45 install, 2026-12-21: three
-losses in one `runner upgrade` benched the desktop).
+losses in one `runner upgrade` benched the desktop). One outage is one loss: a link that ends before its `hello-ok` (a
+dial that fails while the old `serve` still holds the runner folder) counts nothing (`LinkFacts::up`; desktop,
+2026-12-22: the lost link and the next dial's were two losses, and benched it).
 **The check** runs every 300 s per runner (`CHECK_EVERY_S`; `Queue::check_now` makes it due), on a ready or benched one:
 a `probe` frame (its `probe-result`: the contract's missing items, `check_limits`, the free disk), a canary attempt
 offered straight to the runner (job `health<runner><at>`, letters and digits as a runner takes a job id, `true` in
@@ -5595,7 +5598,11 @@ a day). `Remote::next_check` is 0 when no check is due. These make one due: a ru
 bundle after an upgrade included), a strike (`Queue::strike_of`), `runner check NAME`, a link that cut a check short, and
 `runner resume NAME` (for this machine also `runner switch --jobs on`). A pass leaves none due. A check that did not pass (no answer, or a fail) is due
 again after `RETRY_S`: the one timer left, set by that check alone, because a runner that did not answer, or is
-benched, tells nothing when it is well again. `CHECK_WAIT_S` is a one-shot deadline of a check (a peer that does not
+benched, tells nothing when it is well again. One such check has an event: a canary that ended `timeout` while the
+runner's last `state` said a pressure over its target (`StateFrame::over_target`, kept in `Facts::pressed`) is
+`Unknown`, not a failure, and the first `state` with the pressure under the target makes the next check due
+(`Remote::check_when_calm`), `RETRY_S` at the latest. A time-out with no such pressure, and any other end of a canary, is
+a failure. `CHECK_WAIT_S` is a one-shot deadline of a check (a peer that does not
 answer sends no event). A paused runner (`runner pause NAME`; this machine's `--jobs off` is its pause) is never
 checked and is offered no canary (`Queue::paused_in`); its due check waits for the resume. The clock skew rides the link's `ping` and `pong` frames, not a
 canary. `Queue::runner(name)` gives the row (`state`, `strikes`, `last`) and
@@ -6743,7 +6750,8 @@ builds and copies start when placement holds the consumer on a machine.
 A stage's tree is the frozen tree, shared read-only by the stages of one slot key, and real projects write all over it:
 cargo makes `Cargo.lock`, pytest and gotestsum write `junit.xml` at the top, pnpm links `node_modules` into every
 workspace package, a lint runs `cmake -B build-lint`. So every container stage attempt gets a private writable layer
-over its tree: podman's overlay volume, `-v SLOT:/work:O,upperdir=U,workdir=W`, the slot as the lower layer and U, W in
+over its tree: the runner's own `volatile` overlay (sleipnir.md, "The job's own mounts"), the slot as the lower layer
+and U, W in
 the attempt's folder on the runner's disk (`tree.upper`, `tree.work`; here, in the job's folder). A local container
 stage gets the same over the worktree, so a run never changes the tree whose key it ran on.
 

@@ -293,6 +293,8 @@ pub enum Reason {
     Pressure { io_pct: f64 },
     /// The budget fell: this kind of call rose over its rate.
     CallRose { kind: String },
+    /// RUNNING merges run, the most at once (`max`): the one bound of a merge that jobs wait for.
+    AtMax { running: u32 },
     /// The budget's first value.
     Start,
     /// The disk is quiet, no merge runs, and N folders hold what no sync covered.
@@ -313,6 +315,7 @@ impl styri::Reason for Reason {
             Reason::Under { .. } => "under",
             Reason::Pressure { .. } => "pressure",
             Reason::CallRose { .. } => "call-rose",
+            Reason::AtMax { .. } => "at-max",
             Reason::Start => "start",
             Reason::Undurable { .. } => "undurable",
         }
@@ -362,6 +365,9 @@ impl styri::Reason for Reason {
             Reason::CallRose { kind } => {
                 format!("the {kind} calls took longer than their rate: one merge less at once")
             }
+            Reason::AtMax { running } => {
+                format!("{running} merge(s) run, the most at once (`max`)")
+            }
             Reason::Start => "one merge at a time at the start".into(),
             Reason::Undurable { folders } => format!(
                 "the disk is quiet and no merge runs: one sync makes {folders} folder(s) known durable"
@@ -403,10 +409,23 @@ pub struct Why {
 
 /// The scheduler's view after a step: the last decision for each folder that has layers or jobs that wait for it, and
 /// for no other (bounded by the folders, never by the history). A folder the step decided takes that decision; a running
-/// merge keeps the decision that started it (from PREV); any other says that it waits, with the budget's reason. Sorted
-/// by folder.
+/// merge keeps the decision that started it (from PREV); any other says that it waits: a folder that jobs wait for and
+/// whose merge may run waits only because `max` merges run (the budget never holds it), every other with the budget's
+/// reason. Sorted by folder.
 pub fn view(prev: &[Why], decisions: &[Decision], facts: &Facts, state: &State) -> Vec<Why> {
     use styri::Reason as _;
+    let merges = facts
+        .folders
+        .iter()
+        .filter(|x| matches!(x.kind, Kind::Running { .. }))
+        .count()
+        + decisions
+            .iter()
+            .filter(|d| matches!(d.action(), Action::Merge { .. }))
+            .count();
+    let at_max = Reason::AtMax {
+        running: u32::try_from(merges).unwrap_or(u32::MAX),
+    };
     let said = |folder: &str, action: &str, reason: &Reason| Why {
         folder: folder.to_string(),
         action: action.to_string(),
@@ -444,7 +463,14 @@ pub fn view(prev: &[Why], decisions: &[Decision], facts: &Facts, state: &State) 
                         .then(|| prev.iter().find(|w| w.folder == id).cloned())
                         .flatten()
                 })
-                .unwrap_or_else(|| said(id, "wait", &state.reason))
+                .unwrap_or_else(|| {
+                    let owed = facts.demand.iter().any(|d| d.folder == id)
+                        && facts
+                            .folders
+                            .iter()
+                            .any(|x| x.id == id && matches!(x.kind, Kind::Waiting | Kind::Paused));
+                    said(id, "wait", if owed { &at_max } else { &state.reason })
+                })
         })
         .collect()
 }
@@ -557,7 +583,11 @@ pub fn step(st: &State, f: &Facts, e: &Event, t: &Targets, s: &Settings) -> (Sta
         .iter()
         .filter(|x| matches!(x.kind, Kind::Running { .. }))
         .count();
+    // the budget's free slots: of every merge no job waits for
     let mut slots = (next.limit as usize).saturating_sub(running);
+    // the free slots of the merges a job waits for: such a job is demand, so the IO budget never holds it (desktop,
+    // 2026-12-22: a build waited on "IO full 32.7 %" with 40 % of the CPU idle); only the user's `max` bounds them
+    let mut demand_slots = (s.max.max(1) as usize).saturating_sub(running);
     let mergeable = |x: &&FolderFact| matches!(x.kind, Kind::Waiting | Kind::Paused);
     // rule 1 and 5: the demanded first (a paused one ahead of others of its priority), then the most dependents, the
     // most waiting jobs and the cheapest
@@ -593,8 +623,10 @@ pub fn step(st: &State, f: &Facts, e: &Event, t: &Targets, s: &Settings) -> (Sta
     let was_quiet = !housekeeping.is_empty();
     let mut yielded: Vec<String> = vec![];
     for (x, d) in demanded {
-        if slots > 0 {
-            slots -= 1;
+        let within = slots > 0;
+        if demand_slots > 0 {
+            demand_slots -= 1;
+            slots = slots.saturating_sub(1);
             let reason = if x.kind == Kind::Paused {
                 Reason::Paused
             } else {
@@ -611,8 +643,10 @@ pub fn step(st: &State, f: &Facts, e: &Event, t: &Targets, s: &Settings) -> (Sta
                 },
                 reason,
             ));
-        } else if let Some(h) = housekeeping.pop() {
-            // its slot comes back at the yield's end, and the next step starts the demanded merge
+        }
+        // over the budget (or at `max`) a merge no job waits for gives its place back: the merges come back to the budget,
+        // and at `max` the next step starts the demanded merge
+        if !within && let Some(h) = housekeeping.pop() {
             yielded.push(h.id.clone());
             out.push(Decision::new(
                 Action::Yield {

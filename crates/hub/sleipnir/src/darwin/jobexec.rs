@@ -502,6 +502,7 @@ mod tests {
             helper: None,
             cache_stats: None,
             no_trace: None,
+            own: None,
         }
     }
 

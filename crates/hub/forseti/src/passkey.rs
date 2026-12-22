@@ -169,17 +169,35 @@ enum Part<'a> {
 }
 
 /// What each unit's key feeds after the head, in order. The one place that decides which files a key covers:
-/// [`unit_keys`] hashes it.
+/// [`unit_keys`] hashes it. Each turn of its loops over the files is a step, added to STEPS.
 fn parts<'a>(
     stage: &StageKey,
     units: &[UnitDef],
     files: &'a [TreeFile],
     extras: &Extras,
+    steps: &mut Steps,
 ) -> BTreeMap<String, Vec<Part<'a>>> {
+    let n = std::cell::Cell::new(0u64);
+    let out = parts_counted(stage, units, files, extras, &n);
+    steps.0 = steps.0.saturating_add(n.get());
+    out
+}
+
+/// [`parts`], each step added to N (a cell: the filters that count are closures).
+fn parts_counted<'a>(
+    stage: &StageKey,
+    units: &[UnitDef],
+    files: &'a [TreeFile],
+    extras: &Extras,
+    n: &std::cell::Cell<u64>,
+) -> BTreeMap<String, Vec<Part<'a>>> {
+    let step = || n.set(n.get().saturating_add(1));
+    let steps = |k: usize| n.set(n.get().saturating_add(k as u64));
     // The pack file is in no key unless the stage names it in its `inputs`: the stage's own resolved entry is in
     // `entry_hash`, and an edit of another stage's entry must not move this stage's keys (cache audit, A3). A unit whose
     // tests read the file by path is keyed by the whole tree in the pack (`key-whole-tree`), as `xtask` is.
     let pack_wanted = stage.inputs.iter().any(|i| i == PACK_FILE);
+    steps(files.len());
     let read: Vec<&TreeFile> = files
         .iter()
         .filter(|t| !stage.key_ignore.iter().any(|g| glob_match(g, &t.path)))
@@ -188,6 +206,7 @@ fn parts<'a>(
     let wanted = |p: &str| stage.inputs.is_empty() || inputs_match(stage.inputs, p);
     let is_extra = |p: &str| extras.files.iter().any(|e| e == p);
     if units.len() <= 1 {
+        steps(read.len());
         let mine = read
             .iter()
             .copied()
@@ -198,6 +217,7 @@ fn parts<'a>(
     // `key-paths`: a unit's key is its folder, what it claims and what nobody claims
     if !extras.key_paths.is_empty() {
         let claims = |p: &str, name: &str| {
+            step();
             let dir = units
                 .iter()
                 .find(|u| u.name == name)
@@ -211,6 +231,7 @@ fn parts<'a>(
         let nobody = |p: &str| !units.iter().any(|u| claims(p, &u.name));
         let mut out = BTreeMap::new();
         for u in units {
+            steps(read.len());
             let free = read
                 .iter()
                 .copied()
@@ -218,6 +239,7 @@ fn parts<'a>(
                 .collect();
             let mut list = vec![Part::Files(free)];
             for m in closure(units, extras, &u.name) {
+                steps(read.len());
                 let mine = read
                     .iter()
                     .copied()
@@ -249,14 +271,17 @@ fn parts<'a>(
     let mut global: Vec<&TreeFile> = Vec::new();
     let mut all: Vec<&TreeFile> = Vec::new();
     for t in read.iter().copied() {
+        step();
         let p = t.path.as_str();
         let (want, in_global) = (wanted(p), in_global_dir(p));
         let mut has_owner = false;
         for (cut, _) in p.match_indices('/') {
+            step();
             if let Some(us) = at_dir.get(&p[..cut]) {
                 has_owner = true;
                 if want && !in_global {
                     for &i in us {
+                        step();
                         owned[i].push(t);
                     }
                 }
@@ -276,8 +301,10 @@ fn parts<'a>(
     }
     let mut out = BTreeMap::new();
     for u in units {
+        steps(global.len());
         let mut list = vec![Part::Files(global.clone())];
         if extras.whole_tree.contains(&u.name) {
+            steps(all.len());
             list.push(Part::Name("whole-tree".to_string()));
             list.push(Part::Files(all.clone()));
         } else {
@@ -287,6 +314,7 @@ fn parts<'a>(
                 let Some(&mu) = index.get(m.as_str()) else {
                     continue;
                 };
+                steps(owned[mu].len());
                 list.push(Part::Files(owned[mu].clone()));
             }
         }
@@ -296,16 +324,22 @@ fn parts<'a>(
     out
 }
 
-/// The key (a hex SHA-256) of every unit of a stage. A stage with no units, or one, is keyed on its inputs alone and
-/// has the one unit [`PROJECT`]. FILES is the frozen tree's listing, dirty and untracked files by their frozen
-/// content. The mode of a file is in no key.
-pub fn unit_keys(
+/// The steps a key's walk took: one for each turn of its inner loops (a file read against a unit, a folder of a file's
+/// path looked up, a file fed to a hash). This crate has no clock and no threads, so it only counts; the hub's caller
+/// gives the count to the control plane's work meter, which finds a walk whose work grows with the tree.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Steps(pub u64);
+
+/// [`unit_keys`], and the steps its walk took added to STEPS.
+pub fn unit_keys_steps(
     stage: &StageKey,
     units: &[UnitDef],
     files: &[TreeFile],
     extras: &Extras,
+    steps: &mut Steps,
 ) -> BTreeMap<String, String> {
-    parts(stage, units, files, extras)
+    let parts = parts(stage, units, files, extras, steps);
+    parts
         .into_iter()
         .map(|(unit, list)| {
             let mut f = Feed(Sha256::new());
@@ -318,6 +352,8 @@ pub fn unit_keys(
                 match part {
                     Part::Name(n) => f.str(&n),
                     Part::Files(mut list) => {
+                        // each file fed to the hash is a step
+                        steps.0 = steps.0.saturating_add(list.len() as u64);
                         list.sort_by(|a, b| (&a.path, &a.blob).cmp(&(&b.path, &b.blob)));
                         f.0.update((list.len() as u64).to_le_bytes());
                         for t in list {
@@ -333,6 +369,18 @@ pub fn unit_keys(
             )
         })
         .collect()
+}
+
+/// The key (a hex SHA-256) of every unit of a stage. A stage with no units, or one, is keyed on its inputs alone and
+/// has the one unit [`PROJECT`]. FILES is the frozen tree's listing, dirty and untracked files by their frozen
+/// content. The mode of a file is in no key. [`unit_keys_steps`] counts the steps of the walk too.
+pub fn unit_keys(
+    stage: &StageKey,
+    units: &[UnitDef],
+    files: &[TreeFile],
+    extras: &Extras,
+) -> BTreeMap<String, String> {
+    unit_keys_steps(stage, units, files, extras, &mut Steps::default())
 }
 
 /// A unit and everything its key covers beyond its own files: its dependencies, those of its dependencies, and the
@@ -590,6 +638,47 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
+    /// N files in each of the units' folders and N outside them.
+    fn wide_tree(n: usize) -> Vec<TreeFile> {
+        let mut out = vec![];
+        for i in 0..n {
+            for u in ["a", "b", "c"] {
+                out.push(file(&format!("crates/{u}/src/f{i}.rs"), "x"));
+            }
+            out.push(file(&format!("docs/d{i}.md"), "x"));
+        }
+        out
+    }
+
+    // [D] pure (prevention D, the scale check): the key's walk counts its steps, the keys are those of `unit_keys`, and
+    // the steps grow with the tree as a line (10 times the files: about 10 times the steps), so the hub's meter sees the
+    // work the walk does and not only the size of its input
+    #[test]
+    fn the_steps_of_a_keys_walk_grow_with_the_tree_as_a_line() {
+        let extras = Extras::default();
+        let run = |files: &[TreeFile], extras: &Extras| {
+            let mut steps = Steps::default();
+            let keys = unit_keys_steps(&stage(&[], &[]), &units(), files, extras, &mut steps);
+            assert_eq!(keys, unit_keys(&stage(&[], &[]), &units(), files, extras));
+            steps.0
+        };
+        let (small, large) = (run(&wide_tree(20), &extras), run(&wide_tree(200), &extras));
+        assert!(small >= 80, "every file is a step at least: {small}");
+        assert!(
+            large >= 8 * small && large <= 12 * small,
+            "10 times the files, {small} -> {large} steps"
+        );
+        // the whole tree's form, and a stage with no units, count their steps too
+        let whole = Extras {
+            whole_tree: strs(&["a"]),
+            ..Extras::default()
+        };
+        assert!(run(&wide_tree(20), &whole) > small);
+        let mut steps = Steps::default();
+        unit_keys_steps(&stage(&[], &[]), &[], &wide_tree(20), &extras, &mut steps);
+        assert!(steps.0 >= 80, "{steps:?}");
+    }
+
     // [D] pure: an edit of the pack file moves no key (A3): not a unit's, not the key of a stage with one unit, not a
     // whole-tree unit's. The stage's own entry is in `entry_hash`.
     #[test]
@@ -801,7 +890,7 @@ mod tests {
         ] {
             let st = stage(&inputs, &ignore);
             assert_eq!(
-                normal(parts(&st, &units, &files, &extras)),
+                normal(parts(&st, &units, &files, &extras, &mut Steps::default())),
                 normal(plain_walk(&st, &units, &files, &extras)),
                 "inputs {inputs:?}, ignore {ignore:?}"
             );

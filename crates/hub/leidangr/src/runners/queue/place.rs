@@ -227,7 +227,7 @@ impl Queue {
         // written once per episode (a write each tick would put the writer further behind)
         let behind = st.store.behind();
         // the writer's ack that catches it up is the event that places these again ([`Msg::Acked`])
-        st.behind_hold = behind.holds_starts();
+        st.behind_hold = behind.holds_starts(st.behind_hold, &st.settings_of(LOCAL, None).store);
         if st.behind_hold {
             for job in &queued {
                 self.store_behind(b, st, &job.id.0, behind, now, &mut t.outcomes);
@@ -542,17 +542,17 @@ impl Queue {
 
     /// Why a runner whose last state is RD (none until it has told one) may not be given job JOB (none: a build that
     /// is no queued job) that needs DISK_NEED_MIB of disk, if it may not: its controller holds it (its reason; a drain
-    /// for JOB itself holds nothing, nor for a job with estimate EST that may backfill,
-    /// [`forseti::control::holds_for`]), or its disk does not cover the job. A hint from the last state; the pull is
+    /// for JOB itself holds nothing, nor for a job with estimate EST that may backfill, nor the disk's pressure a light
+    /// one: [`forseti::control::holds_for`]), or its disk does not cover the job. A hint from the last state; the pull is
     /// what gives a job ([`Self::pull_refusal`]).
     pub(super) fn hint_refusal(
         rd: Option<&ReadyNow>,
-        job: Option<(&JobId, &forseti::estimate::KeyEstimate)>,
+        job: Option<(&Job, &forseti::estimate::KeyEstimate)>,
         disk_need_mib: u64,
     ) -> Option<WaitReason> {
         let rd = rd?;
         let held = match job {
-            Some((id, est)) => forseti::control::holds_for(&rd.state, id, est),
+            Some((j, est)) => forseti::control::holds_for(&rd.state, &j.id, est, j.spec.heavy()),
             None => rd.state.state.holds(&JobId(String::new())),
         };
         if let Some(reason) = held {
@@ -577,7 +577,7 @@ impl Queue {
         };
         let disk_mib = u64::from(job.spec.disk_gib) * 1024;
         let est = st.estimate_on(&job.spec, q.place.sizing.as_ref(), name, q.evictions);
-        if let Some(why) = Self::hint_refusal(Some(rd), Some((&job.id, &est)), disk_mib) {
+        if let Some(why) = Self::hint_refusal(Some(rd), Some((job, &est)), disk_mib) {
             return Some(why);
         }
         let free = r.pull.unwrap_or(rd.state.free_for_jobs_mib);
@@ -671,6 +671,7 @@ impl Queue {
                 wait_s: 0.0,
                 speed: 1.0,
                 history: history.clone(),
+                counts: st.settings_of(LOCAL, None).history,
                 cloud: None,
             });
         }
@@ -827,6 +828,7 @@ impl Queue {
                 wait_s: 0.0,
                 speed: 1.0,
                 history: history.clone(),
+                counts: st.settings_of(name, None).history,
                 cloud: None,
             });
         }
@@ -1590,13 +1592,14 @@ pub(super) fn waits(phase: &Phase) -> String {
     }
 }
 
-/// A running job of the local runner's.
+/// A running job of the local runner's, expected to take EXPECTED_S seconds (its room's).
 pub(super) fn running(
     id: &str,
     eff: Priority,
     now: u64,
     reserve_mib: u64,
     cores: u32,
+    expected_s: f64,
 ) -> RunningJob {
     RunningJob {
         id: JobId(id.into()),
@@ -1606,7 +1609,7 @@ pub(super) fn running(
         current_mib: 0,
         cores,
         expected: Expected {
-            minutes: forseti::history::DEFAULT_MINUTES,
+            minutes: expected_s / 60.0,
             cpu: f64::from(cores),
             mem_p95_mib: None,
             io_p95_mbps: None,

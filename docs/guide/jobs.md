@@ -114,8 +114,8 @@ first, then the shortest expected job (`3rd of 7 (priority gate, then shortest f
 MiB`; fairness between projects moves a job a little at placement). The expected time of a job is the one on the
 machine it waits for (the machine whose refusal holds it), and the head's need is what that machine said it lacks; the
 list and the scheduler use one order. `ratatoskr jobs why J` of a job that waits for a merge of an output folder says
-what the runner's settle scheduler decided for that folder, and why (`the merge of F on R: wait (IO full 61.0 % reached
-its target: one merge less at once)`). Under a machine it shows its notes: the btrfs
+what the runner's settle scheduler decided for that folder, and why (`the merge of F on R: wait (4 merge(s) run,
+the most at once (max))`). Under a machine it shows its notes: the btrfs
 allocation with an alarm line when under 4 GiB is unallocated (a heavy job then waits; `runner disk` shows the balance
 command). A job that waits for disk space says "the disk is below its
 floor"; while a disk pass runs, it adds the step of the pass and how much it frees (`step 2, freeing 12.5 GB`).
@@ -237,15 +237,30 @@ comes from these keys:
 | `head-wait-windows` | 3 | the windows (2 s each) the head of the queue waits before one runner drains for it |
 | `owed-share` | 1.0 | the share of the young jobs' growth still to come that a runner keeps back from new jobs |
 | `merge` | see below | the merges of a runner's build-output folders: how many run at once and when (a machine's own; a project may not change it) |
+| `history` | see below | how many past runs each estimate reads (a project may not change it) |
+| `link` | `{ ping-s = 10, lost-s = 45 }` | the hub's link to a runner: a ping every `ping-s` seconds each way, and a link with no frame for `lost-s` seconds (at least twice `ping-s`) is lost; a change applies at the next link (a machine's own) |
+| `store` | `{ depth-max = 256, age-max-s = 30, ask-bound-s = 30 }` | the job store's writer: new starts wait while more than `depth-max` batches or a batch older than `age-max-s` seconds are not written, and go on at half of both; an ask that waits on the writer ends after `ask-bound-s` seconds (a machine's own) |
 
-`[jobs.sizing.merge]` (or `[jobs.sizing.machine.NAME.merge]`) sets how a runner merges the layers of its build-output
-folders. A folder that a waiting job needs merges first (the highest priority, then the job with the most jobs after it);
-merges run in parallel while the disk's IO pressure stays under `io-target`, and a merge no job waits for runs only
-while the disk is quiet:
+`[jobs.sizing.history]` sets what the estimates read; each count is at least 1:
 
 | Key | Default | What it sets |
 |---|---|---|
-| `io-target` | 30 | the IO full pressure, percent, under which one more merge may run at once |
+| `default-minutes` | 10 | the time a job with no history at all is expected to take |
+| `last-runs` | 5 | the runs the median time, CPU and disk need are taken over |
+| `expected-runs` | 10 | the runs the expected memory (p95) is taken over |
+| `window` | 20 | the newest rows of a run mode that each figure of the key's estimate reads |
+| `cpu-limit-runs` | 10 | the fewest cold passes a learned CPU limit is read from (fewer: the pack's maximum stands) |
+| `cpu-cold-kept` | 20 | the cold passes of a key and machine that the history keeps for the CPU limit |
+| `cpu-limit-floor-s` | 120 | the least a learned CPU limit is, in CPU seconds |
+
+`[jobs.sizing.merge]` (or `[jobs.sizing.machine.NAME.merge]`) sets how a runner merges the layers of its build-output
+folders. A folder that a waiting job needs merges first (the highest priority, then the job with the most jobs after it)
+and at once, whatever the disk's IO pressure: only `max` bounds such merges. The other merges run in parallel while the
+pressure stays under `io-target`, and a merge no job waits for runs only while the disk is quiet:
+
+| Key | Default | What it sets |
+|---|---|---|
+| `io-target` | 30 | the IO full pressure, percent, under which one more merge may run at once (a merge that a job waits for does not wait for it) |
 | `quiet` | `{ enter = 10, leave = 20 }` | a merge no job waits for starts under `enter` percent and stops at `leave` |
 | `rise-pct` | 50 | a merge whose file calls are this much slower than that folder's usual makes one merge less run at once |
 | `step` | 1 | how many more merges may run at once after a merge that ended well |

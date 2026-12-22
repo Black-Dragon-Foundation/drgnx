@@ -152,6 +152,24 @@ const TOP: &[(&str, Role, Shape, &str)] = &[
         "How often the free space is read for writers outside drgnx: `auto` (1 to 30 minutes by the fill rate), a time, or `events`.",
     ),
     (
+        "first-check",
+        Role::Parent,
+        Shape::Duration,
+        "The first free-space check after a runner starts (default 60 s).",
+    ),
+    (
+        "measure-budget",
+        Role::Parent,
+        Shape::Duration,
+        "How long one look may spend sizing new items; it sizes one item at least (default 5 s).",
+    ),
+    (
+        "foreign-budget",
+        Role::Parent,
+        Shape::Duration,
+        "How long a report may spend sizing the `report-paths` (default 5 s).",
+    ),
+    (
         "keep-uncollected",
         Role::Parent,
         Shape::Duration,
@@ -366,6 +384,9 @@ pub fn apply(raw: &mut RawPolicy, name: &str, v: &Value) -> villa::Result<()> {
         ["pace-io"] => raw.pace_io_pct = Some(pct_of(text(v)?)?),
         ["pace-max"] => raw.pace_max_s = Some(secs(v)?),
         ["idle-delay"] => raw.idle_delay_s = Some(secs(v)?),
+        ["first-check"] => raw.first_check_s = Some(secs(v)?),
+        ["measure-budget"] => raw.measure_budget_s = Some(secs(v)?),
+        ["foreign-budget"] => raw.foreign_budget_s = Some(secs(v)?),
         ["keep-uncollected"] => raw.keep_uncollected_s = Some(secs(v)?),
         ["unset-floor"] => raw.unset_floor = Some(pct_of(text(v)?)? / 100.0),
         ["report-paths"] => {
