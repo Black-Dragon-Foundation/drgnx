@@ -142,7 +142,11 @@ runner's unit helpers (`SessionUnits`).
   `test-hooks` build (conformance, the perf and UI runs) and is off in the installed hub, whose idle wakeups it would
   multiply; it is always off on the virtual clock. `DRGNX_RATATOSKR_STALL_FILE` also appends each report to that
   file. The watchdog stops as the server's run returns, before the runtime shuts down (whose end stops the heartbeat:
-  it was reported as a stall that never ended). A file read or written on a task's path never runs on a worker, since a slow disk (or a stderr nobody reads)
+  it was reported as a stall that never ended). Each stall, its end and each told lateness of the machine also go to
+  the hub's stall ring (`ratatoskr::stalls`, its last 64 rows): its one writer is the watchdog's thread, through the
+  sink `eykt::stall::Sink`; `stalls/list` answers the rows, the newest first (owner: the task of the longest-held poll;
+  state `going`, `ended`, `hub_stopped` or `told`), and each change names its rows on the bus store `stalls`. The ring
+  is memory: a new hub starts it empty, and the hub's stop ends a stall still going. A file read or written on a task's path never runs on a worker, since a slow disk (or a stderr nobody reads)
   would hold it: a session's files are written in order by `disk::Ordered` on the blocking pool (a failed write is
   logged), a resume reads the session's meta, transcript, queue and wheel there, a folder an agent works in is looked
   at there, an MCP session's owner is looked up in `/proc` and its sockets and directory removed there, and stderr's warnings go through a queue of their own that drops lines when full and says how many. The

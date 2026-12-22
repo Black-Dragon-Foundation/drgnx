@@ -140,8 +140,15 @@ fn a_stall_line_names_the_frames_of_the_held_thread() {
         );
         let worker = saman::recv(b, &rx).unwrap();
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
-        let dog = rt
-            .block_on(async { start_to(Duration::from_millis(200), 2, Some(seen.clone()), true) });
+        let dog = rt.block_on(async {
+            start_to(
+                Duration::from_millis(200),
+                2,
+                Some(seen.clone()),
+                true,
+                None,
+            )
+        });
         let line = skuld::wait_until("the stall line", 30, || {
             lock(&seen).iter().find(|l| l.contains("stalled:")).cloned()
         });
@@ -153,6 +160,60 @@ fn a_stall_line_names_the_frames_of_the_held_thread() {
             line.contains("frames of") && line.contains("parked_in_a_sync_wait"),
             "{line}"
         );
+    })
+    .unwrap();
+}
+
+/// Frees a parked worker when it goes (at the end of a test, or as a failed one unwinds).
+struct Freed(Arc<AtomicBool>, std::thread::Thread);
+
+impl Drop for Freed {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+        self.1.unpark();
+    }
+}
+
+/// What the watchdog tells goes to its sink too (the hub's stall ring): the stall with the held task as its owner, then
+/// its end once the worker runs again.
+#[test]
+fn the_sink_gets_the_stall_with_its_owner_and_then_its_end() {
+    saman::entry(|b| {
+        let rt = saman::Executor::new(2).unwrap();
+        let release = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let held = release.clone();
+        let _holder = rt.spawn(
+            "test:sunk",
+            Named::new(Cow::Borrowed("test:sunk"), async move {
+                tx.send(std::thread::current()).unwrap();
+                parked_in_a_sync_wait(&held);
+            }),
+        );
+        let worker = saman::recv(b, &rx).unwrap();
+        // the worker runs again however the test ends: a failed wait must not leave the runtime's drop waiting on it
+        let freed = Freed(release.clone(), worker);
+        let told: Arc<Mutex<Vec<Told>>> = Arc::default();
+        let into = told.clone();
+        let sink: Sink = Arc::new(move |t| lock(&into).push(t));
+        let dog =
+            rt.block_on(async { start_to(Duration::from_millis(200), 2, None, false, Some(sink)) });
+        let owner = skuld::wait_until("the stall told to the sink", 30, || {
+            lock(&told).iter().find_map(|t| match t {
+                Told::Stall { owner, .. } => Some(owner.clone()),
+                _ => None,
+            })
+        });
+        drop(freed);
+        skuld::wait_until("the end told to the sink", 30, || {
+            lock(&told)
+                .iter()
+                .any(|t| matches!(t, Told::Ended { .. }))
+                .then_some(())
+        });
+        dog.stop();
+        rt.shutdown_timeout(Duration::from_secs(2));
+        assert_eq!(owner, "test:sunk");
     })
     .unwrap();
 }
@@ -202,8 +263,15 @@ fn a_thread_that_blocks_the_signal_gives_no_frames_and_the_verdict_goes_on() {
 fn a_stopped_watchdog_reports_no_stall_when_the_runtime_ends() {
     let rt = saman::Executor::new(2).unwrap();
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
-    let dog =
-        rt.block_on(async { start_to(Duration::from_millis(200), 2, Some(seen.clone()), false) });
+    let dog = rt.block_on(async {
+        start_to(
+            Duration::from_millis(200),
+            2,
+            Some(seen.clone()),
+            false,
+            None,
+        )
+    });
     // the canaries have ticked: the watchdog is watching a live runtime
     skuld::wait_until("the first ticks", 30, || {
         dog.beats()
@@ -233,8 +301,15 @@ fn held_worker_lines(b2: &saman::Blocking, bound: Duration) -> Vec<String> {
     );
     let worker = saman::recv(b2, &rx).unwrap();
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
-    let dog =
-        rt.drive(async { start_to(Duration::from_millis(200), 2, Some(seen.clone()), false) });
+    let dog = rt.drive(async {
+        start_to(
+            Duration::from_millis(200),
+            2,
+            Some(seen.clone()),
+            false,
+            None,
+        )
+    });
     skuld::wait_until("a line about the held worker", 30, || {
         lock(&seen)
             .iter()

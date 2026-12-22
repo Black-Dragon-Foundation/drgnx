@@ -176,6 +176,7 @@ pub mod stacks;
 pub use kvedja::stacks_cli;
 pub mod stages;
 pub mod stall;
+pub mod stalls;
 pub use stjorn::store;
 pub mod streams;
 pub use kvedja::supervise;
