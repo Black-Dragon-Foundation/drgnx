@@ -10,6 +10,7 @@
 #   up                    the fleet comes up, and nothing else: no test binary is compiled
 #   host:BIN[::FILTER]    a runner-host test binary of sleipnir (runner_host, runner_host_sync, …) in every fake runner
 #   BIN[::FILTER]         a fleet binary of ratatoskr (fleet, fleet_link, …) in the fleet's harness
+#   sleipnir:BIN[::FILTER]  one of sleipnir (fleet_serve) there
 # No row named: every row of DEFAULT. The fleet comes up once, offline (`fleet.sh up --base-tar --runner-rootfs
 # --hub-rootfs /`: nothing is pulled or built), after the `nested` rows, and always goes down. Exit 0 only when every
 # part passed.
@@ -23,6 +24,8 @@ DEFAULT=(
   "host:runner_host::a_capped_container_runs_in_a_transient_slice"
   # a job's layers are the runner's own mounts: create, mount, start, unmount with real podman (no SELinux here)
   "host:runner_host::fleet_a_stage_writes_its_tree_in_its_own_layer"
+  # and a restart of `serve` takes away those of a job whose job-exec died
+  "sleipnir:fleet_serve::serve::a_restart_unmounts_the_layers_of_a_job_whose_executor_died"
   # R-G 12: the jump-host row; T37: five projects end to end
   "fleet_link::a_runner_behind_a_jump_host"
   "fleet::fleet_fixtures::"
@@ -72,12 +75,13 @@ built() {
 no_run() {
   cargo test --locked -j "$jobs" --no-run --message-format=json-render-diagnostics "$@" >> "$exes"
 }
-need_nested=0 need_fleet=0 need_up=0 hosts="" fleets=""
+need_nested=0 need_fleet=0 need_up=0 hosts="" serves="" fleets=""
 for r in "$@"; do
   case $r in
     nested) need_nested=1 ;;
     up) need_up=1 ;;
     host:*) b=${r#host:}; hosts="$hosts ${b%%::*}"; need_fleet=1 ;;
+    sleipnir:*) b=${r#sleipnir:}; serves="$serves ${b%%::*}"; need_fleet=1 ;;
     *) fleets="$fleets ${r%%::*}"; need_fleet=1 ;;
   esac
 done
@@ -86,6 +90,9 @@ if [ $need_nested = 1 ]; then
 fi
 for b in $(printf '%s\n' $hosts | sort -u); do
   no_run -p sleipnir --no-default-features --features linux,runner,test-hooks --test "$b"
+done
+for b in $(printf '%s\n' $serves | sort -u); do
+  no_run -p sleipnir --features test-hooks --test "$b"
 done
 for b in $(printf '%s\n' $fleets | sort -u); do
   no_run -p ratatoskr --features fleet,test-hooks --test "$b"
@@ -124,6 +131,11 @@ if [ $need_fleet = 1 ] || [ $need_up = 1 ]; then
   if ! $F up --runners 2 --base-tar "$base/base.tar" --runner-rootfs /tmp/fleet-rootfs --hub-rootfs /; then
     fail "fleet-up"
   else
+    # the binaries that the rows start, into the runners' share: fleet.sh finds them beside a test binary, and only an old
+    # layout of cargo's build folder has them there
+    for b in sleipnir drgnx-key; do
+      [ ! -x "$target/debug/$b" ] || $F put "$target/debug/$b"
+    done
     for r in "$@"; do
       case $r in
         nested|up) ;;
@@ -134,7 +146,7 @@ if [ $need_fleet = 1 ] || [ $need_up = 1 ]; then
           if [ -z "$exe" ]; then echo "fleet-stage: cargo named no test binary $b" >&2; fail "$r"; continue; fi
           $F host "$exe" ${filt:+"$filt"} || fail "$r" ;;
         *)
-          b=${r%%::*}; filt=""; case $r in *::*) filt=${r#*::} ;; esac
+          b=${r#sleipnir:}; filt=""; case $b in *::*) filt=${b#*::}; b=${b%%::*} ;; esac
           echo "== $r"
           exe=$(built "$b")
           if [ -z "$exe" ]; then echo "fleet-stage: cargo named no test binary $b" >&2; fail "$r"; continue; fi
