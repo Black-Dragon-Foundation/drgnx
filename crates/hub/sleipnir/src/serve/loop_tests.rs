@@ -418,6 +418,18 @@ fn the_watchdog_says_when_the_loop_stands_still() {
     .unwrap();
 }
 
+/// [D] pure (the desktop, 2026-12-22: four stand-stills of the loop of 1.0 to 1.2 s said only "in a event") Each kind
+/// of event names itself in the owner's beat, so the watchdog's line says which kind held the loop.
+#[test]
+fn each_kind_of_event_names_itself_in_the_owners_beat() {
+    let label = |e: &Event| calls::OWNER_LABELS[e.beat()];
+    assert_eq!(label(&Event::Done(1, Ok(Box::new(())))), "call's end");
+    assert_eq!(label(&Event::Pressure), "pressure event");
+    assert_eq!(label(&Event::Changed(Vec::new())), "folder change");
+    assert_eq!(label(&Event::Cleaned), "cleanup's end");
+    assert_eq!(label(&Event::Frame(ping(1))), "frame");
+}
+
 /// [D] (serve frame loop design, item 2; the concurrency audit, C4) With the machine's read held (the admission reads the
 /// machine), the offers that come meanwhile wait in the owner, one is sent to the class at a time (so the class is never
 /// full, and each is weighed against the ones admitted before it); the loop never waits for the class: a ping is

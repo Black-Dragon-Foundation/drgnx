@@ -145,8 +145,7 @@ fn run_with<R: Read + Send + 'static>(
         // the loop wakes on an event, or at the nearest deadline no event can replace ([`Serve::next_wait`])
         let got = saman::recv_timeout(b2, &rx, s.next_wait());
         beat.busy(match &got {
-            Ok(Event::Frame(_)) => 0,
-            Ok(_) => 1,
+            Ok(e) => e.beat(),
             Err(_) => 2,
         });
         match got {
