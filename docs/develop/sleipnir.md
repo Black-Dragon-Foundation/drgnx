@@ -1574,7 +1574,11 @@ attempt ends.
   mtime of every source file as the job saw it, recorded at release), whichever checkout wrote the file since. The manifest
   and the times are cleared at borrow and written at release (`finish`, on a pass or a red): a folder a crash left, or one
   whose job ended otherwise, is touched whole at the next borrow. A fresh empty folder touches nothing. A seeded copy takes
-  the seed's manifest and times with its files, so a copy of a folder at the job's tree builds nothing again.
+  the seed's manifest and times with its files, so a copy of a folder at the job's tree builds nothing again. A lease
+  that stacks on a closed layer (a view, or a writer under settle rule 2) sees that layer's output over the folder's
+  files, so its basis is the source of that layer, the top of its chain (`Pool::stacked_meta`), never the folder's own
+  older source; a layer whose source record is missing gives no basis, and every file gets mtime now (2026-12-22: a
+  writer stacked on another tree's layer got the folder's times back and linked that tree's `runstav`).
   The times belong to one job, never to the slot: the slot is shared by the jobs of one tree, whose folders disagree about a
   file (equal to the manifest of one, differing from the other's), so one source cannot have both times, and the job whose
   sync ran first got the other's (F15: a check compiled one tree against another's output). A job whose pooled output has
