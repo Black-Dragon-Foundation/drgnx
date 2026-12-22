@@ -110,3 +110,64 @@ fn a_layer_work_folder_is_mounted_once() {
     })
     .unwrap();
 }
+
+// [D] (the desktop's first job after the install of 2026-12-22 ended `infra: setup`: "podman create: statfs
+// tree.work.mnt: no such file or directory") podman looks at each bind source when it makes the container, so the mount
+// points are there before that call. `sh` stands for podman here and does the same look.
+#[test]
+fn the_mount_points_are_there_when_the_container_is_made() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let m = [layer(&d.path().join("a")), layer(&d.path().join("b"))];
+        for l in &m {
+            eitri::fs::create_dir_all(b, &l.work).unwrap();
+        }
+        let create = [
+            "-c".to_string(),
+            "for p; do [ -d \"$p\" ] || { echo \"$p: no such folder\" >&2; exit 125; }; done; echo id1"
+                .to_string(),
+            "sh".to_string(),
+            point(&m[0].work).display().to_string(),
+            point(&m[1].work).display().to_string(),
+        ];
+        let id = made(b, Path::new("sh"), &create, &[], &m);
+        assert_eq!(id.as_deref().map_err(|e| e.to_string()), Ok("id1"));
+    })
+    .unwrap();
+}
+
+// [D] The commands that run in the attempt's container before the job (the units listing, a build phase) mount the
+// job's own layers, and the job mounts them again: each mount has a new work folder, and what the first one wrote stays
+// in the upper.
+#[test]
+fn a_layer_is_mounted_again_with_a_new_work_folder() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let m = layer(d.path());
+        for f in [&m.upper, &m.work] {
+            eitri::fs::create_dir_all(b, f).unwrap();
+        }
+        let at = mount(b, &m, None).unwrap();
+        eitri::replace_file(b, &m.upper.join("built"), b"1").unwrap();
+        unmount(b, &at);
+        renew(b, std::slice::from_ref(&m)).unwrap();
+        let again = mount(b, &m, None);
+        assert!(again.is_ok(), "the job's own mount: {again:?}");
+        assert!(eitri::fs::present(b, m.upper.join("built")));
+    })
+    .unwrap();
+}
+
+// [D] pure: the kernel takes a mount option's value of at most 255 bytes (its own error names no option): a longer path
+// is refused here, with the path.
+#[test]
+fn a_path_longer_than_a_mount_option_is_refused() {
+    let at = |n: usize| {
+        let m = layer(Path::new(&format!("/{}", "a".repeat(n))));
+        options(&m, None)
+    };
+    // `/aaa/upper`: the longest of the three
+    assert!(at(255 - "//upper".len()).is_ok());
+    let e = at(256 - "//upper".len()).unwrap_err().to_string();
+    assert!(e.contains("255") && e.contains("upper"), "{e}");
+}

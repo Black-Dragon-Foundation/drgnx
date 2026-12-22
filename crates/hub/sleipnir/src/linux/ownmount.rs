@@ -171,6 +171,30 @@ pub fn unmount_all(b: &saman::Blocking, mounts: &[OwnMount]) {
     }
 }
 
+/// The container that PODMAN makes from CREATE for the layers MOUNTS, with the variables ENV: its ID.
+fn made(
+    b: &saman::Blocking,
+    podman: &Path,
+    create: &[String],
+    env: &[(&str, &str)],
+    _mounts: &[OwnMount],
+) -> villa::Result<String> {
+    // ENV is the command's own (the create takes a pass-through `-e NAME` from it, the job's deadline)
+    let out = crate::tool::limited(b, podman, create, env, PODMAN_LIMIT)?;
+    if !out.status.success() {
+        return Err(villa::Error::io(format!(
+            "podman create: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// The work folder of each of MOUNTS, unmounted, made new for one more mount of its layer.
+pub fn renew(_: &saman::Blocking, _: &[OwnMount]) -> villa::Result<()> {
+    Ok(())
+}
+
 /// The container made from CREATE (`podman create ...`, after `podman`, with the variables ENV) and its layers MOUNTS mounted with its own mount
 /// label (option B, the user 2026-12-22: podman picks the container's private label, the mounts carry it, no relabel).
 /// Returns the container's ID, for `podman start -a`. A failure takes back what it did: the mounts made, the container.
@@ -186,12 +210,7 @@ pub fn create_and_mount(
             String::from_utf8_lossy(&out.stderr).trim()
         ))
     };
-    // ENV is the command's own (the create takes a pass-through `-e NAME` from it, the job's deadline)
-    let out = crate::tool::limited(b, Path::new("podman"), create, env, PODMAN_LIMIT)?;
-    if !out.status.success() {
-        return Err(said("podman create", &out));
-    }
-    let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let id = made(b, Path::new("podman"), create, env, mounts)?;
     let undo = |done: &[OwnMount]| {
         unmount_all(b, done);
         if let Err(e) = crate::tool::limited(
