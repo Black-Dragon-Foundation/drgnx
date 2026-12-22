@@ -225,6 +225,11 @@ impl Settings {
             .unwrap_or((bound / 2).max(2))
             .min(bound.saturating_sub(1))
     }
+
+    /// Whether a chain at DEPTH takes one more stacked layer on a file system that mounts PROBE lowers.
+    pub fn stacks(&self, depth: u32, probe: u32) -> bool {
+        depth < self.drain_mark(probe)
+    }
 }
 
 /// The settle's table as the user writes it (`jobs.sizing.merge`, a machine's own too): its targets and its settings, one
@@ -283,6 +288,8 @@ pub enum Reason {
     NoGoodLayer,
     /// The chain reached its drain mark.
     DrainMark { depth: u32, mark: u32 },
+    /// The chain reached the stack bound: no new layer stacks on it.
+    StackBound { depth: u32, bound: u32 },
     /// The budget grew: the pressure is under its target and no call rose.
     Under { io_pct: f64 },
     /// The budget fell: the pressure reached its target.
@@ -305,6 +312,7 @@ impl styri::Reason for Reason {
             Reason::SlotNeeded { .. } => "slot-needed",
             Reason::NoGoodLayer => "no-good-layer",
             Reason::DrainMark { .. } => "drain-mark",
+            Reason::StackBound { .. } => "stack-bound",
             Reason::Under { .. } => "under",
             Reason::Pressure { .. } => "pressure",
             Reason::CallRose { .. } => "call-rose",
@@ -340,6 +348,9 @@ impl styri::Reason for Reason {
                 format!(
                     "its chain of {depth} layer(s) reached the drain mark {mark}: no new layer stacks on it"
                 )
+            }
+            Reason::StackBound { depth, bound } => {
+                format!("its chain of {depth} layer(s) is at the stack bound {bound}")
             }
             Reason::Under { io_pct } => {
                 format!(

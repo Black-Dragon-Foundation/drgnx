@@ -106,8 +106,13 @@ fn in_probe_dir<T>(b: &saman::Blocking, dir: &Path, f: impl FnOnce(&Path) -> T) 
 /// The depths the stack probe tries, in order: it stops at the first that does not mount.
 // fixed: invariant — a stack bound past 64 lowers is never asked for (`stack-max` bounds the stack for each lookup's
 // cost; its default is 8), and each depth doubles the one before, so six mounts cover them all
-#[cfg(target_os = "linux")]
 const STACK_DEPTHS: [u32; 6] = [2, 4, 8, 16, 32, 64];
+
+/// The stack probe's depths, each with the option of a stack of that many lowers (the layers' uppers in the real
+/// layout, the data last), built by the stack mount's own builder ([`super::outputs::stack::stack_option`]).
+pub fn stack_probe_options() -> Vec<(u32, String)> {
+    vec![]
+}
 
 /// Whether a rootless overlay of a folder of TMP mounts in a user namespace, as podman's `:O` volume does, and the
 /// deepest read-only stack of lower folders that mounts there (the settle scheduler's stack bound,

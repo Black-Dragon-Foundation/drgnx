@@ -560,6 +560,29 @@ mod tests {
         );
     }
 
+    /// [D] pure (gate c52-sm, 2026-12-22: three conformance shards stopped as stuck (cpu), each over a limit read from
+    /// runs that had started on a warm `target`, while this start was cold): the limit reads the cold passes only, as
+    /// its rule says. A warm pass of a runner (its output folder borrowed, `reuse` not `none`) is less work and counts for
+    /// nothing, whether or not its slot was in place.
+    #[test]
+    fn the_cpu_limit_reads_only_cold_passes() {
+        let any = |_: &HistRow| true;
+        let warm = |mut r: HistRow| {
+            r.in_place = false;
+            r.sz.reuse = Reuse::OtherEpoch;
+            r
+        };
+        let warm_ten: Vec<HistRow> = (1..=10).map(|i| warm(cpu_row("m", 100.0, i))).collect();
+        assert_eq!(
+            cpu_limit_s(&warm_ten, &any),
+            None,
+            "warm passes give no limit"
+        );
+        let mut rows: Vec<HistRow> = (1..=10).map(|i| cpu_row("m", 400.0, i)).collect();
+        rows.extend((11..=30).map(|i| warm(cpu_row("m", 100.0, i))));
+        assert_eq!(cpu_limit_s(&rows, &any), Some(1200), "3 x the cold p95");
+    }
+
     /// [D] pure: the history is of one runner class: another class's CPU times (another CPU model or architecture) are
     /// not this one's.
     #[test]

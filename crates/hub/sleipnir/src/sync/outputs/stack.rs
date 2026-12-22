@@ -40,11 +40,28 @@ fn carried(p: &Path) -> villa::Result<&str> {
         })
 }
 
-/// The argv of podman (after `podman`) that mounts at AT a read-only overlay of the closed layers' uppers UPPERS (a chain,
-/// its top first) on the folder's DATA: `unshare mount -t overlay overlay -o lowerdir=U2:U1:DATA,userxattr AT`. An overlay
-/// with lower folders only is read-only. A path that an option string can't carry (a `,`, a `:` or a `\`, or not UTF-8)
-/// is refused.
-pub fn mount_args(at: &Path, uppers: &[PathBuf], data: &Path) -> villa::Result<Vec<OsString>> {
+/// The overlay option of a read-only stack of LOWERS (top first): the one builder of the stack mount and of the share
+/// probe ([`crate::sync::share::stack_probe_options`]).
+pub fn stack_option(lowers: &[&str]) -> String {
+    format!("lowerdir={},userxattr", lowers.join(":"))
+}
+
+/// A mount the pool runs: podman's arguments (after `podman`) and the folder it runs in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MountCall {
+    pub cwd: PathBuf,
+    pub args: Vec<OsString>,
+}
+
+/// The call that mounts at AT a read-only overlay of the closed layers' uppers UPPERS (a chain, its top first) on the
+/// folder's DATA, in the folder FOLDER: `unshare mount -t overlay overlay -o OPTION AT`. An overlay with lower folders
+/// only is read-only. A path that an option string can't carry (a `,`, a `:` or a `\`, or not UTF-8) is refused.
+pub fn mount_args(
+    _folder: &Path,
+    at: &Path,
+    uppers: &[PathBuf],
+    data: &Path,
+) -> villa::Result<MountCall> {
     let (at, data) = (carried(at)?, carried(data)?);
     let mut lowers = uppers
         .iter()
@@ -55,15 +72,24 @@ pub fn mount_args(at: &Path, uppers: &[PathBuf], data: &Path) -> villa::Result<V
         .into_iter()
         .map(OsString::from)
         .collect();
-    args.push(format!("lowerdir={},userxattr", lowers.join(":")).into());
+    args.push(stack_option(&lowers).into());
     args.push(at.into());
-    Ok(args)
+    Ok(MountCall {
+        cwd: PathBuf::from("/"),
+        args,
+    })
 }
 
 /// The stack of a layer mounted at AT (made if it is not there): the closed layers' UPPERS (top first) on the folder's
 /// DATA.
-pub fn mount(b: &saman::Blocking, at: &Path, uppers: &[PathBuf], data: &Path) -> villa::Result<()> {
-    let args = mount_args(at, uppers, data)?;
+pub fn mount(
+    b: &saman::Blocking,
+    folder: &Path,
+    at: &Path,
+    uppers: &[PathBuf],
+    data: &Path,
+) -> villa::Result<()> {
+    let args = mount_args(folder, at, uppers, data)?.args;
     eitri::fs::create_dir_all(b, at)
         .map_err(|e| villa::Error::io(format!("{}: the view's stack: {e}", at.display())))?;
     #[cfg(test)]
@@ -273,7 +299,7 @@ impl Pool {
         {
             annall::eline!("the output pool: {id}: a test's probe: {e}");
         }
-        let Err(e) = mount(b, &at, &uppers, &picked.dir.join("data")) else {
+        let Err(e) = mount(b, &picked.dir, &at, &uppers, &picked.dir.join("data")) else {
             layer.lower = Some(at);
             return Ok(picked);
         };

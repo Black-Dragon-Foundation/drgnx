@@ -1448,6 +1448,7 @@ fn a_restart_unmounts_the_stack_of_a_view_no_job_holds() {
 #[test]
 fn the_stack_is_a_read_only_overlay_of_the_layer_over_the_data() {
     let chain = super::stack::mount_args(
+        Path::new("/r/o1"),
         Path::new("/r/o1/layers/l3/lower"),
         &[
             PathBuf::from("/r/o1/layers/l2/upper"),
@@ -1455,17 +1456,20 @@ fn the_stack_is_a_read_only_overlay_of_the_layer_over_the_data() {
         ],
         Path::new("/r/o1/data"),
     )
-    .unwrap();
+    .unwrap()
+    .args;
     assert_eq!(
         chain[6].to_string_lossy(),
         "lowerdir=/r/o1/layers/l2/upper:/r/o1/layers/l1/upper:/r/o1/data,userxattr"
     );
     let args = super::stack::mount_args(
+        Path::new("/r/pool/p/o1"),
         Path::new("/r/pool/p/o1/layers/l2/lower"),
         &[PathBuf::from("/r/pool/p/o1/layers/l1/upper")],
         Path::new("/r/pool/p/o1/data"),
     )
-    .unwrap();
+    .unwrap()
+    .args;
     let args: Vec<String> = args
         .iter()
         .map(|a| a.to_string_lossy().into_owned())
@@ -1485,11 +1489,66 @@ fn the_stack_is_a_read_only_overlay_of_the_layer_over_the_data() {
     );
     for (at, over) in [("/r/a,b", "/u"), ("/a", "/u:x"), ("/a", "/u\\x")] {
         assert!(
-            super::stack::mount_args(Path::new(at), &[PathBuf::from(over)], Path::new("/d"))
-                .is_err(),
+            super::stack::mount_args(
+                Path::new("/"),
+                Path::new(at),
+                &[PathBuf::from(over)],
+                Path::new("/d")
+            )
+            .is_err(),
             "{at} {over}"
         );
     }
+}
+
+// [D] (the installed c51, 2026-12-22: every stack of the author `target` failed "wrong fs type, bad option": the fd-based
+// mount API takes an option value of at most 256 bytes, and the lowers were absolute, about 150 bytes each) The stack
+// names each lower relative to the folder, one `lowerdir+` each (top first, the data last), and the mount runs in the
+// folder: a folder path of any length gives values far under 256 bytes. The share probe builds its options with the same
+// builder, so its depth is what a real stack mounts.
+#[test]
+fn the_stack_names_its_lowers_relative_to_the_folder_one_option_each() {
+    let folder = PathBuf::from(format!("/r/{}/o11", "k".repeat(300)));
+    let uppers: Vec<PathBuf> = (0..8)
+        .rev()
+        .map(|i| folder.join(format!("layers/l{i}/upper")))
+        .collect();
+    let call = super::stack::mount_args(
+        &folder,
+        &folder.join("layers/l9/lower"),
+        &uppers,
+        &folder.join("data"),
+    )
+    .unwrap();
+    assert_eq!(call.cwd, folder, "the mount runs in the folder");
+    let words: Vec<String> = call
+        .args
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let mut want: Vec<String> = (0..8)
+        .rev()
+        .map(|i| format!("lowerdir+=layers/l{i}/upper"))
+        .collect();
+    want.push("lowerdir+=data".into());
+    want.push("userxattr".into());
+    assert_eq!(words[6], want.join(","), "{words:?}");
+    assert_eq!(words[7], "layers/l9/lower");
+    assert!(words[6].split(',').all(|v| v.len() < 256), "{}", words[6]);
+    let probe = crate::sync::share::stack_probe_options();
+    let deepest = probe.last().expect("the probe's depths");
+    assert_eq!(deepest.0, 64);
+    let lowers: Vec<String> = (0..63)
+        .map(|i| format!("layers/l{i}/upper"))
+        .chain(["data".to_string()])
+        .collect();
+    let lowers: Vec<&str> = lowers.iter().map(String::as_str).collect();
+    assert_eq!(
+        deepest.1,
+        super::stack::stack_option(&lowers),
+        "one builder"
+    );
+    assert!(deepest.1.split(',').all(|v| v.len() < 256), "{}", deepest.1);
 }
 
 // [D] (P6 B) A stack that does not mount (here: the pool's path holds a `,`, which an overlay option cannot carry) closes

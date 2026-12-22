@@ -955,6 +955,43 @@ mod tests {
         );
     }
 
+    /// [D] pure (gate c52-sm, 2026-12-22: three conformance shards stopped as stuck (cpu) before their first row, their
+    /// cargo build colder than its history): the stretch before a job's first row (its build) is no work comparable
+    /// across runs, so the CPU rule is armed only from the first row; before it the stall and silent rules guard the
+    /// build. From the first row the budget counts per row, as before.
+    #[test]
+    fn the_cpu_rule_is_armed_only_from_the_first_row() {
+        let l = GuardLimits {
+            cpu_s: Some(100),
+            cpu_runs: 12,
+            ..GuardLimits::defaults(3600)
+        };
+        let mut t = Tracker::new(Reading::default());
+        let at = |m: u64, rows: u64| Reading {
+            at: Duration::from_secs(m * 60),
+            log_bytes: m,
+            cpu_usec: m * MINUTE_USEC * 3 / 2,
+            rows,
+            ..Reading::default()
+        };
+        // the build: 10 minutes at a core and a half (900 CPU s), new lines each minute, no row
+        for m in 1..=10 {
+            assert_eq!(
+                t.see(at(m, 0), &l),
+                None,
+                "minute {m}: the build, before any row"
+            );
+        }
+        // the first row: the budget counts from it
+        assert_eq!(t.see(at(11, 1), &l), None);
+        assert_eq!(t.see(at(12, 1), &l), None, "90 CPU s since the row");
+        let s = t
+            .see(at(13, 1), &l)
+            .expect("a spinner after its first row is stopped");
+        assert_eq!(s.rule, Rule::Cpu);
+        assert_eq!(s.cpu.map(|c| c.used_s), Some(180));
+    }
+
     /// [D] With history the wall is three p95s, at most the pack's maximum; without, the pack's.
     #[test]
     fn wall_is_three_p95_capped_by_the_pack() {
