@@ -570,7 +570,8 @@ fn a_merge_counts_its_calls_by_kind() {
                 n(calls.rename),
                 n(calls.set_times)
             ),
-            (2, 11, 1, 1, 4, 1),
+            // the readdirs: the links' check reads each of the layer's three folders, the merge the two it goes into
+            (3 + 2, 11, 1, 1, 4, 1),
             "{calls:?}"
         );
     })
@@ -1809,7 +1810,7 @@ fn an_output_link_merges_as_a_link_and_the_next_one_replaces_it() {
             Path::new("../libfoo.so.1")
         );
         assert_eq!(
-            text(b, &lower.join("libfoo.so")),
+            eitri::fs::read_to_string(b, lower.join("libfoo.so")).unwrap(),
             "elf",
             "the next job reads through the link"
         );
@@ -1906,7 +1907,10 @@ fn the_links_check_of_a_merge_reads_each_directory_once_and_each_link_twice() {
             eitri::fs::read_link(b, t.join("lower/d3/l")).unwrap(),
             Path::new("f0")
         );
-        assert_eq!(text(b, &t.join("lower/top3")), "x");
+        assert_eq!(
+            eitri::fs::read_to_string(b, t.join("lower/top3")).unwrap(),
+            "x"
+        );
     })
     .unwrap();
 }

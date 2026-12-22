@@ -1,7 +1,7 @@
 //! The runner's disk register (editing-model design §4.8): one entry per item drgnx made under the runner folder, so the
 //! guard reads what it may remove from here, never from path patterns (docs/develop/sleipnir.md, "Disk and caches").
 //!
-//! `<root>/register.json` holds `{"version": 5, "items": [{"item": DiskItem, "rel": PATH, "state": …, "uses": …, "image": …},
+//! `<root>/register.json` holds `{"version": 6, "items": [{"item": DiskItem, "rel": PATH, "state": …, "uses": …, "image": …},
 //! …]}` with the hub's last policy, each pool partition's borrow costs, the next trash number and the boot id of the last
 //! restart pass (`boot`, the reboot rule).
 //! Every change is made under `<root>/register.lock` (an `flock`, so `serve` and other processes of the runner take
@@ -89,7 +89,7 @@ const LOCK: &str = "register.lock";
 pub const TRASH: &str = "trash";
 /// The folder under the runner folder that holds the job folders (`jobs/<job>.<attempt>`): every child is one.
 const JOBS: &str = "jobs";
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 
 /// The folders under the runner folder whose children are items, with the depth of the items below each: a cache is
 /// `cache/<project>/<trust>/<role>/<name>`, a pool folder `pool/<project>/<trust>/<role>/<toolchain>/<path>/<n>`. A
@@ -2056,6 +2056,72 @@ mod tests {
                 "policy.max_folders",
                 "policy.max_pass_s",
                 "policy.max_removals",
+                "policy.notices",
+                "policy.pace_io_pct",
+                "policy.pace_max_s",
+                "policy.projects",
+                "policy.quota",
+                "policy.report_paths",
+                "policy.reserve",
+                "policy.share_copy_cap",
+                "policy.slice_bytes",
+                "policy.stop_floor",
+                "policy.total",
+                "policy.unset_floor",
+                "cost.cold",
+                "cost.warm",
+            ],
+        ),
+        // 6 (`disk.first-check`, `disk.measure-budget`, `disk.foreign-budget`, 2026-12-22): the policy carries the
+        // free-space timer's three times
+        (
+            6,
+            &[
+                "file.boot",
+                "file.items",
+                "file.partitions",
+                "file.policy",
+                "file.round",
+                "file.trash_next",
+                "file.use_seq",
+                "file.version",
+                "entry.cost_s",
+                "entry.decayed_at",
+                "entry.digest",
+                "entry.folder",
+                "entry.image",
+                "entry.item",
+                "entry.measured",
+                "entry.rel",
+                "entry.state",
+                "entry.used_seq",
+                "entry.uses",
+                "item.budget_bytes",
+                "item.bytes",
+                "item.created",
+                "item.family",
+                "item.id",
+                "item.kind",
+                "item.last_used",
+                "item.machine",
+                "item.name",
+                "item.owner",
+                "item.shared",
+                "item.sizing",
+                "item.trust",
+                "policy.check",
+                "policy.clean_below",
+                "policy.clean_to",
+                "policy.first_check_s",
+                "policy.foreign_budget_s",
+                "policy.hash",
+                "policy.idle_delay_s",
+                "policy.keep_uncollected_s",
+                "policy.kinds",
+                "policy.max_folders",
+                "policy.max_pass_s",
+                "policy.max_removals",
+                "policy.measure_budget_s",
                 "policy.notices",
                 "policy.pace_io_pct",
                 "policy.pace_max_s",
