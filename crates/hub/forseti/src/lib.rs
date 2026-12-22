@@ -34,6 +34,7 @@ pub mod recorded;
 pub mod rerun;
 pub mod row;
 pub mod safety;
+pub mod settle;
 pub mod share;
 pub mod sim;
 pub mod sizing;

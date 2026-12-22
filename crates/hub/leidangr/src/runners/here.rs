@@ -27,10 +27,10 @@ use std::sync::{Arc, Weak};
 
 #[cfg(any(test, feature = "test-support"))]
 mod double;
-#[cfg(any(test, feature = "test-support"))]
-pub use double::Platforms;
 #[cfg(test)]
 pub(crate) use double::link;
+#[cfg(any(test, feature = "test-support"))]
+pub use double::{Platforms, Probe};
 
 /// What the in-process runner needs.
 pub struct Spec {
@@ -42,6 +42,9 @@ pub struct Spec {
     /// of the machine's own. Test builds only (`test`, the `test-support` feature): the hub has the one path.
     #[cfg(any(test, feature = "test-support"))]
     pub platform: Option<Platforms>,
+    /// The probe of the `serve` on a double of the OS: a thread that `serve`'s thread starts. Test builds only.
+    #[cfg(any(test, feature = "test-support"))]
+    pub probe: Arc<Probe>,
 }
 
 /// The hub's bundle copied to `<root>/bin/<version>/`, each file whole before it takes its name; the installed
@@ -184,7 +187,7 @@ pub fn start(b: &saman::Blocking, queue: &Arc<Queue>, spec: Spec) -> villa::Resu
     #[cfg(any(test, feature = "test-support"))]
     {
         if let Some(platform) = spec.platform {
-            return double::start(queue, cfg, platform, runner);
+            return double::start(queue, cfg, platform, spec.probe, runner);
         }
     }
     let first = spawn_child(b, &cfg)?;
@@ -317,6 +320,7 @@ mod tests {
                     root: dir.path().join("root"),
                     bundles: Some(dir.path().join("bundles")),
                     platform: None,
+                    probe: Default::default(),
                 };
                 let sleipnir = install(b, &spec).unwrap().unwrap();
                 let folder = sleipnir.parent().unwrap().to_path_buf();
@@ -355,6 +359,7 @@ mod tests {
                 root: dir.path().join("root"),
                 bundles: Some(dir.path().join("bundles")),
                 platform: None,
+                probe: Default::default(),
             };
             let e = install(b, &spec).unwrap_err().to_string();
             assert!(e.contains(&format!("drgnx-px-{arch}-linux-musl")), "{e}");

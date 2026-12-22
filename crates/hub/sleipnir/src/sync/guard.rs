@@ -17,7 +17,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use forseti::disk::folder::{Event as FolderEvent, Op, Phase};
+use forseti::disk::folder::{Event as FolderEvent, Phase};
 use forseti::disk::plan::{self as fplan, Pass, PlanPins};
 use forseti::disk::policy::DiskPolicy;
 use forseti::disk::state::{Event, ItemState, RestartStep, on_restart};
@@ -860,17 +860,38 @@ fn sweep_blobs(b: &saman::Blocking, root: &Path) {
 /// `Kept` again, `Trashed` renames what is still outside its trash folder and empties it, `Held` is released (the
 /// holder was this runner's, which stopped). Returns how many items it acted on.
 pub fn restart(b: &saman::Blocking, reg: &mut Register) -> usize {
+    let boot = reg.boot().to_string();
+    restart_on_boot(b, reg, &boot)
+}
+
+/// [`restart`] on the machine whose boot id is BOOT now. A boot id other than the one the register saw last (none:
+/// the first start) is a reboot: each folder's record takes it (the reboot rule: a folder that holds anything no sync
+/// covered goes, docs/develop/sleipnir.md "Known durable"), free folders too. The register keeps BOOT after the pass.
+pub fn restart_on_boot(b: &saman::Blocking, reg: &mut Register, boot: &str) -> usize {
+    let rebooted = !reg.boot().is_empty() && reg.boot() != boot;
+    let acted = restart_pass(b, reg, rebooted);
+    if reg.boot() != boot
+        && let Err(e) = reg.set_boot(b, boot)
+    {
+        tracing::warn!(error = %e, "the disk guard: the boot id was not kept");
+    }
+    acted
+}
+
+fn restart_pass(b: &saman::Blocking, reg: &mut Register, rebooted: bool) -> usize {
     let mut acted = 0;
     let now = epoch_s();
     // a pool folder's record first (output-folder review 6.6): a lent folder that no `job-exec` holds crashed, a change
-    // that did not end is interrupted; a merge that did not end is trashed whole, as a folder that cannot be trusted. The
-    // item state is set in the same transition, so the item pass below finds `Held` only for a job that is alive.
+    // that did not end is interrupted, except a merge, which resumes from its record (each entry is in one place after
+    // each rename). The item state is set in the same transition, so the item pass below finds `Held` only for a job that
+    // is alive.
     let ids: Vec<String> = reg.states().into_iter().map(|(id, _)| id).collect();
     for id in ids {
         let Some(folder) = reg.folder(&id) else {
             continue;
         };
-        if folder.phase == Phase::Free {
+        // after a reboot a free folder takes the restart too: what it holds may not be on the disk
+        if folder.phase == Phase::Free && !(rebooted && !folder.known_durable()) {
             continue;
         }
         let hold_live = claim_live(b, reg, &id);
@@ -881,14 +902,15 @@ pub fn restart(b: &saman::Blocking, reg: &mut Register) -> usize {
         if let Err(e) = reg.folder_event(b, &id, None, |_| FolderEvent::Restart {
             hold_live,
             live_layers,
+            rebooted,
         }) {
             tracing::warn!(id, error = %e, "the disk guard: a folder's record could not be restarted");
             continue;
         }
         acted += 1;
-        if folder.phase == Phase::Changing(Op::Merge) {
-            super::outputs::trash_whole(b, reg, &id);
-        } else if let Some(now) = reg.folder(&id) {
+        // a merge that did not end stays `Changing(Merge)` and resumes (the settle scheduler's resumable merges): the
+        // layers the record no longer names (merged by a `MergeStep`) go like any other
+        if let Some(now) = reg.folder(&id) {
             super::outputs::sweep_layers(b, reg.root(), &id, &now);
         }
     }

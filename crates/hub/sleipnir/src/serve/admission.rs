@@ -125,6 +125,7 @@ impl Ctx {
     /// The work of offer O, in the order the checks have always run: the slot family's holders, the same offer again,
     /// the output pool, the disk, then the admission on the controller's frame.
     fn offer(&self, b: &saman::Blocking, o: OfferIn) -> OfferOut {
+        let lap = stund::Lap::start();
         let family = SlotFamily::of(&o.spec).id();
         if !o.input_key.is_empty() {
             let holders: Vec<(&str, &str)> = o
@@ -164,7 +165,7 @@ impl Ctx {
         }
         if let Some(reason) = self.outputs_busy(b, &o.spec) {
             let why = match &reason {
-                forseti::WaitReason::MergeWaiting { output } => {
+                forseti::WaitReason::MergeWaiting { output, .. } => {
                     format!("the folder of its `{output}` output waits for a merge")
                 }
                 forseti::WaitReason::OutputBusy { output } => {
@@ -267,6 +268,15 @@ impl Ctx {
             .and_then(|()| attempts::write_meta(b, &dir, &meta));
         if let Err(e) = made {
             return refuse(o.r, format!("the attempt's folder: {e}"), None);
+        }
+        // the admission's own time, the first phase of the attempt (desktop, 2026-12-22: admissions behind a register
+        // and a disk that synced held the next offers); a phase is a measure, a note that fails is said
+        if let Err(e) = crate::linux::phases::note(
+            b,
+            &dir,
+            crate::linux::phases::row(forseti::phase_row::name::ADMIT, &lap),
+        ) {
+            annall::eline!("sleipnir serve: the phase admit: {e}");
         }
         OfferOut::Admitted {
             dir,

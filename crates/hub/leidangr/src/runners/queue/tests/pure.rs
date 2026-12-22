@@ -491,7 +491,7 @@ fn an_offer_limits_cpu_time_from_ten_cold_passes_and_never_wall_time() {
             let mut spec = blank_spec("x1");
             spec.timeout_s = 3600;
             let cold = |wall: f64, cpu: f64| {
-                json!({"verdict": "Pass", "wall_s": wall, "cpu_s": cpu, "mem_peak_mib": 100, "warm": false})
+                json!({"verdict": "Pass", "wall_s": wall, "cpu_s": cpu, "mem_peak_mib": 100, "in_place": false})
             };
             q.hand(move |_, q, st| {
                 let os = forseti::Os::Linux;

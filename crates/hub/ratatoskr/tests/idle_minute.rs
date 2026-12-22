@@ -98,9 +98,10 @@ fn origins_of(answer: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
-/// A file that changes in the idle minute of a hub WITH a local runner, beyond [`WRITES`]: none now. The runner's register and
-/// its line on the hub's stderr change in the start's tail, which the minute does not include; an entry here names the plan
-/// file that owns the runner's own writes (the plan's batch 8) if one shows again.
+/// A file that changes in the idle minute of a hub WITH a local runner, beyond [`WRITES`]: none now. The runner's register
+/// changes in the start's tail, which the minute does not include, and its lines go to its own log (`serve.err`, as a
+/// runner process's stderr goes to its own pipe), never to the hub's stderr; an entry here names the plan file that owns
+/// the runner's own writes (the plan's batch 8) if one shows again.
 const WRITES_RUNNER: &[(&str, &str)] = &[];
 /// What is wrong with the origins that woke: an origin in no table, a `DEBT` entry that did not wake, or an entry with
 /// no owner plan or an unknown class.
@@ -145,12 +146,12 @@ fn changed(before: &BTreeMap<String, u64>, after: &BTreeMap<String, u64>) -> Vec
         .collect()
 }
 
-/// The size of each file under DIR (keyed by its path from DIR), the hub's log folder excepted: a store written, a file
-/// made or a file changed shows as a difference.
+/// The size of each file under DIR (keyed by its path from DIR), the logs excepted (the hub's log folder and the
+/// in-process runner's `serve.err`): a store written, a file made or a file changed shows as a difference.
 fn files(
     b: &saman::Blocking,
     dir: &Path,
-    log: &Path,
+    logs: &[&Path],
     out: &mut BTreeMap<String, u64>,
     from: &Path,
 ) {
@@ -160,11 +161,11 @@ fn files(
         .collect();
     entries.sort();
     for p in entries {
-        if p == log {
+        if logs.contains(&p.as_path()) {
             continue;
         }
         if eitri::fs::is_dir(b, &p) {
-            files(b, &p, log, out, from);
+            files(b, &p, logs, out, from);
         } else if let Ok(m) = eitri::fs::metadata(b, &p) {
             out.insert(p.strip_prefix(from).unwrap().display().to_string(), m.len());
         }
@@ -227,7 +228,7 @@ fn wait_local_runner(b: &saman::Blocking, log: &Path, dir: &Path) {
 
 #[test]
 fn an_idle_hub_wakes_only_what_the_tables_name_and_sends_and_writes_nothing() {
-    idle_minute(false);
+    idle_minute(false, None);
 }
 
 /// The same minute with the hub's own runner installed and passed: the queue is idle with a runner (F3 of the runners
@@ -235,11 +236,24 @@ fn an_idle_hub_wakes_only_what_the_tables_name_and_sends_and_writes_nothing() {
 /// on its own. What the runner itself wakes is named in [`DEBT_RUNNER`].
 #[test]
 fn an_idle_hub_with_a_local_runner_wakes_only_what_the_tables_name() {
-    idle_minute(true);
+    idle_minute(true, None);
 }
 
-/// One idle minute of a hub, with its own runner or with none.
-fn idle_minute(runner: bool) {
+/// The line that the in-process runner writes in the minute, from a thread that its `serve` started.
+const RUNNER_LINE: &str = "idle-minute: a line of the local runner";
+
+/// The same minute, in which a thread that the in-process runner's `serve` started writes a line (`__test_runner_line`,
+/// at second 30), as its own threads do at any time: the line goes to the runner's `serve.err`, as a runner process's
+/// stderr goes to its own pipe, and never to the hub's stderr, which is a file of the hub that changes (the flake of
+/// this test, whose thread was not on the test's sequencer).
+#[test]
+fn an_idle_hub_with_a_local_runner_keeps_the_runners_lines_off_its_stderr() {
+    idle_minute(true, Some(30));
+}
+
+/// One idle minute of a hub, with its own runner or with none; with a second LINE_AT, the runner writes
+/// [`RUNNER_LINE`] at that second.
+fn idle_minute(runner: bool, line_at: Option<u64>) {
     saman::entry(move |b| {
         // what the runner's own timers wake is in the table of a hub with a runner
         let debt: Vec<(&str, &str)> = if runner {
@@ -293,8 +307,14 @@ fn idle_minute(runner: bool) {
         let (settled, _) = c.answer(2);
         assert_eq!(settled["result"]["busy"], json!([]), "{settled}");
         let (log, base) = (root.log_dir(), root.dir.path().to_path_buf());
+        // the in-process runner's log: its lines, as a runner process's stderr pipe holds them
+        let runner_log = base.join("s/drgnx/hub/runner/serve.err");
+        let logs = [log.as_path(), runner_log.as_path()];
         let mut before = BTreeMap::new();
-        files(b, &base, &log, &mut before, &base);
+        files(b, &base, &logs, &mut before, &base);
+        // the hub's stderr before the minute: a line the minute adds (a warning of the hub, or of the in-process local
+        // runner, whose thread is not on the test's sequencer) is quoted in the failure, so the writer is named
+        let stderr_at_start = eitri::fs::read_to_string(b, base.join("hub-1.err")).unwrap_or_default();
 
         // the minute in steps of a second: after each one the files are read again, so a file that changed is tied to the
         // step (and the origins woken in it) where it changed first
@@ -313,8 +333,15 @@ fn idle_minute(runner: bool) {
             assert_eq!(r["busy"], json!([]), "{answer}");
             assert_eq!(r["unnamed"], json!(0), "{answer}");
             frames_seen.extend(frames);
+            if line_at == Some(step) {
+                let id = 1000 + step;
+                c.send(json!({"id": id, "method": "__test_runner_line", "params": {"text": RUNNER_LINE}}));
+                let (said, frames) = c.answer(id);
+                assert_eq!(said["result"], json!(true), "the runner wrote no line: {said}");
+                frames_seen.extend(frames);
+            }
             let mut now = BTreeMap::new();
-            files(b, &base, &log, &mut now, &base);
+            files(b, &base, &logs, &mut now, &base);
             for f in changed(&last, &now) {
                 first_change.entry(f).or_insert((step, woke.clone()));
             }
@@ -342,9 +369,21 @@ fn idle_minute(runner: bool) {
         let mut named: Vec<String> = writes.iter().map(|(p, _)| (*p).to_string()).collect();
         named.sort();
         if wrote != named {
+            let stderr_now = eitri::fs::read_to_string(b, base.join("hub-1.err")).unwrap_or_default();
+            let added = stderr_now
+                .strip_prefix(stderr_at_start.as_str())
+                .unwrap_or(stderr_now.as_str());
             problems.push(format!(
-                "the files that changed in an idle minute: {wrote:?}; the files WRITES names: {named:?}; each file changed first at (second, origins woken then): {first_change:?}"
+                "the files that changed in an idle minute: {wrote:?}; the files WRITES names: {named:?}; each file changed first at (second, origins woken then): {first_change:?}; the hub's stderr lines written in the minute: {added:?}"
             ));
+        }
+        if line_at.is_some() {
+            let held = eitri::fs::read_to_string(b, &runner_log).unwrap_or_default();
+            if !held.contains(RUNNER_LINE) {
+                problems.push(format!(
+                    "the runner's line is not in its own log {runner_log:?}, which holds: {held:?}"
+                ));
+            }
         }
         assert!(
             problems.is_empty(),

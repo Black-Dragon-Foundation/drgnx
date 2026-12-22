@@ -64,12 +64,28 @@ pub fn write_regular(
 thread_local! {
     /// How many times this thread synced a directory after a rename or a write.
     static DIR_SYNCS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// How many times this thread synced a whole file system ([`sync_fs`]).
+    static FS_SYNCS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// How many metadata commits this thread made ([`crate::commit_metadata`]).
+    pub(crate) static COMMITS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// How many directory syncs this thread has made (a test counts the difference over a step).
 #[cfg(any(test, feature = "test-support"))]
 pub fn dir_syncs() -> u32 {
     DIR_SYNCS.with(std::cell::Cell::get)
+}
+
+/// How many syncs of a whole file system this thread has made (a test counts the difference over a step).
+#[cfg(any(test, feature = "test-support"))]
+pub fn fs_syncs() -> u32 {
+    FS_SYNCS.with(std::cell::Cell::get)
+}
+
+/// How many metadata commits this thread has made (a test counts the difference over a step).
+#[cfg(any(test, feature = "test-support"))]
+pub fn metadata_commits() -> u32 {
+    COMMITS.with(std::cell::Cell::get)
 }
 
 /// `fsync` of the directory itself, so a crash cannot lose the rename (GL-T1-3). The held parent may be an `O_PATH`
@@ -587,16 +603,23 @@ pub fn rename_dir_unsynced(from: &Path, to: &Path) -> Result<(), FsError> {
     rename_entry_with(from, to, FileType::Directory, FsError::NotDir, false)
 }
 
-/// Everything written so far on the file system that holds DIR is on disk when this returns: one `syncfs` (Linux), or an
-/// `fsync` of DIR itself where there is none. A filesystem with no sync (`EINVAL`, `ENOTSUP`) is fine.
-pub fn sync_fs(dir: &Path) -> Result<(), FsError> {
+/// The directory DIR opened for a sync or a `statfs` (read only, no link followed on the way).
+pub(crate) fn open_dir_fd(dir: &Path) -> Result<rustix::fd::OwnedFd, FsError> {
     let dir = open_path(dir, Kind::Dir)?;
-    let fd = openat(
+    Ok(openat(
         dir.fd.as_fd(),
         ".",
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
-    )?;
+    )?)
+}
+
+/// Everything written so far on the file system that holds DIR is on disk when this returns: one `syncfs` (Linux), or an
+/// `fsync` of DIR itself where there is none. A filesystem with no sync (`EINVAL`, `ENOTSUP`) is fine.
+pub fn sync_fs(dir: &Path) -> Result<(), FsError> {
+    #[cfg(any(test, feature = "test-support"))]
+    FS_SYNCS.with(|c| c.set(c.get() + 1));
+    let fd = open_dir_fd(dir)?;
     #[cfg(target_os = "linux")]
     let done = rustix::fs::syncfs(&fd);
     #[cfg(not(target_os = "linux"))]

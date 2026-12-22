@@ -24,7 +24,7 @@ fn row(at: u64, peak: u64, verdict: Verdict, disturbed: bool, sz: RowSizing) -> 
         verdict,
         disturbed,
         at,
-        warm: false,
+        in_place: false,
         disk_gib: None,
         io_mib: 0,
         sz,

@@ -162,7 +162,7 @@ impl Learned {
             let like: Vec<HistRow> = c
                 .history
                 .iter()
-                .filter(|r| r.warm == w.warm())
+                .filter(|r| r.in_place == w.warm())
                 .cloned()
                 .collect();
             if like.iter().any(|r| !r.disturbed) {
@@ -254,7 +254,7 @@ mod tests {
             verdict: Verdict::Pass,
             disturbed: false,
             at,
-            warm,
+            in_place: warm,
             disk_gib: None,
             io_mib: 0,
             sz: Default::default(),

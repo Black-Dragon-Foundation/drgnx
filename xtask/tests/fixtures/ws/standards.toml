@@ -125,7 +125,14 @@ conformance = "crates/owner/tests/conformance.rs"
 [[standard]]
 id = "store"
 owner = "owner"
-scan = ["one-writer", "one-door", "raw-graph-write", "no-sqlite-open", "no-checkpoint-outside-sync"]
+scan = [
+    "one-writer",
+    "one-door",
+    "raw-graph-write",
+    "no-sqlite-open",
+    "no-checkpoint-outside-sync",
+    "reopen-without-end",
+]
 conformance = "crates/owner/tests/conformance.rs"
 
 [[standard]]

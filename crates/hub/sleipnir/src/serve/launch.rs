@@ -107,6 +107,24 @@ pub(super) struct Checked {
     units: Option<UnitsAsked>,
     /// The `outputs-borrow` phase, from the first try.
     borrow: stund::Lap,
+    /// The pool folders whose merge or walk the start waits for (none until a borrow met one): the settle scheduler's
+    /// demand of the runner's own starts.
+    pub(super) waits_for: Vec<String>,
+}
+
+impl Checked {
+    /// The demand of this waiting start: one job, at its priority and with its dependents, for each folder it waits for.
+    pub(super) fn demand(&self) -> Vec<forseti::settle::Demand> {
+        self.waits_for
+            .iter()
+            .map(|f| forseti::settle::Demand {
+                folder: f.clone(),
+                priority: self.meta.priority,
+                dependents: self.meta.spec.derived.dependents,
+                waiting: 1,
+            })
+            .collect()
+    }
 }
 
 /// How long a start waits for a pool folder's merge or walk before it ends `infra: setup`, seconds. A deadline: the
@@ -220,6 +238,7 @@ impl Ctx {
                 slot_held,
                 units,
                 borrow: stund::Lap::start(),
+                waits_for: vec![],
             },
         )
     }
@@ -229,11 +248,14 @@ impl Ctx {
     /// pool folder that waits for its merge or its walk gives no folder now: the attempt waits for the settle's end
     /// ([`Started::Waits`]) and never builds in a folder of its own for it. The `outputs-borrow` phase runs from the first
     /// try to the borrow.
-    fn borrow_and_launch(&self, b: &saman::Blocking, c: Checked) -> Started {
+    fn borrow_and_launch(&self, b: &saman::Blocking, mut c: Checked) -> Started {
         let lent = match c.src.as_ref() {
             Ok(s) => match self.lend(b, &c.dir, &c.meta, s, c.tree.clone()) {
                 Ok(lent) => lent,
-                Err(super::work::MergeWaits) => return Started::Waits(Box::new(c)),
+                Err(super::work::MergeWaits(folders)) => {
+                    c.waits_for = folders;
+                    return Started::Waits(Box::new(c));
+                }
             },
             Err(_) => None,
         };

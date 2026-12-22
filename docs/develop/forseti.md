@@ -272,7 +272,8 @@ a timer or a count of runs.
   (`rerun::machine_end`). The job store carries it out (`Event::Oom`, `Requeue::Oom`, `Job::oom_grants`): its own
   counter, apart from `Job::attempt`.
 - **The settings** are `sizing::SizingSettings` (`jobs.sizing.*`), with `only_safer` for a repository's file. The
-  controller's targets are `control::Targets` (`jobs.sizing.control`). The hub reads the user's table (and the machine's keys under it) and puts the
+  controller's targets are `control::Targets` (`jobs.sizing.control`), and the output pool's settle scheduler's are
+  `settle::Table` (`jobs.sizing.merge`, [sleipnir.md](sleipnir.md), "The settle scheduler"). The hub reads the user's table (and the machine's keys under it) and puts the
   project's own table, kept in the job's `Placement::sizing`, over it through `only_safer`: fewer retries, a higher
   `owed-share`, a larger `cache-margin-mib` and a shorter `freeze-max` hold; any other change is refused by name in the hub's log
   (`leidangr::runners::sizing_table::resolve`). The keys of the old admission (`cap-margin`, `reserve-margin`,

@@ -138,6 +138,7 @@ pub fn facts(raw: &Raw) -> Facts {
         share: forseti::share::ShareFacts {
             reflink: true,
             overlay: false,
+            stack_max: 0,
         },
         // a Mac runner never traces
         key_facts: Default::default(),

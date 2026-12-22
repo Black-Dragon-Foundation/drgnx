@@ -22,6 +22,9 @@ pub mod name {
     /// Stopped and waiting for the attempt's end.
     pub const STOPPING: &str = "stopping";
     // the runner's view of an attempt (its `result.json`)
+    /// The offer's admission on the runner: its checks, the register entry and the attempt's folder (its call, from
+    /// its start to its answer; a slow one shows a register or a disk that held it).
+    pub const ADMIT: &str = "admit";
     /// The checkout: the tree the job reads (a slot borrowed or copied).
     pub const CHECKOUT: &str = "checkout";
     /// The output folders borrowed for the job.

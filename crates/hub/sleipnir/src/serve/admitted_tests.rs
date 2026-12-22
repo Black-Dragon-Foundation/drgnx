@@ -129,6 +129,134 @@ fn a_pull_before_the_first_job_launches_sees_the_firsts_memory_taken() {
     .unwrap();
 }
 
+/// [D] (desktop, 2026-12-22: three jobs "fit, but the runner has not asked" while an admission stood behind a syncfs)
+/// an admission is measured: its attempt's phases name `admit`, the time the offer's call ran, next to the checkout and
+/// the borrow, so `jobs check` shows a slow admission.
+#[test]
+fn an_admission_notes_its_phase() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let cfg = crate::serve::Config {
+            root: d.path().join("root"),
+            prefix: "t".into(),
+            hub_id: "hubA".into(),
+            name: "fake".into(),
+            watchdog: None,
+            allow: Default::default(),
+            io_pct: None,
+            island: None,
+            features: vec![],
+            exe: None,
+            light: false,
+        };
+        let fake = super::platform::fake::Fake::new(d.path().join("run"));
+        *saman::lock(&fake.avail_mib) = 8000;
+        let out = Out::default();
+        let mut s = Serve::with_platform(b, cfg, out.clone(), Box::new(fake)).unwrap();
+        s.machine(b, forseti::MachineRole::Dedicated, Default::default());
+        s.handle(
+            b,
+            Frame::Hello {
+                version: PROTO_VERSION,
+                hub_id: "hubA".into(),
+            },
+        );
+        s.ready(b);
+        out.take();
+        offer(&mut s, b, "j1");
+        let first = out.take();
+        assert!(
+            matches!(first.first(), Some(Frame::Admit { .. })),
+            "{first:?}"
+        );
+        let dir = s
+            .live
+            .get(&("j1".to_string(), 1))
+            .map(|l| l.dir.clone())
+            .unwrap();
+        let phases: Vec<String> = crate::linux::phases::read(b, &dir)
+            .into_iter()
+            .map(|r| r.phase)
+            .collect();
+        assert_eq!(phases, vec!["admit".to_string()], "{phases:?}");
+    })
+    .unwrap();
+}
+
+/// The settle views in FRAMES, in order.
+fn settles(frames: &[Frame]) -> Vec<Vec<String>> {
+    frames
+        .iter()
+        .filter_map(|f| match f {
+            Frame::Settle { folders } => Some(folders.iter().map(|w| w.folder.clone()).collect()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// [D] (standard rule 5; manager 2026-12-22: no stale mirror) the runner tells the hub its settle view whole: after each
+/// `hello` (a link that starts again gets all of it), and after a look only when it changed.
+#[test]
+fn the_settle_view_goes_whole_at_each_hello_and_on_change() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let cfg = crate::serve::Config {
+            root: d.path().join("root"),
+            prefix: "t".into(),
+            hub_id: "hubA".into(),
+            name: "fake".into(),
+            watchdog: None,
+            allow: Default::default(),
+            io_pct: None,
+            island: None,
+            features: vec![],
+            exe: None,
+            light: false,
+        };
+        let fake = super::platform::fake::Fake::new(d.path().join("run"));
+        *saman::lock(&fake.avail_mib) = 8000;
+        let out = Out::default();
+        let mut s = Serve::with_platform(b, cfg, out.clone(), Box::new(fake)).unwrap();
+        s.machine(b, forseti::MachineRole::Dedicated, Default::default());
+        let hello = || Frame::Hello {
+            version: PROTO_VERSION,
+            hub_id: "hubA".into(),
+        };
+        s.handle(b, hello());
+        assert_eq!(
+            settles(&out.take()),
+            vec![Vec::<String>::new()],
+            "the hello sends the view, empty"
+        );
+        let look = || super::merges::Look {
+            folders: vec![forseti::settle::FolderFact {
+                id: "f1".into(),
+                kind: forseti::settle::Kind::Busy,
+                depth: 1,
+                entries: 10,
+                rates: None,
+            }],
+            ..Default::default()
+        };
+        s.merges_looked(look());
+        assert_eq!(
+            settles(&out.take()),
+            vec![vec!["f1".to_string()]],
+            "a change goes"
+        );
+        s.merges_looked(look());
+        assert!(settles(&out.take()).is_empty(), "no change: nothing goes");
+        s.handle(b, hello());
+        // the hello's own look (no pool in this test) may follow with its change; the hello's frame comes first, whole
+        assert_eq!(
+            settles(&out.take()).first().cloned(),
+            Some(vec!["f1".to_string()]),
+            "a new hello sends it whole"
+        );
+    })
+    .unwrap();
+}
+
 /// [D] (c45 item a; the allocator design 5.2) the runner's pull reads `takes_pulls` on the state frame it sent: a drain
 /// for another head with no backfill window ends the pull and sends none; the same drain with a window pulls again.
 #[test]

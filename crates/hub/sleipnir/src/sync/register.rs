@@ -1,8 +1,9 @@
 //! The runner's disk register (editing-model design §4.8): one entry per item drgnx made under the runner folder, so the
 //! guard reads what it may remove from here, never from path patterns (docs/develop/sleipnir.md, "Disk and caches").
 //!
-//! `<root>/register.json` holds `{"version": 4, "items": [{"item": DiskItem, "rel": PATH, "state": …, "uses": …, "image": …},
-//! …]}` with the hub's last policy, each pool partition's borrow costs and the next trash number.
+//! `<root>/register.json` holds `{"version": 5, "items": [{"item": DiskItem, "rel": PATH, "state": …, "uses": …, "image": …},
+//! …]}` with the hub's last policy, each pool partition's borrow costs, the next trash number and the boot id of the last
+//! restart pass (`boot`, the reboot rule).
 //! Every change is made under `<root>/register.lock` (an `flock`, so `serve` and other processes of the runner take
 //! turns): the file is read again, changed, and written whole as a new file renamed over the old one, so a crash
 //! mid-write leaves the old register. A register that does not parse is an error, never an empty register; a version 1
@@ -88,7 +89,7 @@ const LOCK: &str = "register.lock";
 pub const TRASH: &str = "trash";
 /// The folder under the runner folder that holds the job folders (`jobs/<job>.<attempt>`): every child is one.
 const JOBS: &str = "jobs";
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 
 /// The folders under the runner folder whose children are items, with the depth of the items below each: a cache is
 /// `cache/<project>/<trust>/<role>/<name>`, a pool folder `pool/<project>/<trust>/<role>/<toolchain>/<path>/<n>`. A
@@ -176,6 +177,10 @@ struct OnDisk {
     /// The last number given to a use ([`Entry::used_seq`]).
     #[serde(default)]
     use_seq: u64,
+    /// The machine's boot id at the last restart pass ([`crate::sync::guard::restart_on_boot`]): another one at the next
+    /// is a reboot, and the reboot rule runs (docs/develop/sleipnir.md, "Known durable"). Empty: none seen yet.
+    #[serde(default)]
+    boot: String,
 }
 
 /// The partition costs that fit this build's shape; the others are dropped with a warning.
@@ -221,6 +226,7 @@ pub struct Register {
     partitions: BTreeMap<String, PartitionCost>,
     trash_next: u64,
     use_seq: u64,
+    boot: String,
     /// The version the file had when it was read, when a newer build wrote it (a downgrade): written back as it was,
     /// so the newer build still reads its own file.
     seen: u32,
@@ -249,6 +255,7 @@ impl Register {
             partitions: BTreeMap::new(),
             trash_next: 0,
             use_seq: 0,
+            boot: String::new(),
             seen: VERSION,
             foreign: Vec::new(),
         };
@@ -277,6 +284,7 @@ impl Register {
                 self.partitions = d.partitions;
                 self.trash_next = d.trash_next;
                 self.use_seq = d.use_seq;
+                self.boot = d.boot;
                 self.seen = VERSION;
                 self.foreign.clear();
                 return Ok(false);
@@ -306,6 +314,7 @@ impl Register {
         self.partitions = d.partitions;
         self.trash_next = d.trash_next;
         self.use_seq = d.use_seq;
+        self.boot = d.boot;
         self.entries.clear();
         self.foreign.clear();
         for raw in d.items {
@@ -427,6 +436,7 @@ impl Register {
             partitions: self.partitions.clone(),
             trash_next: self.trash_next,
             use_seq: self.use_seq,
+            boot: self.boot.clone(),
         };
         let text = serde_json::to_vec_pretty(&d)
             .map_err(|e| villa::Error::internal(format!("the disk register: {e}")))?;
@@ -837,6 +847,20 @@ impl Register {
     pub fn set_policy(&mut self, b: &saman::Blocking, policy: &DiskPolicy) -> villa::Result<()> {
         self.change(b, |r| {
             r.policy = Some(policy.clone());
+            Ok(())
+        })
+    }
+
+    /// The machine's boot id at the last restart pass (empty: none seen yet).
+    pub fn boot(&self) -> &str {
+        &self.boot
+    }
+
+    /// BOOT is the machine's boot id now: the restart pass that ran on it ended.
+    pub fn set_boot(&mut self, b: &saman::Blocking, boot: &str) -> villa::Result<()> {
+        let boot = boot.to_string();
+        self.change(b, move |r| {
+            r.boot = boot.clone();
             Ok(())
         })
     }
@@ -1913,6 +1937,68 @@ mod tests {
         (
             4,
             &[
+                "file.items",
+                "file.partitions",
+                "file.policy",
+                "file.round",
+                "file.trash_next",
+                "file.use_seq",
+                "file.version",
+                "entry.cost_s",
+                "entry.decayed_at",
+                "entry.digest",
+                "entry.folder",
+                "entry.image",
+                "entry.item",
+                "entry.measured",
+                "entry.rel",
+                "entry.state",
+                "entry.used_seq",
+                "entry.uses",
+                "item.budget_bytes",
+                "item.bytes",
+                "item.created",
+                "item.family",
+                "item.id",
+                "item.kind",
+                "item.last_used",
+                "item.machine",
+                "item.name",
+                "item.owner",
+                "item.shared",
+                "item.sizing",
+                "item.trust",
+                "policy.check",
+                "policy.clean_below",
+                "policy.clean_to",
+                "policy.hash",
+                "policy.idle_delay_s",
+                "policy.keep_uncollected_s",
+                "policy.kinds",
+                "policy.max_folders",
+                "policy.max_pass_s",
+                "policy.max_removals",
+                "policy.notices",
+                "policy.pace_io_pct",
+                "policy.pace_max_s",
+                "policy.projects",
+                "policy.quota",
+                "policy.report_paths",
+                "policy.reserve",
+                "policy.share_copy_cap",
+                "policy.slice_bytes",
+                "policy.stop_floor",
+                "policy.total",
+                "policy.unset_floor",
+                "cost.cold",
+                "cost.warm",
+            ],
+        ),
+        // 5 (the reboot rule, 2026-12-22): the file keeps the machine's boot id of the last restart pass (`boot`)
+        (
+            5,
+            &[
+                "file.boot",
                 "file.items",
                 "file.partitions",
                 "file.policy",

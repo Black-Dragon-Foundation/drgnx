@@ -503,6 +503,57 @@ impl Queue {
         }
     }
 
+    /// The demand for runner NAME's pool folders (the settle scheduler's facts, docs/develop/sleipnir.md "The settle
+    /// scheduler"): per folder that its `MergeWaiting` holds name, the highest effective priority of the queued jobs that
+    /// wait for it, the most dependents of one of them and how many wait. Read from `busy_held`, the holds' one store.
+    pub(super) fn demand_of(st: &Core, name: &str) -> Vec<forseti::settle::Demand> {
+        let Some(r) = st.runners.get(name) else {
+            return vec![];
+        };
+        let waits: Vec<(&String, &Vec<String>)> = r
+            .busy_held
+            .iter()
+            .filter_map(|(job, why)| match why {
+                WaitReason::MergeWaiting { folders, .. } if !folders.is_empty() => {
+                    Some((job, folders))
+                }
+                _ => None,
+            })
+            .collect();
+        if waits.is_empty() {
+            return vec![];
+        }
+        // the priorities the jobs have now, as the placement lifts them (a job that others wait for takes theirs)
+        let all: Vec<Job> = st
+            .store
+            .live_arcs()
+            .iter()
+            .map(|j| Self::forseti_job(j))
+            .collect();
+        let eff = Self::effective_in(st, &all);
+        let mut by: BTreeMap<String, forseti::settle::Demand> = BTreeMap::new();
+        for (job, folders) in waits {
+            let Some(q) = st.job(job) else { continue };
+            let priority = eff.get(&JobId(job.clone())).copied().unwrap_or(q.own);
+            for f in folders {
+                let d = by
+                    .entry(f.clone())
+                    .or_insert_with(|| forseti::settle::Demand {
+                        folder: f.clone(),
+                        priority,
+                        dependents: 0,
+                        waiting: 0,
+                    });
+                if (priority as u8) < (d.priority as u8) {
+                    d.priority = priority;
+                }
+                d.dependents = d.dependents.max(q.spec.derived.dependents);
+                d.waiting += 1;
+            }
+        }
+        by.into_values().collect()
+    }
+
     /// Runner NAME answered another job (it admitted one, or refused one): the jobs it refused because its admission had
     /// no place for the job ([`WaitReason::Busy`]) are given to it again; the other busy refusals stay.
     fn busy_answered(st: &mut Core, name: &str) {
@@ -518,6 +569,9 @@ impl Queue {
             r.pull = None;
             r.waiting_told = None;
             r.head_told = None;
+            r.demand_told = None;
+            // the settle view was that link's: `jobs why` never says a decision of a dead link
+            r.settle.clear();
         }
     }
 
@@ -1192,6 +1246,13 @@ impl Queue {
                 Self::outputs_may_end(st, runner);
                 return;
             }
+            // the runner's settle view, whole: `jobs why` reads it
+            Frame::Settle { folders } => {
+                if let Some(r) = st.runners.get_mut(runner) {
+                    r.settle = folders;
+                }
+                return;
+            }
             // this machine's disk is the hub's own pass's (`tick_jobs`): the one writer of the register's `local`
             Frame::Disk(_) if runner == LOCAL => {
                 return;
@@ -1378,152 +1439,6 @@ impl Queue {
         for runner in runners {
             Self::send_pins(st, &runner);
         }
-    }
-
-    /// A viewer for RUNNER's LEVEL samples (IDS, none: all) every EVERY_MS at most: its batches go to SINK, which says
-    /// false once the viewer is gone. The watch's id.
-    pub(super) fn telemetry_watch_in(
-        &self,
-        st: &mut Core,
-        runner: &str,
-        level: sleipnir::proto::telemetry::Level,
-        ids: Vec<String>,
-        every_ms: u64,
-        sink: super::telemetry::Sink,
-    ) -> villa::Result<u64> {
-        let Some(r) = st.runners.get(runner) else {
-            return Err(villa::Error::not_found(format!("no runner {runner}")));
-        };
-        let session = r.session.clone();
-        let id = st.telemetry.watch(runner, sink);
-        if !session.send(Frame::TelemetryWatch {
-            id,
-            level,
-            ids,
-            every_ms,
-        }) {
-            st.telemetry.unwatch(id);
-            return Err(villa::Error::unavailable(format!(
-                "{runner} is not connected"
-            )));
-        }
-        Ok(id)
-    }
-
-    /// The viewer under ID is done: its runner stops sending.
-    pub fn telemetry_unwatch(&self, id: u64) {
-        self.tell_owner(move |_, _, st| {
-            if let Some(runner) = st.telemetry.unwatch(id)
-                && let Some(r) = st.runners.get(&runner)
-            {
-                r.session.send(Frame::TelemetryUnwatch { id });
-            }
-        });
-    }
-
-    /// RUNNER's stored history RANGE asks for: the receiver of the answer (it closes when the link is lost).
-    pub(super) fn telemetry_range_in(
-        &self,
-        st: &mut Core,
-        runner: &str,
-        range: sleipnir::proto::telemetry::Range,
-    ) -> villa::Result<tokio::sync::oneshot::Receiver<runstav::methods::runners::TelemetryHistory>>
-    {
-        let Some(r) = st.runners.get(runner) else {
-            return Err(villa::Error::not_found(format!("no runner {runner}")));
-        };
-        let session = r.session.clone();
-        let (id, rx) = st.telemetry.range(runner);
-        if !session.send(Frame::TelemetryRange { id, range }) {
-            st.telemetry.forget(id);
-            return Err(villa::Error::unavailable(format!(
-                "{runner} is not connected"
-            )));
-        }
-        Ok(rx)
-    }
-
-    /// Every machine's disk, or MACHINE's, as `runners/disk` shows it.
-    pub(super) fn disk_view_in(
-        &self,
-        st: &mut Core,
-        machine: Option<&str>,
-        now: u64,
-    ) -> Vec<super::disk::DiskView> {
-        st.disk.view(machine, now)
-    }
-
-    /// Every runner's network facts, or RUNNER's (`runners/net`), sorted by name; `not_found` for a runner the queue does
-    /// not hold.
-    pub(super) fn net_view_in(
-        &self,
-        st: &mut Core,
-        runner: Option<&str>,
-    ) -> villa::Result<Vec<runstav::methods::runners::RunnerNet>> {
-        if let Some(n) = runner
-            && !st.runners.contains_key(n)
-        {
-            return Err(villa::Error::not_found(format!("no runner {n}")));
-        }
-        let mut out: Vec<_> = st
-            .runners
-            .iter()
-            .filter(|(n, _)| runner.is_none_or(|w| w == n.as_str()))
-            .map(|(n, r)| crate::runners::netfacts::runner_net(n, r.probed, &r.net))
-            .collect();
-        out.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(out)
-    }
-
-    /// The user pins item ID on MACHINE (ON) or lets it go; the runner hears its pins again.
-    pub(super) fn disk_pin_in(
-        &self,
-        st: &mut Core,
-        machine: &str,
-        id: &str,
-        on: bool,
-    ) -> villa::Result<()> {
-        st.disk.user_pin(machine, id, on)?;
-        Self::send_pins(st, machine);
-        Ok(())
-    }
-
-    /// The user's `runner reclaim`: MACHINE's runner plans it from its own register and policy (DRY_RUN: only the plan,
-    /// nothing removed). The receiver of the plan, in the order its items go.
-    pub(super) fn disk_reclaim_in(
-        &self,
-        st: &mut Core,
-        machine: &str,
-        dry_run: bool,
-    ) -> villa::Result<tokio::sync::oneshot::Receiver<Vec<forseti::disk::plan::Evict>>> {
-        if st.disk.machine(machine).is_none() {
-            return Err(villa::Error::not_found(format!(
-                "no disk report from {machine}"
-            )));
-        }
-        Self::send_pins(st, machine);
-        let (order, rx) = st.disk.ask_reclaim(machine, dry_run);
-        let sent = st
-            .runners
-            .get(machine)
-            .is_some_and(|r| r.session.send(Frame::Reclaim { order, dry_run }));
-        if !sent {
-            st.disk.reclaimed(order, Vec::new());
-            return Err(villa::Error::unavailable(format!(
-                "{machine} is not connected"
-            )));
-        }
-        Ok(rx)
-    }
-
-    /// The hub's policy source joins the disk register.
-    pub(super) fn set_disk_policy_in(&self, st: &mut Core, f: super::disk::PolicyFn) {
-        st.disk.set_policy_source(f);
-    }
-
-    /// A hub-side producer's items join the disk register (`R/server.rs`, one line per source).
-    pub(super) fn add_disk_source_in(&self, st: &mut Core, s: Arc<dyn super::disk::DiskSource>) {
-        st.disk.add_source(s);
     }
 
     /// What JOB's ATTEMPT on RUNNER returned to put back, when it declared `writes` or `outputs`.
@@ -2698,8 +2613,8 @@ impl Queue {
                             let mut ran = result.clone();
                             if let Some(o) = ran.as_object_mut() {
                                 o.insert(
-                                    "warm".into(),
-                                    was_on.as_ref().is_some_and(|w| w.warm).into(),
+                                    "in_place".into(),
+                                    was_on.as_ref().is_some_and(|w| w.in_place).into(),
                                 );
                             }
                             self.record_run(st, &spec, r, &ran, now);

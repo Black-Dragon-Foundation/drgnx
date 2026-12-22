@@ -43,6 +43,7 @@ impl Run {
                     root: dir.join("runner"),
                     bundles: None,
                     platform: Some(platform()),
+                    probe: Default::default(),
                 },
             )
             .unwrap();
@@ -60,7 +61,7 @@ impl Run {
                 exe: None,
                 light: true,
             };
-            let link = here::link(&cfg, &platform()).unwrap();
+            let link = here::link(&cfg, &platform(), &Default::default()).unwrap();
             let session = Session::start(name, link.channels, q.route(), q.link_events());
             q.add_runner_on_owner(remote(name, 600), session);
             // the serve thread ends with the test: its end is no event this test waits for
@@ -249,6 +250,7 @@ fn the_local_runner_is_registered_when_start_returns() {
                     root: d.path().join("runner"),
                     bundles: None,
                     platform: Some(platform()),
+                    probe: Default::default(),
                 },
             )
             .unwrap();

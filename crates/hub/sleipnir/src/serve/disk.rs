@@ -150,7 +150,7 @@ pub(super) struct DiskState {
 
 impl DiskState {
     /// The state at `serve`'s start in ROOT: the pins the hub sent last, read back.
-    pub fn load(b: &saman::Blocking, root: &Path, now: Instant) -> DiskState {
+    pub fn load(b: &saman::Blocking, root: &Path, boot: &str, now: Instant) -> DiskState {
         let pins: Pins =
             eitri::read_string(b, std::path::Path::new(&root.join(PINS)), eitri::SMALL_FILE)
                 .ok()
@@ -164,7 +164,8 @@ impl DiskState {
         // what the last run left half done (a removal, an item being made) ends or goes back, read from the register
         match Register::open(b, root) {
             Ok(mut reg) => {
-                let n = sg::restart(b, &mut reg);
+                // a boot id other than the register's last is a reboot: the reboot rule runs in the same pass
+                let n = sg::restart_on_boot(b, &mut reg, boot);
                 // an idle runner has no free-space timer: what the register holds for a folder that is not there (a moved
                 // or emptied runner folder) is read now, so the first pass never counts it
                 let gone = reg.forget_gone(b);

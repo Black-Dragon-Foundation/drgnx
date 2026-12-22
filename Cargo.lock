@@ -2118,6 +2118,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "skuld",
+ "styri",
  "villa",
 ]
 
@@ -7813,6 +7814,15 @@ dependencies = [
  "skuld",
  "stund",
  "tokio",
+]
+
+[[package]]
+name = "styri"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "villa",
 ]
 
 [[package]]

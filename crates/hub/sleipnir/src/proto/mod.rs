@@ -56,7 +56,12 @@ pub use testprogress::{RunningTest, TestProgress};
 /// 20: unit keys. `units-ask` has `output` (the stage's output-key commands), `units` has `phase`, `programs` and
 /// `no_key` (the second answer, after the build, with the digest of each program), `units-plan` has `then` (build
 /// first) and `views` (the resolved view of each unit that runs), and the probe's facts have `view` and `view_digest`.
-pub const PROTO_VERSION: u32 = 20;
+/// 21: the frame `demand` (hub → runner: per pool folder, the jobs that wait for
+/// its merge, their highest priority and most dependents; the settle scheduler's rule 1), the `machine` frame's sizing
+/// carries `merge` (the settle's targets and settings), and `merge-waiting` names its `folders`. The frame `settle`
+/// (runner → hub: the settle scheduler's view, whole, on change and after each `hello-ok`) joined 21 in place, in the
+/// same install. 21 holds every change of 20.
+pub const PROTO_VERSION: u32 = 21;
 
 #[cfg(test)]
 mod shape;
@@ -408,6 +413,22 @@ mod tests {
                 })),
             },
             Frame::NoJob { head: None },
+            Frame::Settle {
+                folders: vec![forseti::settle::Why {
+                    folder: "output:p/private/author/t/target/o1".into(),
+                    action: "merge".into(),
+                    reason: "demand".into(),
+                    words: "1 job(s) wait for it".into(),
+                }],
+            },
+            Frame::Demand {
+                folders: vec![forseti::settle::Demand {
+                    folder: "output:p/private/author/t/target/o1".into(),
+                    priority: Priority::P2,
+                    dependents: 3,
+                    waiting: 2,
+                }],
+            },
             Frame::JobWaiting {
                 yes: true,
                 head: Some(forseti::control::RoomHead {

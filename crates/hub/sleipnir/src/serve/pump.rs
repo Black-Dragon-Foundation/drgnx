@@ -906,11 +906,12 @@ impl<W: Write + 'static> Serve<W> {
         Next::Go
     }
 
-    /// The merges of the layers the releases closed and the walks the released pool folders owe (the write bits of their
-    /// files): one call on the guard class, never in a job's release time (P6 step A: the result goes first). A settle asked
-    /// while one runs is owed (`settle_due`): the one in flight took its list before, and its end starts the owed one. A
-    /// settle that ended makes folders lendable: it says `outputs-free` to the hub, which gives back the jobs refused for an
-    /// output folder, and the offers are read again (an event, no timer).
+    /// A look of the settle (docs/develop/sleipnir.md, "The settle scheduler"): the walks the released pool folders owe
+    /// (the write bits of their files) and the scheduler's facts of the folders, one call on the settle class, never in a
+    /// job's release time (P6 step A: the result goes first). Its end runs the scheduler, whose merges are calls of their
+    /// own ([`Serve::merges_looked`]). A look asked while one runs is owed (`settle_due`): the one in flight took its facts
+    /// before, and its end starts the owed one. A walk that ended makes its folder lendable: it says `outputs-free` to the
+    /// hub, which gives back the jobs refused for an output folder, and the offers are read again (an event, no timer).
     pub(super) fn settle_folders(&mut self, _b: &saman::Blocking) -> Next {
         if self.running("settle") {
             self.settle_due = true;
@@ -918,25 +919,26 @@ impl<W: Write + 'static> Serve<W> {
         }
         self.settle_due = false;
         let ctx = self.ctx();
+        let running = self.merges.running();
         self.call(
             &calls::SETTLE,
             "settle",
             None,
-            move |b| ctx.settle_folders(b),
+            move |b| ctx.settle_look(b, &running),
             |s, b, done| s.settled(b, done),
         )
     }
 
-    /// A settle's end DONE (its merges and walks, or its class's refusal). A refused settle is owed again and waits for a
+    /// A look's end DONE (its walks and facts, or its class's refusal). A refused look is owed again and waits for a
     /// call's end (`settle_refused`), so it is never lost. After `outputs-free`, the files of the finished layers go
     /// ([`Serve::remove_gone`]): the folders are free before any of them is deleted.
     pub(super) fn settled(
         &mut self,
         b: &saman::Blocking,
-        done: villa::Result<Vec<(&'static str, String, f64)>>,
+        done: villa::Result<super::merges::Look>,
     ) -> Next {
-        let walks = match done {
-            Ok(walks) => walks,
+        let mut look = match done {
+            Ok(look) => look,
             Err(e) => {
                 annall::eline!("sleipnir serve: the settle is owed again: {e}");
                 self.settle_due = true;
@@ -944,8 +946,13 @@ impl<W: Write + 'static> Serve<W> {
                 return Next::Go;
             }
         };
+        let walks = std::mem::take(&mut look.walks);
         for (phase, id, secs) in &walks {
             annall::eline!("sleipnir serve: {phase}: {id} took {secs:.1} s");
+        }
+        // the scheduler's step on this look's facts: its merges start as calls of their own
+        if self.merges_looked(look) == Next::Stop {
+            return Next::Stop;
         }
         if !walks.is_empty() {
             // the hub gives back the jobs refused for an output folder: a job that waits for its share's folder
@@ -961,6 +968,10 @@ impl<W: Write + 'static> Serve<W> {
             if self.settled_starts() == Next::Stop {
                 return Next::Stop;
             }
+        }
+        // the private folders whose removal the guard's class refused are given to it again
+        if self.private_owed_go() == Next::Stop {
+            return Next::Stop;
         }
         self.remove_gone()
     }

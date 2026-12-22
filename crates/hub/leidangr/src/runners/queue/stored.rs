@@ -7,7 +7,7 @@ use forseti::HistRow;
 pub(super) struct StoredRun {
     pub(super) key: String,
     pub(super) machine: String,
-    pub(super) warm: bool,
+    pub(super) in_place: bool,
     pub(super) wall: f64,
     pub(super) cpu: f64,
     pub(super) peak: Option<i64>,
@@ -47,7 +47,7 @@ impl StoredRun {
             verdict: serde_json::from_str(&self.verdict).ok()?,
             disturbed: false,
             at: self.at.max(0.0) as u64,
-            warm: self.warm,
+            in_place: self.in_place,
             disk_gib: None,
             io_mib: self.io_mib.max(0) as u64,
             sz: forseti::RowSizing {
