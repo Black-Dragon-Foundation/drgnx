@@ -90,7 +90,7 @@ fn thread_stacks(b: &saman::Blocking) -> String {
         let sent = unsafe { libc::syscall(libc::SYS_tgkill, std::process::id(), t, libc::SIGUSR2) };
         while sent == 0
             && STACKS_GIVEN.load(Ordering::Acquire) == before
-            && Path::new(&format!("/proc/self/task/{t}")).exists()
+            && proc_ids(b, "/proc/self/task").contains(&t)
         {
             std::thread::yield_now();
         }
