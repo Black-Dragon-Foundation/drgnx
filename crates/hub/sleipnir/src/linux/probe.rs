@@ -744,6 +744,8 @@ impl IoBytes {
 /// round: a device's number can come back as another device's.
 pub struct Devices {
     sys: PathBuf,
+    /// What `/sys` answered since the last [`Devices::forget`].
+    known: Vec<(String, bool)>,
     /// The links read so far.
     #[cfg(test)]
     pub links: u64,
@@ -753,22 +755,30 @@ impl Devices {
     pub fn of(sys: &Path) -> Devices {
         Devices {
             sys: sys.to_path_buf(),
+            known: Vec::new(),
             #[cfg(test)]
             links: 0,
         }
     }
 
     /// The next question reads `/sys` again.
-    pub fn forget(&mut self) {}
+    pub fn forget(&mut self) {
+        self.known.clear();
+    }
 
     /// Whether DEVICE (`MAJ:MIN`) is virtual. One that `/sys` does not name is a real one.
     fn is_virtual(&mut self, b: &saman::Blocking, device: &str) -> bool {
+        if let Some((_, is)) = self.known.iter().find(|(d, _)| d == device) {
+            return *is;
+        }
         #[cfg(test)]
         {
             self.links += 1;
         }
-        eitri::fs::read_link(b, self.sys.join("dev/block").join(device))
-            .is_ok_and(|to| to.components().any(|c| c.as_os_str() == "virtual"))
+        let is = eitri::fs::read_link(b, self.sys.join("dev/block").join(device))
+            .is_ok_and(|to| to.components().any(|c| c.as_os_str() == "virtual"));
+        self.known.push((device.to_string(), is));
+        is
     }
 }
 

@@ -1,8 +1,8 @@
 //! Resource telemetry (Task 38; `docs/develop/sleipnir.md`, "Resource telemetry"): the sampler a runner keeps.
 //!
 //! The [`Engine`] reads the machine's files (`/proc`, a cgroup tree) through descriptors it keeps open (`pread` at
-//! offset 0 each tick, one buffer; only a cgroup's `io.stat` reads a link per device, `probe::io_stat`), for the runner, each slot, each reservation and each
-//! job; it feeds stored buckets ([`super::telemetry_store`]) at `store_ms` and the viewers that watch, each at its own
+//! offset 0 each tick, one buffer; beside them one link of each block device, `probe::Devices`), for the runner, each
+//! slot, each reservation and each job; it feeds stored buckets ([`super::telemetry_store`]) at `store_ms` and the viewers that watch, each at its own
 //! rate but never below `live_min_ms`. The engine is pure over an injected clock (`now_ms`) and injected roots, so a
 //! test drives it over a fixture tree and a manual clock; [`spawn`] is the thread that drives it for real.
 
