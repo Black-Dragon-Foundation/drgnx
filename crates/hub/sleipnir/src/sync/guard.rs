@@ -18,6 +18,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use forseti::disk::folder::{Event as FolderEvent, Phase};
+use forseti::disk::pace as fpace;
 use forseti::disk::plan::{self as fplan, Pass, PlanPins};
 use forseti::disk::policy::DiskPolicy;
 use forseti::disk::state::{Event, ItemState, RestartStep, on_restart};
@@ -31,6 +32,7 @@ use super::slot::{Held, Locks, SlotPaths};
 use super::{Result, refused};
 
 /// A gigabyte, as the floors and quotas count it.
+// fixed: unit — bytes in a decimal gigabyte
 pub const GB: u64 = 1_000_000_000;
 
 /// `statvfs` of `path`.
@@ -121,19 +123,24 @@ fn floor_of(step: u8, policy: &DiskPolicy) -> Option<u64> {
 }
 
 /// What a pass reads and tells while it carries a plan out: the caller's blocking token B (a removal is file and podman
-/// work), DF and IO_FULL10 (the disk's free space and IO stall, read again at each removal), the POLICY, and LOG, which
-/// takes each outcome. A function at the argument limit carries the token in its context.
+/// work), DF (the disk's free space, read again at each removal), LOOK (the IO pressure of the runner's one look), the
+/// POLICY, and LOG, which takes each outcome. A function at the argument limit carries the token in its context.
 pub struct Means<'a> {
     pub b: &'a saman::Blocking,
     pub df: &'a mut dyn FnMut() -> villa::Result<Df>,
-    pub io_full10: &'a mut dyn FnMut() -> f64,
+    /// The IO full share of `serve`'s one look, percent (none: the machine gives no IO pressure). `None` asks for the last
+    /// closed window at once; `Some(d)` waits at most D for the next window to close, and at D asks the look for one more
+    /// read (a pressure that falls sends no event) and gives the last value it knows. The guard never reads a pressure
+    /// file itself.
+    pub look: &'a mut dyn FnMut(Option<Duration>) -> Option<f64>,
     pub policy: &'a DiskPolicy,
     pub log: &'a mut dyn FnMut(&Evicted),
 }
 
 /// Carries out PLAN on REG's runner folder with M (runner disk spec §6.1). Steps 1 and 3 re-read M's `df` (plus the
-/// trash not yet emptied) before each removal and stop once their floor is met; steps 4 to 6 wait while M's
-/// `io_full10` is above `pace-io`, at most `pace-max`. Each item is re-checked first: one not in the register, an
+/// trash not yet emptied) before each removal and stop once their floor is met; before each removal of steps 2 to 6 and
+/// between its slices, the pace ([`forseti::disk::pace::step`]) decides on M's `look` whether the slice goes or waits for
+/// the next closed window, `pace-max` at most. Each item is re-checked first: one not in the register, an
 /// `unknown` one, one LIVE names, one whose lock a job holds or one behind a link is kept, `Refuse` recorded. A folder
 /// goes into trash ([`trash`]) and is emptied ([`empty`]); an image goes by podman. Every outcome goes to M's `log` and
 /// is returned.
@@ -190,7 +197,7 @@ pub fn carry_out(
             ),
             Some((item, _)) => {
                 if (2..=6).contains(&e.step) {
-                    pace(m.io_full10, policy);
+                    pace(m.look, policy);
                 }
                 let refused = if live(&e.id) {
                     refuse(b3, reg, &e.id, e, "in use");
@@ -207,7 +214,7 @@ pub fn carry_out(
                     // a big tree goes in slices, and the wait for IO pressure of steps 2 to 6 runs between them too
                     let mut between = || {
                         if (2..=6).contains(&e.step) {
-                            pace(m.io_full10, policy);
+                            pace(m.look, policy);
                         }
                     };
                     let mut slicing = Slicing {
@@ -974,16 +981,49 @@ fn finish(b: &saman::Blocking, reg: &mut Register, id: &str) -> io::Result<()> {
     empty(b, reg, id)
 }
 
-/// Waits while IO_FULL10 is above POLICY's `pace-io`, in steps of at most a second, `pace-max` at most.
-fn pace(io_full10: &mut dyn FnMut() -> f64, policy: &DiskPolicy) {
-    let max = Duration::from_secs(policy.pace_max_s);
-    let start = stund::now();
-    while io_full10() > policy.pace_io_pct {
-        let waited = stund::now().saturating_sub(start);
-        if waited >= max {
-            break;
+/// The pace of the next slice (R3 of the control-loops standard): [`fpace::step`] decides on LOOK's last closed window;
+/// while it says wait, the pass waits on LOOK for the next window, up to the step's re-read time (POLICY's `pace-io` and
+/// `pace-max`). The guard is the loop's owner and its executor: the slice goes when this returns. The reason of a decision
+/// that followed a wait goes to the log.
+fn pace(look: &mut dyn FnMut(Option<Duration>) -> Option<f64>, policy: &DiskPolicy) {
+    use fpace::Words as _;
+    let s = fpace::Settings {
+        io_pct: policy.pace_io_pct,
+        max_ms: policy.pace_max_s.saturating_mul(1000),
+        window_ms: forseti::control::WINDOW_MS,
+    };
+    let now_ms = || stund::now().as_millis() as u64;
+    let mut st = fpace::State::default();
+    let mut facts = fpace::Facts {
+        io_pct: look(None),
+        now_ms: now_ms(),
+    };
+    let mut event = fpace::Event::Slice;
+    loop {
+        let (next, d) = fpace::step(&st, &facts, &event, &s);
+        let waited = st.waiting_since_ms.is_some();
+        st = next;
+        match *d.action() {
+            fpace::Action::Go => {
+                if waited {
+                    tracing::info!("sleipnir guard: the removal goes: {}", d.reason().words());
+                }
+                return;
+            }
+            fpace::Action::Wait { reread_at_ms } => {
+                if !waited {
+                    tracing::info!("sleipnir guard: {}", d.reason().words());
+                }
+                let io = look(Some(Duration::from_millis(
+                    reread_at_ms.saturating_sub(facts.now_ms),
+                )));
+                facts = fpace::Facts {
+                    io_pct: io,
+                    now_ms: now_ms(),
+                };
+                event = fpace::Event::Look;
+            }
         }
-        stund::sleep_blocking((max - waited).min(Duration::from_secs(1)));
     }
 }
 
