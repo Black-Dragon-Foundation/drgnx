@@ -1398,6 +1398,63 @@ mod tests {
         })
     }
 
+    /// START polled until its waker rang STEPS times, then dropped with no other poll: what that last step gave is ready
+    /// and nobody took it. The targets that the drop killed.
+    async fn dropped_after(steps: u32, start: impl Future<Output = io::Result<Child>>) -> Vec<i32> {
+        struct Ring(tokio::sync::Notify);
+        impl std::task::Wake for Ring {
+            fn wake(self: Arc<Self>) {
+                self.0.notify_one();
+            }
+        }
+        let ring = Arc::new(Ring(tokio::sync::Notify::new()));
+        let waker = std::task::Waker::from(ring.clone());
+        let before = saman::lock(&CANCELLED).len();
+        let mut start = Box::pin(start);
+        for step in 1..=steps {
+            let mut cx = std::task::Context::from_waker(&waker);
+            assert!(
+                start.as_mut().poll(&mut cx).is_pending(),
+                "the start ended before step {step}"
+            );
+            stund::real::timeout(Duration::from_secs(30), ring.0.notified())
+                .await
+                .expect("the step ended within 30 s");
+        }
+        drop(start);
+        saman::lock(&CANCELLED)[before..].to_vec()
+    }
+
+    /// The caller of a start may stop waiting when the child runs already: its reply is sent and not taken (step 1), or
+    /// its group is registered and the child not handed over (step 2). Nobody owns the child then, so its group ends.
+    #[test]
+    fn a_start_dropped_at_any_step_ends_the_group() {
+        saman::block_on_current(async {
+            let opts = Opts::default();
+            for steps in [1, 2] {
+                let start = spawn_launch(sh("sleep 600", true), &opts, |_| {}, START_DEADLINE);
+                let killed = dropped_after(steps, start).await;
+                assert_eq!(killed.len(), 1, "a drop after step {steps}: {killed:?}");
+                assert!(killed[0] < -1, "the group, not the leader: {killed:?}");
+                skuld::wait_until_async("the child's group to go", 30, || async {
+                    // SAFETY: signal 0 only tests for existence.
+                    (unsafe { libc::kill(killed[0], 0) } != 0).then_some(())
+                })
+                .await;
+            }
+        })
+    }
+
+    /// The same for a start on a spawner thread: its reply is sent and not taken.
+    #[test]
+    fn a_pinned_start_dropped_with_its_reply_sent_ends_the_group() {
+        saman::block_on_current(async {
+            let killed = dropped_after(1, spawn_pinned(sh("sleep 600", true))).await;
+            assert_eq!(killed.len(), 1, "{killed:?}");
+            assert!(killed[0] < -1, "the group, not the leader: {killed:?}");
+        })
+    }
+
     #[test]
     fn pinned_spawn_passes_fds_too() {
         saman::entry(|b| {
