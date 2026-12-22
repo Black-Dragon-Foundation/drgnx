@@ -305,6 +305,9 @@ pub struct Derived {
     /// runner ([`crate::history::cpu_limit_s`]); none: no limit but the pack's wall time box.
     #[serde(default)]
     pub cpu_s: Option<u64>,
+    /// How many runs of the history `cpu_s` came from ([`crate::history::CpuLimit::runs`]), for a stop's words.
+    #[serde(default)]
+    pub cpu_runs: u32,
     /// The job writes the disk hard (a build, a cold test build): only such jobs wait on a network filesystem or a btrfs
     /// disk with little unallocated ([`crate::admit::machine_checks`]). The pack declares it.
     #[serde(default)]
@@ -503,37 +506,6 @@ impl Expected {
     }
 }
 
-/// Pressure (PSI `avg10`, in percent): system memory and CPU `some`, IO `full`, and the user's apps' memory `some`
-/// where the machine has them apart.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Psi {
-    pub mem_some10: f64,
-    pub cpu_some10: f64,
-    pub io_full10: f64,
-    pub app_mem_some10: Option<f64>,
-}
-
-impl Psi {
-    /// The reading a [`WaitReason::Pressure`] names by WHAT (`memory`, `app memory`, `cpu`, `io`); none: the machine did
-    /// not give it, or WHAT is no figure of it.
-    pub fn figure(&self, what: &str) -> Option<f64> {
-        match what {
-            "memory" => Some(self.mem_some10),
-            "app memory" => self.app_mem_some10,
-            "cpu" => Some(self.cpu_some10),
-            "io" => Some(self.io_full10),
-            _ => None,
-        }
-    }
-
-    /// Whether a refusal for the figure WHAT over LIMIT still stands on this reading: the figure is read and not under the
-    /// limit. A figure the machine does not give holds nothing: the one rule of the runner (which stops reading for it) and
-    /// the hub (which holds the job off the runner for it), so neither waits for a reading that never comes.
-    pub fn holds(&self, what: &str, limit: f64) -> bool {
-        self.figure(what).is_some_and(|v| v >= limit)
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunningJob {
     pub id: JobId,
@@ -558,7 +530,6 @@ pub struct MachineState {
     pub boot_id: String,
     pub mem_total_mib: u64,
     pub mem_available_mib: u64,
-    pub psi: Psi,
     pub disk_free_gb: u64,
     pub disk_total_gb: u64,
     /// The running jobs' declared disk need they have not yet written, GB: admission counts it as taken
@@ -1130,21 +1101,5 @@ mod tests {
             assert_eq!(serde_json::from_str::<WaitReason>(wire).unwrap(), r);
         }
         assert!(serde_json::from_str::<WaitReason>(r#""Occupied""#).is_err());
-    }
-
-    // [D] pure (C15 of the concurrency audit) A refusal for a pressure stands while its figure is read at or over the limit;
-    // a figure that is under it, or that the machine does not give, ends it: one rule for the runner and the hub.
-    #[test]
-    fn a_pressure_refusal_stands_only_on_a_figure_that_is_read_and_not_under_its_limit() {
-        let psi = Psi {
-            cpu_some10: 54.0,
-            io_full10: 2.0,
-            ..Default::default()
-        };
-        assert!(psi.holds("cpu", 40.0));
-        assert!(psi.holds("cpu", 54.0), "at the limit stands");
-        assert!(!psi.holds("io", 5.0), "under the limit");
-        assert!(!psi.holds("app memory", 1.0), "not given: ends the hold");
-        assert!(!psi.holds("swap", 1.0), "no such figure");
     }
 }

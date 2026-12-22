@@ -78,8 +78,6 @@ pub struct Calls {
     pub end_tries: Option<u32>,
     /// Whether the fake says it has no IO pressure stall information.
     pub no_psi: bool,
-    /// The memory pressure (`some`, avg10, percent) the fake machine reads: a test changes it while `serve` runs.
-    pub mem_psi: f64,
     /// Whether the fake can arm a memory-pressure trigger for the runner's own cgroup (`ready` then wakes on the event).
     pub psi_trigger: bool,
     /// Each trigger `serve` armed: its file, its kind and its stall.
@@ -293,8 +291,6 @@ impl Platform for Fake {
             self.at(b, "machine");
         }
         // the free space is what `df` reads next: admission and the disk guard see one disk
-        // read before the literal below: a lock taken inside it lives to its end, where `on_ac` takes it again
-        let mem_some10 = saman::lock(&self.calls).mem_psi;
         // as the Linux platform reads it: what the work disk's filesystem says of itself
         let disk_health = saman::lock(&self.calls)
             .fs
@@ -312,10 +308,6 @@ impl Platform for Fake {
             boot_id: self.boot_id.clone(),
             mem_total_mib: 32_768,
             mem_available_mib: *saman::lock(&self.avail_mib),
-            psi: forseti::Psi {
-                mem_some10,
-                ..Default::default()
-            },
             disk_free_gb,
             disk_total_gb: 1000,
             disk_unused_gib: 0,

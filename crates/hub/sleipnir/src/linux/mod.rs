@@ -17,6 +17,8 @@ pub mod overlay;
 pub mod parse;
 pub mod phases;
 pub mod podman;
+/// the one reader of the kernel's pressure files: their names, their format, and nothing that decides
+pub mod psi;
 pub mod result;
 pub mod sweep;
 pub mod testrun;

@@ -4,8 +4,10 @@
 //! Every reader takes its roots from [`Probe`], so the tests point them at fixture trees; [`Probe::system`] is the
 //! real machine.
 
+use super::psi;
+pub use super::psi::{Pressure, PsiLine, parse as parse_pressure};
 use super::run;
-use forseti::{Limits, MachineRole, MachineState, Psi};
+use forseti::{Limits, MachineState};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -106,42 +108,30 @@ impl Probe {
         jobs: &[(String, String)],
     ) -> io::Result<PressureRead> {
         let mem = self.memory(b)?;
-        let total = |dir: &Path, file: &str, full: bool| -> u64 {
-            eitri::read_string(b, std::path::Path::new(&dir.join(file)), eitri::SMALL_FILE)
-                .ok()
-                .and_then(|t| parse_pressure(&t).ok())
-                .map_or(0, |p| {
-                    if full {
-                        p.full.map_or(0, |f| f.total)
-                    } else {
-                        p.some.total
-                    }
-                })
+        let total = |dir: &Path, kind: psi::Kind, full: bool| -> u64 {
+            psi::total(b, &psi::cgroup(dir, kind), full)
         };
-        let system = self.proc_root.join("pressure");
+        let system = |kind: psi::Kind, full: bool| -> u64 {
+            psi::total(b, &psi::system(&self.proc_root, kind), full)
+        };
         let work_dir = self.slice_dir(work);
         let user = |s: &str| self.manager.join(s);
         let (app, session) = (user("app.slice"), user("session.slice"));
+        let (mem_k, cpu_k) = (psi::Kind::Memory, psi::Kind::Cpu);
         let mut read = PressureRead {
             avail_mib: mem.available_mib,
             mem_total_mib: mem.total_mib,
             swap: self.swap(b).usable(),
             user_need_mib: self.user_session_need_mib(b),
-            mem_some_system_us: total(&system, "memory", false),
-            io_full_system_us: total(&system, "io", true),
-            mem_full_work_us: total(&work_dir, "memory.pressure", true),
-            cpu_some_work_us: total(&work_dir, "cpu.pressure", false),
-            mem_some_user_us: [
-                total(&app, "memory.pressure", false),
-                total(&session, "memory.pressure", false),
-            ],
-            cpu_some_user_us: [
-                total(&app, "cpu.pressure", false),
-                total(&session, "cpu.pressure", false),
-            ],
+            mem_some_system_us: system(mem_k, false),
+            io_full_system_us: system(psi::Kind::Io, true),
+            mem_full_work_us: total(&work_dir, mem_k, true),
+            cpu_some_work_us: total(&work_dir, cpu_k, false),
+            mem_some_user_us: [total(&app, mem_k, false), total(&session, mem_k, false)],
+            cpu_some_user_us: [total(&app, cpu_k, false), total(&session, cpu_k, false)],
             mem_some_system_slice_us: total(
                 &self.sys_root.join("fs/cgroup/system.slice"),
-                "memory.pressure",
+                mem_k,
                 false,
             ),
             work_cpus: eitri::read_string(
@@ -177,9 +167,9 @@ impl Probe {
             .unwrap_or_default()
     }
 
-    /// The machine at NOW, under LIMITS (which say whether the user's apps' pressure is read apart). What runs is the
-    /// scheduler's to fill in (`running`, `features`); another program's memory is only the lower
-    /// `MemAvailable`.
+    /// The machine at NOW, under LIMITS (its role). What runs is the scheduler's to fill in (`running`, `features`);
+    /// another program's memory is only the lower `MemAvailable`. No pressure: the pressure that decides is the look's
+    /// alone ([`Probe::pressure_read`], through `serve`'s one look; the module [`super::psi`]).
     pub fn machine(
         &self,
         b: &saman::Blocking,
@@ -189,17 +179,6 @@ impl Probe {
         let mem = self.memory(b)?;
         let disk = self.disk(b)?;
         let boot_id = self.boot_id(b)?;
-        let some = |what: &str| self.pressure(b, what).map(|p| p.some.avg10);
-        let psi = Psi {
-            mem_some10: some("memory")?,
-            cpu_some10: some("cpu")?,
-            io_full10: self.pressure(b, "io")?.full.map(|f| f.avg10).unwrap_or(0.0),
-            // the user's apps are read apart on a shared machine, where a person works
-            app_mem_some10: match limits.role {
-                MachineRole::Shared => self.app_pressure(b)?.map(|p| p.some.avg10),
-                MachineRole::Dedicated => None,
-            },
-        };
         let m = MachineState {
             name: self.name.clone(),
             role: limits.role,
@@ -207,7 +186,6 @@ impl Probe {
             boot_id,
             mem_total_mib: mem.total_mib,
             mem_available_mib: mem.available_mib,
-            psi,
             disk_free_gb: disk.free_gb,
             disk_total_gb: disk.size_gb,
             disk_unused_gib: 0,
@@ -232,12 +210,11 @@ impl Probe {
         if eitri::fs::present(b, self.folder.join(TEST_MACHINE)) {
             let mut m = MachineState {
                 name: String::new(),
-                role: MachineRole::Dedicated,
+                role: forseti::MachineRole::Dedicated,
                 now: 0,
                 boot_id: String::new(),
                 mem_total_mib: 0,
                 mem_available_mib: 0,
-                psi: Psi::default(),
                 disk_free_gb: d.free_gb,
                 disk_total_gb: d.size_gb,
                 disk_unused_gib: 0,
@@ -264,7 +241,6 @@ impl Probe {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Facts {
-            psi: Option<Psi>,
             disk_free_gb: Option<u64>,
             disk_total_gb: Option<u64>,
             mem_available_mib: Option<u64>,
@@ -282,7 +258,6 @@ impl Probe {
                 format!("{}: {e}", path.display()),
             )
         })?;
-        m.psi = f.psi.unwrap_or(m.psi);
         m.disk_free_gb = f.disk_free_gb.unwrap_or(m.disk_free_gb);
         m.disk_total_gb = f.disk_total_gb.unwrap_or(m.disk_total_gb);
         m.mem_available_mib = f.mem_available_mib.unwrap_or(m.mem_available_mib);
@@ -307,31 +282,6 @@ impl Probe {
             std::path::Path::new(&self.proc_root.join("meminfo")),
             eitri::SMALL_FILE,
         )?))
-    }
-
-    /// `/proc/pressure/WHAT` (`cpu`, `memory`, `io`).
-    pub fn pressure(&self, b: &saman::Blocking, what: &str) -> io::Result<Pressure> {
-        parse_pressure(&eitri::read_string(
-            b,
-            std::path::Path::new(&self.proc_root.join("pressure").join(what)),
-            eitri::SMALL_FILE,
-        )?)
-    }
-
-    /// The pressure of the user's own work: `app.slice` under the user manager (a shared machine's yardstick). None: this
-    /// host has no such slice (no user systemd, a container): there is no yardstick, which is no error.
-    pub fn app_pressure(&self, b: &saman::Blocking) -> io::Result<Option<Pressure>> {
-        match eitri::read_string(
-            b,
-            std::path::Path::new(&self.manager.join("app.slice/memory.pressure")),
-            eitri::SMALL_FILE,
-        )
-        .map_err(io::Error::from)
-        {
-            Ok(text) => parse_pressure(&text).map(Some),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e),
-        }
     }
 
     /// `/proc/sys/kernel/random/boot_id`.
@@ -648,58 +598,6 @@ pub struct PressureRead {
     pub jobs: std::collections::BTreeMap<String, JobRead>,
 }
 
-/// One line of a pressure file.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct PsiLine {
-    pub avg10: f64,
-    pub avg60: f64,
-    pub avg300: f64,
-    /// Microseconds stalled, in all.
-    pub total: u64,
-}
-
-/// A pressure file (`/proc/pressure/*`, a cgroup's `*.pressure`): `some`, and `full` where the kernel has it.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Pressure {
-    pub some: PsiLine,
-    pub full: Option<PsiLine>,
-}
-
-/// Reads the kernel's format: `some avg10=0.00 avg60=0.00 avg300=0.00 total=0`, then `full …`.
-pub fn parse_pressure(text: &str) -> io::Result<Pressure> {
-    let bad = || {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("not a pressure file: {text:?}"),
-        )
-    };
-    let line = |l: &str| -> Option<PsiLine> {
-        let mut p = PsiLine::default();
-        for kv in l.split_whitespace().skip(1) {
-            let (k, v) = kv.split_once('=')?;
-            match k {
-                "avg10" => p.avg10 = v.parse().ok()?,
-                "avg60" => p.avg60 = v.parse().ok()?,
-                "avg300" => p.avg300 = v.parse().ok()?,
-                "total" => p.total = v.parse().ok()?,
-                _ => {}
-            }
-        }
-        Some(p)
-    };
-    let mut out = Pressure::default();
-    let mut some = false;
-    for l in text.lines() {
-        if l.starts_with("some ") {
-            out.some = line(l).ok_or_else(bad)?;
-            some = true;
-        } else if l.starts_with("full ") {
-            out.full = Some(line(l).ok_or_else(bad)?);
-        }
-    }
-    if some { Ok(out) } else { Err(bad()) }
-}
-
 /// A kernel CPU list (`0-3,8,10-11`).
 pub fn parse_cpu_list(text: &str) -> io::Result<Vec<u32>> {
     let bad = || {
@@ -798,10 +696,7 @@ impl CgroupStat {
             limit: read("memory.max").map(|s| num(&s)).unwrap_or(0),
             cpu_usec: key(&read("cpu.stat").unwrap_or_default(), "usage_usec"),
             io_bytes: io_bytes(&read("io.stat").unwrap_or_default()),
-            memory_pressure: read("memory.pressure")
-                .ok()
-                .and_then(|t| parse_pressure(&t).ok())
-                .unwrap_or_default(),
+            memory_pressure: psi::read(b, &psi::cgroup(dir, psi::Kind::Memory)).unwrap_or_default(),
         })
     }
 
@@ -1365,6 +1260,7 @@ pub fn contract(b: &saman::Blocking, probe: &Probe, podman: &Path) -> Result<Fac
 #[cfg(test)]
 mod tests {
     use super::*;
+    use forseti::MachineRole;
 
     mod need;
     mod rk;
@@ -1697,9 +1593,9 @@ mod tests {
             }
         );
 
-        // the machine state: memory, pressure (the user's apps' only when the limits read them), boot
+        // the machine state: memory, boot, power; no pressure (the look's alone): a host with no pressure files still
+        // gives its machine
         let pr = d.path().join("proc");
-        eitri::fs::create_dir_all(b, pr.join("pressure")).unwrap();
         eitri::fs::create_dir_all(b, pr.join("sys/kernel/random")).unwrap();
         eitri::replace_file(b,
             std::path::Path::new(&pr.join("meminfo")),
@@ -1711,44 +1607,21 @@ mod tests {
             "b1\n".as_bytes(),
         )
         .unwrap();
-        for (f, s) in [("memory", "3.00"), ("cpu", "12.50"), ("io", "1.00")] {
-            eitri::replace_file(b, std::path::Path::new(&pr.join("pressure").join(f)), format!("some avg10={s} avg60=0.00 avg300=0.00 total=1\nfull avg10=0.50 avg60=0.00 avg300=0.00 total=1\n").as_bytes())
-            .unwrap();
-        }
-        eitri::fs::create_dir_all(b, d.path().join("mgr/app.slice")).unwrap();
-        eitri::replace_file(b,
-            std::path::Path::new(&d.path().join("mgr/app.slice/memory.pressure")),
-            "some avg10=7.00 avg60=0 avg300=0 total=0\n".as_bytes(),
-        )
-        .unwrap();
         let p = probe(&laptop);
-        let m = p
-            .machine(b, 1000, &Limits::for_role(MachineRole::Dedicated, 8192, 4))
-            .unwrap();
-        assert_eq!(
-            (
-                m.mem_total_mib,
-                m.mem_available_mib,
-                m.boot_id.as_str(),
-                m.now,
-                m.on_ac
-            ),
-            (8192, 4096, "b1", 1000, true)
-        );
-        assert_eq!(
-            (
-                m.psi.mem_some10,
-                m.psi.cpu_some10,
-                m.psi.io_full10,
-                m.psi.app_mem_some10
-            ),
-            (3.0, 12.5, 0.5, None)
-        );
-        let m = p
-            .machine(b, 1000, &Limits::for_role(MachineRole::Shared, 8192, 4))
-            .unwrap();
-        assert_eq!(m.psi.app_mem_some10, Some(7.0));
-        assert!(m.running.is_empty());
+        for role in [MachineRole::Dedicated, MachineRole::Shared] {
+            let m = p.machine(b, 1000, &Limits::for_role(role, 8192, 4)).unwrap();
+            assert_eq!(
+                (
+                    m.mem_total_mib,
+                    m.mem_available_mib,
+                    m.boot_id.as_str(),
+                    m.now,
+                    m.on_ac
+                ),
+                (8192, 4096, "b1", 1000, true)
+            );
+            assert!(m.running.is_empty());
+        }
     }).unwrap();
     }
 

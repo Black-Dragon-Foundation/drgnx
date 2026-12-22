@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::linux::psi;
 use crate::proto::telemetry::{Level, Marker, Range, Ranged, Sample};
 
 /// The rates the runner keeps (`runner.conf` `[telemetry]`, applied at once).
@@ -239,11 +240,13 @@ fn read<'a>(
     files.text(b, &mut slots[k], dir, name)
 }
 
+// The pressure files' names are the one PSI reader's (`crate::linux::psi`): this sampler is a view of them, for the
+// wire; no loop decides on what it reads.
 const RUNNER_FILES: [&str; 7] = [
     "meminfo",
-    "pressure/cpu",
-    "pressure/memory",
-    "pressure/io",
+    psi::SYSTEM_CPU,
+    psi::SYSTEM_MEMORY,
+    psi::SYSTEM_IO,
     "stat",
     "diskstats",
     "net/dev",
@@ -253,9 +256,9 @@ const TARGET_FILES: [&str; 8] = [
     "memory.current",
     "memory.peak",
     "memory.swap.current",
-    "cpu.pressure",
-    "memory.pressure",
-    "io.pressure",
+    psi::CGROUP_CPU,
+    psi::CGROUP_MEMORY,
+    psi::CGROUP_IO,
     "io.stat",
 ];
 /// A file that was not there is looked for again after this many samplings.

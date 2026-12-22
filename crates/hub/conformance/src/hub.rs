@@ -202,7 +202,7 @@ impl Root {
             eitri::fs::write(
                 b,
                 exec.join("test-machine.json"),
-                r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
+                r#"{
 "disk_free_gb": 1000, "disk_total_gb": 2000, "mem_available_mib": 65536}"#,
             ),
             "write the hub's quiet machine facts",
@@ -1810,19 +1810,18 @@ mod tests {
     }
 
     #[test]
-    fn a_scenario_hub_reads_a_quiet_machine_whatever_the_hosts_pressure() {
+    fn a_scenario_hub_reads_a_machine_of_room_whatever_the_hosts_disk_and_memory() {
         saman::entry(|b| {
-            // the local runner's probe (`sleipnir::linux::probe::Probe::machine`) reads `/proc/pressure` for admission,
-            // unless the exec folder holds a `test-machine.json` (`a_test_build_takes_the_machine_from_the_facts_file`)
+            // the local runner's probe (`sleipnir::linux::probe::Probe::machine`) reads the host's memory and disk for
+            // admission, unless the exec folder holds a `test-machine.json` (`a_test_build_takes_the_machine_from_the_facts_file`);
+            // the pressure is the look's, never this file's
             let root = Root::new(b).unwrap();
             root.base_env(b, vec![]);
             let file = root.path().join("state/drgnx/hub/exec/test-machine.json");
             let text = eitri::read_string(b, &file, eitri::SMALL_FILE)
                 .unwrap_or_else(|e| panic!("no quiet machine at {}: {e}", file.display()));
             let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-            for k in ["mem_some10", "cpu_some10", "io_full10"] {
-                assert_eq!(v["psi"][k].as_f64(), Some(0.0), "{k}");
-            }
+            assert!(v.get("psi").is_none(), "{v}");
             assert!(v["mem_available_mib"].as_u64() >= Some(32768));
             assert!(v["disk_free_gb"].as_u64() >= Some(100));
         })
