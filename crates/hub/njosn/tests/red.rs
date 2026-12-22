@@ -49,16 +49,22 @@ struct Seen {
 }
 
 impl Seen {
+    /// The calls in the order of their numbers, as the reducer reads them: the events of two answering threads arrive in
+    /// any order.
     fn calls(&self) -> Vec<&Call> {
-        self.events
+        let mut calls: Vec<&Call> = self
+            .events
             .iter()
             .filter_map(|e| match e {
                 Event::Call(c) => Some(c),
                 _ => None,
             })
-            .collect()
+            .collect();
+        calls.sort_by_key(|c| c.seq);
+        calls
     }
 
+    /// The first call at PATH.
     fn call_at(&self, path: &str) -> Option<&Call> {
         self.calls()
             .into_iter()
