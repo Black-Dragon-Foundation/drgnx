@@ -27,8 +27,9 @@ pub struct GuardLimits {
     pub cpu_floor: f64,
     /// The CPU time the job may use, in CPU seconds, from its history ([`forseti::history::cpu_limit_s`]); none: no such
     /// limit (too little history, or a host that cannot read the CPU time of the job's processes). It counts the CPU
-    /// since the job's last row (its start, before any): a job whose report passes rows makes progress, whatever CPU its
-    /// rows take.
+    /// since the job's last row, and only from its first row: a job whose report passes rows makes progress, whatever CPU
+    /// its rows take, and the stretch before the first row (a build, warm or cold) is no work comparable across runs: the
+    /// stall and silent rules guard it.
     pub cpu_s: Option<u64>,
     /// How many runs of its history [`GuardLimits::cpu_s`] came from, for the stop's words (0: not known).
     pub cpu_runs: u32,
@@ -110,7 +111,7 @@ pub struct Stop {
     pub cpu: Option<CpuUse>,
 }
 
-/// What a [`Rule::Cpu`] stop saw: the CPU seconds the job used since its last row (its start, before any), its limit,
+/// What a [`Rule::Cpu`] stop saw: the CPU seconds the job used since its last row, its limit,
 /// and how many runs of its history the limit came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CpuUse {
@@ -132,8 +133,8 @@ pub struct Tracker {
     thrash_since: Option<Duration>,
     /// The share of one core the job used over the last reading's window.
     cpu_share: f64,
-    /// The slice's `cpu.stat usage_usec` at the job's last row (at its first reading, before any row): the CPU rule
-    /// reads what the job used since then.
+    /// The slice's `cpu.stat usage_usec` at the job's last row: the CPU rule reads what the job used since then (it is
+    /// armed only from the first row).
     start_cpu: u64,
 }
 
@@ -239,6 +240,7 @@ impl Tracker {
         let used = r.cpu_usec.saturating_sub(self.start_cpu);
         if let Some(limit) = l.cpu_s
             && r.cpu_usec > 0
+            && r.rows > 0
             && used >= limit.saturating_mul(1_000_000)
         {
             return Some(Stop {
@@ -300,7 +302,7 @@ pub fn log_line(s: &Stop) -> String {
 /// A CPU stop in words: the use since the last row, the limit, and the runs it came from.
 fn cpu_words(c: &CpuUse) -> String {
     format!(
-        "{} CPU s since its last row (its start, before any), over its limit {} CPU s from {} runs of its history",
+        "{} CPU s since its last row, over its limit {} CPU s from {} runs of its history",
         c.used_s, c.limit_s, c.runs
     )
 }
@@ -877,13 +879,18 @@ mod tests {
             ..GuardLimits::defaults(3600)
         };
         let run_with = |cpu_per_minute: u64, minutes: u64| {
-            let mut t = Tracker::new(Reading::default());
+            // past its first row at the start, so the rule is armed
+            let mut t = Tracker::new(Reading {
+                rows: 1,
+                ..Reading::default()
+            });
             for m in 1..=minutes {
                 let r = Reading {
                     at: Duration::from_secs(m * 60),
                     // output every minute: the stall and silent rules stay out of it
                     log_bytes: m,
                     cpu_usec: m * cpu_per_minute,
+                    rows: 1,
                     ..Reading::default()
                 };
                 if let Some(s) = t.see(r, &l) {
@@ -953,6 +960,43 @@ mod tests {
                 && line.contains("12 runs"),
             "{line}"
         );
+    }
+
+    /// [D] pure (gate c52-sm, 2026-12-22: three conformance shards stopped as stuck (cpu) before their first row, their
+    /// cargo build colder than its history): the stretch before a job's first row (its build) is no work comparable
+    /// across runs, so the CPU rule is armed only from the first row; before it the stall and silent rules guard the
+    /// build. From the first row the budget counts per row, as before.
+    #[test]
+    fn the_cpu_rule_is_armed_only_from_the_first_row() {
+        let l = GuardLimits {
+            cpu_s: Some(100),
+            cpu_runs: 12,
+            ..GuardLimits::defaults(3600)
+        };
+        let mut t = Tracker::new(Reading::default());
+        let at = |m: u64, rows: u64| Reading {
+            at: Duration::from_secs(m * 60),
+            log_bytes: m,
+            cpu_usec: m * MINUTE_USEC * 3 / 2,
+            rows,
+            ..Reading::default()
+        };
+        // the build: 10 minutes at a core and a half (900 CPU s), new lines each minute, no row
+        for m in 1..=10 {
+            assert_eq!(
+                t.see(at(m, 0), &l),
+                None,
+                "minute {m}: the build, before any row"
+            );
+        }
+        // the first row: the budget counts from it
+        assert_eq!(t.see(at(11, 1), &l), None);
+        assert_eq!(t.see(at(12, 1), &l), None, "90 CPU s since the row");
+        let s = t
+            .see(at(13, 1), &l)
+            .expect("a spinner after its first row is stopped");
+        assert_eq!(s.rule, Rule::Cpu);
+        assert_eq!(s.cpu.map(|c| c.used_s), Some(180));
     }
 
     /// [D] With history the wall is three p95s, at most the pack's maximum; without, the pack's.

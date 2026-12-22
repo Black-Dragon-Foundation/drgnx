@@ -178,7 +178,11 @@ impl<W: Write + 'static> Serve<W> {
         let Some(tx) = self.events.clone() else {
             // driven by hand, the work and THEN run on this thread, which no runtime owns
             return saman::entry(|b| {
-                let done = work(b);
+                // the work is the class's, off the loop's mark; THEN is the loop's
+                let done = {
+                    let _off = saman::plane::off();
+                    work(b)
+                };
                 then(self, b, Ok(done))
             })
             .unwrap_or_else(|e| {

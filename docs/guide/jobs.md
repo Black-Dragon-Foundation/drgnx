@@ -266,7 +266,7 @@ while the disk is quiet:
 | `step` | 1 | how many more merges may run at once after a merge that ended well |
 | `max` | 4 | the most merges at once |
 | `stack-max` | 8 | the most layers a new job stacks on instead of waiting for a merge (the file system may allow fewer) |
-| `drain-at` | half the stack bound, at least 2 | the stack depth at which a folder takes no new stacked job until its merge |
+| `drain-at` | half the stack bound, at least 2 | the stack depth at which a folder's merge runs as soon as no job holds it (new jobs still stack on it up to the stack bound) |
 
 `jobs why J` shows the sizing of a job's key, from the same figure that its grant holds: `estimate for a cold run: memory
 p95 17000 MiB, wall p95 600 s, parallelism 6` (or `unknown`), the `need` (`need: 17000 MiB (the memory p95 of its key)`,

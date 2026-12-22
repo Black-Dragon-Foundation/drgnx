@@ -46,6 +46,14 @@ pub fn enter(name: &'static str) -> Plane {
     }
 }
 
+/// This thread is no control-plane thread until the guard drops: the work of a blocking class that a test, driving its
+/// owner by hand, runs on the owner's own thread (the work is the class's, never the plane's).
+pub fn off() -> Plane {
+    Plane {
+        before: PLANE.with(|p| p.replace(None)),
+    }
+}
+
 /// FUT, with the mark NAME on the thread only while FUT is polled: an async owner (the registry's turn of a runner)
 /// is on the control plane in each of its steps, and the thread is free again between them.
 pub async fn marked<F: std::future::Future>(name: &'static str, fut: F) -> F::Output {
@@ -115,6 +123,11 @@ mod tests {
             text.contains("eitri::remove_dir_all") && text.contains("`owner`"),
             "{text}"
         );
+        // the work of a blocking class run by hand on the marked thread is no fault
+        let off = off();
+        check("eitri::remove_dir_all");
+        drop(off);
+        assert_eq!(on(), Some("owner"));
         drop(guard);
         assert_eq!(on(), None);
         check("after the guard");
