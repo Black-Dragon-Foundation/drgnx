@@ -258,7 +258,8 @@ fn a_retention_that_stopped_part_way_runs_again_at_the_next_start() {
             for _ in 0..6 {
                 again.flush().await;
             }
-            assert_eq!(events_before(&again, cut).await, 1);
+            // the job that is still there: its row is moved to just before the cut of this run
+            assert_eq!(events_before(&again, cut + 60).await, 1);
             assert_eq!(last_whole_run(&again).await, Some((now + 60).to_string()));
         })
     })
