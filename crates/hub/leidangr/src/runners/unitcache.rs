@@ -7,14 +7,16 @@
 //! A job the cache cannot serve (no listing, a reader that fails, a restarted hub that lost the frozen tree's files)
 //! answers `none`: the runner runs the job whole and nothing is recorded.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use forseti::dialect;
 use forseti::passkey::{self, Extras, Plan, PlanIn, TreeFile, UnitDef};
 use forseti::stage::{KeyCfg, StageId};
+use forseti::unitkey::{self, KeyParts, UnitView, Unkeyed};
 use forseti::{Canon, Row, RowVerdict};
 use serde::{Deserialize, Serialize};
+use sleipnir::proto::ProgramDigest;
 
 use super::queue::ROWS;
 
@@ -40,6 +42,9 @@ pub struct UnitCache {
     /// so the record `jobs green` asks for gets written.
     #[serde(default)]
     pub whole_if_missing: bool,
+    /// An output-keyed stage: what the runner is told (`units-ask`). None for a declared or traced stage.
+    #[serde(default)]
+    pub output: Option<sleipnir::proto::OutputSpec>,
     /// The tree the keys are of (the frozen tree's key): what the unit list is stored under.
     pub tree_key: String,
     /// The files (path, mode, git blob id) of the frozen tree's files, for the keys; not in the job's row (the store's `job_units`).
@@ -48,10 +53,20 @@ pub struct UnitCache {
 }
 
 /// What a listed stage ran, kept until its job ends.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Run {
     pub units: Vec<UnitDef>,
+    /// The key a pass of each unit is recorded at: the declared key, or for an output-keyed stage the output key.
     pub keys: BTreeMap<String, String>,
+    /// An output-keyed stage: the tree key of every unit (level 1). A unit that passes also records a row at this key.
+    pub tree_keys: BTreeMap<String, String>,
+    /// An output-keyed stage: the parts of each unit's output key, kept for `jobs why`.
+    pub parts: BTreeMap<String, KeyParts>,
+    /// An output-keyed stage: the units that had a record at their output key. They do not run; their tree row is written
+    /// at the job's end.
+    pub tree_only: Vec<String>,
+    /// An output-keyed stage: why a unit has no output key (no row of any kind is written for it).
+    pub no_key: Vec<(String, Unkeyed)>,
     /// The units a pass records.
     pub record: Vec<String>,
     /// The units that had a record (the stage's `cached` count).
@@ -63,21 +78,21 @@ pub struct Run {
 }
 
 /// The hub's answer to `units`: the command to run (none: the job as it is) and what to keep for the job's end.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Answer {
     pub argv: Option<Vec<String>>,
     /// Every unit has a record: nothing runs, and the attempt passes without its row expectations.
     pub skip: bool,
+    /// An output-keyed stage's level 1 missed: the runner builds first and answers `units` again.
+    pub then_build: bool,
+    /// The resolved view of each unit that runs (an output-keyed stage's level 2).
+    pub views: Vec<UnitView>,
     pub run: Option<Run>,
 }
 
 impl Answer {
     fn off() -> Answer {
-        Answer {
-            argv: None,
-            skip: false,
-            run: None,
-        }
+        Answer::default()
     }
 }
 
@@ -161,6 +176,7 @@ impl UnitCache {
             template: template.to_vec(),
             filtered,
             whole_if_missing: false,
+            output: None,
             tree_key: tree_key.to_string(),
             files: Some(files),
         })
@@ -284,9 +300,44 @@ pub fn answer_at(
     let Ok(units) = read_units(&uc.reader, text) else {
         return Answer::off();
     };
+    let q = Ask {
+        fresh,
+        now,
+        have,
+        facts,
+    };
+    answer_keyed(uc, id, units, &q, None)
+}
+
+/// What a lookup reads: `--fresh`, the time, the record of a unit at a key (HAVE) and the runner's key facts.
+#[derive(Clone, Copy)]
+pub struct Ask<'a> {
+    pub fresh: bool,
+    pub now: u64,
+    pub have: &'a dyn Fn(&str, &str) -> Option<u64>,
+    pub facts: Option<&'a BTreeMap<String, String>>,
+}
+
+/// [`answer_at`] over the listed UNITS, with the keys of the units given by the caller (an output-keyed stage's tree keys,
+/// for a runner that makes no views: it works as a declared stage over those keys).
+fn answer_keyed(
+    uc: &UnitCache,
+    id: &StageId,
+    units: Vec<UnitDef>,
+    q: &Ask<'_>,
+    given: Option<BTreeMap<String, String>>,
+) -> Answer {
+    let Ask {
+        fresh,
+        now,
+        have,
+        facts,
+    } = *q;
     let traced = id.recorded.is_some();
     let fixed = facts.and_then(|f| id.fixed_part(f));
-    let keys = if traced {
+    let keys = if let Some(given) = given {
+        given
+    } else if traced {
         units
             .iter()
             .map(|u| (u.name.clone(), fixed.clone().unwrap_or_default()))
@@ -336,7 +387,9 @@ pub fn answer_at(
                     cached,
                     whole: uc.whole_key(id),
                     fixed: fixed.clone(),
+                    ..Run::default()
                 }),
+                ..Answer::default()
             };
         }
         Plan::Run {
@@ -347,27 +400,9 @@ pub fn answer_at(
             select: Some(chosen),
             record,
         } => {
-            let pairs: Vec<(String, String)> = units
-                .iter()
-                .filter(|u| chosen.contains(&u.name))
-                .map(|u| (u.name.clone(), u.dir.clone()))
-                .collect();
-            let selector = uc
-                .dialect
-                .as_deref()
-                .and_then(|d| dialect::by_name(d).ok())
-                .and_then(|d| d.unit_selector(&pairs).ok());
-            let (Some(items), true) = (selector, uc.template.iter().any(|a| a == ROWS)) else {
+            let Some(out) = selected(uc, &units, &chosen) else {
                 return Answer::off();
             };
-            let mut out = vec![];
-            for a in &uc.template {
-                if a == ROWS {
-                    out.extend(items.iter().cloned());
-                } else {
-                    out.push(a.clone());
-                }
-            }
             (out, record)
         }
     };
@@ -390,8 +425,336 @@ pub fn answer_at(
             cached,
             whole: uc.whole_key(id),
             fixed,
+            ..Run::default()
         }),
+        ..Answer::default()
     }
+}
+
+/// The job's command for the units CHOSEN: its template with `{rows}` replaced by the dialect's selector of those units.
+/// None: the stage has no dialect, or its template has no `{rows}`.
+fn selected(uc: &UnitCache, units: &[UnitDef], chosen: &[String]) -> Option<Vec<String>> {
+    let pairs: Vec<(String, String)> = units
+        .iter()
+        .filter(|u| chosen.contains(&u.name))
+        .map(|u| (u.name.clone(), u.dir.clone()))
+        .collect();
+    let selector = uc
+        .dialect
+        .as_deref()
+        .and_then(|d| dialect::by_name(d).ok())
+        .and_then(|d| d.unit_selector(&pairs).ok());
+    let (Some(items), true) = (selector, uc.template.iter().any(|a| a == ROWS)) else {
+        return None;
+    };
+    let mut out = vec![];
+    for a in &uc.template {
+        if a == ROWS {
+            out.extend(items.iter().cloned());
+        } else {
+            out.push(a.clone());
+        }
+    }
+    Some(out)
+}
+
+/// The unit NAME and every unit it uses, directly or not.
+fn closure(units: &[UnitDef], name: &str) -> BTreeSet<String> {
+    let mut seen = BTreeSet::new();
+    let mut todo = vec![name.to_string()];
+    while let Some(n) = todo.pop() {
+        if !seen.insert(n.clone()) {
+            continue;
+        }
+        if let Some(u) = units.iter().find(|u| u.name == n) {
+            todo.extend(u.deps.iter().cloned());
+        }
+    }
+    seen
+}
+
+/// Level 1 of an output-keyed stage: the answer to a runner's listing TEXT. Every unit has a record at its tree key: the
+/// attempt passes with no build. Else the runner builds first (`then_build`) and answers `units` again; a runner that
+/// makes no views gets level 1 only and runs as a declared stage over the tree keys (M5). A stage that is not
+/// output-keyed has [`answer_at`]'s answer.
+pub fn answer_listed(uc: &UnitCache, id: &StageId, text: &str, q: &Ask<'_>) -> Answer {
+    if id.output.is_none() {
+        return answer_at(uc, id, text, q.fresh, q.now, q.have, q.facts);
+    }
+    if uc.filtered {
+        return Answer::off();
+    }
+    let Ok(units) = read_units(&uc.reader, text) else {
+        return Answer::off();
+    };
+    let Some(facts) = q.facts else {
+        return Answer::off();
+    };
+    let Some(fixed) = id.fixed_part(facts) else {
+        return Answer::off();
+    };
+    let scheme = unitkey::scheme_of(facts);
+    let tree_keys: BTreeMap<String, String> = units
+        .iter()
+        .map(|u| {
+            (
+                u.name.clone(),
+                unitkey::tree_key(&scheme, &fixed, &uc.tree_key, &u.name),
+            )
+        })
+        .collect();
+    if !(unitkey::can_view(facts) && uc.output.is_some()) {
+        return answer_keyed(uc, id, units, q, Some(tree_keys));
+    }
+    let plan = passkey::plan(&PlanIn {
+        keys: Some(&tree_keys),
+        fresh: q.fresh,
+        filtered: false,
+        max_age: uc.max_age,
+        now: q.now,
+        has_dialect: uc.dialect.is_some(),
+        select_all: uc.select_all,
+        have: q.have,
+    });
+    let have = q.have;
+    let cached_of = |record: &[String]| -> Vec<String> {
+        if q.fresh {
+            return vec![];
+        }
+        units
+            .iter()
+            .map(|u| u.name.clone())
+            .filter(|u| {
+                !record.contains(u) && tree_keys.get(u).is_some_and(|k| have(u, k).is_some())
+            })
+            .collect()
+    };
+    match plan {
+        Plan::Off => Answer::off(),
+        // nothing runs and nothing is built: every row is there already
+        Plan::Cached => {
+            let cached = cached_of(&[]);
+            Answer {
+                skip: true,
+                run: Some(Run {
+                    units,
+                    cached,
+                    tree_keys,
+                    ..Run::default()
+                }),
+                ..Answer::default()
+            }
+        }
+        Plan::Run { record, .. } => {
+            let cached = cached_of(&record);
+            Answer {
+                then_build: true,
+                run: Some(Run {
+                    units,
+                    record,
+                    cached,
+                    tree_keys,
+                    ..Run::default()
+                }),
+                ..Answer::default()
+            }
+        }
+    }
+}
+
+/// What the runner's second `units` says: the programs it hashed, the units it could not make keys for, and why it
+/// failed as a whole (the executables command or the hashing).
+pub struct Built<'a> {
+    pub programs: &'a [ProgramDigest],
+    pub no_key: &'a [(String, Unkeyed)],
+    pub err: Option<&'a str>,
+}
+
+/// Level 2 of an output-keyed stage: HELD is what level 1 kept (its units, the units that missed at their tree keys in
+/// `record`, the tree keys), BUILT what the build made. Each unit that missed gets its view and its output key; one with
+/// a record at that key does not run (its tree row is written at the job's end). The rest run with the resolved views.
+/// A unit that cannot be keyed has a typed reason, runs, and is recorded under no key; when such a unit runs, no view is
+/// made at all (a program outside the table would be refused) and the job runs as it is.
+pub fn answer_built(
+    uc: &UnitCache,
+    id: &StageId,
+    held: &Run,
+    built: &Built<'_>,
+    q: &Ask<'_>,
+) -> Answer {
+    let (Some(cfg), Some(facts), Some(files)) =
+        (id.output.as_deref(), q.facts, uc.files.as_deref())
+    else {
+        return Answer::off();
+    };
+    let Some(fixed) = id.fixed_part(facts) else {
+        return Answer::off();
+    };
+    let scheme = unitkey::scheme_of(facts);
+    let units = &held.units;
+    let candidates = &held.record;
+    let mut no_key: Vec<(String, Unkeyed)> = vec![];
+    let mut programs = unitkey::UnitPrograms::default();
+    if let Some(e) = built.err {
+        for u in candidates {
+            no_key.push((u.clone(), Unkeyed::ProgramsUnknown(e.to_string())));
+        }
+    } else {
+        for p in built.programs {
+            programs
+                .by_unit
+                .entry(p.unit.clone())
+                .or_default()
+                .push(unitkey::Program {
+                    kind: p.kind,
+                    path: p.path.clone(),
+                    sha256: p.sha256.clone(),
+                });
+        }
+        for (u, why) in built.no_key {
+            no_key.push((u.clone(), why.clone()));
+        }
+    }
+    let out_digests: Vec<(String, String)> = built
+        .programs
+        .iter()
+        .map(|p| (p.path.clone(), p.sha256.clone()))
+        .collect();
+    let mut views: BTreeMap<String, UnitView> = BTreeMap::new();
+    let mut parts: BTreeMap<String, KeyParts> = BTreeMap::new();
+    // every unit has a view (a job that runs whole shows each unit's programs to the wrapper); the units that missed at
+    // their tree keys have a key as well
+    for def in units {
+        let name = &def.name;
+        let wants_key = candidates.contains(name);
+        if wants_key && no_key.iter().any(|(u, _)| u == name) {
+            continue;
+        }
+        let mut extra = cfg.extra_all.clone();
+        for (u, e) in &cfg.extra {
+            if u == name {
+                extra.extend(e.iter().cloned());
+            }
+        }
+        let spec = unitkey::ViewSpec {
+            unit: name.clone(),
+            folder: def.dir.clone(),
+            extra,
+            git: cfg.git.contains(name),
+            stage_files: cfg.stage_files.clone(),
+        };
+        let view = unitkey::resolve_view(&spec, &programs, &closure(units, name));
+        if !wants_key {
+            views.insert(name.clone(), view);
+            continue;
+        }
+        match unitkey::output_key(&scheme, &fixed, &view, files, &out_digests, None) {
+            Some(p) => {
+                parts.insert(name.clone(), p);
+                views.insert(name.clone(), view);
+            }
+            None => no_key.push((
+                name.clone(),
+                Unkeyed::ProgramUnknown(format!(
+                    "the view of `{name}` has an entry with no digest, or it needs the commit id"
+                )),
+            )),
+        }
+    }
+    let keys: BTreeMap<String, String> = parts
+        .iter()
+        .map(|(u, p)| (u.clone(), p.key.clone()))
+        .collect();
+    let have = q.have;
+    let hit = |u: &String| {
+        !q.fresh
+            && keys.get(u).is_some_and(|k| {
+                have(u, k).is_some_and(|at| passkey::fresh_enough(at, q.now, uc.max_age))
+            })
+    };
+    let to_run: Vec<String> = candidates.iter().filter(|u| !hit(u)).cloned().collect();
+    let tree_only: Vec<String> = candidates.iter().filter(|u| hit(u)).cloned().collect();
+    // the units a pass records: the keyed ones that run
+    let record: Vec<String> = to_run
+        .iter()
+        .filter(|u| keys.contains_key(*u))
+        .cloned()
+        .collect();
+    let base = Run {
+        units: units.clone(),
+        keys: keys.clone(),
+        tree_keys: held.tree_keys.clone(),
+        parts: parts.clone(),
+        tree_only: tree_only.clone(),
+        no_key: no_key.clone(),
+        record: record.clone(),
+        cached: tree_only.clone(),
+        ..Run::default()
+    };
+    if to_run.is_empty() {
+        return Answer {
+            skip: true,
+            run: Some(base),
+            ..Answer::default()
+        };
+    }
+    let selecting = uc.dialect.is_some() && !uc.select_all;
+    let chosen = if selecting {
+        to_run.clone()
+    } else {
+        units.iter().map(|u| u.name.clone()).collect()
+    };
+    let argv = if selecting {
+        selected(uc, units, &to_run)
+    } else {
+        Some(whole(&uc.template))
+    };
+    let Some(argv) = argv else {
+        return Answer::off();
+    };
+    // every process of a unit that runs needs its view: one unit with no key and a run means no view for any
+    let unkeyed_runs = chosen.iter().any(|u| !views.contains_key(u));
+    if unkeyed_runs {
+        return Answer {
+            argv: Some(argv),
+            run: Some(Run {
+                keys: BTreeMap::new(),
+                record: vec![],
+                parts: BTreeMap::new(),
+                tree_only: vec![],
+                tree_keys: BTreeMap::new(),
+                ..base
+            }),
+            ..Answer::default()
+        };
+    }
+    Answer {
+        argv: Some(argv),
+        views: chosen
+            .iter()
+            .filter_map(|u| views.get(u).cloned())
+            .collect(),
+        run: Some(base),
+        ..Answer::default()
+    }
+}
+
+/// The units whose view could not be made, from the `view_failures` of an attempt's RESULT (the runner read the records
+/// that its wrapper left, one for each unit): `ViewFailed("STEP: ERROR")` for each unit.
+pub fn view_failures(result: &serde_json::Value) -> BTreeMap<String, Unkeyed> {
+    let Some(list) = result["view_failures"].as_array() else {
+        return BTreeMap::new();
+    };
+    list.iter()
+        .filter_map(|f| {
+            let unit = f["unit"].as_str()?;
+            let (step, error) = (f["step"].as_str()?, f["error"].as_str()?);
+            Some((
+                unit.to_string(),
+                Unkeyed::ViewFailed(format!("{step}: {error}")),
+            ))
+        })
+        .collect()
 }
 
 /// The units RUN records for a job that ended as PASSED (with the exit code EXIT), from its ROWS: each unit's key and
@@ -461,6 +824,7 @@ pub fn rows_of(result: &serde_json::Value) -> Vec<Row> {
 mod tests {
     use super::*;
 
+    mod ok;
     mod rk;
 
     const METADATA: &str = "hub-core crates/hub/core\n\

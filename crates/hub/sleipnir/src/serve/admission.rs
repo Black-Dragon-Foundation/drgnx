@@ -81,8 +81,8 @@ fn refuse(r: JobRef, why: impl Into<String>, reason: Option<forseti::WaitReason>
 }
 
 /// The helpers a Linux runner bundle holds next to `sleipnir` (the list of the hub's `runners::bundle`, which a test of
-/// the hub keeps equal to the bundle script's): the key helper and the file-read recorder's shim.
-const BUNDLE_HELPERS: [&str; 2] = ["drgnx-key", "drgnx-njosn"];
+/// the hub keeps equal to the bundle script's): the key helper, the file-read recorder's shim and the view wrapper.
+const BUNDLE_HELPERS: [&str; 3] = ["drgnx-key", "drgnx-njosn", "drgnx-view"];
 
 /// The job and input key of attempt L when it reads a slot of family FAMILY, none when it does not. A started attempt
 /// reads the instance it leased; an admitted one that has not started reads none yet, but it will lease one at its

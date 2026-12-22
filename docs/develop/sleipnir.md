@@ -604,7 +604,7 @@ hub's `JobNetwork` (docs/develop/hub.md). A sidecar's image is imported from the
 
 ## The runner bundle
 
-`bash xtask/runner-bundle.sh [--arch x86_64|aarch64]` builds `sleipnir`, `drgnx-key`, the recorder `drgnx-njosn` and the relay sidecar `drgnx-px` (kept in the bundle as `drgnx-px-<arch>-linux-musl`) static (Rust's
+`bash xtask/runner-bundle.sh [--arch x86_64|aarch64]` builds `sleipnir`, `drgnx-key`, the recorder `drgnx-njosn`, the view wrapper `drgnx-view` and the relay sidecar `drgnx-px` (kept in the bundle as `drgnx-px-<arch>-linux-musl`) static (Rust's
 self-contained musl targets, release) into `target/bundle/<arch>/`, and checks each with `file`. The host's
 architecture is the default; `install.sh` builds that one, and CI's container lane builds both. `ring` (the TLS of
 `bifrost`'s client, which `sleipnir` downloads with) compiles C for the musl target: when no `CC_<triple>` is set and
@@ -1711,7 +1711,7 @@ The hub and a runner talk over the hub's SSH sessions to the runner: the control
 and stdout) carries every job's frames, its logs and its keys; the bulk channels carry `blob` and `bundle` frames in
 the same format. A test (`proto::shape`) keeps the wire's shape and the number together: it hashes the sources of the
 frames, and a change of a shape without a new `PROTO_VERSION` and a new row of its table fails. The health canary
-also proves the bundle: a runner that runs from a bundle without `drgnx-key` or `drgnx-njosn` refuses the canary with
+also proves the bundle: a runner that runs from a bundle without `drgnx-key`, `drgnx-njosn` or `drgnx-view` refuses the canary with
 the file's name, and the health check fails with that text. `PROTO_VERSION` is checked at `hello`: a runner of another version answers with its own, and the
 hub copies its bundle before it sends work. Version 6: `pins` carries `user` (the user's pins, which the runner's plan
 keeps over the owner's quota; a queued job's need is `pinned` only) and the `probe-result`'s facts carry `net`.
@@ -1801,6 +1801,82 @@ does not parse.
 while the codec writes a frame (a thread-local flag the writer sets); anywhere else serde fails on it, so it can't
 reach a log or a file by way of `serde_json`. The writer's and the reader's line buffers are zeroed after a key frame,
 and the value is zeroed when the frame drops.
+
+### The units round trip
+
+The three `units` frames, for a stage that keeps pass records per unit, have two phases when the stage has output keys
+(`keys = "output"`, protocol 19; the guide is `docs/guide/job-packs.md`, "Output keys"):
+
+1. **Listed.** `units-ask` carries `argv` (the units command) and `output` (an `OutputSpec`: the stage's `build` argv, the
+   preset's `executables` command, the name of the environment variable that puts the view program in front of each test
+   process, and the arguments of a test listing). The runner answers `units` with `phase: listed` and the text, as
+   before. The hub keys every unit by its tree (the tree key) and answers `units-plan`: `skip` when every unit has a
+   record, `then: build` when one has none, or the command to run.
+2. **Built.** On `then: build` the runner runs the `build` argv as the first phase of the attempt, runs the `executables`
+   command, hashes each listed file and answers `units` again with `phase: built`, `programs` (a `ProgramDigest` each:
+   unit, kind, path relative to its output folder and sha256) and `no_key` (a typed reason for each unit that has no
+   key). The hub keys every unit by its programs (the output key) and answers `units-plan` with the command to run and
+   `views` (the resolved `forseti::unitkey::UnitView` of each unit that runs, which the runner binds as they are), or
+   `skip`.
+
+The runner keeps one state for each waiting attempt (`serve::phase::Phase`, one `transition`, no I/O in it): `ParkedListed`
+(waits for the plan after the listing), `Building` (the build runs on the attempt's class), `Hashing` (the container lists
+and hashes the programs: the folders are overlay layers, so the container's merged view is the source) and `ParkedBuilt`
+(waits for the plan after the digests). The events are the plan, the build's end, the hashes, the deadline and the stop;
+each state has a reason (`reason()`), and every state ends at a pass, a red, a run or a cancel. The states are in memory:
+a restarted runner has none, and the hub's attempt ends as for any lost attempt. A runner that makes no views, and a stage
+with no output keys, never build first: a plan with `then: build` runs the job whole. A red build ends the attempt red
+(its log is the attempt's log, appended at the build's end) and sends no second `units`. A cancelled build is not killed:
+it runs to its end and its answer finds no state.
+
+A frame of an older protocol has none of the new fields: `output` is `None`, `phase` is `listed`, `programs`, `no_key`
+and `views` are empty and `then` is `None`, so an older runner or hub keeps the declared keys. A probe's facts carry
+`view` (the runner can make a per-unit view) and `view_digest` (the sha256 of its `drgnx-view` program); a runner with
+`view = false` gets the tree key only.
+
+### The view (`view`, `drgnx-view`)
+
+The view is a mount namespace for each test process of an output-keyed stage: it shows the process's unit only the
+entries that the unit's key holds (design `docs/specs/drgnx/2026-12-21-unit-keys-design.md`, section 6). The runner
+mounts the static binary `drgnx-view` (a binary of sleipnir, code in `sleipnir::view`, `view::sys` is its syscall seam)
+at `/run/drgnx/view` and the table at `/run/drgnx/view.d`, and sets the preset's `view-hook` variable (for cargo:
+`CARGO_TARGET_*_RUNNER`) to the binary, so each test starts as `drgnx-view EXE ARGS…`.
+
+- **The table** has one file for each unit executable, named by the sha256 of the executable's path (`entry_name`). It
+  holds the executable's sha256 and the `UnitView` that the hub resolved (the runner copies it, it computes no entry).
+  `mounts.json` (`MountClasses`) says which mount points of the container are the tree (`/work`), the output folder
+  (`/outputs`), the git folders, the covered cache and runner mounts, and the scratch folders.
+- **The steps** (`enter`): the wrapper reads its file, hashes the executable and compares (a mismatch ends with code 1 and
+  `drgnx view: EXE is not the program that was hashed`; no file: `... is no listed unit executable`). It then records
+  its capability sets, uid, gid and working folder; `unshare(CLONE_NEWUSER | CLONE_NEWNS)`; writes `deny` to
+  `setgroups`, then the identity `uid_map` and `gid_map`; makes the mounts private; replaces the tree and the output
+  folder each by a new tmpfs that holds only the unit's entries, as read-only mounts; covers the git folders (unless
+  `git = true`) and the cache and runner mounts with an empty read-only tmpfs; gives `/tmp` and `/dev/shm` a new tmpfs;
+  does `chdir` to the recorded folder again (without this, `..` from the old working folder reaches the full tree);
+  marks every descriptor above 2 close-on-exec; sets the capability sets back; writes the line
+  `drgnx view: unit U sees only: PATHS (…)` to stderr; and `exec`s the program through the descriptor that it hashed
+  (`execveat` with `AT_EMPTY_PATH`, so the program cannot change between the check and the exec). A failed step ends with
+  `drgnx view: cannot make the view of UNIT: STEP: ERRNO` and code 1 (the line is for people).
+- **The failure record**: the same failure is also a record for the runner. The runner mounts the attempt's folder
+  `view-failures` writable at `/run/drgnx/view.f` (`DRGNX_VIEW_FAILURES` names another, for a test); the wrapper makes
+  one file there for each unit, named by the sha256 of the unit's name, with one JSON line `{unit, step, error}` (the
+  first failure of a unit stays, so the folder holds at most one small file for each unit). At the attempt's end
+  `Pump::finished` reads the folder (at most 1000 files of 4 KiB; a file that is no record is left out) and puts them
+  in the result as `view_failures`; the hub keeps no pass of those units (`unitcache::view_failures`) and says so in
+  the stage's warning. No log text is parsed.
+- **The mounts** use the kernel's detached mounts: `open_tree` clones a folder, `mount_setattr` sets read-only on the
+  clone only (the locked flags of the container's mounts stay as they are), `move_mount` puts it in its place. No folder
+  for staging is needed. An entry that is not in the tree shows nothing; an entry inside another entry is shown with it.
+- **A listing** (an argument in the preset's `view-skip-args`, for cargo `--list`) runs the checked program in the full
+  mount namespace: it names the tests and gives no result.
+- **The probe**: `drgnx-view --probe` ends 0 when the host lets the process make these namespaces. A runner's facts
+  carry the answer (`view`) and the sha256 of the binary (`view_digest`, `view::host_probe`, run next to the runner's own
+  program). A runner that answers false gets the tree key only (design M5).
+- **Written risks** (design 6.6 and 6.8): the test is one user namespace deeper (`setgroups` gives `EPERM`; files of
+  other host uids show as `nobody`); a program must be an ELF binary (`execveat` of a script on a close-on-exec
+  descriptor fails); the container's pid namespace is shared (`/proc/<pid>/root` reaches the full tree); the loopback is
+  shared. The programs are hashed at each start; `view::bench::enter_cost` (a row of `tests/view.rs`) measures the
+  time of one enter and the hash rate, and computes the wrapper's share of a stage against the 3 % budget of design 6.7.
 
 ## serve
 

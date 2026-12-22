@@ -84,6 +84,13 @@ name = "drgnx-njosn"
 path = "src/bin/drgnx-njosn.rs"
 required-features = ["linux"]
 
+# what a test process of an output-keyed stage runs in front of its program: it enters the view of the process's unit
+# (docs/develop/sleipnir.md, "The view"); libc, sha2 and serde only, no tokio, so its static build starts in any image
+[[bin]]
+name = "drgnx-view"
+path = "src/bin/drgnx-view.rs"
+required-features = ["linux"]
+
 # every tests/*.rs not named below, as modules of one program (a file that needs a feature is behind its `cfg` there):
 # `cargo nextest run -p sleipnir --test it -E 'test(/^<file>::/)'`. The programs below are their own: each is built
 # alone and run by its name, inside a fake runner or by a stage of its own.

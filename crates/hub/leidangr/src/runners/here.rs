@@ -311,6 +311,7 @@ mod tests {
                     ("sleipnir", &b"s"[..]),
                     ("drgnx-key", b"k"),
                     ("drgnx-njosn", njosn),
+                    ("drgnx-view", b"v"),
                     (px.as_str(), b"p"),
                 ] {
                     eitri::replace_file(b, &from.join(name), bytes).unwrap();
@@ -323,7 +324,13 @@ mod tests {
                 };
                 let sleipnir = install(b, &spec).unwrap().unwrap();
                 let folder = sleipnir.parent().unwrap().to_path_buf();
-                for name in ["sleipnir", "drgnx-key", "drgnx-njosn", px.as_str()] {
+                for name in [
+                    "sleipnir",
+                    "drgnx-key",
+                    "drgnx-njosn",
+                    "drgnx-view",
+                    px.as_str(),
+                ] {
                     assert!(eitri::fs::present(b, folder.join(name)), "{name}");
                 }
                 folder.file_name().unwrap().to_string_lossy().into_owned()
@@ -345,7 +352,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let from = dir.path().join("bundles").join(arch);
             eitri::fs::create_dir_all(b, &from).unwrap();
-            for name in ["sleipnir", "drgnx-key", "drgnx-njosn"] {
+            for name in ["sleipnir", "drgnx-key", "drgnx-njosn", "drgnx-view"] {
                 eitri::replace_file(b, &from.join(name), b"x").unwrap();
             }
             let spec = Spec {

@@ -94,6 +94,31 @@ struct Finished {
     returned: Vec<Returned>,
 }
 
+/// Puts the views that the wrapper could not make in the attempt in DIR into RESULT, as `view_failures` (a list of
+/// `{unit, step, error}`, by unit): the hub writes no pass for those units. The wrapper's records are small files in one
+/// folder, at most one for each unit; what is not a record is left out. An attempt that had no view has no folder.
+pub(super) fn add_view_failures(b: &saman::Blocking, dir: &Path, result: &mut serde_json::Value) {
+    use crate::viewtable::{FAILURE_BYTES, FAILURES_FOLDER, MOST_FAILURES, ViewFailure};
+    let Ok(entries) = eitri::fs::read_dir(b, dir.join(FAILURES_FOLDER)) else {
+        return;
+    };
+    let mut found: Vec<ViewFailure> = entries
+        .flatten()
+        .take(MOST_FAILURES)
+        .filter_map(|e| {
+            let text = eitri::read_string(b, &e.path(), FAILURE_BYTES).ok()?;
+            serde_json::from_str::<ViewFailure>(&text).ok()
+        })
+        .collect();
+    if found.is_empty() {
+        return;
+    }
+    found.sort_by(|a, b| a.unit.cmp(&b.unit));
+    if let (Some(o), Ok(v)) = (result.as_object_mut(), serde_json::to_value(&found)) {
+        o.insert("view_failures".into(), v);
+    }
+}
+
 /// Appends LINE to the attempt's log in DIR.
 fn log_line(b: &saman::Blocking, dir: &Path, line: &str) {
     note(
@@ -994,6 +1019,7 @@ impl<W: Write + 'static> Serve<W> {
         // what it gives back goes before its rows, through the same queue: a chunk waits for the writer as a row does
         let mut queue = returned_frames(&r, f.returned);
         let mut result = f.result;
+        add_view_failures(b, &l.dir, &mut result);
         if let (Some(p), Some(o)) = (parallel, result.as_object_mut()) {
             o.insert("parallel".into(), p);
             // the file a proof reads on the runner has it too: the frame is the hub's, `result.json` the attempt's

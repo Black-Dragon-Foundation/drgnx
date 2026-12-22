@@ -1161,6 +1161,152 @@ impl Queue {
             }
         }
     }
+
+    /// A viewer for RUNNER's LEVEL samples (IDS, none: all) every EVERY_MS at most: its batches go to SINK, which says
+    /// false once the viewer is gone. The watch's id.
+    pub(super) fn telemetry_watch_in(
+        &self,
+        st: &mut Core,
+        runner: &str,
+        level: sleipnir::proto::telemetry::Level,
+        ids: Vec<String>,
+        every_ms: u64,
+        sink: super::telemetry::Sink,
+    ) -> villa::Result<u64> {
+        let Some(r) = st.runners.get(runner) else {
+            return Err(villa::Error::not_found(format!("no runner {runner}")));
+        };
+        let session = r.session.clone();
+        let id = st.telemetry.watch(runner, sink);
+        if !session.send(Frame::TelemetryWatch {
+            id,
+            level,
+            ids,
+            every_ms,
+        }) {
+            st.telemetry.unwatch(id);
+            return Err(villa::Error::unavailable(format!(
+                "{runner} is not connected"
+            )));
+        }
+        Ok(id)
+    }
+
+    /// The viewer under ID is done: its runner stops sending.
+    pub fn telemetry_unwatch(&self, id: u64) {
+        self.tell_owner(move |_, _, st| {
+            if let Some(runner) = st.telemetry.unwatch(id)
+                && let Some(r) = st.runners.get(&runner)
+            {
+                r.session.send(Frame::TelemetryUnwatch { id });
+            }
+        });
+    }
+
+    /// RUNNER's stored history RANGE asks for: the receiver of the answer (it closes when the link is lost).
+    pub(super) fn telemetry_range_in(
+        &self,
+        st: &mut Core,
+        runner: &str,
+        range: sleipnir::proto::telemetry::Range,
+    ) -> villa::Result<tokio::sync::oneshot::Receiver<runstav::methods::runners::TelemetryHistory>>
+    {
+        let Some(r) = st.runners.get(runner) else {
+            return Err(villa::Error::not_found(format!("no runner {runner}")));
+        };
+        let session = r.session.clone();
+        let (id, rx) = st.telemetry.range(runner);
+        if !session.send(Frame::TelemetryRange { id, range }) {
+            st.telemetry.forget(id);
+            return Err(villa::Error::unavailable(format!(
+                "{runner} is not connected"
+            )));
+        }
+        Ok(rx)
+    }
+
+    /// Every machine's disk, or MACHINE's, as `runners/disk` shows it.
+    pub(super) fn disk_view_in(
+        &self,
+        st: &mut Core,
+        machine: Option<&str>,
+        now: u64,
+    ) -> Vec<super::disk::DiskView> {
+        st.disk.view(machine, now)
+    }
+
+    /// Every runner's network facts, or RUNNER's (`runners/net`), sorted by name; `not_found` for a runner the queue does
+    /// not hold.
+    pub(super) fn net_view_in(
+        &self,
+        st: &mut Core,
+        runner: Option<&str>,
+    ) -> villa::Result<Vec<runstav::methods::runners::RunnerNet>> {
+        if let Some(n) = runner
+            && !st.runners.contains_key(n)
+        {
+            return Err(villa::Error::not_found(format!("no runner {n}")));
+        }
+        let mut out: Vec<_> = st
+            .runners
+            .iter()
+            .filter(|(n, _)| runner.is_none_or(|w| w == n.as_str()))
+            .map(|(n, r)| crate::runners::netfacts::runner_net(n, r.probed, &r.net))
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
+    /// The user pins item ID on MACHINE (ON) or lets it go; the runner hears its pins again.
+    pub(super) fn disk_pin_in(
+        &self,
+        st: &mut Core,
+        machine: &str,
+        id: &str,
+        on: bool,
+    ) -> villa::Result<()> {
+        st.disk.user_pin(machine, id, on)?;
+        Self::send_pins(st, machine);
+        Ok(())
+    }
+
+    /// The user's `runner reclaim`: MACHINE's runner plans it from its own register and policy (DRY_RUN: only the plan,
+    /// nothing removed). The receiver of the plan, in the order its items go.
+    pub(super) fn disk_reclaim_in(
+        &self,
+        st: &mut Core,
+        machine: &str,
+        dry_run: bool,
+    ) -> villa::Result<tokio::sync::oneshot::Receiver<Vec<forseti::disk::plan::Evict>>> {
+        if st.disk.machine(machine).is_none() {
+            return Err(villa::Error::not_found(format!(
+                "no disk report from {machine}"
+            )));
+        }
+        Self::send_pins(st, machine);
+        let (order, rx) = st.disk.ask_reclaim(machine, dry_run);
+        let sent = st
+            .runners
+            .get(machine)
+            .is_some_and(|r| r.session.send(Frame::Reclaim { order, dry_run }));
+        if !sent {
+            st.disk.reclaimed(order, Vec::new());
+            return Err(villa::Error::unavailable(format!(
+                "{machine} is not connected"
+            )));
+        }
+        Ok(rx)
+    }
+
+    /// The hub's policy source joins the disk register.
+    pub(super) fn set_disk_policy_in(&self, st: &mut Core, f: super::disk::PolicyFn) {
+        st.disk.set_policy_source(f);
+    }
+
+    /// A hub-side producer's items join the disk register (`R/server.rs`, one line per source).
+    pub(super) fn add_disk_source_in(&self, st: &mut Core, s: Arc<dyn super::disk::DiskSource>) {
+        st.disk.add_source(s);
+    }
 }
 
 /// How many of the latest runs the usual time reads.

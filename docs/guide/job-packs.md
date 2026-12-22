@@ -327,6 +327,44 @@ name no file (`bash`, `--`, `{rows}`) add nothing.
 
 A pack of format 1 that sets `trace` or `facts` is refused with "`trace` needs `jobs = 2`".
 
+## Output keys: `keys = "output"`
+
+A stage with `split = "units"` can key each unit by what the build made for it, in place of the declared keys
+(`key-paths`, `key-whole-tree`, `key-ignore`, `inputs`). Set `keys = "output"` (the default is `"declared"`). The unit's
+key holds the stage's fixed part, a scheme version, the digests of the programs that the build made for the unit and the
+files of the unit's **view**: what its test processes can read. A test that reads a path outside its view gets `ENOENT`,
+and the failure names the view, so a wrong hit cannot happen.
+
+The stage keys:
+- `build = ["cmd", ...]`: the build step of the job. It runs first, in the job's container; when it exits with a code that
+  is not zero the job is red. It is needed with `keys = "output"`. The preset's `executables` command runs after it and
+  lists the programs.
+- `view-extra = { UNIT = ["path", "out:path"] }`: more entries in the view of one unit. A plain path is a tree file or
+  folder; `out:path` is a file of the output folder (a program that a test starts). A test that needs a file that its
+  view does not show fails with `ENOENT`: add the file here.
+- `view-extra-all = ["path", ...]`: the same for every unit.
+- `view-git = ["UNIT", ...]`: the units whose tests read git; the commit id of the job's tree is in their key.
+
+By default a unit's view holds its own folder, the stage files (the preset's `stage-files`, and each argv word of `build`
+and `run` that names a tree file), its own test programs and the programs of the units it depends on that are no tests.
+
+`pack lint` refuses, on a stage with `keys = "output"`: `key-paths`, `key-whole-tree`, `key-ignore`, `key-extra-deps`,
+`key-extra-files`, `key-global-dirs`, `inputs`, `trace = true` and a `[gate] max-age` of the stage; a missing `build`; and a
+preset with no `[unit-keys]` table. On a stage with `keys = "declared"` it refuses `build`, `view-extra`, `view-extra-all`
+and `view-git`. A value of `keys` other than `declared` and `output` is refused.
+
+A preset gives the facts, in its `[unit-keys]` table (the `cargo` preset has one): `executables` (the command that prints
+`UNIT<TAB>KIND<TAB>PATH` lines after the build), `stage-files`, `view-hook` (`{ env = { ARCH = VARIABLE } }`: the variable
+that makes the tool start each test through the view program) and `view-skip-args` (the arguments of a test listing, which
+runs with no view).
+
+drgnx's own `nextest` stage is the example. Its two steps are two scripts: `build = ["bash",
+"test/jobs/nextest-build.sh", "--locked", "--features", "..."]` builds the test programs and nothing else (the preset's
+`executables` command then lists them and writes the binary list and the metadata under `$target/drgnx-view`), and
+`run = ["bash", "test/jobs/nextest-run.sh", GRAMMARS, MODELS, "--", "{rows}"]` runs nextest from those two files, with
+no build. `view-extra = { xtask = ["."] }` shows the xtask tests the whole tree, since they read the sources of other
+crates. The stage switches from `keys = "declared"` to `keys = "output"` only after the proof runs.
+
 ## Pass records
 
 A stage that sets `split = "units"` has one **pass record** per unit (a crate, a workspace package, a Go package, a
@@ -348,6 +386,12 @@ run is limited to some units, and how a result row names its unit).
   artifact's `inputs` stay. A `[gate] max-age` that names a traced stage is refused too: a traced stage's record holds
   until a file that it read changes. `key-paths` and `key-whole-tree` stay on untraced stages, until the first traced
   gate passes.
+- On an output-keyed stage (`keys = "output"`) a unit has two records. The first is at its tree (a hit skips the whole
+  build). If it misses, the build runs once and the unit's key is made from what its tests can see: its folder, the
+  stage files, its own test program and the programs it uses, and the files you add with `view-extra`,
+  `view-extra-all` and `view-git`. The unit runs only if that second record misses. A unit that cannot be keyed (its
+  program cannot be listed or hashed, the view cannot be made, the runner makes no views) runs and records nothing; a
+  runner that makes no views uses the tree record only.
 - Only units without a record run. A stage whose preset has no selection `dialect`, or that sets `split-select = "all"`
   (cargo's clippy and build: feature unification), runs whole and records every unit that had none when it passes.
   The preset's `pass-exits` count as a pass, and a red run still records the units whose tests all passed.

@@ -1,0 +1,12 @@
+{"scenario": "runners/probe-result-says-whether-the-runner-makes-views", "requires": ["v1", "test-hooks"], "doc": "[B] A `probe-result` whose facts carry `view` (the runner can make a per-unit view: a mount namespace for each test process) and `view_digest` (the sha256 of its `drgnx-view` program) is taken, and so is one whose facts lack both fields (a runner of an older protocol: it makes no views): the runner is probed in both cases."}
+{"do": "root"}
+{"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "role": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
+{"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "runner_accept", "runner": "r1", "within_ms": 15000}
+{"do": "expect", "conn": "r1", "json": {"t": "hello", "version": "$capture:proto", "hub_id": "hub"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": "$proto", "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
+{"do": "send", "conn": "r1", "json": {"t": "probe-result", "facts": {"arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "view": true, "view_digest": "abababababababababababababababababababababababababababababababab"}, "missing": [], "features": [], "mem_available_mib": 4096}}
+{"do": "poll", "conn": "c", "json": {"id": 1, "method": "runners/net", "params": {"name": "r1"}}, "expect": {"id": 1, "result": {"runners": [{"name": "r1", "probed": true}]}}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "probe-result", "facts": {"arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100}, "missing": [], "features": [], "mem_available_mib": 4096}}
+{"do": "poll", "conn": "c", "json": {"id": 2, "method": "runners/net", "params": {"name": "r1"}}, "expect": {"id": 2, "result": {"runners": [{"name": "r1", "probed": true}]}}, "within_ms": 10000}
