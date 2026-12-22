@@ -427,7 +427,39 @@ impl<W: Write + 'static> Serve<W> {
 }
 
 /// Where the owner's watchdog says a stand-still of the loop.
-pub(super) type Say = Box<dyn Fn(&str) + Send>;
+pub(super) type Say = Box<dyn Fn(&str) + Send + Sync>;
+
+/// One step of the loop, from its `busy` to its end: a step past the budget says its whole length to SAY when it ends.
+/// The watchdog's line comes while the loop still stands, so it can say only that the budget was passed.
+pub(super) struct Step<'a> {
+    label: &'static str,
+    lap: stund::Lap,
+    say: &'a Say,
+}
+
+impl<'a> Step<'a> {
+    /// The step that BEAT was just told of.
+    pub(super) fn start(beat: &saman::beat::Beat, say: &'a Say) -> Step<'a> {
+        Step {
+            label: beat.now().label,
+            lap: stund::Lap::start(),
+            say,
+        }
+    }
+}
+
+impl Drop for Step<'_> {
+    fn drop(&mut self) {
+        let secs = self.lap.secs();
+        if secs > OWNER_BUDGET.as_secs_f64() {
+            (self.say)(&format!(
+                "sleipnir serve: the loop moves again after {:.0} ms in a {}",
+                secs * 1000.0,
+                self.label
+            ));
+        }
+    }
+}
 
 /// The owner's beat: busy with a label while the loop handles a frame, an event or a tick, idle while it waits.
 pub(super) fn owner_beat() -> Arc<saman::beat::Beat> {
@@ -441,7 +473,7 @@ pub(super) fn owner_beat() -> Arc<saman::beat::Beat> {
 
 /// A thread that reads BEAT and says one line to SAY (`serve`'s log) for each stand-still of the loop past its budget;
 /// it ends with the beat.
-pub(super) fn watch_owner(beat: Weak<saman::beat::Beat>, say: Say) -> villa::Result<()> {
+pub(super) fn watch_owner(beat: Weak<saman::beat::Beat>, say: Arc<Say>) -> villa::Result<()> {
     saman::spawn_thread("serve-watchdog", move |_b| {
         let mut told: Option<u64> = None;
         loop {

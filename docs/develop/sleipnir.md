@@ -2092,7 +2092,9 @@ comes back to the loop as `Event::Done`, which the owner applies. The classes (t
 - **A stuck call shows.** Each `pong` names the oldest call in flight (`slow`: its label, its attempt, its age); the
   hub warns once per call past 60 s and `runner list` shows it. The loop's own beat (`serve-owner`: its start, then
   frame, event or tick, budget 1 s) is read by a watchdog thread, which writes one line to `serve`'s log for each
-  stand-still (test: `serve::loop_tests::the_watchdog_says_when_the_loop_stands_still`).
+  stand-still when its budget is passed ("has stood still in a … for 1106 ms": not its length), and the loop writes
+  its whole length when it moves again ("moves again after N ms in a …"; test:
+  `serve::loop_tests::the_watchdog_says_when_the_loop_stands_still`).
 - **No loop, no thread.** A `Serve` driven by hand (a unit test, no event channel) runs each call where it is asked
   for, in order.
 - The hub may see `ready`, `inventory` and the disk report after `hello-ok` in any order. Key-use lines are counted

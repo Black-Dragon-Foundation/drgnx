@@ -132,11 +132,14 @@ fn run_with<R: Read + Send + 'static>(
     s.events = Some(ended);
     // the owner's beat: a watchdog thread says when the loop stands still at its start or in one frame, event or tick
     let beat = calls::owner_beat();
-    if let Err(e) = calls::watch_owner(std::sync::Arc::downgrade(&beat), say) {
+    let say = std::sync::Arc::new(say);
+    if let Err(e) = calls::watch_owner(std::sync::Arc::downgrade(&beat), say.clone()) {
         annall::eline!("sleipnir serve: {e}");
     }
     beat.busy(3);
+    let step = calls::Step::start(&beat, &say);
     s.cleanup(b2);
+    drop(step);
     // the loop answers the hub: no call that waits runs on it (prevention B; the waits go to the call classes)
     let plane = saman::plane::enter("serve-loop");
     // the loop's every exit is a return of the closure: the serve then ends, and the jobs it paused go on
@@ -149,6 +152,8 @@ fn run_with<R: Read + Send + 'static>(
             Ok(_) => 1,
             Err(_) => 2,
         });
+        // the event and the tick after it; a step past the budget says its length at its end, an exit's too
+        let _step = calls::Step::start(&beat, &say);
         match got {
             Ok(Event::Frame(f)) => {
                 s.last_frame = Instant::now();
