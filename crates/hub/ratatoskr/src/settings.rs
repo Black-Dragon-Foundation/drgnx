@@ -3,7 +3,7 @@
 
 use eitri::watch::{Kinds, Spec, Watch, watch_with};
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 pub use hattr::*;
@@ -82,7 +82,7 @@ fn follow(
     let want: HashSet<PathBuf> = settings
         .watched_files()
         .iter()
-        .filter_map(|f| nearest_folder(b, f))
+        .filter_map(|f| crate::dirwatch::nearest_folder(b, f.parent()?))
         .collect();
     // a watch that is no longer wanted ends as it drops
     dirs.retain(|d, _| want.contains(d));
@@ -109,12 +109,4 @@ fn follow(
             }
         }
     }
-}
-
-/// The folder of FILE, or the nearest one above it that exists.
-fn nearest_folder(b: &saman::Blocking, file: &Path) -> Option<PathBuf> {
-    file.ancestors()
-        .skip(1)
-        .find(|d| eitri::fs::is_dir(b, d))
-        .map(Path::to_path_buf)
 }
