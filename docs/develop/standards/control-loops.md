@@ -62,6 +62,12 @@ state ──► step(state, facts, event, targets, settings) ──► (state', 
   call measures it and gives it to the loop as an event. The loop never times a call itself.
 - If a machine has no source of a signal, the look says so as a fact, and the loop has a written rule for that case. It
   never guesses a value.
+- The one reader is one module: the only code that names the signal's source (a `[[signal]]` row's `source` and
+  `readers` in `standards.toml`). In the runner, PSI's reader is `sleipnir::linux::psi`; the controller's look reads it,
+  and the merge scheduler and the disk pass's pace take its windows from that look.
+- A view may call the one reader: it shows the signal (the telemetry sampler sends its averages on the wire). A
+  decision may not: a loop's facts come only from its look, never from a view (a row's `views`; no loop's step or owner
+  names one).
 
 ## Events, not timers
 
@@ -123,9 +129,25 @@ for d in decisions {
 The first loop in this shape is the output pool's settle scheduler (`forseti::settle`, [sleipnir](../sleipnir.md), "The
 settle scheduler").
 
-**Enforced by:** the types (`Decision::new` takes a reason, `Band::new` takes two levels) and the conformance test. The
-scanner rules of the standard (`loop-row`, `loop-step-pure`, `loop-fixed-const`, `loop-one-executor`, `loop-reason`,
-`one-backoff`, `one-signal-reader`) come in the standards batch that adds `[[control_loop]]` rows. Owner: `styri`.
+**Enforced by:** the types (`Decision::new` takes a reason, `Band::new` takes two levels, `Backoff` has no wait of 0),
+the conformance test, and the scanner (`cargo xtask standards`, `xtask/src/standards/loops.rs`) on each
+`[[control_loop]]` and `[[signal]]` row of `standards.toml`:
+
+| Rule | Fails |
+|---|---|
+| `loop-row` | a type that implements `styri::Loop` in a file that no row names as `step`; a row whose `step`, `owner`, `executor` or `tests` does not exist; a row with no property test or no simulation |
+| `loop-step-pure` | in the `step` file's code: a clock (`stund::now`, `Instant::now`, `SystemTime`), a file or a socket (`std::fs`, `std::net`, `eitri::`), a process (`draugr::`), `rustix::`, a store (`rusqlite`), `saman::Blocking`, `async fn`, `.await`, a `static` |
+| `loop-fixed-const` | in the `step` and `owner` files: a `const` of type `Duration`, `u32`, `u64`, `usize`, `f32` or `f64` with no `// fixed: protocol\|unit\|invariant — why` comment. The value goes to a `skipan` default |
+| `loop-one-executor` | in the `owner` file, a call that changes the world (`draugr::run*`, a kill, a removal) outside the row's `executor` |
+| `loop-reason` | a `Loop` impl's `step` that does not give `Stepped<Self>` (a list of `Decision`s, each with its reason) |
+| `one-backoff` | outside `styri`: an item whose name holds `backoff` (any case), or a `checked_mul(1 <<` doubling |
+| `one-signal-reader` | a string literal of a `[[signal]]` row's `source` outside its `readers`; a loop's step or owner file that names one of the row's `views` |
+
+There is no allowlist. A row's `loop_later` lists the rules whose findings in its files wait for its lane's next batch;
+`[control_loops] backoff_later` and a signal's `later` list the files whose findings wait. They are counted, not
+enforced, and an entry with no finding is a finding (on a full run), so each list only shrinks. Test code is not
+scanned. The loops that have no `Loop` impl yet are not found by a scan: the inventory of the control-loops design (kept
+with the project's plans) is the list of the loops still to convert, each at its lane's next batch. Owner: `styri`.
 Conformance: `crates/std/styri/tests/conformance.rs`.
 
 **Why.** Each adaptive operation that was written in its own way kept its own copy of a signal, a constant that no one
