@@ -8,14 +8,27 @@ use std::path::Path;
 #[cfg(target_os = "linux")]
 const MOUNT_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// Probes DIR (a folder on the pool's file system; the probe leaves nothing in it).
-pub fn probe(b: &saman::Blocking, dir: &Path) -> ShareFacts {
+/// What one probe found.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Probed {
+    /// What the file system does, as far as the probe saw it: `overlay` is false also where the overlay probe failed.
+    pub facts: ShareFacts,
+    /// The deepest stack that mounts (0: none does). None: the probe failed, so nothing is known, and the log has the
+    /// step that failed with its error.
+    pub stack: Option<u32>,
+}
+
+/// Probes DIR (a folder on the pool's file system; the probe leaves nothing in it). A probe that fails says so in the log.
+pub fn probe(b: &saman::Blocking, dir: &Path) -> Probed {
     in_probe_dir(b, dir, |tmp| {
         let (overlay, stack_max) = overlay_probe(b, tmp);
-        ShareFacts {
-            reflink: super::slot::can_clone(b, tmp),
-            overlay,
-            stack_max,
+        Probed {
+            facts: ShareFacts {
+                reflink: super::slot::can_clone(b, tmp),
+                overlay,
+                stack_max,
+            },
+            stack: Some(stack_max),
         }
     })
     .unwrap_or_default()
@@ -179,16 +192,27 @@ fn overlay_probe(b: &saman::Blocking, tmp: &Path) -> (bool, u32) {
     );
     // the kernel makes `work/work` with mode 0: opened, so that the probe's folder can be removed
     open_work(b, &paths[2].join("work"));
-    match out {
-        Ok(o) if o.status.success() => (
-            true,
+    answer(out).ok().flatten().map_or((false, 0), |n| (true, n))
+}
+
+/// The code the probe's script ends with when the kernel refuses the overlay mount itself: an answer, not a failure.
+#[cfg(target_os = "linux")]
+const REFUSED: i32 = 32;
+
+/// What the overlay probe's process says, from how it ended (OUT): the deepest stack that mounts, or none where the kernel
+/// refuses an overlay. An error names the step that failed: then nothing is known of the file system.
+#[cfg(target_os = "linux")]
+fn answer(out: villa::Result<crate::tool::Output>) -> villa::Result<Option<u32>> {
+    let _refused = REFUSED;
+    Ok(match out {
+        Ok(o) if o.status.success() => Some(
             String::from_utf8_lossy(&o.stdout)
                 .trim()
                 .parse()
                 .unwrap_or(0),
         ),
-        _ => (false, 0),
-    }
+        _ => None,
+    })
 }
 
 /// The kernel's own folder W of an overlay's work folder, mode 0, opened for its owner.
@@ -230,9 +254,47 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let file = d.path().join("f");
             eitri::create_exclusive(b, &file, 0o600).unwrap();
-            assert_eq!(probe(b, &file.join("under")), ShareFacts::default());
+            let got = probe(b, &file.join("under"));
+            assert_eq!(got, Probed::default());
+            assert_eq!(got.stack, None, "nothing is known, not: stacks nothing");
         })
         .unwrap();
+    }
+
+    // [D] (desktop, 2026-12-22: the settle log said "at the stack bound 0" 42 times in a day where stacks mounted) A probe
+    // that failed is an error that names its step and its cause; only the kernel's refusal of the mount says that the file
+    // system does not overlay, and only a number says how deep it stacks.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_probe_is_an_error_and_not_a_file_system_that_stacks_nothing() {
+        use std::os::unix::process::ExitStatusExt;
+        let ended = |code: i32, stdout: &str, stderr: &str| {
+            answer(Ok(crate::tool::Output {
+                status: std::process::ExitStatus::from_raw(code << 8),
+                stdout: stdout.into(),
+                stderr: stderr.into(),
+            }))
+        };
+        assert_eq!(ended(0, "8\n", "").ok(), Some(Some(8)));
+        assert_eq!(ended(0, "0\n", "").ok(), Some(Some(0)));
+        assert_eq!(ended(REFUSED, "", "mount: denied").ok(), Some(None));
+        let said = |r: villa::Result<Option<u32>>, words: &[&str]| {
+            let e = r.map_err(|e| e.to_string()).expect_err("a failed probe");
+            for w in words {
+                assert!(e.contains(w), "{w:?} is not in {e:?}");
+            }
+        };
+        said(
+            ended(1, "", "unshare: unshare failed: no space"),
+            &["the user namespace", "unshare failed: no space"],
+        );
+        said(ended(0, "", ""), &["no depth"]);
+        said(
+            answer(Err(villa::Error::timeout(
+                "unshare made no progress for 20s",
+            ))),
+            &["the probe's process", "made no progress for 20s"],
+        );
     }
 
     // the answer is what a real clone gives: a file system that clones says so
@@ -241,7 +303,10 @@ mod tests {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let facts = probe(b, d.path());
-            assert_eq!(facts.reflink, super::super::slot::can_clone(b, d.path()));
+            assert_eq!(
+                facts.facts.reflink,
+                super::super::slot::can_clone(b, d.path())
+            );
         })
         .unwrap();
     }
@@ -308,7 +373,7 @@ mod tests {
     fn the_stack_probe_mounts_stacks_where_an_overlay_mounts() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
-            let f = probe(b, d.path());
+            let f = probe(b, d.path()).facts;
             if f.overlay {
                 assert!(f.stack_max >= 2, "{f:?}");
             } else {
@@ -326,7 +391,7 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             assert_eq!(
                 shares_free(b, d.path()),
-                forseti::share::shares_free(probe(b, d.path()))
+                forseti::share::shares_free(probe(b, d.path()).facts)
             );
         })
         .unwrap();

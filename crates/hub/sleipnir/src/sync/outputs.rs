@@ -279,9 +279,9 @@ pub struct Pool {
     /// failure.
     #[cfg(test)]
     on_sync: Option<CopyProbe>,
-    /// A test's file system stacks this deep (the probe's `ShareFacts::stack_max`, which a test build does not run).
+    /// A test's file system stacks this deep (none: its probe failed); a test build does not run the probe.
     #[cfg(test)]
-    stack_probe: u32,
+    stack_probe: Option<u32>,
     /// The settle's settings (`jobs.sizing.merge`): the stack bound and the drain mark.
     merge: forseti::settle::Settings,
 }
@@ -290,6 +290,8 @@ pub struct Pool {
 #[cfg(test)]
 type CopyProbe = std::sync::Arc<dyn Fn(&saman::Blocking, &Path) -> villa::Result<()> + Send + Sync>;
 
+#[cfg(test)]
+mod closest_tests;
 pub mod durable;
 #[cfg(test)]
 mod evidence_tests;
@@ -372,7 +374,7 @@ impl Pool {
             #[cfg(test)]
             on_sync: None,
             #[cfg(test)]
-            stack_probe: 0,
+            stack_probe: Some(0),
             merge: forseti::settle::Settings::default(),
         })
     }
@@ -478,7 +480,7 @@ impl Pool {
         worktree: &str,
         (stage, share, kind): (&str, &str, LeaseKind),
         tree: &[(String, String)],
-        (can, stack): (forseti::share::ShareFacts, bool),
+        (can, stack): (crate::sync::share::Probed, bool),
     ) -> Result<Chosen, BorrowError> {
         let part = self.partition(k);
         eitri::fs::create_dir_all(b, &part).map_err(|e| io_err("a partition", e))?;
@@ -492,9 +494,11 @@ impl Pool {
         if stack
             && let Some(s) = match kind {
                 LeaseKind::Scratch => self.stackable(b, &reg, &part, share),
-                LeaseKind::Keep => self.stackable_writer(b, &reg, &part, (stage, can.stack_max)),
+                LeaseKind::Keep => {
+                    self.stackable_writer(b, &reg, &part, (stage, can.stack.unwrap_or(0)))
+                }
             }
-            && self.way(b, can, &s.0) == Method::Overlay
+            && self.way(b, can.facts, &s.0) == Method::Overlay
         {
             let owner = Owner {
                 stage: stage.to_string(),
@@ -588,7 +592,7 @@ impl Pool {
         let overlay = kind == LeaseKind::Keep
             && free
                 .first()
-                .is_some_and(|f| self.way(b, can, &f.dir) == Method::Overlay);
+                .is_some_and(|f| self.way(b, can.facts, &f.dir) == Method::Overlay);
         for (i, f) in facts.iter_mut().enumerate() {
             f.takeable = if overlay {
                 true
@@ -611,7 +615,16 @@ impl Pool {
         };
         let decision = match kind {
             LeaseKind::Scratch => Decision::Copy(pick::scratch_seed(&facts)),
-            LeaseKind::Keep => pick::decide(staged, room, soon, &facts),
+            LeaseKind::Keep => {
+                let coming = pick::Closed {
+                    distance: 0,
+                    same_worktree: false,
+                    seq: 0,
+                    stacks: false,
+                };
+                let closed = if soon { vec![coming] } else { vec![] };
+                pick::decide(staged, room, &closed, &facts)
+            }
         };
         let seed = match decision {
             Decision::Take(i, pick) if overlay => {
@@ -627,7 +640,7 @@ impl Pool {
                     .map_err(|e| io_err("a folder's lock", e))?;
                 return Ok(Chosen::Folder(p));
             }
-            Decision::Busy => {
+            Decision::Busy | Decision::Wait(_) | Decision::Stack(_) => {
                 // P6 B, writers first: no new view stacks on a folder whose merge a writer waits for
                 if waiting && kind == LeaseKind::Keep {
                     for id in &waited {
@@ -653,7 +666,7 @@ impl Pool {
         // over the seed, a plain copy under the cap, or a cold folder
         let (way, seed) = match seed {
             Some(i) => {
-                let way = self.way(b, can, &free[i].dir);
+                let way = self.way(b, can.facts, &free[i].dir);
                 (way, (way != Method::Cold).then_some(i))
             }
             None => (Method::Cold, None),

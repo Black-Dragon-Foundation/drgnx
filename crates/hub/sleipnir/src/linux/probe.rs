@@ -414,7 +414,7 @@ impl Probe {
             battery: self.power(b).battery,
             swap_max_settable: self.swap_max_settable(b),
             net: super::netfacts::read(b, Path::new("/sys")),
-            share: crate::sync::share::probe(b, &self.folder),
+            share: crate::sync::share::probe(b, &self.folder).facts,
         }
     }
 

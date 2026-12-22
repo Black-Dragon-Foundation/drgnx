@@ -915,17 +915,18 @@ impl Pool {
     /// ([`Pool::close_gone_layers`]), then each folder that has layers or a merge says its kind, the depth and the entries
     /// of its newest good chain, and its rates. RUNNING: the folders a merge call runs now (the executor's calls, their one
     /// owner), each with whether a job waited for it at its start. A folder with nothing to merge is left out. With the
-    /// folders comes the deepest stack the file system mounts ([`Pool::share_facts`], probed only when a folder is there).
+    /// folders comes the deepest stack the file system mounts ([`Pool::share_facts`], probed only when a folder is there;
+    /// none: not probed, or the probe failed).
     pub fn settle_facts(
         &mut self,
         b: &saman::Blocking,
         running: &BTreeMap<String, bool>,
-    ) -> (Vec<forseti::settle::FolderFact>, u32, u32) {
+    ) -> (Vec<forseti::settle::FolderFact>, Option<u32>, u32) {
         let folders = self.settle_folders(b, running);
         let probe = if folders.is_empty() {
-            0
+            None
         } else {
-            self.share_facts(b).stack_max
+            self.share_facts(b).stack
         };
         // the reboot rule: the folders that keep what no sync covered (read after the look closed the gone layers)
         let undurable =
@@ -1024,7 +1025,7 @@ impl Pool {
 impl Pool {
     /// What the pool's file system does (a real clone and a real overlay mount, [`crate::sync::share::probe`]): asked
     /// once per choice, before the partition's lock, so no borrow of the partition waits for the probe (audit, `select`).
-    pub(super) fn share_facts(&self, b: &saman::Blocking) -> forseti::share::ShareFacts {
+    pub(super) fn share_facts(&self, b: &saman::Blocking) -> crate::sync::share::Probed {
         // a test notes whether the partition's lock is free when the probe runs
         #[cfg(test)]
         {
@@ -1033,8 +1034,8 @@ impl Pool {
             {
                 annall::eline!("the output pool: a test's probe: {e}");
             }
-            forseti::share::ShareFacts {
-                stack_max: self.stack_probe,
+            crate::sync::share::Probed {
+                stack: self.stack_probe,
                 ..Default::default()
             }
         }

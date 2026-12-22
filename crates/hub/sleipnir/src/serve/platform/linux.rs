@@ -399,7 +399,7 @@ impl Platform for LinuxPlatform {
         features.extend(self.kvm_projects.iter().map(|p| format!("kvm-for:{p}")));
         // what its pool's file system does for a second build folder, as a real clone and a real mount found it: the hub
         // tells the user at `runner add` when neither is there ([`forseti::share::cold_text`])
-        let share = crate::sync::share::probe(b, &self.root);
+        let share = crate::sync::share::probe(b, &self.root).facts;
         if share.reflink {
             features.push("fs-clone".into());
         }

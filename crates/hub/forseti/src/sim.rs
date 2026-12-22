@@ -200,7 +200,7 @@ pub fn settle_run(folders: &[SettleFolder], io_per_merge: f64, horizon_s: u64) -
                 .filter_map(|(_, f)| f.demand.clone())
                 .collect(),
             io_pct: Some(io_per_merge * n as f64),
-            stack_probe: 0,
+            stack_probe: Some(0),
             undurable: 0,
         }
     };
