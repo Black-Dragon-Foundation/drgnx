@@ -110,15 +110,21 @@ impl Queue {
         }
         // what ended outside a tick (a release, a stop, a need's cascade at entry) is told now
         t.outcomes.append(&mut st.outbox);
-        // the store's retention (the old ended jobs and every table that grows beside them), at the first tick and once a
-        // day, by the bounds the settings say now
+        // the store's retention (the old ended jobs and every table that grows beside them), once a day over the hub's
+        // starts, by the bounds the settings say now
         if now >= jb::retention::next_run(st.store_pruned, now) {
             st.store_pruned = now;
             let bounds = st.retention.as_ref().map_or_else(Default::default, |r| r());
-            if let Err(e) = st.store.retain(bounds, now) {
-                tracing::warn!("runners: the job store's retention: {}", e.message());
-            }
-            self.graph_prune_in(st, super::graph::Prune::new(now, bounds.graph_event_days));
+            // the file keeps the time of a whole run only
+            let ran_at = match st.store.retain(bounds, now) {
+                Ok(_) => Some(now),
+                Err(e) => {
+                    tracing::warn!("runners: the job store's retention: {}", e.message());
+                    None
+                }
+            };
+            let prune = super::graph::Prune::new(now, bounds.graph_event_days);
+            self.graph_prune_in(st, prune, ran_at);
         }
         let names: Vec<String> = st.runners.keys().cloned().collect();
         for name in names {

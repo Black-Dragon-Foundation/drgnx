@@ -138,6 +138,7 @@ pub(super) fn load(c: &urdr::Connection) -> villa::Result<Loaded> {
     let untold = super::check::untold_in(c)?;
     let art = super::super::artifact::store::ArtState::load(c)?;
     let boot = Boot {
+        retained_at: super::retention::ran_at(c).map_err(db)?,
         allow: super::tables::allow_rows_in(c)?,
         attempts: attempts_in(c)?,
     };

@@ -282,7 +282,8 @@ ignored; each case is one notice that names the key and both places. No `disk.*`
 ## Retention
 
 Every table of the hub that grows has a bound, so the files stay small and the hub's start stays fast. Each key is a
-whole number of days (or rows, where the name says so) of at least 1. Each store prunes at the hub's start and once a day;
+whole number of days (or rows, where the name says so) of at least 1. Each store prunes at the hub's start and once a day
+(the job store once a day only, so a start soon after the last one is fast);
 a row that is still needed stays whatever the key says. A repository's settings file cannot set any of them.
 
 | Key | Default | What it bounds |

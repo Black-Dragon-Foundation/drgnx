@@ -638,13 +638,22 @@ impl Queue {
 
     /// One step of the prune P of `graph_event`, as a batch of its own; the next one is sent only after the commit of this
     /// one (the writer's message), behind what came to the writer meanwhile. So the table's size never holds the writer,
-    /// and a stop waits for one step at most: the next run of the retention does the rest.
-    pub(super) fn graph_prune_in(&self, st: &mut Core, mut p: super::graph::Prune) {
+    /// and a stop waits for one step at most: the next run of the retention does the rest. The last step ends the
+    /// retention: it writes RAN_AT, when that began, in its transaction (none: a part of it failed).
+    pub(super) fn graph_prune_in(
+        &self,
+        st: &mut Core,
+        mut p: super::graph::Prune,
+        ran_at: Option<u64>,
+    ) {
         let (done, stepped) = std::sync::mpsc::channel();
         Self::persist(
             st,
             Box::new(move |c| {
                 let more = p.step(c, super::graph::PRUNE_ROWS)?;
+                if let (false, Some(at)) = (more, ran_at) {
+                    jb::retention::set_ran_at(c, at)?;
+                }
                 saman::delivered(done.send((p, more)), "a step of the graph's prune");
                 Ok(())
             }),
@@ -652,7 +661,9 @@ impl Queue {
         let mail = self.mail.clone();
         st.store.on_writer(move |_| match stepped.try_recv() {
             Ok((p, true)) => mail.tell(Msg::Setup(Box::new(
-                move |_b: &saman::Blocking, q: &Queue, st: &mut Core| q.graph_prune_in(st, p),
+                move |_b: &saman::Blocking, q: &Queue, st: &mut Core| {
+                    q.graph_prune_in(st, p, ran_at)
+                },
             ))),
             Ok((p, false)) => {
                 tracing::info!(
