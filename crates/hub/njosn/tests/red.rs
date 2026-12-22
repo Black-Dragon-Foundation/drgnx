@@ -49,16 +49,22 @@ struct Seen {
 }
 
 impl Seen {
+    /// The calls in the order of their numbers, as the reducer reads them: the events of two answering threads arrive in
+    /// any order.
     fn calls(&self) -> Vec<&Call> {
-        self.events
+        let mut calls: Vec<&Call> = self
+            .events
             .iter()
             .filter_map(|e| match e {
                 Event::Call(c) => Some(c),
                 _ => None,
             })
-            .collect()
+            .collect();
+        calls.sort_by_key(|c| c.seq);
+        calls
     }
 
+    /// The first call at PATH.
     fn call_at(&self, path: &str) -> Option<&Call> {
         self.calls()
             .into_iter()
@@ -378,6 +384,28 @@ fn r00_the_shim_with_the_reads_set_reaches_execve() {
     );
 }
 
+/// An answering thread lets the task go on and only then sends the call's event, so the event of the task's next call,
+/// which the other thread answers, may arrive first. The calls' numbers give their order, not the arrival: the first
+/// call at a path is the same one when every event arrives in the opposite order.
+#[test]
+fn r04b_the_first_call_at_a_path_is_the_one_with_the_lowest_number() {
+    let (mut seen, ()) = run(CallSet::Reads, |_b| {
+        open_ro("/dev/null");
+        let mut st: libc::stat = unsafe_zeroed();
+        let dev = cstr("/dev/null");
+        // SAFETY: valid pointers.
+        unsafe { libc::stat(dev.as_ptr(), &mut st) };
+    });
+    let first = |seen: &Seen| seen.call_at("/dev/null").map(|c| c.kind);
+    seen.events.sort_by_key(|e| match e {
+        Event::Call(c) => c.seq,
+        _ => 0,
+    });
+    assert_eq!(first(&seen), Some(CallKind::Open), "{:?}", seen.events);
+    seen.events.reverse();
+    assert_eq!(first(&seen), Some(CallKind::Open), "{:?}", seen.events);
+}
+
 /// One call of each group of the table is notified, with its kind.
 #[test]
 fn r04_each_row_of_the_coverage_table_is_notified() {
@@ -419,7 +447,9 @@ fn r04_each_row_of_the_coverage_table_is_notified() {
     let kinds = |k: CallKind| seen.calls().into_iter().filter(|c| c.kind == k).count();
     assert!(
         seen.call_at("/dev/null")
-            .is_some_and(|c| c.kind == CallKind::Open)
+            .is_some_and(|c| c.kind == CallKind::Open),
+        "open: {:?}",
+        seen.events
     );
     assert!(kinds(CallKind::Stat) >= 1, "stat: {:?}", seen.events);
     assert!(

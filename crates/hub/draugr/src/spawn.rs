@@ -227,7 +227,7 @@ pub async fn spawn(spec: Spec) -> io::Result<Child> {
 /// and DEADLINE for every wait of the start. The start runs on a thread of saman's `PROC` class (a blocking thread of
 /// the caller's runtime, which the child's pipes register with), never on the runtime's worker: a loaded machine delays
 /// the `exec` by seconds. `PROC` has 8 threads because each wait is short, and its queue of 1024 holds a burst of
-/// starts. A caller that stops waiting leaves no child: the group of one already started is ended. A panic in the
+/// starts. A caller that stops waiting leaves no child: the group of one already started is ended ([`Unowned`]). A panic in the
 /// start (the debug check that no listening socket is passed) comes back as the error of the call, with its text. A
 /// start with a niceness goes to the spawner thread of that niceness ([`on_spawner`]): the child has the niceness of
 /// the thread that starts it.
@@ -259,10 +259,8 @@ async fn spawn_launch(
                         "the child's start panicked: {why}"
                     )))
                 });
-                if let Err(Ok(child)) = reply.send(started) {
-                    // The caller stopped waiting: nobody owns this child, so its group ends now.
-                    kill_cancelled(-child.pid);
-                }
+                // the caller may have stopped waiting: a child that comes back, or that nobody takes, ends ([`Unowned`])
+                drop(reply.send(started.map(Unowned::new)));
             })
             .await
             .map_err(io::Error::other)?;
@@ -294,27 +292,50 @@ pub async fn spawn_with(spec: Spec, opts: &Opts) -> io::Result<Child> {
 /// it stays in its parent's group. The registration reads the child's start time in `/proc`, on saman's `FS` class. A
 /// child that cannot be registered is killed: nothing would end it with the hub. The wait for it ends at DEADLINE.
 async fn registered(
-    child: Child,
+    child: Unowned,
     opts: &Opts,
     program: &Path,
     deadline: Duration,
 ) -> io::Result<Child> {
-    if opts.inherit_group {
-        return Ok(child);
+    if let Some(pid) = child.pid().filter(|_| !opts.inherit_group) {
+        let owner = opts.owner;
+        let register = saman::blocking::FS.run("draugr-register", move |b| {
+            crate::groups::register(b, pid, owner)
+        });
+        within(register, program, "the registration of its group", deadline)
+            .await?
+            .map_err(io::Error::other)?;
     }
-    let (pid, owner) = (child.pid, opts.owner);
-    let register = saman::blocking::FS.run("draugr-register", move |b| {
-        crate::groups::register(b, pid, owner)
-    });
-    match within(register, program, "the registration of its group", deadline).await {
-        Ok(Ok(())) => Ok(child),
-        Ok(Err(e)) => {
-            kill_cancelled(-pid);
-            Err(io::Error::other(e))
-        }
-        Err(e) => {
-            kill_cancelled(-pid);
-            Err(e)
+    child.hand_over()
+}
+
+/// A child that is started and not handed over yet. Dropped, it ends the child's group: a caller that stops waiting at
+/// any point (the reply sent and not taken, the group's registration under way) leaves no child, and neither does a
+/// start that fails after the child began.
+struct Unowned(Option<Child>);
+
+impl Unowned {
+    fn new(child: Child) -> Unowned {
+        Unowned(Some(child))
+    }
+
+    fn pid(&self) -> Option<i32> {
+        self.0.as_ref().map(|c| c.pid)
+    }
+
+    /// The child, its caller's from now on.
+    fn hand_over(mut self) -> io::Result<Child> {
+        self.0
+            .take()
+            .ok_or_else(|| io::Error::other("the child was handed over already"))
+    }
+}
+
+impl Drop for Unowned {
+    fn drop(&mut self) {
+        // the kill comes before the child's own drop, which lets its pid be reaped
+        if let Some(child) = &self.0 {
+            kill_cancelled(-child.pid);
         }
     }
 }
@@ -423,15 +444,14 @@ async fn spawn_pinned_within(spec: Spec, opts: &Opts, deadline: Duration) -> io:
             {
                 crate::groups::register(b, child.pid, job_opts.owner);
             }
-            if let Err(Ok(child)) = reply.send(started) {
-                // The caller stopped waiting: nobody owns this child, so its group ends now.
-                kill_cancelled(-child.pid);
-            }
+            // the caller may have stopped waiting: a child that comes back, or that nobody takes, ends ([`Unowned`])
+            drop(reply.send(started.map(Unowned::new)));
         }),
     )?;
     within(answer, &program, "the spawner thread", deadline)
         .await?
         .map_err(|_| io::Error::other("the draugr-spawner thread is gone"))?
+        .and_then(Unowned::hand_over)
 }
 
 /// A start for a spawner thread. The second argument is the error number when the thread could not take its
@@ -1395,6 +1415,63 @@ mod tests {
                 sent.iter().all(|&t| t < -1),
                 "the group is killed (a negative pid), not the leader alone: {sent:?}"
             );
+        })
+    }
+
+    /// START polled until its waker rang STEPS times, then dropped with no other poll: what that last step gave is ready
+    /// and nobody took it. The targets that the drop killed.
+    async fn dropped_after(steps: u32, start: impl Future<Output = io::Result<Child>>) -> Vec<i32> {
+        struct Ring(tokio::sync::Notify);
+        impl std::task::Wake for Ring {
+            fn wake(self: Arc<Self>) {
+                self.0.notify_one();
+            }
+        }
+        let ring = Arc::new(Ring(tokio::sync::Notify::new()));
+        let waker = std::task::Waker::from(ring.clone());
+        let before = saman::lock(&CANCELLED).len();
+        let mut start = Box::pin(start);
+        for step in 1..=steps {
+            let mut cx = std::task::Context::from_waker(&waker);
+            assert!(
+                start.as_mut().poll(&mut cx).is_pending(),
+                "the start ended before step {step}"
+            );
+            stund::real::timeout(Duration::from_secs(30), ring.0.notified())
+                .await
+                .expect("the step ended within 30 s");
+        }
+        drop(start);
+        saman::lock(&CANCELLED)[before..].to_vec()
+    }
+
+    /// The caller of a start may stop waiting when the child runs already: its reply is sent and not taken (step 1), or
+    /// its group is registered and the child not handed over (step 2). Nobody owns the child then, so its group ends.
+    #[test]
+    fn a_start_dropped_at_any_step_ends_the_group() {
+        saman::block_on_current(async {
+            let opts = Opts::default();
+            for steps in [1, 2] {
+                let start = spawn_launch(sh("sleep 600", true), &opts, |_| {}, START_DEADLINE);
+                let killed = dropped_after(steps, start).await;
+                assert_eq!(killed.len(), 1, "a drop after step {steps}: {killed:?}");
+                assert!(killed[0] < -1, "the group, not the leader: {killed:?}");
+                skuld::wait_until_async("the child's group to go", 30, || async {
+                    // SAFETY: signal 0 only tests for existence.
+                    (unsafe { libc::kill(killed[0], 0) } != 0).then_some(())
+                })
+                .await;
+            }
+        })
+    }
+
+    /// The same for a start on a spawner thread: its reply is sent and not taken.
+    #[test]
+    fn a_pinned_start_dropped_with_its_reply_sent_ends_the_group() {
+        saman::block_on_current(async {
+            let killed = dropped_after(1, spawn_pinned(sh("sleep 600", true))).await;
+            assert_eq!(killed.len(), 1, "{killed:?}");
+            assert!(killed[0] < -1, "the group, not the leader: {killed:?}");
         })
     }
 
