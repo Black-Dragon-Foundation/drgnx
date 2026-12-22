@@ -28,6 +28,20 @@ shape = "vendor"
 pins = ["**/go.mod", "**/go.sum"]
 config = ["go.work", "go.work.sum"]
 hosts = ["proxy.golang.org:443", "sum.golang.org:443"]
+# the lines of a failed step that say the network failed it: `infra: network`, never a final red
+net-errors = [
+  "Could not resolve host",
+  "Temporary failure in name resolution",
+  "Name or service not known",
+  "Network is unreachable",
+  "Connection timed out",
+  "Connection reset by peer",
+  "Connection refused",
+  "Operation timed out",
+  "i/o timeout",
+  "TLS handshake timeout",
+  "dial tcp",
+]
 steps = [["sh", "-c", 'export GOMODCACHE="$0/.gomod" && go mod vendor -o "$0/.v" && cp -a "$0/.v/." "$0/" && chmod -R u+w "$0/.gomod" && rm -r "$0/.gomod" "$0/.v"', "{out}"]]
 use = { mode = "ro", at = "vendor" }
 use-env = { GOFLAGS = "-mod=vendor", GOPROXY = "off" }

@@ -2580,6 +2580,14 @@ impl Queue {
                     });
                     let verdict = verdict_of(&result)
                         .unwrap_or_else(|| forseti::Verdict::Infra("no verdict".into()));
+                    // a fetch that the network failed is infra, not red (a red fetch is final for its key): its preset's
+                    // network lines judge its failed step's tail
+                    let verdict = match st.job(&job) {
+                        Some(j) if !j.spec.derived.net_errors.is_empty() => {
+                            super::failure::fetch_verdict(&j.spec, verdict, &result)
+                        }
+                        _ => verdict,
+                    };
                     if is_canary(&job) {
                         self.canary_event(b2, st, &job, jb::Event::verdict(verdict.clone()), now);
                         Self::canary_ended(st, &job, Some(verdict), None, "");

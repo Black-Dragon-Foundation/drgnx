@@ -119,6 +119,7 @@ pub(crate) const ARTIFACT_ONLY: &[&str] = &[
     "pinned",
     "closure",
     "key-toolchain",
+    "net-errors",
     "after",
 ];
 pub(crate) const TOOLCHAIN: &[&str] = &["image", "env"];
@@ -1052,6 +1053,7 @@ fn networked_checks(cx: &mut Cx, t: &dyn TableLike, e: &Entry, artifact: bool) {
         "refresh",
         "pinned",
         "key-toolchain",
+        "net-errors",
     ] {
         if !fetch && t.get(k).is_some() {
             cx.err(line_of(k), format!("only a fetch artifact has `{k}`"));
