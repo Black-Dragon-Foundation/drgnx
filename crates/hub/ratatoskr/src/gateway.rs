@@ -1576,6 +1576,19 @@ pub async fn run_events(mut events: mpsc::UnboundedReceiver<GatewayEvent>, front
             }
             GatewayEvent::ToolResultsCleared { session } => {
                 crate::workbench::tool_results_cleared(&front.mcp, &session).await;
+                // the session's turn core counts the clear cycles; a session with no process has none to count
+                if let Ok(s) = front.core.agents.find_process(&session) {
+                    s.tool_results_cleared();
+                }
+            }
+            GatewayEvent::ContextInput {
+                session,
+                tokens,
+                trigger,
+            } => {
+                if let Ok(s) = front.core.agents.find_process(&session) {
+                    s.context_input(tokens, trigger);
+                }
             }
         }
     }

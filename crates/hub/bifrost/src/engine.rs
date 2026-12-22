@@ -115,6 +115,14 @@ pub enum GatewayEvent {
     /// The provider cleared old tool results out of the context of SESSION's request (`applied_edits`): what the hub
     /// sent that session earlier may not be in its context any more.
     ToolResultsCleared { session: String },
+    /// A request of SESSION carried TOKENS of input (the new input, the cache read and the cache write) while the
+    /// clearing trigger is TRIGGER tokens: the session's turn core decides whether to tell the agent (sent only while
+    /// clearing is on).
+    ContextInput {
+        session: String,
+        tokens: u64,
+        trigger: u32,
+    },
 }
 
 /// The spend store: the caller's (`work.db`'s `spend` table in the hub).
@@ -787,6 +795,9 @@ impl Gateway {
                 ListenerId::Session(sid) => Some(sid.clone()),
                 ListenerId::Loopback => reg.job.clone(),
             },
+            trigger: read(&self.clearing)
+                .as_ref()
+                .map_or(0, |p| p.trigger_tokens),
             scanner: Scanner::new(),
             ledger: self.ledger.clone(),
             events: self.events.clone(),
@@ -1052,6 +1063,8 @@ struct Spend {
     budget: Option<f64>,
     /// The session the request is for (as [`Sent::session`]): whose context an applied clear changed.
     session: Option<String>,
+    /// The clearing trigger in tokens when the request was sent (0: clearing was off).
+    trigger: u32,
     scanner: Scanner,
     ledger: Arc<dyn Ledger>,
     events: mpsc::UnboundedSender<GatewayEvent>,
@@ -1091,6 +1104,14 @@ impl Drop for Spend {
         };
         let (ledger, events, limit) = (self.ledger.clone(), self.events.clone(), self.budget);
         // the provider says it cleared tool results out of the context: the session's ledger of what it was sent is stale
+        let context = match (&self.session, self.trigger) {
+            (Some(s), t) if t > 0 => Some((
+                s.clone(),
+                usage.input + usage.cache_read + usage.cache_write,
+                t,
+            )),
+            _ => None,
+        };
         let cleared = usage.cleared.then(|| self.session.take()).flatten();
         // counted now, before the task runs: a request that comes next finds the row pending
         let committing = row.job.as_deref().map(|j| self.pending.begin(j));
@@ -1103,6 +1124,17 @@ impl Drop for Spend {
             drop(committing);
             let job = row.job.clone();
             saman::delivered(events.send(GatewayEvent::Request(row)), "gateway event");
+            // before the clear: the request's input is the context that the clear then shortens
+            if let Some((session, tokens, trigger)) = context {
+                saman::delivered(
+                    events.send(GatewayEvent::ContextInput {
+                        session,
+                        tokens,
+                        trigger,
+                    }),
+                    "gateway event",
+                );
+            }
             if let Some(session) = cleared {
                 saman::delivered(
                     events.send(GatewayEvent::ToolResultsCleared { session }),

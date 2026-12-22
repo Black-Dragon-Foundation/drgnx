@@ -163,7 +163,8 @@ Without `--project` only your levels (user, machine, default) count. A key a rep
   the results of all but the newest `clear-keep` tool uses go, except the results of the tools that keep theirs (`work`,
   `memory`, `hub`, `tx`; each result carries its mark). An Anthropic upstream clears them itself (and must free at least
   `clear-at-least` tokens); another upstream gets them masked by the gateway. After a clear the hub sends the agent the
-  full text of a range again, not "unchanged". They are yours only: a repository cannot set them.
+  full text of a range again, not "unchanged". At 80 % of `clear-trigger` the agent is told once to write down what it learned
+  (`memory op=write`) before the next clear. They are yours only: a repository cannot set them.
 
 - **`work.loop-records-need-manager`** (default `false`): when it is on, only a manager writes the loop's records
   (`dispatch`, `work op=ruling`); a worker's call is refused. It is yours only: a repository cannot set it.

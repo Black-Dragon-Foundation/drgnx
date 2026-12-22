@@ -1698,6 +1698,17 @@ impl Session {
         self.turn_event(TurnEvent::QueueEdited(QueueEdit::SteerIn(text)));
     }
 
+    /// The provider cleared old tool results out of this session's context: a new clear cycle begins.
+    pub fn tool_results_cleared(self: &Arc<Self>) {
+        self.turn_event(TurnEvent::Cleared);
+    }
+
+    /// A request of this session carried TOKENS of input while the clearing trigger is TRIGGER tokens: near it, the
+    /// agent is told once for each clear cycle to write down what it learned.
+    pub fn context_input(self: &Arc<Self>, tokens: u64, trigger: u32) {
+        self.turn_event(TurnEvent::ContextInput { tokens, trigger });
+    }
+
     /// The hub, once bound and while it lives (the hooks before a tool call reach the plugins through it).
     pub fn front(&self) -> Option<Arc<dyn Host>> {
         self.hub.get()
