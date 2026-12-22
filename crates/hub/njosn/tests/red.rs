@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use forseti::recorded::LossReason;
 use njosn::{Call, CallKind, CallSet, Ended, Event, InstallOptions, Listener, Options, SockAddr};
@@ -40,6 +41,173 @@ fn trace_text() -> String {
 /// Forget what was logged so far: a test that repeats a case shows only the trace of the run that failed.
 fn trace_clear() {
     saman::lock(&annall::daily::capture_all()).clear();
+}
+
+/// The stacks that the threads of this process gave ([`thread_stacks`]).
+static STACKS: Mutex<String> = Mutex::new(String::new());
+static STACKS_GIVEN: AtomicUsize = AtomicUsize::new(0);
+
+extern "C" fn give_stack(_: i32) {
+    // not safe in a handler in general (it allocates); a process that hangs has nothing more to lose
+    let stack = std::backtrace::Backtrace::force_capture().to_string();
+    // SAFETY: the calling thread's own id.
+    let tid = unsafe { libc::gettid() };
+    saman::lock(&STACKS).push_str(&format!("stack of thread {tid}:\n{stack}\n"));
+    STACKS_GIVEN.fetch_add(1, Ordering::AcqRel);
+}
+
+/// How many seccomp filters thread T of this process has.
+fn filters(b: &saman::Blocking, t: u32) -> Option<u32> {
+    proc_text(b, &format!("/proc/self/task/{t}/status"))
+        .lines()
+        .find_map(|l| l.strip_prefix("Seccomp_filters:"))
+        .and_then(|n| n.trim().parse().ok())
+}
+
+/// The stack of each other thread of this process that is not traced, asked one after the other by `SIGUSR2`. A traced
+/// thread (it has a filter more than this one) is not asked: to give its stack it may open files, and then it waits for
+/// the listener that hangs. [`group_state`] says in which call it is.
+fn thread_stacks(b: &saman::Blocking) -> String {
+    // the symbols are read here once, before a thread needs them
+    drop(std::backtrace::Backtrace::force_capture().to_string());
+    let mut act: libc::sigaction = unsafe_zeroed();
+    act.sa_sigaction = give_stack as extern "C" fn(i32) as usize;
+    act.sa_flags = libc::SA_RESTART;
+    // SAFETY: a valid action; the handler lives as long as the process.
+    assert_eq!(
+        unsafe { libc::sigaction(libc::SIGUSR2, &act, std::ptr::null_mut()) },
+        0
+    );
+    // SAFETY: the calling thread's own id.
+    let own = unsafe { libc::gettid() } as u32;
+    let untraced = filters(b, own);
+    for t in proc_ids(b, "/proc/self/task") {
+        if t == own || filters(b, t) != untraced {
+            continue;
+        }
+        let before = STACKS_GIVEN.load(Ordering::Acquire);
+        // SAFETY: a signal to a thread of this process; one that has ended meanwhile gives an error, and no stack.
+        let sent = unsafe { libc::syscall(libc::SYS_tgkill, std::process::id(), t, libc::SIGUSR2) };
+        while sent == 0
+            && STACKS_GIVEN.load(Ordering::Acquire) == before
+            && proc_ids(b, "/proc/self/task").contains(&t)
+        {
+            std::thread::yield_now();
+        }
+    }
+    saman::lock(&STACKS).clone()
+}
+
+fn proc_text(b: &saman::Blocking, path: &str) -> String {
+    eitri::read_string(b, Path::new(path), 1 << 16).unwrap_or_else(|e| format!("({e})"))
+}
+
+fn proc_ids(b: &saman::Blocking, dir: &str) -> Vec<u32> {
+    let Ok(entries) = eitri::fs::read_dir(b, dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse().ok())
+        .collect()
+}
+
+/// What each thread of this process group does now, by the kernel: its state, where it waits and in which call. The
+/// children of a test are in its group (nextest gives each test a group of its own), also after their parent went.
+fn group_state(b: &saman::Blocking) -> String {
+    // SAFETY: a plain call.
+    let group = unsafe { libc::getpgrp() }.to_string();
+    let mut out = String::new();
+    for pid in proc_ids(b, "/proc") {
+        let stat = proc_text(b, &format!("/proc/{pid}/stat"));
+        // after the name in parentheses: the state, the parent, the group
+        let mut fields = stat
+            .rsplit_once(')')
+            .map_or("", |(_, rest)| rest)
+            .split_whitespace();
+        let (state, parent) = (fields.next(), fields.next());
+        if fields.next() != Some(group.as_str()) {
+            continue;
+        }
+        out.push_str(&format!(
+            "process {pid}: state {state:?}, parent {parent:?}\n"
+        ));
+        for t in proc_ids(b, &format!("/proc/{pid}/task")) {
+            let at = format!("/proc/{pid}/task/{t}");
+            out.push_str(&format!(
+                "  thread {t} {}: waits in {}, call {}\n",
+                proc_text(b, &format!("{at}/comm")).trim(),
+                proc_text(b, &format!("{at}/wchan")).trim(),
+                proc_text(b, &format!("{at}/syscall")).trim(),
+            ));
+        }
+    }
+    out
+}
+
+/// Held by a row that could hang. After 100 seconds, which is before nextest ends the test (300 s), it writes what every
+/// thread does and the listener's trace, then the stacks, as the messages of panics of its own threads: nextest shows
+/// them with the timeout.
+struct Watch {
+    /// Its drop ends the watch.
+    _held: mpsc::Sender<()>,
+}
+
+fn watch() -> Watch {
+    trace_on();
+    trace_clear();
+    let (held, gone) = mpsc::channel::<()>();
+    drop(
+        saman::spawn_thread("njosn-test-watch", move |b| {
+            if saman::recv_timeout(b, &gone, Duration::from_secs(100))
+                == Err(mpsc::RecvTimeoutError::Timeout)
+            {
+                // in a thread of its own, so it is out before the stacks are asked for
+                let state = format!("HUNG\n{}\ntrace:\n{}", group_state(b), trace_text());
+                let first = saman::spawn_thread("njosn-test-state", move |_b| panic!("{state}"));
+                assert!(saman::join(b, first.unwrap()).is_err());
+                panic!("HUNG, the stacks\n{}", thread_stacks(b));
+            }
+        })
+        .unwrap(),
+    );
+    Watch { _held: held }
+}
+
+/// The report of a hang names each thread and child with what it waits for, and gives the threads' stacks.
+#[test]
+fn a_hang_report_names_the_threads_and_the_children() {
+    saman::entry(|b| {
+        let (go, gone) = mpsc::channel::<()>();
+        let held = saman::spawn_thread("njosn-test-held", move |b| {
+            assert!(saman::recv(b, &gone).is_err());
+        })
+        .unwrap();
+        let child = raw_fork();
+        assert!(child >= 0);
+        if child == 0 {
+            loop {
+                // SAFETY: waits for a signal.
+                unsafe { libc::pause() };
+            }
+        }
+        let state = group_state(b);
+        let stacks = thread_stacks(b);
+        // SAFETY: our own child.
+        unsafe {
+            libc::kill(child, libc::SIGKILL);
+            libc::waitpid(child, std::ptr::null_mut(), 0);
+        }
+        drop(go);
+        saman::join(b, held).unwrap();
+        assert!(state.contains("njosn-test-held"), "{state}");
+        assert!(state.contains(&format!("process {child}:")), "{state}");
+        assert!(
+            stacks.contains("a_hang_report_names_the_threads_and_the_children"),
+            "the held thread's closure is in its stack: {stacks}"
+        );
+    })
+    .unwrap();
 }
 
 /// The events of one listener, and how it ended.
@@ -109,8 +277,8 @@ fn listen_until_end(_b: &saman::Blocking, fd: OwnedFd) -> Seen {
     }
 }
 
-/// A listener whose events a test lets through one by one. The sink holds no event (a rendezvous channel) and the
-/// listener has one answering thread, so while the collector waits for a permit, the listener waits to hand over the
+/// A listener whose events a test lets through one by one. The sink holds no event (a rendezvous channel). When the
+/// listener has one answering thread (`threads`), while the collector waits for a permit, the listener waits to hand over the
 /// event of the call it has just answered, and answers no other call: a task that makes a call is blocked until the
 /// test gives a permit. The gate starts `open` (setup calls pass, no permit taken), and the collector closes it when it
 /// sees a call at `freeze`; from then on it takes a permit before each event. The flag and the count are apart, so the
@@ -119,6 +287,10 @@ struct Gate {
     open: AtomicBool,
     permits: AtomicUsize,
     freeze: &'static str,
+    /// The listener's answering threads. With two, one waits with its event while the other answers one more call. The gate
+    /// then closes only when the event of every call before the one at `freeze` has come (the calls' numbers have no gap):
+    /// a thread that still held such an event would stay held with it, and no thread would be left for the next call.
+    threads: u8,
 }
 
 /// Lets every event through when it drops, so a test that fails (a panic) does not leave the listener held.
@@ -151,10 +323,13 @@ fn run_gated<R: Send + 'static>(
         let (tx, rx) = mpsc::sync_channel(0);
         let out = Arc::new(Mutex::new(Vec::new()));
         let into = out.clone();
+        let threads = gate.threads;
         let mut collector = saman::owner::ThreadEnd::start(
             "njosn-test-collect",
             || (),
             move |b| {
+                let mut calls = 0u64;
+                let mut frozen_at = None;
                 loop {
                     // the permits end the wait: no clock
                     while !gate.open.load(Ordering::Acquire)
@@ -166,8 +341,15 @@ fn run_gated<R: Send + 'static>(
                         gate.permits.fetch_sub(1, Ordering::AcqRel);
                     }
                     let Ok(e) = saman::recv(b, &rx) else { break };
-                    if matches!(&e, Event::Call(c) if c.path.as_deref() == Some(Path::new(gate.freeze))) {
-                        gate.open.store(false, Ordering::Release);
+                    if let Event::Call(c) = &e {
+                        calls += 1;
+                        if c.path.as_deref() == Some(Path::new(gate.freeze)) {
+                            frozen_at = Some(c.seq);
+                        }
+                        if frozen_at.is_some_and(|at| threads == 1 || calls > at) {
+                            frozen_at = None;
+                            gate.open.store(false, Ordering::Release);
+                        }
                     }
                     saman::lock(&into).push(e);
                 }
@@ -175,7 +357,7 @@ fn run_gated<R: Send + 'static>(
         )
         .unwrap();
         let options = Options {
-            threads: 1,
+            threads,
             ..Options::default()
         };
         let listener = Listener::start(fd, options, tx).expect("start");
@@ -522,6 +704,7 @@ fn r05_io_uring_setup_gives_enosys() {
 /// A grandchild whose parent exited has the nearest known ancestor as its parent.
 #[test]
 fn r13_an_orphan_gets_the_nearest_known_ancestor() {
+    let _watch = watch();
     let (seen, (child, grandchild)) = run(CallSet::Reads, |_b| {
         let mut ends = [0i32; 2];
         // SAFETY: a two-int buffer.
@@ -588,6 +771,212 @@ fn r13_an_orphan_gets_the_nearest_known_ancestor() {
     assert_eq!(born.map(|p| p.tgid), Some(child), "{:?}", seen.events);
 }
 
+/// How the child of [`orphan`] ends after its fork.
+#[derive(Clone, Copy)]
+enum Death {
+    /// It calls `exit_group`, and nothing else after its fork.
+    Exit,
+    /// It makes one more notified call, and is then killed: no `exit_group` tells its end.
+    Killed,
+}
+
+const ORPHAN: &str = "/tmp/njosn-orphan";
+
+/// A child forks a grandchild and ends by DEATH; the grandchild makes its first call (an open of [`ORPHAN`]) only after
+/// the child is gone and reaped. The order in the listener is forced through GATE (two answering threads): the thread that
+/// answered the child's fork waits with that call's event from before the fork until the child is gone, and the other
+/// thread, which answers the child's next call, waits behind it. So whatever a thread does after an answer comes too late.
+/// Gives the ids of the child and the grandchild.
+fn orphan(gate: &Arc<Gate>, death: Death) -> (u32, u32) {
+    let _open = OpenOnDrop(gate.clone());
+    let pipe = || {
+        let mut ends = [0i32; 2];
+        // SAFETY: a two-int buffer.
+        assert_eq!(
+            unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) },
+            0
+        );
+        ends
+    };
+    let (ids, held, go) = (pipe(), pipe(), pipe());
+    let (freeze, next, first) = (cstr(gate.freeze), cstr("/tmp/njosn-next"), cstr(ORPHAN));
+    let c = raw_fork();
+    assert!(c >= 0);
+    if c == 0 {
+        open_c(&freeze);
+        let mut one = [0u8; 1];
+        // SAFETY: plain calls on this test's pipes with buffers of the length given; `_exit` never returns.
+        unsafe {
+            libc::read(held[0], one.as_mut_ptr().cast(), 1);
+            let g = raw_fork();
+            if g == 0 {
+                libc::read(go[0], one.as_mut_ptr().cast(), 1);
+                open_c(&first);
+                libc::_exit(0);
+            }
+            libc::write(ids[1], g.to_ne_bytes().as_ptr().cast(), 4);
+            if matches!(death, Death::Killed) {
+                open_c(&next);
+                libc::kill(libc::getpid(), libc::SIGKILL);
+            }
+            libc::_exit(0)
+        }
+    }
+    close(ids[1]);
+    // the child forks only when the gate is closed: the event of the fork is the first that waits
+    while gate.open.load(Ordering::Acquire) {
+        std::thread::yield_now();
+    }
+    let mut id = [0u8; 4];
+    let mut rest = [0u8; 1];
+    // SAFETY: this test's pipes, buffers of the length given, and our own child.
+    unsafe {
+        assert_eq!(libc::write(held[1], [1u8].as_ptr().cast(), 1), 1);
+        assert_eq!(libc::read(ids[0], id.as_mut_ptr().cast(), 4), 4);
+        assert_eq!(libc::waitpid(c, std::ptr::null_mut(), 0), c);
+        // the child is gone: the listener goes on, then the grandchild
+        gate.open.store(true, Ordering::Release);
+        assert_eq!(libc::write(go[1], [1u8].as_ptr().cast(), 1), 1);
+        // the pipe ends when the grandchild has exited: its write end is the last
+        assert_eq!(libc::read(ids[0], rest.as_mut_ptr().cast(), 1), 0);
+    }
+    for fd in [ids[0], held[0], held[1], go[0], go[1]] {
+        close(fd);
+    }
+    (c as u32, i32::from_ne_bytes(id) as u32)
+}
+
+fn orphan_gate() -> Arc<Gate> {
+    Arc::new(Gate {
+        open: AtomicBool::new(true),
+        permits: AtomicUsize::new(0),
+        freeze: "/tmp/njosn-hold-orphan",
+        threads: 2,
+    })
+}
+
+/// The parent that the first sight of process TGID gave.
+fn born_parent(seen: &Seen, tgid: u32) -> Option<u32> {
+    seen.events
+        .iter()
+        .find_map(|e| match e {
+            Event::Born { task, parent } if task.tgid == tgid => Some(parent.map(|p| p.tgid)),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no Born for {tgid}: {:?}", seen.events))
+}
+
+/// The fork is noted before its answer: the child's next call, on another answering thread, reads its children, so the
+/// grandchild keeps its parent when the child is killed after that call.
+#[test]
+fn r13b_a_fork_is_noted_before_the_child_can_make_its_next_call() {
+    let _watch = watch();
+    let gate = orphan_gate();
+    let held = gate.clone();
+    let (seen, (child, grandchild)) =
+        run_gated(CallSet::Reads, gate, move |_b| orphan(&held, Death::Killed));
+    assert_eq!(
+        born_parent(&seen, grandchild),
+        Some(child),
+        "{:?}",
+        seen.events
+    );
+}
+
+/// The children are read before the answer to `exit_group`, while the task is blocked: after the answer the child is gone
+/// and `/proc` names the reaper as the grandchild's parent.
+#[test]
+fn r13c_the_children_are_read_before_the_exit_is_answered() {
+    let _watch = watch();
+    let gate = orphan_gate();
+    let held = gate.clone();
+    let (seen, (child, grandchild)) =
+        run_gated(CallSet::Reads, gate, move |_b| orphan(&held, Death::Exit));
+    assert_eq!(
+        born_parent(&seen, grandchild),
+        Some(child),
+        "{:?}",
+        seen.events
+    );
+}
+
+/// The orphan of a task in a subscription stays in it: its open reaches the inner supervisor, and the stream does not end
+/// as complete without it.
+#[test]
+fn r13d_an_orphan_of_a_nested_task_stays_in_its_subscription() {
+    let _watch = watch();
+    let gate = orphan_gate();
+    let held = gate.clone();
+    let (itx, irx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    // the inner supervisor is outside the traced tasks: a call of its own would take the second answering thread
+    let supervisor = saman::spawn_thread("njosn-test-inner", move |b| {
+        let fd = saman::recv(b, &irx).expect("the inner fd");
+        let (tx, rx) = mpsc::sync_channel(4096);
+        let (mut collector, events) = collect(rx);
+        let listener = Listener::start(fd, Options::default(), tx).expect("start");
+        go_tx.send(()).unwrap();
+        let ended = listener.join();
+        assert_ne!(collector.wait_blocking(), saman::tree::End::Panicked);
+        let events = std::mem::take(&mut *saman::lock(&events));
+        Seen { events, ended }
+    })
+    .unwrap();
+    let (outer, grandchild) = run_gated(CallSet::Reads, gate, move |b| {
+        let a = saman::spawn_thread("njosn-test-a", move |b| {
+            itx.send(njosn::install(&install_opts(CallSet::Opens)).expect("inner install"))
+                .unwrap();
+            saman::recv(b, &go_rx).expect("the inner supervisor listens");
+            orphan(&held, Death::Exit).1
+        })
+        .unwrap();
+        saman::join(b, a).unwrap()
+    });
+    let inner = saman::entry(|b| saman::join(b, supervisor).unwrap()).unwrap();
+    assert!(outer.call_at(ORPHAN).is_some(), "{:?}", outer.events);
+    assert_eq!(
+        inner.call_at(ORPHAN).map(|c| c.task.tgid),
+        Some(grandchild),
+        "{:?} ended {:?}\n{}",
+        inner.events,
+        inner.ended,
+        trace_text()
+    );
+    assert_eq!(inner.ended.error, None);
+}
+
+/// The four orphan rows, each 200 times in one process: they are races, and one pass proves little. A row of its own for
+/// each, so they load the machine at once.
+const ROUNDS: usize = 200;
+
+#[test]
+fn r13e_an_orphan_keeps_its_ancestor_over_many_runs() {
+    for _ in 0..ROUNDS {
+        r13_an_orphan_gets_the_nearest_known_ancestor();
+    }
+}
+
+#[test]
+fn r13f_a_fork_is_noted_in_time_over_many_runs() {
+    for _ in 0..ROUNDS {
+        r13b_a_fork_is_noted_before_the_child_can_make_its_next_call();
+    }
+}
+
+#[test]
+fn r13g_the_children_are_read_in_time_over_many_runs() {
+    for _ in 0..ROUNDS {
+        r13c_the_children_are_read_before_the_exit_is_answered();
+    }
+}
+
+#[test]
+fn r13h_a_nested_orphan_stays_a_member_over_many_runs() {
+    for _ in 0..ROUNDS {
+        r13d_an_orphan_of_a_nested_task_stays_in_its_subscription();
+    }
+}
+
 /// 1,000 `SIGUSR1` with `SA_RESTART` during 1,000 opens: every open is read once.
 #[test]
 fn r14_a_signal_storm_with_sa_restart_loses_no_read() {
@@ -600,6 +989,7 @@ fn r14_a_signal_storm_with_sa_restart_loses_no_read() {
         open: AtomicBool::new(true),
         permits: AtomicUsize::new(0),
         freeze: "/tmp/njosn-hold-ready-1",
+        threads: 1,
     });
     let permits = gate.clone();
     let (seen, ()) = run_gated(CallSet::Opens, gate, move |b| {

@@ -51,9 +51,13 @@ the paths, then the answer, then the events. A call that goes away before the an
   (a task that execs shares its memory object with its parent until the exec; a cached file reads the wrong memory).
 - **Tasks.** `tasks.rs` keeps one table of tasks, each by its `TaskId { tid, tgid, start }` and a pidfd. A tid that came
   back has a new start time, so it is a new task. A first sight gives `Born` with the nearest known ancestor (never
-  `None` while one is known); `exit_group` scans `/proc/<tgid>/task/*/children`, so a task whose parent went has a
-  known ancestor. An `Exec` is confirmed at the next notification from `/proc/<tid>/exe`. `Gone` is given when a task
-  ends.
+  `None` while one is known). A call that makes a task is noted before its answer, and the next notification of that task
+  reads `/proc/<tgid>/task/*/children`; an `exit_group` reads them always, also before its answer, while the task is
+  blocked and the children are still its own. So a task whose parent went has a known ancestor, and in a subscription
+  it stays a member. A fork that goes away before its answer takes its notes back. The read is in the measured answer
+  time. Not covered: a parent that is killed after its fork and before its next notification, a child that a sibling
+  thread makes between the read and the exit, and `CallSet::Opens` alone, which does not notify `exit_group`. An `Exec`
+  is confirmed at the next notification from `/proc/<tid>/exe`. `Gone` is given when a task ends.
 - **Resolution** (`resolve.rs`). A path is resolved when it is read, in the task's own root (`/proc/<tid>/root`, so a
   container task's paths are inside paths): each symbolic link on the way is one `Resolved { link: true }` entry, then
   the end. A missing last component names the nearest existing parent's child. A loop (more than 40 links) or a path

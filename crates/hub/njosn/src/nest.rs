@@ -53,6 +53,8 @@ pub(crate) enum Input {
     /// `forks`: the call makes a task (a fork or a clone). It is decided before the answer, because the new task may
     /// make its first call as soon as the answer is sent: the new task is covered by what covers `task` now.
     Notified { task: TaskId, forks: bool },
+    /// The call of `task` that was notified with `forks` went away before its answer (a signal, an exit): it made no task.
+    ForkAborted { task: TaskId },
     /// `task`'s install call is one that the outer serves: decide it.
     Install { task: TaskId, notif: u64 },
     /// The answer to an install, as the kernel took it.
@@ -160,6 +162,12 @@ impl Tree {
         self.subs.get(&sub).map(|s| s.state)
     }
 
+    /// How many notes of calls that make a task `tid` has, which no child took.
+    #[cfg(test)]
+    pub(crate) fn fork_notes(&self, tid: u32) -> usize {
+        self.tasks.get(&tid).map_or(0, |r| r.forks.len())
+    }
+
     /// Whether any subscription is not over.
     #[cfg(test)]
     pub(crate) fn open(&self) -> bool {
@@ -197,6 +205,12 @@ impl Tree {
         let mut out = Vec::new();
         match input {
             Input::Notified { task, forks } => self.notified(task, forks, &mut out),
+            Input::ForkAborted { task } => {
+                // the task has one call at a time: its newest note is this call's
+                if let Some(r) = self.tasks.get_mut(&task.tid).filter(|r| r.task == task) {
+                    r.forks.pop_back();
+                }
+            }
             Input::Install { task, notif } => self.install(task, notif, &mut out),
             Input::AddfdDone {
                 task,
