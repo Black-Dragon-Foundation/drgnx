@@ -29,15 +29,6 @@ pub const WRITER_ACK_BOUND: std::time::Duration = std::time::Duration::from_secs
 /// How long the stop and the rebuild wait for the writer to commit what it holds, in all: ten times the stall bound.
 pub const CLOSE_BOUND: std::time::Duration = std::time::Duration::from_secs(10 * 2);
 
-/// While more batches than this wait for the writer, or the oldest waits longer than [`WRITER_AGE_MAX`], the owner
-/// decides no new start (`WaitReason::StoreBehind`).
-pub const WRITER_DEPTH_MAX: u64 = 256;
-pub const WRITER_AGE_MAX: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// How long an ask waits for the ack of its own batch: past it the asker gets `StoreTooSlow` (its transition stays in its
-/// batch; the same `(actor, req)` asked again finds the first outcome).
-pub const ASK_ACK_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
-
 /// The end of the one writer of a `jobs.db`: its thread joined, its connection closed, its lease free. Made only by
 /// [`Store::ended`]; the next writer of the file opens with it ([`Store::open_writer_after`], `Queue::open_after`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,13 +46,19 @@ pub struct Behind {
 }
 
 impl Behind {
-    /// Whether the owner holds new starts back ([`WRITER_DEPTH_MAX`], [`WRITER_AGE_MAX`], or the store's queue half
-    /// full: one bound, so a full queue is `StoreBehind`, never a blocked owner).
-    pub fn holds_starts(&self, _held: bool, _s: &forseti::sizing::StoreBounds) -> bool {
-        // stub (red): the constants, no hysteresis
-        self.depth > WRITER_DEPTH_MAX
-            || u128::from(self.age_ms) > WRITER_AGE_MAX.as_millis()
-            || self.queued * 2 >= urdr::QUEUE
+    /// Whether the owner holds new starts back (`WaitReason::StoreBehind`) under the bounds S (`jobs.sizing.store`):
+    /// more than `depth-max` batches wait for the writer, the oldest waits longer than `age-max-s`, or the store's queue
+    /// is half full (one bound, so a full queue is `StoreBehind`, never a blocked owner). HELD: the hold is on now; it
+    /// lets go only once the depth and the age are at half their bounds or less (the hysteresis: a writer at the bound
+    /// does not flip the hold at each batch).
+    pub fn holds_starts(&self, held: bool, s: &forseti::sizing::StoreBounds) -> bool {
+        let age_max_ms = s.age_max_s.saturating_mul(1000);
+        let (depth_max, age_max_ms) = if held {
+            (s.depth_max / 2, age_max_ms / 2)
+        } else {
+            (s.depth_max, age_max_ms)
+        };
+        self.depth > depth_max || self.age_ms > age_max_ms || self.queued * 2 >= urdr::QUEUE
     }
 
     /// Whether the writer stalls: a batch waits past [`WRITER_ACK_BOUND`].

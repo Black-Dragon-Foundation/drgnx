@@ -244,11 +244,11 @@ fn batches(
     }
 }
 
-/// The words of `StoreTooSlow`: an ask that waited [`jb::ASK_ACK_BOUND`] for the ack of its batch.
+/// The words of `StoreTooSlow`: an ask that waited `jobs.sizing.store.ask-bound-s` for the ack of its batch.
 pub const STORE_TOO_SLOW: &str =
     "the job store is too slow: the answer waits for its write to jobs.db";
 
-/// ASK's answer, or a `timeout` error once the owner made NO PROGRESS for [`jb::ASK_ACK_BOUND`] on the clock `stund` has
+/// ASK's answer, or a `timeout` error once the owner made NO PROGRESS for BOUND (`jobs.sizing.store.ask-bound-s`) on the clock `stund` has
 /// installed (the hub's, virtual in its tests; a unit test's `stund::Manual`), else the system's. Progress is a message
 /// that the owner ended ([`kinds::Kinds::ended`]): an owner that works through its messages keeps the ask waiting, as the
 /// bound is on silence, not on the whole time. The error names what the owner is busy with ([`owner_busy`]), or is
@@ -819,7 +819,7 @@ impl Queue {
     }
 
     /// [`Queue::setup_ask`] from a thread with no runtime, which blocks: the answer, or `StoreTooSlow` once
-    /// [`jb::ASK_ACK_BOUND`] has passed on the clock this thread reads (the same bound and error as an async ask's, with
+    /// the ask bound (`jobs.sizing.store.ask-bound-s`) has passed on the clock this thread reads (the same bound and error as an async ask's, with
     /// no tokio timer). Only the test door (`hand`) calls it.
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn setup_ask_blocking<R: Send + 'static>(

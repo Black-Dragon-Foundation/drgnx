@@ -268,7 +268,7 @@ impl crate::runners::disk::DiskSource for StuckSource {
             annall::done(tx.send(()).map_err(|_| "gone"), "test");
         }
         // the test's word, or its end: a pass on the owner would hold the owner here, and the test's next ask fails at
-        // its bound (`ASK_ACK_BOUND`), which drops the sender
+        // its bound (`jobs.sizing.store.ask-bound-s`), which drops the sender
         annall::done(saman::recv(b, &saman::lock(&self.go)), "test");
         Ok(vec![])
     }

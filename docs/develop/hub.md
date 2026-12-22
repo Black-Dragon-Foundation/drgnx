@@ -4821,7 +4821,7 @@ only. `get`, `rev` and `jobs` read both maps.
   - A slow commit holds only the frames that carry a transition (`Session::send` gates a frame with a job; the rest go
     at once): a runner's ping is answered and its pull is taken while a batch waits (audit M3,
     `queue::tests::writer::a_held_writer_holds_no_ping_and_no_pull`).
-  - An ask waits at most 30 s on the hub's clock for its ack (`ASK_ACK_BOUND`), then gets a `timeout` error,
+  - An ask waits at most 30 s on the hub's clock for its ack (`jobs.sizing.store.ask-bound-s`, the hub machine's), then gets a `timeout` error,
     `StoreTooSlow`. Its transition stays in its batch: the same `(actor, req)` asked again finds its first outcome. An
     ask from a thread with no runtime (the hub's start, the hand-fed tests) has the same bound and error: it blocks on
     the reply with a deadline on the `stund` clock (`saman::owner::Mailbox::ask_within`), with no tokio timer. The
