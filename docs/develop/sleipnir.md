@@ -2287,6 +2287,17 @@ emptied. The hub stores btrfs readings in `disk_fs` (30 days) and `disk_eviction
   of the memory tmpfs. **`host` stages** run with no container (`Plan::Host`: argv, env and cwd expanded with the
   host's paths), in their own scope under the same guard; the hub places them only on `mine` runners whose project
   allows `host STAGE`.
+- **What an attempt holds, and what ends each.** Five kinds of thing live for an attempt; each has one owner that
+  ends it, and none is ended by looking at whether a file is there:
+  1. Pool layers and the holds on pool folders: the lease's lock (the kernel lets it go when the attempt's processes
+     end) and the settle (`Pool::finish_layers`): the attempt's one end step.
+  2. Slices, units and containers: the cleanup pass, which stops only what it saw end (its owner is the live map's run
+     ids; each name carries the attempt's run id). Not the end step.
+  3. Slot leases (`slot::Held`): dropped with the live entry, by `Drop`; the same life, no record of their own.
+  4. Scratch folders (marked `scratch`): let go at the attempt's end; a crash leaves them for `trash_unfinished` at the
+     next start only.
+  5. The job folder and its private outputs: the disk register (the job folder's keep); private outputs go at `done`
+     (`Serve::drop_private_outputs`, on the guard class). Not the end step.
 
 ### Platforms (`serve::platform`)
 
