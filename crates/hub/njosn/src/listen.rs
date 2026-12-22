@@ -1252,3 +1252,52 @@ mod loss_path_tests {
         assert_eq!(loss_path(None, Path::new("a/b")), "a/b");
     }
 }
+
+#[cfg(test)]
+mod abort_tests {
+    use super::*;
+
+    // [D] a `clone` that goes away before its answer made no task: neither the table nor the tree keeps a note of it. The
+    // listener's fd is a pipe here, so the kernel's check of the notification fails, as for one that a signal cancelled.
+    #[test]
+    fn a_fork_that_goes_away_before_its_answer_leaves_no_note() {
+        saman::entry(|b| {
+            let stop = Arc::new(Stop::new().expect("a pipe"));
+            let arch = native().expect("a known architecture");
+            let (tx, _rx) = std::sync::mpsc::sync_channel(64);
+            let tasks = Tasks::default();
+            let shared = Shared {
+                fd: stop.r.try_clone().expect("an fd"),
+                stop,
+                recv: Mutex::new(()),
+                arch,
+                rows: crate::table::ROWS
+                    .iter()
+                    .filter_map(|r| r.nr(arch).map(|n| (n, r)))
+                    .collect(),
+                sink: Mutex::new(Some(tx)),
+                live: AtomicUsize::new(1),
+                stopped: AtomicBool::new(false),
+                pumps: Pumps::new(tasks.notes()),
+                tasks,
+                installs: Mutex::new(()),
+                reading: AtomicBool::new(true),
+                ignore: None,
+                seq: AtomicU64::new(0),
+                counts: Counts::default(),
+                error: Mutex::new(None),
+            };
+            let tid = rustix::thread::gettid().as_raw_nonzero().get() as u32;
+            // SAFETY: an all-zero struct seccomp_notif is a valid value.
+            let mut n: libc::seccomp_notif = unsafe { std::mem::zeroed() };
+            n.pid = tid;
+            n.data.arch = arch.audit();
+            n.data.nr = libc::SYS_clone as i32;
+            n.data.args[0] = libc::SIGCHLD as u64;
+            shared.one(b, &n);
+            assert_eq!(shared.counts.aborted.load(Ordering::Relaxed), 1);
+            assert_eq!(shared.tasks.fork_notes(tid), (false, 0));
+        })
+        .unwrap();
+    }
+}

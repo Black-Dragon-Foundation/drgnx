@@ -605,6 +605,16 @@ impl Tasks {
         saman::lock(&self.inner).nest.apply(input)
     }
 
+    /// What is noted of the forks of `tid`: in the table (its children are to be read), and in the tree (how many).
+    #[cfg(test)]
+    pub(crate) fn fork_notes(&self, tid: u32) -> (bool, usize) {
+        let g = saman::lock(&self.inner);
+        (
+            g.by_tid.get(&tid).is_some_and(|e| e.forked),
+            g.nest.fork_notes(tid),
+        )
+    }
+
     /// The tasks now in the table.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
