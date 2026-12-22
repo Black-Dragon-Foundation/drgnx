@@ -333,13 +333,8 @@ impl Args {
                 "--unattended" => unattended = Some(secs()?),
                 "--root" => root = Some(abs()?),
                 "--dir" => dir = Some(abs()?),
-                // stub (red): read and not kept
-                "--poll" => {
-                    secs()?;
-                }
-                "--poweroff-limit" => {
-                    secs()?;
-                }
+                "--poll" => poll = secs()?,
+                "--poweroff-limit" => poweroff_limit = secs()?,
                 #[cfg(feature = "test-hooks")]
                 "--clock-file" => clock_file = Some(abs()?),
                 #[cfg(feature = "test-hooks")]

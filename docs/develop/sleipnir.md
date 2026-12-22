@@ -2548,14 +2548,17 @@ under go to stderr.
 ## The watchdog
 
 ```
-sleipnir watchdog --provider aws|gcp --idle S --lifetime S --unattended S --root RUNNER_ROOT --dir DIR
+sleipnir watchdog --provider aws|gcp --idle S --lifetime S --unattended S --root RUNNER_ROOT --dir DIR [--poll S]
+                  [--poweroff-limit S]
 ```
 
 A cloud machine's own end (design §6.7.6), a system unit in drgnx's image, so it works with the hub gone, asleep or
 without credentials. In the image the unit (`drgnx-watchdog.service`) runs it with `--root
 /var/lib/drgnx/runner` (the runner folder the image build makes, owned by the `runner` user) and `--dir
 /var/lib/drgnx/watchdog` (its `StateDirectory`), so `serve` on that machine runs with the same root and
-`--watchdog /var/lib/drgnx/watchdog`. Every 5 s (`watchdog::POLL`) it looks at three things:
+`--watchdog /var/lib/drgnx/watchdog`. Every `--poll` seconds (default 5, `watchdog::POLL_S`; the cloud settings give it
+in the user data as `drgnx-watchdog-poll`, which the first boot writes to the unit's environment) it looks at three
+things:
 
 - **the jobs:** the attempt folders under `RUNNER_ROOT/jobs/` whose record is not closed: running, or a result waiting
   for the hub. It reads the folder, so it needs no `serve`.
@@ -2579,7 +2582,9 @@ idle stop through the watchdog" needs no call. It never runs `halt` (that leaves
 of an instance started with `InstanceInitiatedShutdownBehavior=terminate` ends it and its volumes. On GCP a guest stop
 would leave a stopped VM with a billed disk and clear its deadline, so it never powers off. The boot time comes from
 `/proc/uptime`, so a restarted watchdog keeps the lifetime; its idle time counts from its own start (it can't know when
-the last job ended before it). A failed power-off is tried again at the next look; `DIR/poweroff` says why.
+the last job ended before it). A power-off command may take `--poweroff-limit` seconds (default 60,
+`watchdog::POWEROFF_LIMIT_S`; the user data's `drgnx-watchdog-poweroff-limit`); a failed or late one is tried again at
+the next look; `DIR/poweroff` says why.
 
 A notice is written once to `DIR/preempting` (the time the machine goes, Unix seconds; GCE gives none, so its time is
 the moment it was seen). `serve --watchdog DIR` reads `DIR/preempting` and `DIR/idle` every 2 s and sends
