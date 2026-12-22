@@ -130,6 +130,7 @@ fn spec(id: &str, dir: &Path, argv: Vec<String>, helper: HelperSpec) -> JobExec 
         stall_s: None,
         silent_s: None,
         cpu_s: None,
+        cpu_runs: 0,
         unit_from_argv: None,
         helper: Some(helper),
         cache_stats: None,

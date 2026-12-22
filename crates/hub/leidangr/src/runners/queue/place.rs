@@ -1379,8 +1379,8 @@ impl Queue {
         st.refresh_routes(&id);
         if let Some(rr) = st.runners.get(name) {
             // a requeue of a job whose suite selects rows runs only the rows without a result
-            let cpu_s = st.cpu_limit_on(&job.spec, name, rr.r.os);
-            let spec = offer_spec(&job.spec, &q.place, st.rows.get(&id), cpu_s);
+            let cpu = st.cpu_limit_on(&job.spec, name, rr.r.os);
+            let spec = offer_spec(&job.spec, &q.place, st.rows.get(&id), cpu);
             // and the attempt keeps that box: a time out ends the job naming it
             st.attempts.boxed(&r, spec.timeout_s);
             rr.session.send(Frame::Job {
@@ -1417,10 +1417,11 @@ pub(super) fn offer_spec(
     spec: &JobSpec,
     place: &Placement,
     rows: Option<&Rows>,
-    cpu_s: Option<u64>,
+    cpu: Option<forseti::history::CpuLimit>,
 ) -> JobSpec {
     let mut out = attempt_spec(spec, place.suite.as_ref(), rows);
-    out.derived.cpu_s = cpu_s;
+    out.derived.cpu_s = cpu.map(|c| c.limit_s);
+    out.derived.cpu_runs = cpu.map_or(0, |c| c.runs);
     out.derived.forced = place.forced_by.is_some();
     out
 }

@@ -393,6 +393,19 @@ pub(crate) fn cpu_row(r: &HistRow) -> bool {
 /// architecture), and [`CPU_LIMIT_FLOOR_S`]; none under [`CPU_LIMIT_MIN_RUNS`] such runs (the pack's maximum stands).
 /// A machine under load stretches a job's wall time, not its CPU time, so this limit does not end a correct job there.
 pub fn cpu_limit_s(rows: &[HistRow], same_class: &dyn Fn(&HistRow) -> bool) -> Option<u64> {
+    cpu_limit(rows, same_class).map(|c| c.limit_s)
+}
+
+/// A CPU limit and the history it came from ([`cpu_limit`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CpuLimit {
+    pub limit_s: u64,
+    /// How many runs it read: the stop that it makes names them.
+    pub runs: u32,
+}
+
+/// [`cpu_limit_s`] with the number of runs it read.
+pub fn cpu_limit(rows: &[HistRow], same_class: &dyn Fn(&HistRow) -> bool) -> Option<CpuLimit> {
     let mut cpu: Vec<f64> = rows
         .iter()
         .filter(|r| cpu_row(r) && same_class(r))
@@ -406,7 +419,10 @@ pub fn cpu_limit_s(rows: &[HistRow], same_class: &dyn Fn(&HistRow) -> bool) -> O
     let p95 = cpu[rank - 1];
     let max = cpu[cpu.len() - 1];
     let limit = (3.0 * p95).max(2.0 * max).ceil() as u64;
-    Some(limit.max(CPU_LIMIT_FLOOR_S))
+    Some(CpuLimit {
+        limit_s: limit.max(CPU_LIMIT_FLOOR_S),
+        runs: u32::try_from(cpu.len()).unwrap_or(u32::MAX),
+    })
 }
 
 /// A job's disk need, GB: the p95 (nearest rank) of its build dir plus outputs over the last 5 undisturbed `rows` that

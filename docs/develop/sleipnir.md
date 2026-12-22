@@ -382,10 +382,18 @@ or above `cpu_floor` (10 %) of one core over the minute, or new IO bytes. The ru
 progress of any kind for `stall_s` (20 min); **silent** — no output for `silent_s` (45 min), whatever the CPU (a
 livelock); **wall** — `wall_s` since the start, `wall_limit(pack max, p95)` = `min(pack max, 3 × p95)`, or the pack's
 maximum without history (the hub offers a runner the job's time box capped this way over its runs there, else
-elsewhere, `forseti::estimate::of`'s `wall_p95_s`, which reads passes only: a red says nothing of how long a pass takes). A
-stop's verdict reason is `stuck (<rule>)`, so `forseti::classify` makes it
+elsewhere, `forseti::estimate::of`'s `wall_p95_s`, which reads passes only: a red says nothing of how long a pass takes);
+**cpu** — the slice's CPU time since the job's last row (since its start, before any row) at or over `cpu_s`, the
+limit from ten cold passes of the key on that machine (`forseti::history::cpu_limit`, `max(3 × p95, 2 × max, 120)`,
+with the count of runs it read as `cpu_runs`). A row is the report's progress: a stage that passes rows, whatever CPU
+its rows take (a shard whose per-row hubs end and leave their CPU in the slice), is never stopped by this rule. A job
+that selects rows (`STAGE=ROWS`) gets no CPU limit: its runs chose different rows, so they are not one amount of work.
+A stop's verdict reason is `stuck (<rule>)`, so `forseti::classify` makes it
 `infra: stuck (<rule>)`: never red, never rerun (but an artifact's build that stalls is run once more, below); the log
-gets `=== stopped as stuck (<rule>, <N> min): not a test result`.
+gets `=== stopped as stuck (<rule>, <N> min): not a test result`; a cpu stop names what it read: `=== stopped as stuck
+(cpu, N min): U CPU s since its last row (its start, before any), over its limit L CPU s from R runs of its history:
+not a test result`, and `stuck.txt` starts with the same words (a wall stop with "past its wall of N min", a thrash
+stop with its minutes at the cap; only stall and silent say "no progress for N min").
 
 Output that says again what the last reading said is no progress for **stall** (the proof run 10f: `rustup` hung 20 min
 on a download that stood still, and `mise` printed its progress line every minute with the same bytes, so the log grew
@@ -1656,11 +1664,14 @@ Free space comes from `statvfs` (`guard::df`), never from adding up sizes.
   `forseti::disk::plan`, which orders the evictions by step (step 0 the ordered ones, then quota, budgets, total,
   age, keep-newest) and by value inside a step. An active item (`PlanPins::active`), a queued job's item and an
   `unknown` one are never planned.
-- **`carry_out(reg, plan, live, df, io_full10, policy, log)`** re-reads `df` before every eviction for the floor and
+- **`carry_out(reg, plan, live, df, look, policy, log)`** re-reads `df` before every eviction for the floor and
   stops the space steps once `clean_to` is met. Each removal is a trash then an empty (`trash`, `empty`): the
   register records `Trashed` before the rename, so a crash leaves a trash the next start (`restart`) empties. Before
-  each removal it waits while IO `full avg10` is above
-  `pace_io_full_pct` (20 %), at most `pace_max_s` (60 s), on `stund`'s clock. It then re-checks the item and records
+  each removal the pace (a control loop: `forseti::disk::pace::step`, pure, with a typed reason) decides on the IO full
+  share of `serve`'s one look (`look`: the last closed window of the controller's PSI windows; the guard reads no
+  pressure file itself). While the share is at or above `pace_io_pct` (20 %) it waits for the next closed window
+  (`DiskState::looks`, a channel that `control_link::looked` feeds), with one re-read for each window when no window
+  closes (a pressure that falls sends no event), at most `pace_max_s` (60 s). It then re-checks the item and records
   a refusal, never skips it silently: one not in the register, an `unknown` one, one `live` says is in use (a running
   job, the hub's pins), a slot or build dir whose update or target lock a job holds, one whose path runs through a
   link. Every path is opened component by component under the root with `O_NOFOLLOW` (`eitri` has no tree removal;
@@ -1687,7 +1698,7 @@ Free space comes from `statvfs` (`guard::df`), never from adding up sizes.
   `<root>/serve-<hub>.lock` for its life: a second serve of one hub on one runner folder is refused (`unavailable`).
 - **Slices.** A tree removal and an empty of the trash go in slices of `DiskPolicy.slice_bytes` (256 MiB;
   `eitri::remove_tree_slice` returns `Slice {bytes, done}` and stops after the entry that passes the budget). Between
-  two slices `carry_out` runs the IO pace (`pace(io_full10, policy)`), so a large tree does not hold the disk. The
+  two slices `carry_out` runs the IO pace (`pace(look, policy)`), so a large tree does not hold the disk. The
   slices go on through the podman-unshare fallback when a path is not ours to remove. `slice_bytes` is set in `resolve`
   and is not a setting.
 - **No PSI.** A machine with no `/proc/pressure/io` cannot pace. `Ctx::disk_policy_for` then adds the notice
