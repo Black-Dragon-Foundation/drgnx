@@ -24,8 +24,8 @@ use sys::{NEW_USER_AND_MOUNT, Ns, Sys};
 
 // the table's types are the same on every platform: the runner writes them (`crate::viewtable`)
 pub use crate::viewtable::{
-    ExeEntry, FAILURES_DIR, HELPER, MOUNTS_FILE, MountClasses, TABLE_DIR, ViewFailure, entry_name,
-    failure_name,
+    ExeEntry, FAILURES_DIR, FileStat, HELPER, MOUNTS_FILE, MountClasses, SEEN_DIR, Seen, TABLE_DIR,
+    ViewFailure, entry_name, failure_name,
 };
 
 /// Why the wrapper ends with code 1. `Display` is the one line it writes.
@@ -34,7 +34,7 @@ pub enum Refusal {
     /// The table has no file for the program.
     NotListed(PathBuf),
     /// The program's sha256 is not the table's.
-    Changed(PathBuf),
+    Changed { unit: String, path: PathBuf },
     /// The table or the program cannot be read.
     Table(PathBuf, io::Error),
     /// A step of the view failed.
@@ -53,10 +53,10 @@ impl std::fmt::Display for Refusal {
                 "drgnx view: {} is no listed unit executable",
                 p.display()
             ),
-            Refusal::Changed(p) => write!(
+            Refusal::Changed { path, .. } => write!(
                 f,
                 "drgnx view: {} is not the program that was hashed",
-                p.display()
+                path.display()
             ),
             Refusal::Table(p, e) => write!(f, "drgnx view: cannot read {}: {e}", p.display()),
             Refusal::Step { unit, step, err } => {
@@ -107,6 +107,41 @@ pub fn check_program(program: &File, want: &str) -> io::Result<bool> {
     }
     let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
     Ok(got == want)
+}
+
+/// Whether the folder SEEN holds a record that the program of EXE with STAT has the sha256 WANT: then its content was
+/// hashed already in this attempt and the file is the same file, so it is not hashed again.
+pub fn trusted(sys: &dyn Sys, seen: &Path, exe: &Path, want: &str, stat: &FileStat) -> bool {
+    let Ok(bytes) = sys.read_file(&seen.join(entry_name(exe))) else {
+        return false;
+    };
+    // a record that cannot be read is no record: the program is hashed again
+    serde_json::from_slice::<Seen>(&bytes).is_ok_and(|r| r.sha256 == want && r.stat == *stat)
+}
+
+/// Leaves the record of the program of EXE (hashed to WANT while it had STAT) in SEEN. The first record stays: a later
+/// program with another stat is hashed each time. A folder that is not there (a runner that mounts none) holds no
+/// record, and no word is said.
+pub fn record_seen(sys: &dyn Sys, seen: &Path, exe: &Path, want: &str, stat: &FileStat) {
+    if !sys.is_dir(seen) {
+        return;
+    }
+    let record = Seen {
+        sha256: want.into(),
+        stat: *stat,
+    };
+    let Ok(bytes) = serde_json::to_vec(&record) else {
+        return;
+    };
+    match sys.create_new(&seen.join(entry_name(exe)), &bytes) {
+        Ok(()) => {}
+        // a record is there: the first one stays
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => sys.note(&format!(
+            "drgnx view: cannot write the seen record of {}: {e}",
+            exe.display()
+        )),
+    }
 }
 
 fn step(unit: &str, name: &str, r: io::Result<()>) -> Result<(), Refusal> {
@@ -334,7 +369,7 @@ pub fn record_failure(sys: &dyn Sys, dir: &Path, f: &crate::viewtable::ViewFailu
 }
 
 /// `drgnx-view EXE ARGS…`: the whole of the wrapper. It returns only with the reason that the program did not start.
-pub fn run(sys: &dyn Sys, table: &Path, exe: &Path, args: &[OsString]) -> Refusal {
+pub fn run(sys: &dyn Sys, table: &Path, seen: &Path, exe: &Path, args: &[OsString]) -> Refusal {
     let ent = match read_entry(sys, table, exe) {
         Ok(Some(e)) => e,
         Ok(None) => return Refusal::NotListed(exe.into()),
@@ -344,10 +379,22 @@ pub fn run(sys: &dyn Sys, table: &Path, exe: &Path, args: &[OsString]) -> Refusa
         Ok(f) => f,
         Err(e) => return Refusal::Table(exe.into(), e),
     };
-    match check_program(&program, &ent.sha256) {
-        Ok(true) => {}
-        Ok(false) => return Refusal::Changed(exe.into()),
+    // the stat is read before the hash: a write during the hash changes the ctime, and the next enter hashes again
+    let stat = match program.metadata() {
+        Ok(m) => FileStat::of(&m),
         Err(e) => return Refusal::Table(exe.into(), e),
+    };
+    if !trusted(sys, seen, exe, &ent.sha256, &stat) {
+        match check_program(&program, &ent.sha256) {
+            Ok(true) => record_seen(sys, seen, exe, &ent.sha256, &stat),
+            Ok(false) => {
+                return Refusal::Changed {
+                    unit: ent.view.unit,
+                    path: exe.into(),
+                };
+            }
+            Err(e) => return Refusal::Table(exe.into(), e),
+        }
     }
     let classes = match read_classes(sys, table) {
         Ok(c) => c,

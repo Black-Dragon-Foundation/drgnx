@@ -608,6 +608,7 @@ impl Platform for LinuxPlatform {
                 helper: own_copy("drgnx-view")?,
                 table: v.table.clone(),
                 failures: v.failures.clone(),
+                seen: v.seen.clone(),
             });
         }
         // `tmp = "disk"`: /tmp is a folder of the attempt's own, registered with it and gone with it

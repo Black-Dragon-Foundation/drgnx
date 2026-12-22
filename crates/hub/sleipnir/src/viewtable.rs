@@ -23,6 +23,47 @@ pub const MOUNTS_FILE: &str = "mounts.json";
 pub const FAILURES_DIR: &str = "/run/drgnx/view.f";
 pub const FAILURES_FOLDER: &str = "view-failures";
 
+/// Where the runner mounts the folder that the wrapper keeps its seen records in (one file for each program: the hash
+/// is made once for each attempt), and the folder in the attempt's own folder that it is.
+pub const SEEN_DIR: &str = "/run/drgnx/view.s";
+pub const SEEN_FOLDER: &str = "view-seen";
+
+/// What makes a file the same file: its device, inode, size and the times of its content and of its inode. A write
+/// changes the mtime and the ctime; a restored mtime (`touch -d`) still changes the ctime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileStat {
+    pub dev: u64,
+    pub ino: u64,
+    pub size: u64,
+    pub mtime_s: i64,
+    pub mtime_ns: i64,
+    pub ctime_s: i64,
+    pub ctime_ns: i64,
+}
+
+impl FileStat {
+    /// The stat of the file that M describes.
+    pub fn of(m: &std::fs::Metadata) -> FileStat {
+        use std::os::unix::fs::MetadataExt;
+        FileStat {
+            dev: m.dev(),
+            ino: m.ino(),
+            size: m.size(),
+            mtime_s: m.mtime(),
+            mtime_ns: m.mtime_nsec(),
+            ctime_s: m.ctime(),
+            ctime_ns: m.ctime_nsec(),
+        }
+    }
+}
+
+/// The record of a program that the wrapper hashed: its sha256 and the stat it had then.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seen {
+    pub sha256: String,
+    pub stat: FileStat,
+}
+
 /// A view that could not be made: the wrapper writes one such record for each unit (`FAILURES_DIR`), the runner puts them
 /// in the attempt's result (`view_failures`), and the hub writes no pass for the unit.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

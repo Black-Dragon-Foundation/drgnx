@@ -1875,6 +1875,16 @@ at `/run/drgnx/view` and the table at `/run/drgnx/view.d`, and sets the preset's
   `Pump::finished` reads the folder (at most 1000 files of 4 KiB; a file that is no record is left out) and puts them
   in the result as `view_failures`; the hub keeps no pass of those units (`unitcache::view_failures`) and says so in
   the stage's warning. No log text is parsed.
+- **The hash is made once for each attempt**: the first enter of a program hashes it and leaves a record in the
+  attempt's folder `view-seen` (mounted writable at `/run/drgnx/view.s`; `DRGNX_VIEW_SEEN` names another, for a test): one
+  file for each program, named as its table entry, with the sha256 and the stat of the file as the wrapper read it
+  from the descriptor before the hash (device, inode, size, mtime, ctime; `FileStat`). Each later enter reads the record
+  and, when the sha256 is the table's and the stat is the same in every field, does not hash. A difference in any
+  field hashes again: a write changes the mtime and the ctime, and a restored mtime (`touch -d`) still gives the file a
+  new ctime. A program that is not the hashed one ends with code 1 and leaves a failure record of its unit (step
+  `program`), so the hub keeps no pass for it and `jobs why` names it. The first record stays (a program with a new
+  stat and the same sha256 is hashed at each enter), and a runner with no `view.s` folder hashes at each enter. Written
+  limit: a write through a shared mapping does not change the ctime.
 - **The mounts** use the kernel's detached mounts: `open_tree` clones a folder, `mount_setattr` sets read-only on the
   clone only (the locked flags of the container's mounts stay as they are), `move_mount` puts it in its place. No folder
   for staging is needed. An entry that is not in the tree shows nothing; an entry inside another entry is shown with it.

@@ -335,11 +335,14 @@ pub struct ViewMounts {
     pub table: PathBuf,
     /// The attempt's folder of view failures, mounted writable (the wrapper's records are the only thing in it).
     pub failures: PathBuf,
+    /// The attempt's folder of the wrapper's seen records, mounted writable.
+    pub seen: PathBuf,
 }
 
-/// Where `drgnx-view`, its table and its folder of failures appear.
+/// Where `drgnx-view`, its table and its folders of failures and of seen records appear.
 pub use crate::viewtable::{
-    FAILURES_DIR as VIEW_FAILURES, HELPER as VIEW_HELPER, TABLE_DIR as VIEW_TABLE,
+    FAILURES_DIR as VIEW_FAILURES, HELPER as VIEW_HELPER, SEEN_DIR as VIEW_SEEN,
+    TABLE_DIR as VIEW_TABLE,
 };
 
 /// The variable that holds a job's deadline, in epoch seconds.
@@ -1153,6 +1156,8 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
         a.push(format!("{}:{VIEW_TABLE}:ro,Z", mount_source(&v.table)?).into());
         a.push("-v".into());
         a.push(format!("{}:{VIEW_FAILURES}:rw,Z", mount_source(&v.failures)?).into());
+        a.push("-v".into());
+        a.push(format!("{}:{VIEW_SEEN}:rw,Z", mount_source(&v.seen)?).into());
     }
     a.push("-w".into());
     a.push(if req.subdir.as_os_str().is_empty() {
