@@ -777,7 +777,6 @@ impl Platform for LinuxPlatform {
         }
         let container =
             podman::name_of(&ra.name_prefix, &run).map_err(|r| villa::Error::invalid(r.message))?;
-        let mut argv = vec!["podman".to_string()];
         // a host stage (or an image build) runs its own command line; only a host stage has a folder and variables
         let (host_env, host_cwd, is_host) = match &plan {
             super::artifacts::Plan::Host { env, cwd, .. } => {
@@ -785,29 +784,13 @@ impl Platform for LinuxPlatform {
             }
             super::artifacts::Plan::Run(_) => (vec![], None, false),
         };
-        let mut own = None;
-        if let super::artifacts::Plan::Host { argv: host, .. } = &plan {
-            argv = host.clone();
-        } else {
-            let mut made = vec![];
-            for a in podman::argv(&creq, &caps, &ra).map_err(podman::Refusal::into_error)? {
-                made.push(
-                    a.into_string()
-                        .map_err(|_| villa::Error::invalid("a podman argument is not UTF-8"))?,
-                );
-            }
+        let (mut argv, own) = match &plan {
+            super::artifacts::Plan::Host { argv, .. } => (argv.clone(), None),
             // layers of the runner's own: job-exec makes the container and mounts them, the command starts it
-            let mounts = podman::own_mounts(&creq);
-            if mounts.is_empty() {
-                argv.append(&mut made);
-            } else {
-                argv.extend(["start".into(), "-a".into(), container.clone()]);
-                own = Some(crate::linux::jobexec::OwnStart {
-                    create: made,
-                    mounts,
-                });
+            super::artifacts::Plan::Run(_) => {
+                crate::linux::jobexec::container_start(&creq, &caps, &ra, &container)?
             }
-        }
+        };
         // the download phase first: its command, then `--` and the container's command
         if let Some(mut first) = download {
             first.push("--".to_string());

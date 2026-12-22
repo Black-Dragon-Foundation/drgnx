@@ -110,6 +110,37 @@ pub struct OwnStart {
     pub mounts: Vec<crate::linux::ownmount::OwnMount>,
 }
 
+/// How the container named CONTAINER of REQ (under CAPS, placed by RA) starts: the command line (`podman run …`), or, with
+/// layers of the runner's own, `podman start -a CONTAINER` and what comes before it ([`JobExec::own`]).
+pub fn container_start(
+    req: &super::podman::ContainerReq,
+    caps: &super::podman::Caps,
+    ra: &super::podman::RunnerArgs,
+    container: &str,
+) -> villa::Result<(Vec<String>, Option<OwnStart>)> {
+    let mut args = vec![];
+    for a in super::podman::argv(req, caps, ra).map_err(super::podman::Refusal::into_error)? {
+        args.push(
+            a.into_string()
+                .map_err(|_| villa::Error::invalid("a podman argument is not UTF-8"))?,
+        );
+    }
+    let mounts = super::podman::own_mounts(req);
+    let mut argv = vec!["podman".to_string()];
+    if mounts.is_empty() {
+        argv.append(&mut args);
+        return Ok((argv, None));
+    }
+    argv.extend(["start".into(), "-a".into(), container.into()]);
+    Ok((
+        argv,
+        Some(OwnStart {
+            create: args,
+            mounts,
+        }),
+    ))
+}
+
 /// What the job helper serves the job: `sleipnir job-helper` in the job's own service, ended with job-exec.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct HelperSpec {
