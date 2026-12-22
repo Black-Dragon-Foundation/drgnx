@@ -275,8 +275,9 @@ fn plan_pins(b: &saman::Blocking, root: &Path, pins: &Pins, live: BTreeSet<Strin
 }
 
 /// The plan of the user's `reclaim` (spec §6.2): every item of ITEMS that the six steps may take now: not active, not
-/// pinned (by the hub or the user), not `Unknown`, and past the `min-age` of its kind or unused as long as its kind's
-/// `max-age`; the lowest value first, each with the step and rule that name it.
+/// pinned (by the hub or the user), not `Unknown`, and unused as long as its kind's `max-age` (a kind with no `max-age`
+/// never ages: none of its items is taken; the desktop, 2026-12-22: a reclaim past `min-age` alone planned 573 items, a
+/// fresh deps artifact among them); the lowest value first, each with the step and rule that name it.
 pub fn reclaim_plan(
     items: &[forseti::disk::value::Entry],
     pins: &PlanPins,
@@ -288,9 +289,11 @@ pub fn reclaim_plan(
         .iter()
         .filter(|e| {
             let k = policy.kind(e.item.kind);
+            let idle = now.saturating_sub(e.item.last_used);
             e.item.kind != ItemKind::Unknown
                 && k.style != forseti::disk::policy::Style::Never
-                && now.saturating_sub(e.item.last_used) >= k.min_age_s
+                && idle >= k.min_age_s
+                && k.max_age_s.is_some_and(|max| idle >= max)
                 && ![&pins.active, &pins.queued, &pins.newest, &pins.user]
                     .iter()
                     .any(|set| forseti::disk::names(set, &e.item.id))

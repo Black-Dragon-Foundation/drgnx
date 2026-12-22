@@ -21,7 +21,7 @@
 //! runner remove NAME [--yes]
 //! runner audit [--key K] [--job J] [--limit N] [--cursor C]   (the keys sent to jobs and read by them, oldest first, a page at a time; the answer's `next` is the next `--cursor`)
 //! runner disk [NAME] [--json]               (each runner's disk: free, the quota, btrfs, per kind, every item)
-//! runner reclaim NAME [--dry-run]           (its items past their age, not pinned or in use, removed)
+//! runner reclaim NAME [--dry-run]           (its items past their kind's max-age, not pinned or in use, removed; the whole list and its total, a dry run paged)
 //! runner pin NAME ID on|off                 (an item kept, or let go)
 //! runner net [NAME] [--json]                (each runner's interfaces: kind, MTU, addresses with their class; notes)
 //! runner top [NAME] [--every MS]            (live: the machine, its slots and jobs; redrawn until ended)
@@ -1267,7 +1267,7 @@ fn format_fs(f: &Value) -> Vec<String> {
 /// plan changed between the calls). Returns the ids and the total.
 pub fn reclaim_pages(
     first: &Value,
-    _next: &mut dyn FnMut(u64) -> villa::Result<Value>,
+    next: &mut dyn FnMut(u64) -> villa::Result<Value>,
 ) -> villa::Result<(Vec<String>, u64)> {
     let ids = |v: &Value| -> Vec<String> {
         v["ids"]
@@ -1279,7 +1279,16 @@ pub fn reclaim_pages(
             })
             .unwrap_or_default()
     };
-    Ok((ids(first), first["total"].as_u64().unwrap_or(0)))
+    let total = first["total"].as_u64().unwrap_or(0);
+    let mut all = ids(first);
+    while (all.len() as u64) < total {
+        let page = ids(&next(all.len() as u64)?);
+        if page.is_empty() {
+            break;
+        }
+        all.extend(page);
+    }
+    Ok((all, total))
 }
 
 /// What `remove` without `--yes` says.
@@ -1624,9 +1633,11 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: RunnerCommand) -> i32 {
     {
         return code;
     }
+    let asked = params.clone();
     match Client::user(b, env, Duration::from_secs(5))
         .and_then(|mut c| c.call(method, params, within))
     {
+        Ok(a) if method == "runners/reclaim" => reclaim_answer(b, env, &asked, &a),
         Ok(a) => {
             // the graph's chains and holders are lines of words
             let key = match method {
@@ -1678,6 +1689,50 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: RunnerCommand) -> i32 {
             1
         }
     }
+}
+
+/// `runner reclaim`'s answer A to the call ASKED, printed whole: a dry run's list is paged past the wire's cap
+/// ([`reclaim_pages`]); a real order is sent once, so a list cut at the cap is said in words, with the plan's total.
+fn reclaim_answer(b: &saman::Blocking, env: &Env, asked: &Value, a: &Value) -> i32 {
+    let dry = a["dry_run"].as_bool() == Some(true);
+    let (ids, total) = if dry {
+        let mut next = |offset: u64| {
+            let mut p = asked.clone();
+            p["offset"] = json!(offset);
+            Client::user(b, env, Duration::from_secs(5))
+                .and_then(|mut c| c.call("runners/reclaim", p, CALL))
+        };
+        match reclaim_pages(a, &mut next) {
+            Ok(got) => got,
+            Err(e) => {
+                annall::err_line(&format!("ratatoskr runner: {e}"));
+                return 1;
+            }
+        }
+    } else {
+        let ids: Vec<String> = a["ids"]
+            .as_array()
+            .map(|v| {
+                v.iter()
+                    .filter_map(|s| s.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        (ids, a["total"].as_u64().unwrap_or(0))
+    };
+    if (ids.len() as u64) < total {
+        annall::err_line(&format!(
+            "ratatoskr runner: {total} item(s) {}; the first {} are listed",
+            if dry {
+                "in the plan"
+            } else {
+                "ordered removed"
+            },
+            ids.len()
+        ));
+    }
+    annall::out_line(&json!({"ids": ids, "dry_run": dry, "total": total}).to_string());
+    0
 }
 
 #[cfg(test)]
