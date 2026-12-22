@@ -123,7 +123,7 @@ mod tests {
             .expect("a text-only set has no grammar");
         assert_eq!(lag.why, LagWhy::NoGrammar);
         assert_eq!(lag.why.as_str(), "no-grammar");
-        assert!(lag.files.iter().any(|p| p == "rust"), "{lag:?}");
+        assert!(lag.files.iter().any(|p| p == "elisp"), "{lag:?}");
         let f = Freshness {
             lags: vec![lag],
             ..Freshness::default()

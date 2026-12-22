@@ -158,8 +158,11 @@ fn cuts(
     nws: &Nws,
     budget: usize,
 ) -> Vec<(usize, usize)> {
-    let body = match spec.inner(root, n, text).child_by_field_name("body") {
+    let inner = spec.inner(root, n, text);
+    let body = match inner.child_by_field_name("body") {
         Some(b) => Some(b),
+        // a Lisp form has no body field: its own child forms are the members
+        None if matches!(kind, Some(Kind::Elisp)) => Some(inner),
         None if matches!(kind, Some(Kind::JavaScript | Kind::TypeScript | Kind::Tsx)) => {
             callback_body(n)
         }
