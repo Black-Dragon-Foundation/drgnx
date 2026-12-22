@@ -90,7 +90,7 @@ disk they are about the values of §4.8:
 | a removal waits while IO `full` is above a bar, at most a time | `DiskPolicy::pace_io_pct`, `pace_max_s` |
 
 `KindPolicy::idle_s` only decides what the report calls `evictable`; `max_age_s` is what removes an item at any free
-space. `COMPILER_CACHE_GB` is 15. Every kind of item any line keeps is reserved in `ItemKind` (the runners' `job-folder`,
+space; its built-in values: a recording 30 days, a telemetry day file and a mirror 14 days. `COMPILER_CACHE_GB` is 15. Every kind of item any line keeps is reserved in `ItemKind` (the runners' `job-folder`,
 `output`, `artifact`, `build-dir`, `slot`, `cache`, `image`; the streams' `stream-worktree`, `stream-log`; the
 records' `records-backup`, `store-backup`, `recording`; and `unknown`, a folder nothing registered); the disk engine adds `version`, `telemetry`, `mirror` and `model` when its
 callers move. The kind's `idle_s` in the policy is its age: build dirs and outputs 24 h, a stream log none (pinned),

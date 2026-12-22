@@ -1046,7 +1046,8 @@ impl Register {
 
     /// The folders under the runner folder where items live that the register does not know: each is added as an
     /// `unknown` item (reported and kept: only the one-time prune removes those) and returned, except a folder under
-    /// `jobs/`, which joins as a job folder last used at its mtime (and replaces an `unknown` item of it). This is the one
+    /// `jobs/`, which joins as a job folder, and one under `git/`, which joins as a mirror, each last used at its mtime
+    /// (and replacing an `unknown` item of it). This is the one
     /// writer of what the folder holds unregistered. Items whose folder is
     /// gone leave the register (the hub hears the whole item set, so no list of them is kept). A link is never followed or listed.
     pub fn reconcile(&mut self, b: &saman::Blocking) -> Vec<PathBuf> {
@@ -1096,17 +1097,28 @@ impl Register {
                 // a folder under `jobs/` is a job folder: the admission records a job's folder before it makes it, so
                 // one that no item covers is no live job's. It joins (an `unknown` item of it is replaced) last used at
                 // its own time, and the guard ends it by the job folder's keep (desktop, 2026-12-22: health-check folders
-                // of 12-09 to 12-14 stood as `unknown`, which no rule removes; a copy of the runner root left 9 more)
-                if rel.starts_with(JOBS) {
+                // of 12-09 to 12-14 stood as `unknown`, which no rule removes; a copy of the runner root left 9 more).
+                // A folder under `git/` is a mirror in the same way (`mirror::register` records each one it makes): it
+                // joins as `mirror:<name>`, last used at its own time, and the mirror kind's `max-age` frees one that no
+                // job used since (desktop, 2026-12-22: 53 old fixture mirrors `git/<lang>-<hash>` stood as `unknown`)
+                let folded = if rel.starts_with(JOBS) {
+                    Some((ItemKind::JobFolder, rel.display().to_string()))
+                } else if rel.starts_with("git") {
+                    rel.file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| (ItemKind::Mirror, format!("mirror:{n}")))
+                } else {
+                    None
+                };
+                if let Some((kind, id)) = folded {
                     let at = eitri::fs::symlink_metadata(b, root.join(&rel))
                         .ok()
                         .and_then(|m| m.modified().ok())
                         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                         .map_or(now, |d| d.as_secs());
-                    let id = rel.display().to_string();
                     let item = DiskItem {
                         id: id.clone(),
-                        kind: ItemKind::JobFolder,
+                        kind,
                         owner: String::new(),
                         machine: machine.clone(),
                         bytes: 0,
@@ -1125,6 +1137,10 @@ impl Register {
                         making: false,
                     };
                     r.apply(&id, add, now)?;
+                    let was = format!("unknown:{}", rel.display());
+                    if r.entries.contains_key(&was) {
+                        r.apply(&was, Change::Forget, now)?;
+                    }
                     continue;
                 }
                 let id = format!("unknown:{}", rel.display());
@@ -2221,7 +2237,7 @@ mod tests {
     }
 
     /// [D] tmpfs root (F9): mirrors, runner bundles and telemetry day files are items of their own kinds; a stray
-    /// folder under `git/`, `bin/` or `pool/` is reported `unknown` and kept.
+    /// folder under `bin/` or `pool/` is reported `unknown` and kept, and one under `git/` joins as a mirror.
     #[test]
     fn mirrors_bundles_and_telemetry_are_registered() {
         saman::entry(|b| {
@@ -2273,7 +2289,14 @@ mod tests {
                 ))
             );
             let unknown = r.reconcile(b);
-            assert!(unknown.contains(&PathBuf::from("git/stray")), "{unknown:?}");
+            assert!(
+                !unknown.contains(&PathBuf::from("git/stray")),
+                "{unknown:?}"
+            );
+            assert_eq!(
+                r.get("mirror:stray").map(|(i, _)| i.kind),
+                Some(ItemKind::Mirror)
+            );
             assert!(
                 unknown.contains(&PathBuf::from("pool/q/private/author/tc/out/o9")),
                 "{unknown:?}"

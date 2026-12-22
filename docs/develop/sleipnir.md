@@ -1698,9 +1698,14 @@ Free space comes from `statvfs` (`guard::df`), never from adding up sizes.
   unregistered) adds a folder under `jobs/` that no item covers as a job folder, last used at its mtime, and replaces an
   `unknown` item of one; the guard removes it by the job folder's keep (the admission records a job folder before it
   makes it, so such a folder is never a live job's; desktop: a copy of the runner root while a serve ran left 9 on
-  2026-12-20, and 7 health-check folders of 12-09 to 12-14 stood as `unknown`, which no rule removes). Tests:
+  2026-12-20, and 7 health-check folders of 12-09 to 12-14 stood as `unknown`, which no rule removes). A folder under
+  `git/` that no item covers joins in the same way as the mirror `mirror:<name>` (`mirror::register` records each mirror
+  it makes), last used at its mtime; a mirror is touched at each job that uses it, and the mirror kind's built-in
+  `max-age` (14 days) frees one that no job used since (desktop, 2026-12-22: 53 old fixture mirrors `git/<lang>-<hash>`
+  stood as `unknown`). Tests:
   `a_job_folder_the_register_does_not_name_joins_it_at_the_reconcile`,
-  `an_unknown_folder_under_jobs_becomes_a_job_folder_at_its_own_time`. A
+  `an_unknown_folder_under_jobs_becomes_a_job_folder_at_its_own_time`,
+  `a_stray_git_mirror_joins_as_a_mirror_and_goes_by_age`. A
   removal of an item whose claim is live is refused. A folder that holds a part also sweeps the blobs when it goes, and a
   job folder that built an image names it (`Change::Image`, from the iidfile) before it moves, so `drop_image` (the
   `image:<id>` item first, then `podman image rm`) never leaves an image with no owner. `serve` takes an exclusive lock

@@ -161,6 +161,9 @@ pub fn defaults_kind(k: ItemKind) -> KindPolicy {
     let max_age_s = match k {
         ItemKind::Recording => Some(30 * DAY_S),
         ItemKind::Telemetry => Some(14 * DAY_S),
+        // a mirror is touched at each job that uses it (`mirror::used`): one no job used for 14 days is no current
+        // pack's or fixture's, and goes (an old fixture mirror, the `git/` fold of the reconcile)
+        ItemKind::Mirror => Some(14 * DAY_S),
         _ => None,
     };
     let keep_newest = match k {
