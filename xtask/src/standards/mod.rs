@@ -22,6 +22,7 @@ mod deps;
 mod feature_off;
 mod locks;
 mod plane;
+mod reopen;
 mod scan;
 mod schema;
 mod state;

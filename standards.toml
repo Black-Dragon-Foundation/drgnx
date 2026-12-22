@@ -467,6 +467,7 @@ scan = [
     "raw-graph-write",
     "no-sqlite-open",
     "no-checkpoint-outside-sync",
+    "reopen-without-end",
 ]
 conformance = "crates/hub/urdr/tests/conformance.rs"
 
