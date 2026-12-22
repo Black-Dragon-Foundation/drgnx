@@ -217,6 +217,15 @@ impl Queue {
             return Some(Unreach::NoSource);
         };
         let project = &spec.project;
+        // the build's id is its content's key: one that ended `Red` (not infra) there fails the same again, so it is never
+        // entered again (c53: a Red build ran 5 times in 2 minutes, once for each new consumer)
+        let job = build_id(&project.0, &i.u.key.0, i.variant, m);
+        if let Some(jb::Phase::Ended(end)) = st.store.get(&job).map(|j| j.phase)
+            && end.verdict == forseti::Verdict::Red
+        {
+            let error = Self::last_error_line(st, &job).unwrap_or_else(|| "red".into());
+            return Some(Unreach::BuildFails { job, error });
+        }
         // a pull (a base image, or a registry's image for the key): only a digest the project allows. A tree in no
         // registered project (its id empty) has no allow-lists to key on: as `not_allowed` does for its jobs, the hub
         // leaves its pull to the runner's check against the list the build carries

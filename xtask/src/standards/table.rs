@@ -61,6 +61,8 @@ pub const SCAN_RULES: &[&str] = &[
     "act-then-record",
     // the control plane's rule (`plane.rs`): the `[control_plane]` entries, always enforced
     "no-blocking-on-plane",
+    // the one-caller rule (`one_caller.rs`): the `[[one_caller]]` rows, enforced in every crate
+    "one-caller",
 ];
 
 #[derive(Debug, Default, Deserialize)]
@@ -83,6 +85,9 @@ pub struct Table {
     /// The control plane's threads and the calls that wait (`plane.rs`, rule `no-blocking-on-plane`).
     #[serde(default)]
     pub control_plane: super::plane::ControlPlane,
+    /// The APIs that one function only may call (`one_caller.rs`, rule `one-caller`).
+    #[serde(default)]
+    pub one_caller: Vec<super::one_caller::OneCaller>,
     /// The concurrency standard's tables.
     #[serde(default)]
     pub concurrency: Concurrency,

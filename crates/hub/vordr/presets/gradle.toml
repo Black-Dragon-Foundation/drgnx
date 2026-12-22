@@ -35,6 +35,19 @@ shape = "cache"
 pins = ["**/*.gradle", "**/*.gradle.kts", "**/gradle.lockfile", "gradle/verification-metadata.xml", "gradle/libs.versions.toml"]
 config = ["gradle.properties", "gradle/wrapper/gradle-wrapper.properties"]
 hosts = ["plugins.gradle.org:443", "repo.maven.apache.org:443"]
+# the lines of a failed step that say the network failed it: `infra: network`, never a final red
+net-errors = [
+  "Could not resolve host",
+  "Temporary failure in name resolution",
+  "Name or service not known",
+  "Network is unreachable",
+  "Connection timed out",
+  "Connection reset by peer",
+  "Connection refused",
+  "Operation timed out",
+  "Read timed out",
+  "Connect timed out",
+]
 steps = [["gradle", "--no-daemon", "--gradle-user-home", "{out}", "dependencies"]]
 use = { mode = "cow" }
 use-env = { GRADLE_USER_HOME = "{art}", GRADLE_OPTS = "-Dorg.gradle.offline=true" }

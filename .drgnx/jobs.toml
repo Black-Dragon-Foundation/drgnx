@@ -57,6 +57,8 @@ toolchain = "ci-rust"
 key-toolchain = false
 pins = [".gitlinks"]
 hosts = ["github.com:443"]
+# git's own lines say when the network failed the fetch (`infra: network`, never a final red)
+preset = "git"
 steps = [["sh", "-c", '''
 set -eu
 while read -r path url commit; do
