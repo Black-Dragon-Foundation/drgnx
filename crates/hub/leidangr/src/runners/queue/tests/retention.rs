@@ -110,6 +110,10 @@ fn the_writer_takes_other_work_between_the_steps_of_the_graphs_prune() {
                 super::writer::polled(&mut behind_one_step).is_none(),
                 "the read is sent, and waits for the held writer"
             );
+            // the owner has handed the read to the writer too, so the first group that the writer takes after the hold is
+            // the first step and the read, and the read runs right after its commit. A read still in the owner's mailbox
+            // could share a group with the second step, which the owner sends after the commit of the first
+            q.settle_owner(false);
             hold.release();
             assert_eq!(
                 behind_one_step.await,
