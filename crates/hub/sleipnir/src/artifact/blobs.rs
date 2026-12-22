@@ -77,6 +77,8 @@ pub(crate) fn share(
     let dir = root.join(DIR);
     eitri::fs::create_dir_all(b, &dir).map_err(|e| io_err("making", &dir, e))?;
     let mut done = Shared::default();
+    // the files whose own bytes must reach the disk, flushed together after the walk ([`flush_all`])
+    let mut owed = Vec::new();
     for (_, path, e) in entries(b, tree)? {
         let Entry::File { mode, size } = e else {
             continue;
@@ -91,10 +93,10 @@ pub(crate) fn share(
             // the name holds the sha, so a blob of another length is damaged: it is not used
             Ok(held) if held.len() != size => {
                 tracing::warn!(blob = %blob.display(), "the blob store: a blob of the wrong length is not used");
-                flush(b, &path)?;
+                owed.push(path);
             }
             Ok(_) => {
-                let side = with_suffix(&path, ".drgnx-link");
+                let side = with_suffix(&path, SIDE);
                 remove_if_there(b, &side)?;
                 eitri::fs::hard_link(b, &blob, &side).map_err(|e| io_err("linking", &side, e))?;
                 eitri::rename_file_unsynced(b, &side, &path)
@@ -107,13 +109,72 @@ pub(crate) fn share(
                 eitri::fs::hard_link(b, &path, &part).map_err(|e| io_err("linking", &part, e))?;
                 eitri::rename_file_unsynced(b, &part, &blob)
                     .map_err(|e| io_err("renaming", &part, e.into()))?;
-                flush(b, &blob)?;
+                owed.push(blob);
                 done.stored += 1;
             }
             Err(e) => return Err(io_err("reading", &blob, e)),
         }
     }
+    flush_all(b, owed)?;
     Ok(done)
+}
+
+/// How many flushes [`flush_all`] keeps in flight: one `fdatasync` after another left the device's queue at depth one
+/// (the desktop, 2026-12-22: a cold deps artifact of 35,120 new blobs flushed for 167.7 s).
+const FLUSHERS: usize = 8;
+
+/// The data of each file of PATHS on disk (its own pages only, as [`flush`]), with up to [`FLUSHERS`] flushes in flight
+/// at once, so the device works on many at a time: the same durability as one after another, when this returns. The
+/// first error is the answer, after every flusher has ended.
+fn flush_all(b: &saman::Blocking, paths: Vec<std::path::PathBuf>) -> villa::Result<()> {
+    if paths.len() <= 1 {
+        return paths.iter().try_for_each(|p| flush(b, p));
+    }
+    let queue = std::sync::Arc::new(std::sync::Mutex::new(paths));
+    let mut workers = Vec::new();
+    for _ in 0..FLUSHERS {
+        let queue = queue.clone();
+        workers.push(saman::spawn_thread("blob-flush", move |b| {
+            loop {
+                let Some(p) = saman::lock(&queue).pop() else {
+                    return Ok(());
+                };
+                flush(b, &p)?;
+            }
+        })?);
+    }
+    let mut first = Ok(());
+    for w in workers {
+        let ended = w
+            .join()
+            .unwrap_or_else(|_| Err(villa::Error::internal("the blob store: a flusher panicked")));
+        if first.is_ok() {
+            first = ended;
+        }
+    }
+    first
+}
+
+/// The side name [`share`] links a file through: `<file>.drgnx-link`, beside it, renamed over it.
+const SIDE: &str = ".drgnx-link";
+
+/// The side names under TREE that a share which died left (a serve stopped between a link and its rename: the desktop,
+/// 2026-12-22), removed before the commit reads the tree, so neither the artifact nor its digest holds one: a name
+/// `<file>.drgnx-link` with `<file>` beside it. A file of that suffix with no file beside it is the job's own and stays.
+/// Returns how many went.
+pub(crate) fn clear_dead_sides(b: &saman::Blocking, tree: &Path) -> villa::Result<u64> {
+    let mut gone = 0;
+    for (_, path, e) in entries(b, tree)? {
+        let Entry::File { .. } = e else { continue };
+        let Some(base) = path.to_str().and_then(|p| p.strip_suffix(SIDE)) else {
+            continue;
+        };
+        if eitri::fs::is_file(b, base) {
+            remove_if_there(b, &path)?;
+            gone += 1;
+        }
+    }
+    Ok(gone)
 }
 
 /// The data of the file at P is on disk: its own pages only (`fdatasync`), never the file system's.
