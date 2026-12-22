@@ -13,7 +13,7 @@ use std::task::{Context, Poll};
 type Heard = tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>;
 
 /// F polled once: its output when it is ready, none when it waits.
-fn polled<F: Future + Unpin>(f: &mut F) -> Option<F::Output> {
+pub(super) fn polled<F: Future + Unpin>(f: &mut F) -> Option<F::Output> {
     let mut cx = Context::from_waker(std::task::Waker::noop());
     match std::pin::Pin::new(f).poll(&mut cx) {
         Poll::Ready(v) => Some(v),

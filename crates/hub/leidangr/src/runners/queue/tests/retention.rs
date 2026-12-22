@@ -49,18 +49,22 @@ fn put_eviction(b2: &saman::Blocking, dir: &std::path::Path, id: &str, at: u64) 
     });
 }
 
-/// The events of the graph before AT on the file, read by the writer after every batch sent before this call.
-fn events_before(q: &Queue, at: u64) -> tokio::sync::oneshot::Receiver<i64> {
-    q.core(move |st| {
-        st.store.later(move |c| {
-            c.query_row(
-                "select count(*) from graph_event where at < ?1",
-                [at as i64],
-                |r| r.get(0),
-            )
-            .unwrap()
+/// The events of the graph before AT on the file, read by the writer after every batch sent before the first poll. The
+/// owner answers after the writer's ack, so with the writer held this waits.
+async fn events_before(q: &Queue, at: u64) -> i64 {
+    let read = q
+        .setup_ask(move |_, _, st| {
+            st.store.later(move |c| {
+                c.query_row(
+                    "select count(*) from graph_event where at < ?1",
+                    [at as i64],
+                    |r| r.get(0),
+                )
+                .unwrap()
+            })
         })
-    })
+        .await;
+    read.unwrap().await.unwrap()
 }
 
 // [D] pure: the prune of the graph's events is many short transactions, and the writer takes other work between them: a
@@ -96,15 +100,19 @@ fn the_writer_takes_other_work_between_the_steps_of_the_graphs_prune() {
                     .write_rows(Box::new(move |c| save(c, &events)))
                     .unwrap();
             });
-            assert_eq!(events_before(&q, cut).await.unwrap(), total);
+            assert_eq!(events_before(&q, cut).await, total);
             let hold = q.pause_writer(b);
             q.tick_soon();
             // the owner's turn has ended: its first step is on its way to the held writer
             q.settle_owner(false);
-            let behind_one_step = events_before(&q, cut);
+            let mut behind_one_step = Box::pin(events_before(&q, cut));
+            assert!(
+                super::writer::polled(&mut behind_one_step).is_none(),
+                "the read is sent, and waits for the held writer"
+            );
             hold.release();
             assert_eq!(
-                behind_one_step.await.unwrap(),
+                behind_one_step.await,
                 total - PRUNE_ROWS as i64,
                 "one step is done when the read behind it is answered"
             );
@@ -113,7 +121,7 @@ fn the_writer_takes_other_work_between_the_steps_of_the_graphs_prune() {
                 q.flush().await;
             }
             assert_eq!(
-                events_before(&q, cut).await.unwrap(),
+                events_before(&q, cut).await,
                 1,
                 "the job that is still there"
             );
