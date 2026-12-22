@@ -222,6 +222,7 @@ mod ready;
 mod record;
 mod reread;
 mod returned;
+mod stop_sync;
 mod trigger;
 mod wire;
 

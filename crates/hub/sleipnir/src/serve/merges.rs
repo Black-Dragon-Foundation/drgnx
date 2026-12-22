@@ -248,17 +248,6 @@ impl<W: std::io::Write + 'static> Serve<W> {
         )
     }
 
-    /// The orderly stop's one sync (the reboot rule): every closed layer and every folder's files are known durable
-    /// after it, so a reboot after a stop keeps the pool whole. It runs on the stopping thread, after the last answer.
-    pub(super) fn merges_stop_sync(&self, b: &saman::Blocking) {
-        match self.ctx().sync_durable(b) {
-            Ok((n, secs)) => annall::eline!(
-                "sleipnir serve: the stop's sync made {n} folder record(s) known durable in {secs:.3} s"
-            ),
-            Err(e) => annall::eline!("sleipnir serve: the stop's sync: {e}"),
-        }
-    }
-
     /// FOLDER's merge as one call on the merge class; DEMANDED: a job waits for it; PRIOR: its rates before.
     fn merge_start(
         &mut self,
