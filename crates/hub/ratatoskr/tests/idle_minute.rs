@@ -441,9 +441,10 @@ fn idle_minute(runner: bool, line_at: Option<u64>, mirrors: bool) {
                 "work.db had {committed} commits in an idle minute"
             ));
         }
-        // the words come in their order: a file of the test's own is the last one
+        // the words come in their order: a folder of the test's own is the last one (one word, where a file's atomic write
+        // would say its temporary name first)
         let mine = base.join("d/the-minute-ends-here");
-        eitri::fs::write(b, &mine, "x").unwrap();
+        eitri::fs::create_dir(b, &mine).unwrap();
         let mut said = BTreeMap::new();
         loop {
             let word = saman::recv_timeout(b, &heard, std::time::Duration::from_secs(30))

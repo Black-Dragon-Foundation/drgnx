@@ -2299,8 +2299,8 @@ pub(crate) mod tests {
         .unwrap();
     }
 
-    /// What a watch on the folder DIR heard while F ran: the names of the files that changed. A file of the test's own,
-    /// written after F, ends the list (the words of one folder come in their order).
+    /// What a watch on the folder DIR heard while F ran: the names of the files that changed. A folder of the test's own,
+    /// made after F, ends the list (the words of one folder come in their order).
     async fn heard_while(
         dir: &tempfile::TempDir,
         f: impl std::future::Future<Output = ()>,
@@ -2314,7 +2314,8 @@ pub(crate) mod tests {
         f.await;
         let last = dir.path().join("the-test-ends-here");
         saman::spawn_blocking("urdr-test", move |b| {
-            eitri::fs::write(b, &last, "x").unwrap();
+            // a folder: one word, where a file's atomic write would say its temporary name first
+            eitri::fs::create_dir(b, &last).unwrap();
             let mut heard = Vec::new();
             loop {
                 let ev = saman::recv_timeout(b, &rx, Duration::from_secs(30))
