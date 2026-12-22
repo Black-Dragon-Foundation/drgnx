@@ -30,6 +30,20 @@ shape = "cache"
 pins = ["**/pom.xml"]
 config = [".mvn/**", "settings.xml"]
 hosts = ["repo.maven.apache.org:443"]
+# the lines of a failed step that say the network failed it: `infra: network`, never a final red
+net-errors = [
+  "Could not resolve host",
+  "Temporary failure in name resolution",
+  "Name or service not known",
+  "Network is unreachable",
+  "Connection timed out",
+  "Connection reset by peer",
+  "Connection refused",
+  "Operation timed out",
+  "Read timed out",
+  "Connect timed out",
+  "Could not transfer artifact",
+]
 steps = [["mvn", "-B", "-q", "dependency:go-offline", "-Dmaven.repo.local={out}"]]
 use = { mode = "cow" }
 use-env = { MAVEN_OPTS = "-Dmaven.repo.local={art}", MAVEN_ARGS = "-o" }

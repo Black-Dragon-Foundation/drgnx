@@ -47,6 +47,17 @@ shape = "cache"
 pins = ["**/package.json", "package-lock.json", "npm-shrinkwrap.json"]
 config = [".npmrc"]
 hosts = ["registry.npmjs.org:443"]
+# the lines of a failed step that say the network failed it: `infra: network`, never a final red
+net-errors = [
+  "ETIMEDOUT",
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "EAI_AGAIN",
+  "ENOTFOUND",
+  "ENETUNREACH",
+  "socket hang up",
+  "network timeout",
+]
 steps = [["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"]]
 fetch-env = { npm_config_cache = "{out}" }
 use = { mode = "cow" }

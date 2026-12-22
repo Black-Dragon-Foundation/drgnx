@@ -402,6 +402,10 @@ pub struct Derived {
     /// gate's are the base pack's. Empty: the job has no network.
     #[serde(default)]
     pub hosts: Vec<String>,
+    /// A fetch's network lines: the plain substrings of its preset's `[fetch] net-errors` that a line of a failed
+    /// step's output holds when the network failed it ([`crate::classify::fetch_network`]). Empty for every other job.
+    #[serde(default)]
+    pub net_errors: Vec<String>,
     /// A networked entry's identity: the full SHA-256 (64 hex digits) over its command or steps, `env`, toolchain and
     /// hosts. Empty for an entry with no hosts.
     #[serde(default)]

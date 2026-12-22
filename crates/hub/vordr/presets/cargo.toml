@@ -97,6 +97,27 @@ pins = ["**/Cargo.lock"]
 config = []
 tree = []
 hosts = ["index.crates.io:443", "static.crates.io:443"]
+# the lines of a failed step that say the network failed it: `infra: network`, never a final red
+net-errors = [
+  "Could not resolve host",
+  "Temporary failure in name resolution",
+  "Name or service not known",
+  "Network is unreachable",
+  "Connection timed out",
+  "Connection reset by peer",
+  "Connection refused",
+  "Operation timed out",
+  "dns error",
+  "failed to lookup address",
+  "error trying to connect",
+  "tcp connect error",
+  "operation timed out",
+  "connection reset",
+  "tls handshake",
+  "spurious network error",
+  "Timeout was reached",
+  "SSL connect error",
+]
 # The runner downloads the crates of the lock files itself (`[fetch.list]` below, the store of crates first), into
 # `crates/NAME-VERSION.crate`; these steps run after it, with no network: each crate is unpacked into the vendored folder
 # (`vendor/NAME-VERSION/`, with the `.cargo-checksum.json` that cargo reads: no file sums, the package's own sum), and

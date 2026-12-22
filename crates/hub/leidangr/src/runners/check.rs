@@ -467,6 +467,19 @@ fn artifact(
                 cx.facts.tree.text(b, p)
             })?,
         });
+        // the lines that say the network failed the fetch (a red fetch is final for its key): the entry's own
+        // `net-errors`, else its preset's
+        let own = strs(&canon, "net-errors");
+        spec.derived.net_errors = if own.is_empty() {
+            e.preset
+                .as_deref()
+                .and_then(vordr::preset::builtin)
+                .and_then(|p| p.fetch)
+                .map(|f| f.net_errors)
+                .unwrap_or_default()
+        } else {
+            own
+        };
     }
     spec.artifacts = tc
         .iter()
