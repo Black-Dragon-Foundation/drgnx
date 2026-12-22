@@ -2339,6 +2339,15 @@ output, make)`** runs the same protocol loop on any reader and writer (a socket 
 of the hub's process, and the cross-path test runs one gate job through it and through a second `serve`, each on a
 `Fake`, and compares the verdict, the units and the history.
 
+**`serve::Hand`** (feature `fake-platform`) is `serve` driven by hand, for the runner model (`testing.md`, "The runner
+model"): `Hand::start(b, cfg, out, platform)`, then `frame`, `tick` and `event` (`HandEvent`: folders or units changed,
+the writer drained, a pressure trigger, presence) run the loop's own steps without its thread, its link or its classes;
+`end` ends it, and a restart is `end` then `start` over the same runner folder and the fake's same units. Its blocking
+calls are deferred: each is in flight as on the live loop (a frame for its attempt waits behind it), and its work waits
+until the driver runs it (`run_call`, on the driver's thread, off the control plane) or refuses it as a full class does
+(`refuse_call`, the end gets `Unavailable`). `pending_calls` lists them, oldest first. So the driver, not threads,
+decides the order of every end.
+
 **The runner folder** (`--root`): `bin/<name>/` holds bundles (the `sleipnir` that serves names its own folder in
 `hello-ok`, and runs every job-exec it starts); `jobs/<id>.<attempt>/` is an attempt's folder, its whole record:
 

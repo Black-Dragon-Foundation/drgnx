@@ -12,6 +12,8 @@
 //!   still past its budget.
 //! - **No loop, no thread.** A `Serve` driven by hand (a unit test, no events) runs each call where it is asked for,
 //!   in order, as before; the loop's tests drive the classes.
+//! - **Deferred.** A `Serve` driven by the runner model ([`super::Hand`], test builds) keeps each call in flight as the
+//!   live loop does (the attempt's frames wait), and its work waits until the driver runs or refuses it.
 
 use super::{Event, Next, Serve};
 use crate::proto::{Frame, JobRef, SlowCall};
@@ -101,12 +103,20 @@ struct Flight<W: Write + 'static> {
     then: Then<W>,
 }
 
+/// The work of a deferred call, its result boxed as a call's end is ([`Event::Done`]).
+#[cfg(any(test, feature = "fake-platform"))]
+pub(super) type Work = Box<dyn FnOnce(&saman::Blocking) -> Box<dyn Any + Send>>;
+
 /// The owner's table of calls in flight (one writer: the owner) and the frames that wait for an attempt.
 pub(super) struct Calls<W: Write + 'static> {
     exec: Option<saman::Executor>,
     next: u64,
     flight: BTreeMap<u64, Flight<W>>,
     waiting: BTreeMap<AttemptKey, VecDeque<Frame>>,
+    /// Driven by hand with deferred calls ([`super::Hand`]): the work of each call in flight that the driver has not run
+    /// or refused yet, by its number. None: no deferral.
+    #[cfg(any(test, feature = "fake-platform"))]
+    deferred: Option<BTreeMap<u64, Work>>,
 }
 
 impl<W: Write + 'static> Default for Calls<W> {
@@ -116,6 +126,8 @@ impl<W: Write + 'static> Default for Calls<W> {
             next: 1,
             flight: BTreeMap::new(),
             waiting: BTreeMap::new(),
+            #[cfg(any(test, feature = "fake-platform"))]
+            deferred: None,
         }
     }
 }
@@ -123,7 +135,33 @@ impl<W: Write + 'static> Default for Calls<W> {
 impl<W: Write + 'static> Calls<W> {
     /// From now on each call waits in a list until the driver runs or refuses it ([`super::Hand`]).
     #[cfg(any(test, feature = "fake-platform"))]
-    pub(super) fn defer(&mut self) {}
+    pub(super) fn defer(&mut self) {
+        self.deferred.get_or_insert_with(BTreeMap::new);
+    }
+
+    /// The deferred calls that wait, oldest first: number, label and the attempt each holds.
+    #[cfg(any(test, feature = "fake-platform"))]
+    pub(super) fn pending(&self) -> Vec<(u64, &'static str, Option<AttemptKey>)> {
+        self.deferred
+            .iter()
+            .flat_map(|d| d.keys())
+            .filter_map(|id| {
+                let f = self.flight.get(id)?;
+                Some((*id, f.label, f.key.clone()))
+            })
+            .collect()
+    }
+
+    /// Deferred call ID's work, taken to run or refuse (none: no such call waits), with its label; a run is marked started.
+    #[cfg(any(test, feature = "fake-platform"))]
+    pub(super) fn take_deferred(&mut self, id: u64, run: bool) -> Option<(&'static str, Work)> {
+        let work = self.deferred.as_mut()?.remove(&id)?;
+        let f = self.flight.get(&id)?;
+        if run {
+            f.started.get_or_init(sent_now);
+        }
+        Some((f.label, work))
+    }
 
     /// The calls end with the loop: one that hangs is left on its thread, never waited for.
     pub(super) fn shut(&mut self) {
@@ -176,6 +214,20 @@ impl<W: Write + 'static> Serve<W> {
         G: FnOnce(&mut Serve<W>, &saman::Blocking, villa::Result<T>) -> Next + 'static,
     {
         let Some(tx) = self.events.clone() else {
+            // driven by hand with deferred calls: the call is in flight and its work waits for the driver
+            #[cfg(any(test, feature = "fake-platform"))]
+            if self.calls.deferred.is_some() {
+                let (id, _started) = self.flight_in(label, key, then);
+                if let Some(d) = self.calls.deferred.as_mut() {
+                    d.insert(
+                        id,
+                        Box::new(move |b: &saman::Blocking| {
+                            Box::new(work(b)) as Box<dyn Any + Send>
+                        }),
+                    );
+                }
+                return Next::Go;
+            }
             // driven by hand, the work and THEN run on this thread, which no runtime owns
             return saman::entry(|b| {
                 // the work is the class's, off the loop's mark; THEN is the loop's
@@ -202,6 +254,34 @@ impl<W: Write + 'static> Serve<W> {
                 }
             },
         };
+        let (id, started) = self.flight_in(label, key, then);
+        handle
+            .spawn("serve-call", async move {
+                let done = class
+                    .run(label, move |b| {
+                        started.get_or_init(sent_now);
+                        work(b)
+                    })
+                    .await
+                    .map(|t| Box::new(t) as Box<dyn Any + Send>);
+                saman::delivered(tx.send(Event::Done(id, done)), "a call's end");
+            })
+            .detach("a call's end comes back as an event");
+        Next::Go
+    }
+
+    /// The call LABEL, holding KEY, in flight from now: its number, and the cell its start is set in. THEN gets its result
+    /// as the type T its work gives.
+    fn flight_in<T, G>(
+        &mut self,
+        label: &'static str,
+        key: Option<AttemptKey>,
+        then: G,
+    ) -> (u64, Arc<OnceLock<stund::Pace>>)
+    where
+        T: Send + 'static,
+        G: FnOnce(&mut Serve<W>, &saman::Blocking, villa::Result<T>) -> Next + 'static,
+    {
         let id = self.calls.next;
         self.calls.next += 1;
         let then: Then<W> = Box::new(move |s, b, r| {
@@ -223,19 +303,7 @@ impl<W: Write + 'static> Serve<W> {
                 then,
             },
         );
-        handle
-            .spawn("serve-call", async move {
-                let done = class
-                    .run(label, move |b| {
-                        started.get_or_init(sent_now);
-                        work(b)
-                    })
-                    .await
-                    .map(|t| Box::new(t) as Box<dyn Any + Send>);
-                saman::delivered(tx.send(Event::Done(id, done)), "a call's end");
-            })
-            .detach("a call's end comes back as an event");
-        Next::Go
+        (id, started)
     }
 
     /// Call ID ended with DONE: its result applied, then the frames that waited for its attempt handed on.

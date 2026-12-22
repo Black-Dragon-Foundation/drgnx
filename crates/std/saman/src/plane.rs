@@ -17,6 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 thread_local! {
     /// The control-plane thread this is, if it is one.
     static PLANE: Cell<Option<&'static str>> = const { Cell::new(None) };
+    /// The units of work this thread's turns spent since the last read ([`spend`], [`turn_spent`]).
+    static SPENT: Cell<u64> = const { Cell::new(0) };
 }
 
 /// A check on a marked thread panics (raun's sandbox sets it).
@@ -78,11 +80,16 @@ pub fn strict(on: bool) {
 /// N units of work that grows with data (an entry of a tree walk, a row of the job store, a step of a key's walk) on
 /// this thread: counted for the turn of a control-plane thread ([`turn_spent`]); off such a thread nothing is counted.
 /// The model test reads the count to find a turn whose work grows with the data (prevention D, the scale check).
-pub fn spend(_n: u64) {}
+/// A release build counts nothing (the call costs one test of a constant); a debug build, which the tests run, counts.
+pub fn spend(n: u64) {
+    if cfg!(debug_assertions) && on().is_some() {
+        SPENT.with(|s| s.set(s.get().saturating_add(n)));
+    }
+}
 
 /// The units [`spend`] counted on this thread since the last call, and the count cleared.
 pub fn turn_spent() -> u64 {
-    0
+    SPENT.with(|s| s.replace(0))
 }
 
 /// WHAT (a blocking call: `eitri::remove_dir_all`, `draugr::run`) is about to wait: a fault on a control-plane thread.

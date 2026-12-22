@@ -144,6 +144,36 @@ has one:
   `GIT.now().waiting >= 1`, and check that a probe task on the same pool still runs. `saman::wait::set_leave` with a
   counter shows that nothing blocked in place.
 
+## The runner model
+
+One property test drives the real queue owner and real `serve`s on the fake platform in one process, through a model
+network and one virtual clock, in an order that the driver decides (prevention D; its code is in
+`leidangr/src/runners/queue/tests/model/`). Its doors, each with its own test in `model/doors.rs` or beside its code:
+
+- `Session::wired(runner, out)` (`leidangr`, `test-support`): a session with no transport and no task. What it sends goes
+  to the channel OUT, the model network; a frame about a job still waits for its batch's ack. It ends when OUT's reader
+  is dropped (the model's cut).
+- `sleipnir::serve::Hand`: `serve` by hand with deferred calls (`sleipnir.md`, "Platforms").
+- `saman::plane::spend` and `turn_spent`: the work meter of a control-plane turn (`standards/concurrency.md`).
+- `stund::Manual::jump_wall(delta_ms)`: the time of day moves (a suspend, an NTP step) and the clock does not.
+
+The world (`model/world.rs`) is one `TestQueue` over a temporary `jobs.db` and the runners `r1` and `r2`, each a `Hand`
+on its own fake. Each link has two FIFO queues. The ops (`model/ops.rs`) are the user's submit and stop, the network's
+deliver, cut and dial, a `serve`'s run or refusal of a waiting call, and a clock move. Each op is valid in every state,
+so a shrink may delete any op. After each op the world comes to rest: the owner ends its batches and what each process
+sent waits in its queue, and nothing crosses the network. Then the invariants are checked (`model/inv.rs`): I1, every
+job that waits has a reason; I3, a stop is accepted from every live phase. The calm suffix dials every runner, runs every
+call, delivers every frame and moves the clock deadline by deadline to the largest protocol bound plus a grace; then I3
+also says that each stopped job ended with no unit of it up.
+
+- **Read a failure.** The text holds the shrunk op list (`Op`'s `Debug` is Rust) and the trace: each op, each frame by
+  its kind and direction, each call and each clock step.
+- **Make a case.** Copy the shrunk list into a named test, `fn case_<what>() { run(&[Op::..., ...]) }`, with a comment
+  that names the fault; it is the red test of the fix. proptest keeps the seed in `proptest-regressions/` too.
+- **Add an op.** It must do nothing where it does not apply, and it must leave the world at rest. A runner change that
+  adds a frame, a record or a restart path adds its op and its invariant here in the same commit.
+- `model_determinism` runs one op list twice and compares the traces, so a case replays as it failed.
+
 ## Pass records for job packs
 
 The hub's equal of `tooling/drgnx-cache-lib.sh` ("the same test never runs twice on the same code") for any toolchain,

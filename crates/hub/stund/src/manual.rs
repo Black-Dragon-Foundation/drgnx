@@ -98,7 +98,23 @@ impl Manual {
     /// Moves the time of day by DELTA_MS (a negative value moves it back) and not the clock: a suspend or an NTP step, as
     /// a test of a deadline on the time of day needs it. No sleeper wakes. A plain [`Manual`] takes the system's time of
     /// day now as its own first.
-    pub fn jump_wall(&self, _delta_ms: i64) {}
+    pub fn jump_wall(&self, delta_ms: i64) {
+        let mut st = self.state();
+        let elapsed = st.elapsed;
+        // the time of day the clock was made at, so that `wall` (made at + elapsed) moves by DELTA_MS
+        let made = st.wall.unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .checked_sub(elapsed)
+                .unwrap_or(std::time::UNIX_EPOCH)
+        });
+        let d = Duration::from_millis(delta_ms.unsigned_abs());
+        let moved = if delta_ms >= 0 {
+            made.checked_add(d)
+        } else {
+            made.checked_sub(d)
+        };
+        st.wall = Some(moved.unwrap_or(std::time::UNIX_EPOCH));
+    }
 }
 
 struct Sleep {

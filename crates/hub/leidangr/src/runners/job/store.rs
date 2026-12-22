@@ -342,6 +342,12 @@ pub struct Store {
     path: Option<PathBuf>,
 }
 
+/// N rows of the store's memory read: one unit each of the control plane's work meter (prevention D, the scale check),
+/// so an owner turn that reads every job counts the jobs. The SQL reads run on the writer thread, in no owner turn.
+fn rows_read(n: usize) {
+    saman::plane::spend(n as u64);
+}
+
 /// What [`Store::open`] makes a store of.
 #[cfg(any(test, feature = "test-support"))]
 pub(super) struct Opened {
@@ -854,6 +860,7 @@ impl Store {
                 .values()
                 .map(|(_, e)| e.job.clone()),
         );
+        rows_read(all.len());
         all.sort_by(|a, b| a.id.cmp(&b.id));
         all
     }
@@ -887,6 +894,7 @@ impl Store {
     /// [`Store::live`] without a copy of any body: each job as the store holds it (an `Arc`, so a pass that reads the
     /// jobs four times copies four pointers per job, not four bodies of 0.5 to 0.9 MB).
     pub fn live_arcs(&self) -> Vec<Arc<Job>> {
+        rows_read(self.jobs.len());
         self.jobs
             .values()
             .filter(|e| e.job.phase.ended().is_none() && e.job.kind != Kind::Canary)
@@ -896,6 +904,7 @@ impl Store {
 
     /// [`Store::live_all`] without a copy of any body.
     pub fn live_all_arcs(&self) -> Vec<Arc<Job>> {
+        rows_read(self.jobs.len());
         self.jobs
             .values()
             .filter(|e| e.job.phase.ended().is_none())
@@ -907,6 +916,7 @@ impl Store {
     /// shown with the user's jobs ([`Store::live_all`] has it).
     pub fn live(&self) -> Vec<Job> {
         self.copied();
+        rows_read(self.jobs.len());
         self.jobs
             .values()
             .filter(|e| e.job.phase.ended().is_none() && e.job.kind != Kind::Canary)
@@ -917,6 +927,7 @@ impl Store {
     /// Every job that has not ended, by id: a canary too.
     pub fn live_all(&self) -> Vec<Job> {
         self.copied();
+        rows_read(self.jobs.len());
         self.jobs
             .values()
             .filter(|e| e.job.phase.ended().is_none())
@@ -927,6 +938,7 @@ impl Store {
     /// Whether a job runs here now (starting, running or stopping on this machine): what its use of memory needs a reading
     /// for.
     pub fn any_here(&self) -> bool {
+        rows_read(self.jobs.len());
         self.jobs
             .values()
             .any(|e| e.job.phase.ended().is_none() && e.job.phase.here())
@@ -934,6 +946,7 @@ impl Store {
 
     /// Whether a live job (a canary left out) is anywhere but running here.
     pub fn any_busy(&self) -> bool {
+        rows_read(self.jobs.len());
         self.jobs.values().any(|e| {
             let j = &e.job;
             j.kind != Kind::Canary

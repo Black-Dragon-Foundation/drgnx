@@ -184,7 +184,8 @@ impl UnitCache {
 
     /// The key of every unit of UNITS at this tree, by the stage's identity ID.
     pub fn keys(&self, id: &StageId, units: &[UnitDef]) -> Option<BTreeMap<String, String>> {
-        Some(id.unit_keys(units, self.files.as_ref()?))
+        let files = self.files.as_ref()?;
+        Some(metered(|steps| id.unit_keys_steps(units, files, steps)))
     }
 
     /// The key of the stage's whole-tree record (a stage with `key-paths` only): every input of the stage, claimed or
@@ -193,13 +194,24 @@ impl UnitCache {
         if id.key.extras.key_paths.is_empty() {
             return None;
         }
-        id.unit_key(passkey::PROJECT, &[], self.files.as_ref()?)
+        let files = self.files.as_ref()?;
+        metered(|steps| id.unit_key_steps(passkey::PROJECT, &[], files, steps))
     }
 
     /// The keys `jobs green` asks for ([`StageId::gate_keys`]).
     pub fn gate_keys(&self, id: &StageId, units: &[UnitDef]) -> Option<BTreeMap<String, String>> {
-        Some(id.gate_keys(units, self.files.as_ref()?))
+        let files = self.files.as_ref()?;
+        Some(metered(|steps| id.gate_keys_steps(units, files, steps)))
     }
+}
+
+/// F, a key's walk, and the steps it took given to the control plane's work meter (prevention D, the scale check):
+/// forseti only counts them (it has no threads), so the hub's turn that keys a tree is charged the walk's own work.
+pub(crate) fn metered<T>(f: impl FnOnce(&mut passkey::Steps) -> T) -> T {
+    let mut steps = passkey::Steps::default();
+    let out = f(&mut steps);
+    saman::plane::spend(steps.0);
+    out
 }
 
 /// The key material of a stage's identity: the files its `inputs` and `key-ignore` pick and the extras its resolved

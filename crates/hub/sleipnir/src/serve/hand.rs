@@ -84,18 +84,36 @@ impl<W: Write + 'static> Hand<W> {
 
     /// The calls that wait for the driver, oldest first.
     pub fn pending_calls(&self) -> Vec<PendingCall> {
-        vec![]
+        self.s
+            .calls
+            .pending()
+            .into_iter()
+            .map(|(id, label, key)| PendingCall { id, label, key })
+            .collect()
     }
 
-    /// Call ID runs now, on the driver's thread (off the control plane), and its end is applied as the loop applies it.
-    /// False: `serve` stops.
-    pub fn run_call(&mut self, _b: &saman::Blocking, _id: u64) -> bool {
-        true
+    /// Call ID runs now, on the driver's thread (off the control plane, as a class's thread), and its end is applied as
+    /// the loop applies it. A call that does not wait does nothing. False: `serve` stops.
+    pub fn run_call(&mut self, b: &saman::Blocking, id: u64) -> bool {
+        let Some((_label, work)) = self.s.calls.take_deferred(id, true) else {
+            return true;
+        };
+        let done = work(b);
+        let _plane = saman::plane::enter("serve-loop");
+        self.s.call_done(b, id, Ok(done)) == Next::Go
     }
 
-    /// Call ID is refused as a full class refuses it: its end gets that refusal. False: `serve` stops.
-    pub fn refuse_call(&mut self, _b: &saman::Blocking, _id: u64) -> bool {
-        true
+    /// Call ID is refused as a full class refuses it: its end gets that refusal (`Unavailable`). A call that does not wait
+    /// does nothing. False: `serve` stops.
+    pub fn refuse_call(&mut self, b: &saman::Blocking, id: u64) -> bool {
+        let Some((label, _work)) = self.s.calls.take_deferred(id, false) else {
+            return true;
+        };
+        let _plane = saman::plane::enter("serve-loop");
+        let refused = villa::Error::unavailable(format!(
+            "the call `{label}` was refused: its blocking class is full"
+        ));
+        self.s.call_done(b, id, Err(refused)) == Next::Go
     }
 
     /// The end of `serve` (its runner folder's lock is let go; the fake's units stay).

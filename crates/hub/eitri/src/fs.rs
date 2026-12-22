@@ -473,7 +473,10 @@ pub async fn is_symlink_async(path: impl AsRef<Path>) -> bool {
 pub fn read_dir(_b: &Blocking, path: impl AsRef<Path>) -> io::Result<Entries> {
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(path.as_ref());
-    Ok(std::fs::read_dir(path)?.collect::<Vec<_>>().into_iter())
+    let all = std::fs::read_dir(path)?.collect::<Vec<_>>();
+    // one unit of the control plane's work meter per entry (prevention D, the scale check)
+    saman::plane::spend(all.len() as u64);
+    Ok(all.into_iter())
 }
 
 /// [`read_dir`] for an async caller.

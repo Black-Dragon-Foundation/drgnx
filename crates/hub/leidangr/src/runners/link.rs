@@ -351,7 +351,20 @@ impl Session {
 
     /// Whether the link has ended (lost, or closed): nothing more will arrive on it.
     pub fn ended(&self) -> bool {
-        self.0.tasks().get(1).is_none_or(|t| t.is_finished())
+        match self.0.tasks().get(1) {
+            Some(reader) => reader.is_finished(),
+            // closed, or wired (no task): ended once nothing reads what it sends
+            None => self.0.out.is_closed(),
+        }
+    }
+
+    /// Whether what the session sends goes nowhere now: its writer has ended (or, with no task, nothing reads its
+    /// frames).
+    fn writer_ended(&self) -> bool {
+        match self.0.tasks().first() {
+            Some(writer) => writer.is_finished(),
+            None => self.0.out.is_closed(),
+        }
     }
 
     /// Queues F for the runner; false once the link has ended. A frame about a job waits for the ack of the batch that
@@ -360,7 +373,7 @@ impl Session {
         let gate = saman::lock(&self.0.gate).clone();
         match gate {
             Some(gate) if f.job().is_some() => {
-                let ended = self.0.tasks().first().is_none_or(|t| t.is_finished());
+                let ended = self.writer_ended();
                 let this = self.clone();
                 gate.push(Box::new(move |_, _, _| {
                     this.send_now(f);
@@ -374,8 +387,7 @@ impl Session {
     /// Queues F for the runner at once, whatever the job store's writer has acknowledged: what answers nothing the store
     /// holds (and the tests' marker frames).
     pub fn send_now(&self, f: Frame) -> bool {
-        let ended = self.0.tasks().first().is_none_or(|t| t.is_finished());
-        !ended && self.0.out.send(f).is_ok()
+        !self.writer_ended() && self.0.out.send(f).is_ok()
     }
 
     /// Ends the session now and returns once its tasks are gone, so the channels they held (and a transport's
