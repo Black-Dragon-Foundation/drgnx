@@ -94,6 +94,25 @@ impl Default for StepBus {
     }
 }
 
+/// The count of session clean-ups that run now: each runs in a task of its own, which no caller cuts, and the hub's end
+/// ([`Hub::shutdown`]) waits for all of them.
+struct Cleanups(Arc<tokio::sync::watch::Sender<usize>>);
+
+impl Default for Cleanups {
+    fn default() -> Cleanups {
+        Cleanups(Arc::new(tokio::sync::watch::Sender::new(0)))
+    }
+}
+
+/// One clean-up that runs: counted until it drops.
+pub(crate) struct Cleaning(Arc<tokio::sync::watch::Sender<usize>>);
+
+impl Drop for Cleaning {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n -= 1);
+    }
+}
+
 /// The sessions the hub holds (Tasks 8a, 8b fill it).
 #[derive(Default)]
 pub struct Hub {
@@ -109,6 +128,8 @@ pub struct Hub {
     /// What the jail of each session that resumes a past session gets of its CLI's file, by sid: written by the
     /// resume (`put_grant`, before the launch; `drop_grant` when it did not start), read by the launch.
     grants: Mutex<HashMap<String, dromi::Grant>>,
+    /// The session clean-ups that run now.
+    cleanups: Cleanups,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -393,7 +414,15 @@ impl Hub {
             .collect()
     }
 
-    /// The hub ends: every session's process group goes, its rows, transcript and queue stay for the next start.
+    /// A clean-up that runs from now until the answer drops.
+    pub(crate) fn cleaning(&self) -> Cleaning {
+        self.cleanups.0.send_modify(|n| *n += 1);
+        Cleaning(self.cleanups.0.clone())
+    }
+
+    /// The hub ends: every session's process group goes, its rows, transcript and queue stay for the next start.  A
+    /// session whose process has already left its cell is not in that list: its clean-up, which ends its network, is
+    /// waited for.
     pub async fn shutdown(&self) {
         let ends: Vec<_> = self
             .processes()
@@ -405,6 +434,8 @@ impl Hub {
         for e in ends {
             annall::done(e.await, "mod");
         }
+        let mut running = self.cleanups.0.subscribe();
+        annall::done(running.wait_for(|n| *n == 0).await.map(drop), "mod");
     }
 
     /// After a restart: the recorded sessions resumed, their queued prompts delivered.
