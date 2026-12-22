@@ -11,6 +11,9 @@ use std::sync::{Arc, Mutex};
 pub(super) struct Slot<T> {
     state: Mutex<Option<T>>,
     turns: saman::ordered::Ordered,
+    /// Counts the turns asked for, so a test can wait for a call to come to its turn.
+    #[cfg(test)]
+    pub(super) asked: tokio::sync::watch::Sender<u64>,
 }
 
 impl<T: Send + 'static> Slot<T> {
@@ -24,6 +27,8 @@ impl<T: Send + 'static> Slot<T> {
         R: Send + 'static,
         Fut: Future<Output = (Option<T>, R)> + Send + 'static,
     {
+        #[cfg(test)]
+        self.asked.send_modify(|n| *n += 1);
         let slot = self.clone();
         self.turns
             .run(async move {
@@ -67,6 +72,8 @@ impl<T: Send + 'static> Slots<T> {
                 Arc::new(Slot {
                     state: Mutex::new(None),
                     turns,
+                    #[cfg(test)]
+                    asked: tokio::sync::watch::Sender::new(0),
                 })
             })
             .clone()

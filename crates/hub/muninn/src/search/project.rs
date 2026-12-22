@@ -1098,6 +1098,14 @@ impl Project {
         Ok(())
     }
 
+    /// `search/index` goes on from a stop. A pause holds until [`resume`](Self::resume).
+    pub async fn go_on(&self) -> Result<(), ProjectError> {
+        if self.state() == RootState::Stopped {
+            self.resume().await?;
+        }
+        Ok(())
+    }
+
     /// `search/stop`: the running build is cancelled now; what it finished stays. The watcher stays on: the next change
     /// or `search/index` goes on from there.
     pub async fn stop(&self) -> Result<(), ProjectError> {

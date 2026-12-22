@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 impl Hub {
     /// The roots of the open projects now (a project whose turn runs is not in it: it is being opened or closed).

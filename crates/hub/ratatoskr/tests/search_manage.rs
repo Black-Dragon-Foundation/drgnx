@@ -1892,6 +1892,41 @@ fn a_pass_that_ends_a_stop_keeps_a_pause_that_came_first() {
     });
 }
 
+/// `search/index` goes on from a stop, and only from a stop: a pause that came after its look is the user's latest word,
+/// also while the pause is on its way to the store.
+#[test]
+fn an_index_request_keeps_a_pause_that_came_first() {
+    with_a_quiet_project(async |p, _| {
+        p.stop().await.unwrap();
+        let store = HeldStore::of(p).await;
+        let mut pause = Box::pin(p.pause());
+        begin(pause.as_mut(), "the pause").await;
+        let mut index = Box::pin(p.go_on());
+        begin(index.as_mut(), "the index request").await;
+        store.release().await;
+        pause.await.unwrap();
+        index.await.unwrap();
+        assert_eq!(kept(p).await.as_deref(), Some("paused"));
+        assert_eq!(p.state(), RootState::Paused(PauseWhy::User));
+    });
+}
+
+/// The other side: from a stop alone, `search/index` goes on, and `index now` is kept.
+#[test]
+fn an_index_request_ends_a_stop() {
+    with_a_quiet_project(async |p, _| {
+        p.index_now().await.unwrap();
+        p.stop().await.unwrap();
+        p.go_on().await.unwrap();
+        assert_ne!(p.state(), RootState::Stopped);
+        assert!(
+            kept(p)
+                .await
+                .is_some_and(|kept| !kept.starts_with("stopped"))
+        );
+    });
+}
+
 /// F on the hub's virtual clock and runtime (as `search_index.rs`'s), one F at a time; this process's clock is virtual
 /// from here on.
 fn on_hub_runtime<F: std::future::Future>(f: F) -> F::Output {

@@ -23,6 +23,7 @@ mod models;
 mod serve;
 mod slots;
 mod transfer;
+mod user;
 
 use super::engine_owner::{Purpose, Reason};
 use super::engine_pool::EnginePool;
@@ -2359,9 +2360,7 @@ impl Hub {
             p.refresh_now().await.map_err(project_error)?;
         }
         // `search/index` goes on from a stop (a pause holds until `resume`)
-        if p.state() == RootState::Stopped {
-            p.resume().await.map_err(project_error)?;
-        }
+        p.go_on().await.map_err(project_error)?;
         p.start_tier2();
         Ok(w::Started { started: true })
     }

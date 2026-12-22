@@ -31,7 +31,7 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 }
 
 /// A git repository with one commit, under DIR.
-fn repo(b: &saman::Blocking, dir: &Path) -> PathBuf {
+pub(in crate::search::methods) fn repo(b: &saman::Blocking, dir: &Path) -> PathBuf {
     let root = dir.join("proj");
     eitri::fs::create_dir_all(b, &root).unwrap();
     git(b, &root, &["init", "-q"]);
@@ -43,7 +43,7 @@ fn repo(b: &saman::Blocking, dir: &Path) -> PathBuf {
 
 /// A front with its settings, bound to the real search hub, which has its folders under DIR. The stores stay open as
 /// long as the caller holds them.
-async fn rig(dir: &Path) -> (Arc<Front>, urdr::Store, urdr::Store) {
+pub(in crate::search::methods) async fn rig(dir: &Path) -> (Arc<Front>, urdr::Store, urdr::Store) {
     let at = dir.to_owned();
     let (runtime_store, db, front) = crate::clock::blocking(move |b| {
         let (store, db) = crate::runtime_db::open(b, &at).unwrap();
