@@ -323,10 +323,13 @@ whether it is there).
 **Containers inside a job: `nested-containers`.** A stage that names it (`features = ["nested-containers"]`) runs its own
 podman containers, for example a fleet of fake runners. Its job is id 0 of its own user namespace, which is your user on
 the machine: `--user=0:0` in place of `--userns=keep-id`, the capabilities CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID,
-SETFCAP, SYS_ADMIN, NET_ADMIN, KILL and SYS_CHROOT (its podman unpacks image layers in a chroot) inside that namespace
-only, and the `sandbox` arguments. `no-new-privileges`, the
-default seccomp profile and "no network" stay. Everything it starts is in its own cgroup, so its memory and CPU caps
-cover it. It is off by default:
+SETFCAP, SETPCAP, SYS_ADMIN, NET_ADMIN, KILL and SYS_CHROOT (its podman unpacks image layers in a chroot) inside that
+namespace only, and the `sandbox` arguments. SETPCAP is there because the job's own podman takes capabilities away from
+the containers it starts. It permits three things (capabilities(7)): to drop a capability from the bounding set, to add
+one from the bounding set to the inheritable set, and to change the securebits flags. It cannot add to the bounding set,
+so it gives the job no capability in that namespace that is not in this list. `no-new-privileges`, the default seccomp
+profile and "no network" stay. Everything it starts is in its own cgroup, so its memory and CPU caps cover it. It is off
+by default:
 - the machine offers it only when its podman is rootless, it has cgroup v2, unprivileged user namespaces (and no AppArmor
   rule against them), 65536 ids for your user in `/etc/subuid` and `/etc/subgid`, and a kernel of 5.13 or later. The
   runner list shows `nested-containers`, or `nested-containers-no:WORD` with the reason (`off`, `root`, `cgroup-v1`,
