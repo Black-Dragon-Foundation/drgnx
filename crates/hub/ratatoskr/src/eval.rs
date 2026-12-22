@@ -75,7 +75,7 @@ pub fn run(b: &saman::Blocking, env: &Env, args: EvalArgs) -> villa::Result<()> 
 /// Every `*.toml` of DIR as a task, in name order; a file that does not parse is an error that names it.
 pub fn load_tasks(b: &saman::Blocking, dir: &Path) -> villa::Result<Vec<tokens::Task>> {
     let mut paths = Vec::new();
-    for entry in eitri::read_dir(b, dir)? {
+    for entry in eitri::fs::read_dir(b, dir)? {
         let path = entry?.path();
         if path.extension().is_some_and(|x| x == "toml") {
             paths.push(path);

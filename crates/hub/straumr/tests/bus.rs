@@ -481,31 +481,6 @@ fn streams_deltas_join_by_stream() {
 
 // [D] pure
 #[test]
-fn a_map_delta_is_the_whole_model_so_the_newer_replaces_the_older_and_its_bytes_count() {
-    let wire = |n: usize| vegvisir::Wire {
-        items: Vec::new(),
-        edges: (0..n)
-            .map(|i| vegvisir::Edge {
-                from: vegvisir::ItemId(format!("plan:{i}")),
-                to: vegvisir::ItemId(format!("task:{i}")),
-                kind: vegvisir::EdgeKind::Manages,
-            })
-            .collect(),
-        overlaps: Vec::new(),
-        needs_you: Vec::new(),
-    };
-    let mut old = Delta::Map { model: wire(0) };
-    let new = Delta::Map { model: wire(3) };
-    let empty_bytes = old.bytes();
-    assert!(old.join(&new));
-    assert_eq!(old, new, "the newer model replaces the older");
-    assert!(old.bytes() > empty_bytes, "the model weighs in the ring");
-    assert_eq!(old.entities().count(), 0, "it names no entity");
-    assert!(!old.join(&Delta::Snapshot), "another kind never joins");
-}
-
-// [D] pure
-#[test]
 fn docs_deltas_join_and_a_full_ring_of_them_never_waits() {
     let mut a = Delta::Docs { ids: ids(&["1"]) };
     assert!(a.join(&Delta::Docs { ids: ids(&["2"]) }));

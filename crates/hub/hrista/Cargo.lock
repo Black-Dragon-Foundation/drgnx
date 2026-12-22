@@ -5508,7 +5508,6 @@ dependencies = [
  "subtle",
  "tidindi",
  "tokio-util",
- "vegvisir",
  "villa",
  "zeroize",
 ]
@@ -6526,7 +6525,6 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "tokio",
- "vegvisir",
 ]
 
 [[package]]

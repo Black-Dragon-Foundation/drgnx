@@ -659,7 +659,7 @@ impl Change {
     }
 }
 
-/// The model as it goes over the wire (`work/map`, the bus store `work`): the six layers' items (asks, specs, plans,
+/// The model as a plain value (the UI plan's map owner publishes it; moved there by the manager, 2026-12-22): the six layers' items (asks, specs, plans,
 /// agents, branches, files and machines), the edges, the overlaps and the needs-you strip, each in its own order. No
 /// layout, no rows: the editor lays it out, keyed by the model's version.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -129,10 +129,7 @@ fn check(b: &saman::Blocking, dir: &Path, command: &str) -> villa::Result<bool> 
     let spec = Spec {
         program: PathBuf::from("/bin/sh"),
         args: vec![OsString::from("-c"), OsString::from(command)],
-        env: stig::vars()
-            .into_iter()
-            .map(|(k, v)| (OsString::from(k), OsString::from(v)))
-            .collect(),
+        env: stig::vars(),
         cwd: Some(dir.to_path_buf()),
         stdin_null: true,
         pass_fds: vec![],
@@ -167,10 +164,7 @@ fn git(b: &saman::Blocking, cwd: &Path, args: &[&str]) -> villa::Result<String> 
         draugr::git::command(&call).map_err(|e| villa::Error::refused(e.to_string()))?;
     let program = draugr::git::git_program(b)
         .map_err(|e| villa::Error::unavailable(format!("no trusted git: {e}")))?;
-    let mut env: Vec<(OsString, OsString)> = stig::vars()
-        .into_iter()
-        .map(|(k, v)| (OsString::from(k), OsString::from(v)))
-        .collect();
+    let mut env: Vec<(OsString, OsString)> = stig::vars();
     env.append(&mut extra);
     let spec = Spec {
         program: program.path,

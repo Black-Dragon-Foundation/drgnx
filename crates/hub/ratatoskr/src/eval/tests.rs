@@ -36,7 +36,8 @@ fn the_twenty_task_files_parse_and_are_distinct() {
             t.name
         );
         assert!(
-            tasks_dir().join(format!("{}.toml", t.name)).exists(),
+            saman::entry(|b| eitri::fs::is_file(b, tasks_dir().join(format!("{}.toml", t.name))))
+                .expect("a runtime"),
             "{}: the file is named like the task",
             t.name
         );

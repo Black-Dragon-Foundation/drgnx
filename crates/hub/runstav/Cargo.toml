@@ -27,8 +27,6 @@ villa.workspace = true
 tidindi = { path = "../../std/tidindi", version = "0.1.0" }
 # the bus's wire types (`Change`, `Cursor`, `Resync`) are straumr's own: one definition
 straumr = { path = "../straumr", version = "0.1.0" }
-# `work/map` answers the Work map's typed model (`vegvisir::Wire`)
-vegvisir = { path = "../vegvisir", version = "0.1.0" }
 stig.workspace = true
 eitri.workspace = true
 # the `&Blocking` token that a recording's reads take

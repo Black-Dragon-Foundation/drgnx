@@ -2468,16 +2468,8 @@ out, and sends the connection that shows it the view's model and rows.
   ends one; a connection's views end with it. `work/target/set {item, target_at}` writes (null removes) a spec's or
   plan's target date, seconds since the epoch, into the entity's `data.target_at`; the map reads the store again after
   the write and the item's `fields.target_at` carries it (`vegvisir::GraphFact::Target`); a `task:` id or a
-  non-finite time is `invalid-params`, an id with no live entity answers false. A workspace's model stays once made (the
-  bus store below needs it with no view open). `version` counts the view's layouts and changes from the subscription's 1.
-  `work/map {workspace: {id, roots}}` answers `{version, model}`: the workspace's whole `vegvisir::Wire` model (items of
-  the six layers, edges, overlaps, needs-you) and the version of the bus store `work/<workspace id>`, whose one writer
-  is the map's `feed` (one version for each batch of facts that changes the model, told by `Core::take_changed`). The
-  store publishes `Delta::Map {model}` (the typed `vegvisir::Wire`) on each version, so a subscriber follows the model
-  with `bus/subscribe` and never asks again. No layout and no rows are in the answer or the delta: the editor lays
-  the model out, keyed by the version. The old `work/map/subscribe` rows path stays until lane V's close-out
-  (`vegvisir::render` and `rodd` go then). Test: `work::map::tests::each_change_of_the_model_is_one_version_of_its_bus_store`,
-  conformance `work/the-map-model-arrives-as-versions`.
+  non-finite time is `invalid-params`, an id with no live entity answers false. A workspace no view shows is dropped. `version` counts the view's
+  layouts and changes from the subscription's 1.
 - **Model and rows** ("The native view model" and "Rows" below). The subscription sends the view's model as
   `view-model` (a reset first: the items shown as nodes with their links, the edges among them, the lists the keys
   walk), then its rows, built in the hub (`vegvisir::render`, `docs/develop/work-space.md`, "The rows"), to each

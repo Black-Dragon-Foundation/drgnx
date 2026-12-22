@@ -1403,7 +1403,6 @@ impl Front {
             | Params::AgentsPresenceGet(_)
             | Params::AgentsBufferWatch(_)
             | Params::AgentsBufferUnwatch(_)
-            | Params::WorkMap(_)
             | Params::WorkTargetSet(_)
             | Params::WorkFiles(_)
             | Params::WorkHunks(_)

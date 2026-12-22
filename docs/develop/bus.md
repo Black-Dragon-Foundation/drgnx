@@ -47,12 +47,6 @@ a pause, a resume, a stop or a change of the reason is one change with the delta
 `muninn::search::project::Inner::announce`; see [hrafn-index.md](hrafn-index.md)) and `settings` (what is in effect
 moved).
 
-`work/<workspace id>` is the Work map's model of one workspace (a `Volatile`, owned by the hub's map, made with the
-workspace's model on its first `work/map` or `work/map/subscribe`). Its one writer is `Map::feed`, which publishes one
-change, with the delta kind `map` (`model`: the typed `vegvisir::Wire`: items, edges, overlaps, needs-you; straumr depends on `vegvisir` for it, without its feature `render`: no drawing crate comes in with it), for
-each batch of facts that changes the model. The version is the change's; `work/map` answers `{version, model}` from the
-same owner. The editor lays the model out keyed by the version.
-
 `disk-pressure/<device>` is the pressure of one disk, the one state that every store on it shares (`urdr::disk`). The disk
 is the one owner (a `Volatile`, made when the hub gives a store of the disk a bus) and publishes one change, with the delta
 kind `disk_pressure` (`disk`, `state`, `held_by`, `why`, `at_ms`), for each move of the pressure, never a repeat (a fall

@@ -262,8 +262,6 @@ struct ViewEntry {
 pub struct Core {
     model: Model,
     views: BTreeMap<ViewId, ViewEntry>,
-    /// A fact changed the model since the shell last asked ([`Core::take_changed`]).
-    changed: bool,
 }
 
 impl Core {
@@ -285,12 +283,6 @@ impl Core {
         self.views.get(key).map(|v| v.shown)
     }
 
-    /// Whether a fact changed the model since the last call (then it is false again): the shell publishes the model on
-    /// each true, and only the core says when the model changed.
-    pub fn take_changed(&mut self) -> bool {
-        std::mem::take(&mut self.changed)
-    }
-
     /// Feeds one event; returns what the shell must send.
     pub fn step(&mut self, ev: Event) -> Vec<Effect> {
         match ev {
@@ -300,7 +292,6 @@ impl Core {
                 if change.is_empty() {
                     return Vec::new();
                 }
-                self.changed = true;
                 let mut out = Vec::new();
                 for (key, v) in self.views.iter().filter(|(_, v)| v.shown) {
                     let delta = self.model.delta_for(&change, &v.state.filters);

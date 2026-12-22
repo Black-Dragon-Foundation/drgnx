@@ -1,5 +1,4 @@
-//! The model as the wire carries it (`Model::wire`, `work/map`) and the core's one signal that the model changed
-//! (`Core::take_changed`), which the hub's shell publishes on.  Pure.
+//! The model as a plain value (`Model::wire`): items, edges, overlaps and needs-you, no layout, no rows. Pure.
 
 use vegvisir::{Core, Event, GraphFact, ItemId};
 
@@ -37,23 +36,4 @@ fn the_wire_model_has_the_items_edges_overlaps_and_needs_you_of_the_model() {
     let text = serde_json::to_string(&w).unwrap();
     let back: vegvisir::Wire = serde_json::from_str(&text).unwrap();
     assert_eq!(back, w);
-}
-
-#[test]
-fn the_core_says_the_model_changed_once_for_each_change_and_never_for_a_view() {
-    let mut c = Core::new();
-    assert!(!c.take_changed(), "a new core has changed nothing");
-    c.step(plan("p1", "plan"));
-    assert!(c.take_changed(), "a fact changed the model");
-    assert!(!c.take_changed(), "the signal is taken");
-    c.step(plan("p1", "plan renamed"));
-    assert!(c.take_changed());
-    // a view opening or closing is no change of the model
-    c.step(Event::View(vegvisir::ViewOp::Close {
-        view: vegvisir::ViewId {
-            conn: 1,
-            view: "v".into(),
-        },
-    }));
-    assert!(!c.take_changed());
 }

@@ -606,53 +606,11 @@ fn rows_map(n: u64, width: u32) -> (Arc<Map>, Inner, ViewId) {
         Space {
             roots: Vec::new(),
             core,
-            store: straumr::Volatile::new(
-                &straumr::Bus::new(straumr::Limits::default()),
-                "work/w",
-                urdr::new_instance(),
-            ),
             files: BTreeMap::new(),
         },
     );
     g.views.insert(key.clone(), v);
     (Arc::new(Map::default()), g, key)
-}
-
-/// [A] The model is a bus store: each batch of facts that changes it is one more version, published as the wire model
-/// (`Delta::Map`), and a batch that changes nothing is none; the version `work/map` answers is the store's.
-#[test]
-fn each_change_of_the_model_is_one_version_of_its_bus_store() {
-    let (map, mut g, _key) = rows_map(2, 226);
-    let bus = straumr::Bus::new(straumr::Limits::default());
-    g.spaces.get_mut("w").expect("the space").store =
-        straumr::Volatile::new(&bus, "work/w", urdr::new_instance());
-    let store = straumr::StoreId::from("work/w");
-    assert_eq!(g.spaces["w"].store.cursor().version, 0);
-    map.feed(
-        &mut g,
-        "w",
-        vec![Event::Graph(vegvisir::GraphFact::Plan {
-            id: "p9".into(),
-            title: "a new plan".into(),
-            rank: 9,
-            progress: None,
-            updated: 0,
-        })],
-    );
-    assert_eq!(g.spaces["w"].store.cursor().version, 1, "one batch, one version");
-    let change = bus.last(&store).expect("the change was published");
-    assert_eq!(change.version, 1);
-    let straumr::Delta::Map { model: wire } = change.delta else {
-        panic!("the delta is the map's: {change:?}");
-    };
-    assert!(
-        wire.items.iter().any(|i| i.id == ItemId("plan:p9".into())),
-        "the published model holds the new plan"
-    );
-    assert_eq!(wire, g.spaces["w"].core.model().wire(), "the published model is the core's");
-    // nothing fed, nothing published
-    map.feed(&mut g, "w", Vec::new());
-    assert_eq!(g.spaces["w"].store.cursor().version, 1);
 }
 
 fn log(map: &Map) -> Vec<&'static str> {
