@@ -7,6 +7,7 @@
 # The folders are the stage's artifacts (`fleet-base`: base.tar; `fleet-runner-image`: the fake runner's root file
 # system). A ROW is one of:
 #   nested                the job's own rows (sleipnir's `nested_job` `nested::`)
+#   up                    the fleet comes up, and nothing else: no test binary is compiled
 #   host:BIN[::FILTER]    a runner-host test binary of sleipnir (runner_host, runner_host_sync, …) in every fake runner
 #   BIN[::FILTER]         a fleet binary of ratatoskr (fleet, fleet_link, …) in the fleet's harness
 # No row named: every row of DEFAULT. The fleet comes up once, offline (`fleet.sh up --base-tar --runner-rootfs
@@ -57,7 +58,9 @@ fi
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/tmp/target}
 target=$CARGO_TARGET_DIR
 case $target in /*) ;; *) target=$top/$target ;; esac
-# the harness runs the binaries from here: it gets the folder when the tree's mount does not hold it
+# the harness runs the binaries from here: it gets the folder when the tree's mount does not hold it (row `up` compiles
+# nothing, so no build made it)
+mkdir -p "$target"
 case $target/ in "$top"/*) ;; *) export DRGNX_FLEET_HUB_OPTS="-v $target:$target" ;; esac
 # the test binary of each row, as cargo names it (its JSON message's `executable`): the folder that holds it depends on
 # cargo's build-dir layout, so no path is guessed (r-fleet1, 2026-12-21: no binary was in target/debug/deps)
@@ -69,10 +72,11 @@ built() {
 no_run() {
   cargo test --locked -j "$jobs" --no-run --message-format=json-render-diagnostics "$@" >> "$exes"
 }
-need_nested=0 need_fleet=0 hosts="" fleets=""
+need_nested=0 need_fleet=0 need_up=0 hosts="" fleets=""
 for r in "$@"; do
   case $r in
     nested) need_nested=1 ;;
+    up) need_up=1 ;;
     host:*) b=${r#host:}; hosts="$hosts ${b%%::*}"; need_fleet=1 ;;
     *) fleets="$fleets ${r%%::*}"; need_fleet=1 ;;
   esac
@@ -104,7 +108,7 @@ if [ $need_nested = 1 ]; then
   echo "== nested"
   run_built nested_job --test-threads=1 nested:: || fail nested
 fi
-if [ $need_fleet = 1 ]; then
+if [ $need_fleet = 1 ] || [ $need_up = 1 ]; then
   export DRGNX_FLEET_DIR=/tmp/fleet DRGNX_FLEET_RUN=stage DRGNX_FLEET_PREFIX=stage-fleet
   F="bash test/runners/fleet.sh"
   # fleet_link's rows need runners whose sshd allows agent forwarding (as test/runners/README.md and rn-fleet bring it up)
@@ -122,7 +126,7 @@ if [ $need_fleet = 1 ]; then
   else
     for r in "$@"; do
       case $r in
-        nested) ;;
+        nested|up) ;;
         host:*)
           b=${r#host:}; filt=""; case $b in *::*) filt=${b#*::}; b=${b%%::*} ;; esac
           echo "== $r"
