@@ -264,8 +264,9 @@ mod nested {
             }
             assert!(
                 open.is_empty(),
-                "read-only mounts of the job became writable:\n{}",
-                open.join("\n")
+                "read-only mounts of the job became writable:\n{}\nthe row looked at: {}",
+                open.join("\n"),
+                read_only.join(" ")
             );
         })
         .unwrap();
