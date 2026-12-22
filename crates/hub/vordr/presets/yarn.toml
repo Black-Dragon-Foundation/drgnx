@@ -47,6 +47,17 @@ shape = "cache"
 pins = ["yarn.lock", "**/package.json"]
 config = [".yarnrc", ".yarnrc.yml", ".npmrc"]
 hosts = ["registry.yarnpkg.com:443", "registry.npmjs.org:443"]
+# the lines of a failed step that say the network failed it: `infra: network`, never a final red
+net-errors = [
+  "ETIMEDOUT",
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "EAI_AGAIN",
+  "ENOTFOUND",
+  "ENETUNREACH",
+  "socket hang up",
+  "network timeout",
+]
 steps = [["yarn", "install", "--frozen-lockfile", "--ignore-scripts", "--non-interactive"]]
 fetch-env = { YARN_CACHE_FOLDER = "{out}" }
 use = { mode = "cow" }

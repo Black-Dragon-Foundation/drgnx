@@ -513,6 +513,31 @@ fn the_builtin_presets_that_fetch_say_how() {
     }
 }
 
+/// [D] pure (the manager, 2026-12-22: a red fetch is final for its key, so a network fault must say so): every built-in
+/// preset that fetches names the lines its tool writes when the network failed it (`files`: the runner's own download),
+/// and git's name a host that does not resolve
+#[test]
+fn every_fetching_preset_names_its_network_lines() {
+    let fetching = [
+        "cargo", "go", "python", "git", "files", "npm", "pnpm", "yarn", "dotnet", "maven",
+        "gradle", "zig",
+    ];
+    for n in fetching {
+        let f = builtin(n).unwrap().fetch.unwrap();
+        assert!(!f.net_errors.is_empty(), "{n}: no net-errors");
+        assert!(
+            f.net_errors.iter().all(|p| !p.trim().is_empty()),
+            "{n}: an empty pattern matches every line"
+        );
+    }
+    let git = builtin("git").unwrap().fetch.unwrap();
+    assert!(
+        git.net_errors.iter().any(|p| p == "Could not resolve host"),
+        "{:?}",
+        git.net_errors
+    );
+}
+
 /// [D] pure: the cargo unpack gives every vendored file and folder one fixed time, after the checksum files are written.
 /// A copy made again (a new copy of the same key) then has the same times as the last one: a build script that watches a
 /// folder (`rerun-if-changed=src/portable`) saw the unpack's own time as a change, and the crates after it compiled again

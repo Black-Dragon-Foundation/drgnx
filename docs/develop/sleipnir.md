@@ -1103,7 +1103,9 @@ An artifact is a build output a later job uses; the runner builds it itself and 
   `import-begin` that finds a live claim of another process answers `copy-busy`, one that finds this serve's own stale
   copy takes it over, and `copy-cancel` releases the item, so the guard may remove the folder. At the stream's end it unpacks or loads the stream and commits; the commit
   reads every file once (`store::hash_tree`: the content digest, which must be the source's, the blob store's names and
-  the register's digest come from that one pass); `imported` carries the digest (read from the register), or why not
+  the register's digest come from that one pass), flushes the data of each file that became a new blob (`fdatasync`,
+  its own pages only) and commits the renames with `eitri::commit_metadata`, never a `syncfs` (c53: one commit waited
+  201 s for a build's dirty pages); `imported` carries the digest (read from the register), or why not
   ("no room" for a full disk). `copy-cancel` ends either
   side; the target answers it with `imported` and an error ("cancelled"), which is what ends a stopped copy at the hub.
 - **`command`** (`artifact::command`): the steps run in order in one container job whose `{out}` is the part folder; a
@@ -1586,7 +1588,11 @@ attempt ends.
   mtime of every source file as the job saw it, recorded at release), whichever checkout wrote the file since. The manifest
   and the times are cleared at borrow and written at release (`finish`, on a pass or a red): a folder a crash left, or one
   whose job ended otherwise, is touched whole at the next borrow. A fresh empty folder touches nothing. A seeded copy takes
-  the seed's manifest and times with its files, so a copy of a folder at the job's tree builds nothing again.
+  the seed's manifest and times with its files, so a copy of a folder at the job's tree builds nothing again. A lease
+  that stacks on a closed layer (a view, or a writer under settle rule 2) sees that layer's output over the folder's
+  files, so its basis is the source of that layer, the top of its chain (`Pool::stacked_meta`), never the folder's own
+  older source; a layer whose source record is missing gives no basis, and every file gets mtime now (2026-12-22: a
+  writer stacked on another tree's layer got the folder's times back and linked that tree's `runstav`).
   The times belong to one job, never to the slot: the slot is shared by the jobs of one tree, whose folders disagree about a
   file (equal to the manifest of one, differing from the other's), so one source cannot have both times, and the job whose
   sync ran first got the other's (F15: a check compiled one tree against another's output). A job whose pooled output has
@@ -2027,7 +2033,7 @@ comes back to the loop as `Event::Done`, which the owner applies. The classes (t
 | `serve-admit` | 1 | 16 | an offer's admission, a grow. The owner holds the offers that arrive meanwhile (`Serve::offers_wait`) and sends one at a time, reading what runs here when its turn comes, so a burst of offers is each weighed against the ones admitted before it; a refusal for a full class says `Busy` |
 | `serve-attempt` | 2 | 32 | a start (checkout, slot, launch), a units-plan launch, a setup failure |
 | `serve-end` | 4 | 256 | an end of an attempt (the commit of a job that builds no artifact, and `finish`): never behind a start, and a burst of starts never refuses an end. A call that a full class refused (`Unavailable`) is retried and is not counted toward the `END_TRIES` of the end; the pool folders it lent come back to the attempt |
-| `serve-commit` | 2 | 32 | the commit of an attempt that builds an artifact (hash, share, one `syncfs`, the folder's rename): minutes for a large fetch, so it never holds a `serve-attempt` thread, and every other job's end goes through |
+| `serve-commit` | 2 | 32 | the commit of an attempt that builds an artifact (hash, share with a flush of each new blob, one metadata commit, the folder's rename): minutes for a large fetch, so it never holds a `serve-attempt` thread, and every other job's end goes through |
 | `serve-control` | 2 | 64 | kills, pauses, weights, IO caps, the island, keys to a helper, marks, `attach`, `done`, pins, the heartbeat, the jobserver's pool (made, sized) |
 | `serve-sync` | 2 | 32 | blobs, bundle chunks and their unpack, the sync need, the origin fetch |
 | `serve-pump` | 1 | 1 | one pass over every attempt's log |

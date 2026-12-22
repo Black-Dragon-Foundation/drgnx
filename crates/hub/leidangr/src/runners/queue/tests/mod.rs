@@ -214,6 +214,11 @@ fn local_runner(q: &Arc<Queue>, features: &[&str]) {
 
 /// Job ID, offered to runner RUNNER, ended with VERDICT at NOW as that runner's `finished` frame says.
 fn finished_on(q: &Queue, runner: &str, id: &str, verdict: &str, now: u64) {
+    finished_with(q, runner, id, json!(verdict), now);
+}
+
+/// [`finished_on`] with any verdict value (`{"Infra": "…"}` too).
+fn finished_with(q: &Queue, runner: &str, id: &str, verdict: Value, now: u64) {
     let r = current(q, id);
     admitted(q, runner, &r, 256, now);
     started(q, runner, &r, now);
