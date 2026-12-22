@@ -23,7 +23,9 @@ pub struct TaskRun {
     pub turns: u32,
     pub cached_input: u64,
     pub output: u64,
-    pub tool_output_bytes: u64,
+    /// None: the hub has no figure (it records no size of a tool's output yet). Never 0 in its place.
+    #[serde(default)]
+    pub tool_output_bytes: Option<u64>,
 }
 
 /// One task of `test/eval/tokens/tasks/*.toml`: a merged fix of this project, small to medium.
@@ -93,6 +95,35 @@ pub fn solved(check_passed: bool, changed: &[String], allowed: &[String]) -> boo
     check_passed && changed.iter().all(|p| allowed_path(p, allowed))
 }
 
+/// What one session did, as the hub's own records say it (`timeline/get`, scope session): the model turns are its
+/// `think` steps; the cached input and the output tokens are the rollup's. `tool_output_bytes` is none: the hub records no
+/// size of a tool's output yet (a column to add to the step record later, not a number to make up here).
+pub fn run_of(
+    task: &Task,
+    arm: Arm,
+    model: &str,
+    solved: bool,
+    timeline: &runstav::methods::timeline::Timeline,
+) -> TaskRun {
+    use runstav::methods::timeline::StepClass;
+    let turns = timeline
+        .steps
+        .iter()
+        .filter(|s| s.class == StepClass::Think)
+        .count();
+    let tokens = timeline.rollup.as_ref().map(|r| &r.tokens);
+    TaskRun {
+        task: task.name.clone(),
+        arm,
+        model: model.to_owned(),
+        solved,
+        turns: u32::try_from(turns).unwrap_or(u32::MAX),
+        cached_input: tokens.map_or(0, |t| t.cache_read),
+        output: tokens.map_or(0, |t| t.out),
+        tool_output_bytes: None,
+    }
+}
+
 /// The run of TASK in ARM, the first one (a task is run once per arm).
 fn find<'a>(runs: &'a [TaskRun], task: &str, arm: Arm) -> Option<&'a TaskRun> {
     runs.iter().find(|r| r.task == task && r.arm == arm)
@@ -138,7 +169,8 @@ pub fn report(runs: &[TaskRun]) -> String {
                 r.turns,
                 r.cached_input,
                 r.output,
-                r.tool_output_bytes,
+                r.tool_output_bytes
+                    .map_or_else(|| "not recorded".to_owned(), |n| n.to_string()),
                 r.model,
             ));
         }

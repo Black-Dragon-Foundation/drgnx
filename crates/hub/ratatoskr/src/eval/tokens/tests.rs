@@ -17,8 +17,39 @@ fn run(
         turns,
         cached_input: cached,
         output: out,
-        tool_output_bytes: bytes,
+        tool_output_bytes: Some(bytes),
     }
+}
+
+/// [D] A replay: a recorded `timeline/get` answer of one session (three model steps, two tool steps, a rollup) becomes
+/// the run's numbers; nothing starts. The turns are the `think` steps, the tokens are the rollup's.
+#[test]
+fn a_recorded_timeline_becomes_a_task_run() {
+    let step = |id: i64, class: &str| serde_json::json!({"id": id, "session": "s1", "seq": id, "class": class, "start": 1.0});
+    let recorded = serde_json::json!({
+        "steps": [step(1, "think"), step(2, "tool"), step(3, "think"), step(4, "tool"), step(5, "think")],
+        "rollup": {"secs": [], "cost": [], "tokens": {"in": 100, "out": 700, "cache_read": 9000, "cache_write": 50}}
+    });
+    let timeline: runstav::methods::timeline::Timeline =
+        serde_json::from_value(recorded).expect("a recorded answer decodes");
+    let task = Task::parse(
+        "name = \"t\"\nstart = \"abcdef123\"\nbrief = \"b\"\ncheck = \"c\"\nallowed = [\"crates/\"]\n",
+    )
+    .expect("a task");
+    let r = run_of(&task, Arm::Drgnx, "m", true, &timeline);
+    assert_eq!(
+        (r.turns, r.cached_input, r.output, r.solved, r.arm),
+        (3, 9000, 700, true, Arm::Drgnx)
+    );
+    assert_eq!(r.task, "t");
+    assert_eq!(
+        r.tool_output_bytes, None,
+        "the hub has no figure: none, not 0"
+    );
+    assert!(
+        report(&[r]).contains("tool_output_bytes=not recorded"),
+        "the report says it is not recorded"
+    );
 }
 
 #[test]

@@ -1,0 +1,5 @@
+name = "leidangr-killed-build-runs-again"
+start = "bb588c461"
+brief = "The test `a_killed_builds_attempt_runs_again_and_a_killed_command_ends` fails. Fix the code so it passes. Do not change the test."
+check = "ratatoskr jobs check . nextest='test(=a_killed_builds_attempt_runs_again_and_a_killed_command_ends)'"
+allowed = ["crates/hub/leidangr/src/", "crates/hub/sleipnir/src/"]
