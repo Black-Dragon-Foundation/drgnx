@@ -1251,7 +1251,7 @@ const SHAPES: &[(u32, &[(&str, u64)])] = &[
             ("telemetry-ranged", 0x3b675dfcedefe3dc),
             ("rules", 0xa07b492f4850efb2),
             ("rules#1", 0xdf9df5f1ea6ab3b9),
-            ("machine", 0x2a2b435e8b5f6034),
+            ("machine", 0x4901b0e556cde4ea),
             ("ceiling", 0x6de52bbd63bd393c),
             ("outputs-free", 0xc96a4023fdb55653),
             ("ping", 0x9c1c8a6b717a81cb),

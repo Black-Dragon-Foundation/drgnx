@@ -118,7 +118,7 @@ fn spec_targets() -> Targets {
     Targets {
         dedicated: StageTargets {
             hold: map(&[(Signal::MemSomeSystem, 2.0), (Signal::IoFullSystem, 10.0)]),
-            hold_band: map(&[]),
+            hold_band: map(&[(Signal::IoFullSystem, 5.0)]),
             slow: map(&[(Signal::MemSomeSystem, 10.0)]),
             shed: map(&[(Signal::MemFullWork, 20.0)]),
             freeze: map(&[]),
@@ -130,7 +130,7 @@ fn spec_targets() -> Targets {
                 (Signal::CpuSomeWork, 50.0),
                 (Signal::IoFullSystem, 10.0),
             ]),
-            hold_band: map(&[]),
+            hold_band: map(&[(Signal::IoFullSystem, 5.0)]),
             slow: map(&[(Signal::MemSomeSystem, 5.0)]),
             shed: map(&[(Signal::MemFullWork, 10.0)]),
             freeze: map(&[]),
@@ -143,7 +143,7 @@ fn spec_targets() -> Targets {
                 (Signal::CpuSomeWork, 30.0),
                 (Signal::IoFullSystem, 2.0),
             ]),
-            hold_band: map(&[]),
+            hold_band: map(&[(Signal::IoFullSystem, 0.5)]),
             slow: map(&[(Signal::MemSomeUser, 0.5), (Signal::CpuSomeUser, 5.0)]),
             shed: map(&[]),
             freeze: map(&[(Signal::MemSomeUser, 2.0)]),
@@ -842,10 +842,12 @@ fn cpu_pressure_never_holds_a_start_on_a_dedicated_runner() {
 }
 
 /// [D] (M1 of the 2026-12-21 audit, the manager's call) the runner's `--io-pct` is the IO hold target of a dedicated
-/// runner: with 35, an IO pressure of 20 % does not hold a start; over 35 it does.
+/// runner: with 35, an IO pressure of 20 % does not hold a start; over 35 it does (a job of ours runs: the IO hold holds
+/// nothing on a machine where none does).
 #[test]
 fn the_io_pct_is_the_dedicated_io_hold() {
     let mut f = facts(MachineRole::Dedicated, Mode::Away);
+    f.running = vec![job("a", Priority::P3, 500, 500, 600, 10.0)];
     f.next = Some(Next {
         min_mib: 0,
         job: id("n"),
