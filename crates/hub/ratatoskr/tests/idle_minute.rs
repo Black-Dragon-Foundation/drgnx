@@ -14,9 +14,9 @@
 //! The test runs twice: with no runner, and with the hub's own runner up (its bundle copied beside the binary, its health
 //! check passed). The second run has [`DEBT_RUNNER`] and [`WRITES_RUNNER`]: what the runner's own timers wake and write
 //! (the plan's batch 8). The hub's queue wakes on no tick there: the one deadline it waits for is the day's retention.
-//! A third hub has adopted mirrors. The first two start on a new folder with none, so the pass over the mirrors asked the
-//! store no write there, and the loop of a hub that each empty write woke again (its commit, the folder's word, the next
-//! pass) could not start in them. The commits of work.db are counted in every minute, beside the sizes of the files.
+//! A third hub has adopted mirrors, and a config folder. The first two start on a new folder with neither, so the pass over
+//! the mirrors asked the store no write there, the hub did not watch work.db's folder, and the loop of a hub that each
+//! empty write woke again (its commit, the folder's word, the next pass) could not start in them. The commits of work.db are counted in every minute, beside the sizes of the files.
 //!
 //! The minute starts after the start's tail: the one-shots that the start's own changes left (a quiet period after a
 //! write) wake in its first seconds and then end. The hub's advance answers name what woke; the tail has ended at the first
@@ -316,6 +316,10 @@ fn idle_minute(runner: bool, line_at: Option<u64>, mirrors: bool) {
             root.dir.path().join("no-bundles").display().to_string()
         };
         root.extra.push(("DRGNX_RUNNER_BUNDLES".into(), bundles));
+        // the hub watches work.db's folder only when it can watch the config folder too, and a new home has none
+        if mirrors {
+            eitri::fs::create_dir_all(b, root.dir.path().join("h/c")).unwrap();
+        }
         let socket = root.socket(b);
         // the sequencer (it means the test clock too): `__test_barrier` is the hub's own word that its start-up work
         // (the history store, the first mirror render) is done and every task is parked, so what the minute writes is
@@ -364,6 +368,10 @@ fn idle_minute(runner: bool, line_at: Option<u64>, mirrors: bool) {
         // the hub's stderr before the minute: a line the minute adds (a warning of the hub, or of the in-process local
         // runner, whose thread is not on the test's sequencer) is quoted in the failure, so the writer is named
         let stderr_at_start = eitri::fs::read_to_string(b, base.join("hub-1.err")).unwrap_or_default();
+        assert!(
+            !mirrors || !stderr_at_start.contains("is not watched"),
+            "the hub watches work.db's folder: {stderr_at_start}"
+        );
 
         // work.db's folder says nothing in the minute: the hub looks at the file at each word of it, so a look that raised
         // a word itself would go on for good, and it wakes no timer and changes no size
@@ -420,6 +428,11 @@ fn idle_minute(runner: bool, line_at: Option<u64>, mirrors: bool) {
             frames_seen.is_empty(),
             "frames sent in an idle minute: {frames_seen:?}"
         );
+        // the OS's word of the adoption's own commits comes in real time, which the hub's clock does not wait for: what it
+        // wakes may fall in the minute's first seconds. A loop wakes it in the later ones too
+        if mirrors {
+            origins.retain(|o| woke_at[o].iter().any(|s| *s > TAIL_SECONDS as u64));
+        }
         // both checks are one answer, so a run that fails shows every cause at once
         let mut problems = table_errors(&origins, ALLOWED, &debt);
         let committed = commits(&mut c, 5) - commits_before;
