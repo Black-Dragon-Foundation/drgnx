@@ -2299,6 +2299,115 @@ pub(crate) mod tests {
         .unwrap();
     }
 
+    /// What a watch on the folder DIR heard while F ran: the names of the files that changed. A file of the test's own,
+    /// written after F, ends the list (the words of one folder come in their order).
+    async fn heard_while(
+        dir: &tempfile::TempDir,
+        f: impl std::future::Future<Output = ()>,
+    ) -> Vec<String> {
+        let spec = eitri::watch::Spec {
+            path: dir.path().to_path_buf(),
+            kinds: eitri::watch::Kinds::CHANGES,
+            recursive: false,
+        };
+        let (watch, rx) = eitri::watch::watch(spec).unwrap();
+        f.await;
+        let last = dir.path().join("the-test-ends-here");
+        saman::spawn_blocking("urdr-test", move |b| {
+            eitri::fs::write(b, &last, "x").unwrap();
+            let mut heard = Vec::new();
+            loop {
+                let ev = saman::recv_timeout(b, &rx, Duration::from_secs(30))
+                    .expect("the test's own file is heard");
+                if ev.path == last {
+                    drop(watch);
+                    return heard;
+                }
+                heard.push(ev.path.file_name().unwrap().to_string_lossy().into_owned());
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    /// The look, and a write that changes nothing, leave no word in the file's folder (the write lock and the read mark are
+    /// locks on the shared memory, no write of a file), so the watch that asks for the look is not woken by it. A real
+    /// write does.
+    #[test]
+    fn a_look_raises_no_word_in_the_folder_it_answers_for() {
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, _path) = spawn_at(b, &dir, with_bus(), Hooks::default());
+                h.write(meta(), put(1)).await.unwrap();
+                let quiet = heard_while(&dir, async {
+                    h.moved().await;
+                    h.moved().await;
+                    h.write(meta(), |_: &mut Tx<'_>| Ok(())).await.unwrap();
+                    assert!(h.open_again().await);
+                })
+                .await;
+                assert!(quiet.is_empty(), "{quiet:?}");
+                // the log starts anew after a checkpoint that emptied it: the look writes none of it
+                h.checkpoint().await.unwrap();
+                let quiet = heard_while(&dir, async {
+                    h.moved().await;
+                })
+                .await;
+                assert!(quiet.is_empty(), "{quiet:?}");
+                let real = heard_while(&dir, async {
+                    h.write(meta(), put(2)).await.unwrap();
+                })
+                .await;
+                assert!(real.iter().any(|n| n == "work.db-wal"), "{real:?}");
+                stop(w).await;
+            })
+        })
+        .unwrap();
+    }
+
+    /// The hub's stop cancels the task that looks. A look that waits for another process's lock, again and again, ends at
+    /// once with it, while the lock is still held, and so does the store.
+    #[test]
+    fn a_look_that_waits_for_another_process_ends_when_its_task_is_stopped() {
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, path) = spawn_at(b, &dir, with_bus(), Hooks::default());
+                h.write(meta(), put(1)).await.unwrap();
+                h.store
+                    .write(|c| {
+                        c.busy_timeout(Duration::ZERO)?;
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
+                let c = other(&path);
+                c.execute_batch("begin immediate; insert into t (v, tx) values (2, 0)")
+                    .unwrap();
+                let look = saman::spawn("urdr-test", {
+                    let h = h.clone();
+                    async move { h.moved().await }
+                });
+                settle().await;
+                let mine = h.write(meta(), put(3)).await;
+                assert!(matches!(mine, Err(WriteError::Retryable(_))), "{mine:?}");
+                assert!(!look.is_finished(), "the look waits for the lock");
+                look.abort();
+                let end = look.await;
+                assert!(
+                    end.as_ref()
+                        .is_err_and(|e| e.kind() == villa::Kind::Cancelled),
+                    "{end:?}"
+                );
+                stop(w).await;
+                c.execute_batch("commit").unwrap();
+                assert_eq!(values(&path), vec![1, 2]);
+            })
+        })
+        .unwrap();
+    }
+
     #[test]
     fn a_replaced_file_is_opened_again_at_the_next_group() {
         saman::entry(|b| {

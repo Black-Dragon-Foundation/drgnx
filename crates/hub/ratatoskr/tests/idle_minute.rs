@@ -365,6 +365,15 @@ fn idle_minute(runner: bool, line_at: Option<u64>, mirrors: bool) {
         // runner, whose thread is not on the test's sequencer) is quoted in the failure, so the writer is named
         let stderr_at_start = eitri::fs::read_to_string(b, base.join("hub-1.err")).unwrap_or_default();
 
+        // work.db's folder says nothing in the minute: the hub looks at the file at each word of it, so a look that raised
+        // a word itself would go on for good, and it wakes no timer and changes no size
+        let (words, heard) = eitri::watch::watch(eitri::watch::Spec {
+            path: base.join("d"),
+            kinds: eitri::watch::Kinds::CHANGES,
+            recursive: false,
+        })
+        .unwrap();
+
         // the minute in steps of a second: after each one the files are read again, so a file that changed is tied to the
         // step (and the origins woken in it) where it changed first
         let mut origins: Vec<String> = Vec::new();
@@ -413,6 +422,24 @@ fn idle_minute(runner: bool, line_at: Option<u64>, mirrors: bool) {
         if committed > 0 {
             problems.push(format!(
                 "work.db had {committed} commits in an idle minute"
+            ));
+        }
+        // the words come in their order: a file of the test's own is the last one
+        let mine = base.join("d/the-minute-ends-here");
+        eitri::fs::write(b, &mine, "x").unwrap();
+        let mut said = BTreeMap::new();
+        loop {
+            let word = saman::recv_timeout(b, &heard, std::time::Duration::from_secs(30))
+                .expect("the test's own file is heard");
+            if word.path == mine {
+                break;
+            }
+            *said.entry(word.path).or_insert(0u64) += 1;
+        }
+        drop(words);
+        if !said.is_empty() {
+            problems.push(format!(
+                "work.db's folder said in an idle minute (each file, how often): {said:?}"
             ));
         }
         let wrote = changed(&before, &last);
