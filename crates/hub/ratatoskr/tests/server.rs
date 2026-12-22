@@ -696,6 +696,9 @@ fn the_opt_ins_apply_when_the_config_folder_is_made_again() {
         eitri::fs::create_dir_all(b, config_folder(&root)).unwrap();
         let (hub, mut c) = settled_hub(b, &root);
         eitri::fs::remove_dir_all(b, config_folder(&root)).unwrap();
+        // the hub has looked after the folder went, so only the new folder can tell it
+        c.send(json!({"id": 3, "method": "__test_barrier"}));
+        assert_eq!(c.answer(3).0["result"]["busy"], json!([]));
         opt_a_file_in(b, &root);
         assert_eq!(
             opt_ins_notice(&mut c),
