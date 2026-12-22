@@ -52,8 +52,10 @@ moves the crate behind urdr and drops the entry; an entry with no finding left i
 `tests/` file, a `#[cfg(test)]` module, a `#[test]` function, and code that only a `test-support` feature builds:
 `cfg(feature = "test-support")`, `cfg(any(test, feature = "test-support"))`) is scanned for `no-sqlite-open` and
 `reopen-without-end` (which reads only test code); the other scan rules skip it (`no-sqlite-dep` reads the manifest,
-dev-dependencies included). A `test-support` feature is test code because only dev-dependencies turn it on
+dev-dependencies included). A test feature (`test-support` or `test-hooks`: `cfg(feature = "test-hooks")`,
+`all(…)` with a test term, `any(…)` of test terms only) is test code because only dev-dependencies turn it on
 (`no-test-support-in-deps`, every crate); a cfg that also holds outside the tests (`any(test, unix)`) is product code.
+The scanner has one definition of test code (`state.rs`, `is_test`), which every rule reads.
 A crate names SQL types through `urdr::sql` (re-exports), never `rusqlite`.
 
 A test opens a file through urdr: `open_readonly` or `open_probe` to read, `open_fixture` to seed a file or to change
@@ -63,6 +65,12 @@ harness (the conformance runner) writes through its doors: `urdr::seed` makes a 
 `Error::Exists`), `urdr::seed_into` writes an existing file under its writer lease (`Error::Leased` while a store holds
 it), and a write while a hub runs goes to the hub (`__test_sql`, test-hooks), whose store owner makes it. No outside
 connection writes a live store. The test code of the owner crate is not scanned.
+
+urdr turns the foreign keys on at every writable store's open and in `open_memory` (`pragma foreign_keys = ON`), so a
+row that names a missing key is refused, not kept as an orphan. The bundled SQLite has them on by default
+(`SQLITE_DEFAULT_FOREIGN_KEYS=1`), but the rule does not rely on one build's flag. norn's
+`step_retention_with_the_keys_on_leaves_no_orphan` fails if they are off. Only a schema step with
+`foreign_keys_off` turns them off, for its 12-step procedure.
 
 | Rule | Fails |
 |---|---|
@@ -75,6 +83,7 @@ connection writes a live store. The test code of the owner crate is not scanned.
 | `no-raw-connection` | a struct field, a `static` or a typed `let` that holds a `Connection` (rusqlite's or urdr's, by path, `use` or inside another type such as `Mutex<Connection>`) outside the owner's crate: a store's connection is held only by urdr (its store thread and read lane); a `&Connection` lent for one call is not held. An untyped `let` is not read |
 | `no-pragma` | SQL text that starts with `pragma` (any case), in a string or a `format!`, outside the owner's crate: urdr sets a store's pragmas when it opens the store, and answers what a pragma reads through its API |
 | `no-sqlite-dep` | a crate other than the owner that depends on `rusqlite` (normal, build or dev), at its manifest's line |
+| `no-test-support-in-deps` | in every crate, marked `state` or not: a normal or build dependency that turns a test feature (`test-support`, `test-hooks`) on, and a `[features]` entry that is no test feature yet names `<dep>/<test feature>`, at its manifest line. Only dev-dependencies turn test code on; a crate that is only ever a dev-dependency (raun) is test code as a whole and is skipped |
 
 ## One checkpoint policy
 

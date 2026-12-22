@@ -874,7 +874,8 @@ fn held_paths(ty: &syn::Type) -> Vec<Vec<String>> {
     v.0
 }
 
-/// Whether ATTRS mark test code: `#[cfg(test)]` or `#[test]`.
+/// Whether ATTRS mark test code: `#[test]`, or a `cfg` that holds only in a test build ([`cfg_is_test`]). The one
+/// definition of test code for every rule of the scanner (`state_types` reads it too).
 pub(super) fn is_test(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|a| {
         a.path().is_ident("test")
@@ -884,15 +885,28 @@ pub(super) fn is_test(attrs: &[syn::Attribute]) -> bool {
     })
 }
 
-/// Whether a `cfg` predicate holds only in a test build: `test`, or `all(…)` with `test` among its terms.
+/// Whether a `cfg` predicate holds only in a test build: `test`, a test feature (`feature = "test-support"` or
+/// `feature = "test-hooks"`: only dev-dependencies turn them on, `no-test-support-in-deps`), `all(…)` with such a term,
+/// or `any(…)` whose terms are all such.
 fn cfg_is_test(m: &syn::Meta) -> bool {
+    let terms = |l: &syn::MetaList| {
+        l.parse_args_with(
+            syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+        )
+    };
     match m {
         syn::Meta::Path(p) => p.is_ident("test"),
-        syn::Meta::List(l) if l.path.is_ident("all") => l
-            .parse_args_with(
-                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
-            )
-            .is_ok_and(|terms| terms.iter().any(cfg_is_test)),
+        syn::Meta::NameValue(nv) if nv.path.is_ident("feature") => matches!(
+            &nv.value,
+            syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. })
+                if super::deps::TEST_FEATURES.contains(&s.value().as_str())
+        ),
+        syn::Meta::List(l) if l.path.is_ident("all") => {
+            terms(l).is_ok_and(|t| t.iter().any(cfg_is_test))
+        }
+        syn::Meta::List(l) if l.path.is_ident("any") => {
+            terms(l).is_ok_and(|t| !t.is_empty() && t.iter().all(cfg_is_test))
+        }
         _ => false,
     }
 }
@@ -1184,6 +1198,9 @@ impl<'ast> Visit<'ast> for State<'_> {
     }
 
     fn visit_item_struct(&mut self, s: &'ast syn::ItemStruct) {
+        if is_test(&s.attrs) {
+            return;
+        }
         for f in &s.fields {
             self.check_ttl(f.ty.span(), &f.ty);
             self.check_held_connection(

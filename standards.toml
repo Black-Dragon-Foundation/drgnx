@@ -21,8 +21,8 @@
 # `state_later = ["no-poll"]` on a `state` crate lists one state rule that still has findings there (the timers that an
 # event can replace): they are counted, not enforced, and the owner plan's batch fixes them and drops the entry. An
 # entry with no finding is itself a finding, so the list only shrinks. A new timer of that rule in another crate fails.
-# The entries `no-sqlite-dep`, `no-raw-connection` and `no-pragma` wait for the store plan's batch 7a, which moves the
-# crate behind urdr's API and drops them.
+# The entries `no-sqlite-dep`, `no-raw-connection` and `no-pragma` wait for the store plan's Hrafn step (after batch 7a),
+# which moves the crate behind urdr's API and drops them.
 # `lean` marks a crate that the `clippy-lean` check stage builds with its features off (`cargo clippy -p P --all-targets
 # --no-default-features`): the clippy stage runs `--all-features`, so code behind `cfg(not(feature = ..))` is built
 # nowhere else. The rule `feature-off-built` refuses such code in a crate that is not marked `lean`.
@@ -73,7 +73,7 @@ draugr = { clean = true, state = true, state_later = ["no-poll"] }
 ratatoskr = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
 stofn = { clean = true, state = true }
 kvedja = { clean = true, state = true, lean = true }
-eykt = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
+eykt = { clean = true, state = true, lean = true }
 vitni = { clean = true, state = true }
 hattr = { clean = true, state = true }
 kall = { clean = true, state = true }

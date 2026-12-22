@@ -210,6 +210,7 @@ pub(crate) fn open_owner(
     let mut conn = Connection::open_with_flags(&spec.path, flags)?;
     conn.busy_timeout(RULE_BUSY)?;
     conn.pragma_update(None, "journal_mode", "wal")?;
+    crate::open::keys_on(&conn)?;
     let out =
         catch_unwind(AssertUnwindSafe(|| rule(b, &mut conn, &spec.path))).unwrap_or_else(|p| {
             let text = p

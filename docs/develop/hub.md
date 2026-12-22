@@ -695,6 +695,17 @@ and `__test_barrier` are unknown methods (`no-method`), `__seq` is dropped and l
 Two tasks racing inside one handler, or a turn driven by an agent's real I/O, are not ordered by it. Those need a
 pure core tested in every order.
 
+### A harness's write into a live store
+
+**`__test_sql {"store": name, "sql": [statement, ...]}`** is the write of a conformance case into a store while its hub
+runs. The store's own writer makes it, in one transaction, so no outside connection writes a live store. `work.db`
+writes through the graph's writer and answers `{store, version}`, where the version is the transaction's `tx` id.
+`search.db` writes through its store's writer and answers `{store}`. Any other store is refused (`invalid-params`). The
+harness has two more doors in `urdr`: `urdr::seed` makes a new file only (a path that exists is `Error::Exists`), and
+`urdr::seed_into` writes an existing file between a stop and a start, under the file's writer lease (a live store is
+`Error::Leased`). The harness picks the door from the case: a hub that runs and holds the file, a file that exists, or
+no file.
+
 ### The fault drill of the flush
 
 A disk that does not finish a flush must stop no request, read, commit or control answer: only a store's sync thread

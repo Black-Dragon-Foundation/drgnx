@@ -567,6 +567,13 @@ impl Hub {
             .unwrap_or_default()
     }
 
+    /// `search.db`'s handle (test-hooks): the door of `__test_sql` into that store while the hub runs, through its one
+    /// writer. None before [`Methods::configure`].
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn kept(&self) -> Option<urdr::Handle> {
+        self.dirs.get().map(|d| d.kept.clone())
+    }
+
     /// `status.degraded`'s rows from search: the built-in embedder on the CPU path after a lost GPU.
     pub fn degraded(&self) -> Vec<runstav::methods::hub::Degraded> {
         self.search
