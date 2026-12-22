@@ -118,6 +118,7 @@ fn spec_targets() -> Targets {
     Targets {
         dedicated: StageTargets {
             hold: map(&[(Signal::MemSomeSystem, 2.0), (Signal::IoFullSystem, 10.0)]),
+            hold_band: map(&[]),
             slow: map(&[(Signal::MemSomeSystem, 10.0)]),
             shed: map(&[(Signal::MemFullWork, 20.0)]),
             freeze: map(&[]),
@@ -129,6 +130,7 @@ fn spec_targets() -> Targets {
                 (Signal::CpuSomeWork, 50.0),
                 (Signal::IoFullSystem, 10.0),
             ]),
+            hold_band: map(&[]),
             slow: map(&[(Signal::MemSomeSystem, 5.0)]),
             shed: map(&[(Signal::MemFullWork, 10.0)]),
             freeze: map(&[]),
@@ -141,6 +143,7 @@ fn spec_targets() -> Targets {
                 (Signal::CpuSomeWork, 30.0),
                 (Signal::IoFullSystem, 2.0),
             ]),
+            hold_band: map(&[]),
             slow: map(&[(Signal::MemSomeUser, 0.5), (Signal::CpuSomeUser, 5.0)]),
             shed: map(&[]),
             freeze: map(&[(Signal::MemSomeUser, 2.0)]),
@@ -1739,4 +1742,76 @@ fn a_failed_slow_or_unslow_follows_what_was_done() {
     };
     let (n, _) = run(&c, &f, Event::UnslowFailed(id("c")));
     assert_eq!(n.slowed, vec![id("c")]);
+}
+
+/// [D] (the installed c51, 2026-12-22 09:20Z: 7 jobs, io full 24 % steady, CPU half idle): the IO hold of a dedicated
+/// machine, a control loop with a band. Four builds run and io full is over the machine's IO target: the fifth waits with
+/// the typed reason. Under the target but inside the band it still waits (no start on every dip); under the band's lower
+/// edge it starts. A job of ours that runs is never touched by the IO hold, and with none of ours running the IO is not
+/// ours: the start goes in (work-conserving).
+#[test]
+fn the_io_hold_holds_a_new_job_within_its_band_and_never_an_idle_machine() {
+    let t = Targets::default().with_io_pct(Some(20.0));
+    let s = SizingSettings::default();
+    let band = t
+        .dedicated
+        .hold_band
+        .get(&Signal::IoFullSystem)
+        .copied()
+        .unwrap_or(0.0);
+    assert!(band > 0.0, "the IO hold has a band by default: {band}");
+    let mut f = facts(MachineRole::Dedicated, Mode::Away);
+    f.avail_mib = 24_000;
+    f.running = (0..4)
+        .map(|i| job(&format!("b{i}"), Priority::P4, 1000, 1000, 1000, 120.0))
+        .collect();
+    f.next = Some(Next {
+        min_mib: 0,
+        job: id("b4"),
+        est: est(1000),
+    });
+    f.waiting = true;
+    let c = ctl_in(&f, State::Fill);
+    press(&mut f, Signal::IoFullSystem, 24.0);
+    let (n, a) = step(&c, &f, &Event::Window, &t, &s);
+    assert_eq!(pulls(&a), 0, "io full 24 % over the target 20 %: {a:?}");
+    assert!(
+        matches!(
+            n.state,
+            State::Hold(Reason::Over {
+                signal: Signal::IoFullSystem,
+                ..
+            })
+        ),
+        "{:?}",
+        n.state
+    );
+    assert!(
+        !a.iter().any(|x| matches!(
+            x,
+            Action::Slow { .. } | Action::Shed { .. } | Action::Freeze { .. }
+        )),
+        "a running job is never slowed by the IO hold: {a:?}"
+    );
+    // under the target, inside the band: still held, and the reason names the band's lower edge
+    press(&mut f, Signal::IoFullSystem, 20.0 - band / 2.0);
+    let (n, a) = step(&n, &f, &Event::Window, &t, &s);
+    assert_eq!(pulls(&a), 0, "inside the band: {a:?}");
+    assert!(
+        matches!(n.state, State::Hold(Reason::Over { signal: Signal::IoFullSystem, target, .. }) if target == 20.0 - band),
+        "{:?}",
+        n.state
+    );
+    // under the band's lower edge: the fifth build starts
+    press(&mut f, Signal::IoFullSystem, 20.0 - band - 1.0);
+    let (n, a) = step(&n, &f, &Event::Window, &t, &s);
+    assert_eq!(pulls(&a), 1, "under the band: {a:?}");
+    assert_eq!(n.state, State::Fill);
+    // no job of ours runs: the IO is someone else's, and the hold would only leave the machine idle
+    let mut idle = f.clone();
+    idle.running.clear();
+    press(&mut idle, Signal::IoFullSystem, 60.0);
+    let (n, a) = step(&ctl_in(&idle, State::Fill), &idle, &Event::Window, &t, &s);
+    assert_eq!(pulls(&a), 1, "an idle machine is never held for IO: {a:?}");
+    assert_eq!(n.state, State::Fill);
 }
