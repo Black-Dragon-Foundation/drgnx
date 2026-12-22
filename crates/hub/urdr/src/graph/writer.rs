@@ -164,6 +164,7 @@ pub struct ScrubReport {
 pub struct WriterStatus {
     /// The schema of the file the opening rule last opened; `0` while nothing is open.
     pub schema: u32,
+    /// The groups committed: a group in which no write changed anything is none.
     pub batches: u64,
     pub writes: u64,
     /// The committed writes that put an entity's text (its FTS row: a new entity, a changed title or body, a restored
@@ -425,10 +426,11 @@ fn graph_rule(
 
 /// The publish hook of work.db's store: after each group's `COMMIT`, each write that wrote is one change on the bus (the
 /// rows its savepoint kept, named by [`super::publish::named`]), before any answer leaves; and the status counts the group.
+/// A group that was rolled back because it changed nothing (no TOOK) is no batch: only its replays are counted.
 fn publisher(bus: Option<straumr::Bus>, shared: Arc<Shared>, after: Option<ThreadHook>) -> Publish {
     Arc::new(
         move |conn: &Connection, done: &[Done], took: Option<std::time::Duration>| {
-            if let Some(h) = &after {
+            if let (Some(h), Some(_)) = (&after, took) {
                 h();
             }
             let (mut writes, mut texts, mut replays) = (0u64, 0u64, 0u64);
@@ -468,11 +470,13 @@ fn publisher(bus: Option<straumr::Bus>, shared: Arc<Shared>, after: Option<Threa
             }
             drop(notes);
             let mut s = saman::lock(&shared.status);
-            s.batches += 1;
             s.writes += writes;
             s.texts += texts;
             s.replays += replays;
-            s.last_commit_ms = took.map(|t| t.as_secs_f64() * 1000.0);
+            if let Some(took) = took {
+                s.batches += 1;
+                s.last_commit_ms = Some(took.as_secs_f64() * 1000.0);
+            }
         },
     )
 }
@@ -565,6 +569,11 @@ impl WriterHandle {
                 noop: one.noop,
                 text: one.text,
             };
+            // a stored answer was only read; an empty write and a refused one have rolled their savepoint back. A keyed
+            // write is none of these: its row, whose answer a repeat replays, is a change
+            if note.replay || note.noop || !note.ok {
+                turn.unchanged();
+            }
             saman::lock(&shared.notes).insert(turn.seq, note);
             Ok(job.answer(one.out))
         })
@@ -655,7 +664,10 @@ impl WriterHandle {
     /// now.
     pub async fn open_again(&self) -> bool {
         let at = std::panic::Location::caller();
-        let empty: crate::serve::Body<()> = Box::new(|_: &mut Connection, _: &mut Turn| Ok(()));
+        let empty: crate::serve::Body<()> = Box::new(|_: &mut Connection, turn: &mut Turn| {
+            turn.unchanged();
+            Ok(())
+        });
         if let Err(e) = self.store.write_body(at, empty).await {
             tracing::debug!(error = %e, "work.db: the look at the file found it not ready");
         }

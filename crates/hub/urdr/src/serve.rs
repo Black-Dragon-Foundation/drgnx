@@ -1,9 +1,10 @@
 //! The store thread's body (store batch 6, step 6a): the one commit loop of every store. It takes the requests by lane
 //! (every waiting interactive request before a background one), runs a read on its own, and runs the writes in groups:
 //! the first write it takes, then every write already queued behind it in the same lane, up to the store's group limit,
-//! in one `BEGIN IMMEDIATE … COMMIT`. It never waits for more writes on a clock. After the commit: the publish hook, the
-//! reads after commit, then the answers and the acks. Once for each group it looks whether another file stands at the
-//! path, and opens it again.
+//! in one `BEGIN IMMEDIATE … COMMIT`. It never waits for more writes on a clock. A group in which no write changed the
+//! file is rolled back in place of the `COMMIT`, which writes the log also for an empty change. After the commit: the
+//! publish hook, the reads after commit, then the answers and the acks. Once for each group it looks whether another file
+//! stands at the path, and opens it again.
 
 use crate::keeper::Keeper;
 use crate::lease::Lease;
@@ -23,10 +24,21 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 /// What a request runs on the store thread, its type erased: it runs (or is refused), then answers.
 pub(crate) trait Asked: Send {
-    /// Run on CONN as the write SEQ (0 for a read); answers whether it ended well (a write's closure answered `Ok`).
-    fn run(&mut self, conn: &mut Connection, seq: Seq) -> bool;
+    /// Run on CONN as the write SEQ (0 for a read).
+    fn run(&mut self, conn: &mut Connection, seq: Seq) -> Ran;
     /// Answer: its own outcome, or REFUSED (its group failed, or the store does not take it).
     fn end(self: Box<Self>, refused: Option<Error>);
+}
+
+/// How a request's closure ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ran {
+    /// It answered an error, or it panicked.
+    Failed,
+    /// It ended well, and says that the file is as it was ([`Turn::unchanged`]).
+    Unchanged,
+    /// It ended well: the file may have changed.
+    Wrote,
 }
 
 /// What a request's closure is told, and what it says of itself.
@@ -69,17 +81,21 @@ pub(crate) struct Ask<R> {
 }
 
 impl<R: Send + 'static> Asked for Ask<R> {
-    fn run(&mut self, conn: &mut Connection, seq: Seq) -> bool {
+    fn run(&mut self, conn: &mut Connection, seq: Seq) -> Ran {
         let Some(f) = self.f.take() else {
             self.out = Some(Err(Error::Panicked));
-            return false;
+            return Ran::Failed;
         };
         let mut turn = Turn::of(seq);
         let out =
             catch_unwind(AssertUnwindSafe(|| f(conn, &mut turn))).unwrap_or(Err(Error::Panicked));
-        let ok = out.is_ok();
+        let ran = match &out {
+            Err(_) => Ran::Failed,
+            Ok(_) if turn.unchanged => Ran::Unchanged,
+            Ok(_) => Ran::Wrote,
+        };
         self.out = Some(out);
-        ok
+        ran
     }
 
     fn end(mut self: Box<Self>, refused: Option<Error>) {
@@ -605,8 +621,8 @@ impl Serve {
         }
     }
 
-    /// One group: `BEGIN IMMEDIATE`, each write (in its own savepoint for `Isolate`), `COMMIT`, then the publish hook,
-    /// the reads after commit and the answers.
+    /// One group: `BEGIN IMMEDIATE`, each write (in its own savepoint for `Isolate`), `COMMIT` (`ROLLBACK` when no write
+    /// changed the file), then the publish hook, the reads after commit and the answers.
     fn group(
         &mut self,
         b: &saman::Blocking,
@@ -649,8 +665,11 @@ impl Serve {
         *saman::lock(&self.running) = None;
         match ended {
             Grouped::Committed { answered, took } => {
-                keeper.feed(Event::Commit(took));
-                keeper.committed();
+                // a group that was rolled back flushed nothing and left no frame in the log: no evidence for the pressure
+                if let Some(took) = took {
+                    keeper.feed(Event::Commit(took));
+                    keeper.committed();
+                }
                 self.answer(answered, keeper, beat);
             }
             Grouped::Failed { answered } => self.answer(answered, keeper, beat),
@@ -684,16 +703,21 @@ impl Serve {
         }
         let mut ran: Vec<(Seq, Req, bool)> = Vec::with_capacity(group.len());
         let mut done: Vec<Done> = Vec::new();
+        // whether a write of the group may have changed the file: only then is there something to commit
+        let mut wrote = false;
         let mut rest = group.into_iter();
         while let Some((seq, mut req)) = rest.next() {
             if let Some(t) = &self.touched {
                 saman::lock(t).clear();
             }
-            let ok = match on_fail {
+            let ran_as = match on_fail {
                 OnFail::Isolate => {
                     let sp = self.conn.execute_batch("SAVEPOINT urdr_write");
-                    let ok = sp.is_ok() && req.ask.run(&mut self.conn, seq);
-                    if !ok
+                    let ran_as = match sp {
+                        Ok(()) => req.ask.run(&mut self.conn, seq),
+                        Err(_) => Ran::Failed,
+                    };
+                    if ran_as == Ran::Failed
                         && !self.conn.is_autocommit()
                         && let Err(e) = self.conn.execute_batch("ROLLBACK TO urdr_write")
                     {
@@ -704,10 +728,12 @@ impl Serve {
                     {
                         tracing::debug!(error = %e, "urdr: a write's savepoint was not released");
                     }
-                    ok
+                    ran_as
                 }
                 OnFail::EndStore => req.ask.run(&mut self.conn, seq),
             };
+            let ok = ran_as != Ran::Failed;
+            wrote |= ran_as == Ran::Wrote;
             if self.conn.is_autocommit() {
                 // SQLite rolled the whole transaction back (a full disk, an I/O error): nothing of the group stays
                 ran.push((seq, req, ok));
@@ -741,23 +767,30 @@ impl Serve {
             }
             ran.push((seq, req, ok));
         }
-        #[cfg(any(test, feature = "test-hooks"))]
-        if let Some(h) = &self.writes.before_commit {
-            h(ran.len());
-        }
-        let began = stund::real::instant();
-        if let Err(e) = commit(&self.conn, beat) {
-            // a failed COMMIT can leave the transaction open (a deferred constraint, BUSY): end it
-            if !self.conn.is_autocommit() {
-                rollback(&self.conn);
+        let took = if wrote {
+            #[cfg(any(test, feature = "test-hooks"))]
+            if let Some(h) = &self.writes.before_commit {
+                h(ran.len());
             }
-            let group = ran.into_iter().map(|(s, r, _)| (s, r)).collect();
-            return fail(group, e.to_string(), busy(&e));
-        }
-        let took = began.elapsed();
+            let began = stund::real::instant();
+            if let Err(e) = commit(&self.conn, beat) {
+                // a failed COMMIT can leave the transaction open (a deferred constraint, BUSY): end it
+                if !self.conn.is_autocommit() {
+                    rollback(&self.conn);
+                }
+                let group = ran.into_iter().map(|(s, r, _)| (s, r)).collect();
+                return fail(group, e.to_string(), busy(&e));
+            }
+            Some(began.elapsed())
+        } else {
+            // no write changed the file. A COMMIT here still writes the log (a page that a rolled-back savepoint touched
+            // stays dirty: two frames, 8 KB), and that write wakes who watches the file's folder
+            rollback(&self.conn);
+            None
+        };
         if let Some(publish) = &self.writes.publish
             && !done.is_empty()
-            && catch_unwind(AssertUnwindSafe(|| publish(&self.conn, &done, Some(took)))).is_err()
+            && catch_unwind(AssertUnwindSafe(|| publish(&self.conn, &done, took))).is_err()
         {
             tracing::warn!("a store's publish hook panicked");
         }
@@ -770,10 +803,11 @@ impl Serve {
 
 /// How a group's transaction ended.
 enum Grouped {
-    /// Committed: every write answers its own outcome.
+    /// Ended well: every write answers its own outcome. TOOK is the time of the `COMMIT`; none: no write changed the file,
+    /// and the group was rolled back.
     Committed {
         answered: Vec<(Seq, Req, Option<Error>)>,
-        took: std::time::Duration,
+        took: Option<std::time::Duration>,
     },
     /// Not committed, in `Isolate`: every write answers the group's failure.
     Failed {
