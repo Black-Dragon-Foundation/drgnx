@@ -190,6 +190,9 @@ pub struct Facts {
     pub disk_total_gb: u64,
     /// The canary's verdict.
     pub canary: Option<Verdict>,
+    /// The runner's own report said a pressure over its target when the canary passed its time limit: the canary waited
+    /// for the machine, so its end proves nothing of the runner's health.
+    pub pressed: bool,
     /// Why the runner turned the last canary down, in words ("on battery"): the canary never ran, so it has no verdict.
     /// A later canary that ends clears it.
     pub turned_down: Option<String>,
@@ -390,6 +393,7 @@ mod tests {
             disk_free_gb: Some(100),
             disk_total_gb: 200,
             canary: Some(Verdict::Pass),
+            pressed: false,
             turned_down: None,
             refused: None,
             skew: Some(Skew {
@@ -451,6 +455,23 @@ mod tests {
             },
             "canary",
         );
+        // a canary past its time limit is a failure, but proves nothing while the runner says a pressure over its target;
+        // any other end of it is a failure whatever the pressure
+        for (canary, pressed, fails_so) in [
+            (Verdict::Timeout, false, true),
+            (Verdict::Timeout, true, false),
+            (Verdict::Infra("setup".into()), true, true),
+        ] {
+            let f = Facts {
+                canary: Some(canary),
+                pressed,
+                ..ok.clone()
+            };
+            match fails_so {
+                true => fails(f, "canary"),
+                false => unknown(f, "pressure"),
+            }
+        }
         fails(
             Facts {
                 skew: Some(Skew {

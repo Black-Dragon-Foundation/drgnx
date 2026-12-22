@@ -409,6 +409,15 @@ fn the_watchdog_says_when_the_loop_stands_still() {
             .expect("the watchdog said nothing while the loop was held");
         assert!(line.contains("stood still in a start"), "{line}");
         drop(open);
+        // and its whole length once it moves again: the first line says only that the budget was passed (desktop,
+        // 2026-12-22: "stood still for 1106 ms" was the start of a stand-still that lost the link)
+        let line = saman::recv_timeout(b, &lines, WAIT).expect("no line for the end of it");
+        let ms: u64 = line
+            .split_once("moves again after ")
+            .and_then(|(_, l)| l.split_once(" ms"))
+            .and_then(|(n, _)| n.parse().ok())
+            .unwrap_or_else(|| panic!("{line}"));
+        assert!(ms > 1000 && line.contains("start"), "{line}");
         hub.hello();
         hub.next(b, "the hello-ok", |f| {
             matches!(f, Frame::HelloOk { .. }).then_some(())
