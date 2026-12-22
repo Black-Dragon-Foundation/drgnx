@@ -700,6 +700,7 @@ fn gitlinks_equal_the_packs_grammar_pins() {
         include_str!("../../packs/c/pack.toml"),
         include_str!("../../packs/cpp/pack.toml"),
         include_str!("../../packs/csharp/pack.toml"),
+        include_str!("../../packs/elisp/pack.toml"),
         include_str!("../../packs/go/pack.toml"),
         include_str!("../../packs/java/pack.toml"),
         include_str!("../../packs/javascript/pack.toml"),

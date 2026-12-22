@@ -104,7 +104,7 @@ ratatoskr packs load-check LIB NAME MIN_ABI [FILE=PATH]…
 ratatoskr packs pin REPO COMMIT [--src DIR]
 ```
 
-- `sync --builtin` is the job above for the built-in packs PACK (the hub's eleven when none is named): the libraries go
+- `sync --builtin` is the job above for the built-in packs PACK (the hub's twelve when none is named): the libraries go
   to `OUT/grammars/NAME/COMMIT/` and their lock to `OUT/drgnx.lock.toml`. With `--sources DIR` each grammar's checkout
   is read from `DIR/NAME/COMMIT/` and not fetched. The tests of every crate that parses code use this
   (`test/packs/hub-grammars.sh`).
@@ -159,7 +159,7 @@ offline) never rolls the update back: the old grammars keep highlighting, and `d
 
 Hrafn's chunker takes what a top-level form defines from the pack's `queries/chunks.scm` (compiled into the hub with the
 manifest, `hrafn::chunk::registry`), under rules fixed in `hrafn::chunk::engine`, in place of a Rust walker per language
-(Rust, C, C++, shell, Python, JavaScript, TypeScript, TSX, Go, Java and C#; Emacs Lisp, Org and Markdown keep their chunkers).
+(Rust, C, C++, shell, Python, JavaScript, TypeScript, TSX, Go, Java, C# and Emacs Lisp; Org, Markdown and TOML keep their chunkers).
 A pattern captures `@definition.KIND` (the node that defines; the kind is the suffix) with `@name`; `@container` on a node
 whose `body` field holds members; `@transparent` on a node a definition may sit inside that is itself the member (a `const`
 statement, a C `declaration`, a Go `var` declaration); `@skip` on a go-between (a Java enum's declarations, Go's `var (...)`
@@ -227,7 +227,7 @@ Probe families stay Rust, keyed by the adapter's id (design Q15).
 
 ## The hub's grammars: the pack registry
 
-The hub links no grammar crate but `tree-sitter-elisp` (Emacs Lisp has no pack). Every other parse site (the chunker and
+The hub links no grammar crate. Every parse site (the chunker and
 its references, structural search, inline values, origin trails) asks `skald::registry` for a grammar by name. The
 registry reads the lock's `[[grammars]]` (`drgnx.lock.toml` in the config folder), finds each library at
 `<data>/grammars/NAME/COMMIT/libtree-sitter-NAME.so`, checks its hash against the lock's `lib_sha256` and its ABI
@@ -240,8 +240,8 @@ doctor` prints `pack X not built (why)` and names the command below. The registr
 grammar the lock names that is built after the hub started is found without a restart; a new lock is read at the next
 start.
 
-`ratatoskr packs install [PACK…]` installs them: it builds the grammars of the eleven packs the hub parses with (rust,
-c, cpp, shell, python, javascript, typescript, tsx, go, java, csharp), or of the packs named, with the pack job (git,
+`ratatoskr packs install [PACK…]` installs them: it builds the grammars of the twelve packs the hub parses with (rust,
+c, cpp, shell, python, javascript, typescript, tsx, go, java, csharp, elisp), or of the packs named, with the pack job (git,
 the network and a C compiler), puts the libraries in `<data>/grammars/NAME/COMMIT/` and writes the lock
 `<config>/drgnx.lock.toml`. The lock's other grammars and its packs stay; a lock that does not read is refused and left
 as it is, before anything is built. With no `drgnx.lock.toml` it starts from an empty lock. When it ends it calls `search/packs-reload` on a running
@@ -255,7 +255,7 @@ under (`hrafn::chunk::lang_stamp`: the packs, which grammars load, the language 
 before a query, run tier 1 when the stamp moved, though no file changed (`hrafn::index::langs_stale`): after an install
 and a hub restart, symbols, outlines and references come without an edit.
 
-**Tests** parse with the same loader. `test/packs/hub-grammars.sh CACHE` builds those eleven packs' grammars with the pack
+**Tests** parse with the same loader. `test/packs/hub-grammars.sh CACHE` builds those twelve packs' grammars with the pack
 job (`ratatoskr packs sync --builtin OUT [PACK...]`) into `CACHE/KEY` (KEY: a hash of their commits, tree hashes and
 sources) and prints `DRGNX_PACK_LOCK` and `DRGNX_PACK_GRAMMARS`; before the hub installs anything, the registry reads
 those two variables. An unchanged set of pins reuses the folder; a pin change builds a new one. Run it in a container

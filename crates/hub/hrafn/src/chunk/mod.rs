@@ -5,8 +5,6 @@
 //! into `body`. The path goes into the FTS `path` column only: the embedded text is the same wherever the file is, so a
 //! move or a copy embeds no chunk again (a path has a vector of its own, `store::path_key`).
 
-mod definers;
-mod elisp;
 mod engine;
 pub mod folds;
 mod merge;
@@ -21,8 +19,6 @@ pub mod worker;
 
 use crate::files::Lang;
 
-pub use definers::{Definer, definer};
-pub use elisp::top_level_forms;
 pub use parsers::{ParserSet, Parsers, QueryFile, Replaced, Unavailable};
 pub use refs::{LINES as REF_LINES, Ref};
 pub use registry::hub_grammars;
@@ -41,8 +37,9 @@ pub fn split_text(text: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Bump it when chunking changes: tier 1 chunks every stored file again (3: the embedded text lost its path).
-pub const CHUNKER_VERSION: u32 = 3;
+/// Bump it when chunking changes: tier 1 chunks every stored file again (3: the embedded text lost its
+/// path; 4: Emacs Lisp is chunked by its pack, with no title and no section headings).
+pub const CHUNKER_VERSION: u32 = 4;
 
 /// The version of what a chunk's `embed_text` holds (title, section, `defines:`, `part i/n: sig`, body; no path). It is
 /// hashed into every chunk key ([`crate::chunk_key`]) and is a field of every model fingerprint: bump it when the text
@@ -63,7 +60,8 @@ pub fn embed_text_and_key(chunk: &Chunk) -> (&str, [u8; 32]) {
 /// Only ever up, never back to a number used before: a store stamped with it by another parse would not parse again
 /// (7 was a reverted parse's before the references'). 9: markdown headings are symbols. 10: every segment of a Rust
 /// path is a reference. 11: a TOML file's tables and keys are symbols.
-pub const PARSE_VERSION: u32 = 11;
+/// 12: Emacs Lisp's symbols and references come from its pack.
+pub const PARSE_VERSION: u32 = 12;
 
 /// The text of a chunk's FTS columns. `symbols` is raw: the store encodes it (`encode_symbol`) on write.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -183,7 +181,7 @@ pub fn chunk_file_refs(
     let tree_sitter = |kind| ts::chunk(set, kind, path, generated, text, budget);
     let none = |(c, s): (Vec<Chunk>, Vec<Symbol>)| (c, s, Vec::new());
     match lang {
-        Lang::Elisp => Some(elisp::chunk(path, generated, text, budget)),
+        Lang::Elisp => tree_sitter(ts::Kind::Elisp),
         Lang::Rust => tree_sitter(ts::Kind::Rust),
         Lang::C => tree_sitter(ts::Kind::C),
         Lang::Cpp => tree_sitter(ts::Kind::Cpp),

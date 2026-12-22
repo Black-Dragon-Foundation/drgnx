@@ -2,7 +2,7 @@
 name = "ritari"
 version = "0.1.0"
 edition = "2021"
-description = "A recording Wayland compositor for Nidhogg's client tests (test-only, not vendored)"
+description = "A recording Wayland compositor for the client tests of the UI crates (test-only, not vendored)"
 license = "GPL-3.0-or-later"
 publish = false
 autotests = false  # tests/main.rs is the one program of every tests/*.rs

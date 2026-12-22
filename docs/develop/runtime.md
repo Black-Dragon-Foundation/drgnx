@@ -1585,8 +1585,8 @@ file changed; a chunk is embedded again only when its text changed (the key is o
 from the same parse, which tier 1 and the overlay write to `ref`. Tree-sitter languages run a tags query and keep the
 `@reference.*` matches' `@name`: the grammar crate's own query for Rust, Python, JavaScript, Go and Java (calls, macros,
 `impl` targets, `new`, types where the query has them), TypeScript's with calls added, and our own for C (calls) and
-shell (commands). Emacs Lisp takes each top-level form's symbol atoms, without the name it defines, keywords, `&`
-markers, `t`, `nil`, definers and the special forms. Org, Markdown and text have none; one-character names are dropped.
+shell (commands), and Emacs Lisp's pack takes every symbol but keywords, `&` markers, `nil` and the special forms.
+Org, Markdown and text have none; one-character names are dropped.
 `hrafn::refs::references(store, view, name)` reads a name's users in a view.
 
 `PARSE_VERSION` covers what a parse derives besides the chunks (a symbol's lines and signature, the languages parsed;
@@ -1625,24 +1625,21 @@ code. The ranking reads the name's `(path, blob, n)` on `ref_name` alone and kee
 holds (no join of `file`); the lines are read for the files that define the name and for the K kept only (a name used
 in 22,000 files: 6.4 ms, from 64 ms). It is by name only: same-named things in other scopes show up too.
 
-For Emacs Lisp (`tree-sitter` 0.27, which loads grammar ABI 13–15, with `tree-sitter-elisp` 1.7; moved from 0.25 for
-`ast-grep-core`, below, with the chunker's goldens and the eval unchanged) the units are the top-level forms, each with the comments right above it, and the stretches between
-them. Adjacent units merge greedily up to the budget and never across a section heading (a `;;;` line with text, at
-column 0). A form over the budget splits at its child forms; every part's header repeats the signature, the first
-docstring line and "part i/n". A `defconst`, `defvar` or `defcustom` whose value is a literal list or vector and
-which is over the budget is one chunk that embeds only its first line and docstring (the FTS body keeps all of it).
-The header (title line, section, defined symbols and kinds) is in `embed_text` and the FTS `symbols` column, never in
-`body`; the path is only in the FTS `path` column (it has a vector of its own, below), and a chunk with no header lines
-embeds a newline and its body. The title is the first `;;;` line's text after `---`; without `---` a first word that is
-a file name (`name.el`, `name.el:`) is dropped, so no title carries the file's name. A generated file gets
+Every chunker below, Emacs Lisp's too, runs on its pack's grammar and `queries/chunks.scm` (`chunk/engine.rs`; the
+pack is `packs/elisp`). The units are the top-level forms, each with the comments right above it, and the stretches
+between them. Adjacent units merge greedily up to the budget. A form over the budget is cut into windows; every part's
+header repeats the signature, the first docstring line and "part i/n". The header (defined symbols and kinds) is in
+`embed_text` and the FTS `symbols` column, never in `body`; the path is only in the FTS `path` column (it has a vector
+of its own, below), and a chunk with no header lines embeds a newline and its body. A generated file gets
 `embed = false`.
 
-The definer table (`chunk/definers.rs`) is closed: it names `defun`, `defvar`, `defcustom`, `defmacro`, `cl-defun`,
-`defconst`, `defvar-local`, `defface`, `defgroup`, `defsubst`, `cl-defmacro`, `defvar-keymap`, `defalias`,
-`define-obsolete-function-alias`, `define-error`, `cl-defgeneric`, `cl-defmethod`, `cl-defstruct` (type, constructors,
-predicate, accessors), `define-minor-mode` and `define-derived-mode` (mode, `-hook`, `-map`), and drgnx's
-`drgnx-defsetting`, `drgnx-memo-define`, `drgnx-module-define`, `drgnx-doctor-define`, `drgnx-config-define` and
-`drgnx-command-define`. Project code is read, never evaluated.
+The pack's `chunks.scm` names what a top-level form defines: `defun`, `defsubst`, `defmacro`, `defvar` and `defconst`
+(the grammar reads them as nodes of their own), and by the first symbol of a list `defcustom`, `cl-defun`, `cl-defmacro`,
+`defvar-local`, `defface`, `defgroup`, `defvar-keymap`, `defalias`, `define-obsolete-function-alias`, `define-error`,
+`cl-defgeneric`, `cl-defmethod`, `cl-defstruct`, `define-minor-mode` and `define-derived-mode`. A symbol that a form
+makes only by convention (a struct's constructor and accessors, a mode's `-hook` and `-map`) is not one; a name another
+project's macro defines is not either. The grammar loads from the pack job's build (`ratatoskr packs install elisp`);
+without it an `.el` file reads as text. Project code is read, never evaluated.
 
 Rust, C and shell (`tree-sitter-rust` 0.24, `tree-sitter-c` 0.24, `tree-sitter-bash` 0.25, all ABI 15) use the same
 pipeline over their top-level items. Definitions are `function_item`, `impl_item`, `struct_item`, `enum_item`,
@@ -1682,8 +1679,8 @@ rows with its header rows repeated in `embed_text`. Plain text is line windows u
 (`chunk/text.rs`); a line over the budget is cut inside.
 
 The test fixtures' form spans come from the Emacs reader: `tests/fixtures/elisp/gen.el` writes `NAME.forms.json` for
-each `NAME.el` next to it (run it once in a Nidhogg 31 container, `emacs --batch -Q -l …/gen.el`), and the test holds
-the grammar's top-level spans to them.
+each `NAME.el` next to it (run it once in an Emacs 31 container, `emacs --batch -Q -l …/gen.el`), and the test holds
+the pack's symbol spans to them.
 
 ### The snapshot, the one admission and exact search
 

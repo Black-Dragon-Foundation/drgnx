@@ -1,9 +1,4 @@
-# Compiled Emacs Lisp
-*.elc
-*.eln
-eln-cache/
-
-# Emacs and editor leftovers
+# Editor leftovers
 *~
 \#*\#
 .#*

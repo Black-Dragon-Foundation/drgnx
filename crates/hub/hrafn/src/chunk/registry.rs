@@ -29,6 +29,7 @@ pub(super) fn source(kind: Kind) -> (&'static str, &'static str) {
         Kind::Go => pack!("go"),
         Kind::Java => pack!("java"),
         Kind::Csharp => pack!("csharp"),
+        Kind::Elisp => pack!("elisp"),
     }
 }
 
@@ -82,6 +83,7 @@ pub(super) fn grammar_name(kind: Kind) -> &'static str {
         Kind::Go => "go",
         Kind::Java => "java",
         Kind::Csharp => "c-sharp",
+        Kind::Elisp => "elisp",
     }
 }
 
@@ -98,6 +100,7 @@ pub(super) fn pack_name(kind: Kind) -> &'static str {
         Kind::Go => "go",
         Kind::Java => "java",
         Kind::Csharp => "csharp",
+        Kind::Elisp => "elisp",
     }
 }
 

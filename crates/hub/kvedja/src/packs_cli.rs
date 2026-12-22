@@ -266,7 +266,7 @@ fn load_check(
 }
 
 /// The packs whose grammars the hub parses with.
-const HUB_PACKS: [&str; 11] = [
+const HUB_PACKS: [&str; 12] = [
     "rust",
     "c",
     "cpp",
@@ -278,9 +278,10 @@ const HUB_PACKS: [&str; 11] = [
     "go",
     "java",
     "csharp",
+    "elisp",
 ];
 
-/// `packs sync --builtin OUT [PACK…]`: builds the owned grammars of the built-in packs PACKS (the hub's eleven when none
+/// `packs sync --builtin OUT [PACK…]`: builds the owned grammars of the built-in packs PACKS (the hub's twelve when none
 /// is named) with the pack job, lays them out as `OUT/grammars/NAME/COMMIT/` and writes `OUT/drgnx.lock.toml`, a lock
 /// whose `[[grammars]]` are what the hub's registry reads (`skald::registry`). The tests of every crate that parses
 /// code run against this; its key is the packs' pins (`test/packs/hub-grammars.sh`).
