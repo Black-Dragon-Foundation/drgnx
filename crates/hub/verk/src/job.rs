@@ -111,7 +111,7 @@ struct SendArgs {
     to: String,
     /// The message
     text: String,
-    /// The decision-log version you last read (`work op=decisions`)
+    /// The decision-log version you last read (work decisions)
     seen_version: u64,
 }
 
@@ -253,7 +253,7 @@ struct RecordDecisionArgs {
     reason: String,
     /// The decision it replaces
     replaces: Option<i64>,
-    /// Log version from `work op=decisions`
+    /// Log version from work decisions
     seen_version: u64,
     /// Entity ids it is about
     about: Option<Vec<String>>,
@@ -505,7 +505,7 @@ async fn task_write(
 struct ClaimArgs {
     /// The task's id
     task: String,
-    /// The decision-log version you last read (`work op=decisions`)
+    /// The decision-log version you last read (work decisions)
     seen_version: u64,
 }
 
@@ -591,7 +591,7 @@ struct UpdateArgs {
     task: String,
     /// The new status
     status: String,
-    /// The decision-log version you last read (`work op=decisions`)
+    /// The decision-log version you last read (work decisions)
     seen_version: u64,
 }
 
@@ -697,7 +697,7 @@ struct EscalateArgs {
     subject: String,
     /// What needs deciding
     text: String,
-    /// The decision-log version you last read (`work op=decisions`)
+    /// The decision-log version you last read (work decisions)
     seen_version: u64,
 }
 
