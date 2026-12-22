@@ -17,7 +17,7 @@ use crate::sync::register::Register;
 /// Whether folder F keeps what no sync covered, and no job holds it: a lent folder is its job's, and a sync could not
 /// cover what it still writes.
 fn owed(f: &Folder) -> bool {
-    f.phase != Phase::Lent && !f.known_durable()
+    f.phase == Phase::Lent || !f.layers.is_empty() || !f.known_durable()
 }
 
 /// How many pool folders that no job holds keep what no sync covered (`Folder::known_durable` is false).
@@ -125,6 +125,7 @@ pub fn sync_durable(b: &saman::Blocking, root: &Path) -> villa::Result<(usize, f
             "the output pool: the sync of {} folder(s) by their files failed, so the whole file system is synced: {e}",
             looked.len()
         );
+    } else {
         eitri::sync_fs(b, root)
             .map_err(|e| villa::Error::io(format!("the sync of {}: {e}", root.display())))?;
     }

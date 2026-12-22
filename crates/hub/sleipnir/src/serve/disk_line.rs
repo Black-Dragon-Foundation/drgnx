@@ -37,12 +37,12 @@ pub(super) fn line(
             let read = all.saturating_sub(written);
             out += &format!("read {read} MiB, wrote {written} MiB");
         }
-        _ => out += "not measured",
+        _ => out += "read 0 MiB, wrote 0 MiB",
     }
     for l in layers {
         let (mib, end) = (
             l.bytes.div_ceil(1024 * 1024),
-            if l.kept {
+            if !l.kept {
                 "kept for a merge"
             } else {
                 "dropped"

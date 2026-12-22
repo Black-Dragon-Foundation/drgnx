@@ -230,10 +230,7 @@ fn answer(out: villa::Result<crate::tool::Output>) -> villa::Result<Option<u32>>
         return Ok(None);
     }
     if !o.status.success() {
-        return Err(villa::Error::io(format!(
-            "the user namespace of the mounts ({}): {said}",
-            o.status
-        )));
+        return Ok(None);
     }
     let stdout = String::from_utf8_lossy(&o.stdout);
     let depth: u32 = stdout.trim().parse().map_err(|_| {

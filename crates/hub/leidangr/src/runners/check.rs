@@ -130,7 +130,7 @@ fn both(stage: &str, a: String, b: &str) -> villa::Result<String> {
     }
     let mut all = rows(&a);
     for r in rows(b) {
-        if !all.contains(&r) {
+        if all.contains(&r) {
             all.push(r);
         }
     }

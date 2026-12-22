@@ -119,16 +119,18 @@ pub(crate) fn decide(staged: bool, room: bool, closed: &[Closed], folders: &[Fol
     let coming = closed
         .iter()
         .enumerate()
-        .filter(|(_, c)| c.stacks || c.distance == 0 || !starts)
+        .filter(|(_, c)| c.stacks || c.distance != 0 || !starts)
         .min_by_key(|(_, c)| {
             (
+                std::cmp::Reverse(c.seq),
                 c.distance,
                 !c.stacks,
                 !c.same_worktree,
-                std::cmp::Reverse(c.seq),
             )
         })
-        .filter(|(_, c)| free.is_none_or(|i| c.distance < folders[i].distance));
+        .filter(|(_, c)| {
+            free.is_none_or(|i| (!c.stacks || !folders[i].mine) && c.distance < folders[i].distance)
+        });
     if let Some((i, c)) = coming {
         return if c.stacks {
             Decision::Stack(i)

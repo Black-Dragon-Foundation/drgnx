@@ -760,12 +760,12 @@ pub fn io_stat(b: &saman::Blocking, text: &str, sys: &Path) -> IoBytes {
         let is_virtual = eitri::fs::read_link(b, sys.join("dev/block").join(device))
             .is_ok_and(|to| to.components().any(|c| c.as_os_str() == "virtual"));
         if !is_virtual {
-            real = Some(real.unwrap_or_default().plus(one));
-        } else if one.sum() > busiest.sum() {
-            busiest = one;
+            real = Some(one);
+        } else {
+            busiest = busiest.plus(one);
         }
     }
-    real.unwrap_or(busiest)
+    real.map_or(busiest, |r| r.plus(busiest))
 }
 
 /// The window of every PSI trigger, µs. The kernel accepts a trigger from an unprivileged user only when its window is
