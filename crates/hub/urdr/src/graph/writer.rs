@@ -2369,6 +2369,44 @@ pub(crate) mod tests {
         .unwrap();
     }
 
+    /// A look flushed nothing, so it is no evidence of the disk's speed: a store under pressure stays so, and its reading is
+    /// not renewed, however often the hub looks. A real commit is the evidence that ends it.
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn a_look_leaves_the_pressures_reading_as_it_is() {
+        use crate::pressure::{Event, Limits, Pressure};
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, _path) = spawn_at(b, &dir, with_bus(), Hooks::default());
+                h.write(meta(), put(1)).await.unwrap();
+                // one commit ends the pressure, whatever time it takes on the machine of the test
+                let limits = Limits {
+                    commit_slow: Duration::from_secs(3600),
+                    commit_stall: Duration::from_secs(3600),
+                    calm: 1,
+                    ..Limits::DEFAULT
+                };
+                h.store.observe(Event::JudgeBy(limits)).await.unwrap();
+                h.store.observe(Event::Depth(usize::MAX)).await.unwrap();
+                // an event is taken after its answer: the next request of the owner's thread comes after it
+                h.store.clone().on_owner().read(|_| Ok(())).await.unwrap();
+                let before = h.store.own_pressure();
+                assert!(
+                    matches!(before.pressure, Pressure::Saturated { .. }),
+                    "{before:?}"
+                );
+                h.moved().await;
+                h.moved().await;
+                assert_eq!(h.store.own_pressure(), before, "a look is no commit");
+                h.write(meta(), put(2)).await.unwrap();
+                assert_eq!(h.store.own_pressure().pressure, Pressure::Normal);
+                stop(w).await;
+            })
+        })
+        .unwrap();
+    }
+
     /// The hub's stop cancels the task that looks. A look that waits for another process's lock, again and again, ends at
     /// once with it, while the lock is still held, and so does the store.
     #[test]
