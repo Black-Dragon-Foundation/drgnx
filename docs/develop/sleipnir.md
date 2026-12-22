@@ -939,7 +939,12 @@ the runner's disk has (the longest mount point in `/proc/self/mountinfo`, the pa
 `report` says so in words, and a disk with neither is reported, never silently ignored. `sleipnir setup io --root DIR`
 (as root) turns `io.cost` on for the disk under DIR. IO pressure is the controller's: the runner's `--io-pct` is the
 `IoFullSystem` share of its dedicated and away hold sets (the 2026-12-21 utilization audit, M1); there is no IO
-bandwidth count and no `io.max` cap.
+bandwidth count and no `io.max` cap. The IO hold is a control loop with a band (`Targets::hold_band`, in
+`jobs.sizing.control`; 5 points dedicated and away, 0.5 present): a hold for IO that holds ends only under its target
+less the band, so a start does not go in on every dip, and its reason names that lower edge. It never holds on an away
+or dedicated machine where no job of ours runs: that IO is not ours, and a hold would only leave the machine idle
+(work-conserving). A job that runs is never touched by a hold. Test:
+`control::tests::the_io_hold_holds_a_new_job_within_its_band_and_never_an_idle_machine`.
 
 ### The escape rows
 
