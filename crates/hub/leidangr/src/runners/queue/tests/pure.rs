@@ -1274,8 +1274,9 @@ fn a_runner_may_opt_out_in_its_conf() {
     .unwrap();
 }
 
-// [D] pure: a build's id is fixed per key, variant and machine, so a rebuild after a failed build reuses it: entering
-// it clears the old end, and the rebuild's commit makes the artifact present here
+// [D] pure: a build's id is fixed per key, variant and machine, so a rebuild after a build that the infrastructure
+// failed reuses it: entering it clears the old end, and the rebuild's commit makes the artifact present here (a red
+// build is final: `a_red_build_is_not_run_again_for_a_new_consumer`)
 #[test]
 fn a_rebuild_under_the_same_id_has_no_old_end() {
     saman::entry(|b| {
@@ -1288,7 +1289,7 @@ fn a_rebuild_under_the_same_id_has_no_old_end() {
             let art = image_build_on('d', LOCAL);
             q.submit_on_owner(s, 100);
             q.tick(100);
-            finished_on(&q, LOCAL, &art, "Red", 105);
+            finished_with(&q, LOCAL, &art, json!({"Infra": "network: reset"}), 105);
             q.release_on_owner(&art);
             q.tick(106);
             let (s, _) = image_consumer("use2", 'd');
