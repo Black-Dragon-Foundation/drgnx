@@ -72,7 +72,7 @@ fn description_of(tool: &str) -> &'static str {
             "Tasks, plans, records, the loop, notes, asks and reports. op names the step; `tools op=help` shows its args."
         }
         "memory" => {
-            "The project's memory and research: recall, write, forget. op names the step; `tools op=help` shows its args."
+            "Project memory and research: recall, write, forget. op names the step; `tools op=help` shows its args."
         }
         "queue" => "The merge queue: op read, or write (the manager).",
         "lane" => "Lanes (a branch's resume state) and the flake register: op read, write, flake.",

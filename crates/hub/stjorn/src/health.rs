@@ -631,6 +631,14 @@ pub async fn weekly(
     if last.is_some_and(|t| now - t < WEEK_SECS) {
         return Ok(Vec::new());
     }
+    // no memory, nothing to check: an idle hub with no memory writes nothing (not even the time of this look)
+    let any = db
+        .read(|c| Ok(!mem::list(c, None, Some("active"))?.is_empty()))
+        .await
+        .map_err(vil)?;
+    if !any {
+        return Ok(Vec::new());
+    }
     let findings = memory_check(db, root, now).await?;
     record_notes(db, findings.clone()).await?;
     propose_derived(db).await?;

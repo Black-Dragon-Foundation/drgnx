@@ -555,7 +555,7 @@ fn a_captured_candidate_is_not_recalled_before_it_is_confirmed() {
 }
 
 #[test]
-fn a_hit_by_hrafn_alone_is_mapped_back_to_its_record_through_the_mirror() {
+fn a_file_hit_of_a_memory_adds_no_route_because_a_memory_has_no_file_mirror() {
     saman::block_on_current(async move {
         let f = fixed().await;
         let text = "---\nname: slow-link\ndescription: The desktop link is slow\nmetadata:\n  node_type: memory\n  type: reference\n---\nBuilds travel over a slow link to the desktop.\n";
@@ -574,10 +574,10 @@ fn a_hit_by_hrafn_alone_is_mapped_back_to_its_record_through_the_mirror() {
             files: vec![p],
             episodic: Vec::new(),
         };
-        // no word of the query is in the memory: only Hrafn's file answers
+        // no word of the query is in the memory, and the memory is a record only: Hrafn's file maps to no record
+        // (the meaning route is the vector one, tested with the memory vectors)
         let hits = recall(&f.db, &search, q("zzz", &f.root)).await.unwrap();
-        assert_eq!(hits.len(), 1, "{hits:?}");
-        assert_eq!(hits[0].routes, ["hrafn"]);
+        assert!(hits.is_empty(), "{hits:?}");
     })
 }
 

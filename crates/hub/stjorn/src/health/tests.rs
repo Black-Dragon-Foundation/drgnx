@@ -128,6 +128,24 @@ fn the_anchor_work_is_held_and_the_stores_read_thread_still_answers() {
 }
 
 #[test]
+fn the_weekly_run_with_no_memory_writes_nothing() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        assert!(
+            weekly(&f.db, None, 2_000_000_000.0)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let last =
+            f.db.read(|c| Ok(urdr::graph::entity::by_id(c, LAST)?.is_some()))
+                .await
+                .unwrap();
+        assert!(!last, "no last-run time was stored");
+    })
+}
+
+#[test]
 fn the_weekly_run_writes_its_notes_once_and_waits_a_week() {
     saman::block_on_current(async move {
         let f = fixed().await;
