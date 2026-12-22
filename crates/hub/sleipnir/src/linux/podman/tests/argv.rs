@@ -1754,6 +1754,10 @@ fn a_nested_containers_job_is_root_of_its_own_namespace_with_the_owned_set() {
     let e = on_runner(&r, &caps()).unwrap_err();
     assert!(e.message.contains("nested-containers"), "{e:?}");
     let mut ra = RunnerArgs::runner("drgnx-run", "hub1", "drgnx-runner-work-x1a.slice");
+    // (its folder for the read-only views: the refusal is the grant's)
+    ra.views = Some("/r/jobs/x1a.1/ro".into());
+    let e = argv(&r, &caps(), &ra).unwrap_err();
+    assert!(e.message.contains("nested-containers"), "{e:?}");
     ra.allowed = vec![Feature::NestedContainers];
     let a = strs(argv(&r, &caps(), &ra).unwrap());
     // the head is the plain job's with the one swap

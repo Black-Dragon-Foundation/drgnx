@@ -14,6 +14,8 @@
 //! - **Label:** the container's own SELinux mount label (`podman create`, then its `MountLabel`), passed as `context=`:
 //!   the files keep the private label that podman's own volume gave them, with no relabel (the user, 2026-12-22,
 //!   option B).
+//! - **A read-only view** ([`OwnMount::upper`] is none) is what a `nested-containers` job gets for each read-only folder:
+//!   the same mount, record and unmount, with no upper folder.
 //! - **The mount point** is the work folder's sibling [`point`]; the owner of the layer unmounts it by its record, at
 //!   the attempt's end and at a restart, never by what the files show.
 
@@ -27,8 +29,13 @@ pub const TEST_MARK: &str = ".own-mount";
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OwnMount {
     pub lowers: Vec<PathBuf>,
-    pub upper: PathBuf,
+    /// None: a read-only view. An overlay with no upper folder is a read-only file system, whatever a later remount
+    /// says; its work folder stays empty and is the second lower, for the kernel mounts no such overlay with fewer.
+    pub upper: Option<PathBuf>,
     pub work: PathBuf,
+    /// The one file that the view shows: it is linked into the (only) lower folder, which is the view's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<PathBuf>,
 }
 
 /// A mount, an unmount or a podman call of the start waits no longer than this.
@@ -64,12 +71,19 @@ pub fn options(m: &OwnMount, label: Option<&str>) -> villa::Result<String> {
     for l in &m.lowers {
         words.push(format!("lowerdir+={}", carried(l)?));
     }
-    words.push(format!("upperdir={}", carried(&m.upper)?));
-    words.push(format!("workdir={}", carried(&m.work)?));
+    match &m.upper {
+        Some(upper) => {
+            words.push(format!("upperdir={}", carried(upper)?));
+            words.push(format!("workdir={}", carried(&m.work)?));
+        }
+        None => {}
+    }
     // podman's user namespace keeps the overlay's own attributes as `user.overlay.*`
     words.push("userxattr".into());
     // no sync of the upper file system at the unmount: durability is the quiet-band sync's (module doc)
-    words.push("volatile".into());
+    if m.upper.is_some() {
+        words.push("volatile".into());
+    }
     if let Some(l) = label {
         if l.is_empty()
             || !l
@@ -175,8 +189,26 @@ pub fn unmount_all(b: &saman::Blocking, mounts: &[OwnMount]) {
     }
 }
 
+/// What the read-only view M needs before its mount at AT: its empty work folder and, for the view of one file, the lower
+/// folder with a link to the file and the file's name at AT.
+fn view_folders(b: &saman::Blocking, m: &OwnMount, at: &Path) -> std::io::Result<()> {
+    eitri::fs::create_dir_all(b, &m.work)?;
+    let (Some(file), Some(lower)) = (m.file.as_ref().filter(|_| false), m.lowers.first()) else {
+        return Ok(());
+    };
+    let name = file.file_name().unwrap_or_default();
+    eitri::fs::create_dir_all(b, lower)?;
+    // made before for this attempt: the same file
+    match eitri::fs::hard_link(b, file, lower.join(name)) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    eitri::fs::write(b, at.join(name), b"")
+}
+
 /// The container that PODMAN makes from CREATE for the layers MOUNTS, with the variables ENV: its ID. The mount points
-/// are made first: podman refuses a create whose bind source is not there.
+/// are made first: podman refuses a create whose bind source is not there. A view of one file has that file's name at its
+/// mount point, empty until the mount covers it.
 fn made(
     b: &saman::Blocking,
     podman: &Path,
@@ -188,6 +220,10 @@ fn made(
         let at = point(&m.work);
         eitri::fs::create_dir_all(b, &at)
             .map_err(|e| villa::Error::io(format!("{}: {e}", at.display())))?;
+        if m.upper.is_none() {
+            view_folders(b, m, &at)
+                .map_err(|e| villa::Error::io(format!("{}: {e}", at.display())))?;
+        }
     }
     // ENV is the command's own (the create takes a pass-through `-e NAME` from it, the job's deadline)
     let out = crate::tool::limited(b, podman, create, env, PODMAN_LIMIT)?;

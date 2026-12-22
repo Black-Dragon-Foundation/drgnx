@@ -602,6 +602,7 @@ impl Platform for LinuxPlatform {
         ra.fs_matrix = self.fs_matrix.clone();
         ra.installed_bundle = self.installed_bundle();
         ra.render_node = self.probe.render_node(b, Path::new("/dev"));
+        ra.views = Some(dir.join("ro"));
         // phase B of an output-keyed stage: its own copy of the wrapper, and the table the runner wrote
         if let Some(v) = &req.view {
             ra.view = Some(podman::ViewMounts {

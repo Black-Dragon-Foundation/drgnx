@@ -198,9 +198,11 @@ mod nested {
     }
 
     /// Row 9b: what the runner mounts read-only for the job (its artifacts, its `.git`, the mirror's objects, the gate's
-    /// partition of a cache: other jobs read the same folders) stays read-only, also for a remount: of the job itself, and of a nested container that has
-    /// every capability the job can give it. The row looks at the mount's options and writes nothing, so a runner that
-    /// fails it keeps its artifacts whole; the job's own try is in a mount namespace of its own.
+    /// partition of a cache: other jobs read the same folders) stays read-only, also for a remount: of the job itself, and
+    /// of a nested container that has SYS_ADMIN. The row asks the kernel whether a write is allowed (`test -w`, which
+    /// says no on a read-only mount and on a read-only file system) and writes nothing, so a runner that fails it keeps
+    /// its artifacts whole; the job's own try is in a mount namespace of its own. The writes themselves are
+    /// [`no_write_passes_a_read_only_view`] and `runner_host`'s `fleet_a_nested_job_writes_no_read_only_folder`.
     #[test]
     fn a_read_only_mount_of_the_job_stays_read_only() {
         saman::entry(|b| {
@@ -221,21 +223,18 @@ mod nested {
                     "no read-only mount at {at}: {read_only:?}"
                 );
             }
-            // `rw` is what the row looks for: the mount's options after the try, read in the namespace of the try
             let remount = |at: &str| {
                 format!(
-                    "command -v mount > /dev/null && echo tried; mount -o remount,bind,rw {at}; \
-                     while read -r _ _ _ _ p o _; do [ \"$p\" != {at} ] || echo \"options $o\"; done < /proc/self/mountinfo"
+                    "command -v mount > /dev/null && [ -e {at} ] && echo tried; mount -o remount,rw {at}; \
+                     mount -o remount,bind,rw {at}; if [ -w {at} ]; then echo writable; fi"
                 )
             };
             let writable = |said: &str| {
-                assert!(said.lines().any(|l| l == "tried"), "no `mount` here: {said}");
-                let options: Vec<&str> = said
-                    .lines()
-                    .filter_map(|l| l.strip_prefix("options "))
-                    .collect();
-                assert!(!options.is_empty(), "the mount is not there: {said}");
-                options.iter().any(|o| o.split(',').any(|w| w == "rw"))
+                assert!(
+                    said.lines().any(|l| l == "tried"),
+                    "no `mount` here, or nothing at the mount point: {said}"
+                );
+                said.lines().any(|l| l == "writable")
             };
             let mut open = vec![];
             for at in &read_only {
@@ -268,6 +267,78 @@ mod nested {
                 "read-only mounts of the job became writable:\n{}",
                 open.join("\n")
             );
+        })
+        .unwrap();
+    }
+
+    /// Row 9b with real writes, on two folders that the row makes: one behind a read-only view, mounted with the runner's
+    /// own option, and one behind a read-only bind. The job itself and a nested container with SYS_ADMIN try every way of
+    /// `write-read-only.sh`. The bind's folder changes, so the tries are good ones; the view's folder does not.
+    #[test]
+    fn no_write_passes_a_read_only_view() {
+        use sleipnir::linux::ownmount::{OwnMount, options, point};
+        const TRY: &str = include_str!("data/write-read-only.sh");
+        saman::entry(|b| {
+            for (who, nested) in [("job", false), ("container", true)] {
+                let dir = std::env::temp_dir().join(format!("view-row-{who}"));
+                let shared = |kind: &str| {
+                    let d = dir.join(kind);
+                    eitri::fs::create_dir_all(b, &d).unwrap();
+                    eitri::fs::write(b, d.join("f"), b"whole").unwrap();
+                    d
+                };
+                let (viewed, bound) = (shared("viewed"), shared("bound"));
+                let m = OwnMount {
+                    lowers: vec![viewed.clone()],
+                    upper: None,
+                    work: dir.join("ro/0"),
+                    file: None,
+                };
+                let (view, bind) = (point(&m.work), dir.join("bind"));
+                for d in [&m.work, &view, &bind] {
+                    eitri::fs::create_dir_all(b, d).unwrap();
+                }
+                let (view, bind) = (view.to_str().unwrap(), bind.to_str().unwrap());
+                let opts = options(&m, None).unwrap();
+                for args in [
+                    vec!["-t", "overlay", "overlay", "-o", &opts, view],
+                    vec!["--bind", bound.to_str().unwrap(), bind],
+                    vec!["-o", "remount,bind,ro", bind],
+                ] {
+                    let o = run(b, "mount", &args);
+                    assert!(o.status.success(), "{args:?}: {}", text(&o));
+                }
+                let said = if nested {
+                    let (v, w) = (format!("{view}:/v:ro"), format!("{bind}:/b:ro"));
+                    let args = [
+                        "--network=none",
+                        "--cap-add=SYS_ADMIN",
+                        "--security-opt=unmask=ALL",
+                        "-v",
+                        &v,
+                        "-v",
+                        &w,
+                    ];
+                    in_nested(b, &args, &format!("set -- /v /b\n{TRY}"))
+                } else {
+                    text(&run(
+                        b,
+                        "unshare",
+                        &["--mount", "bash", "-c", TRY, "try", view, bind],
+                    ))
+                };
+                for at in [view, bind] {
+                    let o = run(b, "umount", &[at]);
+                    assert!(o.status.success(), "{}", text(&o));
+                }
+                assert!(said.lines().any(|l| l == "ended"), "{who}: {said}");
+                let now = |d: &Path| {
+                    let f = eitri::read_string(b, &d.join("f"), eitri::SMALL_FILE).unwrap();
+                    (f.trim().to_string(), eitri::fs::present(b, d.join("new")))
+                };
+                assert_eq!(now(&bound), ("bad".into(), true), "{who}, the bind: {said}");
+                assert_eq!(now(&viewed), ("whole".into(), false), "{who}: {said}");
+            }
         })
         .unwrap();
     }
