@@ -159,12 +159,19 @@ network and one virtual clock, in an order that the driver decides (prevention D
 
 The world (`model/world.rs`) is one `TestQueue` over a temporary `jobs.db` and the runners `r1` and `r2`, each a `Hand`
 on its own fake. Each link has two FIFO queues. The ops (`model/ops.rs`) are the user's submit and stop, the network's
-deliver, cut and dial, a `serve`'s run or refusal of a waiting call, and a clock move. Each op is valid in every state,
-so a shrink may delete any op. After each op the world comes to rest: the owner ends its batches and what each process
+deliver, cut and dial, a `serve`'s run or refusal of a waiting call, a restart of a `serve` or of the hub, the user's
+pause and resume, a machine that refuses freezes or thaws, the end or the death of a running attempt, and a clock move.
+Each op is valid in every state, so a shrink may delete any op. After each op the world comes to rest: the owner ends its batches and what each process
 sent waits in its queue, and nothing crosses the network. Then the invariants are checked (`model/inv.rs`): I1, every
-job that waits has a reason; I3, a stop is accepted from every live phase. The calm suffix dials every runner, runs every
-call, delivers every frame and moves the clock deadline by deadline to the largest protocol bound plus a grace; then I3
-also says that each stopped job ended with no unit of it up.
+job that waits has a reason; I3, a stop is accepted from every live phase; I4, a second restart at once, of a `serve` or
+of the hub, changes no job's phase and no attempt record (no link is up between the two, so neither hears of new work);
+I5, the control plane is strict (`saman::plane::strict`), so a blocking call on `serve`'s loop fails with its name. The
+calm suffix resumes every job and takes the faults away; then at each step it dials every runner that has no link, runs
+every call, delivers every frame and passes every running attempt, and it moves the clock deadline by deadline to the
+largest protocol bound plus a grace. Then I3 also says that each stopped job ended with no unit of it up, I2 that each
+runner is in rotation or out of it with a reason, and I6 that no job's processes still stand frozen. Three entries, 8
+cases each: `model_jobs_and_links` (the network and the calls), `model_restarts` and `model_control` (weighted toward
+restarts and toward the user's control). `model_runs_a_job_to_its_end` proves that the world runs jobs at all.
 
 - **Read a failure.** The text holds the shrunk op list (`Op`'s `Debug` is Rust) and the trace: each op, each frame by
   its kind and direction, each call and each clock step.

@@ -22,6 +22,22 @@ pub enum Op {
     RefuseCall { r: usize, nth: usize },
     /// The clock moves SECS.
     Advance(u64),
+    /// Runner R's `serve` restarts (its link goes with it), then once more at once: the second restart changes nothing
+    /// (I4). Then its link is dialled.
+    ServeRestart(usize),
+    /// The hub restarts over its one store, then once more at once: the second restart changes nothing (I4). Then every
+    /// link is dialled.
+    HubRestart,
+    /// The user pauses the Nth job submitted.
+    Pause(usize),
+    /// The user resumes the Nth job submitted.
+    Resume(usize),
+    /// Runner R's machine refuses each freeze (or each thaw) from now on, or takes them again.
+    FreezeFails { r: usize, thaw: bool, on: bool },
+    /// Runner R's Nth running attempt ends with a result: a pass or a red.
+    UnitEnds { r: usize, nth: usize, pass: bool },
+    /// Runner R's Nth running attempt dies with no result.
+    UnitDies { r: usize, nth: usize },
 }
 
 /// One op, weighted toward the network and the calls (they make the orders a live system can take).
@@ -35,6 +51,45 @@ pub fn op() -> impl Strategy<Value = Op> {
         3 => (0usize..2, 0usize..3).prop_map(|(r, nth)| Op::RunCall { r, nth }),
         1 => (0usize..2, 0usize..3).prop_map(|(r, nth)| Op::RefuseCall { r, nth }),
         1 => (1u64..60).prop_map(Op::Advance),
+        1 => (0usize..2).prop_map(Op::ServeRestart),
+    ]
+}
+
+/// One op, weighted toward restarts (`model_restarts`).
+pub fn restart_op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        2 => (256u64..4096).prop_map(|mem| Op::Submit { mem }),
+        1 => (0usize..8).prop_map(Op::Stop),
+        4 => (0usize..2, any::<bool>(), 1usize..4).prop_map(|(r, to_runner, n)| Op::Deliver { r, to_runner, n }),
+        2 => (0usize..2, 0usize..3).prop_map(|(r, nth)| Op::RunCall { r, nth }),
+        1 => (1u64..60).prop_map(Op::Advance),
+        3 => (0usize..2).prop_map(Op::ServeRestart),
+        2 => Just(Op::HubRestart),
+        1 => (0usize..2).prop_map(Op::Cut),
+        1 => unit_op(),
+    ]
+}
+
+/// The end of a running attempt.
+fn unit_op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        3 => (0usize..2, 0usize..3, any::<bool>()).prop_map(|(r, nth, pass)| Op::UnitEnds { r, nth, pass }),
+        1 => (0usize..2, 0usize..3).prop_map(|(r, nth)| Op::UnitDies { r, nth }),
+    ]
+}
+
+/// One op, weighted toward the user's control of running jobs (`model_control`).
+pub fn control_op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        2 => (256u64..4096).prop_map(|mem| Op::Submit { mem }),
+        1 => (0usize..8).prop_map(Op::Stop),
+        2 => (0usize..8).prop_map(Op::Pause),
+        2 => (0usize..8).prop_map(Op::Resume),
+        1 => (0usize..2, any::<bool>(), any::<bool>()).prop_map(|(r, thaw, on)| Op::FreezeFails { r, thaw, on }),
+        6 => (0usize..2, any::<bool>(), 1usize..6).prop_map(|(r, to_runner, n)| Op::Deliver { r, to_runner, n }),
+        4 => (0usize..2, 0usize..3).prop_map(|(r, nth)| Op::RunCall { r, nth }),
+        1 => (1u64..60).prop_map(Op::Advance),
+        2 => unit_op(),
     ]
 }
 
@@ -81,6 +136,42 @@ impl Op {
             Op::RunCall { r, nth } => w.call(b, r, nth, true),
             Op::RefuseCall { r, nth } => w.call(b, r, nth, false),
             Op::Advance(secs) => w.advance(b, secs),
+            Op::ServeRestart(r) => {
+                let (once, twice) = w.serve_restart(b, r);
+                super::inv::same_after_restart(w, "serve", &once, &twice);
+            }
+            Op::HubRestart => {
+                let (once, twice) = w.hub_restart(b);
+                super::inv::same_after_restart(w, "hub", &once, &twice);
+            }
+            Op::Pause(n) | Op::Resume(n) => {
+                if w.jobs.is_empty() {
+                    return;
+                }
+                let id = w.jobs[n % w.jobs.len()].0.clone();
+                // a job that cannot be paused or resumed now refuses it with its reason, and stays as it is
+                let said = if matches!(self, Op::Pause(_)) {
+                    w.q.pause_on_owner(&id, "user", w.now())
+                } else {
+                    w.q.resume_on_owner(&id, w.now())
+                };
+                w.trace.push(format!("{id}: {}", said.is_ok()));
+                w.rest();
+            }
+            Op::FreezeFails { r, thaw, on } => {
+                let mut c = saman::lock(&w.runners[r].calls);
+                if thaw {
+                    c.unpause_fails = on;
+                } else {
+                    c.pause_fails = on;
+                }
+            }
+            Op::UnitEnds { r, nth, pass } => {
+                w.unit_ends(b, r, nth, Some(pass));
+            }
+            Op::UnitDies { r, nth } => {
+                w.unit_ends(b, r, nth, None);
+            }
         }
     }
 }

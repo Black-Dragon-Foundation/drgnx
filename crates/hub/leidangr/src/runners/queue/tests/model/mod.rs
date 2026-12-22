@@ -2,8 +2,9 @@
 //! owner and real `serve`s on the fake platform through a model network and one virtual clock, in an order the driver
 //! decides. The doors it uses (`doors.rs`): a wired session (`Session::wired`), `serve` by hand with deferred calls
 //! (`sleipnir::serve::Hand`), the control plane's work meter (`saman::plane::spend`) and the wall-clock jump
-//! (`stund::Manual::jump_wall`). The world (`world.rs`), the ops (`ops.rs`) and the invariants (`inv.rs`); each case is
-//! a fresh world, random ops, then the calm suffix.
+//! (`stund::Manual::jump_wall`). The world (`world.rs`), the ops (`ops.rs`) and the invariants (`inv.rs`: I1 reasons, I2
+//! runners at the end, I3 stops, I4 a second restart of a `serve` or of the hub changes nothing, I5 the strict control
+//! plane, I6 no job left frozen); each case is a fresh world, random ops, then the calm suffix.
 //! test-pattern: [D] model: real queue owner and real `serve`s on the fake platform, the network, the calls and the clock
 //! driven by the test (no sleeps, no threads of its own); `proptest` over the op lists.
 
@@ -12,7 +13,7 @@ mod inv;
 mod ops;
 mod world;
 
-use ops::{Op, op};
+use ops::{Op, control_op, op, restart_op};
 use proptest::prelude::*;
 use world::World;
 
@@ -24,6 +25,8 @@ fn run(ops: &[Op]) -> Vec<String> {
     saman::entry(|b| {
         let clock = stund::Manual::default();
         let _on = clock.on_this_thread();
+        // I5: a blocking call on `serve`'s loop (or the queue owner) fails with its name
+        saman::plane::strict(true);
         let mut w = World::new(b, clock.clone());
         for o in ops {
             o.apply(b, &mut w);
@@ -33,6 +36,8 @@ fn run(ops: &[Op]) -> Vec<String> {
         w.calm(b, CALM_S);
         inv::reasons(&w);
         inv::stopped(&w);
+        inv::runners_end(&w);
+        inv::none_frozen(&w);
         w.trace
     })
     .unwrap()
@@ -48,6 +53,36 @@ proptest! {
     fn model_jobs_and_links(ops in prop::collection::vec(op(), 1..40)) {
         run(&ops);
     }
+
+    // [D] model (prevention D, batch D3): the same world weighted toward restarts of a `serve` and of the hub: a second
+    // restart at once changes no job's phase and no attempt record (I4), and every runner ends the calm suffix in rotation
+    // or with a reason (I2)
+    #[test]
+    fn model_restarts(ops in prop::collection::vec(restart_op(), 1..40)) {
+        run(&ops);
+    }
+
+    // [D] model (prevention D, batch D3): the same world weighted toward pauses, resumes, refused freezes and thaws and the
+    // ends of running attempts: after the calm suffix, where the user resumed every job, no job's processes stand still (I6)
+    #[test]
+    fn model_control(ops in prop::collection::vec(control_op(), 1..40)) {
+        run(&ops);
+    }
+}
+
+// [D] model (prevention D, batch D3): the model runs jobs: a job submitted to a calm world is launched on one runner, its
+// unit ends and the job ends with a pass, so the invariants above are read over running jobs and not over a queue that
+// offers nothing
+#[test]
+fn model_runs_a_job_to_its_end() {
+    let trace = run(&[Op::Submit { mem: 512 }]);
+    // the runners' health canaries run too, so only what follows the end of the job's own unit is the job's
+    let ended = trace.iter().position(|l| l.contains("unit x0.1 passes"));
+    assert!(
+        ended.is_some_and(|i| trace[i..].iter().any(|l| l.ends_with("-> finished"))),
+        "job x0 did not run to its end:\n{}",
+        trace.join("\n")
+    );
 }
 
 // [D] model (prevention D, the determinism check): one op list run twice gives the same trace, frame by frame, so a

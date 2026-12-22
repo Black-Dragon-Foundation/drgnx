@@ -1,7 +1,7 @@
 //! The runner model's invariants (prevention D; batch D2 holds I1 and I3, `docs/develop/testing.md`, "The runner model").
 
 use super::super::*;
-use super::world::World;
+use super::world::{Snapshot, World};
 
 /// I1 (after every step): every job that has not ended has a typed reason. A wait names each machine's refusal, never an
 /// empty list; a hold names what it waits for.
@@ -52,5 +52,60 @@ pub fn stopped(w: &World) {
                 w.trace.join("\n")
             );
         }
+    }
+}
+
+/// I2 (at the end of the calm suffix, every runner dialled and the network drained): each runner is in rotation, or out
+/// of it with a reason that names what lifts it; none is left unlinked.
+pub fn runners_end(w: &World) {
+    use runstav::methods::runners::RunnerStatus as S;
+    for r in &w.runners {
+        let row = w.q.runner_on_owner(r.name);
+        let ok = match row.as_ref().map(|r| &r.state) {
+            Some(S::Ready) => true,
+            Some(S::Benched { reason, .. }) => !reason.is_empty(),
+            Some(
+                S::Unproven { .. } | S::OldProtocol { .. } | S::NeedsLogin { .. } | S::NeedsKeys,
+            ) => true,
+            _ => false,
+        };
+        assert!(
+            ok,
+            "I2: runner {} ended the calm suffix as {:?}\n{}",
+            r.name,
+            row.map(|r| r.state),
+            w.trace.join("\n")
+        );
+    }
+}
+
+/// I4 (on a restart of WHAT, a `serve` or the hub): a second restart at once changes no job's phase on the hub and no
+/// attempt record on any runner (ONCE: after the first, TWICE: after the second).
+pub fn same_after_restart(w: &World, what: &str, once: &Snapshot, twice: &Snapshot) {
+    assert_eq!(
+        once.0,
+        twice.0,
+        "I4: a second {what} restart changed a job's phase\n{}",
+        w.trace.join("\n")
+    );
+    assert_eq!(
+        once.1,
+        twice.1,
+        "I4: a second {what} restart changed an attempt record\n{}",
+        w.trace.join("\n")
+    );
+}
+
+/// I6 (at the end of the calm suffix, where the user resumed every job and each thaw works): no job's processes stand
+/// still, so no thaw that the hub decided was lost.
+pub fn none_frozen(w: &World) {
+    for r in &w.runners {
+        let frozen = saman::lock(&r.calls).frozen.clone();
+        assert!(
+            frozen.is_empty(),
+            "I6: {frozen:?} stand still on {} after every job was resumed\n{}",
+            r.name,
+            w.trace.join("\n")
+        );
     }
 }
