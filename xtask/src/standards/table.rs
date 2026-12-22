@@ -54,6 +54,10 @@ pub const SCAN_RULES: &[&str] = &[
     "no-sqlite-open",
     "no-checkpoint-outside-sync",
     "reopen-without-end",
+    "no-raw-connection",
+    "no-pragma",
+    // the store's dependency rule (`deps.rs`): enforced on a crate marked `state`, as the store rules are
+    "no-sqlite-dep",
     "no-content-length-framing",
     "no-listener-outside-owner",
     // the state types' rule (`state_types.rs`): the `[[state_type]]` rows, always enforced

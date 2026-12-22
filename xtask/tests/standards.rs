@@ -1198,6 +1198,8 @@ fn state_lines(out: &str, file: &str, rule: &str) -> Vec<String> {
         "raw-graph-write",
         "no-sqlite-open",
         "no-checkpoint-outside-sync",
+        "no-raw-connection",
+        "no-pragma",
         "reopen-without-end",
     ]
     .contains(&rule)
@@ -2017,6 +2019,66 @@ fn a_wal_checkpoint_outside_the_owners_sync_file_is_refused() {
                 "[store/no-checkpoint-outside-sync]"
             )
             .is_empty(),
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+/// Only the store owner depends on `rusqlite`: a crate's own dependency on it is a finding at its manifest's line, the
+/// owner's is not.
+#[test]
+fn a_crate_but_the_store_owner_that_depends_on_rusqlite_is_refused() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (code, out) = run(b, ws.path(), &[]);
+        assert_eq!(code, 1, "{out}");
+        let found = lines(
+            &out,
+            "crates/hub/stately/Cargo.toml",
+            "[store/no-sqlite-dep]",
+        );
+        let at: Vec<&str> = found.iter().filter_map(|l| l.split(':').nth(1)).collect();
+        assert_eq!(at, ["10"], "{out}");
+        assert!(
+            lines(&out, "crates/owner/Cargo.toml", "[store/no-sqlite-dep]").is_empty(),
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+/// A struct field, a `static` or a typed `let` that holds a `Connection` (rusqlite's or urdr's, by path, `use` or inside
+/// another type) is a finding outside the store owner; a borrowed one (`&Connection`), another crate's `Connection` and
+/// test code are not.
+#[test]
+fn a_connection_held_outside_the_store_owner_is_refused() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        assert_eq!(
+            state_lines(&out, "conn.rs", "no-raw-connection"),
+            ["5", "6", "10", "13"],
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+/// SQL text that starts with `pragma` (any case, after blanks) is a finding outside the store owner: the owner sets a
+/// store's pragmas. A `pragma_…` table function inside a query, the owner's own text and test code are not.
+#[test]
+fn a_pragma_outside_the_store_owner_is_refused() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        assert_eq!(
+            state_lines(&out, "pragma.rs", "no-pragma"),
+            ["2", "3"],
+            "{out}"
+        );
+        assert!(
+            lines(&out, "crates/owner/src/sync.rs", "[store/no-pragma]").is_empty(),
             "{out}"
         );
     })
