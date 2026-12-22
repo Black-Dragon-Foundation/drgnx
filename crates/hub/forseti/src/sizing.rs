@@ -61,7 +61,11 @@ impl Default for Link {
 impl Link {
     /// SELF with a ping of 1 s at least and a lost bound of two pings at least: one late ping never loses a link.
     pub fn sane(self) -> Link {
-        self // stub (red)
+        let ping_s = self.ping_s.max(1);
+        Link {
+            ping_s,
+            lost_s: self.lost_s.max(2 * ping_s),
+        }
     }
 
     pub fn ping(&self) -> std::time::Duration {

@@ -87,10 +87,6 @@ type BeforeKill = Box<dyn FnOnce(&saman::Blocking, &Path) + Send>;
 
 /// `ready` this often.
 pub const READY_EVERY: Duration = Duration::from_secs(2);
-/// `ping` this often.
-pub const PING_EVERY: Duration = Duration::from_secs(10);
-/// The link is lost after this long without a frame.
-pub const LINK_LOST_AFTER: Duration = Duration::from_secs(45);
 /// How often the loop looks at its attempts' logs and results between frames.
 const TICK: Duration = Duration::from_millis(100);
 /// The pump passes each test's `serve` started, by its runner folder: what a test of the loop counts (a pass that
@@ -1975,10 +1971,12 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     fn tick(&mut self, b: &saman::Blocking) -> Next {
-        if self.last_frame.elapsed() >= LINK_LOST_AFTER {
+        // the link's timers are the machine frame's `jobs.sizing.link` (the defaults, the hub's too, before it comes)
+        let link = self.sizing.link.sane();
+        if self.last_frame.elapsed() >= link.lost() {
             annall::eline!(
                 "sleipnir serve: no frame for {} s: the link is lost",
-                LINK_LOST_AFTER.as_secs()
+                link.lost_s
             );
             return Next::Stop;
         }
@@ -1999,7 +1997,7 @@ impl<W: Write + 'static> Serve<W> {
         if self.starts_given_up() == Next::Stop {
             return Next::Stop;
         }
-        if self.last_ping.elapsed() >= PING_EVERY {
+        if self.last_ping.elapsed() >= link.ping() {
             self.last_ping = Instant::now();
             if self.send(&Frame::Ping {
                 at: now_s(),

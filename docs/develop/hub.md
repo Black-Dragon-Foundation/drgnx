@@ -4704,10 +4704,11 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
 - `restore` puts the database's attempts back after a restart, before `HubRestarted` detaches the open ones; `forget`
   drops a job once its verdict is recorded and no late attempt is open.
 
-**The link session** (`runners/link.rs`). `Session::start(runner, Channels, route, events)` reads and writes the control
-channel with the protocol's codec (a frame's line, then the chunk its `len` announces), pings every 10 s
-(`PING_EVERY`), answers the runner's pings, and reports the link lost (`LinkEvent::Lost`) after 45 s without a frame
-(`LOST_AFTER`), at an EOF without `bye`, or at a channel error; a `bye` is `LinkEvent::Bye`. A `log` frame is appended
+**The link session** (`runners/link.rs`). `Session::start(runner, Link, Channels, route, events)` reads and writes the
+control channel with the protocol's codec (a frame's line, then the chunk its `len` announces), pings every `ping-s`
+(10 s), answers the runner's pings, and reports the link lost (`LinkEvent::Lost`) after `lost-s` (45 s) without a frame
+(the machine's `jobs.sizing.link`, read when the link starts: `Queue::link_of`; the runner gets the same table in the
+`machine` frame and keeps the same two timers on its side), at an EOF without `bye`, or at a channel error; a `bye` is `LinkEvent::Bye`. A `log` frame is appended
 to the file `Route::log_path(runner, r)` names, only for an attempt the route accepts (placed there, with its nonce),
 through `append_at(path, offset, bytes)`: only the bytes the hub's copy lacks, so a chunk sent again after a
 reconnect is never doubled and a gap is refused; `LinkEvent::Logged {r, upto}` says where the copy ends, which the

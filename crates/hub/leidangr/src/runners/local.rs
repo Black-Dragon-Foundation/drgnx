@@ -134,8 +134,18 @@ impl LocalRunner {
 
     /// MACHINE's `jobs.sizing` as the reader says now (none: the defaults; a table that does not decode: the defaults,
     /// with a warning). The queue's handle reads it here, outside the owner: an ask's bound, a new link's timers.
-    pub fn sizing_of(&self, _machine: &str) -> forseti::SizingSettings {
-        forseti::SizingSettings::default() // stub (red)
+    pub fn sizing_of(&self, machine: &str) -> forseti::SizingSettings {
+        let Some(read) = saman::lock(&self.sizing_read).clone() else {
+            return forseti::SizingSettings::default();
+        };
+        let user = read();
+        match super::sizing_table::resolve(&user, None, machine) {
+            Ok((s, _)) => s,
+            Err(e) => {
+                tracing::warn!(machine, error = %e, "jobs.sizing does not decode: the defaults");
+                forseti::SizingSettings::default()
+            }
+        }
     }
 
     /// The job store's bounds (`jobs.sizing.store`, as the machine `local` has them), read at every use: how long an

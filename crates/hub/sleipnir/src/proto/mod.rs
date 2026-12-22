@@ -63,7 +63,11 @@ pub use testprogress::{RunningTest, TestProgress};
 /// same install. 21 holds every change of 20.
 /// 22: the `job` frame's spec carries `derived.cpu_runs`, the count of runs its `cpu_s` came from, which the guard's cpu
 /// stop names; a job that selects rows has no `cpu_s`.
-pub const PROTO_VERSION: u32 = 22;
+/// 23: the `machine` frame's sizing carries `history` (the estimates' counts), `link` (the link's ping and lost timers,
+/// which the runner keeps from it) and `store` (the job store's bounds; the hub's own), and the `disk-policy` frame's
+/// policy carries `first_check_s`, `measure_budget_s` and `foreign_budget_s` (the free-space check's first time and its
+/// two budgets). The control-loops inventory's R4, R8/R9, R12 and R14.
+pub const PROTO_VERSION: u32 = 23;
 
 #[cfg(test)]
 mod shape;

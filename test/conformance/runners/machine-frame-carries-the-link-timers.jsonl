@@ -1,0 +1,7 @@
+{"scenario": "runners/machine-frame-carries-the-link-timers", "requires": ["v1", "test-hooks"], "doc": "[B] The `machine` frame carries the link's timers of `jobs.sizing` (`link`: the ping every `ping-s` and the link lost after `lost-s` without a frame), which the runner keeps on its side of the link, with the history's counts (`history`) and the job store's bounds (`store`), protocol 23. With nothing set, the frame carries the defaults, the same as the runner's own before the frame comes."}
+{"do": "root"}
+{"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "role": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 32768, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
+{"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
+{"do": "runner_accept", "runner": "r1", "within_ms": 15000}
+{"do": "expect", "conn": "r1", "json": {"t": "machine", "role": "dedicated", "sizing": {"link": {"ping-s": 10, "lost-s": 45}, "history": {"last-runs": 5, "window": 20}, "store": {"depth-max": 256, "age-max-s": 30, "ask-bound-s": 30}}}, "within_ms": 10000}
+{"do": "expect", "conn": "r1", "json": {"t": "hello", "version": "$capture:proto", "hub_id": "hub"}, "within_ms": 10000}

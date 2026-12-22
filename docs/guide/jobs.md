@@ -237,6 +237,21 @@ comes from these keys:
 | `head-wait-windows` | 3 | the windows (2 s each) the head of the queue waits before one runner drains for it |
 | `owed-share` | 1.0 | the share of the young jobs' growth still to come that a runner keeps back from new jobs |
 | `merge` | see below | the merges of a runner's build-output folders: how many run at once and when (a machine's own; a project may not change it) |
+| `history` | see below | how many past runs each estimate reads (a project may not change it) |
+| `link` | `{ ping-s = 10, lost-s = 45 }` | the hub's link to a runner: a ping every `ping-s` seconds each way, and a link with no frame for `lost-s` seconds (at least twice `ping-s`) is lost; a change applies at the next link (a machine's own) |
+| `store` | `{ depth-max = 256, age-max-s = 30, ask-bound-s = 30 }` | the job store's writer: new starts wait while more than `depth-max` batches or a batch older than `age-max-s` seconds are not written, and go on at half of both; an ask that waits on the writer ends after `ask-bound-s` seconds (a machine's own) |
+
+`[jobs.sizing.history]` sets what the estimates read; each count is at least 1:
+
+| Key | Default | What it sets |
+|---|---|---|
+| `default-minutes` | 10 | the time a job with no history at all is expected to take |
+| `last-runs` | 5 | the runs the median time, CPU and disk need are taken over |
+| `expected-runs` | 10 | the runs the expected memory (p95) is taken over |
+| `window` | 20 | the newest rows of a run mode that each figure of the key's estimate reads |
+| `cpu-limit-runs` | 10 | the fewest cold passes a learned CPU limit is read from (fewer: the pack's maximum stands) |
+| `cpu-cold-kept` | 20 | the cold passes of a key and machine that the history keeps for the CPU limit |
+| `cpu-limit-floor-s` | 120 | the least a learned CPU limit is, in CPU seconds |
 
 `[jobs.sizing.merge]` (or `[jobs.sizing.machine.NAME.merge]`) sets how a runner merges the layers of its build-output
 folders. A folder that a waiting job needs merges first (the highest priority, then the job with the most jobs after it);
