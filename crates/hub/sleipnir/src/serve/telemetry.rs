@@ -406,6 +406,8 @@ pub struct Engine {
     last_sample: Option<u64>,
     watchers: Vec<Watcher>,
     files: Files,
+    /// The machine's block devices, asked for once in a sampling.
+    devices: probe::Devices,
     /// Index 0 is the runner, n the target n - 1.
     books: Vec<Book>,
     scratch: Vec<Reading>,
@@ -443,6 +445,7 @@ impl Engine {
             last_sample: None,
             watchers: vec![],
             files: Files::default(),
+            devices: probe::Devices::of(Path::new(probe::SYS)),
             books: vec![runner],
             scratch: Vec::new(),
             accs: BTreeMap::new(),
@@ -640,6 +643,7 @@ impl Engine {
     /// One sampling: every series of the machine and the targets, into the scratch.
     fn sample(&mut self, b2: &saman::Blocking, now_ms: u64) {
         self.scratch.clear();
+        self.devices.forget();
         if self.taken.is_multiple_of(RETRY) {
             for b in &mut self.books {
                 for s in &mut b.slots {
@@ -858,7 +862,7 @@ impl Engine {
             7,
             TARGET_FILES[7],
         )
-        .map(|t| probe::io_stat(b, t, Path::new(probe::SYS)).sum() as f64);
+        .map(|t| probe::io_stat(b, t, &mut self.devices).sum() as f64);
         if let (Some(now), Some(then), Some(dt)) = (bytes, prev.io_bytes, dt) {
             self.push(level, index, M_IO, (now - then) / MIB / dt);
         }
@@ -1779,6 +1783,58 @@ mod tests {
         assert_eq!(Rates::parse(""), Rates::default());
         assert_eq!(Rates::default().clamp(0), 1000);
         assert_eq!(Rates::default().clamp(2), 5);
+    }
+
+    /// The read calls that this thread has made, as the kernel counts them.
+    fn reads(b: &saman::Blocking) -> u64 {
+        eitri::read_string(b, Path::new("/proc/thread-self/io"), 4096)
+            .unwrap()
+            .lines()
+            .find_map(|l| l.strip_prefix("syscr: ")?.parse().ok())
+            .expect("the kernel counts a task's reads")
+    }
+
+    /// [C] What a tick at 5 ms costs, as a count that no load of the machine moves: one read of each file that is not a slow
+    /// one (four of the machine, three of each of ten cgroups), and one link of each block device, whatever the number of
+    /// cgroups on it.
+    #[test]
+    fn a_tick_reads_each_file_and_each_device_once() {
+        saman::entry(|b| {
+            let t = Tree::new(b);
+            for n in 0..9 {
+                t.job(b, &format!("jobs/j{n}"), 1_000_000, 64 * MIB, 0);
+                t.put(
+                    b,
+                    &format!("cgroup/jobs/j{n}/io.stat"),
+                    "8:0 rbytes=1 wbytes=2\n252:0 rbytes=1 wbytes=2\n",
+                );
+            }
+            let mut e = t.engine(Rates::default());
+            let mut ts: Vec<Target> = (0..9)
+                .map(|n| Target::job(&format!("j{n}"), format!("jobs/j{n}").into()))
+                .collect();
+            ts.push(Target::slot("s1-0", Some("slots/s1-0".into()), vec![]));
+            e.set_targets(ts, None);
+            e.watch(1, Level::Job, vec![], 5, 0);
+            // the first opens the files and reads the slow ones
+            e.tick(b, 0);
+            let own = {
+                let r = reads(b);
+                reads(b) - r
+            };
+            let (before, links, taken) = (reads(b), e.devices.links, e.taken());
+            for n in 1..=10 {
+                e.tick(b, n * 5);
+            }
+            let read = reads(b) - before - own;
+            assert_eq!(e.taken() - taken, 10);
+            assert_eq!(
+                (read, e.devices.links - links),
+                (10 * (4 + 10 * 3), 10 * 2),
+                "ten ticks: the reads of files, the links of devices"
+            );
+        })
+        .unwrap();
     }
 
     /// [D] pure: the K-row. At 5 ms with ten cgroups a tick costs under 2 % of the interval (100 µs); the best of thirty

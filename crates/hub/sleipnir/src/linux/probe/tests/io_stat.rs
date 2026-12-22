@@ -2,7 +2,7 @@
 //!
 //! test-pattern: [D] a fixture `/sys` in a temp dir (`dev/block/MAJ:MIN`, a link to the device), read by `io_stat`.
 
-use super::super::{IoBytes, io_stat};
+use super::super::{Devices, IoBytes, io_stat};
 use std::path::Path;
 
 /// A `/sys` in ROOT whose block devices are DEVICES: the number, and where its link goes under `devices`.
@@ -29,7 +29,7 @@ fn a_stacked_devices_bytes_count_once() {
                     259:0 rbytes=100 wbytes=900 rios=2 wios=3 dbytes=50 dios=1\n\
                     252:0 rbytes=100 wbytes=900 rios=2 wios=3 dbytes=50 dios=1\n";
         assert_eq!(
-            io_stat(b, text, d.path()),
+            io_stat(b, text, &mut Devices::of(d.path())),
             IoBytes {
                 read: 100,
                 written: 900
@@ -47,7 +47,7 @@ fn each_disk_counts() {
         sys(b, d.path(), &[NVME]);
         let text = "259:0 rbytes=1 wbytes=2\n8:0 rbytes=10 wbytes=20\n";
         assert_eq!(
-            io_stat(b, text, d.path()),
+            io_stat(b, text, &mut Devices::of(d.path())),
             IoBytes {
                 read: 11,
                 written: 22
@@ -65,12 +65,39 @@ fn a_machine_with_virtual_devices_only_counts_the_busiest() {
         sys(b, d.path(), &[CRYPT, ZRAM]);
         let text = "252:0 rbytes=30 wbytes=40\n251:0 rbytes=1 wbytes=2\n";
         assert_eq!(
-            io_stat(b, text, d.path()),
+            io_stat(b, text, &mut Devices::of(d.path())),
             IoBytes {
                 read: 30,
                 written: 40
             }
         );
+    })
+    .unwrap();
+}
+
+/// [D] A reader of many cgroups asks `/sys` for a device once, until it forgets: then a number that is another device's now
+/// reads as that one.
+#[test]
+fn a_device_is_asked_for_once_until_it_is_forgotten() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        sys(b, d.path(), &[NVME, CRYPT]);
+        let mut devices = Devices::of(d.path());
+        let text = "259:0 rbytes=1 wbytes=2\n252:0 rbytes=1 wbytes=2\n";
+        let once = IoBytes {
+            read: 1,
+            written: 2,
+        };
+        for _ in 0..5 {
+            assert_eq!(io_stat(b, text, &mut devices), once);
+        }
+        assert_eq!(devices.links, 2, "two devices, five cgroups");
+        // the mapper's number is a real disk's from now on
+        let at = d.path().join("dev/block/252:0");
+        eitri::fs::remove_file(b, &at).unwrap();
+        eitri::fs::symlink(b, "../../devices/pci0000:00/ata1/block/sda", &at).unwrap();
+        devices.forget();
+        assert_eq!(io_stat(b, text, &mut devices).sum(), 6);
     })
     .unwrap();
 }
