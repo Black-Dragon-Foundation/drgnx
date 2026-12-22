@@ -80,10 +80,14 @@ fn base_ref(b: &saman::Blocking) -> String {
 }
 
 fn caps(b: &saman::Blocking, memory: &str) -> Caps {
+    caps_of(base_ref(b), memory)
+}
+
+fn caps_of(image: String, memory: &str) -> Caps {
     Caps {
         images: vec![ContainerImage {
             name: "base".into(),
-            image: base_ref(b),
+            image,
         }],
         memory: memory.into(),
         cpus: Some(1),
@@ -783,6 +787,119 @@ fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
 }).unwrap();
 }
 
+/// The image ID that `podman import -q` printed, as the hub names an image: podman puts `sha256:` in front.
+fn plain_id(printed: &str) -> String {
+    printed.trim_start_matches("sha256:").to_string()
+}
+
+/// The folders of `fleet_a_nested_job_writes_no_read_only_folder`'s job, and what it is started with: SCRIPT as job ID in
+/// J, with the folders ART, GIT and OBJECTS and the image IMAGE read-only, under LAYER.
+struct WriteRow<'a> {
+    id: &'a str,
+    j: &'a JobDir,
+    art: &'a Path,
+    git: &'a Path,
+    objects: &'a Path,
+    image: &'a str,
+    layer: &'a sleipnir::linux::overlay::Overlay,
+    script: &'a str,
+}
+
+impl WriteRow<'_> {
+    /// Where the job sees its read-only mounts, in the order of `art`, `git`, `objects`, `image`.
+    const INSIDE: [&str; 4] = [
+        "/art/shared",
+        podman::GIT_DIR_INSIDE,
+        sleipnir::gitro::GIT_OBJECTS_INSIDE,
+        "/art/image",
+    ];
+
+    /// How the job starts under CAPS, as `serve` starts it.
+    fn start(&self, caps: &Caps) -> villa::Result<(Vec<String>, Option<OwnStart>)> {
+        use podman::{Feature, UseMount};
+        const TRY: &str = include_str!("data/write-read-only.sh");
+        let req = ContainerReq {
+            features: vec![Feature::NestedContainers],
+            image: "base".into(),
+            argv: ["bash", "-c", self.script, TRY].map(String::from).to_vec(),
+            worktree: self.j.source.clone(),
+            subdir: PathBuf::new(),
+            job: self.id.into(),
+            net: false,
+            keys: None,
+            runner: Some(RunnerMounts {
+                writes_tree: false,
+                overlay: Some(self.layer.clone()),
+                outputs: vec![],
+                caches: vec![],
+                git_ro: Some(sleipnir::gitro::GitRo {
+                    dir: self.git.into(),
+                    objects: self.objects.into(),
+                }),
+                jobserver: None,
+                trace: None,
+                uses: vec![
+                    UseMount::Dir {
+                        host: self.art.into(),
+                        name: "shared".into(),
+                    },
+                    UseMount::Image {
+                        id: self.image.into(),
+                        name: "image".into(),
+                    },
+                ],
+                out: None,
+                env: vec![],
+            }),
+        };
+        let slice = slices::job_slice(ROOT, self.id).unwrap();
+        let mut ra = RunnerArgs::runner(PREFIX, "hubtest", &slice);
+        ra.allowed = vec![Feature::NestedContainers];
+        ra.views = Some(self.j.dir.join("ro"));
+        container_start(&req, caps, &ra, &format!("{PREFIX}-{}", self.id))
+    }
+}
+
+/// The job of `fleet_a_nested_job_writes_no_read_only_folder` starts: its request is one that the argument builder takes,
+/// with the ID as podman prints it. It starts no container, so each test run has it, not only the fleet's.
+#[test]
+fn the_write_rows_job_is_a_request_the_builder_takes() {
+    saman::entry(|b| {
+        let j = job_dir(b);
+        let layer = sleipnir::linux::overlay::make(b, &j.dir, "tree").unwrap();
+        let hex = "9f".repeat(32);
+        let caps = caps_of(
+            format!("registry.fedoraproject.org/fedora@sha256:{hex}"),
+            "256M",
+        );
+        let (art, git, objects) = (j.dir.join("art"), j.dir.join("git"), j.dir.join("objects"));
+        let row = WriteRow {
+            id: "v1",
+            j: &j,
+            art: &art,
+            git: &git,
+            objects: &objects,
+            image: &plain_id(&format!("sha256:{hex}")),
+            layer: &layer,
+            script: "true",
+        };
+        let own = row.start(&caps).unwrap().1.unwrap();
+        // the three folders behind views, the tree under its layer, the image as podman's own mount
+        let views: Vec<_> = own.mounts.iter().filter(|m| m.upper.is_none()).collect();
+        for d in [&art, &git, &objects] {
+            assert!(views.iter().any(|m| &m.lowers[0] == d), "{views:?}");
+        }
+        assert_eq!((views.len(), own.mounts.len()), (3, 4), "{:?}", own.mounts);
+        let image = format!("source={hex},destination=/art/image,rw=false");
+        assert!(
+            own.create.iter().any(|a| a.contains(&image)),
+            "{:?}",
+            own.create
+        );
+    })
+    .unwrap();
+}
+
 /// [C] (row 9b of the nested-containers design) A job with `nested-containers`, started as `serve` starts it, tries each
 /// way of `write-read-only.sh` on every read-only folder it has: as the job, in a mount namespace of its own with the
 /// same capabilities, and in a user namespace of its own. The folders are the row's own, and it reads them on the
@@ -791,10 +908,6 @@ fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
 #[test]
 #[ignore = "runner-host"]
 fn fleet_a_nested_job_writes_no_read_only_folder() {
-    use sleipnir::gitro::{GIT_OBJECTS_INSIDE, GitRo};
-    use sleipnir::linux::podman::{Feature, GIT_DIR_INSIDE, UseMount};
-    const TRY: &str = include_str!("data/write-read-only.sh");
-    const IMAGE_AT: &str = "/art/image";
     saman::entry(|b| {
         slices::ensure_tree(b, ROOT).unwrap();
         // an image of one layer that holds the same file as each folder
@@ -805,6 +918,7 @@ fn fleet_a_nested_job_writes_no_read_only_folder() {
         let tar = tar.to_str().unwrap();
         run(b, "tar", &["-C", root.to_str().unwrap(), "-cf", tar, "."]);
         let image = run(b, "podman", &["import", "-q", tar, "localhost/try:1"]);
+        let image = plain_id(&image);
         // what the image holds, read on the runner through a mount of it that no job has
         let image_now = || {
             let script = "m=$(podman image mount \"$1\") || exit 1; cat \"$m/f\"; echo; ls -A \"$m\"; \
@@ -827,52 +941,24 @@ fn fleet_a_nested_job_writes_no_read_only_folder() {
             };
             let (art, git, objects) = (folder("art"), folder("git"), folder("objects"));
             let layer = sleipnir::linux::overlay::make(b, &j.dir, "tree").unwrap();
-            let inside = ["/art/shared", GIT_DIR_INSIDE, GIT_OBJECTS_INSIDE, IMAGE_AT].join(" ");
+            let inside = WriteRow::INSIDE.join(" ");
             // the job's own namespace last: a try there takes the mounts away for the next one
             let script = format!(
                 "for how in 'unshare --mount' 'unshare --user --map-root-user --mount' ''; do \
                  echo \"how $how\"; $how bash -c \"$0\" try {inside}; done"
             );
-            let req = ContainerReq {
-                features: vec![Feature::NestedContainers],
-                image: "base".into(),
-                argv: ["bash", "-c", &script, TRY].map(String::from).to_vec(),
-                worktree: j.source.clone(),
-                subdir: PathBuf::new(),
-                job: id.into(),
-                net: false,
-                keys: None,
-                runner: Some(RunnerMounts {
-                    writes_tree: false,
-                    overlay: Some(layer.clone()),
-                    outputs: vec![],
-                    caches: vec![],
-                    git_ro: Some(GitRo {
-                        dir: git.clone(),
-                        objects: objects.clone(),
-                    }),
-                    jobserver: None,
-                    trace: None,
-                    uses: vec![
-                        UseMount::Dir {
-                            host: art.clone(),
-                            name: "shared".into(),
-                        },
-                        UseMount::Image {
-                            id: image.clone(),
-                            name: "image".into(),
-                        },
-                    ],
-                    out: None,
-                    env: vec![],
-                }),
+            let row = WriteRow {
+                id,
+                j: &j,
+                art: &art,
+                git: &git,
+                objects: &objects,
+                image: &image,
+                layer: &layer,
+                script: &script,
             };
-            let mut ra =
-                RunnerArgs::runner(PREFIX, "hubtest", &slices::job_slice(ROOT, id).unwrap());
-            ra.allowed = vec![Feature::NestedContainers];
-            ra.views = Some(j.dir.join("ro"));
             let name = format!("{PREFIX}-{id}");
-            let (argv, own) = container_start(&req, &caps(b, "256M"), &ra, &name).unwrap();
+            let (argv, own) = row.start(&caps(b, "256M")).unwrap();
             let mut own = own.unwrap();
             if !viewed {
                 // the binds of the folders themselves, as every job had them

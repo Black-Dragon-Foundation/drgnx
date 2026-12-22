@@ -172,6 +172,38 @@ mod nested {
             .collect()
     }
 
+    /// Whether the mount at AT, with the file system's type and options FS, is the job's to write, or podman's own part of
+    /// the container. Every other mount is one that no job may write: a new kind of mount is looked at until it is named
+    /// here. The option `ro` does not decide, because podman's mount of an image does not have it.
+    fn jobs_own(at: &str, fs: &str) -> bool {
+        let under = |root: &str| Path::new(at).starts_with(root);
+        // the tree without the mounts in it, and an artifact that the job has as a layer of its own
+        let layer = (at == "/work" || under("/art")) && fs.contains("upperdir=");
+        let given = [
+            "/tmp",
+            "/cache",
+            "/outputs",
+            "/out",
+            "/jobserver",
+            "/drgnx-stats",
+        ]
+        .into_iter()
+        .any(under);
+        // the root, the kernel's file systems, the memory folders of a read-only container, the files podman writes
+        let containers = ["/proc", "/sys", "/dev"].into_iter().any(under)
+            || [
+                "/",
+                "/run",
+                "/var/tmp",
+                "/run/.containerenv",
+                "/etc/hosts",
+                "/etc/hostname",
+                "/etc/resolv.conf",
+            ]
+            .contains(&at);
+        layer || given || containers
+    }
+
     /// Row 9a: a nested container that writes the tree writes the job's own layer. The job's `/work` is that layer, over
     /// the read-only slot, so the write is the job's and goes with it. (That no write of a layer reaches the source is
     /// `runner_host`'s `fleet_a_stage_writes_its_tree_in_its_own_layer`: a job sees no path of its slot.)
@@ -208,16 +240,15 @@ mod nested {
         saman::entry(|b| {
             let read_only: Vec<String> = mounts(b)
                 .into_iter()
-                .filter(|(at, options, _)| {
-                    (at.starts_with("/art/")
-                        || at.starts_with("/cache-gate/")
-                        || at.starts_with("/work/")
-                        || at == sleipnir::gitro::GIT_OBJECTS_INSIDE)
-                        && options.split(',').any(|o| o == "ro")
-                })
+                .filter(|(at, _, fs)| !jobs_own(at, fs))
                 .map(|(at, _, _)| at)
                 .collect();
-            for at in ["/art/", "/work/.git", sleipnir::gitro::GIT_OBJECTS_INSIDE] {
+            for at in [
+                "/art/fleet-base",
+                "/art/fleet-runner-image",
+                "/work/.git",
+                sleipnir::gitro::GIT_OBJECTS_INSIDE,
+            ] {
                 assert!(
                     read_only.iter().any(|m| m.starts_with(at)),
                     "no read-only mount at {at}: {read_only:?}"
