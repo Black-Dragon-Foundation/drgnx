@@ -1064,13 +1064,13 @@ fn a_draining_runner_backfills_jobs_that_never_delay_the_head() {
     assert!(may_backfill(&long_small, &fr), "its room is spare then");
     assert!(!may_backfill(&long_big, &fr), "it would delay the head");
     assert!(!may_backfill(&no_rows(), &fr), "no estimate: never");
-    assert_eq!(holds_for(&fr, &id("s"), &short), None);
+    assert_eq!(holds_for(&fr, &id("s"), &short, true), None);
     assert_eq!(
-        holds_for(&fr, &id("b"), &long_big),
+        holds_for(&fr, &id("b"), &long_big, true),
         Some(&Reason::Drain { head: id("h") })
     );
     assert_eq!(
-        holds_for(&fr, &id("h"), &est(13_900)),
+        holds_for(&fr, &id("h"), &est(13_900), true),
         None,
         "the head itself"
     );
@@ -1809,6 +1809,31 @@ fn the_io_hold_holds_a_new_job_within_its_band_and_never_an_idle_machine() {
     let (n, a) = step(&n, &f, &Event::Window, &t, &s);
     assert_eq!(pulls(&a), 1, "under the band: {a:?}");
     assert_eq!(n.state, State::Fill);
+    // (desktop, 2026-12-22 10:20Z: `fmt` waited for "io pressure") a light job adds no load to the disk that the hold is
+    // for: on a machine no user sits at, it is not held, and the machine still pulls; a heavy job stays held, and so does
+    // a light job with no estimate of its memory (the settle that guards it runs in `fill` only)
+    press(&mut f, Signal::IoFullSystem, 24.0);
+    let (_, a) = step(&ctl_in(&f, State::Fill), &f, &Event::Window, &t, &s);
+    let mut fr = sent(&a);
+    assert!(
+        fr.takes_pulls(),
+        "an IO hold still pulls a light job: {fr:?}"
+    );
+    assert_eq!(holds_for(&fr, &id("fmt"), &est(100), false), None);
+    assert!(holds_for(&fr, &id("b4"), &est(100), true).is_some());
+    assert!(holds_for(&fr, &id("new"), &no_rows(), false).is_some());
+    // a present user is protected from a light job's reads too, and no other hold lets one in
+    fr.mode = Mode::Present;
+    assert!(!fr.takes_pulls());
+    assert!(holds_for(&fr, &id("fmt"), &est(100), false).is_some());
+    fr.mode = Mode::Away;
+    fr.state = State::Hold(Reason::Over {
+        signal: Signal::MemSomeSystem,
+        pct: 9.0,
+        target: 2.0,
+    });
+    assert!(!fr.takes_pulls());
+    assert!(holds_for(&fr, &id("fmt"), &est(100), false).is_some());
     // no job of ours runs: the IO is someone else's, and the hold would only leave the machine idle
     let mut idle = f.clone();
     idle.running.clear();

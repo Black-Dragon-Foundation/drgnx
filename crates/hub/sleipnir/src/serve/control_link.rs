@@ -610,9 +610,9 @@ impl<W: Write + 'static> Serve<W> {
             .map_or(Next::Go, |(_, n)| n)
     }
 
-    /// The controller is in `fill` and no job is in flight: the runner pulls, with the free-for-jobs figure of its state
-    /// frame. One pull stands at a time; a new figure replaces it. Out of `fill` no pull stands (the hub ends it at the
-    /// state that says so).
+    /// The controller takes jobs (`StateFrame::takes_pulls`) and no job is in flight: the runner pulls, with the
+    /// free-for-jobs figure of its state frame. One pull stands at a time; a new figure replaces it. In any other state no
+    /// pull stands (the hub ends it at the state that says so).
     pub(super) fn fill_pull(&mut self) -> Next {
         if self.link.defer || !self.offers_wait.is_empty() || self.running("offer") {
             return Next::Go;
@@ -620,7 +620,8 @@ impl<W: Write + 'static> Serve<W> {
         let Some(c) = self.link.ctl.as_ref() else {
             return Next::Go;
         };
-        // in `fill`, or draining with a backfill window: the frame sent says it (`takes_pulls`, the hub's rule too)
+        // in `fill`, draining with a backfill window, or holding for the disk's pressure (which holds no light job): the
+        // frame sent says it (`takes_pulls`, the hub's rule too)
         let fill =
             c.sent.as_ref().is_some_and(StateFrame::takes_pulls) && c.settle_until_ms.is_none();
         let free = match self.free_now() {

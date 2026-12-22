@@ -65,7 +65,7 @@ pub fn in_place(
     pulling: bool,
     machine_cores: u32,
 ) -> Result<Grant, WaitReason> {
-    if let Some(reason) = forseti::control::holds_for(frame, job, est) {
+    if let Some(reason) = forseti::control::holds_for(frame, job, est, spec.heavy()) {
         return Err(reason.wait_reason(frame.mode));
     }
     let min = spec.mem_mib.min;

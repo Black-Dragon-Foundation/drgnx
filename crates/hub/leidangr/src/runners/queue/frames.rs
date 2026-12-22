@@ -845,17 +845,26 @@ impl Queue {
                 if rr.ready.is_some() && rr.version >= version {
                     return;
                 }
-                // a runner in `fill`, or draining with a backfill window, keeps its pull (one rule, `takes_pulls`)
+                // a runner in `fill`, one that drains with a backfill window and one whose hold lets light jobs in keep
+                // their pull (one rule, `takes_pulls`)
                 let filling = frame.takes_pulls();
-                let (more, was_filling, battery_moved) = match rr.ready.as_ref() {
-                    None => (true, false, false),
-                    Some(was) => (
-                        frame.free_for_jobs_mib > was.state.free_for_jobs_mib
-                            || (filling && !was.state.takes_pulls())
-                            || disk.map(|d| d.free_mib) > was.disk.map(|d| d.free_mib),
-                        was.state.takes_pulls(),
-                        was.on_battery != on_battery,
-                    ),
+                let fills = |s: &forseti::control::StateFrame| {
+                    matches!(s.state, forseti::control::State::Fill)
+                };
+                let (more, opens, battery_moved) = match rr.ready.as_ref() {
+                    None => (true, filling, false),
+                    Some(was) => {
+                        // it takes jobs again, or it takes all jobs again after it took some only
+                        let opens = (filling && !was.state.takes_pulls())
+                            || (fills(&frame) && !fills(&was.state));
+                        (
+                            frame.free_for_jobs_mib > was.state.free_for_jobs_mib
+                                || opens
+                                || disk.map(|d| d.free_mib) > was.disk.map(|d| d.free_mib),
+                            opens,
+                            was.on_battery != on_battery,
+                        )
+                    }
                 };
                 if battery_moved {
                     Self::never_may_end(st, runner);
@@ -865,7 +874,7 @@ impl Queue {
                     r.version = version;
                     if !filling {
                         r.pull = None;
-                    } else if !was_filling {
+                    } else if opens {
                         // a runner that fills again may take what it refused for threads or other busy reasons
                         r.busy_held.clear();
                     }

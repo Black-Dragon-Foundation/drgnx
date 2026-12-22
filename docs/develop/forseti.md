@@ -376,7 +376,11 @@ head), calls `step` on each event and does the `Action`s through the pool. Times
   (`StateFrame::takes_pulls`, the one rule of the runner's pull and the hub's standing pull), and the hub gives a job
   only when `holds_for` lets it: it has a memory and a wall estimate and it ends before the head's room exists or its
   estimate fits the spare room, so it never delays the head. A job with no estimate never backfills. When the head's
-  room exists the head starts, and a backfilled job keeps running (`owed` counts it).
+  room exists the head starts, and a backfilled job keeps running (`owed` counts it). **A light job is not held for the
+  disk** (desktop, 2026-12-22: a `fmt` waited for "io pressure"): while an away or dedicated machine holds for
+  `IoFullSystem`, `takes_pulls` stays true and `holds_for` lets a light job (`JobSpec::heavy` is false) with a memory
+  estimate in, by the one room formula; a heavy job, and a light one with no estimate, stay held. A present machine
+  holds both.
 - **Stages** (on a window event only, one job per window; the rank is `rank::order`: lowest priority, youngest, fewest
   actions; a job near its end waits unless it is alone; a protected job is never shed, frozen or killed):
   slow when a slow target is reached and there is a claimant (`memory.high` = `memory.current` of that moment); away
