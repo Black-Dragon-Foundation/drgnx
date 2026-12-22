@@ -2482,7 +2482,10 @@ mod tests {
             let mut reg = Register::open(b, t.path()).unwrap();
             assert!(reg.reconcile(b).is_empty(), "no unknown item");
             let (m, rel) = reg.get("mirror:py-1a2b").expect("a mirror");
-            assert_eq!((m.kind, rel), (ItemKind::Mirror, Path::new("git/py-1a2b")));
+            assert_eq!(
+                (m.kind, rel),
+                (ItemKind::Mirror, std::path::PathBuf::from("git/py-1a2b"))
+            );
             let later = m.last_used + 30 * 86_400;
             reg.touch(b, "mirror:rs-3c4d", later).unwrap();
             reg.measure(b, std::time::Duration::from_secs(60));
