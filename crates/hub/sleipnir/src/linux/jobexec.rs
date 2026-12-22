@@ -120,13 +120,14 @@ pub fn container_start(
     container: &str,
 ) -> villa::Result<(Vec<String>, Option<OwnStart>)> {
     let mut args = vec![];
-    for a in super::podman::argv(req, caps, ra).map_err(super::podman::Refusal::into_error)? {
+    let (words, mounts) =
+        super::podman::built(req, caps, ra).map_err(super::podman::Refusal::into_error)?;
+    for a in words {
         args.push(
             a.into_string()
                 .map_err(|_| villa::Error::invalid("a podman argument is not UTF-8"))?,
         );
     }
-    let mounts = super::podman::own_mounts(req);
     let mut argv = vec!["podman".to_string()];
     if mounts.is_empty() {
         argv.append(&mut args);

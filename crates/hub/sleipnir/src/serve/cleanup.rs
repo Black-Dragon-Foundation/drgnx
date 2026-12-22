@@ -922,7 +922,9 @@ mod tests {
             mounts: vec![
                 gone.clone(),
                 ended.dir.join("cow/deps/work.mnt"),
+                ended.dir.join("ro/0.mnt"),
                 running.dir.join("stage.work.mnt"),
+                running.dir.join("ro/0.mnt"),
                 PathBuf::from("/r/pool/p/o1/layers/l1/work.mnt"),
             ],
             folders: vec![ended.clone(), running],
@@ -934,6 +936,7 @@ mod tests {
             vec![
                 Remove::Mount(gone),
                 Remove::Mount(ended.dir.join("cow/deps/work.mnt")),
+                Remove::Mount(ended.dir.join("ro/0.mnt")),
             ]
         );
     }
@@ -948,12 +951,14 @@ mod tests {
 91 22 0:51 / /r/pool/p/o1/layers/l1/work.mnt rw - overlay overlay rw
 92 22 0:52 / /var/lib/containers/storage/overlay/x/merged rw - overlay overlay rw
 93 22 0:53 / /r/pool/p/o1/layers/l2/lower rw - overlay overlay ro
+94 22 0:54 / /r/jobs/a.1/ro/0.mnt ro - overlay overlay ro,lowerdir=/r/artifacts/k
 ";
         assert_eq!(
             own_mount_points(info, Path::new("/r")),
             [
                 PathBuf::from("/r/jobs/a.1/tree.work.mnt"),
                 PathBuf::from("/r/pool/p/o1/layers/l1/work.mnt"),
+                PathBuf::from("/r/jobs/a.1/ro/0.mnt"),
             ]
         );
     }

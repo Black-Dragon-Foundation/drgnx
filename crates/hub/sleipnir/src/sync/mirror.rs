@@ -19,6 +19,15 @@ use super::git::{Git, run, set_env, spawn};
 use super::register::Register;
 use super::{Result, refused};
 
+/// The settings of a fetch into a mirror that keep git's own maintenance (a repack) in the fetch: detached, it would go on
+/// after the writer let go. (A push's maintenance inherits the writer's lock, [`Writer::keep_on_exec`].)
+const ATTACHED: [&str; 4] = [
+    "-c",
+    "maintenance.autoDetach=false",
+    "-c",
+    "gc.autoDetach=false",
+];
+
 /// The one writer of a mirror: while it lives, no other writer (of this process or another) changes the mirror's refs,
 /// objects or config.
 /// It is the exclusive `flock` on the maker's lock of the register item `mirror:<id>` ([`super::guard::lock_rel`]), so
@@ -339,6 +348,7 @@ impl Mirror {
         ]
         .map(String::from)
         .to_vec();
+        args.extend(ATTACHED.map(String::from));
         #[cfg(feature = "test-hooks")]
         args.extend(["-c".to_string(), "protocol.http.allow=always".to_string()]);
         if let Some(s) = &served {
@@ -371,12 +381,27 @@ impl Mirror {
         r.map(|_| ())
     }
 
+    /// A copy of the mirror's objects at DEST (which must not exist) that no later fetch, push or repack changes: a clone
+    /// of each file where the file system has them, else its bytes. It is made as the mirror's one writer, so no object
+    /// moves between two packs while the files are listed (a maintenance runs under the same lock, [`ATTACHED`]).
+    pub fn fixed_objects(&self, b: &saman::Blocking, dest: &Path) -> Result<PathBuf> {
+        let _w = Mirror::writer(b, &self.root, &self.id)?;
+        eitri::fs::create_dir(b, dest)?;
+        super::slot::clone_tree(b, &self.git_dir.join("objects"), dest, false)?;
+        Ok(dest.to_path_buf())
+    }
+
     /// Fetches a verified bundle file's refs into `refs/hub/`, every object checked.
     pub(crate) fn fetch_bundle(&self, b: &saman::Blocking, w: &Writer, file: &Path) -> Result<()> {
         w.of(self)?;
+        let [c1, maintenance, c2, gc] = ATTACHED;
         let c = self.git().cmd(
             b,
             [
+                OsStr::new(c1),
+                OsStr::new(maintenance),
+                OsStr::new(c2),
+                OsStr::new(gc),
                 OsStr::new("fetch"),
                 OsStr::new("-q"),
                 OsStr::new("--no-tags"),
@@ -496,6 +521,54 @@ mod tests {
             let (item, rel) = reg.get("mirror:r").expect("the mirror is registered");
             assert_eq!(item.kind, forseti::disk::ItemKind::Mirror);
             assert_eq!(rel, Path::new("git/r"));
+        })
+        .unwrap();
+    }
+
+    /// [D] pure (real git): a job that sees the mirror's objects through an overlay gets files that nothing changes while it
+    /// runs. A later fetch and a repack of the mirror, which removes the packs that were there, leave the copy as it was:
+    /// the same files, and the commit still reads. The copy waits for the mirror's writer.
+    #[test]
+    fn a_fixed_copy_of_the_objects_outlives_a_repack_of_the_mirror() {
+        use super::super::testutil::{commit_all, repo, user_git, write};
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (src, tip) = repo(b, t.path(), &[(b"a", b"a\n")]);
+            let m = Mirror::ensure(b, t.path(), "r").unwrap();
+            let fetch = ["fetch", "-q", src.to_str().unwrap(), "+refs/*:refs/hub/*"];
+            user_git(b, &m.git_dir, &fetch);
+            user_git(b, &m.git_dir, &["repack", "-qad"]);
+            let files = |at: &Path| {
+                let mut names: Vec<_> = eitri::fs::read_dir(b, at.join("pack"))
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name())
+                    .collect();
+                names.sort();
+                names
+            };
+            let copy = m.fixed_objects(b, &t.path().join("copy")).unwrap();
+            let before = files(&copy);
+            assert_eq!(before, files(&m.git_dir.join("objects")));
+            write(b, &src, b"b", b"b\n");
+            commit_all(b, &src, "two");
+            user_git(b, &m.git_dir, &fetch);
+            user_git(b, &m.git_dir, &["repack", "-qad"]);
+            assert_ne!(before, files(&m.git_dir.join("objects")), "repacked");
+            assert_eq!(files(&copy), before);
+            // a repository that has only the copy's objects reads the commit
+            let alone = Mirror::ensure(b, t.path(), "alone").unwrap();
+            eitri::fs::write(
+                b,
+                alone.git_dir.join("objects/info/alternates"),
+                format!("{}\n", copy.display()),
+            )
+            .unwrap();
+            assert!(alone.has_commit(b, &tip).unwrap());
+            user_git(b, &alone.git_dir, &["fsck", "--full", &tip]);
+            assert!(
+                Mirror::try_writer(b, t.path(), "r").unwrap().is_some(),
+                "the copy lets the writer go"
+            );
         })
         .unwrap();
     }

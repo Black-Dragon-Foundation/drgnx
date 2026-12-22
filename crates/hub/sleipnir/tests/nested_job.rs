@@ -157,19 +157,79 @@ mod nested {
         said
     }
 
-    /// The per-mount options of each mount this process sees, by mount point (`/proc/PID/mountinfo`, fields 5 and 6), and
-    /// the file system's type and options after the `-`.
-    fn mounts(b: &saman::Blocking) -> Vec<(String, String, String)> {
+    /// One line of `/proc/PID/mountinfo`: the device, the folder of it that is mounted, the mount point, and the file
+    /// system's type, source and options after the `-`.
+    #[derive(Debug)]
+    struct Mounted {
+        dev: String,
+        root: String,
+        at: String,
+        fs: String,
+    }
+
+    /// Each mount this process sees.
+    fn mounts(b: &saman::Blocking) -> Vec<Mounted> {
         let at = format!("/proc/{}/mountinfo", std::process::id());
         eitri::read_string(b, Path::new(&at), eitri::SMALL_FILE)
             .unwrap()
             .lines()
             .filter_map(|l| {
                 let (head, tail) = l.split_once(" - ")?;
-                let mut f = head.split(' ').skip(4);
-                Some((f.next()?.into(), f.next()?.into(), tail.into()))
+                let mut f = head.split(' ').skip(2);
+                Some(Mounted {
+                    dev: f.next()?.into(),
+                    root: f.next()?.into(),
+                    at: f.next()?.into(),
+                    fs: tail.into(),
+                })
             })
             .collect()
+    }
+
+    /// Whether the mount M of ALL is the job's to write, or podman's own part of the container. Every other mount is one
+    /// that no job may write: a new kind of mount is looked at until it is named here. The option `ro` does not decide,
+    /// because podman's mount of an image does not have it.
+    fn jobs_own(m: &Mounted, all: &[Mounted]) -> bool {
+        let (at, fs) = (m.at.as_str(), m.fs.as_str());
+        let under = |root: &str| Path::new(at).starts_with(root);
+        // the tree without the mounts in it, and an artifact that the job has as a layer of its own
+        let layer = (at == "/work" || under("/art")) && fs.contains("upperdir=");
+        let given = [
+            "/tmp",
+            "/cache",
+            "/outputs",
+            "/out",
+            "/jobserver",
+            "/drgnx-stats",
+        ]
+        .into_iter()
+        .any(under);
+        // the root, the kernel's file systems, the memory folders of a read-only container, the files podman writes
+        let containers = ["/proc", "/sys", "/dev"].into_iter().any(under)
+            || [
+                "/",
+                "/run",
+                "/var/tmp",
+                "/run/.containerenv",
+                "/etc/hosts",
+                "/etc/hostname",
+                "/etc/resolv.conf",
+            ]
+            .contains(&at);
+        // two folders are the container's own by what they are, never by their name: podman's copy of the machine's
+        // `mounts.conf` folders, in this container's own folder on a memory file system, and the folder of the network
+        // namespaces that the job's own podman makes in the job's own `/run`
+        let memory = fs.starts_with("tmpfs ");
+        let secrets = at == "/run/secrets"
+            && memory
+            && m.root.contains("/overlay-containers/")
+            && m.root.ends_with("/userdata/run/secrets");
+        let netns = at == "/run/netns"
+            && memory
+            && all
+                .iter()
+                .any(|r| r.at == "/run" && r.root == "/" && r.dev == m.dev);
+        layer || given || containers || secrets || netns
     }
 
     /// Row 9a: a nested container that writes the tree writes the job's own layer. The job's `/work` is that layer, over
@@ -180,10 +240,10 @@ mod nested {
         saman::entry(|b| {
             let work = mounts(b)
                 .into_iter()
-                .find(|(at, _, _)| at == "/work")
+                .find(|m| m.at == "/work")
                 .expect("the job's tree is a mount");
             assert!(
-                work.2.starts_with("overlay ") && work.2.contains("upperdir="),
+                work.fs.starts_with("overlay ") && work.fs.contains("upperdir="),
                 "the job's tree is not a layer of its own: {work:?}"
             );
             let said = in_nested(
@@ -198,44 +258,40 @@ mod nested {
     }
 
     /// Row 9b: what the runner mounts read-only for the job (its artifacts, its `.git`, the mirror's objects, the gate's
-    /// partition of a cache: other jobs read the same folders) stays read-only, also for a remount: of the job itself, and of a nested container that has
-    /// every capability the job can give it. The row looks at the mount's options and writes nothing, so a runner that
-    /// fails it keeps its artifacts whole; the job's own try is in a mount namespace of its own.
+    /// partition of a cache: other jobs read the same folders) stays read-only, also for a remount: of the job itself, and
+    /// of a nested container that has SYS_ADMIN. The row asks the kernel whether a write is allowed (`test -w`, which
+    /// says no on a read-only mount and on a read-only file system) and writes nothing, so a runner that fails it keeps
+    /// its artifacts whole; the job's own try is in a mount namespace of its own. The writes themselves are
+    /// [`no_write_passes_a_read_only_view`] and `runner_host`'s `fleet_a_nested_job_writes_no_read_only_folder`.
     #[test]
     fn a_read_only_mount_of_the_job_stays_read_only() {
         saman::entry(|b| {
-            let read_only: Vec<String> = mounts(b)
-                .into_iter()
-                .filter(|(at, options, _)| {
-                    (at.starts_with("/art/")
-                        || at.starts_with("/cache-gate/")
-                        || at.starts_with("/work/")
-                        || at == sleipnir::gitro::GIT_OBJECTS_INSIDE)
-                        && options.split(',').any(|o| o == "ro")
-                })
-                .map(|(at, _, _)| at)
-                .collect();
-            for at in ["/art/", "/work/.git", sleipnir::gitro::GIT_OBJECTS_INSIDE] {
+            let all = mounts(b);
+            let looked: Vec<&Mounted> = all.iter().filter(|m| !jobs_own(m, &all)).collect();
+            let read_only: Vec<&str> = looked.iter().map(|m| m.at.as_str()).collect();
+            for at in [
+                "/art/fleet-base",
+                "/art/fleet-runner-image",
+                "/work/.git",
+                sleipnir::gitro::GIT_OBJECTS_INSIDE,
+            ] {
                 assert!(
                     read_only.iter().any(|m| m.starts_with(at)),
                     "no read-only mount at {at}: {read_only:?}"
                 );
             }
-            // `rw` is what the row looks for: the mount's options after the try, read in the namespace of the try
             let remount = |at: &str| {
                 format!(
-                    "command -v mount > /dev/null && echo tried; mount -o remount,bind,rw {at}; \
-                     while read -r _ _ _ _ p o _; do [ \"$p\" != {at} ] || echo \"options $o\"; done < /proc/self/mountinfo"
+                    "command -v mount > /dev/null && [ -e {at} ] && echo tried; mount -o remount,rw {at}; \
+                     mount -o remount,bind,rw {at}; if [ -w {at} ]; then echo writable; fi"
                 )
             };
             let writable = |said: &str| {
-                assert!(said.lines().any(|l| l == "tried"), "no `mount` here: {said}");
-                let options: Vec<&str> = said
-                    .lines()
-                    .filter_map(|l| l.strip_prefix("options "))
-                    .collect();
-                assert!(!options.is_empty(), "the mount is not there: {said}");
-                options.iter().any(|o| o.split(',').any(|w| w == "rw"))
+                assert!(
+                    said.lines().any(|l| l == "tried"),
+                    "no `mount` here, or nothing at the mount point: {said}"
+                );
+                said.lines().any(|l| l == "writable")
             };
             let mut open = vec![];
             for at in &read_only {
@@ -265,9 +321,84 @@ mod nested {
             }
             assert!(
                 open.is_empty(),
-                "read-only mounts of the job became writable:\n{}",
-                open.join("\n")
+                "read-only mounts of the job became writable:\n{}\nthe row looked at: {looked:#?}\nof the mounts in /run: {:#?}",
+                open.join("\n"),
+                all.iter()
+                    .filter(|m| m.at.starts_with("/run"))
+                    .collect::<Vec<_>>()
             );
+        })
+        .unwrap();
+    }
+
+    /// Row 9b with real writes, on two folders that the row makes: one behind a read-only view, mounted with the runner's
+    /// own option, and one behind a read-only bind. The job itself and a nested container with SYS_ADMIN try every way of
+    /// `write-read-only.sh`. The bind's folder changes, so the tries are good ones; the view's folder does not.
+    #[test]
+    fn no_write_passes_a_read_only_view() {
+        use sleipnir::linux::ownmount::{OwnMount, options, point};
+        const TRY: &str = include_str!("data/write-read-only.sh");
+        saman::entry(|b| {
+            for (who, nested) in [("job", false), ("container", true)] {
+                let dir = std::env::temp_dir().join(format!("view-row-{who}"));
+                let shared = |kind: &str| {
+                    let d = dir.join(kind);
+                    eitri::fs::create_dir_all(b, &d).unwrap();
+                    eitri::fs::write(b, d.join("f"), b"whole").unwrap();
+                    d
+                };
+                let (viewed, bound) = (shared("viewed"), shared("bound"));
+                let m = OwnMount {
+                    lowers: vec![viewed.clone()],
+                    upper: None,
+                    work: dir.join("ro/0"),
+                    file: None,
+                };
+                let (view, bind) = (point(&m.work), dir.join("bind"));
+                for d in [&m.work, &view, &bind] {
+                    eitri::fs::create_dir_all(b, d).unwrap();
+                }
+                let (view, bind) = (view.to_str().unwrap(), bind.to_str().unwrap());
+                let opts = options(&m, None).unwrap();
+                for args in [
+                    vec!["-t", "overlay", "overlay", "-o", &opts, view],
+                    vec!["--bind", bound.to_str().unwrap(), bind],
+                    vec!["-o", "remount,bind,ro", bind],
+                ] {
+                    let o = run(b, "mount", &args);
+                    assert!(o.status.success(), "{args:?}: {}", text(&o));
+                }
+                let said = if nested {
+                    let (v, w) = (format!("{view}:/v:ro"), format!("{bind}:/b:ro"));
+                    let args = [
+                        "--network=none",
+                        "--cap-add=SYS_ADMIN",
+                        "--security-opt=unmask=ALL",
+                        "-v",
+                        &v,
+                        "-v",
+                        &w,
+                    ];
+                    in_nested(b, &args, &format!("set -- /v /b\n{TRY}"))
+                } else {
+                    text(&run(
+                        b,
+                        "unshare",
+                        &["--mount", "bash", "-c", TRY, "try", view, bind],
+                    ))
+                };
+                for at in [view, bind] {
+                    let o = run(b, "umount", &[at]);
+                    assert!(o.status.success(), "{}", text(&o));
+                }
+                assert!(said.lines().any(|l| l == "ended"), "{who}: {said}");
+                let now = |d: &Path| {
+                    let f = eitri::read_string(b, &d.join("f"), eitri::SMALL_FILE).unwrap();
+                    (f.trim().to_string(), eitri::fs::present(b, d.join("new")))
+                };
+                assert_eq!(now(&bound), ("bad".into(), true), "{who}, the bind: {said}");
+                assert_eq!(now(&viewed), ("whole".into(), false), "{who}: {said}");
+            }
         })
         .unwrap();
     }

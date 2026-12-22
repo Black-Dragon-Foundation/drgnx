@@ -58,6 +58,7 @@ pub use forseti::outputs::OUTPUTS_INSIDE;
 
 mod conf;
 pub mod nested;
+mod roviews;
 pub mod trace;
 pub use conf::{allowed_for, fs_matrix, kvm_projects};
 /// Where `drgnx-key` appears.
@@ -215,16 +216,18 @@ pub fn own_mounts(req: &ContainerReq) -> Vec<crate::linux::ownmount::OwnMount> {
     if let (Some(o), false) = (&m.overlay, m.writes_tree) {
         out.push(OwnMount {
             lowers: vec![req.worktree.clone()],
-            upper: o.upper.clone(),
+            upper: Some(o.upper.clone()),
             work: o.work.clone(),
+            file: None,
         });
     }
     for o in &m.outputs {
         if let Some(l) = &o.layer {
             out.push(OwnMount {
                 lowers: vec![o.host.clone()],
-                upper: l.upper.clone(),
+                upper: Some(l.upper.clone()),
                 work: l.work.clone(),
+                file: None,
             });
         }
     }
@@ -235,8 +238,9 @@ pub fn own_mounts(req: &ContainerReq) -> Vec<crate::linux::ownmount::OwnMount> {
         {
             out.push(OwnMount {
                 lowers: vec![host.clone()],
-                upper: upper.clone(),
+                upper: Some(upper.clone()),
                 work: work.clone(),
+                file: None,
             });
         }
     }
@@ -378,6 +382,9 @@ pub struct RunnerArgs {
     pub tmp: Option<PathBuf>,
     /// The view of an output-keyed stage's test processes: the wrapper and its table, mounted read-only. A runner only.
     pub view: Option<ViewMounts>,
+    /// The attempt's folder for the read-only views of a `nested-containers` job ([`roviews`]); such a job is refused
+    /// without it. A runner only.
+    pub views: Option<PathBuf>,
 }
 
 /// The job's own copy of the `drgnx-view` binary on the host, and the folder of its view table: mounted `ro,Z` at
@@ -416,6 +423,7 @@ impl RunnerArgs {
             installed_bundle: None,
             tmp: None,
             view: None,
+            views: None,
         }
     }
 
@@ -433,6 +441,7 @@ impl RunnerArgs {
             installed_bundle: None,
             tmp: None,
             view: None,
+            views: None,
         }
     }
 }
@@ -791,7 +800,11 @@ impl Feature {
 pub const SANDBOX_ARGS: [&str; 2] = ["--security-opt=unmask=ALL", "--security-opt=label=disable"];
 
 /// The `podman run` arguments for the features REQ asks for: each only when RA allows it, else a refusal.
-fn feature_args(req: &ContainerReq, ra: &RunnerArgs) -> Result<Vec<OsString>, Refusal> {
+fn feature_args(
+    req: &ContainerReq,
+    ra: &RunnerArgs,
+    binds: &mut roviews::Binds,
+) -> Result<Vec<OsString>, Refusal> {
     let mut a: Vec<OsString> = vec![];
     for f in &req.features {
         // the matrix and the installed bundle are the runner's own: no per-project opt-in
@@ -835,7 +848,7 @@ fn feature_args(req: &ContainerReq, ra: &RunnerArgs) -> Result<Vec<OsString>, Re
                     .as_deref()
                     .ok_or_else(|| refuse("this runner runs from no bundle folder"))?;
                 a.push("-v".into());
-                a.push(format!("{}:{INSTALLED_BUNDLE_INSIDE}:ro,z", mount_source(dir)?).into());
+                a.push(binds.ro(dir, INSTALLED_BUNDLE_INSIDE, 'z')?);
                 a.push("-e".into());
                 a.push(format!("DRGNX_TEST_INSTALLED_BUNDLE={INSTALLED_BUNDLE_INSIDE}").into());
                 continue;
@@ -863,6 +876,27 @@ fn feature_args(req: &ContainerReq, ra: &RunnerArgs) -> Result<Vec<OsString>, Re
 
 /// The `podman run` arguments (without the program) for REQ under CAPS, placed by RA.
 pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsString>, Refusal> {
+    built(req, caps, ra).map(|(args, _)| args)
+}
+
+/// [`argv`], with every mount that the runner makes itself before the container starts: the writable layers
+/// ([`own_mounts`]), then the read-only views of a `nested-containers` job. With none the arguments are `podman run`'s,
+/// else `podman create`'s.
+pub fn built(
+    req: &ContainerReq,
+    caps: &Caps,
+    ra: &RunnerArgs,
+) -> Result<(Vec<OsString>, Vec<crate::linux::ownmount::OwnMount>), Refusal> {
+    let nested = req.features.contains(&Feature::NestedContainers);
+    let mut binds = roviews::Binds::new(match (nested, &ra.views) {
+        (false, _) => None,
+        (true, Some(dir)) => Some(dir.clone()),
+        (true, None) => {
+            return Err(refuse(
+                "a nested-containers job needs a folder for its read-only views",
+            ));
+        }
+    });
     if req.argv.is_empty() || req.argv[0].is_empty() {
         return Err(refuse_job("a container job needs a command"));
     }
@@ -897,16 +931,16 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
     };
     // a container with layers of the runner's own is made first and started after their mounts (`ownmount`): the mounts
     // carry its mount label, which podman picks at the create
-    let own = !own_mounts(req).is_empty();
+    let mut own = own_mounts(req);
     let mut a: Vec<OsString> = [
-        if own { "create" } else { "run" },
+        "run",
         "--rm",
         "--name",
         &name_of(&ra.name_prefix, &req.job)?,
         "--pull=never",
         // a nested-containers job is id 0 of podman's default rootless map, so id 0 is the runner's user (keep-id maps
         // it to a subuid); the feature's grant is checked in `feature_args`, which refuses the job without it
-        if req.features.contains(&Feature::NestedContainers) {
+        if nested {
             nested::NESTED_USER
         } else {
             "--userns=keep-id"
@@ -966,7 +1000,7 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
         a.push("--label".into());
         a.push(format!("drgnx.runner={hub}").into());
     }
-    a.extend(feature_args(req, ra)?);
+    a.extend(feature_args(req, ra, &mut binds)?);
     a.push(
         match sidecar {
             Some(s) => format!("--network=container:{s}"),
@@ -998,7 +1032,7 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
             a.push(match (&m.overlay, m.writes_tree) {
                 (_, true) => format!("{source}:{WORK}:rw,Z").into(),
                 (Some(o), false) => own_volume(&req.worktree, &o.upper, &o.work, WORK)?.into(),
-                (None, false) => format!("{source}:{WORK}:ro,z").into(),
+                (None, false) => binds.ro(&req.worktree, WORK, 'z')?,
             });
             // the stage's declared outputs, each at its fixed path; how the tool finds one is the stage's own `env`
             // and argv (from its preset), never the builder's
@@ -1029,17 +1063,10 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                     ));
                 }
                 a.push("-v".into());
-                a.push(format!("{}:{GIT_DIR_INSIDE}:ro,z", mount_source(&g.dir)?).into());
+                a.push(binds.ro(&g.dir, GIT_DIR_INSIDE, 'z')?);
                 // the objects its alternates name: the host path of the mirror is not in the container
                 a.push("-v".into());
-                a.push(
-                    format!(
-                        "{}:{}:ro,z",
-                        mount_source(&g.objects)?,
-                        crate::gitro::GIT_OBJECTS_INSIDE
-                    )
-                    .into(),
-                );
+                a.push(binds.ro(&g.objects, crate::gitro::GIT_OBJECTS_INSIDE, 'z')?);
             }
             if let Some(j) = &m.jobserver {
                 a.push("-v".into());
@@ -1058,9 +1085,9 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                 a.push(format!("--security-opt={}", trace::label_arg()).into());
                 // read-only: the shim is run, and `connect` on a socket needs no write on its file system
                 a.push("-v".into());
-                a.push(format!("{}:{}:ro,z", mount_source(&t.shim)?, trace::SHIM_INSIDE).into());
+                a.push(binds.ro_file(&t.shim, trace::SHIM_INSIDE, 'z')?);
                 a.push("-v".into());
-                a.push(format!("{}:{}:ro,z", mount_source(&t.sock)?, trace::SOCK_INSIDE).into());
+                a.push(binds.ro_file(&t.sock, trace::SOCK_INSIDE, 'z')?);
             }
             for c in &m.caches {
                 let inside = &c.inside;
@@ -1087,8 +1114,9 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                 // `z`, never `Z`: the project's jobs that run at once share the folder, and `Z` takes its label from
                 // every other running one (they then cannot make a new file in it)
                 a.push(format!("{}:{inside}:rw,z", mount_source(&c.host)?).into());
-                // an author's job reads the gate's partition, never writes it
-                if let Some((gate, name)) = &c.gate_ro {
+                // an author's job reads the gate's partition, never writes it. A nested-containers job does not get it: a
+                // gate's jobs write there while it runs, and the lower folder of a view may not change
+                if let (false, Some((gate, name))) = (nested, &c.gate_ro) {
                     let at = format!("{GATE_CACHE_INSIDE}/{name}");
                     if !word(name) || !under(GATE_CACHE_INSIDE, &at) {
                         return Err(refuse_job(format!(
@@ -1096,7 +1124,7 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                         )));
                     }
                     a.push("-v".into());
-                    a.push(format!("{}:{at}:ro,z", mount_source(gate)?).into());
+                    a.push(binds.ro(gate, &at, 'z')?);
                 }
             }
             // the artifacts the job uses: read-only, each at its own path
@@ -1110,7 +1138,7 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                             )));
                         }
                         a.push("-v".into());
-                        a.push(format!("{}:{at}:ro,z", mount_source(host)?).into());
+                        a.push(binds.ro(host, &at, 'z')?);
                     }
                     UseMount::Image { id, name } => {
                         let at = format!("{ART_INSIDE}/{name}");
@@ -1131,7 +1159,7 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                             )));
                         }
                         a.push("-v".into());
-                        a.push(format!("{}:{inside}:ro,z", mount_source(host)?).into());
+                        a.push(binds.ro(host, &inside, 'z')?);
                     }
                     // the runner's own mount: the artifact is the lower layer and is never written; the changes are
                     // the attempt's own folders
@@ -1183,14 +1211,14 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
     }
     if let Some(k) = &req.keys {
         a.push("-v".into());
-        a.push(format!("{}:{KEY_HELPER}:ro,Z", mount_source(&k.helper)?).into());
+        a.push(binds.ro_file(&k.helper, KEY_HELPER, 'Z')?);
     }
     // the view of the test processes: the wrapper and the table the runner wrote (read-only, as the keys' helper is)
     if let Some(v) = &ra.view {
         a.push("-v".into());
-        a.push(format!("{}:{VIEW_HELPER}:ro,Z", mount_source(&v.helper)?).into());
+        a.push(binds.ro_file(&v.helper, VIEW_HELPER, 'Z')?);
         a.push("-v".into());
-        a.push(format!("{}:{VIEW_TABLE}:ro,Z", mount_source(&v.table)?).into());
+        a.push(binds.ro(&v.table, VIEW_TABLE, 'Z')?);
         a.push("-v".into());
         a.push(format!("{}:{VIEW_FAILURES}:rw,Z", mount_source(&v.failures)?).into());
         a.push("-v".into());
@@ -1248,7 +1276,11 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
         ),
         None => a.extend(req.argv.iter().map(OsString::from)),
     }
-    Ok(a)
+    own.append(&mut binds.views);
+    if !own.is_empty() {
+        a[0] = "create".into();
+    }
+    Ok((a, own))
 }
 
 /// Where an image build sees the runner's package cache (the recipe's scripts read this path).
@@ -1456,6 +1488,7 @@ mod tests {
     use argv::{TAG, caps, on_runner, rcaps, req, strs, with_runner};
     mod fs_layers;
     mod rk;
+    mod roviews;
     mod run_limit;
     mod store_mounts;
 }

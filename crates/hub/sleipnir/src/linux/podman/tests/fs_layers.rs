@@ -163,18 +163,21 @@ fn a_runner_jobs_layers_are_its_own_mounts_bound_in() {
         vec![
             OwnMount {
                 lowers: vec!["/r/slots/k1".into()],
-                upper: "/r/jobs/j/a1/stage.upper".into(),
+                upper: Some("/r/jobs/j/a1/stage.upper".into()),
                 work: "/r/jobs/j/a1/stage.work".into(),
+                file: None,
             },
             OwnMount {
                 lowers: vec!["/r/pool/p/o1/data".into()],
-                upper: l.upper.clone(),
+                upper: Some(l.upper.clone()),
                 work: l.work.clone(),
+                file: None,
             },
             OwnMount {
                 lowers: vec!["/r/artifacts/p@fetch@k".into()],
-                upper: "/r/jobs/j/a1/cow/deps/upper".into(),
+                upper: Some("/r/jobs/j/a1/cow/deps/upper".into()),
                 work: "/r/jobs/j/a1/cow/deps/work".into(),
+                file: None,
             },
         ]
     );

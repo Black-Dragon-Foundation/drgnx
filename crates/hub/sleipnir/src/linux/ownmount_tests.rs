@@ -3,9 +3,119 @@ use super::*;
 fn layer(dir: &Path) -> OwnMount {
     OwnMount {
         lowers: vec![dir.join("data")],
-        upper: dir.join("upper"),
+        upper: Some(dir.join("upper")),
         work: dir.join("work"),
+        file: None,
     }
+}
+
+/// The folders of M that a mount needs, made.
+fn made_folders(b: &saman::Blocking, m: &OwnMount) {
+    for f in m.upper.iter().chain([&m.work]) {
+        eitri::fs::create_dir_all(b, f).unwrap();
+    }
+}
+
+// [D] pure: a read-only view has no upper folder; its empty work folder is the second lower that the kernel wants, and
+// nothing in it is `volatile`, for nothing is written.
+#[test]
+fn a_view_is_an_overlay_with_no_upper_folder() {
+    let m = OwnMount {
+        lowers: vec!["/r/artifacts/a".into()],
+        upper: None,
+        work: "/r/jobs/j.1/ro/0".into(),
+        file: None,
+    };
+    assert_eq!(
+        options(&m, None).unwrap(),
+        "lowerdir+=/r/artifacts/a,lowerdir+=/r/jobs/j.1/ro/0,ro,userxattr"
+    );
+}
+
+// [D] The kernel, with the option that `options` builds: root of the namespace that made the mounts takes the read-only
+// flag off a bind mount and writes the folder (what a `nested-containers` job did, row 9b of 2026-12-22), and no remount
+// and no new bind of a view writes the folder under it.
+#[cfg(target_os = "linux")]
+#[test]
+fn no_remount_makes_a_view_writable() {
+    let m = OwnMount {
+        lowers: vec![PathBuf::from("l")],
+        upper: None,
+        work: PathBuf::from("w"),
+        file: None,
+    };
+    let opts = options(&m, None).unwrap();
+    let script = r#"cd "$1" && mkdir l w m p b n && echo whole > l/f && echo whole > p/f || exit 3
+mount -t overlay overlay -o "$2" m || exit 4
+mount --bind p b && mount -o remount,bind,ro b || exit 5
+echo bad > b/f && exit 6
+for at in m b; do
+  mount -o remount,rw $at
+  mount -o remount,bind,rw $at
+  echo bad > $at/f
+  mount --bind $at n && mount -o remount,bind,rw n
+  echo bad > n/f; touch n/new
+  umount n
+done 2>/dev/null
+echo "view $(cat l/f) $(ls l | wc -l)"
+echo "bind $(cat p/f) $(ls p | wc -l)""#;
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let at = d.path().to_str().unwrap();
+        let out = crate::tool::limited(
+            b,
+            Path::new("unshare"),
+            &["-Urm", "sh", "-c", script, "sh", at, opts.as_str()],
+            &[],
+            std::time::Duration::from_secs(60),
+        )
+        .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(
+            text,
+            "view whole 1\nbind bad 2\n",
+            "{:?}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    })
+    .unwrap();
+}
+
+// [D] An overlay's lower is a folder, so the view of one file has a lower folder of its own with a link to the file. The
+// create finds the file's name at the mount point (podman looks at each bind source), and a second create of the same
+// attempt finds the link made. `sh` stands for podman and does the same look.
+#[test]
+fn a_view_of_one_file_has_a_folder_of_its_own() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("drgnx-key");
+        eitri::fs::write(b, &file, b"key").unwrap();
+        let m = [OwnMount {
+            lowers: vec![d.path().join("ro/0.file")],
+            upper: None,
+            work: d.path().join("ro/0"),
+            file: Some(file),
+        }];
+        let shown = point(&m[0].work).join("drgnx-key");
+        let create = [
+            "-c".to_string(),
+            "[ -f \"$1\" ] || { echo \"$1: no such file\" >&2; exit 125; }; echo id1".to_string(),
+            "sh".to_string(),
+            shown.display().to_string(),
+        ];
+        for _ in 0..2 {
+            let id = made(b, Path::new("sh"), &create, &[], &m);
+            assert_eq!(id.as_deref().map_err(|e| e.to_string()), Ok("id1"));
+        }
+        let names: Vec<_> = eitri::fs::read_dir(b, &m[0].lowers[0])
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["drgnx-key"], "the lower holds the file and no more");
+        assert!(eitri::fs::read_dir(b, &m[0].work).unwrap().next().is_none());
+    })
+    .unwrap();
 }
 
 // [D] A layer's unmount writes none of the file system's dirty pages: the runner's own mount is `volatile`, so the
@@ -17,8 +127,9 @@ fn layer(dir: &Path) -> OwnMount {
 fn an_own_layer_unmount_writes_no_dirty_pages() {
     let m = OwnMount {
         lowers: vec![PathBuf::from("l")],
-        upper: PathBuf::from("u"),
+        upper: Some(PathBuf::from("u")),
         work: PathBuf::from("w"),
+        file: None,
     };
     let opts = options(&m, None).unwrap();
     let script = r#"set -u
@@ -94,9 +205,7 @@ fn a_layer_work_folder_is_mounted_once() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let m = layer(d.path());
-        for f in [&m.upper, &m.work] {
-            eitri::fs::create_dir_all(b, f).unwrap();
-        }
+        made_folders(b, &m);
         let at = mount(b, &m, None).unwrap();
         assert_eq!(at, d.path().join("work.mnt"));
         assert!(eitri::fs::present(b, at.join(TEST_MARK)), "mounted");
@@ -144,16 +253,15 @@ fn a_layer_is_mounted_again_with_a_new_work_folder() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let m = layer(d.path());
-        for f in [&m.upper, &m.work] {
-            eitri::fs::create_dir_all(b, f).unwrap();
-        }
+        made_folders(b, &m);
         let at = mount(b, &m, None).unwrap();
-        eitri::replace_file(b, &m.upper.join("built"), b"1").unwrap();
+        let built = m.upper.as_ref().unwrap().join("built");
+        eitri::replace_file(b, &built, b"1").unwrap();
         unmount(b, &at);
         renew(b, std::slice::from_ref(&m)).unwrap();
         let again = mount(b, &m, None);
         assert!(again.is_ok(), "the job's own mount: {again:?}");
-        assert!(eitri::fs::present(b, m.upper.join("built")));
+        assert!(eitri::fs::present(b, &built));
     })
     .unwrap();
 }

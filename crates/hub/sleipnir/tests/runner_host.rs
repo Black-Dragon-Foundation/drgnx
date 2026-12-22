@@ -80,10 +80,14 @@ fn base_ref(b: &saman::Blocking) -> String {
 }
 
 fn caps(b: &saman::Blocking, memory: &str) -> Caps {
+    caps_of(base_ref(b), memory)
+}
+
+fn caps_of(image: String, memory: &str) -> Caps {
     Caps {
         images: vec![ContainerImage {
             name: "base".into(),
-            image: base_ref(b),
+            image,
         }],
         memory: memory.into(),
         cpus: Some(1),
@@ -781,6 +785,237 @@ fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
         "the layers go"
     );
 }).unwrap();
+}
+
+/// The image ID that `podman import -q` printed, as the hub names an image: podman puts `sha256:` in front.
+fn plain_id(printed: &str) -> String {
+    printed.trim_start_matches("sha256:").to_string()
+}
+
+/// The folders of `fleet_a_nested_job_writes_no_read_only_folder`'s job, and what it is started with: SCRIPT as job ID in
+/// J, with the folders ART, GIT and OBJECTS and the image IMAGE read-only, under LAYER.
+struct WriteRow<'a> {
+    id: &'a str,
+    j: &'a JobDir,
+    art: &'a Path,
+    git: &'a Path,
+    objects: &'a Path,
+    image: &'a str,
+    layer: &'a sleipnir::linux::overlay::Overlay,
+    script: &'a str,
+}
+
+impl WriteRow<'_> {
+    /// Where the job sees its read-only mounts, in the order of `art`, `git`, `objects`, `image`.
+    const INSIDE: [&str; 4] = [
+        "/art/shared",
+        podman::GIT_DIR_INSIDE,
+        sleipnir::gitro::GIT_OBJECTS_INSIDE,
+        "/art/image",
+    ];
+
+    /// How the job starts under CAPS, as `serve` starts it.
+    fn start(&self, caps: &Caps) -> villa::Result<(Vec<String>, Option<OwnStart>)> {
+        use podman::{Feature, UseMount};
+        const TRY: &str = include_str!("data/write-read-only.sh");
+        let req = ContainerReq {
+            features: vec![Feature::NestedContainers],
+            image: "base".into(),
+            argv: ["bash", "-c", self.script, TRY].map(String::from).to_vec(),
+            worktree: self.j.source.clone(),
+            subdir: PathBuf::new(),
+            job: self.id.into(),
+            net: false,
+            keys: None,
+            runner: Some(RunnerMounts {
+                writes_tree: false,
+                overlay: Some(self.layer.clone()),
+                outputs: vec![],
+                caches: vec![],
+                git_ro: Some(sleipnir::gitro::GitRo {
+                    dir: self.git.into(),
+                    objects: self.objects.into(),
+                }),
+                jobserver: None,
+                trace: None,
+                uses: vec![
+                    UseMount::Dir {
+                        host: self.art.into(),
+                        name: "shared".into(),
+                    },
+                    UseMount::Image {
+                        id: self.image.into(),
+                        name: "image".into(),
+                    },
+                ],
+                out: None,
+                env: vec![],
+            }),
+        };
+        let slice = slices::job_slice(ROOT, self.id).unwrap();
+        let mut ra = RunnerArgs::runner(PREFIX, "hubtest", &slice);
+        ra.allowed = vec![Feature::NestedContainers];
+        ra.views = Some(self.j.dir.join("ro"));
+        container_start(&req, caps, &ra, &format!("{PREFIX}-{}", self.id))
+    }
+}
+
+/// The job of `fleet_a_nested_job_writes_no_read_only_folder` starts: its request is one that the argument builder takes,
+/// with the ID as podman prints it. It starts no container, so each test run has it, not only the fleet's.
+#[test]
+fn the_write_rows_job_is_a_request_the_builder_takes() {
+    saman::entry(|b| {
+        let j = job_dir(b);
+        let layer = sleipnir::linux::overlay::make(b, &j.dir, "tree").unwrap();
+        let hex = "9f".repeat(32);
+        let caps = caps_of(
+            format!("registry.fedoraproject.org/fedora@sha256:{hex}"),
+            "256M",
+        );
+        let (art, git, objects) = (j.dir.join("art"), j.dir.join("git"), j.dir.join("objects"));
+        let row = WriteRow {
+            id: "v1",
+            j: &j,
+            art: &art,
+            git: &git,
+            objects: &objects,
+            image: &plain_id(&format!("sha256:{hex}")),
+            layer: &layer,
+            script: "true",
+        };
+        let own = row.start(&caps).unwrap().1.unwrap();
+        // the three folders behind views, the tree under its layer, the image as podman's own mount
+        let views: Vec<_> = own.mounts.iter().filter(|m| m.upper.is_none()).collect();
+        for d in [&art, &git, &objects] {
+            assert!(views.iter().any(|m| &m.lowers[0] == d), "{views:?}");
+        }
+        assert_eq!((views.len(), own.mounts.len()), (3, 4), "{:?}", own.mounts);
+        let image = format!("source={hex},destination=/art/image,rw=false");
+        assert!(
+            own.create.iter().any(|a| a.contains(&image)),
+            "{:?}",
+            own.create
+        );
+    })
+    .unwrap();
+}
+
+/// [C] (row 9b of the nested-containers design) A job with `nested-containers`, started as `serve` starts it, tries each
+/// way of `write-read-only.sh` on every read-only folder it has: as the job, in a mount namespace of its own with the
+/// same capabilities, and in a user namespace of its own. The folders are the row's own, and it reads them on the
+/// runner, outside the job: none changed. The same container with plain read-only binds of folders like them changes
+/// each one, so the tries are good ones there. The image has no such control: podman makes the job's mount of it
+/// read-only in both containers, and no plain writable form of that mount is known. No view stays mounted.
+#[test]
+#[ignore = "runner-host"]
+fn fleet_a_nested_job_writes_no_read_only_folder() {
+    saman::entry(|b| {
+        slices::ensure_tree(b, ROOT).unwrap();
+        // an image of one layer that holds the same file as each folder
+        let made = job_dir(b);
+        let (root, tar) = (made.dir.join("root"), made.dir.join("image.tar"));
+        eitri::fs::create_dir_all(b, &root).unwrap();
+        eitri::fs::write(b, root.join("f"), b"whole").unwrap();
+        let tar = tar.to_str().unwrap();
+        run(b, "tar", &["-C", root.to_str().unwrap(), "-cf", tar, "."]);
+        let image = run(b, "podman", &["import", "-q", tar, "localhost/try:1"]);
+        let image = plain_id(&image);
+        // what the image holds, read on the runner through a mount of it that no job has
+        let image_now = || {
+            let script = "m=$(podman image mount \"$1\") || exit 1; cat \"$m/f\"; echo; ls -A \"$m\"; \
+                          podman image unmount \"$1\" > /dev/null";
+            run(
+                b,
+                "podman",
+                &["unshare", "sh", "-c", script, "sh", &image],
+            )
+        };
+        let whole = image_now();
+        assert!(whole.starts_with("whole\n"), "{whole}");
+        for (id, viewed) in [("v1", true), ("v2", false)] {
+            let j = job_dir(b);
+            let folder = |name: &str| {
+                let d = j.dir.join(name);
+                eitri::fs::create_dir_all(b, &d).unwrap();
+                eitri::fs::write(b, d.join("f"), b"whole").unwrap();
+                d
+            };
+            let (art, git, objects) = (folder("art"), folder("git"), folder("objects"));
+            let layer = sleipnir::linux::overlay::make(b, &j.dir, "tree").unwrap();
+            let inside = WriteRow::INSIDE.join(" ");
+            // the job's own namespace last: a try there takes the mounts away for the next one
+            let script = format!(
+                "for how in 'unshare --mount' 'unshare --user --map-root-user --mount' ''; do \
+                 echo \"how $how\"; $how bash -c \"$0\" try {inside}; done"
+            );
+            let row = WriteRow {
+                id,
+                j: &j,
+                art: &art,
+                git: &git,
+                objects: &objects,
+                image: &image,
+                layer: &layer,
+                script: &script,
+            };
+            let name = format!("{PREFIX}-{id}");
+            let (argv, own) = row.start(&caps(b, "256M")).unwrap();
+            let mut own = own.unwrap();
+            if !viewed {
+                // the binds of the folders themselves, as every job had them
+                for m in own.mounts.iter().filter(|m| m.upper.is_none()) {
+                    let (from, to) = (sleipnir::linux::ownmount::point(&m.work), &m.lowers[0]);
+                    for a in &mut own.create {
+                        *a = a.replace(
+                            &format!("{}:", from.display()),
+                            &format!("{}:", to.display()),
+                        );
+                    }
+                }
+                own.mounts.retain(|m| m.upper.is_some());
+            }
+            let said =
+                sleipnir::linux::ownmount::before_the_job(b, &own.create, &own.mounts, || {
+                    let out = sleipnir::tool::limited(
+                        b,
+                        Path::new("podman"),
+                        &argv[1..],
+                        &[],
+                        TOOL_LIMIT,
+                    )?;
+                    Ok(format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&out.stdout),
+                        String::from_utf8_lossy(&out.stderr)
+                    ))
+                })
+                .unwrap();
+            // each of the three ran to its end on each of the four mounts
+            assert_eq!(said.lines().filter(|l| *l == "ended").count(), 3, "{said}");
+            assert_eq!(
+                said.lines().filter(|l| l.starts_with("tried ")).count(),
+                12,
+                "{said}"
+            );
+            for d in [&art, &git, &objects] {
+                let f = eitri::read_string(b, &d.join("f"), eitri::SMALL_FILE).unwrap();
+                let now = (f.trim(), eitri::fs::present(b, d.join("new")));
+                let want = if viewed {
+                    ("whole", false)
+                } else {
+                    ("bad", true)
+                };
+                assert_eq!(now, want, "{} (views: {viewed}): {said}", d.display());
+            }
+            // the image too: it is podman's own read-only mount, the same in both containers
+            assert_eq!(image_now(), whole, "the image (views: {viewed}): {said}");
+            let mounts = run(b, "podman", &["unshare", "cat", "/proc/self/mountinfo"]);
+            assert!(!mounts.contains(&j.dir.display().to_string()), "{mounts}");
+            skuld::wait_until("the container gone", 120, || gone(b, &name));
+        }
+        run(b, "podman", &["rmi", &image]);
+    })
+    .unwrap();
 }
 
 /// [C] (Task 32) A job at its memory cap, with the kernel reclaiming to keep it there (`memory.events` `max` climbing)

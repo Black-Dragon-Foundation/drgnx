@@ -1557,8 +1557,9 @@ fn a_restart_unmounts_the_own_mount_of_a_layer_no_job_holds() {
         let layer = l.layer.clone().unwrap();
         let own = crate::linux::ownmount::OwnMount {
             lowers: vec![l.path.clone()],
-            upper: layer.upper.clone(),
+            upper: Some(layer.upper.clone()),
             work: layer.work.clone(),
+            file: None,
         };
         let at = crate::linux::ownmount::mount(b, &own, None).unwrap();
         let mark = at.join(crate::linux::ownmount::TEST_MARK);

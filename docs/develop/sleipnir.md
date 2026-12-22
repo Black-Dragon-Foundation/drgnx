@@ -286,6 +286,31 @@ mark in place of the mount and never run podman; the whole path with real podman
 unmount, and a command before the job) is `runner_host`'s `fleet_a_stage_writes_its_tree_in_its_own_layer`, a row of the
 `fleet` stage. The fake runner has no SELinux, so the label is proven only on a machine that enforces it.
 
+**The read-only views of a `nested-containers` job** (`podman::roviews`, `OwnMount` with no `upper`). Such a job is root of
+podman's own user namespace, so its mounts are not locked: with SYS_ADMIN it takes the read-only flag off a bind mount
+(`mount -o remount,bind,rw`), and other jobs read the same folders. So each read-only bind of the argv builder goes
+through `roviews::Binds`, which for this job gives the mount point of an overlay with no upper folder. The kernel makes
+such a file system read-only, and no flag of a mount changes that.
+- The option is `lowerdir+=FOLDER,lowerdir+=WORK,ro,userxattr`: the kernel mounts no overlay without an upper folder on
+  fewer than two lower ones, so the view's empty work folder is the second. The views are `ro/N.mnt` in the attempt
+  folder. They are mounted, recorded and unmounted as the layers above are: at the end, at a stop and at a restart.
+- The folders: the artifacts (`/art/NAME`, and `/work/AT`), `/work/.git`, `/gitobjects`, the installed bundle, the
+  view's table, and a source with no layer. One file (`drgnx-key`, `drgnx-view`) is a view of a folder with only a link
+  to it. An `image` use needs none: podman mounts it as an overlay with no upper folder itself.
+- The lower folder of a mounted overlay may not change (the kernel's overlayfs page: the behaviour is then undefined). A
+  committed artifact and a release's bundle never change. The mirror's objects do, so the job gets a copy of them, made
+  as the mirror's one writer (`Mirror::fixed_objects`; a clone on btrfs and XFS, else a copy of the bytes, some 90 MB for
+  drgnx). `/cache-gate` changes too, and is not mounted for such a job.
+- A job that has no folder for its views is refused; it never gets plain binds.
+
+Tests: `a_nested_jobs_read_only_mounts_are_views_with_no_upper_folder`, `a_nested_job_does_not_see_the_gates_cache`,
+`a_nested_job_with_no_folder_for_its_views_is_refused`, `a_view_is_an_overlay_with_no_upper_folder`,
+`no_remount_makes_a_view_writable` (a real kernel, with a plain bind beside it that does become writable),
+`a_view_of_one_file_has_a_folder_of_its_own`, `a_fixed_copy_of_the_objects_outlives_a_repack_of_the_mirror`. With real
+podman, in the `fleet` stage: `runner_host`'s `fleet_a_nested_job_writes_no_read_only_folder` (the job as `serve` starts
+it, its folders read outside it) and `nested_job`'s `no_write_passes_a_read_only_view` (a nested container with
+SYS_ADMIN), both with `tests/data/write-read-only.sh`.
+
 **A stage's own layer** (`linux::overlay`; hub.md, "Runners: the tree a stage writes"). A container attempt that does
 not write its private copy mounts the slot as the read-only lower layer of the runner's own overlay (below), with the
 upper and work folders `tree.upper` and `tree.work` in its attempt folder (the units listing gets its own `units.*`).
@@ -931,7 +956,8 @@ folder): `HEAD` at the commit, a copy of the slot's index, the mirror's objects 
 packed refs and tags, every file mode 0444 (folders stay removable). It is mounted read-only at `/work/.git`, with no
 `GIT_*` variable, so `git describe` and `git status` work from any folder of the source and no job can change history.
 The alternates name `/gitobjects` (`slot::GIT_OBJECTS_INSIDE`), where the container mounts the mirror's `objects`
-folder read-only: a host path is not in the container (`slot::GitRo` carries both paths to the mount). What keeps those
+folder read-only: a host path is not in the container (`slot::GitRo` carries both paths to the mount; a
+`nested-containers` job gets a copy of its own, "The read-only views"). What keeps those
 objects valid while a job reads them: the runner never prunes or repacks a mirror, only fetches and receives into it
 (git's own gc keeps every object a ref reaches, and a reader re-reads the pack list); the disk guard may remove a mirror
 only after 3 days unused (the mirror kind's `KindPolicy::idle_s`), and a mirror is in the register from the moment `Mirror::ensure` makes it (`mirror::used`, so a mirror that a sync
@@ -1206,7 +1232,8 @@ Every writable cache a job declares (a pack's `[[caches]]`, as `forseti::CacheSp
 `<root>/cache/<project>/<trust>/<role>/<name>/`, the trust being the job's (`public`, `private`, `private+keys`) and the
 role its author's or gate's. So a job never reads a cache that a job of another trust wrote, and a **gate never reads
 what an author's run wrote**: an author's job writes its own partition and also sees the gate's, read-only, at
-`/cache-gate/<name>` (`{gate:NAME}`, `Mount::gate_ro`); a gate sees only its own. Each word
+`/cache-gate/<name>` (`{gate:NAME}`, `Mount::gate_ro`; not for a job with `nested-containers`, "The read-only views"); a
+gate sees only its own. Each word
 of the path is one component: letters, digits, `_`, `-` and `.` (not first) stay, and every other byte is `%XX`. So
 no two words share a folder, and none leaves its parent.
 

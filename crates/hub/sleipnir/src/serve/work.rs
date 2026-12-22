@@ -290,7 +290,18 @@ impl Ctx {
         };
         let git_ro = if meta.spec.derived.git_ro {
             let git = dir.join("git");
-            let made = slot::git_ro(b, &git, &p, &m.git_dir, &s.commit).map_err(sync_err)?;
+            let mut made = slot::git_ro(b, &git, &p, &m.git_dir, &s.commit).map_err(sync_err)?;
+            // such a job sees the objects through an overlay, whose lower folder may not change while it is mounted
+            if meta
+                .spec
+                .features
+                .iter()
+                .any(|f| f == crate::linux::podman::Feature::NestedContainers.name())
+            {
+                made.objects = m
+                    .fixed_objects(b, &dir.join("git-objects"))
+                    .map_err(sync_err)?;
+            }
             Some(made)
         } else {
             None

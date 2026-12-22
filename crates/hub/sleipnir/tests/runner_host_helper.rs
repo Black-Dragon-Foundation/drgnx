@@ -460,6 +460,7 @@ mod relay_keys {
             installed_bundle: None,
             tmp: None,
             view: None,
+            views: None,
         }
     }
 
