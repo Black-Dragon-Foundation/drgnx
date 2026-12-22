@@ -984,7 +984,7 @@ impl<W: Write + 'static> Serve<W> {
         if !walks.is_empty() {
             // the hub gives back the jobs refused for an output folder: a job that waits for its share's folder
             // starts now, with no timer and no other job's end
-            let folders = u32::try_from(walks.len()).unwrap_or(u32::MAX);
+            let folders = walks.iter().map(|(_, id, _)| id.clone()).collect();
             if self.send(&Frame::OutputsFree { folders }) == Next::Stop {
                 return Next::Stop;
             }

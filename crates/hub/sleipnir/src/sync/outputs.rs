@@ -279,6 +279,9 @@ pub struct Pool {
     /// failure.
     #[cfg(test)]
     on_sync: Option<CopyProbe>,
+    /// A test's look at a new scratch folder when its mark is there and nothing after the mark ran.
+    #[cfg(test)]
+    on_mark: Option<CopyProbe>,
     /// A test's file system stacks this deep (none: its probe failed); a test build does not run the probe.
     #[cfg(test)]
     stack_probe: Option<u32>,
@@ -334,6 +337,8 @@ mod writers_tests;
 pub use folders::*;
 pub use layer::{End, Ended, Finish, Layer, Pooled, Why, live_layers, sweep_layers, trash_whole};
 pub use offer::keys_of;
+#[cfg(test)]
+pub use scratch::MARK;
 pub use scratch::{LeaseKind, trash_unfinished};
 
 /// A folder `select` chose and holds.
@@ -376,6 +381,8 @@ impl Pool {
             on_unlocked: None,
             #[cfg(test)]
             on_sync: None,
+            #[cfg(test)]
+            on_mark: None,
             #[cfg(test)]
             stack_probe: Some(0),
             merge: forseti::settle::Settings::default(),
@@ -711,6 +718,10 @@ impl Pool {
         eitri::fs::create_dir_all(b, dir.join("data")).map_err(|e| io_err("a new folder", e))?;
         if kind == LeaseKind::Scratch {
             scratch::mark(b, &dir)?;
+            #[cfg(test)]
+            if let Some(look) = &self.on_mark {
+                look(b, &dir)?;
+            }
         }
         let hold = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
             .map_err(|e| io_err("a folder's lock", e))?;

@@ -85,6 +85,39 @@ fn producer(b: &saman::Blocking, root: &Path, way: Method) -> (Pool, PoolSlot, s
     (p, k, lower)
 }
 
+// [D] The cleanup of ended scratch folders runs also while leases start (at a settle look), so a folder must never look ended
+// before its job had it: the cleanup runs at the moment when the mark of a new folder is there and nothing after it ran. It
+// takes no folder, and the lease has its own.
+#[test]
+fn the_cleanup_takes_no_scratch_folder_that_a_lease_just_made() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let mut p = pool(b, root.path(), 4);
+        // how many folders the cleanup took each time it ran
+        let taken = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let (at, seen) = (root.path().to_path_buf(), taken.clone());
+        p.on_mark = Some(std::sync::Arc::new(move |b, _| {
+            let mut reg = Register::open(b, &at)?;
+            saman::lock(&seen).push(super::trash_unfinished(b, &mut reg));
+            Ok(())
+        }));
+        let l = follower(b, &mut p, &key(Role::Author, None)).unwrap();
+        assert_eq!(
+            *saman::lock(&taken),
+            [0],
+            "a lease that starts is not an end"
+        );
+        assert!(eitri::fs::present(b, l.dir.join(MARK)));
+        // the same folder with no lock is an ended one
+        let dir = l.dir.clone();
+        drop(l);
+        let mut reg = Register::open(b, root.path()).unwrap();
+        assert_eq!(super::trash_unfinished(b, &mut reg), 1);
+        assert!(!eitri::fs::present(b, &dir));
+    })
+    .unwrap();
+}
+
 /// Where a job writes in L: the layer's upper, or the folder.
 fn out_of(l: &Lease) -> std::path::PathBuf {
     l.layer.as_ref().map_or(l.path.clone(), |y| y.upper.clone())

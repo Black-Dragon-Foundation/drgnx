@@ -69,7 +69,9 @@ pub use testprogress::{RunningTest, TestProgress};
 /// which the runner keeps from it) and `store` (the job store's bounds; the hub's own), and the `disk-policy` frame's
 /// policy carries `first_check_s`, `measure_budget_s` and `foreign_budget_s` (the free-space check's first time and its
 /// two budgets). The control-loops inventory's R4, R8/R9, R12 and R14. 23 was installed (c55) before them.
-pub const PROTO_VERSION: u32 = 24;
+/// 25: `outputs-free` names its folders and is sent when they can be used (after the walk), and a `refuse` may come after
+/// the attempt's `admit`, until its `started`: a job that must wait for a folder waits in the hub.
+pub const PROTO_VERSION: u32 = 25;
 
 #[cfg(test)]
 mod shape;
@@ -856,7 +858,9 @@ mod tests {
                 }),
             },
             Frame::Ceiling { mib: 26_112 },
-            Frame::OutputsFree { folders: 2 },
+            Frame::OutputsFree {
+                folders: vec!["output:p/private/author/t/target/o1".into()],
+            },
             Frame::Ping { at: 7, ms: 7_001 },
             Frame::Pong {
                 at: 8,

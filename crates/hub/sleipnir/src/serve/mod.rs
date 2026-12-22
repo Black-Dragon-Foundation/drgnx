@@ -512,6 +512,9 @@ enum Event {
     Pressure,
     /// The platform's source of presence says the machine's sessions ([`Serve::presence_event`]).
     Presence(presence::Seen),
+    /// The kernel gave the lock of this output folder: the job that still held its ended scratch lease let it go
+    /// ([`Serve::output_let`]).
+    OutputLet(String),
 }
 
 impl Event {
@@ -530,6 +533,7 @@ impl Event {
             Event::Drained => 10,
             Event::Pressure => 11,
             Event::Presence(_) => 12,
+            Event::OutputLet(_) => 13,
         }
     }
 }
@@ -1937,6 +1941,9 @@ impl<W: Write + 'static> Serve<W> {
             self.cleanup(b);
         }
     }
+
+    /// Output folder ID was let go by the job that held it after its scratch lease ended.
+    fn output_let(&mut self, _id: &str) {}
 
     /// A frame from the hub: with `--watchdog`, the heartbeat the watchdog reads (`contact` at every frame, `offer` at
     /// every offer), written at most every 5 s unless an offer came.

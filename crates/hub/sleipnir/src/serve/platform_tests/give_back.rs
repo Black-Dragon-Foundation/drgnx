@@ -1,0 +1,259 @@
+//! A job that must wait for an output folder waits in the hub, never in the runner (docs/develop/sleipnir.md, "The output
+//! pool"): the runner gives it back with `refuse` after its `admit`, and says `outputs-free` when the folder can be used.
+//! And the folder of a scratch lease that `job-exec` still held at the job's end goes when it lets go.
+//!
+//! test-pattern: [D] `serve` driven by hand over the fake platform; a folder's state is set by its record's events, and the
+//! lock that the test takes stands for job-exec's.
+
+use super::*;
+use crate::sync::outputs::{MARK, Pool, hold_for_job, key_of};
+use forseti::WaitReason;
+use forseti::disk::folder::{Event as Ev, Owner};
+
+/// The stage `build` of share `compiled`, and a stage `suite` of that share whose leases are of MODE.
+fn stages(mode: forseti::OutputsMode) -> (forseti::JobSpec, forseti::JobSpec) {
+    let mut build = spec_with_target();
+    build.derived.outputs_share = "compiled".into();
+    let mut suite = build.clone();
+    suite.name = "suite".into();
+    suite.derived.outputs_mode = mode;
+    (build, suite)
+}
+
+/// A folder that BUILD filled at the tree of the test's jobs, free and with its walk done. Its id.
+fn built(b: &saman::Blocking, root: &Path, src: &Path, build: &forseti::JobSpec) -> String {
+    let decl = build.derived.outputs[0].clone();
+    let mut pool = Pool::open(b, root, 6).unwrap();
+    let l = pool
+        .borrow_all(
+            b,
+            &[(key_of(build, &decl, &[]), decl)],
+            src,
+            ("w", &build.name, "compiled"),
+            &[],
+        )
+        .unwrap()
+        .remove(0);
+    let id = l.id.clone();
+    eitri::fs::write(b, l.path.join("built"), b"1").unwrap();
+    pool.release_with(b, l, "w", &[], None).unwrap();
+    pool.settle_writable(b);
+    id
+}
+
+fn offer(b: &saman::Blocking, s: &mut Serve<Out>, spec: &forseti::JobSpec) {
+    s.handle(
+        b,
+        Frame::Job {
+            r: jr(),
+            spec: Box::new(spec.clone()),
+            priority: forseti::Priority::P3,
+            expected: None,
+            input_key: String::new(),
+            head: None,
+            est: Default::default(),
+        },
+    );
+}
+
+fn start(b: &saman::Blocking, s: &mut Serve<Out>) {
+    s.handle(
+        b,
+        Frame::Start {
+            r: jr(),
+            image: Some("img".into()),
+            env: vec![],
+            net_hosts: vec![],
+            net: vec![],
+            pins: vec![],
+            parser: String::new(),
+        },
+    );
+}
+
+/// The folders that a `refuse` in FRAMES says the job waits for.
+fn refused_for(frames: &[Frame]) -> Vec<String> {
+    frames
+        .iter()
+        .find_map(|f| match f {
+            Frame::Refuse {
+                reason: Some(WaitReason::MergeWaiting { folders, .. }),
+                ..
+            } => Some(folders.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// The folders that FRAMES say are free.
+fn free_in(frames: &[Frame]) -> Vec<String> {
+    frames
+        .iter()
+        .filter_map(|f| match f {
+            Frame::OutputsFree { folders } => Some(folders.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// [D] (the shards of the c56 and c57 gates, 2026-12-22: 701 crates compiled again) A job of the build's share is admitted,
+/// then the merge of the build's folder starts, then the job starts: both kinds of lease are given back with
+/// `merge-waiting`. Nothing of the job stays here: no empty folder, no attempt folder, no room.
+#[test]
+fn a_job_whose_folder_merges_after_its_admission_is_given_back() {
+    saman::entry(|b| {
+        for mode in [forseti::OutputsMode::Keep, forseti::OutputsMode::Scratch] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut s, out, calls, _) = serve(b, d.path());
+            let root = d.path().join("root");
+            let (build, suite) = stages(mode);
+            let id = built(b, &root, d.path(), &build);
+            hello(b, &mut s);
+            out.take();
+            offer(b, &mut s, &suite);
+            let frames = out.take();
+            assert!(
+                matches!(frames.first(), Some(Frame::Admit { .. })),
+                "{mode:?}: {frames:?}"
+            );
+            // the build's next layer closes well and its merge starts, between the admission and the borrow
+            let owner = Owner {
+                stage: build.name.clone(),
+                share: "compiled".into(),
+                worktree: "w".into(),
+            };
+            let mut reg = Register::open(b, &root).unwrap();
+            let source = reg
+                .folder(&id)
+                .and_then(|f| f.content.source().map(str::to_string));
+            for e in [
+                Ev::LayerOpen {
+                    id: "l1".into(),
+                    owner,
+                    over: None,
+                },
+                Ev::LayerClose {
+                    id: "l1".into(),
+                    source,
+                    good: true,
+                    entries: 0,
+                },
+                Ev::MergeBegin { id: "l1".into() },
+            ] {
+                reg.folder_event(b, &id, None, |_| e).unwrap();
+            }
+            drop(reg);
+            start(b, &mut s);
+            let frames = out.take();
+            assert_eq!(refused_for(&frames), [id], "{mode:?}: {frames:?}");
+            assert!(
+                saman::lock(&calls).launched.is_empty(),
+                "{mode:?}: it is not launched"
+            );
+            assert!(s.live.is_empty(), "{mode:?}: it holds no room");
+            assert!(
+                !eitri::fs::present(b, attempts::dir(&root, "j1", 1)),
+                "{mode:?}: its folder is gone, as its next offer has the same number"
+            );
+        }
+    })
+    .unwrap();
+}
+
+/// [D] The folder that a job waits for comes free before its `refuse` goes: the runner still says so after the `refuse`, or
+/// the hub would hold the job for an event that is past.
+#[test]
+fn a_folder_that_came_free_before_the_refusal_is_said_after_it() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _calls, _) = serve(b, d.path());
+        let root = d.path().join("root");
+        let (build, suite) = stages(forseti::OutputsMode::Keep);
+        let id = built(b, &root, d.path(), &build);
+        hello(b, &mut s);
+        out.take();
+        offer(b, &mut s, &suite);
+        out.take();
+        let mut pool = Pool::open(b, &root, 6).unwrap();
+        pool.owe_writable(b, &id).unwrap();
+        start(b, &mut s);
+        assert_eq!(refused_for(&out.take()), std::slice::from_ref(&id));
+        // the walk ends, and not by the look that the give-back owes: that look finds nothing to walk
+        pool.settle_writable(b);
+        drop(pool);
+        assert!(s.settle_due, "a give-back owes one look");
+        assert!(s.settle_folders(b) == Next::Go);
+        assert_eq!(free_in(&out.take()), [id], "the folder is said free");
+        s.settle_due = true;
+        assert!(s.settle_folders(b) == Next::Go);
+        assert!(free_in(&out.take()).is_empty(), "said one time only");
+    })
+    .unwrap();
+}
+
+/// The loop's events by hand (each followed by the pump and an owed settle, as a tick does) until DONE; ten seconds with no
+/// event fail the test with WHAT.
+fn drive(
+    b: &saman::Blocking,
+    s: &mut Serve<Out>,
+    rx: &mpsc::Receiver<Event>,
+    what: &str,
+    done: impl Fn(&Serve<Out>) -> bool,
+) {
+    while !done(s) {
+        match saman::recv_timeout(b, rx, Duration::from_secs(10)) {
+            Ok(Event::Done(id, end)) => assert!(s.call_done(b, id, end) == Next::Go),
+            Ok(Event::Cleaned) => s.cleaned(b),
+            Ok(Event::OutputLet(id)) => s.output_let(&id),
+            Ok(_) => {}
+            Err(_) => panic!("no event for ten seconds: {what}"),
+        }
+        assert!(s.pump(b, true) == Next::Go);
+        if s.settle_due {
+            assert!(s.settle_folders(b) == Next::Go);
+        }
+    }
+}
+
+/// [D] (the desktop, 2026-12-21 and 22: 26 "a scratch folder stays" lines; two folders of 17 and 23 GB stayed until the disk
+/// guard) At the end of a job `job-exec` still holds the folder of its scratch lease, so its removal is refused. When the
+/// holder goes, the kernel gives the lock and the folder goes: no restart, no timer.
+#[test]
+fn a_scratch_folder_that_the_job_still_holds_at_its_end_goes_when_it_lets_go() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _calls, up) = serve(b, d.path());
+        let root = d.path().join("root");
+        let (_, suite) = stages(forseti::OutputsMode::Scratch);
+        hello(b, &mut s);
+        out.take();
+        // no folder of its share is there: the scratch gets a new folder of its own
+        offer_and_start(b, &mut s, &out, &suite);
+        let k = ("j1".to_string(), 1);
+        let folder = {
+            let lent = s.live[&k].pool.as_ref().expect("a lease");
+            lent.leases[0].path.parent().unwrap().to_path_buf()
+        };
+        assert!(eitri::fs::present(b, folder.join(MARK)));
+        let dir = attempts::dir(&root, "j1", 1);
+        let job = hold_for_job(b, &dir).unwrap();
+        let (tx, rx) = mpsc::channel();
+        s.events = Some(tx);
+        eitri::replace_file(b, &dir.join(RESULT), br#"{"verdict":"Pass"}"#).unwrap();
+        saman::lock(&up).clear();
+        assert!(s.pump(b, true) == Next::Go);
+        drive(b, &mut s, &rx, "the job's end", |s| {
+            !s.live.contains_key(&k) && !s.settle_due && !s.running("settle")
+        });
+        assert!(
+            eitri::fs::present(b, &folder),
+            "job-exec holds the folder: it stays"
+        );
+        drop(job);
+        drive(b, &mut s, &rx, "the scratch folder stays", |_| {
+            !eitri::fs::present(b, &folder)
+        });
+    })
+    .unwrap();
+}

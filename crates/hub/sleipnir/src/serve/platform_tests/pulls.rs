@@ -403,7 +403,7 @@ fn a_job_waits_for_its_shares_folder_that_settles_and_the_settles_end_says_so() 
         let sent = out.take();
         assert!(
             sent.iter()
-                .any(|f| matches!(f, Frame::OutputsFree { folders } if *folders >= 1)),
+                .any(|f| matches!(f, Frame::OutputsFree { folders } if folders.contains(&id))),
             "the settle's end says outputs-free: {sent:?}"
         );
         s.handle(b, offer(&suite));

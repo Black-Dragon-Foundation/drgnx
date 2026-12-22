@@ -334,7 +334,10 @@ impl<W: std::io::Write + 'static> Serve<W> {
             );
             // the hub gives back the jobs refused for an output folder: a job that waits for its share's folder starts
             // now, with no timer and no other job's end
-            if self.send(&Frame::OutputsFree { folders: 1 }) == Next::Stop {
+            if self.send(&Frame::OutputsFree {
+                folders: vec![folder.clone()],
+            }) == Next::Stop
+            {
                 return Next::Stop;
             }
             if self.ready(b) == Next::Stop {
