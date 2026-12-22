@@ -364,11 +364,21 @@ impl Tasks {
         None
     }
 
-    /// The task forked: read its children at its next notification.
+    /// The task is about to fork: read its children at its next notification. Told before the answer, because that
+    /// notification may come on another answering thread as soon as the call goes on.
     pub(crate) fn note_fork(&self, id: TaskId) {
         if let Some(e) = saman::lock(&self.inner).by_tid.get_mut(&id.tid) {
             e.forked = true;
         }
+    }
+
+    /// The fork of `id` went away before its answer: it made no task, so both notes of it go (the table's and the tree's).
+    pub(crate) fn fork_aborted(&self, id: TaskId) -> Vec<Output> {
+        let mut g = saman::lock(&self.inner);
+        if let Some(e) = g.by_tid.get_mut(&id.tid).filter(|e| e.id == id) {
+            e.forked = false;
+        }
+        g.nest.apply(Input::ForkAborted { task: id })
     }
 
     /// Learn the children of `id`'s thread group (once per fork burst): a child that is reparented before its first call

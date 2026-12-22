@@ -205,7 +205,12 @@ impl Tree {
         let mut out = Vec::new();
         match input {
             Input::Notified { task, forks } => self.notified(task, forks, &mut out),
-            Input::ForkAborted { .. } => {}
+            Input::ForkAborted { task } => {
+                // the task has one call at a time: its newest note is this call's
+                if let Some(r) = self.tasks.get_mut(&task.tid).filter(|r| r.task == task) {
+                    r.forks.pop_back();
+                }
+            }
             Input::Install { task, notif } => self.install(task, notif, &mut out),
             Input::AddfdDone {
                 task,
