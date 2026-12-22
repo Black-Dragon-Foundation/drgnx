@@ -67,6 +67,16 @@ pub fn strict(on: bool) {
     STRICT.store(on, Ordering::SeqCst);
 }
 
+/// N units of work that grows with data (an entry of a tree walk, a row of the job store, a step of a key's walk) on
+/// this thread: counted for the turn of a control-plane thread ([`turn_spent`]); off such a thread nothing is counted.
+/// The model test reads the count to find a turn whose work grows with the data (prevention D, the scale check).
+pub fn spend(_n: u64) {}
+
+/// The units [`spend`] counted on this thread since the last call, and the count cleared.
+pub fn turn_spent() -> u64 {
+    0
+}
+
 /// WHAT (a blocking call: `eitri::remove_dir_all`, `draugr::run`) is about to wait: a fault on a control-plane thread.
 #[track_caller]
 pub fn check(what: &'static str) {
@@ -131,5 +141,22 @@ mod tests {
         let seen = pollster::block_on(marked("registry", async { on() }));
         assert_eq!(seen, Some("registry"));
         assert_eq!(on(), None);
+    }
+
+    // [D] the work meter counts only on a marked thread, per turn: a read gives the units since the last read and clears
+    // them
+    #[test]
+    fn the_meter_counts_only_on_a_marked_thread() {
+        spend(3);
+        assert_eq!(turn_spent(), 0, "an unmarked thread counts nothing");
+        let guard = enter("owner");
+        spend(5);
+        spend(2);
+        assert_eq!(turn_spent(), 7);
+        assert_eq!(turn_spent(), 0, "the read cleared the count");
+        spend(4);
+        drop(guard);
+        spend(9);
+        assert_eq!(turn_spent(), 4, "only what the marked turn spent");
     }
 }

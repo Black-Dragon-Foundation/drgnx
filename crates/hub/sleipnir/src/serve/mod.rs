@@ -34,6 +34,10 @@ mod control_link;
 mod copies;
 pub mod disk;
 mod frame_loop;
+#[cfg(any(test, feature = "fake-platform"))]
+mod hand;
+#[cfg(any(test, feature = "fake-platform"))]
+pub use hand::{Hand, HandEvent, PendingCall};
 mod launch;
 #[cfg(test)]
 mod loop_tests;

@@ -319,6 +319,21 @@ impl Session {
         }))
     }
 
+    /// A session for RUNNER with no transport and no tasks (the runner model, prevention D): what it sends goes to OUT,
+    /// the model network, which the test reads in its own order; a frame about a job still waits for its batch's ack
+    /// (the gate). Frames from the runner go to the queue as from a real link (`Queue::on_link`). It ends when OUT's
+    /// reader is dropped (the model's cut).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn wired(runner: &str, out: mpsc::UnboundedSender<Frame>) -> Session {
+        Session(Arc::new(Shared {
+            runner: runner.into(),
+            id: NEXT_LINK.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            out,
+            tasks: std::sync::Mutex::new(vec![]),
+            gate: std::sync::Mutex::new(None),
+        }))
+    }
+
     /// The frames about a job that [`Session::send`] gets go through GATE from now on.
     pub(crate) fn set_gate(&self, gate: Arc<super::queue::gate::Gate>) {
         *saman::lock(&self.0.gate) = Some(gate);

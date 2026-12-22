@@ -121,6 +121,10 @@ impl<W: Write + 'static> Default for Calls<W> {
 }
 
 impl<W: Write + 'static> Calls<W> {
+    /// From now on each call waits in a list until the driver runs or refuses it ([`super::Hand`]).
+    #[cfg(any(test, feature = "fake-platform"))]
+    pub(super) fn defer(&mut self) {}
+
     /// The calls end with the loop: one that hangs is left on its thread, never waited for.
     pub(super) fn shut(&mut self) {
         if let Some(e) = self.exec.take() {

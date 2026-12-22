@@ -206,6 +206,7 @@ mod copies;
 mod disk_owners;
 mod disk_pass;
 mod gone_entries;
+mod hand;
 mod idle;
 mod net_watch;
 mod no_inputs;

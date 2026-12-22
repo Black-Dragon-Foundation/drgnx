@@ -976,6 +976,33 @@ mod tests {
         assert!(plain.whole_key(&sid("nextest")).is_none());
     }
 
+    /// [D] pure (prevention D, the scale check): each key the hub makes gives the steps of forseti's walk to the control
+    /// plane's work meter, so a turn that keys a tree counts the work of the walk (unit keys, the gate's and the whole
+    /// tree's key)
+    #[test]
+    fn keys_made_on_a_marked_thread_spend_the_steps_of_their_walk() {
+        let units = read_units("lines", METADATA).unwrap();
+        let plain = cache(tree(), false);
+        let plane = saman::plane::enter("runners-queue");
+        assert!(plain.keys(&sid("nextest"), &units).is_some());
+        let keyed = saman::plane::turn_spent();
+        assert!(plain.gate_keys(&sid("nextest"), &units).is_some());
+        let gated = saman::plane::turn_spent();
+        assert!(
+            claimed(tree())
+                .whole_key(&claiming("conformance"))
+                .is_some()
+        );
+        let whole = saman::plane::turn_spent();
+        drop(plane);
+        assert!(
+            keyed >= tree().len() as u64
+                && gated >= tree().len() as u64
+                && whole >= tree().len() as u64,
+            "keys {keyed}, gate {gated}, whole {whole}"
+        );
+    }
+
     /// [D] pure (Task 40): a pass that records every unit records the whole tree too; a run of some units does not
     #[test]
     fn a_full_run_also_records_the_whole_tree() {

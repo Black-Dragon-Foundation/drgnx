@@ -165,6 +165,30 @@ fn a_need_the_store_does_not_hold_is_refused() {
     .unwrap();
 }
 
+// [D] pure (prevention D, the scale check): a read of the store's rows on a marked thread spends one unit of the control
+// plane's work meter per row it looks at, so a turn that reads every job counts the jobs
+#[test]
+fn a_read_of_the_stores_rows_spends_one_unit_per_row() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        for id in ["xa", "xb", "xc", "xd"] {
+            s.submit(job(id, &[]), &ctx(100)).unwrap();
+        }
+        let plane = saman::plane::enter("runners-queue");
+        assert_eq!(s.live_arcs().len(), 4);
+        let live = saman::plane::turn_spent();
+        assert_eq!(s.jobs().len(), 4);
+        let all = saman::plane::turn_spent();
+        assert!(s.any_busy());
+        let busy = saman::plane::turn_spent();
+        drop(plane);
+        assert_eq!((live, all), (4, 4), "one unit per row");
+        assert!(busy >= 1, "{busy}");
+    })
+    .unwrap();
+}
+
 // [D] pure (temp runtime.db; review finding 2): an ended need is kept in the store across a restart: a consumer
 // submitted after it reads its pass
 #[test]

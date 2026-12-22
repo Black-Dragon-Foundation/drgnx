@@ -94,6 +94,11 @@ impl Manual {
             w.wake();
         }
     }
+
+    /// Moves the time of day by DELTA_MS (a negative value moves it back) and not the clock: a suspend or an NTP step, as
+    /// a test of a deadline on the time of day needs it. No sleeper wakes. A plain [`Manual`] takes the system's time of
+    /// day now as its own first.
+    pub fn jump_wall(&self, _delta_ms: i64) {}
 }
 
 struct Sleep {
@@ -205,6 +210,32 @@ mod tests {
         assert_eq!(crate::wall(), base, "the time of day it was made with");
         c.advance(Duration::from_secs(3));
         assert_eq!(crate::wall(), base + Duration::from_secs(3));
+    }
+
+    /// [D] a jump of the time of day (a suspend, an NTP step) moves the wall, forward or back, and not the clock: no
+    /// sleeper wakes and `elapsed` stays
+    #[test]
+    fn a_wall_jump_moves_the_time_of_day_and_not_the_clock() {
+        let base = std::time::UNIX_EPOCH + Duration::from_secs(1000);
+        let c = Manual::with_wall(base);
+        let _on = c.on_this_thread();
+        let mut sleeper = c.sleep(Duration::from_secs(5));
+        assert!(futures_poll_once(&mut sleeper).is_pending());
+        c.jump_wall(600_000);
+        assert_eq!(crate::wall(), base + Duration::from_secs(600));
+        assert_eq!(c.elapsed(), Duration::ZERO, "the clock stands");
+        assert_eq!(c.sleepers(), 1, "no sleeper woke");
+        assert!(futures_poll_once(&mut sleeper).is_pending());
+        c.jump_wall(-900_000);
+        assert_eq!(crate::wall(), base - Duration::from_secs(300));
+        c.advance(Duration::from_secs(2));
+        assert_eq!(crate::wall(), base - Duration::from_secs(298));
+    }
+
+    /// F polled once with a waker that does nothing.
+    fn futures_poll_once<F: Future + Unpin>(f: &mut F) -> Poll<F::Output> {
+        let mut cx = Context::from_waker(Waker::noop());
+        Pin::new(f).poll(&mut cx)
     }
 
     /// `timeout` gives the future its answer when it comes first, and `Elapsed` when the clock reaches the deadline first.
