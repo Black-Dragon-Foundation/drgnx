@@ -510,13 +510,14 @@ mod serve {
                     &format!("podman ps -a --filter name=^{prefix}- --format '{{{{.Names}}}}'"),
                 )
             };
-            // how many files of this name the runner folder holds, in every layer and folder; a merge or a removal that
+            // how many files of this name the runner folder holds, in every layer and folder, not through a mount (`-xdev`:
+            // a mounted layer shows its file a second time); a merge or a removal that
             // runs may take a folder away under `find`, which is no failure here
             let files = |name: &str| {
                 sh(
                     b,
                     r1,
-                    &format!("podman unshare find {root} -type f -name {name} 2>/dev/null | wc -l"),
+                    &format!("podman unshare find {root} -xdev -type f -name {name} 2>/dev/null | wc -l"),
                 )
             };
             let mut a = Link::open(b, r1, &root, BUNDLE, "hubrm", prefix);

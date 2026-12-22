@@ -55,15 +55,19 @@ fn status(b: &saman::Blocking, name: &str) -> String {
         .to_string()
 }
 
-/// The job's own cgroup's `memory.current`: the job has a private cgroup namespace, so its cgroup is the root it sees.
-fn memory_current(b: &saman::Blocking) -> u64 {
+/// The shared memory that the job's own cgroup is charged for, bytes (`shmem` in its `memory.stat`, its children counted
+/// in): the job has a private cgroup namespace, so its cgroup is the root it sees. Not `memory.current`, which also holds
+/// the page cache of the build before the row: under the job's limit the kernel takes that back while the row runs.
+fn shared_memory(b: &saman::Blocking) -> u64 {
     eitri::read_string(
         b,
-        Path::new("/sys/fs/cgroup/memory.current"),
+        Path::new("/sys/fs/cgroup/memory.stat"),
         eitri::SMALL_FILE,
     )
     .unwrap()
-    .trim()
+    .lines()
+    .find_map(|l| l.strip_prefix("shmem "))
+    .expect("memory.stat has shmem")
     .parse()
     .unwrap()
 }
@@ -87,7 +91,7 @@ mod nested {
     }
 
     /// Row 8: what a nested container holds is the job's memory: 300 MiB in its `/dev/shm` raise the job's
-    /// `memory.current` by about that much. The container says when it holds them on a FIFO (an event, not a wait).
+    /// charge by as much. The container says when it holds them on a FIFO (an event, not a wait).
     #[test]
     fn a_nested_containers_memory_is_the_jobs() {
         saman::entry(|b| {
@@ -96,7 +100,7 @@ mod nested {
             let fifo = dir.join("held");
             let made = run(b, "mkfifo", &[fifo.to_str().unwrap()]);
             assert!(made.status.success(), "{}", text(&made));
-            let before = memory_current(b);
+            let before = shared_memory(b);
             let vol = format!("{}:/held", fifo.display());
             let o = run(
                 b,
@@ -119,7 +123,7 @@ mod nested {
             assert!(o.status.success(), "{}", text(&o));
             // (eitri reads regular files only: `cat` opens the FIFO and ends when the container closes it)
             let held = run(b, "cat", &[fifo.to_str().unwrap()]);
-            let after = memory_current(b);
+            let after = shared_memory(b);
             let gone = run(b, "podman", &["rm", "-f", "nested-mem"]);
             assert_eq!(
                 String::from_utf8_lossy(&held.stdout).trim(),
@@ -130,7 +134,7 @@ mod nested {
             assert!(gone.status.success(), "{}", text(&gone));
             assert!(
                 after >= before + 290 * MIB,
-                "the job's memory.current went from {before} to {after}: the nested container's 300 MiB are not the job's"
+                "the job's shared memory went from {before} to {after}: the nested container's 300 MiB are not the job's"
             );
         })
         .unwrap();
