@@ -196,9 +196,17 @@ fn a_restart_records_who_when_and_the_attempt_it_ended() {
 fn an_offer_carries_the_forced_flag_only_for_a_forced_job() {
     let s = job("x1", Priority::P3, 64);
     let mut place = s.place.clone();
-    let plain = offer_spec(&s.spec, &place, None, Some(7));
+    let limit = forseti::history::CpuLimit {
+        limit_s: 7,
+        runs: 11,
+    };
+    let plain = offer_spec(&s.spec, &place, None, Some(limit));
     assert!(!plain.derived.forced);
-    assert_eq!(plain.derived.cpu_s, Some(7));
+    assert_eq!(
+        (plain.derived.cpu_s, plain.derived.cpu_runs),
+        (Some(7), 11),
+        "the limit and the runs it came from"
+    );
     place.forced_by = Some(AGENT.into());
     let forced = offer_spec(&s.spec, &place, None, None);
     assert!(forced.derived.forced);

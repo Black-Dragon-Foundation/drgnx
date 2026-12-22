@@ -146,11 +146,14 @@ pub(super) struct DiskState {
     /// The quota the last pass that planned it could not meet (none: met, or not planned yet): the `disk` report carries
     /// it, and the log tells it once per holder ([`Serve::quota_short`]).
     pub short: Option<fplan::Shortfall>,
+    /// The running pass's channel for the closed windows of the look (its pace's event, R3); none while no pass runs.
+    /// Set when a pass starts ([`Serve::guard_pass`]), dropped when it ends.
+    pub looks: Option<std::sync::mpsc::Sender<Option<f64>>>,
 }
 
 impl DiskState {
     /// The state at `serve`'s start in ROOT: the pins the hub sent last, read back.
-    pub fn load(b: &saman::Blocking, root: &Path, now: Instant) -> DiskState {
+    pub fn load(b: &saman::Blocking, root: &Path, boot: &str, now: Instant) -> DiskState {
         let pins: Pins =
             eitri::read_string(b, std::path::Path::new(&root.join(PINS)), eitri::SMALL_FILE)
                 .ok()
@@ -164,7 +167,8 @@ impl DiskState {
         // what the last run left half done (a removal, an item being made) ends or goes back, read from the register
         match Register::open(b, root) {
             Ok(mut reg) => {
-                let n = sg::restart(b, &mut reg);
+                // a boot id other than the register's last is a reboot: the reboot rule runs in the same pass
+                let n = sg::restart_on_boot(b, &mut reg, boot);
                 // an idle runner has no free-space timer: what the register holds for a folder that is not there (a moved
                 // or emptied runner folder) is read now, so the first pass never counts it
                 let gone = reg.forget_gone(b);
@@ -197,31 +201,13 @@ impl DiskState {
             last_free: None,
             copies: super::copies::Copies::default(),
             short: None,
+            looks: None,
         }
     }
 }
 
 /// The first free-space check after `serve`'s start.
 const FIRST_CHECK: Duration = Duration::from_secs(60);
-
-/// IO pressure now, `full avg10` percent, from `/proc/pressure/io` (0 where it can't be read).
-fn io_full10_now(b: &saman::Blocking) -> f64 {
-    eitri::read_string(
-        b,
-        std::path::Path::new("/proc/pressure/io"),
-        eitri::SMALL_FILE,
-    )
-    .ok()
-    .and_then(|t| {
-        t.lines()
-            .find(|l| l.starts_with("full"))?
-            .split_whitespace()
-            .find_map(|w| w.strip_prefix("avg10="))?
-            .parse()
-            .ok()
-    })
-    .unwrap_or(0.0)
-}
 
 /// Whether item ID is in use at its removal: LIVE (what runs here now) names it. A job folder's hold is read when the
 /// pass plans ([`job_folder_holds`]): an attempt that starts meanwhile has a folder of its own, never a planned one.
@@ -594,7 +580,10 @@ impl Ctx {
         if self.platform.io_pressure_missing(b) {
             p.notices.push(forseti::disk::policy::Notice {
                 key: "disk.psi".into(),
-                text: "this machine has no IO pressure stall information (/proc/pressure/io is missing): the guard cannot tell when the disk is busy, so a removal never waits for a quiet disk".into(),
+                text: format!(
+                    "this machine has no IO pressure stall information (/proc/{} is missing): the guard cannot tell when the disk is busy, so a removal never waits for a quiet disk",
+                    crate::linux::psi::SYSTEM_IO
+                ),
             });
         }
         p
@@ -836,6 +825,36 @@ struct GuardIn {
     events: Option<std::sync::mpsc::Sender<Event>>,
     /// The free-space check's clock started the pass, not an event: the quota is not enforced by it.
     clock: bool,
+    /// The IO full share of the last closed window of `serve`'s look (none: no pressure, or no window yet).
+    io: Option<f64>,
+    /// The next closed windows' IO full shares, while the pass runs ([`Serve::pace_looked`] sends them).
+    looks: std::sync::mpsc::Receiver<Option<f64>>,
+}
+
+/// The pace's look on a pass's thread (R3): WAIT none gives IO, the last window's share, at once; `Some(d)` waits for
+/// the next closed window on LOOKS, at most D. At D the pass asks `serve` for one more read on REREAD (a pressure that
+/// falls sends no event) and gives IO again. With LOOKS gone (`serve` ended) there is no pressure: the slice goes.
+fn pace_look(
+    b: &saman::Blocking,
+    io: &mut Option<f64>,
+    looks: &std::sync::mpsc::Receiver<Option<f64>>,
+    reread: Option<&std::sync::mpsc::Sender<Event>>,
+    wait: Option<Duration>,
+) -> Option<f64> {
+    let Some(d) = wait else {
+        return *io;
+    };
+    // timer: deadline — the pace's re-read time (one window, `pace-max` at most): a falling pressure sends no event
+    match saman::recv_timeout(b, looks, d) {
+        Ok(v) => *io = v,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            if reread.is_some_and(|tx| tx.send(Event::Pressure).is_err()) {
+                tracing::debug!("the disk guard's re-read came after serve ended");
+            }
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => *io = None,
+    }
+    *io
 }
 
 /// The step of the first removal of PLAN and the bytes its removals free ([`forseti::disk::freed::freed`]: the one bytes
@@ -898,6 +917,8 @@ impl Ctx {
             pins: hub_pins,
             events,
             clock,
+            mut io,
+            looks,
         } = g;
         let root = self.cfg.root.clone();
         let live = live_ids(b, &root, &hub_pins, held);
@@ -921,6 +942,10 @@ impl Ctx {
         let quota_planned = !clock && number.is_none();
         let planned = plan_pins(b, &root, &hub_pins, BTreeSet::new());
         let mut going: Vec<sg::Going> = vec![];
+        // the pace's look: the IO pressure of `serve`'s one look, never a pressure file read here (R3)
+        let reread = events.clone();
+        let mut look =
+            |wait: Option<Duration>| pace_look(b, &mut io, &looks, reread.as_ref(), wait);
         let done = match events {
             Some(tx) => {
                 // the loop learns what the pass frees before the first removal: an offer that waits names it
@@ -949,7 +974,7 @@ impl Ctx {
                     &mut sg::Means {
                         b,
                         df: &mut || sg::df(b, &root).map_err(statvfs_error),
-                        io_full10: &mut || io_full10_now(b),
+                        look: &mut look,
                         policy: &policy,
                         log: &mut log_outcome,
                     },
@@ -964,11 +989,7 @@ impl Ctx {
                 &mut sg::Means {
                     b,
                     df: &mut || self.platform.df(b, &root).map_err(statvfs_error),
-                    io_full10: &mut || {
-                        self.platform
-                            .machine(b, epoch_s(), &self.limits)
-                            .map_or(0.0, |m| m.psi.io_full10)
-                    },
+                    look: &mut look,
                     policy: &policy,
                     log: &mut log_outcome,
                 },
@@ -1359,6 +1380,8 @@ impl<W: Write + 'static> Serve<W> {
             }
             return Next::Go;
         }
+        let (looks_tx, looks) = std::sync::mpsc::channel();
+        self.disk.looks = Some(looks_tx);
         let g = GuardIn {
             order,
             idle: self.live.is_empty(),
@@ -1366,6 +1389,8 @@ impl<W: Write + 'static> Serve<W> {
             pins: self.disk.pins.clone(),
             events: self.events.clone(),
             clock,
+            io: self.io_pct(),
+            looks,
         };
         let ctx = self.ctx();
         self.pass_step(fpass::Event::Start(why));
@@ -1438,6 +1463,20 @@ impl<W: Write + 'static> Serve<W> {
         self.disk.short = short;
     }
 
+    /// The look closed a window (FRESH): a running pass hears its IO full share, the event its pace waits for (R3).
+    pub(super) fn pace_looked(&mut self, fresh: bool) {
+        if !fresh {
+            return;
+        }
+        let io = self.io_pct();
+        if let Some(tx) = &self.disk.looks
+            && tx.send(io).is_err()
+        {
+            // the pass ended between its last wait and this window: its end drops the channel too
+            self.disk.looks = None;
+        }
+    }
+
     /// The running pass says what it frees (its first step, the bytes): the pass is `Freeing`.
     pub(super) fn freeing(&mut self, step: u8, bytes: u64) {
         self.pass_step(fpass::Event::Planned { step, bytes });
@@ -1445,6 +1484,7 @@ impl<W: Write + 'static> Serve<W> {
 
     /// No pass runs now: an order that waited runs next.
     fn guard_idle(&mut self) -> Next {
+        self.disk.looks = None;
         // a pass that planned nothing ends from `Planning`, one that failed from `Freeing` too; none runs after `guarded`
         match self.disk.pass {
             fpass::PassState::Planning { .. } => self.pass_step(fpass::Event::Nothing),
@@ -1462,6 +1502,7 @@ impl<W: Write + 'static> Serve<W> {
     /// A pass ended with DONE (for the hub's order NUMBER): the hub hears what went and what stayed, and the disk now;
     /// an order that waited runs next.
     pub(super) fn guarded(&mut self, number: Option<u64>, done: Vec<Evicted>) -> Next {
+        self.disk.looks = None;
         self.pass_step(fpass::Event::Ended);
         self.disk.last_pass = Instant::now();
         for e in done.iter().filter(|e| e.refused.is_none()) {
@@ -2035,6 +2076,8 @@ mod tests {
                 pins: Pins::default(),
                 events: Some(tx),
                 clock: false,
+                io: None,
+                looks: std::sync::mpsc::channel().1,
             };
             drop(s.ctx().guard(b, pass));
             let (step, bytes) = rx
@@ -2428,6 +2471,59 @@ mod tests {
                 }
             );
             assert!(!content_digest(b, &dir).unwrap().is_empty());
+        })
+        .unwrap();
+    }
+
+    // [D] the fake machine (R3 of the control-loops standard: the pace waits on the closed windows of `serve`'s one look,
+    // never on a pressure file of its own): a running pass hears each window that closes with its IO full share, a look
+    // inside a window sends nothing, a machine with no pressure sends none, and the pass's end drops the channel
+    #[test]
+    fn a_running_pass_hears_each_closed_window_of_the_look() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let cfg = crate::serve::Config {
+                root: d.path().join("root"),
+                prefix: "t".into(),
+                hub_id: "hubA".into(),
+                name: "fake".into(),
+                watchdog: None,
+                allow: Default::default(),
+                io_pct: None,
+                island: None,
+                features: vec![],
+                exe: None,
+                light: false,
+            };
+            let fake = super::super::platform::fake::Fake::new(d.path().join("run"));
+            let mut s = Serve::with_platform(b, cfg, Vec::new(), Box::new(fake)).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            s.disk.looks = Some(tx);
+            let mut p = forseti::control::Pressure::default();
+            p.pct.insert(forseti::control::Signal::IoFullSystem, 35.0);
+            s.link.last = Some(super::super::control_link::Last {
+                pressure: p,
+                psi: true,
+                ..Default::default()
+            });
+            s.pace_looked(true);
+            assert_eq!(rx.try_recv(), Ok(Some(35.0)));
+            s.pace_looked(false);
+            assert!(rx.try_recv().is_err(), "a look inside a window closes none");
+            if let Some(l) = s.link.last.as_mut() {
+                l.psi = false;
+            }
+            s.pace_looked(true);
+            assert_eq!(rx.try_recv(), Ok(None), "no pressure file: no pressure");
+            assert!(
+                s.guard_idle() == Next::Go,
+                "an idle guard keeps the loop going"
+            );
+            assert!(s.disk.looks.is_none());
+            assert_eq!(
+                rx.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Disconnected)
+            );
         })
         .unwrap();
     }

@@ -5,7 +5,7 @@ use super::{Meta, Pool};
 use crate::sync::register::Register;
 use crate::sync::sources::{self, Source};
 use forseti::PruneDecl;
-use forseti::disk::folder::{Content, Event, Folder};
+use forseti::disk::folder::{Content, Event, Folder, LayerState};
 use std::path::Path;
 
 impl Pool {
@@ -55,6 +55,34 @@ impl Pool {
             manifest,
             times,
         }
+    }
+
+    /// What a lease stacked on the closed layer OVER of the folder at DIR reads: the folder's record, with the source of
+    /// OVER (the top of the chain the lease sees) as its basis, not the folder's own older source (the manager,
+    /// 2026-12-22: a writer stacked on a layer of another tree got the folder's times back and took that layer's output
+    /// for current). A layer that names no source, or whose record is gone, gives no basis: every file gets mtime now.
+    pub(super) fn stacked_meta(
+        &self,
+        b: &saman::Blocking,
+        reg: &mut Register,
+        dir: &Path,
+        over: &str,
+    ) -> Meta {
+        let mut meta = self.meta_of(b, reg, dir);
+        let source = reg.folder(&self.id_of(dir)).and_then(|f| {
+            f.layers
+                .into_iter()
+                .find(|l| l.id == over)
+                .and_then(|l| match l.state {
+                    LayerState::Closed { source, .. } => source,
+                    LayerState::Open { .. } => None,
+                })
+        });
+        (meta.manifest, meta.times) = match source.and_then(|s| sources::get(b, &self.root, &s)) {
+            Some(s) => (Some(s.manifest), s.times),
+            None => (None, Default::default()),
+        };
+        meta
     }
 
     /// The stage that claimed the folder with register id ID (none: no stage did), read from the register alone.

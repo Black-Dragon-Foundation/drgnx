@@ -50,6 +50,7 @@ const RULES: &[&str] = &[
     "raw-graph-write",
     "no-sqlite-open",
     "no-checkpoint-outside-sync",
+    "reopen-without-end",
     "no-content-length-framing",
 ];
 
@@ -280,6 +281,13 @@ pub fn scan(file: &syn::File, ctx: &Ctx) -> Vec<Hit> {
         }),
     };
     v.visit_file(file);
+    // the store owner's own tests prove its lease, so they open a file twice on purpose
+    if let Some(id) = ctx.scan.get("reopen-without-end")
+        && !ctx.owns_store
+    {
+        v.hits
+            .extend(super::reopen::scan(file, ctx.source, ctx.test_file, id));
+    }
     v.hits
 }
 
@@ -784,7 +792,7 @@ fn is_static_str(t: &syn::Type) -> bool {
 }
 
 /// Whether ATTRS mark test code: `#[cfg(test)]` or `#[test]`.
-fn is_test(attrs: &[syn::Attribute]) -> bool {
+pub(super) fn is_test(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|a| {
         a.path().is_ident("test")
             || (a.path().is_ident("cfg")

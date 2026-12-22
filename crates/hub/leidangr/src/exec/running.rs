@@ -65,6 +65,7 @@ impl Inner {
                 return pguard::Stop {
                     rule: pguard::Rule::Wall,
                     minutes: l.wall_s / 60,
+                    cpu: None,
                 };
             }
             let at = crate::clock::now() - t0;

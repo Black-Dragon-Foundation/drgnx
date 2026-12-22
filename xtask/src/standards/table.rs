@@ -53,6 +53,7 @@ pub const SCAN_RULES: &[&str] = &[
     "raw-graph-write",
     "no-sqlite-open",
     "no-checkpoint-outside-sync",
+    "reopen-without-end",
     "no-content-length-framing",
     "no-listener-outside-owner",
     // the state types' rule (`state_types.rs`): the `[[state_type]]` rows, always enforced
@@ -60,6 +61,8 @@ pub const SCAN_RULES: &[&str] = &[
     "act-then-record",
     // the control plane's rule (`plane.rs`): the `[control_plane]` entries, always enforced
     "no-blocking-on-plane",
+    // the one-caller rule (`one_caller.rs`): the `[[one_caller]]` rows, enforced in every crate
+    "one-caller",
 ];
 
 #[derive(Debug, Default, Deserialize)]
@@ -82,9 +85,21 @@ pub struct Table {
     /// The control plane's threads and the calls that wait (`plane.rs`, rule `no-blocking-on-plane`).
     #[serde(default)]
     pub control_plane: super::plane::ControlPlane,
+    /// The APIs that one function only may call (`one_caller.rs`, rule `one-caller`).
+    #[serde(default)]
+    pub one_caller: Vec<super::one_caller::OneCaller>,
     /// The concurrency standard's tables.
     #[serde(default)]
     pub concurrency: Concurrency,
+    /// The control loops (`loops.rs`, rules `loop-*`).
+    #[serde(default)]
+    pub control_loop: Vec<super::loops::ControlLoop>,
+    /// The machine signals and their one reader (`loops.rs`, rule `one-signal-reader`).
+    #[serde(default)]
+    pub signal: Vec<super::loops::Signal>,
+    /// The control-loops rules' tree-wide entries (`loops.rs`, rule `one-backoff`).
+    #[serde(default)]
+    pub control_loops: super::loops::LoopsTable,
 }
 
 /// `[concurrency]`: the concurrency standard's tables.

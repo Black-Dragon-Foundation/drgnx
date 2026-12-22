@@ -22,6 +22,8 @@ Here so far (each name is Old Norse):
 - `hulda` (*hulða*, concealment): `Secret<T>` and `Redact` ([data hygiene](../../docs/develop/standards/data-hygiene.md)).
 - `kvardi` (*kvarði*, a measuring rod): logical and physical units, four zoom levels, one rounding rule and a scale per
   display ([scale and zoom](../../docs/develop/standards/scale-zoom.md)).
+- `styri` (*stýri*, the rudder): the shape of every control loop, a pure step, a decision with its reason and a band
+  with two levels ([control loops](../../docs/develop/standards/control-loops.md)).
 - `mot` (*mót*, a mould): the UI kit's token table, themes as data and the live theme switch
   ([the UI kit](../../docs/develop/standards/ui-kit.md)).
 - `vag` (*vág*, the scales): the resource budgets' measuring crate. PSS over a process tree, per-thread wakeups

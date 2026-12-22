@@ -1820,6 +1820,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "sha2 0.11.1",
+ "styri",
  "villa",
 ]
 
@@ -6565,6 +6566,14 @@ version = "0.1.0"
 dependencies = [
  "rustix",
  "tokio",
+]
+
+[[package]]
+name = "styri"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "villa",
 ]
 
 [[package]]

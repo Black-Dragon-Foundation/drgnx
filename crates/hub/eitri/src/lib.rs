@@ -35,6 +35,7 @@ use std::path::{Path, PathBuf};
 use saman::Blocking;
 
 pub mod claim;
+mod commit;
 mod cow;
 mod extents;
 pub mod fs;
@@ -48,6 +49,7 @@ mod trusted;
 pub mod watch;
 mod write;
 
+pub use commit::{Commit, commit_way, fast_commit_of};
 pub use extents::{Extents, tree_extents};
 pub use open::{Kind, Meta, Pinned};
 pub use token::{
@@ -363,6 +365,8 @@ pub async fn write_regular_async(
 /// The file at the absolute path ABS replaced with BYTES (the files standard's way): a link at ABS is replaced, never
 /// followed, and a reader sees the old bytes or the new ones. An existing file keeps its permission bits.
 pub fn replace_file(_b: &Blocking, abs: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    // it syncs: a sync waits behind every other write of the disk
+    saman::plane::check("eitri::replace_file");
     write::replace_file(abs, bytes)
 }
 
@@ -379,6 +383,7 @@ pub fn replace_file_mode(
     bytes: &[u8],
     mode: u32,
 ) -> Result<(), FsError> {
+    saman::plane::check("eitri::replace_file_mode");
     write::replace_file_mode(abs, bytes, mode)
 }
 
@@ -393,6 +398,7 @@ pub async fn replace_file_mode_async(abs: &Path, bytes: &[u8], mode: u32) -> Res
 
 /// The file at DEST replaced with BYTES through the temporary file TMP the caller names (its name is a protocol).
 pub fn replace_via(_b: &Blocking, tmp: &Path, dest: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    saman::plane::check("eitri::replace_via");
     write::replace_via(tmp, dest, bytes)
 }
 
@@ -481,14 +487,23 @@ pub fn rename_dir_unsynced(_b: &Blocking, from: &Path, to: &Path) -> Result<(), 
 }
 
 /// Everything written so far on the file system that holds the directory DIR is on disk when this returns: one `syncfs`
-/// (an `fsync` of DIR where the system has none).
+/// (an `fsync` of DIR where the system has none). Its time follows what every other writer left dirty, so one function
+/// only may call it (the standards table's `[[one_caller]]` row, rule `one-caller`); a caller that needs its own writes
+/// durable flushes them ([`sync::data`]) and commits its renames ([`commit_metadata`]).
 pub fn sync_fs(_b: &Blocking, dir: &Path) -> Result<(), FsError> {
     write::sync_fs(dir)
 }
 
+/// The metadata changes (renames) in DIRS, the directories a caller changed with the last changed last, durable before
+/// this returns, without the data other writers left ([`commit`]: the btrfs transaction commit, one journal force on
+/// ext4 and xfs, an `fsync` of each directory elsewhere). The way it took is returned.
+pub fn commit_metadata(_b: &Blocking, dirs: &[PathBuf]) -> Result<Commit, FsError> {
+    commit::commit_metadata(dirs)
+}
+
 /// How many directory syncs this thread has made, for a test that counts them over a step.
 #[cfg(any(test, feature = "test-support"))]
-pub use write::dir_syncs;
+pub use write::{data_syncs, dir_syncs, fs_syncs, metadata_commits};
 
 /// The unix socket FROM renamed to TO (absolute paths, no link in either parent; FROM itself a socket).
 pub fn rename_socket(_b: &Blocking, from: &Path, to: &Path) -> Result<(), FsError> {

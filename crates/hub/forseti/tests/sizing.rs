@@ -31,7 +31,7 @@ fn row(at: u64, peak: u64, verdict: Verdict, sz: RowSizing) -> HistRow {
         verdict,
         disturbed: false,
         at,
-        warm: true,
+        in_place: true,
         disk_gib: None,
         io_mib: 0,
         sz,

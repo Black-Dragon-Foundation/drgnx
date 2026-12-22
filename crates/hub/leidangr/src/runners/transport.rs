@@ -255,14 +255,15 @@ pub fn for_runner(r: &RunnerCfg, e: LinkError) -> LinkError {
 pub struct Redial;
 
 impl Redial {
-    /// The wait before redial N (0 for the first after the loss): 5 s, 15 s, 45 s, then every 120 s.
+    /// The redial's backoff (the one backoff, `styri::Backoff`), with its old numbers: 5 s, 15 s, 45 s, then every
+    /// 120 s, with no end (a runner that is switched off is dialled again when it may be back).
+    pub const WAITS: forseti::styri::Backoff = forseti::styri::Backoff::of(5_000, 3, 120_000);
+
+    /// The wait before redial N (0 for the first after the loss). The backoff has no stop, so it always gives one.
     pub fn delay(n: u32) -> Duration {
-        Duration::from_secs(match n {
-            0 => 5,
-            1 => 15,
-            2 => 45,
-            _ => 120,
-        })
+        Redial::WAITS
+            .wait(n)
+            .unwrap_or(Duration::from_millis(120_000))
     }
 }
 
@@ -722,9 +723,6 @@ mod openssh_impl {
         found
     }
 
-    /// How often a dial that has not ended is checked for a login in its master's log.
-    const LOGIN_POLL: Duration = Duration::from_millis(250);
-
     /// How long a dial may take before the link counts as lost. `ConnectTimeout` bounds only the TCP connect: an ssh
     /// that waits for a login, or for a server that never answers, would hold the dial forever.
     const DIAL_BOUND: Duration = Duration::from_secs(45);
@@ -756,28 +754,76 @@ mod openssh_impl {
         None
     }
 
-    /// A new master for HOST under CONFIG with its socket in DIR. An ssh that prints a login (Tailscale's additional
-    /// check, a passphrase) and then waits ends the dial as `needs login` at once, with the text it printed: no
-    /// retry, no local fallback, and the hub never opens the URL or answers the prompt. A dial past [`DIAL_BOUND`]
-    /// is a lost link.
+    /// A new master for HOST under CONFIG with its socket in DIR ([`await_dial`]).
     async fn dial(config: &Path, dir: &Path, host: &str) -> Result<Session, LinkError> {
         let b = builder(config, dir);
-        let mut connect = Box::pin(b.connect_mux(host));
-        let start = clock::real_now();
-        loop {
-            match clock::timeout(LOGIN_POLL, &mut connect).await {
-                Ok(r) => return r.map_err(from_ssh),
-                Err(_) => {
-                    let d = dir.to_owned();
-                    if let Ok(Some(e)) = clock::blocking(move |b| waiting_on_login(b, &d)).await {
-                        return Err(e);
-                    }
-                    if start.elapsed() > DIAL_BOUND {
-                        return Err(LinkError::Lost);
-                    }
+        await_dial(b.connect_mux(host), dir, DIAL_BOUND).await
+    }
+
+    /// CONNECT, the dial of a master in DIR, to its end. An ssh that prints a login (Tailscale's additional check, a
+    /// passphrase) and then waits ends the dial as `needs login` at once, with the text it printed: no retry, no local
+    /// fallback, and the hub never opens the URL or answers the prompt. The masters' `-E` logs in DIR are watched (a
+    /// subscriber of eitri's one inotify): each change is the event on which the logs are read again, never a poll. A
+    /// dial past BOUND is a lost link (its logs are read once more then). With no watch (the user's inotify limit) the
+    /// logs are read at the start and at the bound.
+    pub(super) async fn await_dial<T>(
+        connect: impl std::future::Future<Output = Result<T, openssh::Error>>,
+        dir: &Path,
+        bound: Duration,
+    ) -> Result<T, LinkError> {
+        let (tx, mut heard) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let watch = eitri::watch::watch_with(
+            eitri::watch::Spec {
+                path: dir.to_owned(),
+                kinds: eitri::watch::Kinds::CHANGES | eitri::watch::Kinds::CLOSE_WRITE,
+                recursive: true,
+            },
+            move |_| {
+                if tx.send(()).is_err() {
+                    tracing::trace!("runners: a dial's log watch outlived its dial");
+                }
+            },
+        );
+        if let Err(e) = &watch {
+            tracing::debug!(
+                "runners: a dial's logs are not watched ({}): read at the bound",
+                e.message()
+            );
+        }
+        let read = || {
+            let d = dir.to_owned();
+            async move {
+                clock::blocking(move |b| waiting_on_login(b, &d))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+        };
+        let login = async {
+            loop {
+                if let Some(e) = read().await {
+                    return e;
+                }
+                if heard.recv().await.is_none() {
+                    // no watch: no event comes; the bound ends the dial
+                    std::future::pending::<()>().await;
                 }
             }
-        }
+        };
+        let raced = async {
+            tokio::select! {
+                r = connect => r.map_err(from_ssh),
+                e = login => Err(e),
+            }
+        };
+        // timer: deadline — BOUND: an ssh that waits for a login it never printed, or a server that never answers, sends
+        // no event
+        let out = match clock::timeout(bound, raced).await {
+            Ok(r) => r,
+            Err(_) => Err(read().await.unwrap_or(LinkError::Lost)),
+        };
+        drop(watch);
+        out
     }
 
     /// `true` on HANDLE's master within [`ROUND_TRIP_DEADLINE`]: a real trip to the runner and back.
@@ -1502,5 +1548,30 @@ mod tests {
             Effective::parse("forwardagent no\nproxycommand nc %h %p\n").proxy,
             Some("nc %h %p".into())
         );
+    }
+
+    // [D] a temp folder, the clock's runtime (R16 of the control-loops standard: the dial waits on its logs' changes, no
+    // poll): a dial whose ssh printed a login and waits ends as `needs login` with the text, not at the bound
+    #[cfg(all(unix, not(target_os = "android")))]
+    #[test]
+    fn a_dial_that_prints_a_login_ends_as_needs_login_before_its_bound() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let master = t.path().join(".ssh-connection-x");
+            eitri::fs::create_dir_all(b, &master).unwrap();
+            eitri::fs::write(b, master.join("log"), TAILSCALE).unwrap();
+            let got = saman::block_on_current(super::openssh_impl::await_dial(
+                std::future::pending::<Result<(), openssh::Error>>(),
+                t.path(),
+                Duration::from_secs(30),
+            ));
+            assert_eq!(
+                got,
+                Err(LinkError::NeedsLogin(Login::Interactive {
+                    url: Some("https://login.tailscale.com/a/1a2b3c4d5e".into()),
+                }))
+            );
+        })
+        .unwrap();
     }
 }

@@ -27,10 +27,10 @@ use std::sync::{Arc, Weak};
 
 #[cfg(any(test, feature = "test-support"))]
 mod double;
-#[cfg(any(test, feature = "test-support"))]
-pub use double::Platforms;
 #[cfg(test)]
 pub(crate) use double::link;
+#[cfg(any(test, feature = "test-support"))]
+pub use double::{Platforms, Probe};
 
 /// What the in-process runner needs.
 pub struct Spec {
@@ -42,6 +42,9 @@ pub struct Spec {
     /// of the machine's own. Test builds only (`test`, the `test-support` feature): the hub has the one path.
     #[cfg(any(test, feature = "test-support"))]
     pub platform: Option<Platforms>,
+    /// The probe of the `serve` on a double of the OS: a thread that `serve`'s thread starts. Test builds only.
+    #[cfg(any(test, feature = "test-support"))]
+    pub probe: Arc<Probe>,
 }
 
 /// The hub's bundle copied to `<root>/bin/<version>/`, each file whole before it takes its name; the installed
@@ -184,7 +187,7 @@ pub fn start(b: &saman::Blocking, queue: &Arc<Queue>, spec: Spec) -> villa::Resu
     #[cfg(any(test, feature = "test-support"))]
     {
         if let Some(platform) = spec.platform {
-            return double::start(queue, cfg, platform, runner);
+            return double::start(queue, cfg, platform, spec.probe, runner);
         }
     }
     let first = spawn_child(b, &cfg)?;
@@ -308,6 +311,7 @@ mod tests {
                     ("sleipnir", &b"s"[..]),
                     ("drgnx-key", b"k"),
                     ("drgnx-njosn", njosn),
+                    ("drgnx-view", b"v"),
                     (px.as_str(), b"p"),
                 ] {
                     eitri::replace_file(b, &from.join(name), bytes).unwrap();
@@ -316,10 +320,17 @@ mod tests {
                     root: dir.path().join("root"),
                     bundles: Some(dir.path().join("bundles")),
                     platform: None,
+                    probe: Default::default(),
                 };
                 let sleipnir = install(b, &spec).unwrap().unwrap();
                 let folder = sleipnir.parent().unwrap().to_path_buf();
-                for name in ["sleipnir", "drgnx-key", "drgnx-njosn", px.as_str()] {
+                for name in [
+                    "sleipnir",
+                    "drgnx-key",
+                    "drgnx-njosn",
+                    "drgnx-view",
+                    px.as_str(),
+                ] {
                     assert!(eitri::fs::present(b, folder.join(name)), "{name}");
                 }
                 folder.file_name().unwrap().to_string_lossy().into_owned()
@@ -341,13 +352,14 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let from = dir.path().join("bundles").join(arch);
             eitri::fs::create_dir_all(b, &from).unwrap();
-            for name in ["sleipnir", "drgnx-key", "drgnx-njosn"] {
+            for name in ["sleipnir", "drgnx-key", "drgnx-njosn", "drgnx-view"] {
                 eitri::replace_file(b, &from.join(name), b"x").unwrap();
             }
             let spec = Spec {
                 root: dir.path().join("root"),
                 bundles: Some(dir.path().join("bundles")),
                 platform: None,
+                probe: Default::default(),
             };
             let e = install(b, &spec).unwrap_err().to_string();
             assert!(e.contains(&format!("drgnx-px-{arch}-linux-musl")), "{e}");

@@ -212,6 +212,11 @@ fn local_runner(q: &Arc<Queue>, features: &[&str]) {
 
 /// Job ID, offered to runner RUNNER, ended with VERDICT at NOW as that runner's `finished` frame says.
 fn finished_on(q: &Queue, runner: &str, id: &str, verdict: &str, now: u64) {
+    finished_with(q, runner, id, json!(verdict), now);
+}
+
+/// [`finished_on`] with any verdict value (`{"Infra": "…"}` too).
+fn finished_with(q: &Queue, runner: &str, id: &str, verdict: Value, now: u64) {
     let r = current(q, id);
     admitted(q, runner, &r, 256, now);
     started(q, runner, &r, now);
@@ -1775,11 +1780,7 @@ async fn listed_plan_on(
     let r = current(q, id);
     admitted(q, runner, &r, 64, 100);
     started(q, runner, &r, 100);
-    let f = Frame::Units {
-        r: r.clone(),
-        text: text.into(),
-        err: err.map(String::from),
-    };
+    let f = Frame::units_listed(r.clone(), text.into(), err.map(String::from));
     frame(q, runner, f, 101);
     let plans = plans_heard(b, q, runner, heard, mark).await;
     assert_eq!(plans.len(), 1, "{plans:?}");

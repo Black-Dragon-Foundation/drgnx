@@ -63,7 +63,8 @@ pub struct Scenario {
     /// so the mark goes).
     pub pending: Option<String>,
     /// `"bound_s": N`: the whole row's time, `DEFAULT_BOUND_S` without it.  Past it the row fails at its next step
-    /// (or `measure` repeat) with what it had done, so one slow row does not hold up the run.
+    /// (or `measure` repeat) with what it had done, so one slow row does not hold up the run; a step that still waits
+    /// at the bound ends the run with the row's named FAIL ([`crate::watchdog`]).
     pub bound_s: u64,
     /// `"on_failure": [{"conn": NAME, "json": REQUEST}, …]`: what a failure asks the hub, its answers in the failure
     /// (a row whose red comes only on another machine names what the next run must show).
@@ -101,8 +102,9 @@ fn err(line: usize, msg: impl Into<String>) -> ParseError {
     }
 }
 
-/// A row's time when its header gives no `bound_s`.
-pub const DEFAULT_BOUND_S: u64 = 600;
+/// A row's time when its header gives no `bound_s`: six times the slowest row of a gate (about 20 s), and under the
+/// shortest window of a stage's progress guard (3 min), so a row that hangs is named before a guard stops its shard.
+pub const DEFAULT_BOUND_S: u64 = 120;
 
 /// One scenario file: line 1 is the header, every other non-blank line a step.
 pub fn parse(text: &str) -> Result<Scenario, ParseError> {

@@ -24,10 +24,29 @@ fn fetch_on_r1_with(q: &Arc<Queue>, linger: bool) -> JobRef {
     add(q, "r1", 600);
     hello(q, "r1", linger, 100);
     ready(q, "r1", 8000, &[], &[], 100);
+    q.set_allow_on_owner(
+        &forseti::ProjectId::from("p"),
+        "net",
+        "github.com:443",
+        true,
+    )
+    .unwrap();
+    q.submit_on_owner(fetch_user("use"), 100);
+    q.tick(100);
+    let art = fetch_id();
+    let r = current(q, &art);
+    admitted(q, "r1", &r, 256, 101);
+    started(q, "r1", &r, 101);
+    r
+}
+
+/// A consumer ID of the fetch artifact `deny-data` (its download reaches `github.com:443`).
+fn fetch_user(id: &str) -> Submit {
     let k = forseti::ArtifactKey("f".repeat(64));
     let mut b = blank_spec("build");
     b.restartable = false;
     b.derived.hosts = vec!["github.com:443".into()];
+    b.derived.net_errors = vec!["Could not resolve host".into()];
     b.derived.build = Some(forseti::ArtifactBuild {
         kind: "fetch".into(),
         key: k.clone(),
@@ -40,7 +59,7 @@ fn fetch_on_r1_with(q: &Arc<Queue>, linger: bool) -> JobRef {
         keep: None,
         image: None,
     });
-    let mut s = job("use", Priority::P3, 64);
+    let mut s = job(id, Priority::P3, 64);
     s.spec.project = forseti::ProjectId::from("p");
     s.spec.tree = std::path::PathBuf::from("/w/tree");
     s.spec.artifacts = vec![forseti::ArtifactUse {
@@ -53,20 +72,7 @@ fn fetch_on_r1_with(q: &Arc<Queue>, linger: bool) -> JobRef {
         build: Some(Box::new(b)),
     }]
     .into();
-    q.set_allow_on_owner(
-        &forseti::ProjectId::from("p"),
-        "net",
-        "github.com:443",
-        true,
-    )
-    .unwrap();
-    q.submit_on_owner(s, 100);
-    q.tick(100);
-    let art = fetch_id();
-    let r = current(q, &art);
-    admitted(q, "r1", &r, 256, 101);
-    started(q, "r1", &r, 101);
-    r
+    s
 }
 
 /// The job as the store holds it, ended or not.
@@ -224,6 +230,88 @@ fn a_consumer_whose_input_download_failed_ends_naming_the_input_and_the_error() 
                         "error: the lock file needs to be updated but --locked was passed".into()
                     ),
                 }
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (c53, 2026-12-22: the build `grammar-sources` ran 5 times in 2 minutes, each `Red` with exit 128): a build
+// whose run ended `Red` (not infra) failed for its content, and its id is its content's key, so it would fail the same
+// again. A new consumer of the same input never starts that build again: it ends, naming the input and the build
+#[test]
+fn a_red_build_is_not_run_again_for_a_new_consumer() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let r = fetch_on_r1(&q);
+            let result = json!({
+                "verdict": "Red",
+                "step": {
+                    "index": 1, "of": 1, "exit": 128, "signal": null,
+                    "tail": ["fatal: not a git repository"],
+                },
+            });
+            frame(&q, "r1", Frame::Finished { r, result }, 102);
+            q.tick(103);
+            let before = stored(&q, &fetch_id()).await;
+            q.submit_on_owner(fetch_user("use2"), 104);
+            q.tick(104);
+            q.tick(105);
+            let build = stored(&q, &fetch_id()).await;
+            assert_eq!(
+                (build.attempt, build.phase.ended().is_some()),
+                (before.attempt, true),
+                "the Red build is not entered again: {:?}",
+                build.phase
+            );
+            let end = stored(&q, "use2")
+                .await
+                .phase
+                .ended()
+                .cloned()
+                .expect("the new consumer ended");
+            assert!(
+                matches!(&end.verdict, forseti::Verdict::Infra(t) if t.contains("deny-data")),
+                "{:?}",
+                end.verdict
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (the manager, 2026-12-22): a fetch whose failed step's tail holds one of its preset's network lines ended on
+// the network, not on its content: it ends `infra: network: LINE`, and a new consumer of the input runs it again
+#[test]
+fn a_fetch_failed_by_the_network_is_infra_and_runs_again_for_a_new_consumer() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let r = fetch_on_r1(&q);
+            let dns = "fatal: unable to access 'https://github.com/x/': Could not resolve host: github.com";
+            let result = json!({
+                "verdict": "Red",
+                "step": {"index": 1, "of": 1, "exit": 128, "signal": null, "tail": [dns]},
+            });
+            frame(&q, "r1", Frame::Finished { r, result }, 102);
+            q.tick(103);
+            let build = stored(&q, &fetch_id()).await;
+            let end = build.phase.ended().cloned().expect("the fetch ended");
+            assert_eq!(
+                end.verdict,
+                forseti::Verdict::Infra(format!("network: {dns}")),
+                "the network's fault is infra"
+            );
+            q.submit_on_owner(fetch_user("use2"), 104);
+            q.tick(104);
+            let again = stored(&q, &fetch_id()).await;
+            assert!(
+                again.attempt > build.attempt || again.phase.ended().is_none(),
+                "a new consumer runs the fetch again: {:?}",
+                again.phase
             );
         })
     })

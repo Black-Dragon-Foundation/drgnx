@@ -20,6 +20,8 @@ pub fn file(_b: &Blocking, f: &File) -> io::Result<()> {
 /// The data of F is on the disk when this returns (`fdatasync`): its size and times may not be. For a file that only
 /// grows by appends.
 pub fn data(_b: &Blocking, f: &File) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    crate::write::DATA_SYNCS.with(|c| c.set(c.get() + 1));
     f.sync_data()
 }
 

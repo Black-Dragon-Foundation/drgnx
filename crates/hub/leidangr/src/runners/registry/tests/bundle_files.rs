@@ -56,6 +56,7 @@ fn a_bundle_copy_sends_drgnx_njosn_and_is_versioned_by_every_file() {
                 .run("leidangr-test-bundle", move |b| {
                     hub_bundle_file(b, &at, "drgnx-key", b"the key tool");
                     hub_bundle_file(b, &at, "drgnx-njosn", b"the recorder");
+                    hub_bundle_file(b, &at, "drgnx-view", b"the view wrapper");
                     hub_bundle_file(b, &at, "drgnx-px-x86_64-linux-musl", b"the relay");
                 })
                 .await
@@ -71,6 +72,7 @@ fn a_bundle_copy_sends_drgnx_njosn_and_is_versioned_by_every_file() {
                 "sleipnir",
                 "drgnx-key",
                 "drgnx-njosn",
+                "drgnx-view",
                 "drgnx-px-x86_64-linux-musl",
             ] {
                 assert!(sent(name), "{name} was not copied");
@@ -81,6 +83,7 @@ fn a_bundle_copy_sends_drgnx_njosn_and_is_versioned_by_every_file() {
                     ("sleipnir", b"the new sleipnir"),
                     ("drgnx-key", b"the key tool"),
                     ("drgnx-njosn", b"the recorder"),
+                    ("drgnx-view", b"the view wrapper"),
                     ("drgnx-px-x86_64-linux-musl", b"the relay"),
                 ])
             );

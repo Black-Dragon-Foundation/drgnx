@@ -67,7 +67,7 @@ impl<W: std::io::Write + 'static> Serve<W> {
                 wait = wait.min(grace_wait(until, now));
             }
         }
-        for (_, since) in self.parked.values() {
+        for since in self.parked.values().filter_map(|p| p.since()) {
             let s = (since + UNITS_WAIT_S + 1).saturating_sub(now);
             wait = wait.min(Duration::from_secs(s).max(TICK));
         }

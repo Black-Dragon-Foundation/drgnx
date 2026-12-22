@@ -1198,6 +1198,7 @@ fn state_lines(out: &str, file: &str, rule: &str) -> Vec<String> {
         "raw-graph-write",
         "no-sqlite-open",
         "no-checkpoint-outside-sync",
+        "reopen-without-end",
     ]
     .contains(&rule)
     {
@@ -2018,6 +2019,58 @@ fn a_wal_checkpoint_outside_the_owners_sync_file_is_refused() {
             .is_empty(),
             "{out}"
         );
+    })
+    .unwrap();
+}
+
+/// A test opens a store on one path a second time only after the first one's end (the lease review: "restart = end,
+/// then open"; a drop on a runtime asks the store thread to stop and frees the lease later). The open is the call, or a
+/// helper of the file that opens and does not end; the path is the call's argument text. A drop between is no end; an
+/// end, another file, a helper that ends its own store, product code and the store owner's tests are not findings.
+#[test]
+fn a_test_that_opens_a_store_again_with_no_end_between_is_refused() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        assert_eq!(
+            state_lines(&out, "reopen.rs", "reopen-without-end"),
+            ["29", "41"],
+            "{out}"
+        );
+        assert!(
+            lines(
+                &out,
+                "crates/owner/src/reopen_own.rs",
+                "[store/reopen-without-end]"
+            )
+            .is_empty(),
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+/// `reopen-without-end` is enforced in every crate, marked `state` or not: a crate not marked `state` fails on each of
+/// its findings, which go when the file goes.
+#[test]
+fn reopen_without_end_is_enforced_on_a_crate_not_marked_state() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let table = ws.path().join("standards.toml");
+        let text = get(b, &table).unwrap();
+        put(
+            b,
+            &table,
+            text.replace(
+                "stately = { clean = true, state = true }",
+                "stately = { clean = true }",
+            ),
+        )
+        .unwrap();
+        let (_, with) = run(b, ws.path(), &[]);
+        eitri::fs::remove_file(b, ws.path().join("crates/hub/stately/src/reopen.rs")).unwrap();
+        let (_, without) = run(b, ws.path(), &[]);
+        assert_eq!(enforced(&with), enforced(&without) + 2, "{with}");
     })
     .unwrap();
 }

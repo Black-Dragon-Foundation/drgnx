@@ -8,6 +8,47 @@ use crate::grant::reserve_mib;
 use crate::rerun::{OomEnd, OomGrant};
 use crate::warm::WarmMode;
 
+/// The part of an output key that makes a unit miss: the first that differs between the parts of the last record (OLD)
+/// and the parts now (NEW), in the order a user can act on them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MissPart {
+    /// The machine facts, the stage or the toolchain (the fixed part), or the key rules (the scheme).
+    Fixed,
+    /// What the unit's view shows of the tree (its entries and their files).
+    View,
+    /// These output files differ, by path (changed, added or gone).
+    Programs(Vec<String>),
+    /// The parts are the same: the miss is not the key's (a record that aged out, `--fresh`).
+    Same,
+}
+
+/// What differs between the parts of the last record of a unit (OLD) and its parts now (NEW).
+pub fn miss_part(old: &crate::unitkey::KeyParts, new: &crate::unitkey::KeyParts) -> MissPart {
+    if old.fixed != new.fixed || old.scheme != new.scheme {
+        return MissPart::Fixed;
+    }
+    if old.view != new.view {
+        return MissPart::View;
+    }
+    let mut paths: Vec<String> = vec![];
+    for (p, d) in &new.programs {
+        if !old.programs.iter().any(|(op, od)| op == p && od == d) {
+            paths.push(p.clone());
+        }
+    }
+    for (p, _) in &old.programs {
+        if !new.programs.iter().any(|(np, _)| np == p) && !paths.contains(p) {
+            paths.push(p.clone());
+        }
+    }
+    if paths.is_empty() {
+        MissPart::Same
+    } else {
+        paths.sort();
+        MissPart::Programs(paths)
+    }
+}
+
 /// How many MiB, in words: `4096 MiB`.
 fn mib(n: u64) -> String {
     format!("{n} MiB")
@@ -112,6 +153,39 @@ pub fn oom_lines(grants: &[OomGrant], end: Option<&OomEnd>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // [D] pure: the miss names the first part that differs: fixed, then the view, then the programs by path
+    #[test]
+    fn a_miss_names_the_part_that_differs() {
+        use crate::unitkey::KeyParts;
+        let old = KeyParts {
+            fixed: "f".into(),
+            scheme: "s".into(),
+            view: "v".into(),
+            programs: vec![("a".into(), "1".into()), ("b".into(), "2".into())],
+            key: "k".into(),
+        };
+        assert_eq!(miss_part(&old, &old.clone()), MissPart::Same);
+        let fixed = KeyParts {
+            fixed: "f2".into(),
+            view: "v2".into(),
+            ..old.clone()
+        };
+        assert_eq!(miss_part(&old, &fixed), MissPart::Fixed);
+        let view = KeyParts {
+            view: "v2".into(),
+            ..old.clone()
+        };
+        assert_eq!(miss_part(&old, &view), MissPart::View);
+        let programs = KeyParts {
+            programs: vec![("a".into(), "9".into()), ("c".into(), "3".into())],
+            ..old.clone()
+        };
+        assert_eq!(
+            miss_part(&old, &programs),
+            MissPart::Programs(vec!["a".into(), "b".into(), "c".into()])
+        );
+    }
 
     fn known() -> KeyEstimate {
         KeyEstimate {

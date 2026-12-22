@@ -16,6 +16,8 @@ use std::ops::Range;
 use forseti::Canon;
 use toml_edit::{Document, Item, TableLike, Value};
 
+mod output;
+
 /// The pack's file in a tree.
 pub const FILE: &str = ".drgnx/jobs.toml";
 
@@ -98,6 +100,11 @@ pub(crate) const STAGE_ONLY: &[&str] = &[
     "deps",
     "prune",
     "progress",
+    "keys",
+    "build",
+    "view-extra",
+    "view-extra-all",
+    "view-git",
 ];
 pub(crate) const ARTIFACT_ONLY: &[&str] = &[
     "trace",
@@ -112,6 +119,7 @@ pub(crate) const ARTIFACT_ONLY: &[&str] = &[
     "pinned",
     "closure",
     "key-toolchain",
+    "net-errors",
     "after",
 ];
 pub(crate) const TOOLCHAIN: &[&str] = &["image", "env"];
@@ -710,6 +718,11 @@ pub(crate) fn entry_fields() -> Vec<&'static str> {
                     | "after"
                     | "deps"
                     | "stats"
+                    | "keys"
+                    | "build"
+                    | "view-extra"
+                    | "view-extra-all"
+                    | "view-git"
             )
         })
         .collect()
@@ -865,7 +878,7 @@ fn entry(
     }
     // steps and run hold placeholders; so do dir and env
     let fetch = artifact && kind.as_deref() == Some("fetch");
-    for k in ["run", "steps", "dir"] {
+    for k in ["run", "build", "steps", "dir"] {
         if let Some(v) = t.get(k) {
             let mut all = vec![];
             collect_strings(v, &mut all);
@@ -879,7 +892,7 @@ fn entry(
         env_pairs(cx, e, "env");
     }
     if !artifact {
-        for k in ["run", "dir"] {
+        for k in ["run", "build", "dir"] {
             if let Some(v) = t.get(k) {
                 let mut all = vec![];
                 collect_strings(v, &mut all);
@@ -1040,6 +1053,7 @@ fn networked_checks(cx: &mut Cx, t: &dyn TableLike, e: &Entry, artifact: bool) {
         "refresh",
         "pinned",
         "key-toolchain",
+        "net-errors",
     ] {
         if !fetch && t.get(k).is_some() {
             cx.err(line_of(k), format!("only a fetch artifact has `{k}`"));
@@ -1372,6 +1386,7 @@ pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
     pack.check_refs(&mut cx);
     pack.check_jobs_flags(&mut cx);
     pack.check_trace(&mut cx);
+    pack.check_output(&mut cx);
     if cx.errs.is_empty() {
         pack.add_after_needs();
         Ok(pack)
@@ -1896,6 +1911,7 @@ mod tests {
     use super::*;
 
     mod rk;
+    mod uk;
 
     const D: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
