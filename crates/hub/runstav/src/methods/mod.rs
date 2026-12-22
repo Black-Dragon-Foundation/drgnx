@@ -153,6 +153,7 @@ params! {
     Subscribe(Empty),
     EventsSince(hub::EventsSinceParams),
     EnvSet(hub::EnvSetParams),
+    StallsList(Empty),
     CoordNotify(Empty),
     CardsSettle(coord::SettleParams),
     MessagesSend(coord::SendParams),

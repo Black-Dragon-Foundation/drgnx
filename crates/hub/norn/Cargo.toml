@@ -43,7 +43,7 @@ tempfile = { workspace = true, optional = true }  # `test-hooks`: `scope::testki
 [dev-dependencies]
 hlaup = { path = "../hlaup", version = "0.1.0" }  # stand-in scripts written and run, never busy (ETXTBSY)
 # `test-hooks`: `urdr::graph::Tx::for_test`, so the policy's tests write through the primitives without a writer
-urdr = { path = "../urdr", version = "0.1.0", features = ["test-hooks"] }
+urdr = { path = "../urdr", version = "0.1.0", features = ["test-hooks", "test-support"] }
 tempfile.workspace = true
 annall.workspace = true  # the tests that print do it through `cli_out` / `cli_err`
 # tests/plugin_hooks.rs: the engine through the plugin host, over the fixture plugins

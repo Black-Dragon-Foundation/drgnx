@@ -131,6 +131,9 @@ scan = [
     "raw-graph-write",
     "no-sqlite-open",
     "no-checkpoint-outside-sync",
+    "no-sqlite-dep",
+    "no-raw-connection",
+    "no-pragma",
     "reopen-without-end",
 ]
 conformance = "crates/owner/tests/conformance.rs"

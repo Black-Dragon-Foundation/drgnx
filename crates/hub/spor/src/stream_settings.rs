@@ -30,7 +30,8 @@ impl Store {
     /// The settings of stream `s`, by key, and the store's version they are read at.
     pub fn settings(&self, s: StreamId) -> villa::Result<(u64, Vec<(String, Value)>)> {
         let mut st = self
-            .conn
+            .owned
+            .conn()
             .prepare("select key, value_json from stream_setting where stream = ?1 order by key")
             .map_err(db)?;
         let rows = st
@@ -53,7 +54,8 @@ impl Store {
     /// The value of the stream's own row for `key`, if it has one.
     pub(crate) fn own_setting(&self, s: StreamId, key: &str) -> Option<Value> {
         let text: String = self
-            .conn
+            .owned
+            .conn()
             .query_row(
                 "select value_json from stream_setting where stream = ?1 and key = ?2",
                 (s.0 as i64, key),

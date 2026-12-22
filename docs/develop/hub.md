@@ -142,7 +142,11 @@ runner's unit helpers (`SessionUnits`).
   `test-hooks` build (conformance, the perf and UI runs) and is off in the installed hub, whose idle wakeups it would
   multiply; it is always off on the virtual clock. `DRGNX_RATATOSKR_STALL_FILE` also appends each report to that
   file. The watchdog stops as the server's run returns, before the runtime shuts down (whose end stops the heartbeat:
-  it was reported as a stall that never ended). A file read or written on a task's path never runs on a worker, since a slow disk (or a stderr nobody reads)
+  it was reported as a stall that never ended). Each stall, its end and each told lateness of the machine also go to
+  the hub's stall ring (`ratatoskr::stalls`, its last 64 rows): its one writer is the watchdog's thread, through the
+  sink `eykt::stall::Sink`; `stalls/list` answers the rows, the newest first (owner: the task of the longest-held poll;
+  state `going`, `ended`, `hub_stopped` or `told`), and each change names its rows on the bus store `stalls`. The ring
+  is memory: a new hub starts it empty, and the hub's stop ends a stall still going. A file read or written on a task's path never runs on a worker, since a slow disk (or a stderr nobody reads)
   would hold it: a session's files are written in order by `disk::Ordered` on the blocking pool (a failed write is
   logged), a resume reads the session's meta, transcript, queue and wheel there, a folder an agent works in is looked
   at there, an MCP session's owner is looked up in `/proc` and its sockets and directory removed there, and stderr's warnings go through a queue of their own that drops lines when full and says how many. The
@@ -547,7 +551,9 @@ the real clock refuses it (`not-allowed`, "the hub runs on the real clock"). tok
 runtime stays multi-thread, and a paused tokio clock jumps ahead whenever the runtime is idle.
 
 An advance moves the clock to each due deadline in order. Sleepers due at one instant wake in the order they began to
-wait, one at a time. After each wake it waits until the woken task, and every task that one spawned, is parked or has
+wait, one at a time. When none is left due, the clock moves to the target in the same hold of its lock as that look, so a
+wait that a task outside the advance makes at that time is never lost: it either was in the queue and fired, or it sees
+its deadline passed. After each wake it waits until the woken task, and every task that one spawned, is parked or has
 ended. A task is parked between polls with no wake pending: every wake it was given, by the clock or by anything else
 (a channel, a socket), seen by a poll that began after it. What it then waits on does not matter, so a loop that sleeps
 and then waits for its next signal on a channel is parked once its poll ends. A wake tokio holds back (a `yield_now`'s,
@@ -688,6 +694,17 @@ and `__test_barrier` are unknown methods (`no-method`), `__seq` is dropped and l
 **Its limit:** a run is deterministic only where the hub's output follows from the order of its input and its clock.
 Two tasks racing inside one handler, or a turn driven by an agent's real I/O, are not ordered by it. Those need a
 pure core tested in every order.
+
+### A harness's write into a live store
+
+**`__test_sql {"store": name, "sql": [statement, ...]}`** is the write of a conformance case into a store while its hub
+runs. The store's own writer makes it, in one transaction, so no outside connection writes a live store. `work.db`
+writes through the graph's writer and answers `{store, version}`, where the version is the transaction's `tx` id.
+`search.db` writes through its store's writer and answers `{store}`. Any other store is refused (`invalid-params`). The
+harness has two more doors in `urdr`: `urdr::seed` makes a new file only (a path that exists is `Error::Exists`), and
+`urdr::seed_into` writes an existing file between a stop and a start, under the file's writer lease (a live store is
+`Error::Leased`). The harness picks the door from the case: a hub that runs and holds the file, a file that exists, or
+no file.
 
 ### The fault drill of the flush
 

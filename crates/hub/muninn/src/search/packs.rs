@@ -431,7 +431,7 @@ mod tests {
             let caches = Caches::new(dir.path());
             let store = opened(&caches, "proj").await;
             let path = CodeStore::path_of(dir.path(), "proj");
-            let building = |c: &rusqlite::Connection| -> i64 {
+            let building = |c: &urdr::Connection| -> i64 {
                 c.query_row(
                     "select count(*) from ngram_seg where state = 'building'",
                     [],

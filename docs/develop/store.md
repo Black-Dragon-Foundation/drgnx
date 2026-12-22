@@ -274,9 +274,10 @@ also gives the thread's token and `&mut Connection`.
   one closure per step rather than one for its whole run.
 - A connection the closure leaves inside a transaction is closed and replaced: an open read transaction pins a WAL
   snapshot and would block checkpoints.
-- **A caller that keeps its own connection** (spor's `streams.db`: its mailbox thread writes, in an order the segment files
-  and the SQL share) opens with `urdr::open_owned(b, spec, disks)`: it gets the `Connection` and an `Owned`. The caller
-  stays the file's only writer; urdr's sync thread only checkpoints (on a connection of its own, `wal_autocheckpoint` is 0,
+- **A caller that writes on its own thread** (spor's `streams.db`: its mailbox thread writes, in an order the segment
+  files and the SQL share) opens with `urdr::open_owned(b, spec, disks)`: it gets an `Owned`, which keeps the writing
+  connection and lends it (`Owned::conn`, `Owned::conn_mut`); no caller holds a `Connection` (`no-raw-connection`), and
+  `Owned::end` closes it before the lease is free. The caller stays the file's only writer; urdr's sync thread only checkpoints (on a connection of its own, `wal_autocheckpoint` is 0,
   so no commit waits for the flush); the lane (`Owned::lane`) only reads. The one hook: the owner calls
   `Owned::committed()` after each job it ran (a call after a job that committed nothing does nothing: SQLite's WAL hook
   is the event). It takes in the checkpoints that ran, gives the commits' frames to the pressure gauge, asks the sync

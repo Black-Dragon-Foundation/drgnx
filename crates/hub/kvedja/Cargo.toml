@@ -58,7 +58,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-urdr = { path = "../urdr", version = "0.1.0", features = ["test-hooks"] }  # `Tx::for_test`: the graph tests' write
+urdr = { path = "../urdr", version = "0.1.0", features = ["test-hooks", "test-support"] }  # `Tx::for_test`: the graph tests' write; `open_fixture`
 eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }
 stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }
 annall = { workspace = true, features = ["test-support"] }

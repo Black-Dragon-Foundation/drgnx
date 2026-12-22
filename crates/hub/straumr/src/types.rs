@@ -54,6 +54,8 @@ pub enum Delta {
     Presence { keys: BTreeSet<String> },
     /// The machines the Work space lists (reports, expiries, the local slots): machines added, removed or changed.
     Machines { names: BTreeSet<String> },
+    /// The hub's stall ring (`stalls/list`): the rows (by id) the stall watchdog's judge added or ended.
+    Stalls { ids: BTreeSet<String> },
     /// A code index's root state (Hrafn: idle, running, paused, stopped): the roots whose state changed, by store id. The
     /// state is read from `search/status`; the change names only the root.
     State { roots: BTreeSet<String> },
@@ -131,7 +133,10 @@ impl Delta {
         let set = match self {
             Delta::Streams { streams, .. } => Some(streams),
             Delta::Jobs { ids, .. } => Some(ids),
-            Delta::Records { ids } | Delta::Sessions { ids } | Delta::Docs { ids } => Some(ids),
+            Delta::Records { ids }
+            | Delta::Sessions { ids }
+            | Delta::Docs { ids }
+            | Delta::Stalls { ids } => Some(ids),
             Delta::Settings { keys } | Delta::Presence { keys } => Some(keys),
             Delta::Coord { rows } => Some(rows),
             Delta::Privacy { projects } => Some(projects),
@@ -173,6 +178,7 @@ impl Delta {
             (Delta::Records { ids: a }, Delta::Records { ids: b })
             | (Delta::Sessions { ids: a }, Delta::Sessions { ids: b })
             | (Delta::Docs { ids: a }, Delta::Docs { ids: b })
+            | (Delta::Stalls { ids: a }, Delta::Stalls { ids: b })
             | (Delta::Settings { keys: a }, Delta::Settings { keys: b })
             | (Delta::Presence { keys: a }, Delta::Presence { keys: b })
             | (Delta::Coord { rows: a }, Delta::Coord { rows: b })

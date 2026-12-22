@@ -51,7 +51,8 @@ impl Store {
         self.ensure_view(b, s)?;
         let (_, log) = self.parts(s)?;
         let mut st = self
-            .conn
+            .owned
+            .conn()
             .prepare("select count, cause_json from causes where stream = ?1 order by rowid")
             .map_err(crate::db)?;
         let rows = st

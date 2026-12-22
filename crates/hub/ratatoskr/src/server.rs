@@ -167,10 +167,14 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // sub-tree, started first and so ended last, all at once.
     // the watchdog is the first owner, so it ends last: it watches the stop itself (`stall::Watchdog`: its thread and its
     // canary tasks end with its `stop`, in the stop's thread)
+    // the stall ring (`stalls/list`): the watchdog is its one writer; it ends a stall still going when the watchdog ends
+    let stalls = Arc::<crate::stalls::Stalls>::default();
     if let Some(t) = stall {
-        let watchdog = crate::stall::start(t, RUNTIME_WORKERS);
+        let watchdog = crate::stall::start(t, RUNTIME_WORKERS, Some(stalls.sink()));
+        let ring = stalls.clone();
         tree.blocking(Spec::new("stall-watchdog", Kind::Thread), move |_b| {
-            watchdog.stop()
+            watchdog.stop();
+            ring.stop();
         });
     }
     let lock_path = paths::lock_path(&socket);
@@ -503,7 +507,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             bus,
             tree.clone(),
         )
-        .with_stop(stop.clone()),
+        .with_stop(stop.clone())
+        .with_stalls(stalls),
     );
     // the past sessions' index (history.db): its store thread, if a scan opened it, ends in the same sub-tree
     let past = front.core.past.clone();
