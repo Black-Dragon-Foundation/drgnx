@@ -44,7 +44,7 @@ fn runner(q: &Arc<Queue>, name: &str, trust: RunnerTrust, arch: &str, pairs: &[(
             arch: arch.into(),
             ..remote(name, 600)
         },
-        Session::start(name, idle(), q.route(), q.link_events()),
+        Session::start(name, Default::default(), idle(), q.route(), q.link_events()),
     );
     hello(q, name, true, 100);
     frame(q, name, probe(Some(facts(pairs))), 101);

@@ -2235,6 +2235,69 @@ mod tests {
 
     const GB: u64 = 1_000_000_000;
 
+    // [D] tmpfs root (R4): the policy's first check sets the timer at the runner's start, its measure budget how many
+    // new items one look sizes (one at least), and its foreign budget how far a report reads the report paths
+    #[test]
+    fn the_free_space_timer_and_its_budgets_are_the_policys() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path().join("root");
+            let user = d.path().join("user-folder");
+            eitri::fs::create_dir_all(b, &user).unwrap();
+            eitri::fs::write(b, user.join("f"), "x").unwrap();
+            let mut reg = Register::open(b, &root).unwrap();
+            let p = DiskPolicy {
+                first_check_s: 7,
+                measure_budget_s: 0,
+                foreign_budget_s: 0,
+                report_paths: vec![user.display().to_string()],
+                ..builtin(500 * GB)
+            };
+            reg.set_policy(b, &p).unwrap();
+            for n in ["a", "b"] {
+                let rel = format!("caches/{n}");
+                eitri::fs::create_dir_all(b, root.join(&rel)).unwrap();
+                reg.add(
+                    b,
+                    DiskItem {
+                        sizing: forseti::disk::freed::Sizing::Measuring,
+                        ..item(format!("cache:{n}"), ItemKind::Cache)
+                    },
+                    Path::new(&rel),
+                )
+                .unwrap();
+            }
+            drop(reg);
+            let cfg = crate::serve::Config {
+                root: root.clone(),
+                prefix: "t".into(),
+                hub_id: "hubA".into(),
+                name: "fake".into(),
+                watchdog: None,
+                allow: Default::default(),
+                io_pct: None,
+                island: None,
+                features: vec![],
+                exe: None,
+                light: false,
+            };
+            let fake = super::super::platform::fake::Fake::new(d.path().join("run"));
+            let s = Serve::with_platform(b, cfg, std::io::sink(), Box::new(fake)).unwrap();
+            assert_eq!(s.disk.next_check, Some(Duration::from_secs(7)));
+            let (_, measured) = s.ctx().event_read(b);
+            assert_eq!(measured, 1, "a budget of 0 sizes one item, not both");
+            let read = s.ctx().disk_read(b, false, &BTreeMap::new()).unwrap();
+            assert!(
+                read.foreign
+                    .iter()
+                    .any(|f| f.what.ends_with("(not read to its end)")),
+                "{:?}",
+                read.foreign
+            );
+        })
+        .unwrap();
+    }
+
     fn builtin(total: u64) -> DiskPolicy {
         forseti::disk::policy::resolve(
             total,

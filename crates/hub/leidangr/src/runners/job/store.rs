@@ -57,7 +57,8 @@ pub struct Behind {
 impl Behind {
     /// Whether the owner holds new starts back ([`WRITER_DEPTH_MAX`], [`WRITER_AGE_MAX`], or the store's queue half
     /// full: one bound, so a full queue is `StoreBehind`, never a blocked owner).
-    pub fn holds_starts(&self) -> bool {
+    pub fn holds_starts(&self, _held: bool, _s: &forseti::sizing::StoreBounds) -> bool {
+        // stub (red): the constants, no hysteresis
         self.depth > WRITER_DEPTH_MAX
             || u128::from(self.age_ms) > WRITER_AGE_MAX.as_millis()
             || self.queued * 2 >= urdr::QUEUE
@@ -726,11 +727,11 @@ impl Store {
         }
     }
 
-    /// The turn ends and this waits, at most [`ASK_ACK_BOUND`] on the hub's clock, until the store has acknowledged every
+    /// The turn ends and this waits, at most BOUND (`jobs.sizing.store.ask-bound-s`) on the hub's clock, until the store has acknowledged every
     /// batch, the open one too (a batch that a full queue kept goes at a seal after the next ack), or has ended. Each
     /// look follows the store's wake (its ack or its end).
-    pub fn flush(&mut self, b: &saman::Blocking) {
-        let until = crate::clock::now() + ASK_ACK_BOUND;
+    pub fn flush(&mut self, b: &saman::Blocking, bound: std::time::Duration) {
+        let until = crate::clock::now() + bound;
         loop {
             // the wake is asked for before the look, so an ack between the two is not lost
             let woken = self.shared.next_wake();
@@ -1609,12 +1610,14 @@ impl Store {
     /// `jobs records forget`: every pass row and recorded manifest of each stage named NAME goes, in one transaction on
     /// the writer's thread. The stage identities (their digests) come from the jobs this store keeps: a pass row always
     /// has its job here (a prune drops both), so the jobs name every digest that has rows. PROJECT limits it to one
-    /// project's jobs. One row for each project that has such a job, with what went; empty: no job of that name.
+    /// project's jobs. One row for each project that has such a job, with what went; empty: no job of that name. It
+    /// waits at most BOUND for the writer's ack ([`Store::flush`]).
     pub fn forget(
         &mut self,
         b: &saman::Blocking,
         name: &str,
         project: Option<&str>,
+        bound: std::time::Duration,
     ) -> villa::Result<Vec<Forgotten>> {
         let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for j in self.all_arcs() {
@@ -1655,7 +1658,7 @@ impl Store {
             Ok(())
         }));
         self.done();
-        self.flush(b);
+        self.flush(b, bound);
         Ok(rx.try_iter().collect())
     }
 

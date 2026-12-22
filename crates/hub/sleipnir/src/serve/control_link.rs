@@ -966,4 +966,44 @@ mod tests {
         // 0.1 % of 2 s
         assert_eq!(user.stall_us, 2_000);
     }
+
+    // [D] tmpfs root, the clock held (R14 of the control-loops inventory): the link's lost bound is the machine frame's
+    // `jobs.sizing.link.lost-s`, the same key the hub reads; before the frame it is the default of both sides
+    #[test]
+    fn the_link_is_lost_after_the_machine_frames_bound() {
+        saman::entry(|b| {
+            let clock = stund::Manual::default();
+            let _on = clock.on_this_thread();
+            let d = tempfile::tempdir().unwrap();
+            let cfg = crate::serve::Config {
+                root: d.path().join("root"),
+                prefix: "t".into(),
+                hub_id: "hubA".into(),
+                name: "fake".into(),
+                watchdog: None,
+                allow: Default::default(),
+                io_pct: None,
+                island: None,
+                features: vec![],
+                exe: None,
+                light: false,
+            };
+            let fake = super::super::platform::fake::Fake::new(d.path().join("run"));
+            let mut s = Serve::with_platform(b, cfg, std::io::sink(), Box::new(fake)).unwrap();
+            let mut sizing = forseti::SizingSettings::default();
+            sizing.link = forseti::sizing::Link {
+                ping_s: 1,
+                lost_s: 2,
+            };
+            let role = s.limits.role;
+            assert!(s.machine(b, role, sizing) == Next::Go);
+            s.last_frame = stund::Instant::now();
+            clock.advance(std::time::Duration::from_secs(3));
+            assert!(
+                s.tick(b) == Next::Stop,
+                "3 s without a frame, past a bound of 2 s"
+            );
+        })
+        .unwrap();
+    }
 }

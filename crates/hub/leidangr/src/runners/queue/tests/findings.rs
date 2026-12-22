@@ -109,7 +109,10 @@ fn a_first_link_takes_the_runners_opt_ins() {
             prove(&q, "r1");
             let mut r = remote("r1", 600);
             r.enabled = [(Feature::Render, ProjectId::from("drgnx"))].into();
-            q.add_runner_on_owner(r, Session::start("r1", idle(), q.route(), q.link_events()));
+            q.add_runner_on_owner(
+                r,
+                Session::start("r1", Default::default(), idle(), q.route(), q.link_events()),
+            );
             hello(&q, "r1", true, 100);
             settle_room(&q, "r1", 8000, 100);
             let probe = Frame::ProbeResult {
@@ -141,7 +144,10 @@ fn a_new_session_takes_the_record_as_it_stands() {
             add(&q, "r1", 600);
             let mut r = remote("r1", 600);
             r.image = Some("img@sha256:bb".into());
-            assert!(q.relink_on_owner(r, Session::start("r1", idle(), q.route(), q.link_events())));
+            assert!(q.relink_on_owner(
+                r,
+                Session::start("r1", Default::default(), idle(), q.route(), q.link_events())
+            ));
             let image = q.core(|st| st.runners["r1"].r.image.clone());
             assert_eq!(image.as_deref(), Some("img@sha256:bb"));
         })

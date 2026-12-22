@@ -1620,3 +1620,102 @@ fn a_layer_just_opened_is_held_before_it_is_on_record() {
     })
     .unwrap();
 }
+
+// [D] tmpfs (the symlink merge fault, option 1, the user 2026-12-22): a job's output link merges as a link: the link is
+// made again in the folder with the same text, so the next job that borrows the folder sees `libfoo.so -> libfoo.so.1`;
+// a second merge replaces it, and the old link is set aside as a link
+#[test]
+fn an_output_link_merges_as_a_link_and_the_next_one_replaces_it() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let t = d.path();
+        eitri::fs::create_dir_all(b, t.join("lower")).unwrap();
+        put(b, &t.join("upper"), "libfoo.so.1", "elf");
+        put(b, &t.join("upper"), "lib/x", "x");
+        eitri::fs::symlink(b, "libfoo.so.1", t.join("upper/libfoo.so")).unwrap();
+        eitri::fs::symlink(b, "../libfoo.so.1", t.join("upper/lib/up")).unwrap();
+        let mut old = layer::SetAside::in_folder(b, t.join("old"));
+        let mut calls = layer::MergeCalls::default();
+        layer::merge_into(
+            b,
+            &t.join("lower"),
+            &t.join("upper"),
+            &mut old,
+            &mut calls,
+            &|| false,
+        )
+        .unwrap();
+        let lower = t.join("lower");
+        assert_eq!(
+            eitri::fs::read_link(b, lower.join("libfoo.so")).unwrap(),
+            Path::new("libfoo.so.1")
+        );
+        assert_eq!(
+            eitri::fs::read_link(b, lower.join("lib/up")).unwrap(),
+            Path::new("../libfoo.so.1")
+        );
+        assert_eq!(
+            text(b, &lower.join("libfoo.so")),
+            "elf",
+            "the next job reads through the link"
+        );
+        // the next job's output points the link elsewhere: the old link is set aside, never followed
+        eitri::fs::create_dir_all(b, t.join("upper2")).unwrap();
+        eitri::fs::symlink(b, "libfoo.so.2", t.join("upper2/libfoo.so")).unwrap();
+        let mut old2 = layer::SetAside::in_folder(b, t.join("old2"));
+        layer::merge_into(b, &lower, &t.join("upper2"), &mut old2, &mut calls, &|| {
+            false
+        })
+        .unwrap();
+        assert_eq!(
+            eitri::fs::read_link(b, lower.join("libfoo.so")).unwrap(),
+            Path::new("libfoo.so.2")
+        );
+        assert!(
+            !eitri::fs::present(b, t.join("upper2/libfoo.so")),
+            "the link left the layer"
+        );
+    })
+    .unwrap();
+}
+
+// [D] tmpfs (the symlink merge fault, option 1): a link that does not resolve inside the folder is refused with its
+// reason, and its target is never followed: an absolute one (`/etc/passwd`) and a relative one that climbs out
+// (`../../x`); the merge fails, so the output stays the job's own
+#[test]
+fn a_link_out_of_the_folder_is_refused_with_its_reason() {
+    saman::entry(|b| {
+        for (target, why) in [
+            ("/etc/passwd", layer::LinkOut::Absolute),
+            ("../../x", layer::LinkOut::Climbs),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let t = d.path();
+            // the folder has `lib` already, so the merge walks into it and meets the link
+            eitri::fs::create_dir_all(b, t.join("lower/lib")).unwrap();
+            put(b, &t.join("upper"), "lib/keep", "k");
+            eitri::fs::symlink(b, target, t.join("upper/lib/bad")).unwrap();
+            let mut old = layer::SetAside::in_folder(b, t.join("old"));
+            let mut calls = layer::MergeCalls::default();
+            let e = layer::merge_into(
+                b,
+                &t.join("lower"),
+                &t.join("upper"),
+                &mut old,
+                &mut calls,
+                &|| false,
+            )
+            .expect_err(target);
+            let refused = e
+                .get_ref()
+                .and_then(|i| i.downcast_ref::<layer::LinkRefused>())
+                .unwrap_or_else(|| panic!("{target}: not a typed refusal: {e}"));
+            assert_eq!(refused.why, why, "{target}");
+            assert!(
+                !eitri::fs::present(b, t.join("lower/lib/bad")),
+                "{target}: never placed"
+            );
+        }
+    })
+    .unwrap();
+}

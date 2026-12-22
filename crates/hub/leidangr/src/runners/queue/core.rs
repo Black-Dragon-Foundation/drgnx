@@ -341,7 +341,7 @@ impl Core {
     /// table drops them with the same call ([`Queue::record_run`]).
     pub(super) fn learn(&mut self, row: HistRow, settings: &forseti::SizingSettings) -> Vec<u64> {
         let all = self.history_of(&row.key);
-        self.learned.observe_run(&row, &all);
+        self.learned.observe_run(&row, &all, &settings.history);
         let runs = self
             .history
             .entry(row.key.clone())
@@ -387,8 +387,8 @@ impl Core {
                     room.since,
                     room.reserve_mib,
                     room.cores,
+                    room.expected_s,
                 );
-                rj.expected.minutes = room.expected_s / 60.0;
                 rj.current_mib = self.measured.get(&j.id).copied().unwrap_or(0);
                 Some(rj)
             })
@@ -710,7 +710,13 @@ impl Core {
             .history_of(&forseti::history_key(spec))
             .into_iter()
             .partition(|r| r.machine == machine);
-        forseti::expected(&here, &other, 1.0, None)
+        forseti::expected(
+            &here,
+            &other,
+            1.0,
+            None,
+            &self.settings_of(machine, None).history,
+        )
     }
 
     /// The `machine` frame of machine NAME in ROLE: the role and the machine's own `jobs.sizing` settings as they stand
@@ -844,6 +850,7 @@ impl Core {
                 last_need_mib: None,
             },
             settings.evict_max,
+            &settings.history,
         )
     }
 
@@ -864,6 +871,10 @@ impl Core {
             return None;
         }
         let rows = self.history_of(&forseti::history_key(spec));
-        forseti::history::cpu_limit(&rows, &|r: &HistRow| r.machine == machine)
+        forseti::history::cpu_limit(
+            &rows,
+            &|r: &HistRow| r.machine == machine,
+            &self.settings_of(machine, None).history,
+        )
     }
 }

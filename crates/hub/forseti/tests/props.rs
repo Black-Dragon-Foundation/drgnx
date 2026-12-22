@@ -257,6 +257,7 @@ proptest! {
             wait_s: 0.0,
             speed: 1.0,
             history: vec![],
+            counts: Default::default(),
             cloud: None,
         };
         let mut cands = Vec::new();
@@ -309,6 +310,7 @@ fn cand(name: String, local: bool, trust: RunnerTrust) -> Candidate {
         wait_s: 0.0,
         speed: 1.0,
         history: vec![],
+        counts: Default::default(),
         cloud: None,
     }
 }

@@ -37,7 +37,7 @@ fn mem(at: u64, peak: u64, warm: bool) -> HistRow {
 }
 
 fn est(rows: &[HistRow], mode: RunMode) -> KeyEstimate {
-    of(rows, mode, &ShedHistory::default(), 2)
+    of(rows, mode, &ShedHistory::default(), 2, &Default::default())
 }
 
 /// [D] pure (F7, the estimate half): a warm run reads the warm rows; a cold row of 7 GiB does not size it.
@@ -241,14 +241,32 @@ fn a_job_shed_evict_max_times_is_protected() {
         sheds: 2,
         last_need_mib: Some(5000),
     };
-    let e = of(&rows, RunMode::Cold, &shed, 2);
+    let e = of(&rows, RunMode::Cold, &shed, 2, &Default::default());
     assert!(e.protected);
     assert_eq!(e.mem_p95_mib, Some(5000));
     let once = ShedHistory {
         sheds: 1,
         last_need_mib: Some(5000),
     };
-    let e = of(&rows, RunMode::Cold, &once, 2);
+    let e = of(&rows, RunMode::Cold, &once, 2, &Default::default());
     assert!(!e.protected);
     assert_eq!(e.mem_p95_mib, Some(3000));
+}
+
+/// [D] pure (R8 and R9 of the control-loops inventory): the window is `jobs.sizing.history.window`: with a window of 2
+/// the third newest row sizes nothing, and with every count at 1 the prune lets it go
+#[test]
+fn the_window_and_the_kept_rows_are_the_settings() {
+    use forseti::estimate::keep;
+    use forseti::sizing::SizingSettings;
+    let mut s = SizingSettings::default();
+    s.history.window = 2;
+    s.history.expected_runs = 1;
+    s.history.last_runs = 1;
+    s.history.cpu_cold_kept = 1;
+    s.warm_hits = 1;
+    let rows = vec![mem(1, 9000, false), mem(2, 100, false), mem(3, 100, false)];
+    let e = of(&rows, RunMode::Cold, &ShedHistory::default(), 2, &s.history);
+    assert_eq!(e.mem_p95_mib, Some(100));
+    assert!(!keep(&rows, &s)[0], "the oldest is outside every count");
 }

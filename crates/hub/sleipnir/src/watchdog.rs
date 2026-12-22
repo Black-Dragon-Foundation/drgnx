@@ -28,11 +28,13 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// How often it looks.
-pub const POLL: Duration = Duration::from_secs(5);
+/// How often it looks, by default (`--poll`; the user-data's `drgnx-watchdog-poll`). The provider's notice has no event,
+/// so the look is a timer.
+pub const POLL_S: u64 = 5;
 
-/// How long the power-off command may take before it is tried again at the next look.
-const POWEROFF_LIMIT: Duration = Duration::from_secs(60);
+/// How long the power-off command may take before it is tried again at the next look, by default (`--poweroff-limit`;
+/// the user-data's `drgnx-watchdog-poweroff-limit`).
+pub const POWEROFF_LIMIT_S: u64 = 60;
 /// In the runner's root: what `serve` writes for it.
 pub const HEARTBEAT: &str = "heartbeat.json";
 /// In its own folder: the notice's time.
@@ -276,14 +278,20 @@ pub struct Args {
     pub metadata: String,
     pub clock_file: Option<PathBuf>,
     pub poweroff: Vec<String>,
+    /// How often it looks (`--poll`, seconds; at least 1).
+    pub poll: Duration,
+    /// How long the power-off command may take (`--poweroff-limit`, seconds; at least 1).
+    pub poweroff_limit: Duration,
 }
 
 impl Args {
-    /// `--provider aws|gcp --idle S --lifetime S --unattended S --root DIR --dir DIR` (and in a test build
+    /// `--provider aws|gcp --idle S --lifetime S --unattended S --root DIR --dir DIR [--poll S] [--poweroff-limit S]` (and
+    /// in a test build
     /// `--clock-file F --poweroff-cmd PATH --metadata-url URL`).
     pub fn parse(args: &[&str]) -> villa::Result<Args> {
         let (mut provider, mut idle, mut lifetime, mut unattended) = (None, None, None, None);
         let (mut root, mut dir) = (None, None);
+        let (mut poll, mut poweroff_limit) = (POLL_S, POWEROFF_LIMIT_S);
         // a test build may set these three
         #[cfg_attr(not(feature = "test-hooks"), allow(unused_mut))]
         let mut metadata = METADATA.to_string();
@@ -325,6 +333,13 @@ impl Args {
                 "--unattended" => unattended = Some(secs()?),
                 "--root" => root = Some(abs()?),
                 "--dir" => dir = Some(abs()?),
+                // stub (red): read and not kept
+                "--poll" => {
+                    secs()?;
+                }
+                "--poweroff-limit" => {
+                    secs()?;
+                }
                 #[cfg(feature = "test-hooks")]
                 "--clock-file" => clock_file = Some(abs()?),
                 #[cfg(feature = "test-hooks")]
@@ -349,6 +364,8 @@ impl Args {
             metadata,
             clock_file,
             poweroff,
+            poll: Duration::from_secs(poll.max(1)),
+            poweroff_limit: Duration::from_secs(poweroff_limit.max(1)),
         })
     }
 }
@@ -488,7 +505,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> i32 {
                     Path::new(&args.poweroff[0]),
                     &args.poweroff[1..],
                     &[],
-                    POWEROFF_LIMIT,
+                    args.poweroff_limit,
                 ) {
                     Ok(o) if o.status.success() => off = true,
                     // tried again at the next look
@@ -514,7 +531,8 @@ pub fn run(b: &saman::Blocking, args: Args) -> i32 {
             }
             _ => {}
         }
-        stund::sleep_blocking(POLL);
+        // timer: peer-may-vanish — the provider's notice is read from its metadata service, which sends no event
+        stund::sleep_blocking(args.poll);
     }
 }
 
@@ -718,6 +736,37 @@ mod tests {
             .map(|a| (a.provider, a.limits))
             .unwrap(),
             (Provider::Aws, L)
+        );
+        let base = [
+            "--provider",
+            "aws",
+            "--idle",
+            "900",
+            "--lifetime",
+            "28800",
+            "--unattended",
+            "7200",
+            "--root",
+            "/r",
+            "--dir",
+            "/run/w",
+        ];
+        let a = Args::parse(&base).unwrap();
+        assert_eq!(
+            (a.poll, a.poweroff_limit),
+            (
+                Duration::from_secs(POLL_S),
+                Duration::from_secs(POWEROFF_LIMIT_S)
+            ),
+            "the defaults"
+        );
+        // R18 of the control-loops inventory: the look and the power-off's limit are the cloud settings' flags
+        let mut with = base.to_vec();
+        with.extend(["--poll", "7", "--poweroff-limit", "90"]);
+        let a = Args::parse(&with).unwrap();
+        assert_eq!(
+            (a.poll, a.poweroff_limit),
+            (Duration::from_secs(7), Duration::from_secs(90))
         );
         assert!(Args::parse(&["--provider", "azure"]).is_err());
         assert!(

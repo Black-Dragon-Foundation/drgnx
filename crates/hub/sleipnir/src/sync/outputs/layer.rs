@@ -389,6 +389,41 @@ pub(super) fn merge_into(
     })
 }
 
+/// Why a merge refused a link of a job's output: it does not resolve inside the folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LinkOut {
+    /// Its target is an absolute path.
+    Absolute,
+    /// Its relative target climbs out of the folder (`..` past its top).
+    Climbs,
+}
+
+/// A link that a merge refused (the error's inner value): the link, its target and why. The merge fails, so the output
+/// stays the job's own and is never shared.
+#[derive(Debug)]
+pub(super) struct LinkRefused {
+    pub path: PathBuf,
+    pub target: PathBuf,
+    pub why: LinkOut,
+}
+
+impl std::fmt::Display for LinkRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let why = match self.why {
+            LinkOut::Absolute => "its target is absolute",
+            LinkOut::Climbs => "its target climbs out of the folder",
+        };
+        write!(
+            f,
+            "{}: a link to {}: {why}: not shared",
+            self.path.display(),
+            self.target.display()
+        )
+    }
+}
+
+impl std::error::Error for LinkRefused {}
+
 /// DIR in DIRS, once, at its first change.
 fn touched(dirs: &mut Vec<PathBuf>, dir: &Path) {
     if !dirs.iter().any(|d| d == dir) {

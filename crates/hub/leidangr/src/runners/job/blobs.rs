@@ -246,7 +246,7 @@ mod tests {
                 s.enter(with_list(id, 40), None, &ctx(100)).unwrap();
             }
             s.seal();
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             assert_eq!(rows(&s, "select count(*) from job_blob"), 1);
             assert!(
                 rows(&s, "select max(length(body)) from job") < 8192,
@@ -278,7 +278,7 @@ mod tests {
             s.apply("xr", super::super::transition::Event::Accepted, &ctx(102))
                 .unwrap();
             s.seal();
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             let jobs = s.jobs();
             assert!(
                 jobs.iter()
@@ -300,7 +300,7 @@ mod tests {
             }))
             .unwrap();
             s.seal();
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             assert!(
                 rows(&s, "select min(length(body)) from job") > 8192,
                 "the old form is whole"
@@ -310,7 +310,7 @@ mod tests {
             }))
             .unwrap();
             s.seal();
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             assert_eq!(rows(&s, "select count(*) from job"), 2, "no row dropped");
             assert_eq!(rows(&s, "select count(*) from job_blob"), 1);
             assert!(rows(&s, "select max(length(body)) from job") < 8192);
@@ -366,7 +366,7 @@ mod tests {
             assert_eq!(s.jobs().len(), 120, "every job is still the store's");
             assert!(s.get("x000").unwrap().phase.ended().is_some());
             s.seal();
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             drop(s);
             drop(template);
             let before = rss_kib(b);
@@ -406,7 +406,7 @@ mod tests {
             s.enter(with_list("xa", 40), None, &ctx(100)).unwrap();
             s.enter(with_list("xb", 40), None, &ctx(100)).unwrap();
             s.seal();
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             let views = s.views();
             let ids = |acked: bool| -> Vec<String> {
                 saman::lock(&views)
@@ -424,7 +424,7 @@ mod tests {
                 .unwrap();
             // decided, not yet acknowledged by the writer: the owner's view shows it ended, the acknowledged one has it live
             assert_eq!(ids(false), ["xa", "xb"]);
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             let acked = saman::lock(&views).jobs(true);
             assert_eq!(acked.len(), 2);
             assert!(
@@ -433,7 +433,7 @@ mod tests {
                     .any(|j| j.id == "xa" && j.phase.ended().is_some())
             );
             assert_eq!(s.prune(200).unwrap(), 1);
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             assert_eq!(ids(false), ["xb"]);
             assert_eq!(ids(true), ["xb"]);
         })
@@ -449,7 +449,7 @@ mod tests {
             s.enter(with_list("xa", 40), None, &ctx(100)).unwrap();
             s.enter(with_list("xb", 41), None, &ctx(100)).unwrap();
             s.seal();
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             assert_eq!(rows(&s, "select count(*) from job_blob"), 2);
             let sweep_after = |id: &'static str| {
                 super::super::store::row_op(move |tx| {
@@ -461,7 +461,7 @@ mod tests {
             };
             s.write_rows(sweep_after("xa")).unwrap();
             s.seal();
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             assert_eq!(
                 rows(&s, "select count(*) from job_blob"),
                 1,

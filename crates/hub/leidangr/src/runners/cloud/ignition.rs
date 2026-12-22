@@ -147,8 +147,9 @@ pub fn render(m: &Machine) -> Result<String, CloudError> {
     m.check()?;
     let l = m.limits;
     let env = format!(
-        "DRGNX_WATCHDOG_PROVIDER=gcp\nDRGNX_WATCHDOG_IDLE={}\nDRGNX_WATCHDOG_LIFETIME={}\nDRGNX_WATCHDOG_UNATTENDED={}\n",
-        l.idle, l.lifetime, l.unattended
+        "DRGNX_WATCHDOG_PROVIDER=gcp\nDRGNX_WATCHDOG_IDLE={}\nDRGNX_WATCHDOG_LIFETIME={}\nDRGNX_WATCHDOG_UNATTENDED={}\n\
+         DRGNX_WATCHDOG_POLL={}\nDRGNX_WATCHDOG_POWEROFF_LIMIT={}\n",
+        l.idle, l.lifetime, l.unattended, l.poll, l.poweroff_limit
     );
     let runner = json!({"name": "runner"});
     let cfg = json!({
@@ -193,6 +194,8 @@ mod tests {
         idle: 900,
         lifetime: 28800,
         unattended: 7200,
+        poll: 5,
+        poweroff_limit: 60,
     };
 
     fn machine(ca_public: String) -> Machine {

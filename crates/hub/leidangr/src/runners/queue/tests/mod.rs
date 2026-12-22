@@ -197,7 +197,7 @@ fn prove(q: &Queue, name: &str) {
 fn add_unproven(q: &Arc<Queue>, name: &str, grace_s: u64) {
     q.add_runner_on_owner(
         remote(name, grace_s),
-        Session::start(name, idle(), q.route(), q.link_events()),
+        Session::start(name, Default::default(), idle(), q.route(), q.link_events()),
     );
 }
 
@@ -861,7 +861,7 @@ fn a_hello_without_linger_ends_its_attempts_with_the_link() {
             );
             assert!(q.set_session_on_owner(
                 "r1",
-                Session::start("r1", idle(), q.route(), q.link_events())
+                Session::start("r1", Default::default(), idle(), q.route(), q.link_events())
             ));
             hello(&q, "r1", true, 120);
             q.tick(120);
@@ -899,7 +899,7 @@ fn mac_goes_quiet(b: &saman::Blocking, on_battery: bool) -> (tempfile::TempDir, 
             image: None,
             ..remote("m1", 600)
         },
-        Session::start("m1", idle(), q.route(), q.link_events()),
+        Session::start("m1", Default::default(), idle(), q.route(), q.link_events()),
     );
     hello(&q, "m1", true, 100);
     state_with(&q, "m1", 8192, &[], &[], on_battery, 100);
@@ -929,7 +929,7 @@ fn a_job_needing_a_missing_package_waits_with_the_install_line() {
                     image: None,
                     ..remote("m1", 600)
                 },
-                Session::start("m1", idle(), q.route(), q.link_events()),
+                Session::start("m1", Default::default(), idle(), q.route(), q.link_events()),
             );
             hello(&q, "m1", true, 100);
             let avail = |q: &TestQueue| q.free_terms_on_owner("m1").map(|t| t.avail_mib);
@@ -1598,7 +1598,13 @@ fn add_heard(
     prove(q, name);
     q.add_runner_on_owner(
         remote(name, 600),
-        Session::start(name, channels, q.route(), q.link_events()),
+        Session::start(
+            name,
+            Default::default(),
+            channels,
+            q.route(),
+            q.link_events(),
+        ),
     );
     (
         tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(heard)),

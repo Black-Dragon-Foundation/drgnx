@@ -159,7 +159,7 @@ impl Queue {
     fn build_s(st: &Core, u: &ArtifactUse, m: &str) -> f64 {
         u.build
             .as_ref()
-            .map_or(forseti::history::DEFAULT_MINUTES, |b| {
+            .map_or(st.settings_of(m, None).history.default_minutes, |b| {
                 st.expected_on(b, m).minutes
             })
             * 60.0
@@ -349,11 +349,10 @@ impl Queue {
             .map(|(n, _)| n.clone())
             .collect();
         let build_s = |v: &InputView, m: &str| {
-            by_name
-                .get(v.name.as_str())
-                .map_or(forseti::history::DEFAULT_MINUTES * 60.0, |i| {
-                    Self::build_s(st, &i.u, m)
-                })
+            by_name.get(v.name.as_str()).map_or(
+                st.settings_of(m, None).history.default_minutes * 60.0,
+                |i| Self::build_s(st, &i.u, m),
+            )
         };
         let ctx = InputCtx {
             learned: &st.learned,

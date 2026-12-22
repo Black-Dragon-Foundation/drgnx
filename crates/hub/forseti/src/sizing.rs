@@ -9,7 +9,7 @@ use crate::control::Targets;
 
 /// The keys of the `jobs.sizing` table, as the user writes them (§5.9), besides `machine` (a table of a machine's own
 /// keys). The settings layer refuses any other key at set time with its name; the hub's decoder reads each of these.
-pub const SIZING_KEYS: [&str; 23] = [
+pub const SIZING_KEYS: [&str; 26] = [
     "warm-hits",
     "oom-rerun",
     "oom-rerun-max",
@@ -33,7 +33,83 @@ pub const SIZING_KEYS: [&str; 23] = [
     "owed-share",
     "freeze-max",
     "merge",
+    "history",
+    "link",
+    "store",
 ];
+
+/// The runner link's timers (`jobs.sizing.link`, R14 of the control-loops inventory; a machine may set its own): the hub pings
+/// the runner every `ping-s` seconds, and each side calls the link lost after `lost-s` seconds without a frame. The hub
+/// reads them when a link starts; the runner gets them in the `machine` frame. A runner that has no `machine` frame yet
+/// uses the defaults, which are the same on both sides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Link {
+    pub ping_s: u64,
+    pub lost_s: u64,
+}
+
+impl Default for Link {
+    fn default() -> Link {
+        Link {
+            ping_s: 10,
+            lost_s: 45,
+        }
+    }
+}
+
+impl Link {
+    /// SELF with a ping of 1 s at least and a lost bound of two pings at least: one late ping never loses a link.
+    pub fn sane(self) -> Link {
+        self // stub (red)
+    }
+
+    pub fn ping(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.ping_s)
+    }
+
+    pub fn lost(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.lost_s)
+    }
+}
+
+/// The job store writer's back-pressure (`jobs.sizing.store`, R12 of the control-loops inventory), read as the hub's
+/// machine (`local`) has it. While more than `depth-max` batches wait for the writer, or the oldest waits longer than
+/// `age-max-s`, the queue decides no new start (`StoreBehind`); it starts again once both are at half or less (the
+/// hysteresis, so a writer at the bound does not flip the hold at each batch). An ask waits `ask-bound-s` for the ack of
+/// its batch before it gets `StoreTooSlow`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct StoreBounds {
+    pub depth_max: u64,
+    pub age_max_s: u64,
+    pub ask_bound_s: u64,
+}
+
+impl Default for StoreBounds {
+    fn default() -> StoreBounds {
+        StoreBounds {
+            depth_max: 256,
+            age_max_s: 30,
+            ask_bound_s: 30,
+        }
+    }
+}
+
+impl StoreBounds {
+    /// SELF with every bound at 1 at least.
+    pub fn sane(self) -> StoreBounds {
+        StoreBounds {
+            depth_max: self.depth_max.max(1),
+            age_max_s: self.age_max_s.max(1),
+            ask_bound_s: self.ask_bound_s.max(1),
+        }
+    }
+
+    pub fn ask_bound(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.ask_bound_s)
+    }
+}
 
 /// What an `oom` end does (`oom-rerun`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +178,12 @@ pub struct SizingSettings {
     /// The output pool's settle scheduler: its IO targets, its budget and its stack bound (`merge`, docs/develop/
     /// sleipnir.md "The settle scheduler").
     pub merge: crate::settle::Table,
+    /// The history's counts (`history`): how many runs each figure reads, the default time, the CPU limit's rules.
+    pub history: crate::history::Counts,
+    /// The runner link's timers (`link`).
+    pub link: Link,
+    /// The job store writer's back-pressure (`store`).
+    pub store: StoreBounds,
 }
 
 impl Default for SizingSettings {
@@ -130,6 +212,9 @@ impl Default for SizingSettings {
             owed_share: 1.0,
             freeze_max_s: 600,
             merge: crate::settle::Table::default(),
+            history: crate::history::Counts::default(),
+            link: Link::default(),
+            store: StoreBounds::default(),
         }
     }
 }
@@ -217,6 +302,11 @@ impl SizingSettings {
         take("control", repo.control == self.control, &mut |_| {});
         // the settle scheduler's disk budget and stack bound are the machine's own, as the controller's targets
         take("merge", repo.merge == self.merge, &mut |_| {});
+        // the history's counts, the link's timers and the store's bounds are the user's and the machine's, never a
+        // project's
+        take("history", repo.history == self.history, &mut |_| {});
+        take("link", repo.link == self.link, &mut |_| {});
+        take("store", repo.store == self.store, &mut |_| {});
         let (share, freeze_max) = (repo.owed_share, repo.freeze_max_s);
         take("owed-share", share >= self.owed_share, &mut |o| {
             o.owed_share = share

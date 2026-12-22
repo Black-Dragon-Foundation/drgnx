@@ -5,14 +5,71 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{Expected, Grant, JobSpec, Verdict};
 
-/// With no history at all, a job is expected to take this long.
+/// With no history at all, a job is expected to take this long, by default (`jobs.sizing.history.default-minutes`).
 pub const DEFAULT_MINUTES: f64 = 10.0;
-/// The runs a median (the time, the CPU, the wall, the disk) is taken over.
-pub const LAST_RUNS: usize = 5;
-/// The runs the expected memory (the p95 that sizes a small job's start gap) is taken over.
+
+/// The history's counts (`jobs.sizing.history`, R8 and R9 of the control-loops inventory): how many runs each figure
+/// reads, the time a job with no history is expected to take, and the CPU limit's rules. The prune keeps exactly the
+/// rows these read ([`crate::estimate::keep`]), so a change applies at the next estimate and the next prune.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Counts {
+    /// With no history at all, a job is expected to take this long, minutes.
+    pub default_minutes: f64,
+    /// The runs a median (the time, the CPU, the wall, the disk) is taken over.
+    pub last_runs: usize,
+    /// The runs the expected memory (the p95 that sizes a small job's start gap) is taken over.
+    pub expected_runs: usize,
+    /// How many of the newest rows of a mode every figure of [`crate::estimate::of`] reads.
+    pub window: usize,
+    /// The fewest cold passes a learned CPU limit is read from: fewer, and the pack's maximum stands.
+    pub cpu_limit_runs: usize,
+    /// How many cold passes of a key and machine the prune keeps for the CPU limit.
+    pub cpu_cold_kept: usize,
+    /// The least a learned CPU limit is, in CPU seconds.
+    pub cpu_limit_floor_s: u64,
+}
+
+impl Default for Counts {
+    fn default() -> Counts {
+        Counts {
+            default_minutes: DEFAULT_MINUTES,
+            last_runs: 5,
+            expected_runs: 10,
+            window: 20,
+            cpu_limit_runs: 10,
+            cpu_cold_kept: 20,
+            cpu_limit_floor_s: 120,
+        }
+    }
+}
+
+impl Counts {
+    /// SELF with every count at least 1 and the default time above 0: a count of 0 would read no row at all.
+    pub fn sane(self) -> Counts {
+        self // stub (red)
+    }
+
+    pub fn sane_real(mut self) -> Counts {
+        for n in [
+            &mut self.last_runs,
+            &mut self.expected_runs,
+            &mut self.window,
+            &mut self.cpu_limit_runs,
+            &mut self.cpu_cold_kept,
+        ] {
+            *n = (*n).max(1);
+        }
+        if !(self.default_minutes > 0.0) {
+            self.default_minutes = DEFAULT_MINUTES;
+        }
+        self
+    }
+}
+
+// stub (red): the counts that the code still reads as constants
+const LAST_RUNS: usize = 5;
 const EXPECTED_RUNS: usize = 10;
-/// Until the two-set prune: how many rows the queue's list keeps per key and machine.
-pub const KEEP_ROWS: usize = 10;
 
 /// Whether a run borrowed an output folder, and whether that folder was built at the same lock and toolchain epoch (the
 /// slot's key). A run with no history of it (a migrated row) counts as `SameEpoch`: warm.
@@ -272,7 +329,7 @@ fn normalise(arg: &str, tree: &str) -> String {
 /// run early, so its time, CPU and memory say little of a full run (they teach the estimate, [`crate::estimate`]).
 /// The rows of ROWS that the expected time ([`expected`]) and the disk need ([`disk_need_gib`]) read: the prune keeps
 /// them ([`crate::estimate::keep`]).
-pub(crate) fn expected_rows(rows: &[HistRow]) -> Vec<&HistRow> {
+pub(crate) fn expected_rows<'a>(rows: &'a [HistRow], _c: &Counts) -> Vec<&'a HistRow> {
     last_undisturbed(rows, EXPECTED_RUNS.max(LAST_RUNS))
 }
 
@@ -358,6 +415,7 @@ pub fn expected(
     other: &[HistRow],
     speed_ratio: f64,
     suite_default: Option<f64>,
+    _c: &Counts,
 ) -> Expected {
     let own = last_undisturbed(rows, EXPECTED_RUNS);
     if !own.is_empty() {
@@ -375,11 +433,9 @@ pub fn expected(
     }
 }
 
-/// The fewest cold passes a learned CPU limit is read from: fewer, and the pack's maximum stands.
+// stub (red)
 pub const CPU_LIMIT_MIN_RUNS: usize = 10;
-/// How many cold passes of a key and machine the prune keeps for the CPU limit ([`crate::estimate::keep`]).
 pub const CPU_COLD_KEPT: usize = 20;
-/// The least a learned CPU limit is, in CPU seconds.
 pub const CPU_LIMIT_FLOOR_S: u64 = 120;
 
 /// Whether R is a row the CPU limit reads ([`cpu_limit_s`]; the prune keeps the newest [`CPU_COLD_KEPT`] of them): an
@@ -392,8 +448,12 @@ pub(crate) fn cpu_row(r: &HistRow) -> bool {
 /// times the largest `cpu_s` of the undisturbed cold passes of the runners SAME_CLASS names (the same CPU model and
 /// architecture), and [`CPU_LIMIT_FLOOR_S`]; none under [`CPU_LIMIT_MIN_RUNS`] such runs (the pack's maximum stands).
 /// A machine under load stretches a job's wall time, not its CPU time, so this limit does not end a correct job there.
-pub fn cpu_limit_s(rows: &[HistRow], same_class: &dyn Fn(&HistRow) -> bool) -> Option<u64> {
-    cpu_limit(rows, same_class).map(|c| c.limit_s)
+pub fn cpu_limit_s(
+    rows: &[HistRow],
+    same_class: &dyn Fn(&HistRow) -> bool,
+    c: &Counts,
+) -> Option<u64> {
+    cpu_limit(rows, same_class, c).map(|l| l.limit_s)
 }
 
 /// A CPU limit and the history it came from ([`cpu_limit`]).
@@ -405,7 +465,11 @@ pub struct CpuLimit {
 }
 
 /// [`cpu_limit_s`] with the number of runs it read.
-pub fn cpu_limit(rows: &[HistRow], same_class: &dyn Fn(&HistRow) -> bool) -> Option<CpuLimit> {
+pub fn cpu_limit(
+    rows: &[HistRow],
+    same_class: &dyn Fn(&HistRow) -> bool,
+    _c: &Counts,
+) -> Option<CpuLimit> {
     let mut cpu: Vec<f64> = rows
         .iter()
         .filter(|r| cpu_row(r) && same_class(r))
@@ -428,7 +492,7 @@ pub fn cpu_limit(rows: &[HistRow], same_class: &dyn Fn(&HistRow) -> bool) -> Opt
 /// A job's disk need, GB: the p95 (nearest rank) of its build dir plus outputs over the last 5 undisturbed `rows` that
 /// measured it, else `declared` (the pack's or the starter's `disk_gib`). History replaces the declared value once
 /// it has a measurement.
-pub fn disk_need_gib(rows: &[HistRow], declared: u32) -> u64 {
+pub fn disk_need_gib(rows: &[HistRow], declared: u32, _c: &Counts) -> u64 {
     let mut sizes: Vec<u64> = last_undisturbed(rows, LAST_RUNS)
         .iter()
         .filter_map(|r| r.disk_gib)
@@ -449,21 +513,25 @@ mod tests {
     /// [D] pure (old Task 48): the p95 of what the job left on the disk replaces the pack's need once measured.
     #[test]
     fn history_replaces_the_packs_need() {
-        assert_eq!(disk_need_gib(&[], 7), 7);
+        assert_eq!(disk_need_gib(&[], 7, &Counts::default()), 7);
         let mut rows: Vec<HistRow> = (0..5)
             .map(|i| HistRow {
                 disk_gib: Some(10 + i),
                 ..row(1.0, 1.0, 512, 100 + i, false)
             })
             .collect();
-        assert_eq!(disk_need_gib(&rows, 7), 14);
+        assert_eq!(disk_need_gib(&rows, 7, &Counts::default()), 14);
         rows[4].disturbed = true;
-        assert_eq!(disk_need_gib(&rows, 7), 13, "a disturbed run says little");
+        assert_eq!(
+            disk_need_gib(&rows, 7, &Counts::default()),
+            13,
+            "a disturbed run says little"
+        );
         for r in &mut rows {
             r.disk_gib = None;
         }
         assert_eq!(
-            disk_need_gib(&rows, 7),
+            disk_need_gib(&rows, 7, &Counts::default()),
             7,
             "no measurement: the declared need"
         );
@@ -505,11 +573,11 @@ mod tests {
             io(1.0, 3000, 3), // 50
             io(1.0, 0, 4),    // not measured
         ];
-        let e = expected(&rows, &[], 1.0, None);
+        let e = expected(&rows, &[], 1.0, None, &Counts::default());
         assert_eq!(e.io_p95_mbps, Some(50.0));
-        let e = expected(&rows[3..], &[], 1.0, None);
+        let e = expected(&rows[3..], &[], 1.0, None, &Counts::default());
         assert_eq!(e.io_p95_mbps, None);
-        let e = expected(&[], &[], 1.0, None);
+        let e = expected(&[], &[], 1.0, None, &Counts::default());
         assert_eq!(e.io_p95_mbps, None);
     }
 
@@ -535,18 +603,30 @@ mod tests {
     fn the_cpu_limit_needs_ten_cold_passes_and_is_the_largest_of_three_bounds() {
         let any = |_: &HistRow| true;
         let nine: Vec<HistRow> = (1..=9).map(|i| cpu_row("m", 100.0, i)).collect();
-        assert_eq!(cpu_limit_s(&nine, &any), None, "nine runs are too few");
+        assert_eq!(
+            cpu_limit_s(&nine, &any, &Counts::default()),
+            None,
+            "nine runs are too few"
+        );
         let ten: Vec<HistRow> = (1..=10).map(|i| cpu_row("m", 100.0, i)).collect();
-        assert_eq!(cpu_limit_s(&ten, &any), Some(300), "3 x the p95");
+        assert_eq!(
+            cpu_limit_s(&ten, &any, &Counts::default()),
+            Some(300),
+            "3 x the p95"
+        );
         let small: Vec<HistRow> = (1..=10).map(|i| cpu_row("m", 20.0, i)).collect();
         assert_eq!(
-            cpu_limit_s(&small, &any),
+            cpu_limit_s(&small, &any, &Counts::default()),
             Some(CPU_LIMIT_FLOOR_S),
             "the floor"
         );
         let mut spiked: Vec<HistRow> = (1..=19).map(|i| cpu_row("m", 100.0, i)).collect();
         spiked.push(cpu_row("m", 1000.0, 20));
-        assert_eq!(cpu_limit_s(&spiked, &any), Some(2000), "2 x the largest");
+        assert_eq!(
+            cpu_limit_s(&spiked, &any, &Counts::default()),
+            Some(2000),
+            "2 x the largest"
+        );
         // a warm run, a disturbed one and a red say nothing of a cold pass's CPU
         let mut mixed = ten.clone();
         mixed[0].in_place = true;
@@ -554,7 +634,7 @@ mod tests {
         mixed[1].disturbed = true;
         mixed[2].verdict = Verdict::Red;
         assert_eq!(
-            cpu_limit_s(&mixed, &any),
+            cpu_limit_s(&mixed, &any, &Counts::default()),
             None,
             "seven cold passes are too few"
         );
@@ -568,9 +648,16 @@ mod tests {
         rows.extend((11..=20).map(|i| cpu_row("slow", 1000.0, i)));
         let fast = |r: &HistRow| r.machine == "fast";
         let slow = |r: &HistRow| r.machine == "slow";
-        assert_eq!(cpu_limit_s(&rows, &fast), Some(300));
-        assert_eq!(cpu_limit_s(&rows, &slow), Some(3000));
-        assert_eq!(cpu_limit_s(&rows, &|r: &HistRow| r.machine == "none"), None);
+        assert_eq!(cpu_limit_s(&rows, &fast, &Counts::default()), Some(300));
+        assert_eq!(cpu_limit_s(&rows, &slow, &Counts::default()), Some(3000));
+        assert_eq!(
+            cpu_limit_s(
+                &rows,
+                &|r: &HistRow| r.machine == "none",
+                &Counts::default()
+            ),
+            None
+        );
     }
 
     /// [D] pure (Task 32): the expected memory is the p95 of the last 10 undisturbed runs' peaks, a peak 8 runs back
@@ -579,10 +666,10 @@ mod tests {
     fn expected_memory_is_learned_from_the_last_runs() {
         let mut rows: Vec<HistRow> = (1..=12).map(|i| row(10.0, 1.0, 1000, i, false)).collect();
         rows[3].mem_peak_mib = 7000; // the 4th of 12: 9th newest, inside the last 10
-        let e = expected(&rows, &[], 1.0, None);
+        let e = expected(&rows, &[], 1.0, None, &Counts::default());
         assert_eq!(e.mem_p95_mib, Some(7000));
         rows[1].mem_peak_mib = 9000; // the 2nd of 12: 11th newest, outside
-        let e = expected(&rows, &[], 1.0, None);
+        let e = expected(&rows, &[], 1.0, None, &Counts::default());
         assert_eq!(e.mem_p95_mib, Some(7000));
         assert_eq!(e.minutes, 10.0);
     }
@@ -590,7 +677,7 @@ mod tests {
     /// [D] pure (Task 32): a stage with no history has no learned memory, so admission falls back to the declared one.
     #[test]
     fn no_history_falls_back_to_the_declared_memory() {
-        let e = expected(&[], &[], 1.0, Some(5.0));
+        let e = expected(&[], &[], 1.0, Some(5.0), &Counts::default());
         assert_eq!(e.mem_p95_mib, None);
         assert!(!e.known());
     }
@@ -607,13 +694,13 @@ mod tests {
             row(30.0, 1.0, 3000, 6, false),
             row(9.0, 0.0, 900, 7, false),
         ];
-        let e = expected(&rows, &[], 1.6, Some(99.0));
+        let e = expected(&rows, &[], 1.6, Some(99.0), &Counts::default());
         assert_eq!(e.minutes, 11.0);
         assert_eq!(e.cpu, 1.0);
         assert_eq!(e.mem_p95_mib, Some(9000));
         assert!(e.known());
         // An even count takes the middle two.
-        let e = expected(&rows[1..3], &[], 1.6, None);
+        let e = expected(&rows[1..3], &[], 1.6, None, &Counts::default());
         assert_eq!(e.minutes, 11.0);
     }
 
@@ -625,13 +712,13 @@ mod tests {
             row(20.0, 2.0, 2500, 2, false),
         ];
         let disturbed = [row(1.0, 1.0, 100, 9, true)];
-        let e = expected(&disturbed, &other, 1.6, Some(30.0));
+        let e = expected(&disturbed, &other, 1.6, Some(30.0), &Counts::default());
         assert_eq!(e.minutes, 15.0 * 1.6);
         assert_eq!(e.cpu, 2.0);
         assert_eq!(e.mem_p95_mib, Some(2500));
-        let e = expected(&[], &[], 1.6, Some(30.0));
+        let e = expected(&[], &[], 1.6, Some(30.0), &Counts::default());
         assert_eq!((e.minutes, e.known()), (30.0, false));
-        let e = expected(&[], &disturbed, 1.6, None);
+        let e = expected(&[], &disturbed, 1.6, None, &Counts::default());
         assert_eq!((e.minutes, e.known()), (DEFAULT_MINUTES, false));
     }
 
@@ -738,5 +825,56 @@ mod tests {
         assert_ne!(at(Some(100 << 20)), at(Some(1000 << 20)));
         assert_eq!(crate::model::tree_bucket(0), 0);
         assert_eq!(crate::model::tree_bucket(1 << 30), 10);
+    }
+
+    /// [D] pure (R8 and R9 of the control-loops inventory): the counts are `jobs.sizing.history`: the time with no
+    /// history, the runs the median and the disk need read, the runs and the floor of the CPU limit
+    #[test]
+    fn the_history_counts_are_the_settings() {
+        let c = Counts {
+            default_minutes: 3.0,
+            last_runs: 1,
+            expected_runs: 2,
+            window: 2,
+            cpu_limit_runs: 2,
+            cpu_cold_kept: 2,
+            cpu_limit_floor_s: 7,
+        };
+        assert_eq!(expected(&[], &[], 1.0, None, &c).minutes, 3.0, "no history");
+        // the newest run took 1 minute, the two before it 9: the median of the last 1 is 1
+        let rows = [
+            row(9.0, 1.0, 1, 1, false),
+            row(9.0, 1.0, 1, 2, false),
+            row(1.0, 1.0, 1, 3, false),
+        ];
+        assert_eq!(
+            expected(&rows, &[], 1.0, None, &c).minutes,
+            1.0,
+            "the last run only"
+        );
+        let disk = |gib: u64, at: u64| HistRow {
+            disk_gib: Some(gib),
+            ..row(1.0, 1.0, 1, at, false)
+        };
+        assert_eq!(
+            disk_need_gib(&[disk(50, 1), disk(5, 2)], 1, &c),
+            5,
+            "the last run's disk"
+        );
+        let any = |_: &HistRow| true;
+        let two = [cpu_row("m", 1.0, 1), cpu_row("m", 1.0, 2)];
+        assert_eq!(
+            cpu_limit_s(&two, &any, &c),
+            Some(7),
+            "two runs and the floor of 7 s"
+        );
+        // a count of 0 reads no row: the settings make it 1
+        let zero = Counts {
+            last_runs: 0,
+            default_minutes: 0.0,
+            ..c.clone()
+        }
+        .sane();
+        assert_eq!((zero.last_runs, zero.default_minutes), (1, DEFAULT_MINUTES));
     }
 }

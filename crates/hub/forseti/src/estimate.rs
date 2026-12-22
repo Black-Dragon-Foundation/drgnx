@@ -41,7 +41,13 @@ pub struct KeyEstimate {
 }
 
 /// The estimate of a key from its ROWS (one key, any order) for MODE (design 5.2).
-pub fn of(rows: &[HistRow], mode: RunMode, shed: &ShedHistory, evict_max: u32) -> KeyEstimate {
+pub fn of(
+    rows: &[HistRow],
+    mode: RunMode,
+    shed: &ShedHistory,
+    evict_max: u32,
+    _c: &crate::history::Counts,
+) -> KeyEstimate {
     let in_mode: Vec<&HistRow> = rows
         .iter()
         .filter(|r| is_warm(r) == (mode == RunMode::Warm))
@@ -245,7 +251,7 @@ pub fn keep(rows: &[HistRow], s: &SizingSettings) -> Vec<bool> {
     }
     let cpu = newest(&all, crate::history::cpu_row);
     mark(&cpu[..cpu.len().min(crate::history::CPU_COLD_KEPT)]);
-    mark(&crate::history::expected_rows(rows));
+    mark(&crate::history::expected_rows(rows, &s.history));
     for i in crate::warm::mode_rows(rows, s.warm_hits) {
         kept[i] = true;
     }

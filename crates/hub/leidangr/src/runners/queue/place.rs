@@ -227,7 +227,7 @@ impl Queue {
         // written once per episode (a write each tick would put the writer further behind)
         let behind = st.store.behind();
         // the writer's ack that catches it up is the event that places these again ([`Msg::Acked`])
-        st.behind_hold = behind.holds_starts();
+        st.behind_hold = behind.holds_starts(st.behind_hold, &st.settings_of(LOCAL, None).store);
         if st.behind_hold {
             for job in &queued {
                 self.store_behind(b, st, &job.id.0, behind, now, &mut t.outcomes);
@@ -671,6 +671,7 @@ impl Queue {
                 wait_s: 0.0,
                 speed: 1.0,
                 history: history.clone(),
+                counts: st.settings_of(LOCAL, None).history,
                 cloud: None,
             });
         }
@@ -827,6 +828,7 @@ impl Queue {
                 wait_s: 0.0,
                 speed: 1.0,
                 history: history.clone(),
+                counts: st.settings_of(name, None).history,
                 cloud: None,
             });
         }
@@ -1590,13 +1592,14 @@ pub(super) fn waits(phase: &Phase) -> String {
     }
 }
 
-/// A running job of the local runner's.
+/// A running job of the local runner's, expected to take EXPECTED_S seconds (its room's).
 pub(super) fn running(
     id: &str,
     eff: Priority,
     now: u64,
     reserve_mib: u64,
     cores: u32,
+    expected_s: f64,
 ) -> RunningJob {
     RunningJob {
         id: JobId(id.into()),
@@ -1606,7 +1609,7 @@ pub(super) fn running(
         current_mib: 0,
         cores,
         expected: Expected {
-            minutes: forseti::history::DEFAULT_MINUTES,
+            minutes: expected_s / 60.0,
             cpu: f64::from(cores),
             mem_p95_mib: None,
             io_p95_mbps: None,

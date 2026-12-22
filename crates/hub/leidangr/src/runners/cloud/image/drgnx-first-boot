@@ -8,6 +8,7 @@
 #   drgnx-principal: the one principal this machine's certificate carries (required)
 #   drgnx-ca: the hub's SSH CA public key, when it is newer than the one baked into the image (optional)
 #   drgnx-watchdog-idle, drgnx-watchdog-lifetime, drgnx-watchdog-unattended: the watchdog's limits in seconds
+#   drgnx-watchdog-poll, drgnx-watchdog-poweroff-limit: how often it looks and how long its power-off may take
 #   drgnx-provider: aws or gcp
 # DRGNX_IMDS, DRGNX_ETC and DRGNX_SYSTEMCTL exist for the local test (test/runners/image-units.sh).
 set -euo pipefail
@@ -51,6 +52,8 @@ num() { case $1 in '' | *[!0-9]*) echo "$2" ;; *) echo "$1" ;; esac; }
   echo "DRGNX_WATCHDOG_IDLE=$(num "$(field drgnx-watchdog-idle)" 600)"
   echo "DRGNX_WATCHDOG_LIFETIME=$(num "$(field drgnx-watchdog-lifetime)" 28800)"
   echo "DRGNX_WATCHDOG_UNATTENDED=$(num "$(field drgnx-watchdog-unattended)" 3600)"
+  echo "DRGNX_WATCHDOG_POLL=$(num "$(field drgnx-watchdog-poll)" 5)"
+  echo "DRGNX_WATCHDOG_POWEROFF_LIMIT=$(num "$(field drgnx-watchdog-poweroff-limit)" 60)"
 } > "$etc/drgnx/watchdog.env"
 
 # the watchdog unit starts after this one (it Requires it), from multi-user.target

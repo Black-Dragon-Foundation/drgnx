@@ -1890,9 +1890,11 @@ impl<W: Write + 'static> Serve<W> {
         if offer {
             self.heartbeat.offer = now;
         }
+        // at most one write per default look of the watchdog: a watchdog started with another `--poll` reads a
+        // contact that is at most this old, against idle and unattended bounds of minutes
         let due = self
             .heartbeat_written
-            .is_none_or(|t| t.elapsed() >= crate::watchdog::POLL);
+            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(crate::watchdog::POLL_S));
         if !offer && !due {
             return;
         }

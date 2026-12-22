@@ -682,7 +682,7 @@ proptest! {
                 run.check();
             }
             run.store.seal();
-            run.store.flush(b);
+            run.store.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             run.settle(b);
         })
         .unwrap();
@@ -768,7 +768,8 @@ impl Run {
     /// The store sealed and every batch acknowledged.
     fn acked(&mut self, b: &saman::Blocking) {
         self.store.seal();
-        self.store.flush(b);
+        self.store
+            .flush(b, forseti::sizing::StoreBounds::default().ask_bound());
     }
 
     /// OP, and the process ends at POINT of the writer's protocol: 0, before the ack of OP's batch (it never reaches the
@@ -960,7 +961,7 @@ proptest! {
                 .enumerate()
                 .map(|(i, (at, _))| bring(&mut store, i, *at, now))
                 .collect();
-            store.flush(b);
+            store.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             // the kernel after the hub's stop: this boot, and the live processes by pid with their start times
             let boot = if rebooted { "boot-b" } else { BOOT };
             let mut live: BTreeMap<i32, u64> = unnamed.iter().map(|&p| (p, 1)).collect();
@@ -1017,7 +1018,7 @@ proptest! {
                     ),
                 }
             }
-            back.flush(b);
+            back.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             let once = snapshot(&back);
             drop(back);
             let mut again = reload(b, t.path());

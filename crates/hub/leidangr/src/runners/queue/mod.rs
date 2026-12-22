@@ -2250,7 +2250,13 @@ impl Queue {
                 return Err(e);
             }
         };
-        let session = Session::start(&cfg.name, channels, self.route(), self.link_events());
+        let session = Session::start(
+            &cfg.name,
+            self.link_of(&cfg.name),
+            channels,
+            self.route(),
+            self.link_events(),
+        );
         let name = cfg.name.clone();
         // one message: a runner the queue knows takes the new session, else the first link adds it
         let linked = self
@@ -2720,6 +2726,11 @@ impl Queue {
     /// once).
     pub fn read_retention(&self, read: RetentionRead) {
         self.setup_tell(move |_, _, st| st.retention = Some(read));
+    }
+
+    /// MACHINE's link timers (`jobs.sizing.link`) as the settings say now: a new link to it starts with them.
+    pub fn link_of(&self, machine: &str) -> forseti::sizing::Link {
+        self.local.sizing_of(machine).link
     }
 
     /// `jobs.sizing` from now on, as READ says at each sizing (never kept: a change applies at once).

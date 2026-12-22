@@ -258,18 +258,19 @@ pub const STORE_TOO_SLOW: &str =
 /// a small stack.
 fn acked_within<'a, R: 'a>(
     kinds: &'a kinds::Kinds,
+    bound: std::time::Duration,
     ask: impl std::future::Future<Output = villa::Result<R>> + Send + 'a,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = villa::Result<R>> + Send + 'a>> {
     Box::pin(async move {
         let mut ask = Box::pin(ask);
         let mut seen = kinds.ended();
         loop {
-            match stund::timeout(jb::ASK_ACK_BOUND, &mut ask).await {
+            match stund::timeout(bound, &mut ask).await {
                 Ok(answer) => return answer,
                 Err(_) => {
                     let now = kinds.ended();
                     if now == seen {
-                        return Err(owner_busy(kinds));
+                        return Err(owner_busy(kinds, bound));
                     }
                     // the owner ended messages in this window: it works, and the silence starts again
                     seen = now;
@@ -281,11 +282,11 @@ fn acked_within<'a, R: 'a>(
 
 /// What an ask that the owner did not answer in its bound says: a `timeout` error that names the message the owner is in,
 /// and for how long, or [`STORE_TOO_SLOW`] when the owner waits for a message (the answer waits for the writer).
-fn owner_busy(kinds: &kinds::Kinds) -> villa::Error {
+fn owner_busy(kinds: &kinds::Kinds, bound: std::time::Duration) -> villa::Error {
     match kinds.in_hand() {
         Some((kind, took)) => villa::Error::timeout(format!(
             "the queue's owner made no progress for {} s: it is busy with a `{kind}` message for {} s",
-            jb::ASK_ACK_BOUND.as_secs(),
+            bound.as_secs(),
             took.as_secs()
         )),
         None => store_too_slow(),
@@ -443,7 +444,12 @@ fn run(
                     return false;
                 }
                 // the writer caught up: what its lag held back is placed
-                if core.behind_hold && !core.store.behind().holds_starts() {
+                if core.behind_hold
+                    && !core
+                        .store
+                        .behind()
+                        .holds_starts(true, &core.settings_of(LOCAL, None).store)
+                {
                     core.wake = core.wake.or(Wake::BOTH);
                 }
             }
@@ -733,6 +739,7 @@ impl Queue {
     ) -> villa::Result<Result<Option<Slot>, String>> {
         acked_within(
             &self.kinds,
+            self.local.store_bounds().ask_bound(),
             self.mail.ask(|reply| Msg::Submit {
                 s: Box::new(s),
                 reply,
@@ -774,6 +781,7 @@ impl Queue {
     ) -> villa::Result<R> {
         acked_within(
             &self.kinds,
+            self.local.store_bounds().ask_bound(),
             self.mail.ask(|reply| {
                 Msg::Ask(Box::new(
                     move |b: &saman::Blocking, q: &Queue, st: &mut Core| {
@@ -804,6 +812,7 @@ impl Queue {
     ) -> villa::Result<R> {
         acked_within(
             &self.kinds,
+            self.local.store_bounds().ask_bound(),
             self.mail.ask(|reply| Self::setup_msg(f, reply)),
         )
         .await
@@ -818,7 +827,10 @@ impl Queue {
         f: impl FnOnce(&saman::Blocking, &Queue, &mut Core) -> R + Send + 'static,
     ) -> villa::Result<R> {
         self.mail
-            .ask_within(|reply| Self::setup_msg(f, reply), jb::ASK_ACK_BOUND)
+            .ask_within(
+                |reply| Self::setup_msg(f, reply),
+                self.local.store_bounds().ask_bound(),
+            )
             .map_err(|e| {
                 if e.kind() == villa::Kind::Timeout {
                     store_too_slow()
