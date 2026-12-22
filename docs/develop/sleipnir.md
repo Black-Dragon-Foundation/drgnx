@@ -244,13 +244,42 @@ exactly this set (`RunnerMounts`), nothing else:
 
 | Mount | Inside | Mode |
 |---|---|---|
-| the source: the slot, through the attempt's own layer (`linux::overlay`), or a writer's private copy | `/work` | `O,upperdir=U,workdir=W` (`rw,Z` for a `writes_tree` copy; `ro,z` with no layer) |
+| the source: the slot, through the attempt's own layer (`linux::overlay`), or a writer's private copy | `rw` from the runner's own mount point `tree.work.mnt` ("The job's own mounts"; `rw,Z` for a `writes_tree` copy; `ro,z` with no layer) |
 | each output the stage's preset declares | `/work/DIR/PATH` where the tool writes it whatever its point, for a layer and for a private copy alike (`forseti::outputs::contract`; an `Env` point's variable is set to that path); none for a stage with no outputs | `rw,Z` |
 
+**The job's own mounts** (`linux::ownmount`; fix/c53-volatile, the user's option B of 2026-12-22). Every writable layer
+of a runner job is mounted by the runner itself, never as podman's overlay volume (`-v SRC:DST:O,upperdir=U,workdir=W`):
+the attempt's layer over its source (`/work`), each output folder's layer (`/outputs/NAME`) and each `cow` use. podman's
+volume mounts with no `volatile`, so its unmount at the container's end runs the kernel's `ovl_sync_fs`: a sync of the
+whole upper file system, every job's dirty pages, on the job's path (the proof of 2026-12-22 on the desktop: 1013 ms and
+Dirty from 1.1 GB to 8 kB for one plain unmount; 3.2 ms and Dirty unchanged with `volatile`).
+- `podman::own_mounts` lists the layers (lowers, upper, work); the container is made with `podman create` (not `run`),
+  and each layer's `-v` is its mount point, `WORK.mnt` beside its work folder (`ownmount::point`), bound in `rw` with no
+  relabel.
+- job-exec runs the create, reads the container's `MountLabel` (`podman inspect`), mounts each layer
+  (`podman unshare mount -t overlay -o lowerdir+=…,upperdir=…,workdir=…,userxattr,volatile,context="LABEL"`), then runs
+  the command, `podman start -a NAME` (after a download phase, if the fetch has one). The files carry the container's
+  private SELinux pair, as podman's own volume gave them (`context=`; a container with `label=disable` has no mount label
+  and the mount carries none). When the command has ended, job-exec unmounts each layer before it reads the results
+  (`JobExec::own`). The units listing does the same (`attempt.rs`).
+- Durability is not the mount's: a layer that a merge keeps is made durable by the quiet-band sync, and one that no sync
+  covered goes at a reboot with its folder ("Known durable"). A work folder is mounted once in its life: the kernel
+  refuses one that a `volatile` mount used and a crash left (`work/incompat/volatile`), and `ownmount::mount` refuses a
+  work folder that is not empty before any process runs.
+- Unmounts by record, when job-exec died before its own: a layer of a job that did not end well, at its release
+  (`Pool::release_layer`); every open layer whose job is gone, at a restart (`stack::unmount_dead_views`); the
+  attempt-local layers (source, `cow`) of an attempt that the cleanup reads as ended (`Remove::Mount`, from podman's
+  `/proc/self/mountinfo`, `cleanup::own_mount_points`).
+
+Tests: `an_own_layer_unmount_writes_no_dirty_pages` (a real kernel: a 256 MB write, `Dirty:` across the unmount),
+`the_own_mount_option_is_volatile_and_carries_the_label`, `a_layer_work_folder_is_mounted_once`,
+`a_runner_jobs_layers_are_its_own_mounts_bound_in`, `a_restart_unmounts_the_own_mount_of_a_layer_no_job_holds`,
+`the_cleanup_unmounts_the_own_mounts_of_an_ended_attempt`.
+
 **A stage's own layer** (`linux::overlay`; hub.md, "Runners: the tree a stage writes"). A container attempt that does
-not write its private copy mounts the slot as the read-only lower layer of podman's overlay volume, with the upper and
-work folders `tree.upper` and `tree.work` in its attempt folder (the units listing gets its own `units.*`). Podman takes
-no `z` with `O`; the layer's mount carries the container's label. What the stage writes (a lock file, a report, a
+not write its private copy mounts the slot as the read-only lower layer of the runner's own overlay (below), with the
+upper and work folders `tree.upper` and `tree.work` in its attempt folder (the units listing gets its own `units.*`).
+What the stage writes (a lock file, a report, a
 second build folder, pnpm's per-package `node_modules`) lands in the upper folder; the slot, the next stage and the cache
 keys never see it. The preset's report (`Derived::report`) is read where this attempt wrote it, before job-exec removes
 the layer: the upper folder; or, under an output that has a layer over it (a lent folder, whose own files are only the
@@ -1244,7 +1273,7 @@ attempt ends.
   removed; a layer is on its folder's record, which the restart settles. A crash leaves nothing, and a second restart acts on none.
 - **A folder as a lower layer: the shared lower** (`sync::outputs::layer`; review `docs/specs/drgnx/2026-12-19-output-folder-life-review.md`,
   section 10). On a file system with overlay, **every job of a pooled output runs as a layer**, the first one too: the job's
-  container mounts the folder's `data` as podman's overlay volume (`-v DATA:/outputs/NAME:O,upperdir=U,workdir=W`); `U` and `W`
+  container mounts the folder's `data` as the lower of the runner's own overlay ("The job's own mounts"); `U` and `W`
   are in the folder's own `layers/lK/`, so every rename of the merge stays on one file system. A job never writes in the
   folder's `data` in place; the folder changes only by a merge, at a moment when no layer is open, so a second job of the stage
   takes a layer over the same warm folder, not a new cold one. A folder that no job has yet (the first of a stage) is made cold
@@ -1341,10 +1370,10 @@ attempt ends.
     lock and its end steps apart, so a slow merge says which part was slow.
   - *A view over a build before its merge* (P6 B, `sync::outputs::stack`). A follower does not wait for the build's merge:
     its view **stacks on the build's closed good layer** (`Folder::view_stack`: the newest good one, while the folder waits
-    for its merge and no writer waits). podman's overlay volume takes one lower, so the pool mounts a read-only overlay of the
-    two (`lowerdir+=layers/lK/upper,lowerdir+=data`, lower folders only, so read-only) at the view's own `layers/lM/lower`,
-    in podman's user and mount namespace (`podman unshare mount`), and the container mounts that as its lower
-    (`-v layers/lM/lower:/outputs/NAME:O,upperdir=…`, `Lease::pooled`). The record names the stack: `LayerOpen { over: lK }`,
+    for its merge and no writer waits). The pool mounts a read-only overlay of the two
+    (`lowerdir+=layers/lK/upper,lowerdir+=data`, lower folders only, so read-only) at the view's own `layers/lM/lower`,
+    in podman's user and mount namespace (`podman unshare mount`), and that is the lower of the view's own layer mount
+    (`Lease::pooled`, "The job's own mounts"). The record names the stack: `LayerOpen { over: lK }`,
     written under the partition's lock (`Pool::open_view`), so no merge begins and no drop removes `lK` while
     the view is open (the merge waits for every open layer). The mount comes after the lock is let go (`Pool::mount_view`),
     and what the file system does (the probe's real clone and real overlay mount, `share::probe`) is asked before the lock:
@@ -2670,8 +2699,8 @@ runner resumes there: at most 60 % plus 1 MiB is sent again, and the commit arri
   `artifacts::prepare` makes a hard-link copy of it at `<job>/prev` (`fetch::link_copy`; an empty folder when there is
   none) and mounts it read-only at `/art/_prev`: the disk guard may remove the original during the job, and the copy
   goes with the job's folder. A fetch that also uses an artifact named `_prev` is refused.
-- `UseMount::At` mounts a store tree read-only at `/work/AT`. `UseMount::Cow` mounts it with a podman overlay
-  (`:O,upperdir,workdir`).
+- `UseMount::At` mounts a store tree read-only at `/work/AT`. `UseMount::Cow` mounts it as the lower of the runner's own
+  overlay ("The job's own mounts").
 - `Frame::Start.net` carries the project's `net` allow entries (normal form, serde default). `net::check_launch_hosts`
   checks the job's hosts against them before launch. The proxy appends refused targets to a file that `finish` puts
   into the result as `net_refused`.

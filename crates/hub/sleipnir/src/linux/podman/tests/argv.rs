@@ -754,17 +754,15 @@ fn runner_argv_mounts_exactly_the_set() {
         ]
     );
     // [D] (step 9: the rust build red at /work/Cargo.lock, pnpm's per-package node_modules) a stage with its own
-    // layer mounts the slot as that layer's read-only lower one: what it writes goes to the attempt's upper folder
+    // layer mounts the slot as that layer's read-only lower one: what it writes goes to the attempt's upper folder (the
+    // runner's own mount, bound in at its point)
     let mut r = runner_req(&["make"]);
     r.runner.as_mut().unwrap().overlay = Some(Overlay {
         upper: "/r/jobs/x1a.1/tree.upper".into(),
         work: "/r/jobs/x1a.1/tree.work".into(),
     });
     let a = on_runner(&r, &rcaps()).unwrap();
-    assert_eq!(
-        mounts(&a)[0],
-        "/r/slots/k1:/work:O,upperdir=/r/jobs/x1a.1/tree.upper,workdir=/r/jobs/x1a.1/tree.work"
-    );
+    assert_eq!(mounts(&a)[0], "/r/jobs/x1a.1/tree.work.mnt:/work:rw");
     // a private copy is written in place: no layer over it
     r.runner.as_mut().unwrap().writes_tree = true;
     let a = on_runner(&r, &rcaps()).unwrap();
@@ -1319,9 +1317,9 @@ fn a_command_artifact_mounts_read_only_at_its_placeholder() {
     }
 }
 
-/// [D] A `cow` use is an overlay volume over the committed folder with its upper and work folders of the attempt's
-/// own: the artifact is never mounted writable, so a write lands in the upper folder and the artifact stays as it
-/// was. A path the option string cannot hold safely is refused.
+/// [D] A `cow` use is the runner's own overlay over the committed folder with its upper and work folders of the
+/// attempt's own, bound in at its mount point: the artifact is never mounted writable, so a write lands in the upper
+/// folder and the artifact stays as it was. A path the option string cannot hold safely is refused.
 #[test]
 fn cow_leaves_the_artifact_unchanged() {
     let cow = |upper: &str, at: Option<&str>| {
@@ -1336,12 +1334,12 @@ fn cow_leaves_the_artifact_unchanged() {
         })
     };
     let a = on_runner(&cow("/r/jobs/j.1/cow/deps/upper", None), &rcaps()).unwrap();
-    let want = "/r/artifacts/p@gate@fetch@k:/art/deps:O,upperdir=/r/jobs/j.1/cow/deps/upper,workdir=/r/jobs/j.1/cow/deps/work";
+    let want = "/r/jobs/j.1/cow/deps/work.mnt:/art/deps:rw";
     assert!(a.iter().any(|s| s == want), "{a:?}");
     assert!(
         !a.iter()
-            .any(|s| s.starts_with("/r/artifacts/p@gate@fetch@k:") && s.contains(":rw")),
-        "the artifact is never a writable bind: {a:?}"
+            .any(|s| s.starts_with("/r/artifacts/p@gate@fetch@k:")),
+        "the artifact is never a bind of its own: {a:?}"
     );
     for bad in ["/r/a,b", "/r/a:b", "rel/upper"] {
         assert!(
@@ -1383,11 +1381,7 @@ fn at_mounts_inside_the_tree() {
         }]
     });
     let a = on_runner(&cow, &rcaps()).unwrap();
-    assert!(
-        a.iter()
-            .any(|s| s == "/r/artifacts/p@gate@fetch@k:/work/vendor:O,upperdir=/r/u,workdir=/r/w"),
-        "{a:?}"
-    );
+    assert!(a.iter().any(|s| s == "/r/w.mnt:/work/vendor:rw"), "{a:?}");
 }
 
 /// [D] (`tmp = "disk"`) A job's `/tmp` is a tmpfs unless its pack puts it on disk: then a host folder is mounted

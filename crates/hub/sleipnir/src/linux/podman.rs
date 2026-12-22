@@ -176,7 +176,7 @@ pub struct ContainerReq {
 pub struct RunnerMounts {
     /// The source is the job's private copy, which it may write.
     pub writes_tree: bool,
-    /// The attempt's own writable layer over the read-only source (podman's overlay volume, `:O`): what the stage
+    /// The attempt's own writable layer over the read-only source (the runner's own mount, [`own_mounts`]): what the stage
     /// writes in its tree (a lock file, a report, a build folder) lands there and never in the source, another stage
     /// or the cache keys. None: the source is mounted read-only, as it is.
     pub overlay: Option<Overlay>,
@@ -203,13 +203,66 @@ pub struct RunnerMounts {
 
 pub use crate::linux::overlay::Overlay;
 
+/// The writable layers of REQ that the runner mounts itself before the container starts
+/// ([`crate::linux::ownmount`]): the attempt's layer over its source, each output folder's layer and each `cow` use, in
+/// the order of their `-v` arguments. Empty: the container needs no mount of the runner's own (`podman run`).
+pub fn own_mounts(req: &ContainerReq) -> Vec<crate::linux::ownmount::OwnMount> {
+    use crate::linux::ownmount::OwnMount;
+    let Some(m) = &req.runner else {
+        return vec![];
+    };
+    let mut out = vec![];
+    if let (Some(o), false) = (&m.overlay, m.writes_tree) {
+        out.push(OwnMount {
+            lowers: vec![req.worktree.clone()],
+            upper: o.upper.clone(),
+            work: o.work.clone(),
+        });
+    }
+    for o in &m.outputs {
+        if let Some(l) = &o.layer {
+            out.push(OwnMount {
+                lowers: vec![o.host.clone()],
+                upper: l.upper.clone(),
+                work: l.work.clone(),
+            });
+        }
+    }
+    for u in &m.uses {
+        if let UseMount::Cow {
+            host, upper, work, ..
+        } = u
+        {
+            out.push(OwnMount {
+                lowers: vec![host.clone()],
+                upper: upper.clone(),
+                work: work.clone(),
+            });
+        }
+    }
+    out
+}
+
+/// The `-v` value at DST of the runner's own mount of the layer UPPER and WORK over LOWER: the mount point, bound in
+/// plain. No `z`: the mount carries the container's own label (`context=`), and a relabel would write every file of the
+/// layer. Each folder is one a mount option carries, or the job is refused here, before any mount.
+fn own_volume(lower: &Path, upper: &Path, work: &Path, dst: &str) -> Result<String, Refusal> {
+    for p in [lower, upper, work] {
+        mount_source(p)?;
+    }
+    Ok(format!(
+        "{}:{dst}:rw",
+        mount_source(&crate::linux::ownmount::point(work))?
+    ))
+}
+
 /// One build-output folder of the job: a host folder at its fixed path inside ([`forseti::outputs::inside_of`]). How the
 /// tool finds it (an env var or a flag) is the stage's `env` and argv, expanded from `{out:NAME}`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputMount {
     pub host: PathBuf,
     pub inside: String,
-    /// The folder is the lower layer of the job's own layer (podman's overlay volume, `:O`): what the job writes lands
+    /// The folder is the lower layer of the job's own layer (the runner's own mount, [`own_mounts`]): what the job writes lands
     /// in the layer, which the runner merges into the folder or drops at the job's end ([`crate::sync::outputs`]).
     pub layer: Option<crate::sync::outputs::Layer>,
 }
@@ -839,8 +892,11 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
             Some(p.sidecar.as_str())
         }
     };
+    // a container with layers of the runner's own is made first and started after their mounts (`ownmount`): the mounts
+    // carry its mount label, which podman picks at the create
+    let own = !own_mounts(req).is_empty();
     let mut a: Vec<OsString> = [
-        "run",
+        if own { "create" } else { "run" },
         "--rm",
         "--name",
         &name_of(&ra.name_prefix, &req.job)?,
@@ -934,16 +990,11 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
         Some(m) => {
             a.push("-v".into());
             // the slot is shared by the jobs of one slot key: `z` (shared label) and read-only; a private copy is the
-            // job's own; an overlay keeps the slot as its read-only lower layer and the attempt's writes in its upper
+            // job's own; an overlay keeps the slot as its read-only lower layer and the attempt's writes in its upper (the
+            // runner's own `volatile` mount, `ownmount`)
             a.push(match (&m.overlay, m.writes_tree) {
                 (_, true) => format!("{source}:{WORK}:rw,Z").into(),
-                // podman takes no `z` with `O`: the layer's mount carries the container's own label
-                (Some(o), false) => format!(
-                    "{source}:{WORK}:O,upperdir={},workdir={}",
-                    mount_source(&o.upper)?,
-                    mount_source(&o.work)?
-                )
-                .into(),
+                (Some(o), false) => own_volume(&req.worktree, &o.upper, &o.work, WORK)?.into(),
                 (None, false) => format!("{source}:{WORK}:ro,z").into(),
             });
             // the stage's declared outputs, each at its fixed path; how the tool finds one is the stage's own `env`
@@ -960,14 +1011,8 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                 a.push("-v".into());
                 a.push(
                     match &o.layer {
-                        // podman takes no `z` with `O`: the layer's mount carries the container's own label
-                        Some(l) => format!(
-                            "{}:{}:O,upperdir={},workdir={}",
-                            mount_source(&o.host)?,
-                            o.inside,
-                            mount_source(&l.upper)?,
-                            mount_source(&l.work)?
-                        ),
+                        // the folder (or a view's stack) is the lower of the runner's own mount of the layer
+                        Some(l) => own_volume(&o.host, &l.upper, &l.work, &o.inside)?,
                         None => format!("{}:{}:rw,Z", mount_source(&o.host)?, o.inside),
                     }
                     .into(),
@@ -1085,8 +1130,8 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                         a.push("-v".into());
                         a.push(format!("{}:{inside}:ro,z", mount_source(host)?).into());
                     }
-                    // an overlay volume: the artifact is the lower layer and is never written; the changes are the
-                    // attempt's own folders
+                    // the runner's own mount: the artifact is the lower layer and is never written; the changes are
+                    // the attempt's own folders
                     UseMount::Cow {
                         host,
                         name,
@@ -1105,15 +1150,7 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                             )));
                         }
                         a.push("-v".into());
-                        a.push(
-                            format!(
-                                "{}:{inside}:O,upperdir={},workdir={}",
-                                mount_source(host)?,
-                                mount_source(upper)?,
-                                mount_source(work)?
-                            )
-                            .into(),
-                        );
+                        a.push(own_volume(host, upper, work, &inside)?.into());
                     }
                 }
             }
