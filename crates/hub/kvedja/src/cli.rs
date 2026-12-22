@@ -544,7 +544,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
         "settings" => crate::settings_cli::parse(p.raw_args().map_err(e)?).map(Command::Settings),
         "trust" => crate::trust_cli::parse(p.raw_args().map_err(e)?).map(Command::Trust),
         group @ ("card" | "message" | "task" | "plan" | "records" | "queue" | "lane" | "flake"
-        | "memory") => crate::door_cli::parse(group, p.raw_args().map_err(e)?).map(Command::Door),
+        | "decision" | "memory") => {
+            crate::door_cli::parse(group, p.raw_args().map_err(e)?).map(Command::Door)
+        }
         "browser" => kanna::parse(p.raw_args().map_err(e)?).map(Command::Browser),
         "job" => crate::job_cli::parse(p.raw_args().map_err(e)?).map(Command::Job),
         "jobs" => crate::jobs_cli::parse(p.raw_args().map_err(e)?).map(Command::Jobs),

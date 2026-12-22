@@ -1610,14 +1610,40 @@ pub async fn decision_accept(
     p: AcceptParams,
 ) -> Result<Accepted, Error> {
     let raw = p.decision.as_str().to_owned();
-    let id = if raw.starts_with("decision:") {
-        raw
-    } else {
-        format!("decision:{}", raw.trim_start_matches('#'))
-    };
+    let number = raw
+        .strip_prefix("decision:")
+        .unwrap_or(&raw)
+        .trim_start_matches('#')
+        .to_owned();
+    let n: i64 = number.parse().map_err(|_| {
+        Error::new(
+            ErrorCode::InvalidParams,
+            format!("{raw} is not a decision number"),
+        )
+    })?;
+    let at = crate::clock::wall_secs();
+    f.writer()
+        .db
+        .write(
+            urdr::graph::TxMeta::new("user", urdr::graph::Class::User, "decisions/accept"),
+            move |tx| {
+                if norn::write::decisions::accept(tx, n, "user", at)? {
+                    Ok(())
+                } else {
+                    Err(CoordError::Refused(format!(
+                        "decision {n} is not there or is not proposed: only a proposed decision is accepted"
+                    )))
+                }
+            },
+        )
+        .await
+        .map_err(|e| match e {
+            CoordError::Refused(m) => Error::new(ErrorCode::InvalidParams, m),
+            e => fail(e),
+        })?;
     Ok(Accepted {
-        decision: id,
-        status: "proposed".into(),
+        decision: format!("decision:{n}"),
+        status: "current".into(),
     })
 }
 

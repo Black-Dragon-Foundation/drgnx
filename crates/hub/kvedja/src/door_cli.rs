@@ -69,6 +69,7 @@ pub const USAGE: &str = "usage: ratatoskr card list [--open] [--json]\n\
     \x20      ratatoskr queue refuse MERGE REASON [--json]\n\
     \x20      ratatoskr lane list [--plan PLAN] [--json]\n\
     \x20      ratatoskr lane brief LANE [--json]\n\
+    \x20      ratatoskr decision accept N [--json]\n\
     \x20      ratatoskr flake list [--json]\n\
     \x20      ratatoskr flake own TEST OWNER [--json]\n\
     \x20      ratatoskr flake fixed TEST COMMIT [--json]\n\
@@ -206,6 +207,10 @@ pub enum Sub {
     /// A lane's resume brief (`lanes/brief`).
     LaneBrief {
         lane: String,
+    },
+    /// The user accepts a proposed decision (`decisions/accept`).
+    DecisionAccept {
+        decision: u64,
     },
     /// The flake register (`flakes/list`).
     FlakeList,
@@ -468,6 +473,9 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
         },
         ("lane", ["brief", lane]) => Sub::LaneBrief {
             lane: (*lane).into(),
+        },
+        ("decision", ["accept", n]) => Sub::DecisionAccept {
+            decision: id_num(n, "a decision")?,
         },
         ("flake", ["list"]) => Sub::FlakeList,
         ("flake", ["own", test, owner]) => Sub::FlakeOwn {
@@ -1052,6 +1060,17 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             }
             Ok((out, a, true))
         }
+        Sub::DecisionAccept { decision } => {
+            let a = hub(
+                "decisions/accept",
+                json!({"decision": decision.to_string()}),
+            )?;
+            Ok((
+                format!("decision {decision}: accepted (current)\n"),
+                a,
+                true,
+            ))
+        }
         Sub::FlakeOwn { test, owner } => {
             let a = hub(
                 "flakes/write",
@@ -1563,6 +1582,28 @@ mod tests {
         assert!(p("records", &["edited", "--tool", "edit"]).is_err());
         assert!(p("records", &["views", "--tool", "edit"]).is_err());
         assert!(p("records", &["views", "--note", "x"]).is_err());
+    }
+
+    #[test]
+    fn decision_accept_calls_the_hubs_method_and_takes_one_number() {
+        let c = p("decision", &["accept", "3"]).unwrap();
+        let (r, seen) = run_fake(
+            &c.sub,
+            vec![Ok(json!({"decision": "decision:3", "status": "current"}))],
+        );
+        assert_eq!(
+            seen,
+            [("decisions/accept".into(), json!({"decision": "3"}))]
+        );
+        assert!(r.unwrap().2);
+        for bad in [
+            &["accept"][..],
+            &["accept", "x"],
+            &["accept", "3", "4"],
+            &["list"],
+        ] {
+            assert!(p("decision", bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

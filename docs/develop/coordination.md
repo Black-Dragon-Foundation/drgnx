@@ -975,7 +975,9 @@ reuses a live one, and `agents/stop` and `agents/kill` close it. Test builds run
   touch their lines, those commits' decisions), also `computed`.
 - **Accepting.** `decisions::accept` is the one exit of a `proposed` decision (an outside manager's, or an agent's
   outside its own task): it becomes `current`, the decision it replaces becomes `replaced`, the log version moves and one
-  event says so. It is the user's act; no tool of an agent calls it.
+  event says so. It is the user's act; no tool of an agent calls it. The door is the wire method `decisions/accept`
+  (class `user`; `stjorn::runner::effects::decision_accept`, which refuses a decision that is not proposed with
+  `invalid-params`) and the CLI `ratatoskr decision accept N`.
 - **Withdrawing.** `decisions::withdraw` sets a decision `withdrawn` and `notes::withdraw` a finding; both move the
   decision log's version and write one event, so `held_check` holds every reader at its next write and
   `decisions_since` reports the decision. A note with no status is live. `work::conclusions::after(session, seq)`

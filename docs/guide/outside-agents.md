@@ -271,6 +271,7 @@ hub's own method, so the checks are the hub's. `--json` prints the answer as JSO
 ```sh
 ratatoskr card list --open                 # what waits for you: questions, access requests, changes
 ratatoskr card settle 12 yes               # answer card 12 (the choices are the card's own)
+ratatoskr decision accept 3                # accept decision 3, which an agent only proposed: it becomes current
 ratatoskr message send agent:s-3 "go on"   # write to an agent as yourself
 ratatoskr message reply 41 "use the new API"   # answer a question message: it goes to the asker
 ratatoskr task list --status open --label docs   # tracker tasks by words (--query), status, assignee, labels, project; --cursor N for the next page
