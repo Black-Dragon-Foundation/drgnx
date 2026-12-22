@@ -107,6 +107,7 @@ fn the_local_runner_is_a_child_process() {
                     root: d.path().join("runner"),
                     bundles: Some(bundles),
                     platform: None,
+                    probe: Default::default(),
                 },
             )
             .unwrap();
@@ -158,6 +159,7 @@ fn a_killed_local_runner_comes_back() {
                     root: d.path().join("runner"),
                     bundles: Some(bundles),
                     platform: None,
+                    probe: Default::default(),
                 },
             )
             .unwrap();
@@ -212,6 +214,7 @@ fn the_queue_stop_ends_the_local_runner() {
                     root: d.path().join("runner"),
                     bundles: Some(bundles),
                     platform: None,
+                    probe: Default::default(),
                 },
             )
             .unwrap();
@@ -248,6 +251,7 @@ fn a_local_runner_that_keeps_crashing_stays_down() {
                     root: d.path().join("runner"),
                     bundles: Some(bundles),
                     platform: None,
+                    probe: Default::default(),
                 },
             )
             .unwrap();

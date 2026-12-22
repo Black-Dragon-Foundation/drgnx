@@ -175,9 +175,10 @@ fn a_crash_between_queue_and_ack_sends_no_frame_and_stores_the_old_state() {
             let sent = heard_now(&q, "r1", &mut heard, 1).await;
             assert!(sent.is_empty(), "no offer left: {sent:?}");
             hold.crash();
-            // the process's end closed the file: the writer has ended (the next hub's writer opens only then)
-            let ended = q.hand(|b, _, st| st.store.close(b, jb::CLOSE_BOUND));
-            assert_eq!(ended, urdr::StoreState::Ended(urdr::state::End::Panicked));
+            // the writer's crash stops the queue's owner on its own (owner.rs, `Msg::Acked`: a failed writer stops the
+            // queue), at a time the test does not know: no ask goes to the owner after the crash (c51-all2: one that came
+            // after the owner's stop found it ended). The end joins the owner in either order and gives the file's end,
+            // which the writer gives only once its thread has ended (the next hub's writer opens only then)
             assert!(
                 q.end(b2).is_some(),
                 "the queue ended and gave its file's end"

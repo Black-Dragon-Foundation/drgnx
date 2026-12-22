@@ -5299,8 +5299,9 @@ summary (the job folder's `split` file).
 listed row.
 
 **Learned placement** (`forseti::learn`). A runner's `Pass` or `Red`, undisturbed and not a run of only some rows, is a
-history row (`rq_history`: key `forseti::history_key`, machine, wall, CPU, peak memory, verdict, time, and `warm` when
-its start was: no grant). A job here that ran to its end is one too, machine `local` (`Queue::ran_here`, from the job
+history row (`rq_history`: key `forseti::history_key`, machine, wall, CPU, peak memory, verdict, time, and `in_place` when
+its start found its slot and image in place: no grant; jobs.db step 14 renamed the column from `warm`, because the warm
+mode of a job's outputs is another fact, `RowSizing::reuse`). A job here that ran to its end is one too, machine `local` (`Queue::ran_here`, from the job
 layer's finish). The queue keeps each key's last 5 runs per machine, and `forseti::Learned` learns the speed ratios
 between machines from each new row (`Learned::observe_run`). A bundle the runner took in times the link: its bytes
 over the time from its sending to the runner's next `sync-need` (`Learned::observe_transfer`), and a candidate's

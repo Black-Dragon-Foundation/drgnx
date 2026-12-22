@@ -98,6 +98,10 @@ const STEP_12: &str =
 const STEP_13: &str = "alter table rq_history drop column predicted; \
 alter table rq_history drop column warm_figure_mib;";
 
+/// 13 to 14 (2026-12-22, the manager's call: two facts shared the word "warm"): `rq_history.warm` (the start found its
+/// slot and images in place) is named `in_place`, each row's value kept. The warm mode of a row is its `reuse`.
+const STEP_14: &str = "alter table rq_history rename column warm to in_place;";
+
 /// The rewrite of [`step_8`]: the JSON columns that can hold a verdict, a requeue, a frozen reason or a wait reason.
 pub(crate) mod renamed {
     use serde_json::{Value, json};
@@ -215,7 +219,7 @@ const LOCAL_SWITCH: &str =
 
 /// The tables jobs.db holds that came from `runtime.db`, in the order they are made.
 const TABLES: &str = "\
-create table rq_history(key text not null, machine text not null, warm integer not null, \
+create table rq_history(key text not null, machine text not null, in_place integer not null, \
  wall real not null, cpu real not null, peak_mib integer, verdict text not null, at real not null, \
  io_mib integer not null default 0, censored_mem integer not null default 0, cap_mib integer, \
  reserve_mib integer, cores integer, jobs integer not null default 0, reuse text not null default 'same-epoch', \
@@ -343,6 +347,11 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
         urdr::schema::Step {
             to: 13,
             up: urdr::schema::Up::Sql(STEP_13),
+            foreign_keys_off: false,
+        },
+        urdr::schema::Step {
+            to: 14,
+            up: urdr::schema::Up::Sql(STEP_14),
             foreign_keys_off: false,
         },
     ],
@@ -603,6 +612,49 @@ mod tests {
                 .map(Result::unwrap)
                 .collect();
             assert_eq!(left, vec!["xl".to_string()]);
+        })
+    }
+
+    /// [D] (the manager's call, 2026-12-22: two facts shared the word "warm") A jobs.db at 13 opens with
+    /// `rq_history.warm` (a start that found its slot and images in place) named `in_place`, each row's value kept; the
+    /// warm mode is the row's `reuse`, and no column of that name is left.
+    #[test]
+    fn a_jobs_db_at_13_opens_with_the_in_place_column() {
+        urdr::schema::testing::with_token(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("jobs.db");
+            eitri::create_new(b, &path, 0o600).unwrap();
+            {
+                let c = urdr::open_scratch(&path).unwrap();
+                c.execute_batch(
+                    "create table if not exists meta(key text primary key, value text not null)",
+                )
+                .unwrap();
+                c.execute_batch(include_str!("../schema/jobs.db/13.sql"))
+                    .unwrap();
+                c.execute("insert into meta(key, value) values ('schema', '13')", [])
+                    .unwrap();
+                c.execute(
+                    "insert into rq_history(key, machine, warm, wall, cpu, verdict, at) \
+                     values ('k', 'm', 1, 1.0, 1.0, '\"Pass\"', 1.0)",
+                    [],
+                )
+                .unwrap();
+            }
+            super::make(b, dir.path()).unwrap();
+            let c = urdr::open_scratch(&path).unwrap();
+            let columns: Vec<String> = c
+                .prepare("select name from pragma_table_info('rq_history') where name in ('warm', 'in_place')")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert_eq!(columns, vec!["in_place".to_string()]);
+            let kept: i64 = c
+                .query_row("select in_place from rq_history", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(kept, 1);
         })
     }
 }

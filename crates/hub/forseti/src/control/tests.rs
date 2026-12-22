@@ -286,6 +286,54 @@ fn a_slow_never_goes_below_memory_current() {
     assert_eq!(n.slowed, vec![id("a")]);
 }
 
+// [A] (desktop serve log, 2026-12-21: 102 refused writes of `MemoryHigh=0M`) a job whose memory reads 0 (just started,
+// or not read yet) is no slow candidate: a `memory.high` at 0 frees nothing and systemd refuses it, so the slow names
+// the next job of the rank.
+#[test]
+fn a_job_whose_memory_reads_zero_is_never_slowed() {
+    let mut f = facts(MachineRole::Shared, Mode::Away);
+    f.running = vec![
+        job("new", Priority::P3, 0, 0, 4000, 1.0),
+        job("old", Priority::P3, 1200, 3000, 4000, 20.0),
+    ];
+    press(&mut f, Signal::MemSomeOutside, 6.0);
+    let (n, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    assert!(
+        a.contains(&Action::Slow {
+            job: id("old"),
+            memory_high_mib: 3000
+        }),
+        "{a:?}"
+    );
+    assert!(
+        !a.iter().any(|x| matches!(
+            x,
+            Action::Slow {
+                memory_high_mib: 0,
+                ..
+            }
+        )),
+        "{a:?}"
+    );
+    assert_eq!(n.slowed, vec![id("old")]);
+    // the priority room's slow skips it too
+    let mut f = room_facts();
+    f.running[0].current_mib = 0;
+    let (_, a) = run(
+        &ctl_in(&f, State::Fill),
+        &f,
+        Event::Head(head_of(Priority::P1)),
+    );
+    assert_eq!(
+        room_acts(&a),
+        vec![&Action::Slow {
+            job: id("b"),
+            memory_high_mib: 3000
+        }],
+        "{a:?}"
+    );
+}
+
 #[test]
 fn several_starts_in_one_window_settle_by_effect() {
     let mut f = facts(MachineRole::Shared, Mode::Away);

@@ -37,9 +37,11 @@ mod frame_loop;
 mod launch;
 #[cfg(test)]
 mod loop_tests;
+mod merges;
 mod net_link;
 pub mod outbox;
 mod parallel;
+mod phase;
 pub mod platform;
 #[cfg(test)]
 mod platform_tests;
@@ -54,6 +56,7 @@ mod telemetry_link;
 pub mod telemetry_nvml;
 pub mod telemetry_store;
 mod testfeed;
+mod units;
 mod wait;
 #[cfg_attr(not(target_os = "linux"), path = "watch_none.rs")]
 mod watch;
@@ -400,6 +403,8 @@ struct Prepared {
     pooled: Vec<crate::sync::outputs::Pooled>,
     lent: Option<PoolLent>,
     slot_held: Option<slot::Held>,
+    /// The view table of its run (phase B of an output-keyed stage); none until the hub's plan made one.
+    view: Option<platform::ViewMount>,
 }
 
 /// What a checkout leaves an attempt: the source it runs on, its slot instance's id, the read lock that keeps the
@@ -511,7 +516,8 @@ enum Event {
     UnitChanged(Vec<calls::AttemptKey>),
     /// The link's writer took the queue back down to its mark ([`outbox::Backlog`]): the pump may make frames again.
     Drained,
-    /// The platform's memory-pressure trigger fired: `ready` is read ([`Serve::pressure_event`]).
+    /// The platform's memory-pressure trigger fired, or a disk pass that waits for a quiet disk asks for one re-read (a
+    /// pressure that falls sends no event): `ready` is read ([`Serve::pressure_event`]).
     Pressure,
     /// The platform's source of presence says the machine's sessions ([`Serve::presence_event`]).
     Presence(presence::Seen),
@@ -537,9 +543,10 @@ pub struct Serve<W: Write + 'static> {
     bundle: String,
     live: BTreeMap<(String, u32), Live>,
     /// The units commands the hub sent (`units-ask`) for attempts that have not started, by attempt.
-    units_ask: BTreeMap<(String, u32), Vec<String>>,
-    /// Attempts whose units were listed and that wait for the hub's plan, with when they began waiting.
-    parked: BTreeMap<(String, u32), (Prepared, u64)>,
+    units_ask: BTreeMap<(String, u32), (Vec<String>, Option<crate::proto::OutputSpec>)>,
+    /// Attempts between the listing and the run: waiting for the hub's plan, building, hashing ([`phase::Phase`], whose
+    /// `transition` is the one writer of its state).
+    parked: BTreeMap<(String, u32), phase::Phase<Box<Prepared>>>,
     /// Attempts whose start met a pool folder waiting for its merge or its walk, with when they began waiting: each tries
     /// its borrow again at a settle's end ([`Serve::settled_starts`]), until [`launch::MERGE_WAIT_S`]. In memory only: a
     /// restarted `serve` has no such start (the attempt's record says it was admitted, and the hub's list ends it).
@@ -586,6 +593,11 @@ pub struct Serve<W: Write + 'static> {
     settle_due: bool,
     /// The owed settle's class refused it (full): it waits for a call's end, an event, and is never lost.
     settle_refused: bool,
+    /// The private output folders whose removal the guard's class refused (full), by attempt folder: owed, never lost.
+    /// Its one writer is the removal's end ([`Serve::private_dropped`]); a settle's end gives them to the class again.
+    private_owed: BTreeMap<PathBuf, Vec<String>>,
+    /// The settle scheduler's executor: its budget and the merge calls in flight (their one owner).
+    merges: merges::Merges,
     /// An offer was refused for the work disk's health (read-only, btrfs with no space to allocate) and no offer was admitted
     /// since: every disk event reports the disk, so the hub hears when the disk is fine again (an event, never a timer).
     health_owed: bool,
@@ -672,6 +684,8 @@ impl<W: Write + 'static> Serve<W> {
     /// The end of the serve (a call that hangs stays on its thread).
     pub fn end(mut self, b: &saman::Blocking) {
         self.net_stop(b);
+        // the reboot rule: an orderly stop leaves every closed layer known durable
+        self.merges_stop_sync(b);
     }
 
     /// `serve` on this machine's platform.
@@ -717,6 +731,8 @@ impl<W: Write + 'static> Serve<W> {
             .unwrap_or_default();
         let now = Instant::now();
         let root = cfg.root.clone();
+        // the machine's boot id: the restart pass compares it with the register's last (the reboot rule)
+        let boot = platform.boot_id(b);
         let mut s = Serve {
             _root_lock: root_lock,
             cfg: cfg.into(),
@@ -749,6 +765,8 @@ impl<W: Write + 'static> Serve<W> {
             ready_due: false,
             settle_due: false,
             settle_refused: false,
+            private_owed: BTreeMap::new(),
+            merges: merges::Merges::new(),
             health_owed: false,
             dirty: BTreeSet::new(),
             unit_dirty: BTreeSet::new(),
@@ -764,7 +782,7 @@ impl<W: Write + 'static> Serve<W> {
             sent_preempting: false,
             sent_idle: None,
             island_held: None,
-            disk: disk::DiskState::load(b, &root, now),
+            disk: disk::DiskState::load(b, &root, &boot, now),
             telemetry: None,
             telemetry_pushed: None,
             net_watch: None,
@@ -963,6 +981,7 @@ impl<W: Write + 'static> Serve<W> {
             // the hub has no job for the pull: the pull stands; the frame only tells the head
             Frame::NoJob { head } => self.head_told_step(head),
             Frame::JobWaiting { yes, head } => self.job_waiting(yes, head),
+            Frame::Demand { folders } => self.demand_told(b2, folders),
             Frame::SyncHave {
                 r,
                 repo,
@@ -1008,11 +1027,17 @@ impl<W: Write + 'static> Serve<W> {
                     parser,
                 },
             ),
-            Frame::UnitsAsk { r, argv } => {
-                self.units_ask.insert((r.job, r.attempt), argv);
+            Frame::UnitsAsk { r, argv, output } => {
+                self.units_ask.insert((r.job, r.attempt), (argv, output));
                 Next::Go
             }
-            Frame::UnitsPlan { r, argv, skip } => self.units_plan(&r, argv, skip),
+            Frame::UnitsPlan {
+                r,
+                argv,
+                skip,
+                then,
+                views,
+            } => self.units_plan(&r, argv, skip, then, views),
             Frame::Attach { r, log_offset } => self.attach(&r, log_offset),
             Frame::Cancel { r } => self.cancel(&r),
             // `jobs resume` of a job the user paused (a thaw for an attempt that is not the live one, or not paused by the
@@ -1128,6 +1153,10 @@ impl<W: Write + 'static> Serve<W> {
         if self.inventory() == Next::Stop {
             return Next::Stop;
         }
+        // a new link hears the settle scheduler's whole view: the hub's copy is this frame's, never an older link's
+        if self.merges_view_sent() == Next::Stop {
+            return Next::Stop;
+        }
         // a walk a stopped runner left owed (a folder settling) runs now
         if self.settle_folders(b) == Next::Stop {
             return Next::Stop;
@@ -1239,6 +1268,8 @@ impl<W: Write + 'static> Serve<W> {
         if self.looked(&m, s.read, s.pressure, s.slots, s.disk) == Next::Stop {
             return Next::Stop;
         }
+        // the settle scheduler's quiet band follows the same look's IO pressure
+        self.merges_pressure_looked();
         // the pool after the controller: its token total of this look sizes the fifos (5.3.4); memory is the controller's
         // start rule alone, never a second gate on tokens (5.3.3, 5.7)
         self.pool_tick(&m);
@@ -1545,7 +1576,15 @@ impl<W: Write + 'static> Serve<W> {
         let key = (r.job.clone(), r.attempt);
         let (dir, meta) = (l.dir.clone(), l.meta.clone());
         self.units_ask.remove(&key);
-        self.parked.remove(&key);
+        if let Some(phase) = self.parked.remove(&key) {
+            // the machine's end of a wait that the hub stopped: what the wait held goes with its prepared launch; a build
+            // or a hashing that runs is killed with the attempt's other commands (the one end step, `Serve::kill`), and
+            // its answer finds no phase
+            let (_, acts) = phase.transition(phase::Event::Stop);
+            if acts.iter().any(|a| matches!(a, phase::Act::KillRun)) {
+                self.kill(Some(key.clone()), None, &dir, r, "cancelled");
+            }
+        }
         self.waiting_starts.remove(&key);
         let started = meta.started().is_some();
         let cancel = forseti::attempt::Event::Cancel { at: now_s() };
@@ -1656,6 +1695,7 @@ impl<W: Write + 'static> Serve<W> {
         if outputs.is_empty() {
             return Next::Go;
         }
+        let (owed_dir, owed) = (dir.clone(), outputs.clone());
         self.call(
             &calls::GUARD,
             "private outputs",
@@ -1681,13 +1721,39 @@ impl<W: Write + 'static> Serve<W> {
                     }
                 }
             },
-            |_, _, done| {
-                if let Err(e) = done {
-                    annall::eline!("sleipnir serve: the private output folders: {e}");
-                }
-                Next::Go
-            },
+            move |s, _, done| s.private_dropped(owed_dir, owed, done),
         )
+    }
+
+    /// The end DONE of the removal of DIR's private OUTPUTS. A removal the guard's class refused (it is full) is owed:
+    /// it goes into the owed set (its one writer is this end and the settle's end, [`Serve::private_owed_go`]), and the
+    /// next settle's end gives it to the class again. Nothing is lost and no timer waits.
+    fn private_dropped(
+        &mut self,
+        dir: PathBuf,
+        outputs: Vec<String>,
+        done: villa::Result<()>,
+    ) -> Next {
+        if let Err(e) = done {
+            annall::eline!(
+                "sleipnir serve: the private output folders of {} are owed to the next settle: {e}",
+                dir.display()
+            );
+            self.private_owed.insert(dir, outputs);
+        }
+        Next::Go
+    }
+
+    /// The owed removals of private output folders given to the guard's class again (a settle ended): each leaves the
+    /// owed set as its call goes, and comes back to it only if the class refuses it again.
+    fn private_owed_go(&mut self) -> Next {
+        let owed = std::mem::take(&mut self.private_owed);
+        for (dir, outputs) in owed {
+            if self.drop_private_outputs(dir, outputs) == Next::Stop {
+                return Next::Stop;
+            }
+        }
+        Next::Go
     }
 
     /// A key for a started attempt of ours goes to its job helper, now or once the helper listens; it is never

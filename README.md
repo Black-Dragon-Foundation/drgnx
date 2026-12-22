@@ -337,6 +337,7 @@ All crate names are Old Norse, in ASCII and lower case. This table lists the mai
 | `spurn` | Prompts: one non-blocking ask API |
 | `tidindi` | Notices: one list of what wants attention |
 | `kvardi` | Scale and zoom: logical and physical units and four zoom levels |
+| `styri` | Control loops: a pure step, a decision with its reason, a band with two levels |
 | `mot` | The UI kit's token table: colours and metrics as tokens, and a live theme switch |
 | `raun` | The test harness: a sandbox with a temporary home folder and a virtual clock |
 | `vag` | Measures the editor against its resource budgets |

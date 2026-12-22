@@ -1,6 +1,50 @@
 use super::*;
 
 impl Queue {
+    /// The machine queued job ID waits for: the machine of its room refusal (it waits for room there), else of its
+    /// first refusal, else this machine.
+    pub(super) fn waits_on(st: &Core, id: &str) -> String {
+        let refusals = match st.job(id).map(|q| q.phase.clone()) {
+            Some(Phase::Ready {
+                why: Why::Machines(v),
+                ..
+            }) => v,
+            _ => vec![],
+        };
+        refusals
+            .iter()
+            .find(|r| matches!(r.reason, WaitReason::NoRoom { .. }))
+            .or(refusals.first())
+            .map_or_else(|| LOCAL.to_string(), |r| r.machine.clone())
+    }
+
+    /// The room the head of the queue needs: the need of its own room refusal (the one room formula's answer on the
+    /// machine it waits for), none when no machine refused it for room.
+    pub(super) fn head_need(st: &Core, id: &str) -> Option<u64> {
+        match st.job(id).map(|q| q.phase.clone()) {
+            Some(Phase::Ready {
+                why: Why::Machines(v),
+                ..
+            }) => v.iter().find_map(|r| match r.reason {
+                WaitReason::NoRoom { need_mib, .. } => Some(need_mib),
+                _ => None,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Each queued job's expected time on the machine it waits for ([`Queue::waits_on`]): the one input of the queue's
+    /// shortest-first order, read by the tick and by the queue's view alike.
+    pub(super) fn order_expected(st: &Core, queued: &[Job]) -> HashMap<JobId, Expected> {
+        queued
+            .iter()
+            .map(|j| {
+                let on = Self::waits_on(st, &j.id.0);
+                (j.id.clone(), st.expected_on(&j.spec, &on))
+            })
+            .collect()
+    }
+
     /// The test seam that counts this queue's ticks and holds one.
     #[cfg(any(test, feature = "test-support"))]
     pub fn tick_gate(&self) -> watch::TickGate {
@@ -191,11 +235,8 @@ impl Queue {
             self.tell_runners(st, &[], now);
             return t;
         }
-        // the order reads each job's history (its runs on this machine, else anywhere)
-        let expected: HashMap<JobId, Expected> = queued
-            .iter()
-            .map(|j| (j.id.clone(), st.expected_on(&j.spec, LOCAL)))
-            .collect();
+        // the order reads each job's history on the machine it waits for (the queue's view reads the same)
+        let expected = Self::order_expected(st, &queued);
         let exp = |id: &JobId| expected[id];
         let order = forseti::queue_order(&queued, &eff, &exp, now);
         let project: HashMap<JobId, ProjectId> = queued
@@ -472,9 +513,18 @@ impl Queue {
                 }
                 _ => None,
             };
+            let demand = Self::demand_of(st, &name);
             let Some(rr) = st.runners.get_mut(&name) else {
                 continue;
             };
+            // the demand for its pool folders (the settle scheduler's rule 1): on change; a new link's runner starts with
+            // none, so an empty demand goes only after one that was not
+            if rr.demand_told.as_deref().unwrap_or_default() != demand.as_slice() {
+                rr.session.send(Frame::Demand {
+                    folders: demand.clone(),
+                });
+                rr.demand_told = Some(demand);
+            }
             let told_room = (yes, room.get(&name).copied());
             if rr.waiting_told != Some(told_room) {
                 rr.session.send(Frame::JobWaiting {
@@ -1306,7 +1356,7 @@ impl Queue {
                 expected_s,
                 need_mib: job.spec.mem_mib.min,
                 cores: job.spec.cores.min,
-                warm,
+                in_place: warm,
             },
         );
         let r = JobRef {
@@ -1329,8 +1379,8 @@ impl Queue {
         st.refresh_routes(&id);
         if let Some(rr) = st.runners.get(name) {
             // a requeue of a job whose suite selects rows runs only the rows without a result
-            let cpu_s = st.cpu_limit_on(&job.spec, name, rr.r.os);
-            let spec = offer_spec(&job.spec, &q.place, st.rows.get(&id), cpu_s);
+            let cpu = st.cpu_limit_on(&job.spec, name, rr.r.os);
+            let spec = offer_spec(&job.spec, &q.place, st.rows.get(&id), cpu);
             // and the attempt keeps that box: a time out ends the job naming it
             st.attempts.boxed(&r, spec.timeout_s);
             rr.session.send(Frame::Job {
@@ -1367,10 +1417,11 @@ pub(super) fn offer_spec(
     spec: &JobSpec,
     place: &Placement,
     rows: Option<&Rows>,
-    cpu_s: Option<u64>,
+    cpu: Option<forseti::history::CpuLimit>,
 ) -> JobSpec {
     let mut out = attempt_spec(spec, place.suite.as_ref(), rows);
-    out.derived.cpu_s = cpu_s;
+    out.derived.cpu_s = cpu.map(|c| c.limit_s);
+    out.derived.cpu_runs = cpu.map_or(0, |c| c.runs);
     out.derived.forced = place.forced_by.is_some();
     out
 }

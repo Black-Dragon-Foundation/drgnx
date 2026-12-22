@@ -79,14 +79,24 @@ impl Pool {
     /// Whether a job of SHARE that waits at K's partition waits for a merge or a walk: a folder there has a good layer
     /// closed and waits for its merge, or a folder of SHARE comes soon ([`comes_soon`]).
     pub fn merge_waits(&self, b: &saman::Blocking, k: &PoolSlot, share: &str) -> bool {
+        !self.merge_waits_on(b, k, share).is_empty()
+    }
+
+    /// [`Pool::merge_waits`], with the ids of the folders it waits for (the settle scheduler's demand names them).
+    pub fn merge_waits_on(&self, b: &saman::Blocking, k: &PoolSlot, share: &str) -> Vec<String> {
         let Ok(reg) = Register::open(b, &self.root) else {
-            return false;
+            return vec![];
         };
-        scratch::lendable(b, &self.partition(k)).iter().any(|d| {
-            reg.folder(&self.id_of(d)).is_some_and(|f| {
-                f.merge_waiting() || (!share.is_empty() && f.owner.share == share && comes_soon(&f))
+        scratch::lendable(b, &self.partition(k))
+            .iter()
+            .map(|d| self.id_of(d))
+            .filter(|id| {
+                reg.folder(id).is_some_and(|f| {
+                    f.merge_waiting()
+                        || (!share.is_empty() && f.owner.share == share && comes_soon(&f))
+                })
             })
-        })
+            .collect()
     }
 
     /// Whether a follower of SHARE (a scratch view, which runs what its share's stage built) must wait at K's partition: a
@@ -96,20 +106,29 @@ impl Pool {
     /// layer ([`Pool::stacked`]). The settle's end reads the offers again (an event). A view of no share follows no stage
     /// and never waits.
     pub fn view_waits(&self, b: &saman::Blocking, k: &PoolSlot, share: &str) -> bool {
+        !self.view_waits_on(b, k, share).is_empty()
+    }
+
+    /// [`Pool::view_waits`], with the ids of the folders it waits for (the settle scheduler's demand names them).
+    pub fn view_waits_on(&self, b: &saman::Blocking, k: &PoolSlot, share: &str) -> Vec<String> {
         use forseti::disk::folder::{Op, Phase};
         if share.is_empty() {
-            return false;
+            return vec![];
         }
         let Ok(reg) = Register::open(b, &self.root) else {
-            return false;
+            return vec![];
         };
-        scratch::lendable(b, &self.partition(k)).iter().any(|d| {
-            reg.folder(&self.id_of(d)).is_some_and(|f| {
-                f.owner.share == share
-                    && ((f.merge_waiting() && f.writer_waits)
-                        || f.phase == Phase::Changing(Op::Merge)
-                        || f.phase == Phase::Settling)
+        scratch::lendable(b, &self.partition(k))
+            .iter()
+            .map(|d| self.id_of(d))
+            .filter(|id| {
+                reg.folder(id).is_some_and(|f| {
+                    f.owner.share == share
+                        && ((f.merge_waiting() && f.writer_waits)
+                            || f.phase == Phase::Changing(Op::Merge)
+                            || f.phase == Phase::Settling)
+                })
             })
-        })
+            .collect()
     }
 }

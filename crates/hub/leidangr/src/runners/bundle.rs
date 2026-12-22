@@ -5,7 +5,7 @@
 use sha2::{Digest, Sha256};
 
 /// The files of the bundle of ARCH, in the order that the version hashes them: a Linux bundle holds the runner, the key
-/// tool, the recorder (`drgnx-njosn`) and the relay sidecar (`drgnx-px-<arch>-linux-musl`); a Mac bundle is `sleipnir`
+/// tool, the recorder (`drgnx-njosn`), the view wrapper (`drgnx-view`) and the relay sidecar (`drgnx-px-<arch>-linux-musl`); a Mac bundle is `sleipnir`
 /// alone (a Mac takes no keyed jobs and no containers).
 pub(super) fn files(arch: &str, mac: bool) -> Vec<String> {
     if mac {
@@ -15,6 +15,7 @@ pub(super) fn files(arch: &str, mac: bool) -> Vec<String> {
         "sleipnir".into(),
         "drgnx-key".into(),
         "drgnx-njosn".into(),
+        "drgnx-view".into(),
         format!("drgnx-px-{arch}-linux-musl"),
     ]
 }
@@ -34,9 +35,10 @@ pub(super) fn version(files: &[(&str, &[u8])]) -> String {
 
 /// The other files of a test's hub bundle (`registry`'s `hub_bundle`) and what they hold.
 #[cfg(test)]
-pub(super) const FILLER: [(&str, &[u8]); 3] = [
+pub(super) const FILLER: [(&str, &[u8]); 4] = [
     ("drgnx-key", b"key"),
     ("drgnx-njosn", b"njosn"),
+    ("drgnx-view", b"view"),
     ("drgnx-px-x86_64-linux-musl", b"px"),
 ];
 
@@ -124,7 +126,12 @@ mod tests {
     fn a_bundle_folder_that_lacks_a_listed_file_is_an_error_naming_the_file_and_the_folder() {
         saman::entry(|b| {
             let arch = "x86_64";
-            for missing in ["drgnx-key", "drgnx-njosn", "drgnx-px-x86_64-linux-musl"] {
+            for missing in [
+                "drgnx-key",
+                "drgnx-njosn",
+                "drgnx-view",
+                "drgnx-px-x86_64-linux-musl",
+            ] {
                 let dir = tempfile::tempdir().unwrap();
                 for name in files(arch, false).iter().skip(1) {
                     if name != missing {
@@ -151,7 +158,17 @@ mod tests {
         .unwrap();
     }
 
-    // [D] pure: the bundle script's list (`for b in sleipnir drgnx-key drgnx-njosn drgnx-px; do`, with `drgnx-px` named
+    // [D] pure: a Linux bundle holds the view wrapper after the recorder, and a Mac bundle does not
+    #[test]
+    fn a_linux_bundle_holds_the_view_wrapper_and_a_mac_bundle_does_not() {
+        let linux = files("aarch64", false);
+        let at = |n: &str| linux.iter().position(|f| f == n);
+        assert!(at("drgnx-view") > at("drgnx-njosn"), "{linux:?}");
+        assert!(at("drgnx-view").is_some(), "{linux:?}");
+        assert!(!files("aarch64", true).contains(&"drgnx-view".to_string()));
+    }
+
+    // [D] pure: the bundle script's list (`for b in sleipnir drgnx-key drgnx-njosn drgnx-view drgnx-px; do`, with `drgnx-px` named
     // `drgnx-px-<arch>-linux-musl` on disk) and the hub's list name the same files in the same order; a Mac bundle is
     // `sleipnir` alone
     #[test]

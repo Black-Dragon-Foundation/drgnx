@@ -186,6 +186,41 @@ recorded (`unit_rows`, `recordable`); the unit list is kept with the tree's key 
 the gate's stages from it. A tree no run listed has no unit list, so `jobs green` answers "no answer: run the check"
 (exit 2), never green. Jobs the hub runs in process (the local runner) run whole, with no records.
 
+### Output keys
+
+`forseti::unitkey` (pure) holds the keys of a stage with `keys = "output"` (`StageId.output`). Each unit has two keys:
+- the **tree key** `tree_key(scheme, fixed, tree, unit)`: it holds the frozen tree's id, so a hit needs the same tree and
+  no build;
+- the **output key** `output_key(...)`: a hash of four parts, which `KeyParts` keeps for `jobs why`:
+  - the **fixed part**: `StageId::fixed_part`, with the facts that the stage names and no recorder fields;
+  - the **scheme**: `scheme(view_program_digest)`, which holds `UNIT_KEYS_SCHEME` (raise it by hand in each change of
+    the key rules) and the digest of the `drgnx-view` program;
+  - the **view digest**: the view's entries and, for each tree file under them, the path, the mode and the blob (and the
+    commit id for a view with `git`);
+  - the **program digests**: the sorted `(path, sha256)` pairs of every output file that the view shows.
+
+A compiled program holds every compile-time input, so the key needs no dependency parse.
+
+The view rule: `resolve_view(spec, programs, closure)` is the one source of the key and of the runner's binds. A unit's
+view holds its folder, the stage files, its tree extras, its own executables, the non-test executables of the units in
+its dependency closure (never of a unit outside it), the output folders of its closure and its output extras. A change
+of any entry changes the key; a change of a file outside the view does not. A part that cannot be known (an output entry
+with no digest, `git` with no commit id) gives no key, and the unit gets a typed `Unkeyed` reason.
+
+The hub's side (`runners/unitcache.rs`) is two answers to a runner's `units`:
+- `answer_listed` (level 1): the runner's scheme comes from its key facts (`unit-view-digest`, put there from its probe
+  result; no digest: no views). Every unit with a record at its tree key: `skip`, no build. Else `units-plan` says
+  `then: build`; a runner with no views gets level 1 only and runs as a declared stage over the tree keys.
+- `answer_built` (level 2, `phase: built`): each unit that missed gets its view (`resolve_view` over the closure from
+  the unit list) and its output key. A unit with a record at that key does not run, and only its tree row is written at
+  the job's end. The units that run get their view in `views`. A unit with no key runs and writes no row of any kind; a
+  run with such a unit has no views at all (the job runs as it is).
+
+The job's end writes, for each unit that ran and passed, the row at its output key and the row at its tree key; the
+parts of each output key are kept in the job's listing, and `forseti::why::miss_part` names the part that differs
+(fixed, view or the programs by path). `jobs green` finds an output stage's unit by its tree key under the key facts of
+each of the user's runners.
+
 ## Live notebook kernels
 
 `notebook::kernel::tests_live` (ignored rows) start a real ipykernel, over ipc and over loopback tcp: ready, `print`,

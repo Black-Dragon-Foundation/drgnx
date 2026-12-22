@@ -12,6 +12,9 @@ pub struct ShareFacts {
     pub reflink: bool,
     /// A rootless overlay mount over a pool folder works (kernel overlay in a user namespace).
     pub overlay: bool,
+    /// The deepest read-only stack of lower folders (with paths as long as a pool layer's) that mounts there, as the
+    /// probe found it by real mounts of growing depth (the settle scheduler's stack bound). 0: no stack mounts.
+    pub stack_max: u32,
 }
 
 /// The way a new folder (or a job's own source) is made from a lower one.
@@ -78,6 +81,7 @@ mod tests {
     const F: ShareFacts = ShareFacts {
         reflink: false,
         overlay: false,
+        stack_max: 0,
     };
 
     // (the user, 2026-12-17, `runners-any-file-system`: "overlay first, reflink second, copy last"; a clone makes one entry
@@ -87,6 +91,7 @@ mod tests {
         let f = ShareFacts {
             reflink: true,
             overlay: true,
+            ..F
         };
         assert_eq!(choose(f, u64::MAX, COPY_CAP_BYTES), Method::Overlay);
     }

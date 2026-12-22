@@ -22,7 +22,8 @@
 //!   (never a `block_on` in a function that takes the token; `no-runtime-under-token` refuses it).
 //! - Every starter ([`spawn_thread`], [`spawn_blocking`] and the classes, [`spawn`], [`Executor::spawn`],
 //!   [`Handle::spawn`], [`apart`]) carries the caller's own clock (`stund::local_provider`: a test's virtual one) to
-//!   the work it starts, and a reused thread gets its own back after.
+//!   the work it starts, and a reused thread gets its own back after. With `log-scope` (dev-dependencies only),
+//!   `log_scope` sets a test's own log on a thread, and the same starters carry it as they carry the clock.
 //! - [`blocking`]: the classes of blocking work (git, files, SQLite, CPU), each with its threads and a queue bound.
 //! - [`stall`]: the task names a stall watchdog reads (which task each thread polls now).
 //! - [`supervise`]: the rules of a child process the hub keeps (policies, restart intensity 3 in 60 s, one state).
@@ -49,6 +50,10 @@ mod token;
 
 #[cfg(test)]
 mod carry_tests;
+#[cfg(feature = "log-scope")]
+mod log_scope;
+#[cfg(feature = "log-scope")]
+pub use log_scope::{Scope, in_log_scope, log_scope};
 pub mod tree;
 pub mod wait;
 
@@ -109,9 +114,13 @@ where
     // counted from before the spawn to the end of F (a failed spawn drops the closure, and with it the count)
     let live = LiveThread::enter(name);
     let clock = stund::local_provider();
+    #[cfg(feature = "log-scope")]
+    let scope = log_scope::current();
     b.spawn(move || {
         let _live = live;
         let _clock = clock.map(stund::on_this_thread);
+        #[cfg(feature = "log-scope")]
+        let _scope = scope.map(log_scope);
         f(&Blocking::new())
     })
     .map_err(|e| {
@@ -184,6 +193,8 @@ impl Executor {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
+        #[cfg(feature = "log-scope")]
+        let fut = log_scope::carry(fut);
         Task {
             name,
             handle: Some(match stund::local_provider() {
@@ -254,6 +265,8 @@ impl Handle {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
+        #[cfg(feature = "log-scope")]
+        let fut = log_scope::carry(fut);
         Task {
             name,
             handle: Some(match stund::local_provider() {
@@ -337,12 +350,16 @@ where
 {
     let live = LiveThread::enter(name);
     let clock = stund::local_provider();
+    #[cfg(feature = "log-scope")]
+    let scope = log_scope::current();
     std::thread::scope(|s| {
         let thread = std::thread::Builder::new()
             .name(name.to_string())
             .spawn_scoped(s, move || {
                 let _live = live;
                 let _clock = clock.map(stund::on_this_thread);
+                #[cfg(feature = "log-scope")]
+                let _scope = scope.map(log_scope);
                 // a pool of one worker, FUT driven on this thread: what FUT spawns runs, and a `block_in_place` in it
                 // runs in place, as on the multi-thread pool of a caller
                 Executor::new(1).map(|pool| pool.drive(fut))
@@ -395,6 +412,8 @@ where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
+    #[cfg(feature = "log-scope")]
+    let fut = log_scope::carry(fut);
     Task {
         name,
         handle: Some(match stund::local_provider() {
@@ -415,12 +434,16 @@ where
     T: Send + 'static,
 {
     let clock = stund::local_provider();
+    #[cfg(feature = "log-scope")]
+    let scope = log_scope::current();
     Task {
         name,
         waiting: Mutex::new(wait::begin()),
         handle: Some(tokio::task::spawn_blocking(move || {
-            // a pool thread is reused: the guard gives it back its own clock after F
+            // a pool thread is reused: the guards give it back its own clock and log scope after F
             let _clock = clock.map(stund::on_this_thread);
+            #[cfg(feature = "log-scope")]
+            let _scope = scope.map(log_scope);
             f(&Blocking::new())
         })),
     }

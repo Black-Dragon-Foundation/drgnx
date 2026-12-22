@@ -58,6 +58,11 @@ pub(super) static GUARD: Class = Class::new("serve-guard", 1, 2);
 /// waits behind the guard's long removals (desktop, 2026-12-21: a settle queued behind a 168 s trash pass while the jobs
 /// of its share waited). One settle is in flight at a time (`settle_due` owes the next), so the class is never full.
 pub(super) static SETTLE: Class = Class::new("serve-settle", 1, 1);
+/// The pool folders' merges, one call a folder: the settle scheduler's budget (`jobs.sizing.merge.max`) says how many
+/// start; a budget over the threads waits in the queue.
+// fixed: invariant — the budget's default top is 4, and a merge is disk work that more threads do not speed past the
+// disk's own queue; the queue holds one merge for each pool folder a runner keeps at once
+pub(super) static MERGE: Class = Class::new("serve-merge", 4, 64);
 /// The artifact copies: an export's staging and its chunks' reads, an import's chunks' writes and its end.
 pub(super) static COPY: Class = Class::new("serve-copy", 2, 32);
 

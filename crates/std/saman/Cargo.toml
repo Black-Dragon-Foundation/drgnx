@@ -11,6 +11,10 @@ autotests = false  # tests/main.rs is the one program of every tests/*.rs
 [features]
 # block_on_paused, for tests on a paused clock (tokio's test-util)
 test-util = ["tokio/test-util"]
+# `log_scope`: a test's own log on a thread, carried as the clock is (the in-process runner's `serve` writes to its own
+# file). Only `annall/test-support` turns it on, and only dev-dependencies turn that on (this crate's own too): a product
+# build has no scoped path.
+log-scope = []
 
 [dependencies]
 villa.workspace = true

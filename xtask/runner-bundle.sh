@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The runner bundle (sleipnir, drgnx-key, drgnx-njosn, drgnx-px): static musl binaries, into target/bundle/<arch>/
+# The runner bundle (sleipnir, drgnx-key, drgnx-njosn, drgnx-view, drgnx-px): static musl binaries, into target/bundle/<arch>/
 # (docs/develop/sleipnir.md). Run from the repository root:  bash xtask/runner-bundle.sh [--arch x86_64|aarch64[,…]]
 # [--arch=ARCH …] [--install [DIR]]  (DIR: the whole build for `ratatoskr update --from DIR`; target/install without one;
 # every --arch listed is in it, and the hub is built once). --arch may repeat; none: this machine's own architecture.
@@ -64,7 +64,7 @@ bundle_one() {
     -p sleipnir -p ferja --bins
   dir=$target/bundle/$arch
   mkdir -p "$dir"
-  for b in sleipnir drgnx-key drgnx-njosn drgnx-px; do
+  for b in sleipnir drgnx-key drgnx-njosn drgnx-view drgnx-px; do
     n=$b; [ "$b" != drgnx-px ] || n=drgnx-px-$arch-linux-musl   # the name the hub looks for (image::binary_for)
     cp "$target/bundle-build/$triple/release/$b" "$dir/$n.new" && chmod 755 "$dir/$n.new" && mv -f "$dir/$n.new" "$dir/$n"
     # static: an ELF file with no program interpreter (PT_INTERP); readelf is in binutils, which gcc brings in

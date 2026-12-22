@@ -134,6 +134,7 @@ mod tests {
                 hub_bin: PathBuf::from("/nonexistent"),
                 scenarios: PathBuf::from("/nonexistent"),
                 evidence: evidence.path().to_path_buf(),
+                watch: None,
             };
             let s = crate::scenario::parse(
                 "{\"scenario\": \"t/fails-on-purpose\"}\n\
