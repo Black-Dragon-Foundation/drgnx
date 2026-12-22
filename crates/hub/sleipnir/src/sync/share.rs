@@ -106,48 +106,77 @@ fn in_probe_dir<T>(b: &saman::Blocking, dir: &Path, f: impl FnOnce(&Path) -> T) 
 /// The depths the stack probe tries, in order: it stops at the first that does not mount.
 // fixed: invariant — a stack bound past 64 lowers is never asked for (`stack-max` bounds the stack for each lookup's
 // cost; its default is 8), and each depth doubles the one before, so six mounts cover them all
-#[cfg(target_os = "linux")]
 const STACK_DEPTHS: [u32; 6] = [2, 4, 8, 16, 32, 64];
+
+/// The deepest stack the probe tries: the folder of its layers holds this many uppers, the data the last lower.
+const PROBE_UPPERS: u32 = STACK_DEPTHS[STACK_DEPTHS.len() - 1] - 1;
+
+/// The stack probe's depths, each with the option of a stack of that many lowers: the layers' uppers as a pool folder names
+/// them (`layers/lK/upper`, from the folder), the data the last. Built by the stack mount's own builder
+/// ([`super::outputs::stack::stack_option`]), so the depth the probe finds is the depth a real stack mounts.
+pub fn stack_probe_options() -> Vec<(u32, String)> {
+    let uppers: Vec<String> = (0..PROBE_UPPERS)
+        .map(|i| format!("layers/l{i}/upper"))
+        .collect();
+    STACK_DEPTHS
+        .iter()
+        .map(|&n| {
+            let mut lowers: Vec<&str> = uppers[..(n - 1) as usize]
+                .iter()
+                .map(String::as_str)
+                .collect();
+            lowers.push("data");
+            (n, super::outputs::stack::stack_option(&lowers))
+        })
+        .collect()
+}
 
 /// Whether a rootless overlay of a folder of TMP mounts in a user namespace, as podman's `:O` volume does, and the
 /// deepest read-only stack of lower folders that mounts there (the settle scheduler's stack bound,
-/// [`ShareFacts::stack_max`]; 0 where no overlay mounts). One process: the overlay first, then stacks of growing depth,
-/// each lower with a path as long as a pool layer's upper, so the bound holds the kernel's limit on a mount's options.
+/// [`ShareFacts::stack_max`]; 0 where no overlay mounts). One process, run in a folder laid out as a pool folder (`o1`
+/// with its `layers/lK/upper` and its `data`): the overlay first, then the stacks of [`stack_probe_options`], each with
+/// the option a real stack of that depth has.
 #[cfg(target_os = "linux")]
 fn overlay_probe(b: &saman::Blocking, tmp: &Path) -> (bool, u32) {
-    let paths = ["lower", "upper", "work", "merged", "stack"].map(|n| tmp.join(n));
-    // a pool layer's upper is `<root>/pool/<project>/<trust>/<key>/oN/layers/lK/upper`: the padding stands for the
-    // folders between the root and the layer
-    let pad = "p".repeat(48);
-    let lowers: Vec<std::path::PathBuf> = (0..STACK_DEPTHS[STACK_DEPTHS.len() - 1])
-        .map(|i| tmp.join(&pad).join(format!("o1/layers/l{i}/upper")))
+    let paths = ["lower", "upper", "work", "merged"].map(|n| tmp.join(n));
+    let folder = tmp.join("o1");
+    let made: Vec<std::path::PathBuf> = (0..PROBE_UPPERS)
+        .map(|i| folder.join(format!("layers/l{i}/upper")))
+        .chain([folder.join("data"), folder.join("layers/probe/lower")])
         .collect();
-    // an option string has no way to carry these
-    if paths.iter().chain(&lowers).any(|p| {
-        p.to_str().is_none_or(|s| s.contains([',', ':', '\\']))
-            || eitri::fs::create_dir_all(b, p).is_err()
-    }) {
+    if paths
+        .iter()
+        .chain(&made)
+        .any(|p| eitri::fs::create_dir_all(b, p).is_err())
+    {
         return (false, 0);
     }
-    let depths: Vec<String> = STACK_DEPTHS.iter().map(u32::to_string).collect();
     let mut args: Vec<std::ffi::OsString> = ["-Urm", "sh", "-c"]
         .iter()
         .map(std::ffi::OsString::from)
         .collect();
-    // $1..$4: the overlay's folders, $5: the stack's mount point, $6: the depths, the rest: the lowers; it prints the
-    // deepest stack that mounted
+    // run in the folder: $1..$4 the overlay's folders (from the folder), then pairs of a depth and its option; it prints
+    // the deepest stack that mounted
     args.push(
         "mount -t overlay overlay -o \"lowerdir=$1,upperdir=$2,workdir=$3,userxattr\" \"$4\" || exit 1; \
-         m=$5; ds=$6; shift 6; d=0; for n in $ds; do lo=; i=0; for p in \"$@\"; do [ $i -lt $n ] || break; \
-         lo=\"${lo:+$lo:}$p\"; i=$((i+1)); done; mount -t overlay overlay -o \"lowerdir=$lo,userxattr\" \"$m\" \
-         2>/dev/null || break; umount \"$m\" || break; d=$n; done; echo $d"
+         shift 4; d=0; while [ $# -ge 2 ]; do mount -t overlay overlay -o \"$2\" layers/probe/lower 2>/dev/null \
+         || break; umount layers/probe/lower || break; d=$1; shift 2; done; echo $d"
             .into(),
     );
     args.push("sh".into());
-    args.extend(paths.iter().map(|p| p.as_os_str().to_owned()));
-    args.push(depths.join(" ").into());
-    args.extend(lowers.iter().map(|p| p.as_os_str().to_owned()));
-    let out = crate::tool::limited(b, Path::new("unshare"), &args, &[], MOUNT_LIMIT);
+    args.extend(["../lower", "../upper", "../work", "../merged"].map(std::ffi::OsString::from));
+    for (n, option) in stack_probe_options() {
+        args.push(n.to_string().into());
+        args.push(option.into());
+    }
+    let out = crate::tool::limited_in(
+        b,
+        Path::new("unshare"),
+        &args,
+        &[],
+        Some(&folder),
+        MOUNT_LIMIT,
+    );
     // the kernel makes `work/work` with mode 0: opened, so that the probe's folder can be removed
     open_work(b, &paths[2].join("work"));
     match out {

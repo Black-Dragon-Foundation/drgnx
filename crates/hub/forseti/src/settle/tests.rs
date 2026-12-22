@@ -301,10 +301,11 @@ fn a_demand_for_a_paused_merge_resumes_it_first() {
     assert_eq!(merges(&actions), [("w".to_string(), true)], "{actions:?}");
 }
 
-// [A] (the drain rule) A busy folder whose chain reached the drain mark (half the stack bound, at least 2) takes no new
-// stacked layer; when its open layers end, its merge runs as demanded work.
+// [A] (the drain rule) The drain mark is half the stack bound, at least 2, and under the bound; the stack bound is the
+// lower of what the file system mounts and `stack-max`. A busy folder never merges; when its open layers end, its merge
+// runs as demanded work.
 #[test]
-fn a_busy_folder_drains_at_its_mark_and_merges() {
+fn a_busy_folder_merges_when_its_layers_end() {
     let (t, s) = (Targets::default(), Settings::default());
     assert_eq!(s.stack_bound(8), 8);
     assert_eq!(
@@ -314,26 +315,71 @@ fn a_busy_folder_drains_at_its_mark_and_merges() {
     );
     assert_eq!(s.drain_mark(8), 4);
     assert_eq!(s.drain_mark(3), 2, "at least 2");
-    assert!(drained(4, 8, &s));
-    assert!(!drained(3, 8, &s));
-    assert!(drained(1, 0, &s), "no stacking: every folder is drained");
     let mut busy = folder("b", Kind::Busy);
     busy.depth = 4;
     let f = quiet(vec![busy], vec![demand("b", Priority::P4, 0, 1)]);
     let (_, actions) = step(&limit(1), &f, &Event::Look, &t, &s);
-    assert!(
-        actions.contains(&decided(
-            Action::Drain { folder: "b".into() },
-            Reason::DrainMark { depth: 4, mark: 4 }
-        )),
-        "{actions:?}"
-    );
     assert!(merges(&actions).is_empty(), "a busy folder never merges");
     let mut ended = folder("b", Kind::Waiting);
     ended.depth = 4;
     let f = quiet(vec![ended], vec![demand("b", Priority::P4, 0, 1)]);
     let (_, actions) = step(&limit(1), &f, &Event::Look, &t, &s);
     assert_eq!(merges(&actions), [("b".to_string(), true)], "{actions:?}");
+}
+
+// [A] (the installed c51, 2026-12-22: the drain mark was 1 and every new job waited for every running job on the shared
+// `target`; the approved rule "demand first, stack not wait") The drain mark is a merge trigger only: a busy folder past
+// its mark still takes new stacked layers up to the stack bound, and says nothing; a waiting folder past its mark merges
+// at once, demanded, also on a busy disk; only a busy folder at the stack bound takes no new layer, with the bound named.
+#[test]
+fn the_drain_mark_triggers_a_merge_and_only_the_bound_stops_a_stack() {
+    let (t, s) = (Targets::default(), Settings::default());
+    assert_eq!((s.drain_mark(8), s.stack_bound(8)), (4, 8));
+    assert!(
+        s.stacks(4, 8) && s.stacks(7, 8),
+        "past the mark, under the bound: it stacks"
+    );
+    assert!(!s.stacks(8, 8), "at the bound: no stack");
+    assert!(
+        !s.stacks(0, 0),
+        "no stacking on a file system that mounts none"
+    );
+    let mut busy = folder("b", Kind::Busy);
+    busy.depth = 5;
+    let f = quiet(vec![busy.clone()], vec![]);
+    let (_, actions) = step(&limit(1), &f, &Event::Look, &t, &s);
+    assert!(
+        !actions
+            .iter()
+            .any(|d| matches!(d.action(), Action::Drain { .. })),
+        "past the mark, under the bound: no drain: {actions:?}"
+    );
+    busy.depth = 8;
+    let f = quiet(vec![busy], vec![]);
+    let (_, actions) = step(&limit(1), &f, &Event::Look, &t, &s);
+    assert!(
+        actions.contains(&decided(
+            Action::Drain { folder: "b".into() },
+            Reason::StackBound { depth: 8, bound: 8 }
+        )),
+        "{actions:?}"
+    );
+    let mut ended = folder("w", Kind::Waiting);
+    ended.depth = 5;
+    let mut f = quiet(vec![ended], vec![]);
+    f.io_pct = Some(90.0);
+    let (_, actions) = step(&limit(1), &f, &Event::Look, &t, &s);
+    assert_eq!(merges(&actions), [("w".to_string(), true)], "{actions:?}");
+    assert!(
+        actions.contains(&decided(
+            Action::Merge {
+                folder: "w".into(),
+                demanded: true
+            },
+            Reason::DrainMark { depth: 5, mark: 4 }
+        )),
+        "{actions:?}"
+    );
 }
 
 mod property {

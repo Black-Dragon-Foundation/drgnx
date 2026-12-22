@@ -1,6 +1,6 @@
 //! The reboot rule's host side (docs/develop/sleipnir.md, "Known durable"): which pool folders hold what no sync covered,
 //! and the one sync that covers them. A sync never runs on a merge's path: the settle scheduler asks for it in a quiet band
-//! (`Action::Sync`), and the orderly stop runs it once.
+//! (`Action::Sync`). The stop runs none: a restart without a reboot loses no page of the cache.
 
 use std::path::Path;
 
