@@ -243,6 +243,15 @@ take is named by the list index of its first event.
 
 - **Who wrote it** is the writer of the event: `agent:<session>`, `outside:<tool>` (`outside:git`, `outside:disk`) or the
   user. A session's write is a take with the step's cause (`streams::sessions`).
+- **A write and its record are one step.** The bytes of an agent's write are written and synced beside the file first.
+  Then one call of the store's thread renames the file and records the take (`history::Landing`). A claim, which gives a
+  closed step the files it changed, reads the disk in a call of its own, so it never reads an old file against a newer
+  record: a late claim of an earlier step takes nothing back, and a line keeps the reason of the write that made it. A
+  rename that fails has no record. A record that fails after the rename leaves the file as it is, and the next claim
+  takes it. The store's thread waits for the rename only, never for the bytes or a sync. The temporary file
+  (`.drgnx-pair-*`) is no file of the project: claims and the watch of a worktree leave it out.
+- **A write made outside the hub** (the agent's own tools, a shell command, a hook's command) has no such step. The claim
+  of the step it was made in takes it.
 - **Blame, hunks, fork, revert and redo** are `history/*` and `streams/*` methods over `Store::char_authors`, `takes`,
   `take_hunks` and `undo_preview` (`streams::views`, `undo::{revert, branches, tree}`); their wire names did not change.
 - **The editor's buffer** is the trunk: its journal is taken into it, and `streams::work::buffer_of` gives the text, the

@@ -941,6 +941,35 @@ fn a_direct_write_inside_declared_paths_is_attributed_to_the_agent() {
     })
 }
 
+/// The temporary file of the hub's own write, which waits for its call of the store, stays: it is no file outside the
+/// declared paths, and without it the write could not land.
+#[test]
+fn the_temporary_file_of_a_write_is_left_in_an_agents_worktree() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let svc = service(d.path()).await;
+        svc.set_hooks(task7_hooks(Arc::default()));
+        trunk_of(&svc, d.path()).await;
+        let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+        let wt = svc.worktree(s, Need::Agent).await.unwrap();
+        let temp = PathBuf::from(".drgnx-pair-4242-0");
+        eitri::fs::write_async(wt.join(&temp), "fn b() {}\n")
+            .await
+            .unwrap();
+        let v = svc
+            .check_worktree(s, &ext(), std::slice::from_ref(&temp))
+            .await
+            .unwrap();
+        assert!(v.is_empty(), "{v:?}");
+        assert_eq!(
+            eitri::fs::read_to_string_async(wt.join(&temp))
+                .await
+                .unwrap(),
+            "fn b() {}\n"
+        );
+    })
+}
+
 #[test]
 fn a_declared_path_is_a_file_a_glob_or_a_folder() {
     use paths::allowed;

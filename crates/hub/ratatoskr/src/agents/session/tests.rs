@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::front::Front;
+use einherjar::history::Landing;
 use runstav::methods::hub::EnvVar;
 use runstav::methods::timeline::StepClass;
 use serde_json::{Value, json};
@@ -118,7 +119,7 @@ fn an_edit_step_anchors_the_history_record_of_its_write() {
         let (s, at, db_file) = (sessions.clone(), work.clone(), dir.path().join("work.db"));
         let (made, db) = crate::clock::blocking(move |b| {
             let tree = s.of_tree(b, &at).expect("a checkout the editor opened");
-            tree.on_agent_write(b, "a.txt", b"one\ntwo\n", "a1", cause, 10.5)
+            tree.on_agent_write(b, "a.txt", b"one\ntwo\n", "a1", cause, &Landing::landed())
                 .unwrap();
             let made = tree
                 .newest_caused(b, "a1", 11.0, None)
@@ -221,7 +222,7 @@ fn an_edit_step_rescans_the_files_it_named() {
         crate::clock::blocking(move |b| {
             s.of_tree(b, &at)
                 .expect("a checkout the editor opened")
-                .on_agent_write(b, "a.txt", b"one\ntwo\n", "a1", cause, 10.5)
+                .on_agent_write(b, "a.txt", b"one\ntwo\n", "a1", cause, &Landing::landed())
                 .unwrap();
         })
         .await
