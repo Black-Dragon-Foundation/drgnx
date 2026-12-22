@@ -1605,17 +1605,10 @@ async fn end(p: Project, state: &Path) {
     Caches::shared(state).close().await;
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::prelude::ProptestConfig { cases: 16, ..Default::default() })]
-
-    /// Tier 2 over random events (the State rule's property): requests, holds, the source dying and coming back,
-    /// pause, resume, stop, restarts and an install that changes the sources. Every state it publishes has its reason
-    /// (a failure its typed fault; a wait its kind); once the source answers again it settles (ends, or waits on the
-    /// user, or waits with a bound); stop works from wherever it is, and nothing is asked of the source after it; a
-    /// restart is idempotent (opened twice, the same state and the same keys missing).
-    #[test]
-    fn tier2_ends_or_waits_and_stop_and_restart_hold(evs in proptest::collection::vec(t2_ev(), 1..12)) {
-        saman::entry(|b| saman::Executor::new(2).unwrap().drive(async move {
+/// The property's row (below): a project and its tier 2 through EVS, and what must hold on the way and after it.
+fn tier2_over(evs: Vec<T2Ev>) {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
             let root = repo(b, home.path(), "a", 12, false);
             let id = ident("main");
@@ -1625,7 +1618,8 @@ proptest::proptest! {
             let permits = Arc::new(Semaphore::new(1 << 20));
             let mut sources: Vec<Arc<dyn Source>> = vec![e.clone()];
             let reopen = |sources: Vec<Arc<dyn Source>>| {
-                let (home, state, root, permits) = (home.path(), state.path(), root.clone(), permits.clone());
+                let (home, state, root, permits) =
+                    (home.path(), state.path(), root.clone(), permits.clone());
                 async move { open(b, home, state, &root, sources, &no_power(), &permits).await }
             };
             let mut p = reopen(sources.clone()).await;
@@ -1635,7 +1629,8 @@ proptest::proptest! {
                 match ev {
                     T2Ev::Edit => {
                         edits += 1;
-                        eitri::fs::write(b,
+                        eitri::fs::write(
+                            b,
                             root.join(format!("core/e{edits}.el")),
                             format!(";;; e{edits}.el\n(defun e{edits}-run () {edits})\n"),
                         )
@@ -1658,7 +1653,10 @@ proptest::proptest! {
                     }
                     T2Ev::Resume => {
                         p.resume().await.unwrap();
-                        assert!(!matches!(p.state(), RootState::Stopped | RootState::Paused(PauseWhy::User)));
+                        assert!(!matches!(
+                            p.state(),
+                            RootState::Stopped | RootState::Paused(PauseWhy::User)
+                        ));
                     }
                     T2Ev::Stop => {
                         p.stop().await.unwrap();
@@ -1695,7 +1693,11 @@ proptest::proptest! {
             let (s1, m1) = (once.state(), missing(&once, &id).await);
             end(once, state.path()).await;
             let twice = reopen(sources.clone()).await;
-            assert_eq!((twice.state(), missing(&twice, &id).await), (s1, m1), "a restart is idempotent");
+            assert_eq!(
+                (twice.state(), missing(&twice, &id).await),
+                (s1, m1),
+                "a restart is idempotent"
+            );
             // stop works, and nothing is asked of the source after it
             twice.start_tier2();
             twice.stop().await.unwrap();
@@ -1705,9 +1707,189 @@ proptest::proptest! {
                 tokio::task::yield_now().await;
             }
             assert_eq!(e.calls(), calls, "a request after the stop");
-            until(&twice, "held by the stop", |t| *t == Tier2::Waiting(Wait::User)).await;
-        })).unwrap();
+            until(&twice, "held by the stop", |t| {
+                *t == Tier2::Waiting(Wait::User)
+            })
+            .await;
+        })
+    })
+    .unwrap();
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig { cases: 16, ..Default::default() })]
+
+    /// Tier 2 over random events (the State rule's property): requests, holds, the source dying and coming back,
+    /// pause, resume, stop, restarts and an install that changes the sources. Every state it publishes has its reason
+    /// (a failure its typed fault; a wait its kind); once the source answers again it settles (ends, or waits on the
+    /// user, or waits with a bound); stop works from wherever it is, and nothing is asked of the source after it; a
+    /// restart is idempotent (opened twice, the same state and the same keys missing).
+    #[test]
+    fn tier2_ends_or_waits_and_stop_and_restart_hold(evs in proptest::collection::vec(t2_ev(), 1..12)) {
+        tier2_over(evs);
     }
+}
+
+/// The two inputs whose stop was lost in a gate and in a check (2026-12-22, 2026-12-23): tier 2 ended an `index now` while
+/// the user stopped the root. The order of the two is the machine's here; the rows below force it.
+#[test]
+fn a_stop_right_after_index_now_holds_in_the_cases_that_lost_it() {
+    use T2Ev::{Down, Edit, IndexNow, Release, Restart, Resume, Stop, Up};
+    tier2_over(vec![Down, Release, Release, Edit, IndexNow, Stop]);
+    tier2_over(vec![
+        IndexNow, Up, Restart, Resume, Resume, Down, Edit, IndexNow, Stop,
+    ]);
+}
+
+/// A project's store thread, held by a read until [`HeldStore::release`]: what is asked of the store meanwhile waits, in
+/// the order it was asked.
+struct HeldStore {
+    release: std::sync::mpsc::Sender<()>,
+    done: saman::Task<urdr::Result<()>>,
+}
+
+impl HeldStore {
+    async fn of(p: &Project) -> HeldStore {
+        let (held_tx, held) = tokio::sync::oneshot::channel();
+        let (release, release_rx) = std::sync::mpsc::channel::<()>();
+        let reader = p.store().handle().clone();
+        let done = saman::spawn("test-hold-store", async move {
+            reader
+                .read(move |_| {
+                    held_tx.send(()).unwrap();
+                    // the store thread is no runtime's: it takes its own token
+                    saman::entry(|b| saman::recv(b, &release_rx).unwrap())
+                        .expect("the store thread takes the token");
+                    Ok(())
+                })
+                .await
+        });
+        held.await.unwrap();
+        HeldStore { release, done }
+    }
+
+    async fn release(self) {
+        self.release.send(()).unwrap();
+        self.done.await.unwrap().unwrap();
+    }
+}
+
+/// FUT begins: it is polled once, waits, and is not polled again until the test awaits it.
+async fn begin<F: std::future::Future>(mut fut: std::pin::Pin<&mut F>, what: &str) {
+    std::future::poll_fn(|cx| {
+        assert!(fut.as_mut().poll(cx).is_pending(), "{what} waits");
+        std::task::Poll::Ready(())
+    })
+    .await;
+}
+
+/// What P's store keeps of the user's state.
+async fn kept(p: &Project) -> Option<String> {
+    p.store().meta_get(manage::META_STATE).await.unwrap()
+}
+
+/// F with a project of no source and its root; tier 2 is not started, so every change of the user's state is F's.
+fn with_a_quiet_project(f: impl AsyncFnOnce(&Project, &Path)) {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let root = repo(b, home.path(), "a", 3, false);
+            let permits = Arc::new(Semaphore::new(100));
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                vec![],
+                &no_power(),
+                &permits,
+            )
+            .await;
+            f(&p, &root).await;
+        })
+    })
+    .unwrap()
+}
+
+/// A stop that comes while a change of `index now` waits for the store holds, also when the stop's caller hears of its
+/// end first: the value in memory ends as the store's. (How the property above lost its stop: the change of `index now`
+/// wrote the state that it had read before the stop.)
+#[test]
+fn a_stop_during_a_change_of_index_now_holds() {
+    with_a_quiet_project(async |p, _| {
+        let store = HeldStore::of(p).await;
+        let mut now = Box::pin(p.index_now());
+        begin(now.as_mut(), "index now").await;
+        let mut stop = Box::pin(p.stop());
+        begin(stop.as_mut(), "the stop").await;
+        store.release().await;
+        stop.await.unwrap();
+        now.await.unwrap();
+        assert_eq!(p.state(), RootState::Stopped, "the stop was lost");
+        assert_eq!(kept(p).await.as_deref(), Some("stopped now"));
+    });
+}
+
+/// The same two changes in the other order: an `index now` that comes while the stop waits for the store changes only its
+/// own part, in the store too.
+#[test]
+fn index_now_during_a_stop_keeps_the_stop() {
+    with_a_quiet_project(async |p, _| {
+        let store = HeldStore::of(p).await;
+        let mut stop = Box::pin(p.stop());
+        begin(stop.as_mut(), "the stop").await;
+        let mut now = Box::pin(p.index_now());
+        begin(now.as_mut(), "index now").await;
+        store.release().await;
+        stop.await.unwrap();
+        now.await.unwrap();
+        assert_eq!(kept(p).await.as_deref(), Some("stopped now"));
+        assert_eq!(p.state(), RootState::Stopped, "the stop was lost");
+    });
+}
+
+/// A pause that comes while `index now` waits for the store keeps `index now`, in the store and in memory (the resume
+/// writes what memory holds).
+#[test]
+fn a_pause_during_index_now_keeps_index_now() {
+    with_a_quiet_project(async |p, _| {
+        let store = HeldStore::of(p).await;
+        let mut now = Box::pin(p.index_now());
+        begin(now.as_mut(), "index now").await;
+        let mut pause = Box::pin(p.pause());
+        begin(pause.as_mut(), "the pause").await;
+        store.release().await;
+        now.await.unwrap();
+        pause.await.unwrap();
+        assert_eq!(kept(p).await.as_deref(), Some("paused now"));
+        assert_eq!(p.state(), RootState::Paused(PauseWhy::User));
+        p.resume().await.unwrap();
+        assert_eq!(kept(p).await.as_deref(), Some("on now"));
+    });
+}
+
+/// A tier 1 pass that found a change ends a stop, and only a stop: a pause that came before the pass's end is the user's
+/// latest word, also while the pause is on its way to the store.
+#[test]
+fn a_pass_that_ends_a_stop_keeps_a_pause_that_came_first() {
+    with_a_quiet_project(async |p, root| {
+        p.stop().await.unwrap();
+        eitri::fs::write_async(
+            root.join("core/new.el"),
+            ";;; new.el\n(defun new-run () 1)\n",
+        )
+        .await
+        .unwrap();
+        let store = HeldStore::of(p).await;
+        let mut pause = Box::pin(p.pause());
+        begin(pause.as_mut(), "the pause").await;
+        store.release().await;
+        let r = p.refresh_now().await.unwrap();
+        assert!(r.files_changed > 0, "the pass found the new file");
+        pause.await.unwrap();
+        assert_eq!(kept(p).await.as_deref(), Some("paused"));
+        assert_eq!(p.state(), RootState::Paused(PauseWhy::User));
+    });
 }
 
 /// F on the hub's virtual clock and runtime (as `search_index.rs`'s), one F at a time; this process's clock is virtual
