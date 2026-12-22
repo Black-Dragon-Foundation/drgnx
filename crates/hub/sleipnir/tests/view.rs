@@ -681,3 +681,69 @@ mod bench {
         .unwrap();
     }
 }
+
+/// [D] The hash is made once for each attempt: the first enter of a program leaves one record in the folder of records,
+/// and a program that is written in place and has its old mtime put back (`touch -d`) is hashed again, because its
+/// ctime is a new one, and it is refused with the failure record of its unit.
+#[test]
+fn a_program_is_hashed_once_and_one_with_its_old_mtime_back_is_hashed_again() {
+    use std::os::unix::fs::MetadataExt;
+    saman::entry(|b| {
+        let fx = fixture(b);
+        let seen = fx.root.join("seen");
+        let fails = fx.root.join("fails");
+        eitri::fs::create_dir_all(b, &seen).unwrap();
+        eitri::fs::create_dir_all(b, &fails).unwrap();
+        let enter = |b: &saman::Blocking| {
+            let mut spec = support::spec(
+                VIEW,
+                &[fx.exe().to_str().unwrap(), "-c", "true"],
+                &[
+                    ("DRGNX_VIEW_TABLE", fx.table().as_os_str()),
+                    ("DRGNX_VIEW_SEEN", seen.as_os_str()),
+                    ("DRGNX_VIEW_FAILURES", fails.as_os_str()),
+                ],
+            );
+            spec.cwd = Some(fx.work().join("crates/u"));
+            support::run(b, spec)
+        };
+        let count = |b: &saman::Blocking, dir: &Path| eitri::fs::read_dir(b, dir).unwrap().count();
+        let out = enter(b);
+        assert_eq!(out.status.code(), Some(0), "{}", out.stderr_text());
+        assert_eq!(count(b, &seen), 1, "the first enter leaves one record");
+        assert_eq!(enter(b).status.code(), Some(0), "the second enter runs");
+        assert_eq!(count(b, &seen), 1, "the second enter leaves no other");
+        // write one byte in place (the size and the inode stay), then put the old mtime back
+        let old = eitri::fs::metadata(b, fx.exe()).unwrap();
+        let at = format!("@{}.{:09}", old.mtime(), old.mtime_nsec());
+        let exe = fx.exe();
+        let sh = |b: &saman::Blocking, script: &str| {
+            let out = support::run(
+                b,
+                support::spec("/bin/sh", &["-c", script], &[("P", exe.as_os_str())]),
+            );
+            assert_eq!(out.status.code(), Some(0), "{}", out.stderr_text());
+        };
+        sh(
+            b,
+            "printf X | dd of=\"$P\" bs=1 seek=100 conv=notrunc 2>/dev/null",
+        );
+        sh(b, &format!("touch -d {at} \"$P\""));
+        let now = eitri::fs::metadata(b, fx.exe()).unwrap();
+        assert_eq!(
+            (old.mtime(), old.mtime_nsec(), old.size(), old.ino()),
+            (now.mtime(), now.mtime_nsec(), now.size(), now.ino()),
+            "only the ctime shows the write"
+        );
+        let out = enter(b);
+        assert_eq!(out.status.code(), Some(1), "{}", out.stderr_text());
+        assert!(
+            out.stderr_text()
+                .contains("is not the program that was hashed"),
+            "{}",
+            out.stderr_text()
+        );
+        assert_eq!(count(b, &fails), 1, "the unit has a failure record");
+    })
+    .unwrap();
+}
