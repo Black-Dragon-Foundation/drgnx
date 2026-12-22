@@ -904,7 +904,8 @@ fn the_write_rows_job_is_a_request_the_builder_takes() {
 /// way of `write-read-only.sh` on every read-only folder it has: as the job, in a mount namespace of its own with the
 /// same capabilities, and in a user namespace of its own. The folders are the row's own, and it reads them on the
 /// runner, outside the job: none changed. The same container with plain read-only binds of folders like them changes
-/// each one, so the tries are good ones. No view stays mounted.
+/// each one, so the tries are good ones there. The image has no such control: podman makes the job's mount of it
+/// read-only in both containers, and no plain writable form of that mount is known. No view stays mounted.
 #[test]
 #[ignore = "runner-host"]
 fn fleet_a_nested_job_writes_no_read_only_folder() {

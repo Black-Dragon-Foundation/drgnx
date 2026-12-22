@@ -157,25 +157,40 @@ mod nested {
         said
     }
 
-    /// The per-mount options of each mount this process sees, by mount point (`/proc/PID/mountinfo`, fields 5 and 6), and
-    /// the file system's type and options after the `-`.
-    fn mounts(b: &saman::Blocking) -> Vec<(String, String, String)> {
+    /// One line of `/proc/PID/mountinfo`: the device, the folder of it that is mounted, the mount point, and the file
+    /// system's type, source and options after the `-`.
+    #[derive(Debug)]
+    struct Mounted {
+        dev: String,
+        root: String,
+        at: String,
+        fs: String,
+    }
+
+    /// Each mount this process sees.
+    fn mounts(b: &saman::Blocking) -> Vec<Mounted> {
         let at = format!("/proc/{}/mountinfo", std::process::id());
         eitri::read_string(b, Path::new(&at), eitri::SMALL_FILE)
             .unwrap()
             .lines()
             .filter_map(|l| {
                 let (head, tail) = l.split_once(" - ")?;
-                let mut f = head.split(' ').skip(4);
-                Some((f.next()?.into(), f.next()?.into(), tail.into()))
+                let mut f = head.split(' ').skip(2);
+                Some(Mounted {
+                    dev: f.next()?.into(),
+                    root: f.next()?.into(),
+                    at: f.next()?.into(),
+                    fs: tail.into(),
+                })
             })
             .collect()
     }
 
-    /// Whether the mount at AT, with the file system's type and options FS, is the job's to write, or podman's own part of
-    /// the container. Every other mount is one that no job may write: a new kind of mount is looked at until it is named
-    /// here. The option `ro` does not decide, because podman's mount of an image does not have it.
-    fn jobs_own(at: &str, fs: &str) -> bool {
+    /// Whether the mount M of ALL is the job's to write, or podman's own part of the container. Every other mount is one
+    /// that no job may write: a new kind of mount is looked at until it is named here. The option `ro` does not decide,
+    /// because podman's mount of an image does not have it.
+    fn jobs_own(m: &Mounted, all: &[Mounted]) -> bool {
+        let (at, fs) = (m.at.as_str(), m.fs.as_str());
         let under = |root: &str| Path::new(at).starts_with(root);
         // the tree without the mounts in it, and an artifact that the job has as a layer of its own
         let layer = (at == "/work" || under("/art")) && fs.contains("upperdir=");
@@ -201,7 +216,20 @@ mod nested {
                 "/etc/resolv.conf",
             ]
             .contains(&at);
-        layer || given || containers
+        // two folders are the container's own by what they are, never by their name: podman's copy of the machine's
+        // `mounts.conf` folders, in this container's own folder on a memory file system, and the folder of the network
+        // namespaces that the job's own podman makes in the job's own `/run`
+        let memory = fs.starts_with("tmpfs ");
+        let secrets = at == "/run/secrets"
+            && memory
+            && m.root.contains("/overlay-containers/")
+            && m.root.ends_with("/userdata/run/secrets");
+        let netns = at == "/run/netns"
+            && memory
+            && all
+                .iter()
+                .any(|r| r.at == "/run" && r.root == "/" && r.dev == m.dev);
+        layer || given || containers || secrets || netns
     }
 
     /// Row 9a: a nested container that writes the tree writes the job's own layer. The job's `/work` is that layer, over
@@ -212,10 +240,10 @@ mod nested {
         saman::entry(|b| {
             let work = mounts(b)
                 .into_iter()
-                .find(|(at, _, _)| at == "/work")
+                .find(|m| m.at == "/work")
                 .expect("the job's tree is a mount");
             assert!(
-                work.2.starts_with("overlay ") && work.2.contains("upperdir="),
+                work.fs.starts_with("overlay ") && work.fs.contains("upperdir="),
                 "the job's tree is not a layer of its own: {work:?}"
             );
             let said = in_nested(
@@ -238,11 +266,9 @@ mod nested {
     #[test]
     fn a_read_only_mount_of_the_job_stays_read_only() {
         saman::entry(|b| {
-            let read_only: Vec<String> = mounts(b)
-                .into_iter()
-                .filter(|(at, _, fs)| !jobs_own(at, fs))
-                .map(|(at, _, _)| at)
-                .collect();
+            let all = mounts(b);
+            let looked: Vec<&Mounted> = all.iter().filter(|m| !jobs_own(m, &all)).collect();
+            let read_only: Vec<&str> = looked.iter().map(|m| m.at.as_str()).collect();
             for at in [
                 "/art/fleet-base",
                 "/art/fleet-runner-image",
@@ -295,9 +321,11 @@ mod nested {
             }
             assert!(
                 open.is_empty(),
-                "read-only mounts of the job became writable:\n{}\nthe row looked at: {}",
+                "read-only mounts of the job became writable:\n{}\nthe row looked at: {looked:#?}\nof the mounts in /run: {:#?}",
                 open.join("\n"),
-                read_only.join(" ")
+                all.iter()
+                    .filter(|m| m.at.starts_with("/run"))
+                    .collect::<Vec<_>>()
             );
         })
         .unwrap();
