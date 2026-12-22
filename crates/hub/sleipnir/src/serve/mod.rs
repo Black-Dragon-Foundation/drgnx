@@ -683,9 +683,9 @@ impl<W: Write + 'static> Drop for Serve<W> {
 impl<W: Write + 'static> Serve<W> {
     /// The end of the serve (a call that hangs stays on its thread).
     pub fn end(mut self, b: &saman::Blocking) {
+        // no sync: a stop without a reboot loses no page of the cache, and the reboot rule covers a reboot (a sync here
+        // held the runner folder for minutes while the next serve waited, 2026-12-22)
         self.net_stop(b);
-        // the reboot rule: an orderly stop leaves every closed layer known durable
-        self.merges_stop_sync(b);
     }
 
     /// `serve` on this machine's platform.

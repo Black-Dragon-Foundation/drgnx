@@ -303,16 +303,29 @@ impl Ctx {
     ///
     /// Two calls, so the hub hears the artifact as soon as it is in the store: [`Ctx::commit`] makes the result whole and
     /// commits (its `committed` frame goes at once), then this settles the books (sizes, the register, what it gives
-    /// back), which no consumer waits for.
+    /// back), which no consumer waits for. PARALLEL: the parallelism a job in the jobserver had (the loop's count), kept
+    /// in `result.json` here too, the file a proof reads on the runner: its write syncs, so it never runs on the loop.
     fn finish(
         &self,
         b2: &saman::Blocking,
         dir: &Path,
         meta: &Meta,
-        mut result: serde_json::Value,
+        (mut result, parallel): (serde_json::Value, Option<serde_json::Value>),
         pruned: crate::sync::outputs::Released,
     ) -> Finished {
         let who = format!("{}.{}", meta.r.job, meta.r.attempt);
+        add_view_failures(b2, dir, &mut result);
+        if let (Some(p), Some(o)) = (parallel, result.as_object_mut()) {
+            o.insert("parallel".into(), p);
+            let path = dir.join(RESULT);
+            let text = result.to_string();
+            if let Err(e) = eitri::replace_file(b2, std::path::Path::new(&path), text.as_bytes()) {
+                annall::eline!(
+                    "sleipnir serve: {}: parallel not written: {e}",
+                    path.display()
+                );
+            }
+        }
         // a private cache's removal and what the attempt gives back
         timed(&who, "private caches", || {
             note(
@@ -766,6 +779,13 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Go;
         };
         let (dir, meta) = (l.dir.clone(), l.meta.clone());
+        // a job in the jobserver returns the parallelism it had (the pool's tokens, its most compilers, its `{jobs}`)
+        let parallel = l
+            .meta
+            .spec
+            .derived
+            .jobserver
+            .then(|| l.parallel.report(l.meta.jobs));
         if let Some(f) = &c.committed
             && self.send(f) == Next::Stop
         {
@@ -778,7 +798,7 @@ impl<W: Write + 'static> Serve<W> {
             &calls::END,
             "finish",
             Some(key),
-            move |b| ctx.finish(b, &dir, &meta, result, pruned),
+            move |b| ctx.finish(b, &dir, &meta, (result, parallel), pruned),
             move |s, b, done| match done {
                 Ok(f) => s.finished(b, &k, f),
                 Err(e) => s.end_failed(&k, &e),
@@ -1009,29 +1029,9 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Go;
         };
         let r = l.meta.r.clone();
-        // a job in the jobserver returns the parallelism it had (the pool's tokens, its most compilers, its `{jobs}`)
-        let parallel = l
-            .meta
-            .spec
-            .derived
-            .jobserver
-            .then(|| l.parallel.report(l.meta.jobs));
         // what it gives back goes before its rows, through the same queue: a chunk waits for the writer as a row does
         let mut queue = returned_frames(&r, f.returned);
-        let mut result = f.result;
-        add_view_failures(b, &l.dir, &mut result);
-        if let (Some(p), Some(o)) = (parallel, result.as_object_mut()) {
-            o.insert("parallel".into(), p);
-            // the file a proof reads on the runner has it too: the frame is the hub's, `result.json` the attempt's
-            let path = l.dir.join(RESULT);
-            let text = result.to_string();
-            if let Err(e) = eitri::replace_file(b, std::path::Path::new(&path), text.as_bytes()) {
-                annall::eline!(
-                    "sleipnir serve: {}: parallel not written: {e}",
-                    path.display()
-                );
-            }
-        }
+        let result = f.result;
         let rows = result["rows"].as_array().cloned().unwrap_or_default();
         queue.extend(rows.into_iter().map(|row| Frame::Row {
             r: r.clone(),

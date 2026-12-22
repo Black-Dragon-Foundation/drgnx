@@ -226,9 +226,11 @@ impl Settings {
             .min(bound.saturating_sub(1))
     }
 
-    /// Whether a chain at DEPTH takes one more stacked layer on a file system that mounts PROBE lowers.
+    /// Whether a chain at DEPTH takes one more stacked layer on a file system that mounts PROBE lowers: its stack (the
+    /// chain's uppers and the data) and the new layer stay within the stack bound. The drain mark stops no stack: it only
+    /// makes the folder's merge run as soon as no job holds it (the approved rule "demand first, stack not wait").
     pub fn stacks(&self, depth: u32, probe: u32) -> bool {
-        depth < self.drain_mark(probe)
+        depth < self.stack_bound(probe)
     }
 }
 
@@ -241,11 +243,6 @@ pub struct Table {
     pub targets: Targets,
     #[serde(flatten)]
     pub settings: Settings,
-}
-
-/// A folder whose chain is at DEPTH takes no new stacked layer (it drains, or no stack stands).
-pub fn drained(depth: u32, probe: u32, s: &Settings) -> bool {
-    depth >= s.drain_mark(probe)
 }
 
 /// What happened.
@@ -286,7 +283,7 @@ pub enum Reason {
     SlotNeeded { folder: String },
     /// Every closed layer is not good.
     NoGoodLayer,
-    /// The chain reached its drain mark.
+    /// The chain reached its drain mark: the folder merges as soon as no job holds it.
     DrainMark { depth: u32, mark: u32 },
     /// The chain reached the stack bound: no new layer stacks on it.
     StackBound { depth: u32, bound: u32 },
@@ -346,11 +343,13 @@ impl styri::Reason for Reason {
             Reason::NoGoodLayer => "no closed layer is good: the layers are dropped".into(),
             Reason::DrainMark { depth, mark } => {
                 format!(
-                    "its chain of {depth} layer(s) reached the drain mark {mark}: no new layer stacks on it"
+                    "its chain of {depth} layer(s) reached the drain mark {mark}: it merges as soon as no job holds it"
                 )
             }
             Reason::StackBound { depth, bound } => {
-                format!("its chain of {depth} layer(s) is at the stack bound {bound}")
+                format!(
+                    "its chain of {depth} layer(s) is at the stack bound {bound}: no new layer stacks on it until its merge"
+                )
             }
             Reason::Under { io_pct } => {
                 format!(
@@ -380,7 +379,7 @@ pub enum Action {
     Yield { folder: String },
     /// Drop FOLDER's layers (none is good), outside the budget.
     Drop { folder: String },
-    /// FOLDER takes no new stacked layer until its chain is merged.
+    /// FOLDER takes no new stacked layer until its chain is merged: its chain is at the stack bound.
     Drain { folder: String },
     /// The budget is N merges at once.
     Limit { n: u32 },
@@ -535,18 +534,19 @@ pub fn step(st: &State, f: &Facts, e: &Event, t: &Targets, s: &Settings) -> (Sta
             next.reason.clone(),
         ));
     }
-    let mark = s.drain_mark(f.stack_probe);
+    let (mark, bound) = (s.drain_mark(f.stack_probe), s.stack_bound(f.stack_probe));
     let demand_of = |id: &str| f.demand.iter().find(|d| d.folder == id);
-    // outside the budget: the drops (no renames) and the drains (a fact of the record, said with its reason)
+    // outside the budget: the drops (no renames) and the drains: a busy folder at the stack bound takes no new layer (a
+    // fact of the record, said with its reason); one past its drain mark still stacks
     for x in &f.folders {
         let folder = x.id.clone();
         match x.kind {
             Kind::BadOnly => out.push(Decision::new(Action::Drop { folder }, Reason::NoGoodLayer)),
-            Kind::Busy if x.depth >= mark => out.push(Decision::new(
+            Kind::Busy if !s.stacks(x.depth, f.stack_probe) => out.push(Decision::new(
                 Action::Drain { folder },
-                Reason::DrainMark {
+                Reason::StackBound {
                     depth: x.depth,
-                    mark,
+                    bound,
                 },
             )),
             _ => {}
@@ -567,6 +567,15 @@ pub fn step(st: &State, f: &Facts, e: &Event, t: &Targets, s: &Settings) -> (Sta
         .filter(mergeable)
         .filter_map(|x| demand_of(&x.id).map(|d| (x, d)))
         .collect();
+    // the drain mark: a folder whose chain reached it merges as soon as no job holds it, as demanded work (on a busy disk
+    // too), after the folders jobs wait for; the deepest chain first
+    let mut marked: Vec<&FolderFact> = f
+        .folders
+        .iter()
+        .filter(mergeable)
+        .filter(|x| demand_of(&x.id).is_none() && x.depth >= mark)
+        .collect();
+    marked.sort_by(|a, b| b.depth.cmp(&a.depth).then(a.id.cmp(&b.id)));
     demanded.sort_by(|(xa, da), (xb, db)| {
         let not_paused = |x: &FolderFact| x.kind != Kind::Paused;
         (da.priority.number(), not_paused(xa))
@@ -615,6 +624,24 @@ pub fn step(st: &State, f: &Facts, e: &Event, t: &Targets, s: &Settings) -> (Sta
             ));
         }
     }
+    let mut marked_ids: Vec<&str> = vec![];
+    for x in marked {
+        if slots == 0 {
+            break;
+        }
+        slots -= 1;
+        marked_ids.push(&x.id);
+        out.push(Decision::new(
+            Action::Merge {
+                folder: x.id.clone(),
+                demanded: true,
+            },
+            Reason::DrainMark {
+                depth: x.depth,
+                mark,
+            },
+        ));
+    }
     // rule 5: the quiet band, with two levels; no pressure file: quiet (nothing says the disk is busy)
     let quiet = f.io_pct.is_none_or(|p| t.quiet.holds(was_quiet, p));
     if quiet {
@@ -623,7 +650,7 @@ pub fn step(st: &State, f: &Facts, e: &Event, t: &Targets, s: &Settings) -> (Sta
             .folders
             .iter()
             .filter(mergeable)
-            .filter(|x| demand_of(&x.id).is_none())
+            .filter(|x| demand_of(&x.id).is_none() && !marked_ids.contains(&x.id.as_str()))
             .collect();
         rest.sort_by(|a, b| cost(a).total_cmp(&cost(b)).then(a.id.cmp(&b.id)));
         for x in rest.into_iter().take(slots) {

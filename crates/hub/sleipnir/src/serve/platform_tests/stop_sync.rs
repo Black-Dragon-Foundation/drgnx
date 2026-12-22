@@ -12,7 +12,7 @@ use super::*;
 fn a_stop_runs_no_sync_and_a_restart_in_the_same_boot_keeps_what_no_sync_covered() {
     saman::entry(|b| {
         use crate::sync::outputs::{Pool, key_of};
-        use forseti::disk::folder::{Content, Event as Ev, Owner};
+        use forseti::disk::folder::{Content, Event as Ev, Owner, Why};
         let d = tempfile::tempdir().unwrap();
         let (s, _out, _, _) = serve(b, d.path());
         let root = d.path().join("root");
@@ -75,7 +75,10 @@ fn a_stop_runs_no_sync_and_a_restart_in_the_same_boot_keeps_what_no_sync_covered
         let f = reg.folder(&id).unwrap();
         let layers: Vec<&str> = f.layers.iter().map(|l| l.id.as_str()).collect();
         assert_eq!(layers, ["l1"], "{f:?}");
-        assert!(!matches!(f.content, Content::Unknown { .. }), "{f:?}");
+        assert!(
+            !matches!(f.content, Content::Unknown { why: Why::Reboot }),
+            "{f:?}"
+        );
     })
     .unwrap();
 }

@@ -383,9 +383,10 @@ pub const CPU_COLD_KEPT: usize = 20;
 pub const CPU_LIMIT_FLOOR_S: u64 = 120;
 
 /// Whether R is a row the CPU limit reads ([`cpu_limit_s`]; the prune keeps the newest [`CPU_COLD_KEPT`] of them): an
-/// undisturbed cold pass.
+/// undisturbed cold pass, one that built its output folder from nothing (`reuse` none). A warm pass is less work, and a
+/// start that turns out cold (its warm folder was busy) would be held to it (gate c52-sm, 2026-12-22).
 pub(crate) fn cpu_row(r: &HistRow) -> bool {
-    r.verdict == Verdict::Pass && !r.disturbed && (!r.in_place || r.sz.reuse != Reuse::SameEpoch)
+    r.verdict == Verdict::Pass && !r.disturbed && r.sz.reuse == Reuse::None
 }
 
 /// The CPU limit of a job, in CPU seconds, from the history of its key: the larger of 3 times the p95 and 2

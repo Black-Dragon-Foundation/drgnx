@@ -301,10 +301,11 @@ fn a_demand_for_a_paused_merge_resumes_it_first() {
     assert_eq!(merges(&actions), [("w".to_string(), true)], "{actions:?}");
 }
 
-// [A] (the drain rule) A busy folder whose chain reached the drain mark (half the stack bound, at least 2) takes no new
-// stacked layer; when its open layers end, its merge runs as demanded work.
+// [A] (the drain rule) The drain mark is half the stack bound, at least 2, and under the bound; the stack bound is the
+// lower of what the file system mounts and `stack-max`. A busy folder never merges; when its open layers end, its merge
+// runs as demanded work.
 #[test]
-fn a_busy_folder_drains_at_its_mark_and_merges() {
+fn a_busy_folder_merges_when_its_layers_end() {
     let (t, s) = (Targets::default(), Settings::default());
     assert_eq!(s.stack_bound(8), 8);
     assert_eq!(
@@ -314,20 +315,10 @@ fn a_busy_folder_drains_at_its_mark_and_merges() {
     );
     assert_eq!(s.drain_mark(8), 4);
     assert_eq!(s.drain_mark(3), 2, "at least 2");
-    assert!(drained(4, 8, &s));
-    assert!(!drained(3, 8, &s));
-    assert!(drained(1, 0, &s), "no stacking: every folder is drained");
     let mut busy = folder("b", Kind::Busy);
     busy.depth = 4;
     let f = quiet(vec![busy], vec![demand("b", Priority::P4, 0, 1)]);
     let (_, actions) = step(&limit(1), &f, &Event::Look, &t, &s);
-    assert!(
-        actions.contains(&decided(
-            Action::Drain { folder: "b".into() },
-            Reason::DrainMark { depth: 4, mark: 4 }
-        )),
-        "{actions:?}"
-    );
     assert!(merges(&actions).is_empty(), "a busy folder never merges");
     let mut ended = folder("b", Kind::Waiting);
     ended.depth = 4;

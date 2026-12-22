@@ -745,8 +745,8 @@ fn a_writer_stacks_on_a_closed_layer_instead_of_waiting() {
     .unwrap();
 }
 
-// [D] (the settle scheduler, the drain rule) A chain at the drain mark takes no new stacked layer: the writer waits for
-// the merge (`MergeWaiting`), and the merge of the chain lets it go.
+// [D] (the settle scheduler, the stack bound) A chain at the stack bound takes no new stacked layer: the writer waits for
+// the merge (`MergeWaiting`), and the merge of the chain lets it go. The drain mark (here at 1) stops no stack.
 #[test]
 fn a_chain_at_the_bound_waits_for_its_merge() {
     saman::entry(|b| {
@@ -757,8 +757,8 @@ fn a_chain_at_the_bound_waits_for_its_merge() {
         let build = staged(b, &mut p, &k, "w", "compile");
         done(b, &mut p, build, "w");
         p.way = Some(Method::Overlay);
-        p.stack_probe = 8;
-        p.merge.drain_at = Some(2);
+        p.stack_probe = 2;
+        p.merge.drain_at = Some(1);
         let (first, ty) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
         put(b, &first.layer.clone().unwrap().upper, "one", "1");
         let f = folder_of(&p, &first);
@@ -774,7 +774,7 @@ fn a_chain_at_the_bound_waits_for_its_merge() {
             )
             .map(|mut l| l.remove(0));
         let Ok(second) = second else {
-            panic!("depth 2 is under no mark yet: {second:?}");
+            panic!("a chain of 1 is under the bound 2, past the mark: {second:?}");
         };
         put(b, &second.layer.clone().unwrap().upper, "two", "2");
         p.release_layer(b, second, &ty, (true, None)).unwrap();
@@ -794,7 +794,7 @@ fn a_chain_at_the_bound_waits_for_its_merge() {
                     forseti::WaitReason::MergeWaiting { .. }
                 ))
             ),
-            "the chain is at its drain mark: the writer waits: {third:?}"
+            "the chain is at its stack bound: the writer waits: {third:?}"
         );
         assert_eq!(p.settle_layers(b).len(), 1);
         assert_eq!(text(b, &f.join("data/one")), "1");
@@ -1443,34 +1443,19 @@ fn a_restart_unmounts_the_stack_of_a_view_no_job_holds() {
 }
 
 // [D] (P6 B; the settle scheduler's chains) The stack is a read-only overlay of the closed layers' uppers (the chain, its
-// top first) over the folder's data, mounted in podman's user and mount namespace; a path an option string can't carry
-// is refused.
+// top first) over the folder's data, mounted in podman's user and mount namespace, in the folder; a path an option string
+// can't carry, or one outside the folder, is refused.
 #[test]
 fn the_stack_is_a_read_only_overlay_of_the_layer_over_the_data() {
-    let chain = super::stack::mount_args(
-        Path::new("/r/o1"),
-        Path::new("/r/o1/layers/l3/lower"),
-        &[
-            PathBuf::from("/r/o1/layers/l2/upper"),
-            PathBuf::from("/r/o1/layers/l1/upper"),
-        ],
-        Path::new("/r/o1/data"),
-    )
-    .unwrap()
-    .args;
-    assert_eq!(
-        chain[6].to_string_lossy(),
-        "lowerdir=/r/o1/layers/l2/upper:/r/o1/layers/l1/upper:/r/o1/data,userxattr"
-    );
-    let args = super::stack::mount_args(
+    let call = super::stack::mount_args(
         Path::new("/r/pool/p/o1"),
         Path::new("/r/pool/p/o1/layers/l2/lower"),
         &[PathBuf::from("/r/pool/p/o1/layers/l1/upper")],
         Path::new("/r/pool/p/o1/data"),
     )
-    .unwrap()
-    .args;
-    let args: Vec<String> = args
+    .unwrap();
+    let args: Vec<String> = call
+        .args
         .iter()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
@@ -1483,17 +1468,23 @@ fn the_stack_is_a_read_only_overlay_of_the_layer_over_the_data() {
             "overlay",
             "overlay",
             "-o",
-            "lowerdir=/r/pool/p/o1/layers/l1/upper:/r/pool/p/o1/data,userxattr",
-            "/r/pool/p/o1/layers/l2/lower"
+            "lowerdir+=layers/l1/upper,lowerdir+=data,userxattr",
+            "layers/l2/lower"
         ]
     );
-    for (at, over) in [("/r/a,b", "/u"), ("/a", "/u:x"), ("/a", "/u\\x")] {
+    assert_eq!(call.cwd, Path::new("/r/pool/p/o1"));
+    for (at, over) in [
+        ("/r/a,b", "/r/u"),
+        ("/r/a", "/r/u:x"),
+        ("/r/a", "/r/u\\x"),
+        ("/r/a", "/elsewhere/u"),
+    ] {
         assert!(
             super::stack::mount_args(
-                Path::new("/"),
+                Path::new("/r"),
                 Path::new(at),
                 &[PathBuf::from(over)],
-                Path::new("/d")
+                Path::new("/r/d")
             )
             .is_err(),
             "{at} {over}"
@@ -1551,15 +1542,15 @@ fn the_stack_names_its_lowers_relative_to_the_folder_one_option_each() {
     assert!(deepest.1.split(',').all(|v| v.len() < 256), "{}", deepest.1);
 }
 
-// [D] (P6 B) A stack that does not mount (here: the pool's path holds a `,`, which an overlay option cannot carry) closes
-// the view as not good and keeps its layer folder until the settle drops the folder's layers: every layer that the record
-// names has its folder, so the next layer of the folder gets a name of its own and its open is never refused.
+// [D] (P6 B) A stack that does not mount (here: a test's failed mount) closes the view as not good and keeps its layer
+// folder until the settle drops the folder's layers: every layer that the record names has its folder, so the next layer
+// of the folder gets a name of its own and its open is never refused.
 #[test]
 fn a_view_whose_stack_does_not_mount_keeps_its_layer_until_the_settle() {
     saman::entry(|b| {
         let t = tempfile::tempdir().unwrap();
-        let root = t.path().join("a,b");
-        eitri::fs::create_dir_all(b, &root).unwrap();
+        let root = t.path().to_path_buf();
+        super::stack::fail_mounts_here(true);
         let (mut p, build) = layered(b, &root);
         let (l, ty) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
         assert_eq!(l.n, build);
@@ -1589,6 +1580,7 @@ fn a_view_whose_stack_does_not_mount_keeps_its_layer_until_the_settle() {
                 l.id
             );
         }
+        super::stack::fail_mounts_here(false);
         assert_eq!(p.settle_layers(b).len(), 1, "the build's layer merges");
     })
     .unwrap();
