@@ -1787,7 +1787,10 @@ mod tests {
 
     /// The read calls that this thread has made, as the kernel counts them.
     fn reads(b: &saman::Blocking) -> u64 {
-        eitri::read_string(b, Path::new("/proc/thread-self/io"), 4096)
+        // by its numbers: `/proc/thread-self` is a link, which eitri does not follow
+        let (me, thread) = (std::process::id(), rustix::thread::gettid());
+        let at = format!("/proc/{me}/task/{}/io", thread.as_raw_nonzero());
+        eitri::read_string(b, Path::new(&at), 4096)
             .unwrap()
             .lines()
             .find_map(|l| l.strip_prefix("syscr: ")?.parse().ok())
