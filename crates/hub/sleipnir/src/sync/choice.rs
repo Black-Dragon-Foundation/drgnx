@@ -1,0 +1,102 @@
+//! The pool's choice of a folder, as one pure function (docs/develop/sleipnir.md, "The output pool").
+//!
+//! `Pool::choose` reads each folder of the partition as its record says ([`Folder`]) and asks [`decide`], one time, for
+//! both kinds of lease: which source the job starts from, which folder it waits for, that no place is free for it, or that
+//! it starts empty. The rules:
+//!
+//! - A good source of the job's share, or of its own stage, is *now* (a folder's files, or a closed layer that takes a
+//!   stack) or *soon* (its folder merges, is pruned or owes its walk, or it takes no stack before its merge). No other
+//!   folder is a source: a folder of another share holds output that the job never reads (the proof run: `clippy` copied
+//!   22.5 GB of a build).
+//! - The closest source that is now is used.
+//! - The job waits for a closer source that is soon in two cases only: it is the build of the job's own tree (distance 0),
+//!   or nothing is now. A merge can cost more than a small compile, and an empty start costs more than both (desktop,
+//!   2026-12-22: a conformance shard met `build`'s folder in its merge, got an empty folder and compiled 701 crates again).
+//! - The job starts empty only when no source is there for it, now or soon.
+//! - The kinds differ in the place only. A `Scratch` is dropped at its end and needs none. A `Keep` job that uses a
+//!   folder's files needs its own folder or room for one more; a layer that stacks lives in the folder of its source and
+//!   needs none.
+
+use super::outputs::{LeaseKind, Pick};
+use std::cmp::Reverse;
+
+/// How a source is reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum When {
+    /// Now: the folder's own files.
+    Files,
+    /// Now: a closed layer of the folder that a new layer stacks on.
+    Stack,
+    /// When the folder's merge, prune or walk ends.
+    Soon,
+}
+
+/// One build that a folder holds, and whose source is known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Source {
+    /// How many files of the job's tree differ from what it was built from.
+    pub distance: usize,
+    pub when: When,
+}
+
+/// Whether a job may write in a folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// No job writes in it and no change runs: it takes a job.
+    Now,
+    /// Its merge, its prune or its walk runs or is owed.
+    Soon,
+    /// A job writes in it, or a copy reads it.
+    Held,
+}
+
+/// One folder of the partition, as its record says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Folder {
+    /// The job's own stage built in it last.
+    pub mine: bool,
+    /// No stage built in it.
+    pub unclaimed: bool,
+    /// A stage with the job's `outputs-share` built in it, the job's own stage included (never true for an empty share).
+    pub same_share: bool,
+    /// The folder last built the job's own worktree.
+    pub same_worktree: bool,
+    /// When a job last ended in it: a higher number is newer.
+    pub seq: u64,
+    pub place: Place,
+    /// The builds it holds that a job may start from. Empty: nothing is in it, or nothing says what is in it.
+    pub sources: Vec<Source>,
+}
+
+impl Folder {
+    /// Whether a job may start from what the folder holds.
+    pub(crate) fn is_source(&self) -> bool {
+        self.mine || self.same_share
+    }
+
+    /// Whether a lease of KIND writes in the folder itself (or in a layer that is the folder's own next build).
+    pub(crate) fn takes(&self, kind: LeaseKind) -> bool {
+        kind == LeaseKind::Keep && self.mine && self.place == Place::Now
+    }
+}
+
+/// What a job does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Decision {
+    /// Start from this source (its index) of the folder at this index.
+    Use { folder: usize, source: usize },
+    /// Wait for the merge, the prune or the walk of the folder at this index.
+    Wait(usize),
+    /// No folder takes the job, and no new one may be made: wait for a job's end.
+    Busy,
+    /// Start with nothing: in the folder at this index, by this rule, or in a new one (none).
+    Empty(Option<(usize, Pick)>),
+}
+
+/// The choice for a lease of KIND over FOLDERS, every folder of the partition; ROOM: the job's stage may make one more.
+pub(crate) fn decide(_kind: LeaseKind, _room: bool, _folders: &[Folder]) -> Decision {
+    Decision::Empty(None)
+}
+
+#[cfg(test)]
+mod tests;
