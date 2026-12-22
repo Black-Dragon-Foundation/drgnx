@@ -132,6 +132,8 @@ fn ending_a_project_closes_its_store_under_a_held_clone_before_a_reopen() {
                 held.store().meta_get("k").await.is_err(),
                 "the held clone answers nothing"
             );
+            // restart is end, then open: the table's writer is joined, so its lease is free for the next open
+            table.end(b);
             let again = open(b, home.path(), state.path(), &root).await;
             assert!(
                 !again.store().is_closed(),
