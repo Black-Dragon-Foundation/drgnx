@@ -229,6 +229,57 @@ fn a_search_rule_allows_when_hrafn_cannot_be_asked() {
 
 // [D] a fake hub
 #[test]
+fn a_native_read_asks_hrafn_before_it_is_refused_with_the_code_read_call() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let read = |file: &str| {
+            json!({"tool_name": "Read", "session_id": "s1", "cwd": s.dir.path(),
+                   "tool_input": {"file_path": code.join(file), "offset": 10, "limit": 5}})
+        };
+        // a file Hrafn holds: refused with the same lines, after one question about it
+        let mut hub = serving(&s, &code);
+        let d = run(b, &s, &mut hub, HookEvent::PreGrep, read("src/held.rs")).unwrap();
+        assert_eq!(d.rule, "deny-read-file", "{:?}", d.fired);
+        let out = d.out.unwrap();
+        assert!(
+            out.contains("op=read") && out.contains("10-14") && out.contains("src/held.rs"),
+            "{out}"
+        );
+        assert_eq!(hub.of("search/why").len(), 1, "{:?}", hub.calls);
+        // a file it does not hold: allowed
+        let mut hub = serving(&s, &code);
+        let d = run(b, &s, &mut hub, HookEvent::PreGrep, read("src/local.rs")).unwrap();
+        assert_eq!((d.rule.as_str(), d.out), ("allow", None));
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn with_no_hub_a_fallback_rule_allows_and_logs_why() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let read = json!({"tool_name": "Read", "session_id": "s1", "cwd": s.dir.path(),
+            "tool_input": {"file_path": code.join("src/held.rs")}});
+        // the hub that cannot say which roots it serves: the hook has no verdict, so it fails the call (the hook's
+        // main turns that into `allow-error` with the error in the log line), never a refusal
+        let mut hub = serving(&s, &code).failing("search/list");
+        match run(b, &s, &mut hub, HookEvent::PreGrep, read.clone()) {
+            Ok(d) => panic!("a verdict with no hub: {:?}", d.rule),
+            Err(e) => assert!(!e.to_string().is_empty()),
+        }
+        // the hub that answers but cannot say whether it holds the file: allowed (the existing rule for a search)
+        let mut hub = serving(&s, &code).failing("search/why");
+        let d = run(b, &s, &mut hub, HookEvent::PreGrep, read).unwrap();
+        assert_eq!((d.rule.as_str(), d.out), ("allow", None), "{:?}", d.fired);
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
 fn every_refusal_names_only_the_one_server_and_its_tool() {
     saman::entry(|b| {
         let s = sandbox(b);
