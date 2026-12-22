@@ -33,6 +33,7 @@ mod config_tests;
 mod control_link;
 mod copies;
 pub mod disk;
+mod disk_line;
 mod frame_loop;
 #[cfg(any(test, feature = "fake-platform"))]
 mod hand;

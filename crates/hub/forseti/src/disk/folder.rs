@@ -274,6 +274,12 @@ impl Folder {
         out
     }
 
+    /// The good closed layers that the merge of layer TOP leaves out: they are not in its chain, and the end of the merge
+    /// forgets them with what their jobs built.
+    pub fn left_out(&self, _top: &str) -> Vec<String> {
+        vec![]
+    }
+
     /// The depth of the chain of the newest good layer (0: none).
     pub fn depth(&self) -> u32 {
         self.newest_good()

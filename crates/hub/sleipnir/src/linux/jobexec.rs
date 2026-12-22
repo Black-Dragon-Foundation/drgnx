@@ -1154,9 +1154,11 @@ fn judge_run(
         }) / (1024 * 1024),
         peak_with_cache_mib: after.peak / (1024 * 1024),
         io_mib: after
-            .io_bytes
-            .saturating_sub(before.io_bytes)
+            .io
+            .sum()
+            .saturating_sub(before.io.sum())
             .div_ceil(1024 * 1024),
+        written_mib: 0,
         mem_overshoot_mib: None,
         peaks: vec![],
         cache: None,

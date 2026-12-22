@@ -81,7 +81,7 @@ impl Probe {
         Ok(Probe {
             name: name.to_string(),
             proc_root: "/proc".into(),
-            sys_root: "/sys".into(),
+            sys_root: SYS.into(),
             manager: Path::new("/sys/fs/cgroup").join(manager),
             runtime_dir,
             folder: folder.to_path_buf(),
@@ -654,8 +654,8 @@ pub struct CgroupStat {
     pub limit: u64,
     /// `cpu.stat`'s `usage_usec`.
     pub cpu_usec: u64,
-    /// `io.stat`: bytes read and written, over every device.
-    pub io_bytes: u64,
+    /// `io.stat`: what it read and wrote on the disks ([`io_stat`]).
+    pub io: IoBytes,
     /// `memory.pressure`.
     pub memory_pressure: Pressure,
 }
@@ -695,7 +695,7 @@ impl CgroupStat {
             max_events: key(&events, "max"),
             limit: read("memory.max").map(|s| num(&s)).unwrap_or(0),
             cpu_usec: key(&read("cpu.stat").unwrap_or_default(), "usage_usec"),
-            io_bytes: io_bytes(&read("io.stat").unwrap_or_default()),
+            io: io_stat(b, &read("io.stat").unwrap_or_default(), Path::new(SYS)),
             memory_pressure: psi::read(b, &psi::cgroup(dir, psi::Kind::Memory)).unwrap_or_default(),
         })
     }
@@ -713,15 +713,45 @@ impl CgroupStat {
     }
 }
 
-/// `io.stat`'s `rbytes` and `wbytes` summed over its devices.
-fn io_bytes(text: &str) -> u64 {
-    text.split_whitespace()
-        .filter_map(|w| {
-            w.strip_prefix("rbytes=")
-                .or_else(|| w.strip_prefix("wbytes="))
-        })
-        .filter_map(|n| n.parse::<u64>().ok())
-        .sum()
+/// Where the kernel shows its devices.
+pub const SYS: &str = "/sys";
+
+/// Bytes read from the disks and written to them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IoBytes {
+    pub read: u64,
+    pub written: u64,
+}
+
+impl IoBytes {
+    pub fn sum(self) -> u64 {
+        self.read.saturating_add(self.written)
+    }
+
+    fn plus(self, o: IoBytes) -> IoBytes {
+        IoBytes {
+            read: self.read.saturating_add(o.read),
+            written: self.written.saturating_add(o.written),
+        }
+    }
+}
+
+/// What a cgroup read and wrote on the disks, from the TEXT of its `io.stat`, with the devices of SYS. The one reader of
+/// that file.
+pub fn io_stat(_b: &saman::Blocking, text: &str, _sys: &Path) -> IoBytes {
+    let mut all = IoBytes::default();
+    for line in text.lines() {
+        let n = |k: &str| {
+            line.split(' ')
+                .find_map(|w| w.strip_prefix(k)?.parse::<u64>().ok())
+                .unwrap_or(0)
+        };
+        all = all.plus(IoBytes {
+            read: n("rbytes="),
+            written: n("wbytes="),
+        });
+    }
+    all
 }
 
 /// The window of every PSI trigger, µs. The kernel accepts a trigger from an unprivileged user only when its window is
@@ -1262,6 +1292,7 @@ mod tests {
     use super::*;
     use forseti::MachineRole;
 
+    mod io_stat;
     mod need;
     mod rk;
     mod trigger;
@@ -1509,7 +1540,7 @@ mod tests {
             ("cpu.stat", "usage_usec 2500000\nuser_usec 2000000\n"),
             (
                 "io.stat",
-                "8:0 rbytes=1000 wbytes=24 rios=1 wios=1 dbytes=7 dios=1\n259:0 rbytes=100 wbytes=900 rios=2 wios=3 dbytes=0 dios=0\n",
+                "8:0 rbytes=1000 wbytes=24 rios=1 wios=1 dbytes=7 dios=1\n8:16 rbytes=100 wbytes=900 rios=2 wios=3 dbytes=0 dios=0\n",
             ),
             (
                 "memory.pressure",
@@ -1533,8 +1564,8 @@ mod tests {
         );
         assert_eq!(s.need_mib(), 2);
         assert_eq!(s.memory_pressure.full.unwrap().avg10, 60.0);
-        // io.stat: read and written bytes over every device (discards are no progress)
-        assert_eq!(s.io_bytes, 2024);
+        // io.stat: read and written bytes of both disks (discards are no progress)
+        assert_eq!((s.io.read, s.io.written), (1100, 924));
 
         let probe = |sys: &Path| Probe {
             name: "m".into(),

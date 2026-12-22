@@ -365,7 +365,7 @@ pub fn read(
     // no cgroups to read without the probe (Android): every slice is one that can't be read
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let stat = slice.map(|p| {
-        CgroupStat::read(b, p).map(|s| (s.cpu_usec, s.io_bytes, s.current, s.limit, s.max_events))
+        CgroupStat::read(b, p).map(|s| (s.cpu_usec, s.io.sum(), s.current, s.limit, s.max_events))
     });
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let stat: Option<io::Result<(u64, u64, u64, u64, u64)>> =
