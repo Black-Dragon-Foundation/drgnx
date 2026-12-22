@@ -36,6 +36,9 @@ pub fn away_text(state: &erindi::State) -> String {
         erindi::State::Backoff { why, .. } | erindi::State::GaveUp { why } => {
             format!("Hub not connected: {why}.")
         }
+        erindi::State::Mismatch { ours, theirs, .. } => {
+            format!("The hub is another build (hub {theirs}, editor {ours}): restart it.")
+        }
         erindi::State::Closed { .. } => "The link to the hub is closed.".to_owned(),
         erindi::State::Connecting { .. }
         | erindi::State::Handshake { .. }
