@@ -13,6 +13,7 @@ mod report;
 mod scenario;
 mod shard;
 mod wait;
+mod watchdog;
 
 use annall::{err_line, out_line};
 use report::{Outcome, Report};
@@ -342,6 +343,17 @@ fn run(b: &saman::Blocking) -> ExitCode {
             || PathBuf::from("target/conformance-evidence"),
             PathBuf::from,
         ),
+        // a row past its bound is named and ends the run: the rows after it would run on a machine it still holds
+        watch: match watchdog::spawn(|b, line| {
+            out_line(&line);
+            annall::end(b, 1)
+        }) {
+            Ok(w) => Some(w),
+            Err(e) => {
+                err_line(&format!("domr: no row watchdog: {e}"));
+                return ExitCode::from(2);
+            }
+        },
     };
     let mut report = Report::default();
     let chosen: Vec<&scenario::Scenario> = scenarios
@@ -374,7 +386,17 @@ fn run(b: &saman::Blocking) -> ExitCode {
             Gate::Skip { reason, excused } => Outcome::Skip { reason, excused },
             Gate::Run => {
                 let began = stund::Instant::now();
+                let tell = |note| {
+                    if let Some(w) = &cfg.watch {
+                        drop(w.send(note));
+                    }
+                };
+                tell(watchdog::Note::Row {
+                    name: s.name.clone(),
+                    bound: std::time::Duration::from_secs(s.bound_s),
+                });
                 let ran = exec::run_scenario(b, &cfg, s, &mut report.perf);
+                tell(watchdog::Note::Done);
                 report
                     .timed
                     .push((s.name.clone(), began.elapsed().as_secs_f64() * 1000.0));
