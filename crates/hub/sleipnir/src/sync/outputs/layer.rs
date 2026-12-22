@@ -235,13 +235,15 @@ pub(super) struct MergeCalls {
     pub chmod: Tally,
     pub rename: Tally,
     pub set_times: Tally,
+    /// The links' texts read by the check before the renames (`check_links`).
+    pub readlink: Tally,
     /// The one sync of the file system after the renames (`Pool::finish_layers`).
     pub sync: Tally,
 }
 
 impl MergeCalls {
     /// The figures for a log line: `stat 12/0.01 s` for each kind that ran.
-    fn words(&self) -> String {
+    pub(super) fn words(&self) -> String {
         [
             ("readdir", self.readdir),
             ("stat", self.stat),
@@ -249,6 +251,7 @@ impl MergeCalls {
             ("chmod", self.chmod),
             ("rename", self.rename),
             ("set_times", self.set_times),
+            ("readlink", self.readlink),
             ("sync", self.sync),
         ]
         .iter()
@@ -267,6 +270,7 @@ impl MergeCalls {
             ("chmod", self.chmod),
             ("rename", self.rename),
             ("set_times", self.set_times),
+            ("readlink", self.readlink),
             ("sync", self.sync),
         ]
         .into_iter()
@@ -357,12 +361,17 @@ impl SetAside {
         }
         let to = self.dir.join(self.next.to_string());
         self.next += 1;
+        if t.is_symlink() {
+            return move_link(b, p, &to, calls);
+        }
         calls.rename.time(|| eitri::fs::rename_unsynced(b, p, &to))
     }
 }
 
 /// The layer UPPER merged into LOWER (the pool folder's `data`): a whiteout deletes, an opaque directory replaces, a
-/// directory that is not in LOWER moves whole, a directory that is merges into it, a file or a link replaces. Renames
+/// directory that is not in LOWER moves whole, a directory that is merges into it, a file or a link replaces (a link moves
+/// as a link with its text; every link of UPPER is checked first, and one that does not resolve inside the folder fails
+/// the merge with [`LinkRefused`] before anything moves). Renames
 /// only, so each entry is on the file system of LOWER; what a layer entry replaces or deletes goes into OLD, never
 /// unlinked here. Returns the entries it moved or set aside and the directories its renames changed; CALLS counts each
 /// file system call by kind. No call here syncs: the renames are unsynced (the caller commits the directories they
@@ -381,6 +390,7 @@ pub(super) fn merge_into(
     stop: &dyn Fn() -> bool,
 ) -> io::Result<Moved> {
     let mut dirs = vec![];
+    check_links(b, upper, calls)?;
     let (entries, stopped) = merge_rec(b, lower, upper, old, calls, stop, &mut dirs)?;
     Ok(Moved {
         entries,
@@ -423,6 +433,73 @@ impl std::fmt::Display for LinkRefused {
 }
 
 impl std::error::Error for LinkRefused {}
+
+/// Every link in UPPER checked before any rename, so a bad one fails the whole merge and nothing of the layer moves (the
+/// symlink merge, option 1): a link must resolve inside the folder by its text alone, never followed. A walk of each
+/// directory of the layer, by the entries' own types (`d_type`; a `stat` only where the file system gives none), no link
+/// followed, no sync; one `readlink` for each link. There is no earlier walk of a job's output to do this in.
+fn check_links(b: &saman::Blocking, upper: &Path, calls: &mut MergeCalls) -> io::Result<()> {
+    let mut todo = vec![(upper.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = todo.pop() {
+        let entries = calls.readdir.time(|| {
+            eitri::fs::read_dir(b, &dir).and_then(|rd| rd.collect::<io::Result<Vec<_>>>())
+        })?;
+        for e in entries {
+            let t = e.file_type()?;
+            if t.is_dir() {
+                todo.push((e.path(), depth + 1));
+            } else if t.is_symlink() {
+                let path = e.path();
+                let target = calls.readlink.time(|| eitri::fs::read_link(b, &path))?;
+                if let Some(why) = link_out(depth, &target) {
+                    let rel = path.strip_prefix(upper).unwrap_or(&path).to_path_buf();
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        LinkRefused {
+                            path: rel,
+                            target,
+                            why,
+                        },
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Why a link DEPTH folders under the top with text TARGET does not resolve inside the folder, by its text alone (each
+/// other link of the folder is checked on its own, so a link in its path resolves inside too).
+fn link_out(depth: usize, target: &Path) -> Option<LinkOut> {
+    use std::path::Component;
+    let mut at = depth;
+    for c in target.components() {
+        match c {
+            Component::RootDir | Component::Prefix(_) => return Some(LinkOut::Absolute),
+            Component::CurDir => {}
+            Component::ParentDir => match at.checked_sub(1) {
+                Some(up) => at = up,
+                None => return Some(LinkOut::Climbs),
+            },
+            Component::Normal(_) => at += 1,
+        }
+    }
+    None
+}
+
+/// The link FROM moved to TO as a link (eitri's one rename of a link, after `check_links`): its text is read again and
+/// must not have changed; TO is free.
+fn move_link(
+    b: &saman::Blocking,
+    from: &Path,
+    to: &Path,
+    calls: &mut MergeCalls,
+) -> io::Result<()> {
+    let target = calls.readlink.time(|| eitri::fs::read_link(b, from))?;
+    calls
+        .rename
+        .time(|| eitri::fs::place_link_unsynced(b, from, to, &target))
+}
 
 /// DIR in DIRS, once, at its first change.
 fn touched(dirs: &mut Vec<PathBuf>, dir: &Path) {
@@ -477,9 +554,13 @@ fn merge_rec(
         old.take(b, &to, calls, dirs)?;
         touched(dirs, upper);
         touched(dirs, lower);
-        calls
-            .rename
-            .time(|| eitri::fs::rename_unsynced(b, &from, &to))?;
+        if m.file_type().is_symlink() {
+            move_link(b, &from, &to, calls)?;
+        } else {
+            calls
+                .rename
+                .time(|| eitri::fs::rename_unsynced(b, &from, &to))?;
+        }
         moved += 1;
     }
     Ok((moved, false))
@@ -613,6 +694,14 @@ impl Pool {
         let lap = stund::Lap::start();
         let mut calls = MergeCalls::default();
         let mut entries = 0;
+        // never a partial merge: the links of every layer of the chain are checked before the first rename. The first
+        // layer's are checked by its own `merge_into`, before its renames; the layers above it here, each once
+        for lid in chain.iter().skip(1) {
+            if let Err(e) = check_links(b, &dir.join(LAYERS).join(lid).join("upper"), &mut calls) {
+                annall::eline!("the output pool: {id}: layer {lid}: the merge failed: {e}");
+                return Some((Finish::Failed, calls.tally()));
+            }
+        }
         for lid in &chain {
             let layer_dir = dir.join(LAYERS).join(lid);
             let mut old = SetAside::in_folder(b, layer_dir.join("old"));

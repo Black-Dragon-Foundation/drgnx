@@ -1296,6 +1296,15 @@ attempt ends.
     class's queue (`queued_ms`) apart from its time on its thread (`age_ms`), and the hub's WARN says both. The attempt's
     `lend` names how its own layer ended at the release (`layer_end`: `closed`, or `discarded` with `layer_why`
     `not-finished` or `no-evidence`).
+  - *Links in a layer.* A link of the job's output merges as a link: `eitri::fs::place_link_unsynced` moves it with the
+    same text, never followed (eitri's one rename of a link; every other rename refuses one), and a lower link that the
+    layer replaces is set aside as a link the same way. Before any rename the merge checks every link of the layer (and of
+    each layer of a chain, before the first layer moves): one whose text is absolute (`LinkOut::Absolute`) or climbs out
+    of the folder by its `..` parts (`LinkOut::Climbs`) fails the merge with `LinkRefused` (its path, target and reason),
+    so nothing of that output is shared, never a part of it. The check walks the layer's directories by the entries' own
+    types (`d_type`; a `stat` only where the file system gives none), follows no link, syncs nothing, and reads each
+    link's text once (`MergeCalls::readlink`). Tests: `an_output_link_merges_as_a_link_and_the_next_one_replaces_it`,
+    `a_link_out_of_the_folder_is_refused_with_its_reason`, `place_link_moves_a_link_as_a_link_and_refuses_the_rest`.
   - *Locks hold record steps only* (desktop, 2026-12-21: a 62 s merge held the partition's lock, an offer's check waited on
     it, and the runner pulled nothing for minutes). The partition's lock is held for record steps, never across files:
     `finish_layers` takes it for `MergeBegin` (or `LayersDropped`) and lets it go; the renames run with no lock, because the

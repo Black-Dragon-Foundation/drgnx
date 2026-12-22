@@ -1719,3 +1719,40 @@ fn a_link_out_of_the_folder_is_refused_with_its_reason() {
     })
     .unwrap();
 }
+
+// [D] tmpfs (the symlink merge, option 1; the manager's bound on the links' check, 2026-12-22): a merge of 1,059 entries
+// in new directories, 59 of them links, checks the links with one `readdir` of each directory of the layer, no `stat`
+// beyond the merge's own, no sync, and one `readlink` of each link for the check and one for its move
+#[test]
+fn the_links_check_of_a_merge_reads_each_directory_once_and_each_link_twice() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let t = d.path();
+        eitri::fs::create_dir_all(b, t.join("lower")).unwrap();
+        let upper = t.join("upper");
+        // 50 new directories of 20 files each, and 59 links (one in each directory, 9 at the top): 1,059 entries
+        for i in 0..50 {
+            for f in 0..20 {
+                put(b, &upper, &format!("d{i}/f{f}"), "x");
+            }
+            eitri::fs::symlink(b, "f0", upper.join(format!("d{i}/l"))).unwrap();
+        }
+        for k in 0..9 {
+            eitri::fs::symlink(b, format!("d{k}/f1"), upper.join(format!("top{k}"))).unwrap();
+        }
+        let mut old = layer::SetAside::in_folder(b, t.join("old"));
+        let mut calls = layer::MergeCalls::default();
+        layer::merge_into(b, &t.join("lower"), &upper, &mut old, &mut calls, &|| false).unwrap();
+        // the check: the top and its 50 directories; the merge: the top only (each directory moves whole)
+        assert_eq!(calls.readdir.n, 51 + 1, "{}", calls.words());
+        // the 9 links at the top are moved, so read again; the links inside the directories move with them
+        assert_eq!(calls.readlink.n, 59 + 9, "{}", calls.words());
+        assert_eq!(calls.sync.n, 0);
+        assert_eq!(
+            eitri::fs::read_link(b, t.join("lower/d3/l")).unwrap(),
+            Path::new("f0")
+        );
+        assert_eq!(text(b, &t.join("lower/top3")), "x");
+    })
+    .unwrap();
+}

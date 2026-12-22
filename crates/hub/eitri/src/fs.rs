@@ -482,6 +482,23 @@ pub async fn read_dir_async(path: impl AsRef<Path>) -> io::Result<Entries> {
     on_fs("eitri-read-dir", move |b| read_dir(b, path)).await
 }
 
+/// The link FROM moved to TO as a link, with no directory sync (the caller commits both parents): its text must still
+/// be TARGET (else `Escapes`), and TO must be free (never replaced). The one rename of a link; every other rename refuses
+/// one ([`crate::write::place_link_unsynced`]).
+pub fn place_link_unsynced(
+    _b: &Blocking,
+    from: impl AsRef<Path>,
+    to: impl AsRef<Path>,
+    target: impl AsRef<Path>,
+) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(to.as_ref());
+    use std::os::unix::ffi::OsStrExt;
+    let (from, to) = (absolute(from.as_ref())?, absolute(to.as_ref())?);
+    crate::write::place_link_unsynced(&from, &to, target.as_ref().as_os_str().as_bytes())
+        .map_err(io_of)
+}
+
 /// Where the link at PATH points.
 pub fn read_link(_b: &Blocking, path: impl AsRef<Path>) -> io::Result<PathBuf> {
     #[cfg(any(test, feature = "test-support"))]

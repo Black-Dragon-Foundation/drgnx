@@ -603,6 +603,39 @@ pub fn rename_dir_unsynced(from: &Path, to: &Path) -> Result<(), FsError> {
     rename_entry_with(from, to, FileType::Directory, FsError::NotDir, false)
 }
 
+/// The link `from` moved to `to` as a link, with NO directory sync (the caller commits both parents, as for
+/// [`rename_file_unsynced`]): the narrow door through the rule that no rename moves a link. Its text, read at `from`'s
+/// parent fd and never resolved, must be TARGET (the text the caller checked: a link that changed after the check is
+/// `Escapes`); `from` that is no link is `NotRegular`; `to` must be free (an entry there is `AlreadyExists`, never
+/// replaced). Each parent is opened with `open_path` (a link in any component is refused).
+pub fn place_link_unsynced(from: &Path, to: &Path, target: &[u8]) -> Result<(), FsError> {
+    let (Some(from_parent), Some(from_name), Some(to_parent), Some(to_name)) =
+        (from.parent(), from.file_name(), to.parent(), to.file_name())
+    else {
+        return Err(invalid("a path names nothing to place"));
+    };
+    let from_dir = open_path(from_parent, Kind::Dir)?;
+    let to_dir = open_path(to_parent, Kind::Dir)?;
+    let (from_fd, to_fd) = (from_dir.fd.as_fd(), to_dir.fd.as_fd());
+    let st = statat(from_fd, from_name, AtFlags::SYMLINK_NOFOLLOW)?;
+    if FileType::from_raw_mode(st.st_mode) != FileType::Symlink {
+        return Err(FsError::NotRegular);
+    }
+    let text = rustix::fs::readlinkat(from_fd, from_name, Vec::new())?;
+    if text.as_bytes() != target {
+        return Err(FsError::Escapes);
+    }
+    match statat(to_fd, to_name, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(Errno::NOENT) => {}
+        Ok(_) => {
+            return Err(FsError::Io(io::Error::from(io::ErrorKind::AlreadyExists)));
+        }
+        Err(e) => return Err(e.into()),
+    }
+    renameat(from_fd, from_name, to_fd, to_name)?;
+    Ok(())
+}
+
 /// The directory DIR opened for a sync or a `statfs` (read only, no link followed on the way).
 pub(crate) fn open_dir_fd(dir: &Path) -> Result<rustix::fd::OwnedFd, FsError> {
     let dir = open_path(dir, Kind::Dir)?;
@@ -830,6 +863,36 @@ mod tests {
             matches!(&r, Err(FsError::Io(e)) if e.kind() == io::ErrorKind::NotFound),
             "{r:?}"
         );
+    }
+
+    // [D] tmpfs (the symlink merge, option 1): a link moves as a link with its text, never followed; a link whose text
+    // changed after the caller's check, a target that is taken, and an entry that is no link are refused
+    #[test]
+    fn place_link_moves_a_link_as_a_link_and_refuses_the_rest() {
+        let root = tempfile::tempdir().unwrap();
+        let p = root.path();
+        fs::create_dir(p.join("b")).unwrap();
+        symlink("libfoo.so.1", p.join("l")).unwrap();
+        place_link_unsynced(&p.join("l"), &p.join("b/l"), b"libfoo.so.1").unwrap();
+        assert_eq!(
+            fs::read_link(p.join("b/l")).unwrap(),
+            Path::new("libfoo.so.1")
+        );
+        assert!(
+            fs::symlink_metadata(p.join("l")).is_err(),
+            "the old name is gone"
+        );
+        symlink("x", p.join("m")).unwrap();
+        let r = place_link_unsynced(&p.join("m"), &p.join("n"), b"y");
+        assert!(matches!(r, Err(FsError::Escapes)), "{r:?}");
+        let r = place_link_unsynced(&p.join("m"), &p.join("b/l"), b"x");
+        assert!(
+            matches!(&r, Err(FsError::Io(e)) if e.kind() == io::ErrorKind::AlreadyExists),
+            "{r:?}"
+        );
+        fs::write(p.join("f"), b"f").unwrap();
+        let r = place_link_unsynced(&p.join("f"), &p.join("g"), b"f");
+        assert!(matches!(r, Err(FsError::NotRegular)), "{r:?}");
     }
 
     #[test]
