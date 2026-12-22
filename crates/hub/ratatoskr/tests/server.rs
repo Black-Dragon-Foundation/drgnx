@@ -651,21 +651,20 @@ fn settled_hub(b: &saman::Blocking, root: &Root) -> (Hub, Client) {
     (hub, c)
 }
 
-/// The text of the next notice of the opt-ins that C hears.
+/// The text of the next notice of the opt-ins that C hears. The sequencer holds what a task of the hub writes until a
+/// barrier, and a barrier does not wait for the OS's word of a change: so barriers are asked until one gives the notice.
 #[cfg(feature = "test-hooks")]
 fn opt_ins_notice(c: &mut Client) -> String {
-    let mut before = vec![];
-    loop {
-        match c.read() {
-            Ok(Some(v)) if v["data"]["key"] == "privacy-opt-ins" => {
-                return v["data"]["text"].as_str().unwrap_or_default().to_owned();
-            }
-            Ok(Some(v)) => before.push(v),
-            end => {
-                panic!("the opt-ins were not applied within {FAILED_AFTER:?} ({end:?}): {before:?}")
-            }
-        }
-    }
+    let mut id = 100;
+    skuld::wait_until("the notice of the opt-ins", 30, || {
+        id += 1;
+        c.send(json!({"id": id, "method": "__test_barrier"}));
+        let (_, before) = c.answer(id);
+        before
+            .iter()
+            .find(|v| v["data"]["key"] == "privacy-opt-ins")
+            .map(|v| v["data"]["text"].as_str().unwrap_or_default().to_owned())
+    })
 }
 
 /// A new home has no config folder. The opt-ins that the user makes in it later, with the folder, are applied at once: the
