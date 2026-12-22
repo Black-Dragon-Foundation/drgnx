@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::overlap::{self, OverlapD};
@@ -27,7 +28,10 @@ pub enum GraphFact {
         updated: u64,
     },
     /// A spec's or plan's target date (`spec:ID` or `plan:ID`; none: no target).
-    Target { item: String, at: Option<Instant> },
+    Target {
+        item: String,
+        at: Option<TargetDate>,
+    },
     /// A spec's or plan's paragraph comments that wait because no agent is writing it (`spec:ID` or `plan:ID`).
     Comments { item: String, waiting: u32 },
     /// A spec's, plan's, task's or agent's budget (`spec:ID`, `plan:ID`, `task:ID` or `agent:ID`; none: no limit).
@@ -69,7 +73,9 @@ pub enum GraphFact {
 }
 
 /// A session's live state (design §5.3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum State {
     Queued,
@@ -137,7 +143,7 @@ pub struct SessionFact {
 }
 
 /// A job a session started, as its card and its machine's queue show it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobFact {
     pub id: String,
     pub name: String,
@@ -217,7 +223,7 @@ pub struct MachineFact {
 }
 
 /// The dot of a runner on the map, by what its state asks of the user.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum RunnerLook {
     /// In rotation.
@@ -233,7 +239,7 @@ pub enum RunnerLook {
 
 /// A runner's side of a machine: trust, state (its reason when it is out of rotation), jobs, icon and, for cloud, the
 /// cost text.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RunnerFact {
     pub trust: String,
     /// The state in words, for a person to read; nothing reads it back ([`RunnerFact::look`] is the dot's input).
@@ -251,7 +257,9 @@ pub struct RunnerFact {
 }
 
 /// What a needs-you card is (part 1's cards).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum CardKind {
     Permission,
@@ -292,13 +300,13 @@ pub struct RefFact {
 }
 
 /// A number that compares by its bits, so the fields stay `Eq`.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct Num(pub f64);
 impl Eq for Num {}
 
 /// What a plan or task not yet run is forecast to cost and take: dollars and hours as (p50, p90).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ItemForecast {
     pub usd: Option<(Num, Num)>,
     pub hours: Option<(Num, Num)>,
@@ -306,7 +314,7 @@ pub struct ItemForecast {
 
 /// What an item has spent against its binding limit (the unit whose remaining share is least; the hub's
 /// `BudgetState` as `ok`, `nearing`, `reached` or `none`).  `limit` is none when only an ancestor's limit counts.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ItemBudget {
     pub spent: Num,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -316,7 +324,7 @@ pub struct ItemBudget {
 }
 
 /// What a card's fields show (design §5.3); only what the item's kind has is set.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Fields {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<State>,
@@ -351,7 +359,7 @@ pub struct Fields {
     pub comments_waiting: Option<u32>,
     /// A spec's or plan's target date, seconds since the epoch.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub target_at: Option<Instant>,
+    pub target_at: Option<TargetDate>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub activity: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -391,14 +399,14 @@ pub struct Fields {
 }
 
 /// A point in time, in seconds since the epoch (a finite number: the wire refuses the others), ordered by value.
-#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
-pub struct Instant(pub f64);
+pub struct TargetDate(pub f64);
 
-impl Eq for Instant {}
+impl Eq for TargetDate {}
 
 /// One item of the map.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Item {
     pub id: ItemId,
     pub kind: Kind,
@@ -429,7 +437,7 @@ pub struct Item {
 }
 
 /// One job on a machine's item.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobChip {
     pub id: String,
     pub name: String,
@@ -440,7 +448,9 @@ pub struct JobChip {
 }
 
 /// A task's state, each shown as a glyph plus its word.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum TaskState {
     Done,
@@ -470,7 +480,7 @@ impl TaskState {
 }
 
 /// One chip of the needs-you strip.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NeedsYou {
     pub card: String,
     pub kind: CardKind,
@@ -576,7 +586,7 @@ struct Facts {
     specs: BTreeMap<Sym, String>,
     plans: BTreeMap<Sym, PlanF>,
     /// spec or plan → its target date
-    targets: BTreeMap<Sym, Instant>,
+    targets: BTreeMap<Sym, TargetDate>,
     /// spec or plan → its comment threads that wait for a writer (none: 0)
     waiting: BTreeMap<Sym, u32>,
     /// spec, plan, task or agent → its budget
@@ -647,6 +657,17 @@ impl Change {
     pub(crate) fn is_empty(&self) -> bool {
         self.items.is_empty() && !self.edges && !self.needs_you
     }
+}
+
+/// The model as it goes over the wire (`work/map`, the bus store `work`): the six layers' items (asks, specs, plans,
+/// agents, branches, files and machines), the edges, the overlaps and the needs-you strip, each in its own order. No
+/// layout, no rows: the editor lays it out, keyed by the model's version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Wire {
+    pub items: Vec<Item>,
+    pub edges: Vec<Edge>,
+    pub overlaps: Vec<Overlap>,
+    pub needs_you: Vec<NeedsYou>,
 }
 
 /// The map's model.
@@ -735,6 +756,16 @@ impl Model {
     }
 
     // ---- the public reads ----
+
+    /// The whole model as the wire carries it: items in id order, then the edges, overlaps and needs-you strip.
+    pub fn wire(&self) -> Wire {
+        Wire {
+            items: self.items().into_values().collect(),
+            edges: self.edges(),
+            overlaps: self.overlaps(),
+            needs_you: self.needs_you(),
+        }
+    }
 
     /// Every present item (live or finished).
     pub fn items(&self) -> BTreeMap<ItemId, Item> {

@@ -326,6 +326,7 @@ params! {
     AgentsPresenceGet(work::PresenceGet),
     AgentsBufferWatch(editor::BufferWatch),
     AgentsBufferUnwatch(editor::BufferUnwatch),
+    WorkMap(work::MapParams),
     WorkTargetSet(work::TargetSetParams),
     WorkFiles(work::EditedFiles),
     WorkHunks(work::HunksParams),

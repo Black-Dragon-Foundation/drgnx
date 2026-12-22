@@ -5508,6 +5508,7 @@ dependencies = [
  "subtle",
  "tidindi",
  "tokio-util",
+ "vegvisir",
  "villa",
  "zeroize",
 ]
@@ -6525,6 +6526,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "tokio",
+ "vegvisir",
 ]
 
 [[package]]
@@ -7265,6 +7267,7 @@ version = "0.1.0"
 dependencies = [
  "kvardi",
  "rodd",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
 ]

@@ -6450,6 +6450,7 @@ dependencies = [
  "tempfile",
  "tidindi",
  "tokio-util",
+ "vegvisir",
  "villa",
  "zeroize",
 ]
@@ -7761,6 +7762,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "tokio",
+ "vegvisir",
 ]
 
 [[package]]
@@ -8722,6 +8724,7 @@ dependencies = [
  "proptest",
  "rodd",
  "saman",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
  "skuld",

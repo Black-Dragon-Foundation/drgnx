@@ -12,6 +12,8 @@ saman.workspace = true
 serde.workspace = true
 # the wire types (`Change`, `Cursor`, `Resync`) are the protocol's: one definition, and its schema
 schemars.workspace = true
+# `Delta::Map` carries the Work map's typed model (`vegvisir::Wire`), not text
+vegvisir = { path = "../vegvisir", version = "0.1.0" }
 # `sync`: the one wake-up a subscriber waits on (a watch), so no subscriber polls
 tokio = { workspace = true, features = ["sync"] }
 

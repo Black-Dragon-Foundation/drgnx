@@ -400,6 +400,7 @@ pub async fn serve(
         Params::AgentsPresenceGet(p) => arm!(answer(work::presence::get(f, c, p).await)),
         Params::AgentsBufferWatch(p) => arm!(answer(crate::editor::watch(f, c, p).await)),
         Params::AgentsBufferUnwatch(p) => answer(crate::editor::unwatch(f, c, p)),
+        Params::WorkMap(p) => arm!(answer(work::map::model(f, c, p).await)),
         Params::WorkTargetSet(p) => arm!(answer(work::target::target_set(f, c, p).await)),
         Params::WorkFiles(p) => arm!(answer(work::edits::files(f, c, p).await)),
         Params::WorkHunks(p) => arm!(answer(work::edits::hunks(f, c, p).await)),

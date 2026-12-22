@@ -97,6 +97,11 @@ pub enum Delta {
         /// The time of day (milliseconds since the epoch) the state was entered.
         at_ms: u64,
     },
+    /// The Work map of one workspace (`vegvisir::Core`, owned by the hub's map): its whole model (items, edges, overlaps and
+    /// what needs the user) after a change, as `work/map` answers it. The model is a fact of this run with no other copy a
+    /// reader could ask for at a version, so the delta is the value itself (as [`Delta::Pressure`]): the change's version
+    /// is the model's version, and two of them join into the newer.
+    Map { model: vegvisir::Wire },
     /// A store's read lane has reads that hold their snapshot past the limit (`urdr::readers`): a fact of this run, not a
     /// record. The lane is the only publisher; the fact is the whole list (empty when the last one ended), so the ring's
     /// newest change is the state. Two of them join into the newer.
@@ -140,6 +145,7 @@ impl Delta {
             }
             Delta::State { roots } => Some(roots),
             Delta::Snapshot
+            | Delta::Map { .. }
             | Delta::Pressure { .. }
             | Delta::DiskPressure { .. }
             | Delta::Readers { .. } => None,
@@ -202,6 +208,7 @@ impl Delta {
             // a pressure fact is the whole state of its store: the newer replaces the older
             (this @ Delta::Pressure { .. }, other @ Delta::Pressure { .. })
             | (this @ Delta::DiskPressure { .. }, other @ Delta::DiskPressure { .. })
+            | (this @ Delta::Map { .. }, other @ Delta::Map { .. })
             | (this @ Delta::Readers { .. }, other @ Delta::Readers { .. }) => {
                 *this = other.clone();
                 true
@@ -212,7 +219,17 @@ impl Delta {
 
     /// About how many bytes this delta takes in a ring.
     pub fn bytes(&self) -> usize {
-        self.entities().map(|e| e.len() + 32).sum::<usize>() + 16
+        let model = match self {
+            // about: the rows are not measured one by one (a ring's bound needs a size, not an exact one)
+            Delta::Map { model } => {
+                model.items.len() * 256
+                    + model.edges.len() * 96
+                    + model.overlaps.len() * 96
+                    + model.needs_you.len() * 128
+            }
+            _ => 0,
+        };
+        self.entities().map(|e| e.len() + 32).sum::<usize>() + 16 + model
     }
 }
 

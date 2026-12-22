@@ -1,0 +1,13 @@
+{"scenario": "work/the-map-model-arrives-as-versions", "requires": ["v1"], "doc": "work/map answers a workspace's map model (items, edges, overlaps, needs-you: no layout, no rows) with its version. A subscriber of the bus store work/<workspace id> hears one bus/change whose delta is the model for each change of it (here a machine that reports), and work/map then answers the newer version."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "work/map", "params": {"workspace": {"id": "workspace:0123456789ab", "roots": []}}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"version": "$capture:first", "model": {"items": "$any", "edges": "$any", "overlaps": "$any", "needs_you": "$any"}}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "bus/subscribe", "params": {"cursors": [{"store": "work/workspace:0123456789ab", "instance_id": "", "version": 0}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"cursors": "$any"}}}
+{"do": "expect", "conn": "c", "json": {"event": "bus/resync", "data": {"store": "work/workspace:0123456789ab"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "machines/report", "params": {"machine": "laptop", "ttl": 60, "slots": [{"id": "l1", "kind": "test"}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"machine": "laptop"}}}
+{"do": "expect", "conn": "c", "json": {"event": "bus/change", "data": {"store": "work/workspace:0123456789ab", "instance_id": "$instance", "version": "$number", "delta": {"kind": "map", "model": "$any"}}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "work/map", "params": {"workspace": {"id": "workspace:0123456789ab", "roots": []}}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"version": "$number", "model": {"items": {"$contains": [{"id": "machine:laptop"}]}}}}, "within_ms": 10000}

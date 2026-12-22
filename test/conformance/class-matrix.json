@@ -407,5 +407,6 @@
   "work/file-at": ["user"],
   "work/files": ["user"],
   "work/hunks": ["user"],
+  "work/map": ["user"],
   "work/target/set": ["user"]
 }

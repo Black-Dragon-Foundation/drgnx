@@ -466,6 +466,24 @@ pub struct MapSubscribe {
     pub outline: Option<String>,
 }
 
+/// `work/map`'s params: the workspace whose map model is asked for.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MapParams {
+    pub workspace: Workspace,
+}
+
+/// `work/map`'s answer, and the bus store `work/<workspace id>`'s delta: the model's version and the model itself
+/// (`vegvisir::Wire`: items of the six layers, edges, overlaps, needs-you). No layout and no rows: the editor lays it
+/// out, keyed by `version`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MapModel {
+    /// The model's version: the bus store's, one more for each change of the model.
+    pub version: u64,
+    pub model: vegvisir::Wire,
+}
+
 /// `work/map/subscribe`'s answer: the view's patches name this hub and start from a reset.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -896,6 +914,12 @@ pub(crate) fn methods() -> Vec<Method> {
             classes: [User], writes: false,
             doc: "a session's decisions and findings, numbered, each with the step the hub stamped and the steps it rests on, a page at a time (limit, cursor; next and remaining in the answer)",
             check: check_conclusions,
+        ),
+        method!(
+            "work/map", WorkMap(MapParams) -> MapModel,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "the Work map's model of a workspace and its version: items of the six layers (asks, specs, plans, agents, branches, files and machines), edges, overlaps and what needs the user; the bus store `work/<workspace id>` publishes the same on each change, and the editor lays the model out keyed by the version",
         ),
         method!(
             "work/target/set", WorkTargetSet(TargetSetParams) -> bool,

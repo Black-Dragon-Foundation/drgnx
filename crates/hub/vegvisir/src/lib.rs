@@ -17,21 +17,27 @@ pub mod list;
 pub mod model;
 pub mod nav;
 mod overlap;
+// the rows the hub draws for the editor: only with `render` (the model, which the bus and the wire carry, has no
+// drawing crate under it)
+#[cfg(feature = "render")]
 pub mod render;
+#[cfg(feature = "render")]
 pub mod schedule;
+#[cfg(feature = "render")]
 pub mod trail;
 mod view;
 
 use std::collections::BTreeMap;
 use std::fmt;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub use chain::Chain;
 pub use model::{
-    CardFact, CardKind, GraphFact, Instant, Item, JobChip, JobFact, MachineFact, Mode, Model,
-    NeedsYou, PresenceEntry, PresenceFact, RefFact, RunnerFact, RunnerLook, SessionFact, State,
-    StepFact, TaskState,
+    CardFact, CardKind, GraphFact, Item, JobChip, JobFact, MachineFact, Mode, Model, NeedsYou,
+    PresenceEntry, PresenceFact, RefFact, RunnerFact, RunnerLook, SessionFact, State, StepFact,
+    TargetDate, TaskState, Wire,
 };
 pub use overlap::Overlap;
 pub use view::{
@@ -41,7 +47,9 @@ pub use view::{
 
 /// An item's stable id: `ask:N`, `spec:ID`, `plan:ID`, `task:ID`, `agent:SID`, `agent:SID/TOOLID` (a subagent),
 /// `branch:REPO/NAME`, `file:REPO/PATH`, `machine:NAME`. Its prefix fixes its kind, so its layer never changes.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(transparent)]
 pub struct ItemId(pub String);
 
@@ -73,7 +81,9 @@ impl std::borrow::Borrow<str> for ItemId {
 }
 
 /// What an item is. Each kind lives in exactly one layer (design §5.1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
     Ask,
@@ -134,7 +144,9 @@ impl Kind {
 }
 
 /// An edge's kind (design §5.2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum EdgeKind {
     /// ask → spec, plan or agent; spec → plan; plan → agent; agent → branch; parent agent → subagent.
@@ -166,7 +178,9 @@ impl EdgeKind {
 }
 
 /// One edge of the model.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 pub struct Edge {
     pub from: ItemId,
     pub to: ItemId,
@@ -248,6 +262,8 @@ struct ViewEntry {
 pub struct Core {
     model: Model,
     views: BTreeMap<ViewId, ViewEntry>,
+    /// A fact changed the model since the shell last asked ([`Core::take_changed`]).
+    changed: bool,
 }
 
 impl Core {
@@ -269,6 +285,12 @@ impl Core {
         self.views.get(key).map(|v| v.shown)
     }
 
+    /// Whether a fact changed the model since the last call (then it is false again): the shell publishes the model on
+    /// each true, and only the core says when the model changed.
+    pub fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
+    }
+
     /// Feeds one event; returns what the shell must send.
     pub fn step(&mut self, ev: Event) -> Vec<Effect> {
         match ev {
@@ -278,6 +300,7 @@ impl Core {
                 if change.is_empty() {
                     return Vec::new();
                 }
+                self.changed = true;
                 let mut out = Vec::new();
                 for (key, v) in self.views.iter().filter(|(_, v)| v.shown) {
                     let delta = self.model.delta_for(&change, &v.state.filters);

@@ -388,6 +388,9 @@ pub(crate) fn state_of(s: &Snapshot) -> State {
 struct Space {
     roots: Vec<PathBuf>,
     core: Core,
+    /// The bus store `work/<workspace id>`: the one owner of the model's version. `feed` is its one writer: it publishes
+    /// the model on each change the core reports ([`Core::take_changed`]).
+    store: straumr::Volatile,
     /// `REPO/PATH` → the absolute files it stands for (a tree and its linked worktrees) → who is in each now.
     files: BTreeMap<String, BTreeMap<String, Vec<PresenceEntry>>>,
 }
@@ -1284,6 +1287,10 @@ impl Map {
         for ev in evs {
             effects.extend(sp.core.step(ev));
         }
+        // one version for each batch that changed the model: the bus store's, published after the core holds the model
+        if sp.core.take_changed() {
+            publish_model(sp);
+        }
         let now = self.now_ms();
         for e in effects {
             match e {
@@ -1773,7 +1780,7 @@ impl Map {
         for k in keys {
             Self::close_view(&mut g, &k);
         }
-        self.open.store(!g.views.is_empty(), Ordering::Relaxed);
+        self.open.store(!g.spaces.is_empty(), Ordering::Relaxed);
     }
 
     fn close_view(g: &mut Inner, key: &ViewId) -> bool {
@@ -1784,13 +1791,8 @@ impl Map {
             sp.core
                 .step(Event::View(ViewOp::Close { view: key.clone() }));
         }
-        // a workspace no view shows is dropped
-        if !g.views.values().any(|o| o.space == v.space) {
-            g.spaces.remove(&v.space);
-        }
-        if g.views.is_empty() {
-            g.sessions.clear();
-        }
+        // the workspace's model stays: it is the bus store `work/<id>`, which `work/map` and the editor's layout read
+        // whether or not a view shows it
         true
     }
 }
@@ -1801,32 +1803,11 @@ pub async fn subscribe(f: &Front, c: &Caller, p: MapSubscribe) -> Result<MapRows
     // the form the user asked for, kept by the editor across subscriptions
     let outline = outline_param(p.outline.as_deref())?.unwrap_or(render::Outline::Auto);
     let map = &f.core.map;
-    let roots: Vec<PathBuf> = p
-        .workspace
-        .roots
-        .iter()
-        .flat_map(|r| {
-            let canon = std::fs::canonicalize(r).ok().filter(|c| c != r);
-            std::iter::once(r.clone()).chain(canon)
-        })
-        .collect();
-    // the seed: the store's records and refs, the machines, the sessions and who is in which file now
-    let (mut records, cards) = read_store(f).await;
-    records.extend(budget_events(f, &records));
-    let refs = refs_of(f, &p.workspace).await;
-    let machines = crate::work::machines::facts_now(f);
-    let sessions: Vec<(Snapshot, Vec<crate::work::subagents::Child>)> = f
-        .core
-        .agents
-        .live_sessions()
-        .iter()
-        .map(|s| (s.snapshot(), s.subagents()))
-        .collect();
-    let files = f.core.presence.all_now();
     let key = ViewId {
         conn: c.conn_id,
         view: p.view.clone(),
     };
+    seed_space(f, &p.workspace, Some(&key)).await;
     // the view's width is its GUI classes' (`view/env`), the given one until they sent one
     let width = rows_width(&f.core.views.envs(c.conn_id, &p.view)).unwrap_or(p.width_units);
     let state = ViewState {
@@ -1838,32 +1819,9 @@ pub async fn subscribe(f: &Front, c: &Caller, p: MapSubscribe) -> Result<MapRows
         ..ViewState::default()
     };
     let mut g = lock(&map.inner);
-    map.open.store(true, Ordering::Relaxed);
-    Map::close_view(&mut g, &key);
     let ws = p.workspace.id.clone();
-    let sp = g.spaces.entry(ws.clone()).or_insert_with(|| Space {
-        roots: Vec::new(),
-        core: Core::new(),
-        files: BTreeMap::new(),
-    });
-    sp.roots = roots;
-    let mut seed = records;
-    seed.extend(Map::card_events(&mut g, cards));
-    seed.extend(g.huddles.values().cloned().map(Event::Card));
-    seed.push(Event::Refs(refs));
-    seed.push(Event::Machines(machines));
-    for (snap, kids) in &sessions {
-        if let Some(evs) = Map::note_session(&mut g, snap, kids)
-            && g.sessions[&snap.id].under(&g.spaces[&ws].roots)
-        {
-            seed.extend(evs);
-        }
-    }
-    seed.extend(Map::opening(&mut g, minute()));
-    seed.extend(Map::presence_events(&mut g, &ws, &files));
     #[cfg(feature = "test-hooks")]
     let pinned = g.scene_new.clone();
-    map.feed(&mut g, &ws, seed);
     let sp = g.spaces.get_mut(&ws).expect("the view's workspace");
     sp.core.step(Event::View(ViewOp::Open {
         view: key.clone(),
@@ -1896,6 +1854,90 @@ pub async fn subscribe(f: &Front, c: &Caller, p: MapSubscribe) -> Result<MapRows
         hub: f.core.views.hub(),
         version,
     })
+}
+
+/// One more version of SP's bus store: the model as it is now, published after the core holds it (the one place that
+/// publishes it, called by [`Map::feed`] on each change the core reports).
+fn publish_model(sp: &Space) {
+    sp.store.transition(straumr::Delta::Map {
+        model: sp.core.model().wire(),
+    });
+}
+
+/// `work/map`: the model of WORKSPACE and its version, as the bus store `work/<id>` has them. The workspace's model is
+/// made (seeded from the hub's sources) on its first ask and kept. The version and the model are read under the map's
+/// lock, where `feed` changes the one and publishes the other, so they always belong together.
+pub async fn model(
+    f: &Front,
+    _: &Caller,
+    p: runstav::methods::work::MapParams,
+) -> Result<runstav::methods::work::MapModel, Error> {
+    seed_space(f, &p.workspace, None).await;
+    let g = lock(&f.core.map.inner);
+    let sp = g.spaces.get(&p.workspace.id).expect("the asked workspace");
+    let version = sp.store.cursor().version;
+    let model = sp.core.model().wire();
+    Ok(runstav::methods::work::MapModel { version, model })
+}
+
+/// The workspace WORKSPACE's space is there and holds the hub's sources as facts: made on the first call (with its bus
+/// store `work/<id>`), and every call feeds the sources again (a fact that did not change changes no version). CLOSE:
+/// a view of the same key ends first (a view opens again).
+async fn seed_space(f: &Front, workspace: &Workspace, close: Option<&ViewId>) {
+    let map = &f.core.map;
+    let roots: Vec<PathBuf> = workspace
+        .roots
+        .iter()
+        .flat_map(|r| {
+            let canon = std::fs::canonicalize(r).ok().filter(|c| c != r);
+            std::iter::once(r.clone()).chain(canon)
+        })
+        .collect();
+    // the seed: the store's records and refs, the machines, the sessions and who is in which file now
+    let (mut records, cards) = read_store(f).await;
+    records.extend(budget_events(f, &records));
+    let refs = refs_of(f, workspace).await;
+    let machines = crate::work::machines::facts_now(f);
+    let sessions: Vec<(Snapshot, Vec<crate::work::subagents::Child>)> = f
+        .core
+        .agents
+        .live_sessions()
+        .iter()
+        .map(|s| (s.snapshot(), s.subagents()))
+        .collect();
+    let files = f.core.presence.all_now();
+    let mut g = lock(&map.inner);
+    map.open.store(true, Ordering::Relaxed);
+    if let Some(key) = close {
+        Map::close_view(&mut g, key);
+    }
+    let ws = workspace.id.clone();
+    let sp = g.spaces.entry(ws.clone()).or_insert_with(|| Space {
+        roots: Vec::new(),
+        core: Core::new(),
+        store: straumr::Volatile::new(
+            f.bus.bus(),
+            &format!("work/{ws}"),
+            urdr::new_instance(),
+        ),
+        files: BTreeMap::new(),
+    });
+    sp.roots = roots;
+    let mut seed = records;
+    seed.extend(Map::card_events(&mut g, cards));
+    seed.extend(g.huddles.values().cloned().map(Event::Card));
+    seed.push(Event::Refs(refs));
+    seed.push(Event::Machines(machines));
+    for (snap, kids) in &sessions {
+        if let Some(evs) = Map::note_session(&mut g, snap, kids)
+            && g.sessions[&snap.id].under(&g.spaces[&ws].roots)
+        {
+            seed.extend(evs);
+        }
+    }
+    seed.extend(Map::opening(&mut g, minute()));
+    seed.extend(Map::presence_events(&mut g, &ws, &files));
+    map.feed(&mut g, &ws, seed);
 }
 
 /// `work/target/set`: the target date of a spec or plan, written into its data through the writer (the map reads the
@@ -2051,7 +2093,7 @@ pub fn close(f: &Front, c: &Caller, p: MapClose) -> Result<bool, Error> {
             view: p.view,
         },
     );
-    map.open.store(!g.views.is_empty(), Ordering::Relaxed);
+    map.open.store(!g.spaces.is_empty(), Ordering::Relaxed);
     Ok(closed)
 }
 
@@ -2381,7 +2423,7 @@ async fn read_store(f: &Front) -> (Vec<Event>, Vec<Card>) {
                     let target_ev = matches!(kind.as_str(), "spec" | "plan").then(|| {
                         Event::Graph(GraphFact::Target {
                             item: id.clone(),
-                            at: target.map(vegvisir::Instant),
+                            at: target.map(vegvisir::TargetDate),
                         })
                     });
                     let waiting_ev = matches!(kind.as_str(), "spec" | "plan").then(|| {
