@@ -7,10 +7,11 @@
 //!   never;
 //! - `job_check`: an ended check older than its days, unless its end is still to be told (a pending `check-ended`); an
 //!   open check never;
-//! - `disk_evictions`: older than its days, then the oldest past its rows;
-//! - `graph_event`: older than its days, with the state before the cut written back ([`crate::runners::graph::prune`]).
+//! - `disk_evictions`: older than its days, then the oldest past its rows.
 //!
-//! The ended jobs go by [`Store::prune`] in the same call (`jobs.ended-days`).
+//! The ended jobs go by [`Store::prune`] in the same call (`jobs.ended-days`). `graph_event` grows by up to millions of
+//! rows a day, so its prune is many short transactions, which the queue's owner sends one after the other at the same time
+//! ([`crate::runners::graph::Prune`], `Queue::graph_prune_in`).
 
 use super::store::Store;
 
@@ -48,7 +49,6 @@ pub struct Pruned {
     pub req: usize,
     pub job_checks: usize,
     pub disk_evictions: usize,
-    pub graph_events: usize,
 }
 
 const DAY: u64 = 24 * 3600;
@@ -77,7 +77,6 @@ pub fn run(c: &urdr::Connection, b: &Bounds, now: u64) -> Result<Pruned, urdr::E
         req: urdr::req::prune_all(c, before(b.req_days))?,
         job_checks,
         disk_evictions,
-        graph_events: crate::runners::graph::prune(c, now, b.graph_event_days)?,
     })
 }
 
@@ -94,7 +93,6 @@ impl Store {
                 req = p.req,
                 job_checks = p.job_checks,
                 disk_evictions = p.disk_evictions,
-                graph_events = p.graph_events,
                 "runners: the job store's retention ran"
             );
             Ok(())
@@ -233,8 +231,8 @@ mod tests {
                 &[both(NOW - 19 * DAY, true), both(NOW - 18 * DAY, false)],
             )
             .unwrap();
-            let p = run(&c, &Bounds::default(), NOW).unwrap();
-            assert_eq!(p.graph_events, 3);
+            let days = Bounds::default().graph_event_days;
+            assert_eq!(crate::runners::graph::prune(&c, NOW, days).unwrap(), 3);
             let g = crate::runners::graph::at_db(&c, NOW, None).unwrap();
             assert_eq!(g.edges.len(), 1, "the state before the cut stays");
             assert!(g.edges.iter().any(|e| e.from == "job:a"));
